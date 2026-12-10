@@ -89,7 +89,8 @@ impl Plugin for ProbeLookPlugin {
             return;
         };
         app.insert_resource(look).add_systems(
-            Update,
+            // In the movement idle, ahead of our control.
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
             drive_probe_look
                 .in_set(WorldStage::Input)
                 .before(crate::player::PlayerControlSet)

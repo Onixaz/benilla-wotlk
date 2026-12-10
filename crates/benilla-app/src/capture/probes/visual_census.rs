@@ -45,7 +45,10 @@ impl Plugin for UnitVisualsPlugin {
             every,
             radius,
         })
-        .add_systems(Update, fire_unit_visuals);
+        .add_systems(
+            Update,
+            fire_unit_visuals.in_set(crate::game_loop::Probe::Read),
+        );
     }
 }
 

@@ -61,7 +61,7 @@ fn key(rig: &mut Rig, down: bool) {
 }
 
 /// `code`, down or up, in the next frame, after the keys already queued for it.
-fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
+pub(super) fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
     if !rig.app.world().contains_resource::<RigKeys>() {
         rig.app.init_resource::<RigKeys>().add_systems(
             PreUpdate,
@@ -243,7 +243,7 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
 #[test]
 fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     use crate::game_loop::{IdleHandler, IdleList};
-    use IdleHandler::{Client, Glue, Ui};
+    use IdleHandler::{Client, Glue, Movement, Ui, WorldFrame};
     const MOB: u64 = 0xF130_0000_0300_0001;
     // A human (faction template 1) against a monster (14), hostile to all.
     let Some(mut rig) = Rig::login(&[
@@ -253,10 +253,18 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
         return;
     };
     let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
-    assert_eq!(order(&rig), [Client, Ui, Glue], "a fresh login");
+    assert_eq!(
+        order(&rig),
+        [Movement, Client, Ui, Glue, WorldFrame],
+        "a fresh login"
+    );
     lua(&mut rig, "ReloadUI()");
     rig.run(3);
-    assert_eq!(order(&rig), [Ui, Client, Glue], "after a /reload");
+    assert_eq!(
+        order(&rig),
+        [Movement, Ui, Client, Glue, WorldFrame],
+        "after a /reload"
+    );
     rig.packets(
         vec![
             npc_create(MOB, 0),
@@ -281,7 +289,11 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     }
     lua(&mut rig, "StartAttack()");
     rig.run(1);
-    assert_eq!(order(&rig), [Ui, Client, Glue], "a melee attack");
+    assert_eq!(
+        order(&rig),
+        [Movement, Ui, Client, Glue, WorldFrame],
+        "a melee attack"
+    );
     rig.packets(
         vec![SessionEvent::AttackStop {
             attacker: ME,
@@ -290,7 +302,69 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
         }],
         1,
     );
-    assert_eq!(order(&rig), [Ui, Client, Glue], "the attack stopped");
+    assert_eq!(
+        order(&rig),
+        [Movement, Ui, Client, Glue, WorldFrame],
+        "the attack stopped"
+    );
+}
+
+/// The idles that ran, in run order.
+#[derive(Resource, Default)]
+struct IdleTurns(Vec<&'static str>);
+
+fn movement_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("movement");
+}
+
+fn client_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("client");
+}
+
+fn ui_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("ui");
+}
+
+fn world_frame_turn(mut turns: ResMut<IdleTurns>) {
+    turns.0.push("world frame");
+}
+
+/// The movement idle (`0x6f1490`) runs ahead of the client and UI idles in every frame: it
+/// registers at 2.0 (`0x4015d3`, from `0x405662`), above their 0.0 (`0x40566e`, `0x52ae4f`), and
+/// the list runs by priority first (`0x4804f0`), so a `/reload`'s re-registration of the UI idle
+/// never passes it; the world frame's idle (-1000.0, `0x4fae91`) runs behind them all.
+#[test]
+fn the_movement_idle_runs_ahead_of_the_client_and_ui_idles() {
+    use crate::game_loop::{IdleHandler, IdleWork};
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app
+        .init_resource::<IdleTurns>()
+        .add_systems(
+            IdleWork(IdleHandler::Movement),
+            movement_turn.before(crate::player::PlayerControlSet),
+        )
+        .add_systems(IdleWork(IdleHandler::Client), client_turn)
+        .add_systems(IdleWork(IdleHandler::Ui), ui_turn)
+        .add_systems(IdleWork(IdleHandler::WorldFrame), world_frame_turn);
+    let frame = |rig: &mut Rig| {
+        rig.app.world_mut().resource_mut::<IdleTurns>().0.clear();
+        rig.run(1);
+        rig.app.world().resource::<IdleTurns>().0.clone()
+    };
+    assert_eq!(
+        frame(&mut rig),
+        ["movement", "client", "ui", "world frame"],
+        "a fresh login"
+    );
+    lua(&mut rig, "ReloadUI()");
+    rig.run(3);
+    assert_eq!(
+        frame(&mut rig),
+        ["movement", "ui", "client", "world frame"],
+        "after a /reload"
+    );
 }
 
 /// Auto Shot, the hunter's auto-ranged spell (`AttributesEx4 & 0x1000000`).
@@ -355,7 +429,8 @@ fn attack_sends(rx: &Receiver<ClientCommand>) -> Vec<String> {
         .collect()
 }
 
-/// The idle list's handlers in run order.
+/// The idle list's handlers in run order: the movement idle (2.0, `0x4015d3`) leads, the world
+/// frame's (-1000.0, `0x4fae91`) trails (`0x4804f0`).
 fn idle_order(rig: &Rig) -> Vec<crate::game_loop::IdleHandler> {
     rig.app
         .world()
@@ -378,7 +453,7 @@ fn repeat_signals(seen: &[super::characterization_tests::Seen]) -> Vec<String> {
 /// reach (`0x6e2c61` -> `0x6e2c8c`) and not again while the swing is sent (`0x71af90`).
 #[test]
 fn a_hunters_attack_in_melee_reach() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -386,7 +461,10 @@ fn a_hunters_attack_in_melee_reach() {
     attack_sends(&rx);
     lua(&mut rig, "StartAttack()");
     rig.run(2);
-    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    assert_eq!(
+        idle_order(&rig),
+        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+    );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
 
@@ -396,7 +474,7 @@ fn a_hunters_attack_in_melee_reach() {
 /// and auto-combat never registers; the swing goes out.
 #[test]
 fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
-    use crate::game_loop::IdleHandler::{Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{Client, Glue, Movement, Ui, WorldFrame};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -407,7 +485,7 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
         r#"SetCVar("autoRangedCombat", "0") StartAttack()"#,
     );
     rig.run(2);
-    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(idle_order(&rig), [Movement, Client, Ui, Glue, WorldFrame]);
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
 
@@ -420,7 +498,7 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
 /// was sent, so no stop goes out (`0x6e167a`-`0x6e168c`).
 #[test]
 fn a_hunters_attack_at_range() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -429,7 +507,10 @@ fn a_hunters_attack_at_range() {
     rig.take();
     lua(&mut rig, "StartAttack()");
     let seen = rig.packets(Vec::new(), 2);
-    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    assert_eq!(
+        idle_order(&rig),
+        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+    );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(
         pin(&seen, &["UI_ERROR_MESSAGE", "START_AUTOREPEAT_SPELL"], &[]),
@@ -440,7 +521,7 @@ fn a_hunters_attack_at_range() {
     );
     lua(&mut rig, "StopAttack()");
     let seen = rig.packets(Vec::new(), 1);
-    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(idle_order(&rig), [Movement, Client, Ui, Glue, WorldFrame]);
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(repeat_signals(&seen), ["STOP_AUTOREPEAT_SPELL"]);
 }
@@ -452,7 +533,7 @@ fn a_hunters_attack_at_range() {
 /// leaves the mode standing (`0x756770` calls no teardown).
 #[test]
 fn a_hunters_auto_shot_press_at_range() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -461,7 +542,10 @@ fn a_hunters_auto_shot_press_at_range() {
     rig.take();
     lua(&mut rig, r#"CastSpellByName("Auto Shot")"#);
     let seen = rig.packets(Vec::new(), 2);
-    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    assert_eq!(
+        idle_order(&rig),
+        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+    );
     assert_eq!(
         (
             attack_sends(&rx),
@@ -483,7 +567,10 @@ fn a_hunters_auto_shot_press_at_range() {
         }],
         1,
     );
-    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    assert_eq!(
+        idle_order(&rig),
+        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+    );
 }
 
 /// The camera's yaw as the rig holds it, and as the seated transform shows it.
@@ -571,7 +658,7 @@ fn an_on_updates_camera_cvar_reaches_the_camera_in_the_same_frame() {
     rig.app.init_resource::<SeatStyles>().add_systems(
         Update,
         capture_seat_style
-            .in_set(crate::game_loop::PaintStep::WorldUpdate)
+            .in_set(crate::game_loop::WorldStep::Camera)
             .before(crate::player::CameraSeatSet),
     );
     lua(
@@ -750,10 +837,8 @@ fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
         return;
     };
     rig.app.init_resource::<ControlAfk>().add_systems(
-        Update,
-        capture_control_afk
-            .in_set(crate::game_loop::IdleStep::Movement)
-            .before(crate::player::PlayerControlSet),
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_control_afk.before(crate::player::PlayerControlSet),
     );
     rig.app
         .world_mut()
@@ -804,10 +889,8 @@ fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
         return;
     };
     rig.app.init_resource::<ControlSpeeds>().add_systems(
-        Update,
-        capture_control_speed
-            .in_set(crate::game_loop::IdleStep::Movement)
-            .before(crate::player::PlayerControlSet),
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_control_speed.before(crate::player::PlayerControlSet),
     );
     press_frame(&mut rig, r#"SetCVar("mouseSpeed", "0.5")"#);
     rig.run(1);
@@ -828,14 +911,17 @@ fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
 /// `0x7fe176`) between the two packets' events, and unregisters auto-combat (`0x6e16e5`).
 #[test]
 fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Ui};
+    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
     let Some((mut rig, _rx)) = hunter() else {
         return;
     };
     prey_ahead(&mut rig, 20.0);
     lua(&mut rig, "StartAttack()");
     rig.run(2);
-    assert_eq!(idle_order(&rig), [AutoCombat, Client, Ui, Glue]);
+    assert_eq!(
+        idle_order(&rig),
+        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+    );
     rig.take();
     let seen = rig.packets(
         vec![bank_slots(1), SessionEvent::CancelCombat, bank_slots(2)],
@@ -853,7 +939,7 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
             "PLAYERBANKBAGSLOTS_CHANGED | bankslots=2",
         ]
     );
-    assert_eq!(idle_order(&rig), [Client, Ui, Glue]);
+    assert_eq!(idle_order(&rig), [Movement, Client, Ui, Glue, WorldFrame]);
 }
 
 /// A hunter in melee whom the server attacks back, then one frame with `SMSG_CANCEL_COMBAT` between
@@ -1069,5 +1155,71 @@ fn a_right_click_on_an_npc_against_the_frames_on_update() {
         (saw.as_str(), sends),
         (guid_text(BANKER).as_str(), vec!["select", "hello", "stand"]),
         "the OnUpdate reads the clicked NPC, and the click's sends lead its own"
+    );
+}
+
+/// The human intro (`CinematicSequences.dbc` 81).
+const HUMAN_INTRO: u32 = 81;
+
+/// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
+/// (`0x5ed120` at `0x5ed429`; its layer z 10.0, `0x5ed53e`), which the paint (`0x4a8720`) draws
+/// after the UI's (z 1.0, `0x495f97`): in the begin's frame the `OnUpdate` runs first, with
+/// `InCinematic()` already 1 (the flag the trigger set), and its send leaves ahead of the
+/// begin's first shot announce; `CINEMATIC_START` fires behind them (`0x527fec`).
+#[test]
+fn a_cinematic_begins_after_the_frames_on_update() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+        f:SetScript("OnUpdate", function()
+            CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE\t" .. tostring(InCinematic()) .. "\t"
+            RequestTimePlayed()
+        end)"#,
+    );
+    rig.run(1);
+    rig.take();
+    rx.try_iter().count();
+    rig.send(SessionEvent::CinematicTriggered {
+        cinematic_id: HUMAN_INTRO,
+    });
+    let watched = |c: ClientCommand| match c {
+        ClientCommand::PlayedTime { .. } => Some("played time"),
+        ClientCommand::NextCinematicCamera => Some("next camera"),
+        _ => None,
+    };
+    for _ in 0..600 {
+        // The rig streams no terrain, so its cover never finishes its load on its own: the load
+        // is in, as a live login's is by now.
+        rig.app
+            .world_mut()
+            .insert_resource(crate::loading_screen::LoadingScreen::test_loaded());
+        rig.run(1);
+        let sent: Vec<&str> = rx.try_iter().filter_map(watched).collect();
+        let seen = rig.take();
+        if seen.iter().any(|s| s.event == "CINEMATIC_START") {
+            assert_eq!(
+                pin(&seen, &["ONUPDATE", "CINEMATIC_START"], &[]),
+                ["ONUPDATE 1", "CINEMATIC_START"]
+            );
+            assert_eq!(sent, ["played time", "next camera"]);
+            return;
+        }
+        assert!(
+            !sent.contains(&"next camera"),
+            "no announce before the begin's frame"
+        );
+    }
+    let w = rig.app.world();
+    let c = w.resource::<crate::cinematic::Cinematic>();
+    panic!(
+        "the cinematic did not begin: in progress {}, waiting {}, holds {}, covering {}, black {:?}",
+        c.in_progress(),
+        c.is_waiting(),
+        c.holds_loading_screen(),
+        w.resource::<crate::loading_screen::LoadingScreen>().covering(),
+        w.get_resource::<crate::screen_fade::ScreenFade>().map(|f| f.is_black()),
     );
 }

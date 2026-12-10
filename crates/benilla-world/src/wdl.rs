@@ -34,13 +34,19 @@ impl Plugin for WdlPlugin {
         app.add_plugins(MaterialPlugin::<WdlMaterial>::default())
             .add_systems(Startup, setup_wdl.after(AssetSet::Open))
             // The ring follows the world's lifecycle: it spawns only while a world is live.
-            .add_systems(Update, stream_wdl.run_if(crate::schedule::world_is_live))
+            .add_systems(
+                Update,
+                stream_wdl
+                    .run_if(crate::schedule::world_is_live)
+                    // The world at the camera (`0x7831a0` at `0x4faadf`).
+                    .in_set(crate::schedule::WorldWork::Update),
+            )
             .add_systems(
                 Update,
                 release_wdl_ring
                     .run_if(crate::schedule::world_left)
-                    .after(crate::schedule::WorldStage::Net)
-                    .before(crate::schedule::WorldStage::Stream),
+                    // A world left, released in the poll's turn (the game's destroy at `0x406510`).
+                    .in_set(crate::schedule::WorldWork::Net),
             );
     }
 }

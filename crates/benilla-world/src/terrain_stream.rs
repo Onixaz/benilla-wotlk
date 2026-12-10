@@ -445,6 +445,8 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 merge::log_blob_vis
+                    // An instrument with no 12340 counterpart.
+                    .in_set(crate::schedule::WorldWork::Update)
                     .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )
@@ -463,13 +465,21 @@ impl Plugin for TerrainPlugin {
                     .run_if(crate::schedule::world_left)
                     // On the frame the world went away: the session publishes its edge before
                     // `Net`, and the release lands before the stream stage.
-                    .after(crate::schedule::WorldStage::Net)
-                    .before(crate::schedule::WorldStage::Stream),
+                    .in_set(crate::schedule::WorldWork::Net),
             )
             // Ungated, so the last world's art drains at character select too.
-            .add_systems(Update, scope_placement_art)
+            .add_systems(
+                Update,
+                // Art streaming, no 12340 counterpart: the art the world's update (`0x7831a0`)
+                // reads.
+                scope_placement_art.in_set(crate::schedule::WorldWork::Update),
+            )
             // Ungated, so the density tracker never misses a boot-time config apply.
-            .add_systems(Update, rescatter_clutter)
+            .add_systems(
+                Update,
+                // The world at the camera (`0x7831a0` at `0x4faadf`).
+                rescatter_clutter.in_set(crate::schedule::WorldWork::Update),
+            )
             .add_systems(
                 Update,
                 // After the interior claim: the reference resolves leaf, indoor and names from one

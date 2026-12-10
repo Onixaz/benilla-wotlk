@@ -468,12 +468,15 @@ pub fn plugin(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         PosePost
+            // The objects' display (`0x4d4b30` at `0x4faa74`): each model's pose.
+            .in_set(crate::schedule::WorldWork::Update)
             .after(bevy::app::AnimationSystems)
             .before(bevy::transform::TransformSystems::Propagate),
     )
     .add_systems(
         PostUpdate,
         compose_rig_models
+            .in_set(crate::schedule::WorldWork::Update)
             .after(PosePost)
             .before(bevy::transform::TransformSystems::Propagate),
     );

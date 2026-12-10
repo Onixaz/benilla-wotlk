@@ -531,17 +531,18 @@ impl Plugin for QuestMarkersPlugin {
                 query_statuses
                     .in_set(crate::game_loop::GameLoop::Net)
                     .before(crate::ui_unit::UnitFeed),
-                // After the UI's calls land, as the booths: the markers draw what the tick read.
-                sync_markers.after(crate::ui_script::UiDrain),
-                build_markers,
-                pose_markers,
-                bake_seat_scale,
-            )
-                .chain(),
+                // After the UI's calls land, as the booths: the markers draw what the tick read, in
+                // the objects' display (`0x4d4b30` at `0x4faa74`).
+                (sync_markers, build_markers, pose_markers, bake_seat_scale)
+                    .chain()
+                    .in_set(crate::game_loop::WorldStep::Objects),
+            ),
         )
         .add_systems(
             PostUpdate,
+            // The objects' display (`0x4d4b30` at `0x4faa74`): the marker on its seat.
             re_seat_cards
+                .in_set(crate::game_loop::PostPaint::WorldUpdate)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(benilla_world::billboard::BillboardPlace),
         );

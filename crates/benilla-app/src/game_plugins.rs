@@ -301,6 +301,12 @@ pub(crate) mod schedule_tests {
     /// or GPU (`backends: None`, so no render app), then the engine, then the game. Every
     /// plugin's `build` and `finish` runs and no schedule does, which fixes the schedule graph.
     pub(crate) fn headless_client() -> App {
+        headless_client_with(|_| {})
+    }
+
+    /// [`headless_client`] with `extra` plugins added between the engine and the game, where
+    /// `main` adds the instruments.
+    pub(crate) fn headless_client_with(extra: impl FnOnce(&mut App)) -> App {
         let mut app = App::new();
         app.add_plugins(
             benilla_world::boot::tuned_default_plugins(Window::default())
@@ -321,6 +327,7 @@ pub(crate) mod schedule_tests {
                 }),
         );
         app.add_plugins(benilla_world::world_plugins::WorldPlugins);
+        extra(&mut app);
         app.add_plugins(GamePlugins {
             connect: false,
             start: crate::char_select::ClientState::Login,
@@ -1204,6 +1211,16 @@ pub(crate) mod schedule_tests {
             UPDATE_ACTIONABLE_CEILING,
             UPDATE_ACTIONABLE_SLACK,
             UPDATE_RATCHET_ENFORCED,
+        );
+        // The movement idle's work runs multi-threaded off the idle list: its pairs, printed.
+        let movement = census(
+            &mut app,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+            SyncPoints::Declared,
+        );
+        eprintln!(
+            "IdleWork(Movement): {} ambiguous pairs",
+            movement.conflicts.len()
         );
         ratchet(
             "PostUpdate",

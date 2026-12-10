@@ -1217,8 +1217,12 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             (
                 pump_channels.in_set(benilla_world::schedule::WorldStage::Present),
-                apply_kit_debug,
-                evict_kit_cache,
+                // The panel's play request, an instrument with no 12340 counterpart, and the cache's
+                // drop on a map change, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`)
+                // behind the stream that announces the map.
+                (apply_kit_debug, evict_kit_cache)
+                    .in_set(crate::game_loop::GameLoop::Net)
+                    .after(benilla_world::schedule::WorldWork::Net),
             ),
         )
         .add_systems(

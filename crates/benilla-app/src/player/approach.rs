@@ -526,7 +526,8 @@ pub(super) fn steer_approach(
     if !approach.active() {
         return;
     }
-    if input.cancels(&player) {
+    // The start edges ended it after the binding pass ([`follow::end_auto_move_on_start`]).
+    if input.level_cancels(&player) {
         info!("approach: cancelled by the player's own movement input");
         approach.stop();
         return;
@@ -812,7 +813,15 @@ mod tests {
                 env_override: false,
             })
             .add_message::<super::super::StandStateRequest>()
-            .add_systems(Update, (follow::steer_follow, steer_approach).chain());
+            .add_systems(
+                Update,
+                (
+                    follow::end_auto_move_on_start,
+                    follow::steer_follow,
+                    steer_approach,
+                )
+                    .chain(),
+            );
         app.world_mut().resource_mut::<Approach>().enabled = true;
         app.world_mut().spawn((
             SelfPlayer,
@@ -983,12 +992,17 @@ mod tests {
             Ok(())
         );
         frame(&mut app, true);
+        // Autorun's on edge, `BUTTON4`'s default binding.
         app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Forward);
+            .resource_mut::<crate::bindings::BindingsState>()
+            .fire_for_test(crate::bindings::Input::ToggleAutoRun);
         frame(&mut app, true);
         let approach = app.world().resource::<Approach>();
         assert!(!approach.active() && approach.arrived.is_none());
+        assert!(
+            !app.world().resource::<Player>().auto_forward,
+            "the press's frame holds no steering"
+        );
     }
 
     #[test]

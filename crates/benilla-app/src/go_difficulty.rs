@@ -9,7 +9,6 @@ use crate::go_templates::GameObjectTemplates;
 use crate::net::Guid;
 use crate::ui_party::GroupState;
 use crate::ui_transfer::MapDifficulties;
-use benilla_world::schedule::WorldStage;
 use benilla_world::world_map::CurrentMap;
 use benilla_world::world_unit::ObjectHidden;
 
@@ -154,7 +153,13 @@ pub(crate) fn tag(entity: &mut EntityCommands, kind: EntityKind, type_id: i32, d
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_systems(Update, step_difficulty_objects.in_set(WorldStage::Present));
+    // The object's display update (`0x70d040` at `0x4f69ca`): its type's leg, `0x710a50`, at `0x70d058`.
+    app.add_systems(
+        Update,
+        step_difficulty_objects
+            .after(crate::entities::EntityVisualsSet)
+            .in_set(crate::game_loop::WorldStep::Objects),
+    );
 }
 
 #[cfg(test)]

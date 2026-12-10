@@ -38,7 +38,7 @@ pub(crate) struct ProbeBgQueuePlugin;
 impl Plugin for ProbeBgQueuePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BgQueueProbe>()
-            .add_systems(Update, bg_queue_probe);
+            .add_systems(Update, bg_queue_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

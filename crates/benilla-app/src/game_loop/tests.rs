@@ -7,25 +7,36 @@ use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
 use super::*;
 
-/// Every slot a system can sit in, in run order; `Idle` and `Paint` only through their steps.
+/// Every slot a system can sit in, in run order; `Paint` and its world update only through their
+/// steps.
 fn slots() -> Vec<(&'static str, InternedSystemSet)> {
     vec![
         ("Timers", GameLoop::Timers.intern()),
         ("Input", GameLoop::Input.intern()),
         ("Net", GameLoop::Net.intern()),
         ("Posted", GameLoop::Posted.intern()),
-        ("Idle/Movement", IdleStep::Movement.intern()),
-        ("Idle/Handlers", IdleStep::Handlers.intern()),
+        ("Idle", GameLoop::Idle.intern()),
         ("Paint/LayerUpdate", PaintStep::LayerUpdate.intern()),
-        ("Paint/WorldUpdate", PaintStep::WorldUpdate.intern()),
+        ("World/Passengers", WorldStep::Passengers.intern()),
+        ("World/Camera", WorldStep::Camera.intern()),
+        ("World/Listener", WorldStep::Listener.intern()),
+        ("World/Objects", WorldStep::Objects.intern()),
+        ("World/Stream", WorldStep::Stream.intern()),
+        ("World/DayNight", WorldStep::DayNight.intern()),
+        ("World/Weather", WorldStep::Weather.intern()),
+        ("World/World", WorldStep::World.intern()),
+        ("World/Tail", WorldStep::Tail.intern()),
+        ("World/StateTimers", WorldStep::StateTimers.intern()),
         ("Paint/Render", PaintStep::Render.intern()),
         ("Paint/Present", PaintStep::Present.intern()),
+        ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
+        ("Post/Render", PostPaint::Render.intern()),
     ]
 }
 
-/// The two slots that only hold steps.
+/// The slots that only hold steps: the paint, and its world update.
 fn parents() -> [InternedSystemSet; 2] {
-    [GameLoop::Idle.intern(), GameLoop::Paint.intern()]
+    [GameLoop::Paint.intern(), PaintStep::WorldUpdate.intern()]
 }
 
 /// One schedule's graph, read for the rule: each node's slot, each declared order, and the names.
@@ -152,15 +163,28 @@ fn frame(app: &mut App, label: impl ScheduleLabel) -> Frame {
     })
 }
 
-/// The rule: every declared order between two slotted nodes stays inside one slot, but for the
-/// slots' own chain, which only this file declares.
+/// The loop slot a step's census name belongs to: the world update's steps are one slot.
+fn loop_slot(step: &str) -> &str {
+    if step.starts_with("World/") {
+        "Paint/WorldUpdate"
+    } else {
+        step
+    }
+}
+
+/// The rule: every declared order between two slotted nodes stays inside one loop slot, but for
+/// the slots' own chain, which only this file declares. Inside the world update a plugin may keep
+/// an order across its steps, which the steps' chain already holds or the build fails as a cycle:
+/// the world crate's, for a program with no game.
 fn cross_slot_orders(f: &Frame) -> Vec<String> {
     let mut out: Vec<String> = f
         .edges
         .iter()
         .filter_map(|(a, b)| {
             let (sa, sb) = (f.slot.get(a)?, f.slot.get(b)?);
-            if sa == sb || (f.slot_nodes.contains(a) && f.slot_nodes.contains(b)) {
+            if loop_slot(sa) == loop_slot(sb)
+                || (f.slot_nodes.contains(a) && f.slot_nodes.contains(b))
+            {
                 return None;
             }
             Some(format!(
@@ -175,90 +199,484 @@ fn cross_slot_orders(f: &Frame) -> Vec<String> {
     out
 }
 
-/// The slot census: systems placed by this file or moved into a slot, by a suffix of their name,
-/// and the slot each must be in. Each later PR adds the systems it slots.
-const SLOTTED: &[(&str, &str)] = &[
-    ("::game_loop::run_timers", "Timers"),
-    ("::ui_chat::idle::stamp_input", "Input"),
-    ("::ui_chat::language::load_language_words", "Input"),
-    ("::ui_script::input::feed_ui_input", "Input"),
-    ("::bindings::latch_and_dispatch", "Input"),
-    ("::player::camera::latch_world_mouse", "Input"),
-    ("::pet_stop_on_old_target_clear", "Input"),
-    ("::player::camera::send_world_right_press", "Input"),
+/// The slot census: every `Update` system by its path, and the slot it must be in. A row ending
+/// in `::` covers a module, any other names one system; the longest row that matches a name, its
+/// generics cut, wins. `Engine` rows name the foreign systems that run in no slot, `Between` the
+/// instruments that sit at a slot boundary, each with its reason.
+const CENSUS: &[(&str, &str)] = &[
+    // The event timers (`0x481100`).
+    ("benilla_app::game_loop::", "Timers"),
+    // The input pass (`0x480410`): every key and click, in arrival order.
+    ("benilla_app::bindings::", "Input"),
+    ("benilla_app::sound::toggle_mute", "Input"),
+    ("benilla_app::debug_panel::", "Input"),
+    ("benilla_app::player::camera::", "Input"),
+    // A move start ends a follow or a walk after the binding pass; #1694 moves it into the call
+    // (`0x72e606`).
     (
-        "::spell::targeting::cancel_targeting_on_right_press",
+        "benilla_app::player::follow::end_auto_move_on_start",
         "Input",
     ),
-    ("::ui_merchant::end_repair_mode_on_right_press", "Input"),
-    ("::target::click::act_on_right_click", "Input"),
-    ("::net::apply::apply_net_updates", "Net"),
-    ("::char_select::publish_world_live", "Net"),
-    ("::char_select::apply_roster_policy", "Net"),
-    ("::swing_refusal::show_swing_refusal", "Net"),
-    ("::ui_action::ranks::normalize_action_ranks", "Net"),
-    ("::spell::mods::track_class_family", "Net"),
-    ("::spell::mods::track_cost_inputs", "Net"),
-    ("::swing_refusal::apply_swing_refusals", "Net"),
-    ("::spell::group_relation::publish_group_roster", "Net"),
-    ("::query_statuses", "Net"),
-    ("::sound::engine::restart_on_lost_device", "Net"),
-    ("::player::controller::control", "Idle/Movement"),
-    ("::transport::tick_transports", "Idle/Movement"),
-    ("::bindings::clear_binding_edges", "Idle/Movement"),
-    ("::player::camera::end_world_mouse_edges", "Idle/Movement"),
-    ("::game_loop::run_idle", "Idle/Handlers"),
-    ("::ui_script::extract::tick_script", "Paint/LayerUpdate"),
-    ("::ui_world_map::feed_world_map", "Paint/LayerUpdate"),
-    ("::ui_world_map::dev_map_jump", "Paint/LayerUpdate"),
-    ("::screenshot::ask_for_captures", "Paint/LayerUpdate"),
-    ("::cvars::fire_cvar_changes", "Paint/LayerUpdate"),
-    ("::queries::update_current_area", "Paint/WorldUpdate"),
+    ("benilla_app::spell::", "Input"),
+    ("benilla_app::target::click::act_on_right_click", "Input"),
+    ("benilla_app::target::click::select_on_click", "Input"),
+    ("benilla_app::target::latch_press_pick", "Input"),
+    ("benilla_app::ui_action::", "Input"),
+    ("benilla_app::ui_chat::", "Input"),
+    ("benilla_app::ui_merchant::", "Input"),
+    ("benilla_app::ui_pet::", "Input"),
+    ("benilla_app::ui_script::", "Input"),
+    ("benilla_app::ui_tradeskill::", "Input"),
+    // The dev instruments that drive the client as a player does ([`Probe::Act`]).
+    ("benilla_app::capture::", "Input"),
+    ("benilla_app::train::", "Input"),
+    // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
+    ("benilla_app::account_data::", "Net"),
+    ("benilla_app::char_select::", "Net"),
+    ("benilla_app::entities::model_scale::", "Net"),
+    ("benilla_app::entities::collision_height::", "Net"),
+    ("benilla_app::entities::stamp_arrivals", "Net"),
+    ("benilla_app::entities::publish_world_units", "Net"),
+    // A game object's state, sequence and door collision change in the values update's field
+    // handler (`0x711050` -> `0x70d690` at `0x7110a4`) and the GameObject packets' handlers.
+    ("benilla_app::go_anim::", "Net"),
+    ("benilla_app::nameplates::", "Net"),
+    ("benilla_app::net::", "Net"),
+    ("benilla_app::poi_marker::", "Net"),
+    ("benilla_app::probe_shield::", "Net"),
+    ("benilla_app::query_cache::", "Net"),
+    ("benilla_app::quest_markers::query::", "Net"),
+    ("benilla_app::screenshot::", "Net"),
+    ("benilla_app::sound::engine::", "Net"),
+    ("benilla_app::sound::money::", "Net"),
+    // The sound engine's heartbeat on the poll (`0x87c9be` registers `0x87c4b0`): the device, the
+    // glue music, the voice budget, the kit cache and the instruments that play through it.
+    ("benilla_app::sound::apply_focus_gate", "Net"),
+    ("benilla_app::sound::apply_master_volume", "Net"),
+    ("benilla_app::sound::poll_mix_health", "Net"),
+    ("benilla_app::sound::glue::", "Net"),
+    ("benilla_app::sound::kit::apply_kit_debug", "Net"),
+    ("benilla_app::sound::kit::evict_kit_cache", "Net"),
+    ("benilla_app::sound::probe::", "Net"),
+    ("benilla_app::sound::zone::report_stream_voices", "Net"),
+    // The game's destroy drops the movement's state (`0x4065e6`), here off the session's end.
     (
-        "::player::camera_view::drain_view_requests",
-        "Paint/WorldUpdate",
+        "benilla_app::player::wire_in::release_on_session_end",
+        "Net",
     ),
-    ("::player::controller::seat", "Paint/WorldUpdate"),
-    ("::camera_shake::apply_camera_shake", "Paint/WorldUpdate"),
-    ("::cinematic::drive", "Paint/WorldUpdate"),
-    ("::cinematic::drive_letterbox", "Paint/WorldUpdate"),
-    ("::view::publish_camera_pose", "Paint/WorldUpdate"),
-    ("::ui_script::record_frame_time", "Paint/WorldUpdate"),
-    ("::ui_notices::world_state_ui_timers", "Paint/WorldUpdate"),
+    ("benilla_app::spell::group_relation::", "Net"),
+    ("benilla_app::spell::mods::", "Net"),
+    ("benilla_app::swing_refusal::", "Net"),
+    ("benilla_app::tutorial::", "Net"),
+    ("benilla_app::ui_action::ranks::", "Net"),
+    ("benilla_app::ui_action::track_learned_abilities", "Net"),
+    ("benilla_app::ui_instance::", "Net"),
+    ("benilla_app::ui_items::", "Net"),
+    ("benilla_app::ui_loot::", "Net"),
+    ("benilla_app::ui_party::", "Net"),
+    ("benilla_app::ui_script::lifecycle::", "Net"),
+    ("benilla_app::ui_taxi::", "Net"),
+    ("benilla_app::vehicle::passenger::", "Net"),
+    ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
+    ("benilla_world::terrain_stream::release_world", "Net"),
+    ("benilla_world::view::", "Net"),
+    ("benilla_world::wdl::", "Net"),
+    ("benilla_world::world_map::", "Net"),
+    // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
+    // end, once every handler that reads them ran.
+    ("benilla_app::game_loop::run_idle", "Idle"),
+    ("benilla_app::bindings::clear_binding_edges", "Idle"),
+    ("benilla_app::player::camera::end_world_mouse_edges", "Idle"),
+    // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
+    ("benilla_app::cursor::", "Paint/LayerUpdate"),
+    ("benilla_app::cvars::", "Paint/LayerUpdate"),
+    ("benilla_app::debug_panel::inspect::", "Paint/LayerUpdate"),
+    // A loot close (`0x5896b0`, the lid at `0x58971c`) and the interact target's GameObject legs
+    // (`0x51fdc2`, `0x5130c4`) set a game object's state inside their call (#1793).
+    ("benilla_app::go_anim::arm_closed_go", "Paint/LayerUpdate"),
+    ("benilla_app::go_anim::close_go_lid", "Paint/LayerUpdate"),
     (
-        "::creature_anim::impact::route_swing_impacts",
-        "Paint/WorldUpdate",
+        "benilla_app::go_anim::interaction_anim",
+        "Paint/LayerUpdate",
     ),
     (
-        "::vehicle::shot::send_trajectory_casts",
-        "Paint/WorldUpdate",
+        "benilla_app::screenshot::ask_for_captures",
+        "Paint/LayerUpdate",
     ),
-    ("::vplates::drive_vplates", "Paint/Render"),
-    ("::ui_models::sync_tiles", "Paint/Render"),
-    ("::ui_script::extract::paint_script", "Paint/Render"),
-    ("::ui_pet_doll::sync_pet_booth", "Paint/Render"),
-    ("::ui_companion::sync_companion_booth", "Paint/Render"),
-    ("::ui_char::sync_char_booth", "Paint/Render"),
-    ("::ui_tabard::sync_tabard_booth", "Paint/Render"),
-    ("::ui_dressup::sync_dressup_booth", "Paint/Render"),
-    ("::area::feed_zone_events", "Paint/Render"),
-    ("::cinematic::feed_ui", "Paint/Render"),
-    // The glue pane's scene, read behind the layer update's Lua (`0x495823`) for the render's draw (`0x495410`).
+    ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
+    ("benilla_app::target::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
+    ("benilla_app::ui_movie::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_stable::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
+    // The world update (`0x4fa5f0`), by its steps ([`WorldStep`]).
+    // The passengers' walk (`0x74b130`).
     (
-        "::ui_script::glue_scene::feed_stock_glue_preview",
+        "benilla_app::vehicle::passenger::advance_transits",
+        "World/Passengers",
+    ),
+    // The camera (`0x607b00`) and its projection.
+    (
+        "benilla_app::camera_shake::apply_camera_shake",
+        "World/Camera",
+    ),
+    ("benilla_app::cinematic::", "World/Camera"),
+    ("benilla_app::player::controller::seat", "World/Camera"),
+    ("benilla_app::player::camera_view::", "World/Camera"),
+    ("benilla_app::vehicle::camera::", "World/Camera"),
+    ("benilla_world::view::publish_camera_pose", "World/Camera"),
+    // The sound listener (`0x4c5b20`).
+    (
+        "benilla_app::sound::feed_music_suppression",
+        "World/Listener",
+    ),
+    (
+        "benilla_app::sound::update_audio_listener",
+        "World/Listener",
+    ),
+    // Every visible object's display (`0x4d4b30`), then the effect and missile lists.
+    ("benilla_app::blob_shadow::", "World/Objects"),
+    ("benilla_app::capture::fxview::", "World/Objects"),
+    ("benilla_app::creature_anim::", "World/Objects"),
+    ("benilla_app::entities::", "World/Objects"),
+    // A game object's model-loaded arm (`0x713f50`): its state at `0x714015`, its deferred one-shot
+    // at `0x71407a`, where its model attaches.
+    (
+        "benilla_app::go_anim::arm_loaded_collision",
+        "World/Objects",
+    ),
+    ("benilla_app::go_anim::arm_loaded_go", "World/Objects"),
+    ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
+    ("benilla_app::go_anim::seed_go_state", "World/Objects"),
+    // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
+    ("benilla_app::go_difficulty::", "World/Objects"),
+    ("benilla_app::quest_markers::", "World/Objects"),
+    ("benilla_app::ranged_flex::", "World/Objects"),
+    ("benilla_app::ui_loot::resolve_loot_kneel", "World/Objects"),
+    ("benilla_app::vehicle::", "World/Objects"),
+    ("benilla_app::weapon_trail::", "World/Objects"),
+    // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
+    // interest, the map's prepare and the viewer's locate.
+    ("benilla_app::area_trigger::", "World/Stream"),
+    ("benilla_app::entities::scope_entity_art", "World/Stream"),
+    ("benilla_app::player::world_focus::", "World/Stream"),
+    ("benilla_app::sound::vocal::", "World/Stream"),
+    ("benilla_app::ui_script::record_frame_time", "World/Stream"),
+    ("benilla_world::model_forms::", "World/Stream"),
+    ("benilla_world::terrain_stream::", "World/Stream"),
+    ("benilla_world::wmo_portal::", "World/Stream"),
+    // Its day and night (`0x7816f0`).
+    ("benilla_world::clouds::", "World/DayNight"),
+    ("benilla_world::ffx_glow::sync_gain", "World/DayNight"),
+    ("benilla_world::interior::", "World/DayNight"),
+    ("benilla_world::lighting::", "World/DayNight"),
+    ("benilla_world::sky::", "World/DayNight"),
+    ("benilla_world::skybox::", "World/DayNight"),
+    ("benilla_world::sun::", "World/DayNight"),
+    // Its weather (`0x78d170`).
+    ("benilla_world::weather::", "World/Weather"),
+    // The rest of it: the characters' ambient (`0x782560`), the scene the render draws.
+    ("benilla_app::area::", "World/World"),
+    ("benilla_app::aura_visual::", "World/World"),
+    ("benilla_app::entities::apply_unit_mat_alpha", "World/World"),
+    (
+        "benilla_app::player::camera::apply_self_model_fade",
+        "World/World",
+    ),
+    ("benilla_world::art_scope::", "World/World"),
+    ("benilla_world::assets::", "World/World"),
+    ("benilla_world::card_store::", "World/World"),
+    ("benilla_world::clutter::", "World/World"),
+    ("benilla_world::doodad_anim::", "World/World"),
+    ("benilla_world::entity_shade::", "World/World"),
+    ("benilla_world::ffx_glow::", "World/World"),
+    // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
+    ("benilla_world::liquid::", "World/World"),
+    ("benilla_world::liquid::drift::", "World/World"),
+    ("benilla_world::model_fade::", "World/World"),
+    ("benilla_world::model_render::", "World/World"),
+    ("benilla_world::straddle::", "World/World"),
+    (
+        "benilla_world::terrain_stream::merge::log_blob_vis",
+        "World/World",
+    ),
+    (
+        "benilla_world::terrain_stream::rescatter_clutter",
+        "World/World",
+    ),
+    (
+        "benilla_world::terrain_stream::scope_placement_art",
+        "World/World",
+    ),
+    ("benilla_world::wdl::stream_wdl", "World/World"),
+    ("benilla_world::weather::precip::", "World/World"),
+    // The tail's trajectory update (`0x6fe7e0`), and the world state UI timers (`0x5488f0`).
+    ("benilla_app::vehicle::shot::", "World/Tail"),
+    ("benilla_app::vehicle::targeting::", "World/Tail"),
+    ("benilla_app::ui_notices::", "World/StateTimers"),
+    // The world and UI render (`0x4f8ea0`, `0x495410`), and the instruments that read the frame.
+    ("benilla_app::area::feed_zone_events", "Paint/Render"),
+    ("benilla_app::camera_shake::", "Paint/Render"),
+    ("benilla_app::chat_bubble::", "Paint/Render"),
+    // The cinematic's begin and its edges, in the fade layer's paint after the UI's (`0x5ed429`).
+    ("benilla_app::cinematic::feed_ui", "Paint/Render"),
+    ("benilla_app::cinematic::start_pending", "Paint/Render"),
+    ("benilla_app::combat_log::", "Paint/Render"),
+    ("benilla_app::combat_text::", "Paint/Render"),
+    #[cfg(not(target_os = "macos"))]
+    (
+        "benilla_app::cursor::other::place_software_cursor",
+        "Paint/Render",
+    ),
+    // The macOS cursor's park and set, the frame's last word on the pointer.
+    #[cfg(target_os = "macos")]
+    ("benilla_app::cursor::park_displayed_cursor", "Paint/Render"),
+    #[cfg(target_os = "macos")]
+    ("benilla_app::cursor::macos::", "Paint/Render"),
+    ("benilla_app::death::", "Paint/Render"),
+    ("benilla_app::debug_panel::journal::", "Paint/Render"),
+    // A doodad's keys fire in the scene render's animate (`0x821a20` at `0x79ac13`).
+    ("benilla_app::doodad_events::", "Paint/Render"),
+    ("benilla_app::footprints::", "Paint/Render"),
+    ("benilla_app::game_tip::", "Paint/Render"),
+    // A game object's keys fire in the same animate as a doodad's.
+    ("benilla_app::go_anim::fire_go_anim_events", "Paint/Render"),
+    ("benilla_app::loading_screen::", "Paint/Render"),
+    ("benilla_app::minimap::", "Paint/Render"),
+    ("benilla_app::nameplates::drive_nameplates", "Paint/Render"),
+    ("benilla_app::perf::", "Paint/Render"),
+    // The phase stamps close a span at each slot boundary, between slots, not in one.
+    ("benilla_app::perf::phases::", "Between"),
+    // The dev instruments that read the frame ([`Probe::Read`]) and the capture's scene parts.
+    ("benilla_app::capture::depth_probe::", "Paint/Render"),
+    ("benilla_app::capture::live_shot::", "Paint/Render"),
+    ("benilla_app::capture::phase_probe::", "Paint/Render"),
+    ("benilla_app::capture::pick_probe::", "Paint/Render"),
+    ("benilla_app::capture::pin_scene", "Paint/Render"),
+    ("benilla_app::capture::waterfx::", "Paint/Render"),
+    (
+        "benilla_app::capture::probes::dress_census::",
         "Paint/Render",
     ),
     (
-        "::ui_chat::channels::end_session_channels_on_disconnect",
+        "benilla_app::capture::probes::ground_census::",
         "Paint/Render",
     ),
-    ("::sound::zone::lua_music", "Paint/Render"),
-    ("::sound::interior::resolve_interior", "Paint/Render"),
-    ("::go_anim::close_go_lid", "Paint/Render"),
+    (
+        "benilla_app::capture::probes::lift_census::",
+        "Paint/Render",
+    ),
+    ("benilla_app::capture::probes::live_fps::", "Paint/Render"),
+    (
+        "benilla_app::capture::probes::particle_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::sched_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::trail_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::visual_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::world_census::",
+        "Paint/Render",
+    ),
+    (
+        "benilla_app::capture::probes::act::fire_probe_glue_lua",
+        "Paint/LayerUpdate",
+    ),
+    // The capture's stand-ins for the server, in the poll.
+    ("benilla_app::capture::glue_create::", "Net"),
+    ("benilla_app::capture::realm_list::", "Net"),
+    ("benilla_app::capture::subject::", "Net"),
+    ("benilla_app::pipe_warm::", "Paint/Render"),
+    ("benilla_app::player::setup::", "Paint/Render"),
+    ("benilla_app::portrait::", "Paint/Render"),
+    ("benilla_app::preflight::", "Paint/Render"),
+    ("benilla_app::raid_marks::", "Paint/Render"),
+    ("benilla_app::sound::", "Paint/Render"),
+    ("benilla_app::ui_char::", "Paint/Render"),
+    ("benilla_app::ui_chat::channels::", "Paint/Render"),
+    ("benilla_app::ui_companion::", "Paint/Render"),
+    ("benilla_app::ui_dressup::", "Paint/Render"),
+    ("benilla_app::ui_gamma::", "Paint/Render"),
+    ("benilla_app::ui_models::", "Paint/Render"),
+    ("benilla_app::ui_pass::", "Paint/Render"),
+    ("benilla_app::ui_pet_doll::", "Paint/Render"),
+    (
+        "benilla_app::ui_script::extract::paint_script",
+        "Paint/Render",
+    ),
+    ("benilla_app::ui_script::glue_scene::", "Paint/Render"),
+    // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
+    // (`0x4dacd1`), whose move is #1787.
+    ("benilla_app::login::", "Paint/Render"),
+    ("benilla_app::ui_session::", "Paint/Render"),
+    ("benilla_app::ui_tabard::", "Paint/Render"),
+    ("benilla_app::ui_text::", "Paint/Render"),
+    ("benilla_app::ui_title::", "Paint/Render"),
+    ("benilla_app::vplates::", "Paint/Render"),
+    ("benilla_app::world_backdrop::", "Paint/Render"),
+    (
+        "benilla_world::assets::release_unshown_sprites",
+        "Paint/Render",
+    ),
+    ("benilla_world::rig_palette::", "Paint/Render"),
+    ("benilla_world::static_gx::", "Paint/Render"),
+    ("benilla_world::water_fx::", "Paint/Render"),
+    // Engine systems: another crate's system takes no set from outside its plugin, so these run
+    // in `Update` unslotted. None is 12340 work.
+    // the physics crate's collider set-up, which benilla's collision does not use.
+    ("avian3d::", "Engine"),
+    // the terminal's Ctrl-C exit flag.
+    ("bevy_app::", "Engine"),
+    // the order-independent transparency's MSAA check.
+    ("bevy_core_pipeline::", "Engine"),
+    // the atmosphere probes' components.
+    ("bevy_pbr::", "Engine"),
+    // the screenshot triggers, which the render world takes.
+    ("bevy_render::", "Engine"),
+    // the tilemap chunks' indices.
+    ("bevy_sprite_render::", "Engine"),
+    // the window's close request.
+    ("bevy_window::", "Engine"),
+];
+
+/// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
+/// every `Update` step, its world update and render around Bevy's transform and visibility passes.
+const POST_CENSUS: &[(&str, &str)] = &[
+    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation, pose, fade and tilt,
+    // the cards and effects on its joints; the world at the camera (`0x7831a0`): the doodads, the
+    // cull, the camera-anchored sky.
+    ("benilla_app::aura_visual::", "Post/WorldUpdate"),
+    ("benilla_app::bowstring::", "Post/WorldUpdate"),
+    ("benilla_app::creature_anim::", "Post/WorldUpdate"),
+    ("benilla_app::entities::", "Post/WorldUpdate"),
+    ("benilla_app::fishing_line::", "Post/WorldUpdate"),
+    ("benilla_app::quest_markers::", "Post/WorldUpdate"),
+    ("benilla_app::target::highlight::", "Post/WorldUpdate"),
+    ("benilla_app::weapon_trail::", "Post/WorldUpdate"),
+    ("benilla_world::billboard::", "Post/WorldUpdate"),
+    ("benilla_world::clouds::", "Post/WorldUpdate"),
+    ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
+    ("benilla_world::exterior_cull::", "Post/WorldUpdate"),
+    ("benilla_world::ground_fx::", "Post/WorldUpdate"),
+    ("benilla_world::liquid::", "Post/WorldUpdate"),
+    ("benilla_world::model_fade::", "Post/WorldUpdate"),
+    ("benilla_world::model_render::", "Post/WorldUpdate"),
+    ("benilla_world::particles::", "Post/WorldUpdate"),
+    ("benilla_world::ribbons::", "Post/WorldUpdate"),
+    ("benilla_world::rig_anim::", "Post/WorldUpdate"),
+    ("benilla_world::sky::", "Post/WorldUpdate"),
+    ("benilla_world::skybox::", "Post/WorldUpdate"),
+    ("benilla_world::sun::", "Post/WorldUpdate"),
+    // The shadow's light aimed along the sun (`0x7816f0`), and Bevy's text marks, both ahead of
+    // the transform pass.
+    (
+        "benilla_world::ext_shadow::sync_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::mute_blended_parts",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::mute_world_casters",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::aim_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    ("benilla_app::text_reshape::", "Post/WorldUpdate"),
+    // The world and UI render (`0x4f8ea0`, `0x495410`): the effect streams, the plates and marks,
+    // the shadow, the lights, the static pass, the fading screen, and the instruments that read it.
+    ("benilla_app::blob_shadow::", "Post/Render"),
+    ("benilla_app::debug_panel::", "Post/Render"),
+    ("benilla_app::footprints::", "Post/Render"),
+    ("benilla_app::nameplates::", "Post/Render"),
+    ("benilla_app::perf::", "Post/Render"),
+    (
+        "benilla_app::perf::census::transform_census",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_app::perf::census::transform_census_by_archetype",
+        "Post/WorldUpdate",
+    ),
+    ("benilla_app::capture::depth_probe::", "Post/Render"),
+    (
+        "benilla_app::capture::probes::sched_census::",
+        "Post/Render",
+    ),
+    ("benilla_app::pipe_warm::", "Post/Render"),
+    ("benilla_app::raid_marks::", "Post/Render"),
+    ("benilla_app::screen_fade::", "Post/Render"),
+    ("benilla_app::target::", "Post/Render"),
+    ("benilla_app::vehicle::", "Post/Render"),
+    ("benilla_assets::", "Post/Render"),
+    ("benilla_world::ext_shadow::", "Post/Render"),
+    ("benilla_world::far_wall::", "Post/Render"),
+    ("benilla_world::lighting::", "Post/Render"),
+    ("benilla_world::liquid::drift::", "Post/Render"),
+    ("benilla_world::rig_palette::", "Post/Render"),
+    ("benilla_world::rig_rider::", "Post/Render"),
+    ("benilla_world::static_gx::", "Post/Render"),
+    ("benilla_world::straddle::", "Post/Render"),
+    ("benilla_world::water_fx::", "Post/Render"),
+    ("benilla_world::weather::", "Post/Render"),
+    ("benilla_world::zfill::", "Post/Render"),
+    // Engine systems: transform propagation, visibility, animation, UI layout and the render's
+    // extraction prep, all of it Bevy's or another crate's.
+    ("bevy_animation::", "Engine"),
+    ("bevy_app::", "Engine"),
+    ("bevy_asset::", "Engine"),
+    ("bevy_camera::", "Engine"),
+    ("bevy_core_pipeline::", "Engine"),
+    ("bevy_egui::", "Engine"),
+    ("bevy_gizmos::", "Engine"),
+    ("bevy_light::", "Engine"),
+    ("bevy_mesh::", "Engine"),
+    ("bevy_pbr::", "Engine"),
+    ("bevy_render::", "Engine"),
+    ("bevy_sprite::", "Engine"),
+    ("bevy_sprite_render::", "Engine"),
+    ("bevy_text::", "Engine"),
+    ("bevy_transform::", "Engine"),
+    ("bevy_ui::", "Engine"),
 ];
 
 /// The idle handlers' work, by a suffix of each system's name.
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
+    ("::transport::tick_transports", IdleHandler::Movement),
+    ("::transport::stamp_ride_frames", IdleHandler::Movement),
+    (
+        "::player::embody::maintain_embodiment",
+        IdleHandler::Movement,
+    ),
+    (
+        "::player::view_subject::publish_view_subject",
+        IdleHandler::Movement,
+    ),
+    ("::player::controller::control", IdleHandler::Movement),
+    (
+        "::go_anim::publish_ghost_door_exclusions",
+        IdleHandler::Movement,
+    ),
+    ("::player::follow::steer_follow", IdleHandler::WorldFrame),
+    (
+        "::player::approach::steer_approach",
+        IdleHandler::WorldFrame,
+    ),
     ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
     ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
     (
@@ -296,25 +714,76 @@ const WORLD_FRAME_WORK: &[&str] = &[
     "::ui_mail::update_pending_mail",
 ];
 
-/// Each listed system's slot, or what is wrong with it.
-fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
+/// The census row that takes `name`: the longest that matches it.
+fn census_row(rows: &[(&str, &str)], name: &str) -> Option<usize> {
+    let name = name.split('<').next().unwrap_or(name);
     rows.iter()
-        .filter_map(|(suffix, want)| {
-            let hits: Vec<&NodeId> = f
-                .names
-                .iter()
-                .filter(|(n, name)| matches!(n, NodeId::System(_)) && name.ends_with(suffix))
-                .map(|(n, _)| n)
-                .collect();
-            match hits.as_slice() {
-                [one] => match f.slot.get(one) {
-                    Some(got) if got == want => None,
-                    got => Some(format!("{suffix}: in {got:?}, the census says {want}")),
-                },
-                _ => Some(format!("{suffix}: {} systems by that name", hits.len())),
+        .enumerate()
+        .filter(|(_, (path, _))| {
+            if path.ends_with("::") {
+                name.starts_with(path)
+            } else {
+                name == *path
             }
         })
+        .max_by_key(|(_, (path, _))| path.len())
+        .map(|(i, _)| i)
+}
+
+/// What is wrong with `f`'s systems against the census: a system no row takes, one out of its
+/// row's slot, a benilla system in no slot, and a row no system takes.
+fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
+    let mut taken = vec![false; rows.len()];
+    let mut bad = Vec::new();
+    for key in &f.order {
+        let node = NodeId::System(*key);
+        let name = &f.names[&node];
+        let got = f.slot.get(&node).copied();
+        let Some(i) = census_row(rows, name) else {
+            bad.push(format!("{name}: no census row (in {got:?})"));
+            continue;
+        };
+        taken[i] = true;
+        let want = rows[i].1;
+        if want == "Between" {
+            if let Some(got) = got {
+                bad.push(format!("{name}: in {got}, the census says between slots"));
+            }
+        } else if name.starts_with("benilla") && got.is_none() {
+            bad.push(format!("{name}: a benilla system in no slot"));
+        } else if got.unwrap_or("Engine") != want {
+            bad.push(format!("{name}: in {got:?}, the census says {want}"));
+        }
+    }
+    for (i, (path, _)) in rows.iter().enumerate() {
+        if !taken[i] {
+            bad.push(format!("{path}: a census row no system takes"));
+        }
+    }
+    bad.sort();
+    bad
+}
+
+/// The census of the client's frame `f`: the player build compiles the instruments out, so only the
+/// dev build holds a system for every row.
+fn live_census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
+    census(f, rows)
+        .into_iter()
+        .filter(|e| {
+            crate::run_mode::dev_affordances() || !e.ends_with("a census row no system takes")
+        })
         .collect()
+}
+
+/// The client the census reads: the game with the instruments `main` adds to every dev build, and
+/// every probe and counter their variables switch on.
+fn census_client() -> App {
+    crate::game_plugins::schedule_tests::headless_client_with(|app| {
+        app.add_plugins(crate::dev::DevToolsPlugin)
+            .add_plugins(crate::perf::FpsJournalPlugin)
+            .add_plugins(crate::perf::EveryCounterPlugin)
+            .add_plugins(crate::dev::EveryProbePlugin);
+    })
 }
 
 /// Does the build carry type names (`bevy/debug`, with the `dev` feature)?
@@ -322,15 +791,40 @@ fn named(f: &Frame) -> bool {
     f.names.values().any(|n| n.contains("::"))
 }
 
+/// A system or set placed in a slot and again in one of that slot's own children is a redundant
+/// edge: the slot is declared once, by the innermost set.
+#[test]
+fn no_system_is_put_in_a_slot_it_already_sits_in() {
+    use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings, ScheduleBuildWarning};
+    let mut app = census_client();
+    for label in [Update.intern(), PostUpdate.intern()] {
+        let redundant = app.world_mut().schedule_scope(label, |world, schedule| {
+            schedule.set_build_settings(ScheduleBuildSettings {
+                hierarchy_detection: LogLevel::Warn,
+                ..default()
+            });
+            schedule.initialize(world).expect("the schedule builds");
+            schedule
+                .warnings()
+                .iter()
+                .filter(|w| matches!(w, ScheduleBuildWarning::HierarchyRedundancy(_)))
+                .map(|w| format!("{w:?}"))
+                .collect::<Vec<_>>()
+        });
+        assert!(redundant.is_empty(), "{label:?}: {redundant:?}");
+    }
+}
+
 #[test]
 fn no_order_crosses_a_slot_outside_the_loop_page() {
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let mut app = census_client();
     let f = frame(&mut app, Update);
     if !named(&f) {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let bad = cross_slot_orders(&f);
+    let mut bad = cross_slot_orders(&f);
+    bad.extend(cross_slot_orders(&frame(&mut app, PostUpdate)));
     assert!(
         bad.is_empty(),
         "{} orders cross a slot outside `game_loop.rs`; order inside the slot, or move the system \
@@ -341,15 +835,30 @@ fn no_order_crosses_a_slot_outside_the_loop_page() {
 }
 
 #[test]
-fn every_listed_system_is_in_its_slot() {
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
+fn every_system_is_in_its_slot() {
+    let mut app = census_client();
     let f = frame(&mut app, Update);
     if !named(&f) {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let bad = census(&f, SLOTTED);
-    assert!(bad.is_empty(), "the slot census:\n  {}", bad.join("\n  "));
+    let bad = live_census(&f, CENSUS);
+    assert!(
+        bad.is_empty(),
+        "the slot census, {} wrong; give each system the slot whose work it does, and its row:\n  {}",
+        bad.len(),
+        bad.join("\n  ")
+    );
+    // `PostUpdate`, the paint's engine half: every benilla system in its step, the engine's in none.
+    let post = frame(&mut app, PostUpdate);
+    let bad = live_census(&post, POST_CENSUS);
+    assert!(
+        bad.is_empty(),
+        "the PostUpdate census, {} wrong; give each system the step whose work it does, and its \
+         row:\n  {}",
+        bad.len(),
+        bad.join("\n  ")
+    );
     let world_frame = frame(&mut app, WorldFrameWork);
     for suffix in WORLD_FRAME_WORK {
         assert!(
@@ -373,6 +882,259 @@ fn every_listed_system_is_in_its_slot() {
             "{suffix} runs in {handler:?}'s idle work"
         );
     }
+}
+
+/// The world update runs in `0x4fa5f0`'s call order ([`WorldStep`]), after the frame's `OnUpdate`
+/// pass: the passengers' walk (`0x4fa7ae`), the camera (`0x4fa7bc`), the listener (`0x4fa98e`),
+/// the objects' display (`0x4faa74`), then the world's update at the camera (`0x4faadf`): its
+/// stream (`0x783209`-`0x783381`), its day and night (`0x783394`), its weather (`0x7833f5`) and the
+/// rest; the trajectory update (`0x4fabb2`) and the world state UI timers last (`0x4fabbc`).
+#[test]
+fn the_world_update_runs_in_its_call_order() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    // Each step's systems, in the step's order; inside a step the plugin orders its own.
+    let steps: [&[&str]; 11] = [
+        &["benilla_app::ui_script::extract::tick_script"],
+        &["benilla_app::vehicle::passenger::advance_transits"],
+        &[
+            "benilla_app::vehicle::camera::feed_vehicle_camera",
+            "benilla_app::player::controller::seat",
+            "benilla_app::cinematic::drive",
+        ],
+        &["benilla_app::sound::update_audio_listener"],
+        &[
+            "benilla_app::entities::evict_display_caches",
+            "benilla_app::creature_anim::driver::drive_animations",
+            "benilla_app::entities::update_display_models",
+            "benilla_app::entities::attach::attach_entity_visuals",
+            "benilla_app::entities::mount::reseat_mounts",
+        ],
+        &[
+            "benilla_app::ui_script::record_frame_time",
+            "benilla_world::terrain_stream::stream_terrain",
+            "benilla_world::terrain_stream::queries::update_current_area",
+            "benilla_world::wmo_portal::compute_wmo_pvs",
+        ],
+        &[
+            "benilla_world::lighting::resolve::update_time_lighting",
+            "benilla_world::interior::classify_entity_interior",
+            "benilla_world::skybox::resolve_camera_skybox",
+            "benilla_world::sky::update_sky_colors",
+            "benilla_world::sky::apply_sky_visibility",
+        ],
+        &["benilla_world::weather::weather_tick"],
+        &[
+            "benilla_app::area::follow_character_ambient",
+            "benilla_world::model_render::visibility::apply_model_visibility",
+            "benilla_world::art_scope::track_art_scope",
+            "benilla_app::entities::apply_unit_mat_alpha",
+        ],
+        &["benilla_app::vehicle::shot::send_trajectory_casts"],
+        &["benilla_app::ui_notices::world_state_ui_timers"],
+    ];
+    let spans: Vec<(usize, usize)> = steps
+        .iter()
+        .map(|step| {
+            let at: Vec<usize> = step.iter().map(|s| at(s)).collect();
+            (*at.iter().min().unwrap(), *at.iter().max().unwrap())
+        })
+        .collect();
+    assert!(
+        spans.windows(2).all(|w| w[0].1 < w[1].0),
+        "the world update runs in its call order: {:?}",
+        steps.iter().zip(&spans).collect::<Vec<_>>()
+    );
+}
+
+/// A part the objects' display attaches takes its interior light in the same frame: 12340's day
+/// and night (`0x7816f0` at `0x783394`) runs inside the world's update (`0x7831a0` at `0x4faadf`),
+/// after every object's display (`0x4d4b30` at `0x4faa74`), so the light the render draws a new
+/// model with is the frame's own.
+#[test]
+fn a_part_attached_this_frame_takes_this_frames_interior_light() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let classify = at("benilla_world::interior::classify_entity_interior");
+    for display in [
+        "benilla_app::entities::attach::attach_entity_visuals",
+        "benilla_app::entities::equipment::spawn::attach_held_items",
+        "benilla_app::entities::spell_fx::attach_spell_fx",
+    ] {
+        assert!(at(display) < classify, "{display} runs ahead of the light");
+    }
+}
+
+/// The viewer's liquid is decided at the scene render's head (`0x790920` at `0x79a888`, inside
+/// `0x79a870`), which runs after the world update: the update's readers take the last render's
+/// (`0x780620`; day and night at `0x7f17ce` and `0x7f3245`, the particulate at `0x7833dc`, the
+/// screen pass at `0x4f87fb`), and the render's water interleave this one's (`0x4f915b`).
+#[test]
+fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_readers() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let verdict = at("benilla_world::liquid::query::detect_submersion");
+    for reader in [
+        "benilla_world::lighting::resolve::update_time_lighting",
+        "benilla_world::skybox::resolve_camera_skybox",
+        "benilla_world::sky::apply_sky_visibility",
+        "benilla_world::clouds::layer::apply_cloud_visibility",
+        "benilla_world::sun::apply_celestial_visibility",
+        "benilla_world::liquid::drift::simulate_drift",
+        "benilla_world::ffx_glow::sync_haze",
+    ] {
+        assert!(at(reader) < verdict, "{reader} reads the last render's");
+    }
+    for reader in [
+        "benilla_world::model_render::classify_water_side",
+        "benilla_world::straddle::band_instances",
+        // The particulate's dispatch is the verdict's own (`0x79b8e0` at `0x790a35`).
+        "benilla_world::liquid::drift::configure_drift",
+    ] {
+        assert!(at(reader) > verdict, "{reader} reads this render's");
+    }
+}
+
+/// A game object's state field lands in the values update's handler (`0x711050`), which runs the
+/// state change (`0x70d690` at `0x7110a4`): the sequence (`0x70d510` -> `0x70d1e0`) and a door's
+/// solid bit (`0x70d8d0` -> `0x70d510` at `0x70d8da`) change in the network poll, ahead of the
+/// movement idle (`0x6f1490`) whose mover reads the door set.
+#[test]
+fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let idle = at("benilla_app::game_loop::run_idle");
+    for system in [
+        "benilla_app::go_anim::sync_wire_go_state",
+        "benilla_app::go_anim::drive_go_anim",
+        "benilla_app::go_anim::drive_go_collision",
+    ] {
+        assert!(
+            at(system) < idle,
+            "{system} runs after the movement idle that reads its door"
+        );
+        let key = f.order[at(system)];
+        assert_eq!(
+            f.slot.get(&NodeId::System(key)).copied(),
+            Some("Net"),
+            "{system} is the poll's"
+        );
+    }
+}
+
+/// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
+/// (`0x70fcd0` -> `0x70d600`, a door's state set `0x70d8d0` writing it at `0x70d8ec`), so a door
+/// that loads open is passable for every collider trace after the objects' display that attached
+/// it, in the same frame.
+#[test]
+fn a_door_loaded_open_is_passable_from_the_objects_display_that_attached_it() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let arm = at("benilla_app::go_anim::arm_loaded_collision");
+    assert!(
+        at("benilla_app::entities::attach::attach_entity_visuals") < arm,
+        "the collision arm reads the collider the attach inserted"
+    );
+    assert_eq!(
+        f.slot.get(&NodeId::System(f.order[arm])).copied(),
+        Some("World/Objects"),
+        "the collision arm is the model load's"
+    );
+    let later = [
+        "World/Stream",
+        "World/DayNight",
+        "World/Weather",
+        "World/World",
+        "World/Tail",
+        "World/StateTimers",
+    ];
+    for (i, key) in f.order.iter().enumerate() {
+        let Some(slot) = f.slot.get(&NodeId::System(*key)) else {
+            continue;
+        };
+        if later.contains(slot) {
+            assert!(
+                arm < i,
+                "{} in {slot} runs before the collision arm",
+                f.names[&NodeId::System(*key)]
+            );
+        }
+    }
+}
+
+/// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
+/// (`0x5ed120` at `0x5ed429`), whose layer (z 10.0, `0x5ed53e`) the paint (`0x4a8720`) draws after the
+/// UI's (z 1.0, `0x495f97`): after the frame's `OnUpdate`, the camera and the UI render, and its
+/// `CINEMATIC_START` (`0x527fec`) behind the begin, in the same frame.
+#[test]
+fn a_cinematic_begins_in_the_fade_layers_paint_after_the_ui_render() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let begin = at("benilla_app::cinematic::start_pending");
+    assert!(begin > at("benilla_app::ui_script::extract::tick_script"));
+    assert!(begin > at("benilla_app::cinematic::drive"));
+    assert!(begin > at("benilla_app::ui_script::extract::paint_script"));
+    assert!(begin < at("benilla_app::cinematic::feed_ui"));
 }
 
 /// The world frame's own update runs in its order inside [`WorldFrameWork`], and only there: no
@@ -525,7 +1287,7 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
     let mut app = fixture_app(|app| {
         app.configure_sets(
             Update,
-            (Early.in_set(GameLoop::Net), Late.in_set(IdleStep::Movement)),
+            (Early.in_set(GameLoop::Net), Late.in_set(GameLoop::Idle)),
         )
         .configure_sets(Update, Early.before(Late))
         .add_systems(Update, (fixture_a.in_set(Early), fixture_b.in_set(Late)));
@@ -545,7 +1307,21 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
     let mut app = fixture_app(|app| {
         app.add_systems(
             Update,
-            (fixture_a, fixture_b.after(fixture_a)).in_set(PaintStep::WorldUpdate),
+            (fixture_a, fixture_b.after(fixture_a)).in_set(PaintStep::Render),
+        );
+    });
+    assert_eq!(
+        cross_slot_orders(&frame(&mut app, Update)),
+        Vec::<String>::new()
+    );
+    // Inside the world update, an order across its steps that the chain holds.
+    let mut app = fixture_app(|app| {
+        app.add_systems(
+            Update,
+            (
+                fixture_a.in_set(WorldStep::Objects),
+                fixture_b.in_set(WorldStep::World).after(fixture_a),
+            ),
         );
     });
     assert_eq!(
@@ -554,19 +1330,118 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
     );
 }
 
+/// Every system in the world update sits in one of its steps ([`WorldStep`]), never in the update
+/// alone, where it would float against `0x4fa5f0`'s call order; the census names the step.
 #[test]
-fn the_census_fails_a_listed_system_out_of_its_slot() {
+fn a_world_update_system_sits_in_one_of_its_steps() {
     let mut app = fixture_app(|app| {
-        app.add_systems(Update, fixture_a.in_set(GameLoop::Net));
+        app.add_systems(Update, fixture_a.in_set(PaintStep::WorldUpdate));
+    });
+    let bad = cross_slot_orders(&frame(&mut app, Update));
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert!(bad[0].contains("fixture_a: in a parent slot"), "{bad:?}");
+    let mut app = fixture_app(|app| {
+        app.add_systems(Update, fixture_a.in_set(WorldStep::Objects));
     });
     let f = frame(&mut app, Update);
-    assert!(census(&f, &[("::fixture_a", "Net")]).is_empty());
-    assert_eq!(census(&f, &[("::fixture_a", "Input")]).len(), 1);
-    assert_eq!(
-        census(&f, &[("::fixture_b", "Input")]).len(),
-        1,
-        "an unscheduled row fails"
+    assert_eq!(cross_slot_orders(&f), Vec::<String>::new());
+    let a = "benilla_app::game_loop::tests::fixture_a";
+    let ours = |rows: &[(&str, &str)]| {
+        census(&f, rows)
+            .into_iter()
+            .filter(|e| e.contains("::tests::"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ours(&[(a, "World/Objects")]), Vec::<String>::new());
+    assert_eq!(ours(&[(a, "World/World")]).len(), 1);
+}
+
+/// Every system of the UI idle's work sits in one of its two steps ([`UiIdleStep`]), so a reload
+/// ends the call ahead of all the rest.
+#[test]
+fn the_ui_idles_systems_sit_in_its_steps() {
+    let mut app = census_client();
+    let loose = outside_steps(
+        &mut app,
+        IdleWork(IdleHandler::Ui),
+        &[UiIdleStep::Reload.intern(), UiIdleStep::Rest.intern()],
     );
+    assert!(loose.is_empty(), "outside the UI idle's steps: {loose:?}");
+    let mut app = fixture_app(|app| {
+        app.add_systems(IdleWork(IdleHandler::Ui), fixture_a);
+    });
+    let loose = outside_steps(
+        &mut app,
+        IdleWork(IdleHandler::Ui),
+        &[UiIdleStep::Reload.intern(), UiIdleStep::Rest.intern()],
+    );
+    assert_eq!(loose.len(), 1, "{loose:?}");
+}
+
+/// The systems of `label` that sit in none, or more than one, of `steps`.
+fn outside_steps(
+    app: &mut App,
+    label: impl ScheduleLabel,
+    steps: &[InternedSystemSet],
+) -> Vec<String> {
+    let graph = app
+        .get_schedule(label)
+        .expect("the schedule exists")
+        .graph();
+    let step_nodes: Vec<NodeId> = steps
+        .iter()
+        .filter_map(|s| graph.system_sets.get_key(*s).map(NodeId::Set))
+        .collect();
+    let hierarchy = graph.hierarchy().graph();
+    let mut out = Vec::new();
+    for (key, system, _) in graph.systems.iter() {
+        let mut stack = vec![NodeId::System(key)];
+        let mut seen = BTreeSet::new();
+        let mut found = 0;
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            if step_nodes.contains(&n) {
+                found += 1;
+            }
+            stack.extend(hierarchy.neighbors_directed(n, Direction::Incoming));
+        }
+        if found != 1 {
+            out.push(format!("{} in {found} steps", system.name()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_census_fails_a_system_out_of_its_slot_or_in_none() {
+    let mut app = fixture_app(|app| {
+        app.add_systems(Update, fixture_a.in_set(GameLoop::Net));
+        app.add_systems(Update, fixture_b);
+    });
+    let f = frame(&mut app, Update);
+    let a = "benilla_app::game_loop::tests::fixture_a";
+    let b = "benilla_app::game_loop::tests::fixture_b";
+    let ours = |rows: &[(&str, &str)]| {
+        census(&f, rows)
+            .into_iter()
+            .filter(|e| e.contains("::tests::") || e.contains("::gone::"))
+            .collect::<Vec<_>>()
+    };
+    let module = ("benilla_app::game_loop::tests::", "Net");
+    // The fixture in no slot fails, whatever its row says.
+    assert_eq!(ours(&[module]).len(), 1, "{:?}", ours(&[module]));
+    assert_eq!(ours(&[module, (b, "Engine")]).len(), 1);
+    // Out of its row's slot fails: the longest row wins over the module's.
+    assert_eq!(ours(&[module, (a, "Input")]).len(), 2);
+    // A row no system takes fails.
+    assert_eq!(ours(&[module, ("benilla_app::gone::", "Net")]).len(), 2);
+    // A system no row takes fails.
+    assert_eq!(ours(&[(a, "Net")]).len(), 1);
+    // A row that puts a system between slots takes one in no slot and fails one in a slot.
+    assert_eq!(ours(&[module, (b, "Between")]).len(), 0);
+    assert_eq!(ours(&[(a, "Between"), (b, "Between")]).len(), 1);
 }
 
 /// Only this file puts a set into a slot or orders the slots: no other source names them in a
@@ -594,6 +1469,24 @@ fn only_the_loop_page_configures_the_slots() {
     assert!(configures_a_slot(
         "app.configure_sets(\n    Update,\n    (A, B).chain().in_set(crate::game_loop::PaintStep::Render),\n);"
     ));
+    assert!(configures_a_slot(
+        "app.configure_sets(PostUpdate, MySet.in_set(PostPaint::Render));"
+    ));
+    assert!(configures_a_slot(
+        "app.configure_sets(Update, MySet.in_set(WorldStep::Objects));"
+    ));
+    assert!(configures_a_slot(
+        "app.configure_sets(Update, WorldStep::Camera.before(MySet));"
+    ));
+    assert!(configures_a_slot(
+        "app.configure_sets(Update, MySet.in_set(Probe::Act));"
+    ));
+    assert!(configures_a_slot(
+        "app.configure_sets(IdleWork(IdleHandler::Ui), MySet.in_set(UiIdleStep::Rest));"
+    ));
+    assert!(configures_a_slot(
+        "app.configure_sets(IdleWork(IdleHandler::Client), (A, B).chain());"
+    ));
     assert!(!configures_a_slot(
         "app.add_systems(Update, x.in_set(GameLoop::Net));"
     ));
@@ -614,33 +1507,55 @@ fn configures_a_slot(text: &str) -> bool {
                 depth > 0
             })
             .collect();
-        ["GameLoop::", "IdleStep::", "PaintStep::"]
-            .iter()
-            .any(|s| call.contains(s))
+        [
+            "GameLoop::",
+            "PaintStep::",
+            "WorldStep::",
+            "PostPaint::",
+            "Probe::",
+            "UiIdleStep::",
+            "IdleWork(",
+        ]
+        .iter()
+        .any(|s| call.contains(s))
     })
 }
 
 #[test]
 fn a_new_entry_runs_ahead_of_equal_priorities() {
-    use IdleHandler::{AutoCombat, Client, Glue, Ui};
+    use IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
     let mut list = IdleList::default();
     // The glue init at process start (`0x4dbb27`).
     list.register(Glue);
-    // A fresh login: the UI init registers the UI idle, then the world entry the client idle
-    // (`0x4055f6` before `0x40566e`), both in front of the glue idle.
+    // A fresh login: FrameXML makes the world frame (-1000.0, `0x4fae91`) and the UI init registers
+    // the UI idle, then the movement init (2.0, `0x4015d3`) and the world entry the client idle
+    // (`0x4055f6` before `0x40566e`); each 0.0 in front of the glue idle, the movement ahead of
+    // them all and the world frame's behind.
+    list.register(WorldFrame);
     list.register(Ui);
+    list.register(Movement);
     list.register(Client);
-    assert_eq!(list.order(), [Client, Ui, Glue]);
-    // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`).
+    assert_eq!(list.order(), [Movement, Client, Ui, Glue, WorldFrame]);
+    // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`), the world
+    // frame going and made again with it.
     list.unregister(Ui);
+    list.unregister(WorldFrame);
+    list.register(WorldFrame);
     list.register(Ui);
-    assert_eq!(list.order(), [Ui, Client, Glue]);
-    // The auto-ranged combat-mode enter: auto-combat runs first while it exists (`0x6e4b3a`,
-    // `0x6e16e5`).
+    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    // The auto-ranged combat-mode enter: auto-combat runs first among the 0.0 group while it
+    // exists (`0x6e4b3a`, `0x6e16e5`), never ahead of the movement.
     list.register(AutoCombat);
-    assert_eq!(list.order(), [AutoCombat, Ui, Client, Glue]);
+    assert_eq!(
+        list.order(),
+        [Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
+    );
     list.unregister(AutoCombat);
-    assert_eq!(list.order(), [Ui, Client, Glue]);
+    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`).
+    list.unregister(Client);
+    list.unregister(Movement);
+    assert_eq!(list.order(), [Ui, Glue, WorldFrame]);
 }
 
 #[derive(Resource, Default)]
@@ -742,7 +1657,7 @@ fn frame_map() {
     let Some(path) = std::env::var_os("BENILLA_FRAME_MAP") else {
         return;
     };
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let mut app = census_client();
     let f = frame(&mut app, Update);
     let short = |name: &str| {
         name.strip_prefix("benilla_app::")
@@ -763,8 +1678,10 @@ fn frame_map() {
         )
     };
     let mut out = String::new();
-    let mut unslotted = Vec::new();
     for (slot, _) in slots() {
+        if slot.starts_with("Post/") {
+            continue;
+        }
         out.push_str(&format!("### {slot}\n\n"));
         let mut any = false;
         for key in &f.order {
@@ -780,7 +1697,7 @@ fn frame_map() {
         if !any {
             out.push_str("- (no system)\n");
         }
-        if slot == "Idle/Handlers" {
+        if slot == "Idle" {
             for handler in IdleHandler::ALL {
                 let w = frame(&mut app, IdleWork(handler));
                 let work: Vec<String> = w
@@ -800,10 +1717,14 @@ fn frame_map() {
             let mut list = IdleList::default();
             list.register(IdleHandler::Glue);
             out.push_str(&format!("  - at process start: {:?}\n", list.order()));
+            list.register(IdleHandler::WorldFrame);
             list.register(IdleHandler::Ui);
+            list.register(IdleHandler::Movement);
             list.register(IdleHandler::Client);
             out.push_str(&format!("  - after a fresh login: {:?}\n", list.order()));
             list.unregister(IdleHandler::Ui);
+            list.unregister(IdleHandler::WorldFrame);
+            list.register(IdleHandler::WorldFrame);
             list.register(IdleHandler::Ui);
             out.push_str(&format!("  - after a `/reload`: {:?}\n", list.order()));
             list.register(IdleHandler::AutoCombat);
@@ -814,21 +1735,40 @@ fn frame_map() {
         }
         out.push('\n');
     }
+    let mut engine = Vec::new();
     for key in &f.order {
         let node = NodeId::System(*key);
         if !f.slot.contains_key(&node) {
-            unslotted.push(short(&f.names[&node]));
+            engine.push(short(&f.names[&node]));
         }
     }
-    unslotted.sort();
+    engine.sort();
     out.push_str(&format!(
-        "### Not slotted yet ({}, #1368's bulk slotting)\n\n{}\n",
-        unslotted.len(),
-        unslotted
+        "### Engine, in no slot ({})
+
+{}
+
+",
+        engine.len(),
+        engine
             .iter()
             .map(|n| format!("`{n}`"))
             .collect::<Vec<_>>()
             .join(", ")
     ));
+    let post = frame(&mut app, PostUpdate);
+    for (slot, _) in slots().into_iter().filter(|(s, _)| s.starts_with("Post/")) {
+        let ours: Vec<String> = post
+            .order
+            .iter()
+            .filter(|k| post.slot.get(&NodeId::System(**k)) == Some(&slot))
+            .map(|k| format!("`{}`", short(&post.names[&NodeId::System(*k)])))
+            .collect();
+        out.push_str(&format!(
+            "### PostUpdate, {slot}, after every `Update` step ({} systems)\n\n{}\n\n",
+            ours.len(),
+            ours.join(", ")
+        ));
+    }
     std::fs::write(path, out).expect("the frame map is written");
 }

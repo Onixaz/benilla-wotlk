@@ -50,7 +50,7 @@ pub(crate) struct ProbeBankPlugin;
 impl Plugin for ProbeBankPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BankProbe>()
-            .add_systems(Update, bank_probe);
+            .add_systems(Update, bank_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

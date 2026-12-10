@@ -62,21 +62,28 @@ impl Plugin for TrainPlugin {
             path,
             chunk,
             ..default()
-        })
-        // The file runs once, so in the game VM: the boot VM a world entry starts under has no
-        // frames to run it in.
-        .add_systems(
-            Update,
-            (drive.run_if(crate::ui_script::ingame_ui_up), keep_on_top),
-        )
-        .add_systems(
-            PreUpdate,
-            press_keys
-                .after(bevy::input::InputSystems)
-                // After the loading cover empties every button plane, so the press survives.
-                .after(crate::loading_screen::CoverInput),
-        );
+        });
+        train_systems(app);
     }
+}
+
+/// The session's per-frame systems, each in its slot; the slot census reads them through this,
+/// with no file armed.
+pub(crate) fn train_systems(app: &mut App) {
+    // The file runs once, so in the game VM: the boot VM a world entry starts under has no
+    // frames to run it in.
+    app.add_systems(
+        Update,
+        (drive.run_if(crate::ui_script::ingame_ui_up), keep_on_top)
+            .in_set(crate::game_loop::Probe::Act),
+    )
+    .add_systems(
+        PreUpdate,
+        press_keys
+            .after(bevy::input::InputSystems)
+            // After the loading cover empties every button plane, so the press survives.
+            .after(crate::loading_screen::CoverInput),
+    );
 }
 
 #[derive(Resource, Default)]

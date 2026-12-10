@@ -17,6 +17,14 @@ use super::probes::ProbeClock;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::interact::WorldObject;
 
+/// The probe's main-world systems, in their slot; the slot census reads them through this.
+pub(crate) fn systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        (collect_batches, collect_emitters).in_set(crate::game_loop::Probe::Read),
+    );
+}
+
 pub(crate) struct PhaseProbePlugin;
 
 impl Plugin for PhaseProbePlugin {
@@ -62,8 +70,8 @@ impl Plugin for PhaseProbePlugin {
             batches: Vec::new(),
             armed: false,
         })
-        .add_systems(Update, (collect_batches, collect_emitters))
         .add_plugins(ExtractResourcePlugin::<PhaseWatch>::default());
+        systems(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             warn!("phase: no render app — inert");
             return;

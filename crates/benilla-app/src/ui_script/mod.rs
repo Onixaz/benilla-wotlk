@@ -467,7 +467,11 @@ impl Plugin for UiScriptPlugin {
             // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
             .init_resource::<LeavingWorldArmed>()
             .add_message::<WorldLeaveSweepMessage>()
-            .add_systems(Update, lifecycle::arm_leaving_world_on_self_create)
+            .add_systems(
+                Update,
+                // Our player's create, in the poll's packet.
+                lifecycle::arm_leaving_world_on_self_create.in_set(crate::game_loop::GameLoop::Net),
+            )
             // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
             // ahead of it, else the next.
             .init_resource::<ReloadUiPending>()
@@ -495,13 +499,13 @@ impl Plugin for UiScriptPlugin {
                 ),
             )
             .init_resource::<live::UiEvents>()
-            // 12340 runs the layer update's Lua (`0x495823`) and stores the frame time in the world
-            // update its render reaches (`0x49582c` -> `0x4fb031` -> `0x4faadf` -> `0x7831bc`), so
-            // the frame's Lua reads the ring without it.
+            // 12340 runs the layer update's Lua (`0x495823`) and stores the frame time at the head of
+            // the world's update its render reaches (`0x49582c` -> `0x4fb031` -> `0x4faadf` ->
+            // `0x7831bc`), so the frame's Lua reads the ring without it.
             .init_resource::<FrameTimeRing>()
             .add_systems(
                 Update,
-                record_frame_time.in_set(crate::game_loop::PaintStep::WorldUpdate),
+                record_frame_time.in_set(crate::game_loop::WorldStep::Stream),
             )
             // The UI idle (`0x52af40`): the reload, then the watch timers and the frame's unique
             // signals after every handler and feed (`0x52b229`, `0x52b247` -> `0x614760`); a signal

@@ -467,8 +467,10 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     initialize_game(world);
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
-    // The world entry registers the client idle after the UI init (`0x4055f6`, then `0x40566e`), so
-    // after a fresh login it runs ahead of the UI idle.
+    // The movement init registers the movement idle at 2.0 (`0x405662` -> `0x4015d3`), then the
+    // world entry the client idle after the UI init (`0x4055f6`, then `0x40566e`), so after a fresh
+    // login the client idle runs ahead of the UI idle.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Movement);
     crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Client);
     // The login on the next pass (`0x4db95a`): every packet of the session then lands in this UI.
     if let Some((guid, _)) = pick {
@@ -689,6 +691,8 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     script.clear_instruction_budget();
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
+    // FrameXML made the world frame, which registers its idle at -1000.0 (`0x4fae91`).
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::WorldFrame);
     // The FrameXML init registers the UI idle (`0x52ae4f`), in front of every 0.0 handler.
     crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Ui);
     // Arm the world latch, as the UI init's call into the world-enter cascade does, only with an
@@ -896,6 +900,8 @@ pub(crate) fn destroy_game_head(world: &mut World) {
     // The client idle leaves the list first (`0x40652f`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Client);
     crate::ui_loot_roll::shutdown(world);
+    // The movement idle leaves after the rolls (`0x4065f7`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Movement);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_unit::destroy_active_player(world);
 }
@@ -952,8 +958,10 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
             shutdown_ui_state(script, identity.as_ref());
         });
     }
-    // The UI shutdown unregisters the UI idle (`0x529112`).
+    // The UI shutdown unregisters the UI idle (`0x529112`), and the world frame's goes with the
+    // frame (`0x4fa3b3`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Ui);
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::WorldFrame);
     // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
     // lands in an engine-side store that survives) and before the VM is replaced.
     crate::cvars::fold_dying_vm_cvars(world);

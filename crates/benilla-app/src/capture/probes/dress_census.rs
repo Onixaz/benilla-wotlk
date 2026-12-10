@@ -33,7 +33,10 @@ impl Plugin for DressCensusPlugin {
         let at = parts.next().filter(|v| *v > 0.0).unwrap_or(20.0);
         let every = parts.next().unwrap_or(0.0);
         app.insert_resource(DressCensus { next: at, every })
-            .add_systems(Update, fire_dress_census);
+            .add_systems(
+                Update,
+                fire_dress_census.in_set(crate::game_loop::Probe::Read),
+            );
     }
 }
 

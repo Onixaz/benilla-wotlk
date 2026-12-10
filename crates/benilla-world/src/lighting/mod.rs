@@ -234,12 +234,14 @@ impl Plugin for LightingPlugin {
                 (update_time_lighting, apply_sky_backdrop)
                     .chain()
                     .in_set(LightingResolveSet)
-                    // The storm blend reads this frame's weather densities.
-                    .after(crate::weather::WeatherTick)
+                    // The storm blend reads the last weather update's densities: 12340's day and
+                    // night (`0x7816f0` at `0x783394`) runs ahead of its weather (`0x78d170` at
+                    // `0x7833f5`).
+                    .before(crate::weather::WeatherTick)
                     // This frame's game clock, published in the wire-drain stage (`WorldTime`): the
                     // stage order puts the resolve after it.
-                    // This frame's submersion verdict, which the sky-pass suppression also reads.
-                    .after(crate::liquid::SubmersionVerdict),
+                    // The last render's viewer liquid (`0x780620`, read at `0x7f17ce` and `0x7f3245`).
+                    .before(crate::liquid::SubmersionVerdict),
             );
         // The shared light buffer, packed after the resolve and uploaded in the render world.
         global_light::register(app);

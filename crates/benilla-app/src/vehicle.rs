@@ -25,7 +25,6 @@ mod passenger;
 mod ride;
 mod seats;
 mod shot;
-pub(crate) use shot::send_trajectory_casts;
 mod targeting;
 mod transit;
 
@@ -34,6 +33,8 @@ pub(crate) use shot::add_send_for_tests;
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
 pub(crate) use control::{init_active_mover, mover_disabled, set_active_mover, MoverGlobal};
+#[cfg(test)]
+pub(crate) use passenger::Transit;
 pub(crate) use passenger::{party_seat_events, Passenger, TransitionCue, SEATED};
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
@@ -163,31 +164,34 @@ impl Plugin for VehiclePlugin {
             .add_systems(
                 Update,
                 (
-                    // The passengers' frame update (`0x74b0b0`), after the frame's packets.
-                    (passenger::track_passengers, passenger::advance_transits)
-                        .chain()
+                    // The seats the frame's packets changed, in the packets' turn.
+                    passenger::track_passengers
+                        .in_set(crate::game_loop::GameLoop::Net)
                         .after(benilla_world::schedule::WorldStage::Net),
-                    // Where the mover's pitch turns each frame (`0x5fab70`), after the seats.
-                    drive_vehicle_aim
-                        .in_set(crate::ui_unit::UnitFeed)
-                        .after(passenger::advance_transits),
+                    // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
+                    // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
+                    passenger::advance_transits.in_set(crate::game_loop::WorldStep::Passengers),
+                    // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
+                    // here in the unit feed: #1685).
+                    drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's,
                     // after the objects' display (`0x4faa74`) whose release keys it reads, and
                     // ahead of the UI render (`0x495410`).
                     shot::send_trajectory_casts
-                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
-                        .after(crate::creature_anim::route_swing_impacts)
-                        .after(crate::entities::EntityVisualsSet),
+                        .in_set(crate::game_loop::WorldStep::Tail)
+                        .after(crate::creature_anim::route_swing_impacts),
                     // After the frame's sends, which name the spell it draws, and its pose.
                     targeting::update_trajectory_targeting
+                        .in_set(crate::game_loop::WorldStep::Tail)
                         .after(shot::send_trajectory_casts)
                         .run_if(targeting::preview_may_run),
-                    // Before the camera reads its subject and zoom.
+                    // The vehicle camera's state, in the camera update (`0x607b00` calls `0x606f90`
+                    // at `0x607b71`, it `0x600970` at `0x606fe0`, it `0x75af40` at `0x600984`),
+                    // behind this frame's walk and ahead of the seat; the next movement idle reads it.
                     camera::feed_vehicle_camera
-                        .after(passenger::advance_transits)
-                        .in_set(benilla_world::schedule::WorldStage::Input)
-                        .before(crate::player::ViewSubjectPublish),
+                        .in_set(crate::game_loop::WorldStep::Camera)
+                        .before(crate::player::CameraSeatSet),
                     // With the entity visuals, after the rigs are built and any mount re-seat.
                     (
                         transit::ride_transits,
@@ -198,15 +202,15 @@ impl Plugin for VehiclePlugin {
                     )
                         .chain()
                         .in_set(crate::entities::EntityVisualsSet)
-                        .after(crate::entities::MountReseatSet)
-                        .after(passenger::advance_transits),
+                        .after(crate::entities::MountReseatSet),
                 ),
             )
             // The aim preview's strip and decal, after the frame's stream clear.
             .add_systems(
                 PostUpdate,
+                // The render's effect stream (`0x4f8ea0`).
                 targeting::push_trajectory_targeting
-                    .after(benilla_world::particles::buffer::begin_effect_frame)
+                    .in_set(crate::game_loop::PostPaint::Render)
                     .run_if(targeting::preview_shown),
             );
         // The aim preview's held cast ends with its go or its refusal.

@@ -1019,18 +1019,25 @@ impl Plugin for NameplatesPlugin {
         .init_resource::<Nameplates>()
         .init_resource::<NameConfig>()
         .init_resource::<PvpNameStrings>()
-        // After targeting, V-key plates and chat bubbles: the gate reads their verdicts.
+        // After targeting, V-key plates and chat bubbles: the gate reads their verdicts, in the
+        // render's nameplates (`0x4f8ea0`).
         .add_systems(
             Update,
             drive_nameplates
-                .after(crate::target::TargetUpdate)
+                .in_set(crate::game_loop::PaintStep::Render)
                 .after(crate::vplates::VPlateSet)
                 .after(crate::chat_bubble::BubbleSet),
         )
-        .add_systems(Update, evict_name_meshes)
+        .add_systems(
+            Update,
+            // A cache drop, no 12340 counterpart, on the map change the poll's packet names.
+            evict_name_meshes.in_set(crate::game_loop::GameLoop::Net),
+        )
         .add_systems(
             PostUpdate,
+            // The render's nameplates (`0x4f8ea0`).
             place_nameplates
+                .in_set(crate::game_loop::PostPaint::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );

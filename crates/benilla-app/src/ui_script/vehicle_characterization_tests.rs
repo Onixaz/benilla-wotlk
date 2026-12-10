@@ -474,3 +474,129 @@ fn an_unheld_member_s_seat_from_the_party_stats() {
         ]
     );
 }
+
+/// The seat's zoom as each frame's movement idle saw it, read just ahead of our control.
+#[derive(bevy::prelude::Resource, Default)]
+struct ControlSeesZoom(Vec<String>);
+
+fn zoom_line(zoom: &crate::player::camera_zoom::VehicleSeatZoom) -> String {
+    format!("{:?} {:?} {}", zoom.range, zoom.ask, zoom.vehicle)
+}
+
+fn capture_zoom(
+    zoom: bevy::prelude::Res<crate::player::camera_zoom::VehicleSeatZoom>,
+    mut seen: bevy::prelude::ResMut<ControlSeesZoom>,
+) {
+    seen.0.push(zoom_line(&zoom));
+}
+
+/// A seat's zoom reaches our control a frame after the seat sets it: the vehicle camera's state is
+/// the camera update's (`0x607b00` calls `0x606f90` at `0x607b71`, it `0x600970` at `0x606fe0`, it
+/// `0x75af40` at `0x600984`), in the world update, and the movement idle (`0x6f1490`) that runs our
+/// control comes ahead of the world update.
+#[test]
+fn a_seats_zoom_reaches_our_control_the_next_frame() {
+    use bevy::prelude::IntoScheduleConfigs;
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    rig.app.init_resource::<ControlSeesZoom>().add_systems(
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_zoom.before(crate::player::PlayerControlSet),
+    );
+    let at_end = |rig: &Rig| {
+        zoom_line(
+            rig.app
+                .world()
+                .resource::<crate::player::camera_zoom::VehicleSeatZoom>(),
+        )
+    };
+    let before = at_end(&rig);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 0);
+    // Each frame: what control read, and the seat's zoom at the frame's end.
+    let mut frames = Vec::new();
+    for _ in 0..6 {
+        rig.run(1);
+        let control = rig
+            .app
+            .world()
+            .resource::<ControlSeesZoom>()
+            .0
+            .last()
+            .cloned()
+            .expect("the movement idle ran");
+        frames.push((control, at_end(&rig)));
+    }
+    let first = frames
+        .iter()
+        .position(|f| f.1 != before)
+        .unwrap_or_else(|| panic!("the seat sets its zoom: {frames:?}"));
+    assert_eq!(
+        frames[first].0, before,
+        "control reads the old zoom: {frames:?}"
+    );
+    assert_eq!(
+        frames[first + 1].0,
+        frames[first].1,
+        "the next frame's control reads the seat's: {frames:?}"
+    );
+}
+
+/// A seat change whose motion runs out posts its events from the passengers' walk (`0x74b130` at
+/// `0x4fa7ae`, `0x74b0b0` -> `0x74af70`), in the world update, after the frame's `OnUpdate` pass
+/// (`0x4a8720` paints the UI's layer update ahead of the world's).
+#[test]
+fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    call(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+        f:SetScript("OnUpdate", function() CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE\t\t" end)
+        return "" "#,
+    );
+    rig.run(1);
+    // Our exit's motion, due already.
+    let e = entity(&rig, ME);
+    let seat = *rig
+        .app
+        .world()
+        .get::<crate::vehicle::Passenger>(e)
+        .expect("seated");
+    // Off the transport, as the exit's packet leaves it, so the passengers' track keeps the motion.
+    rig.app
+        .world_mut()
+        .entity_mut(e)
+        .remove::<crate::transport::TransportRider>();
+    rig.app.world_mut().entity_mut(e).insert((
+        crate::vehicle::Passenger { state: 5, ..seat },
+        crate::vehicle::Transit {
+            start_s: 0.0,
+            end_s: Some(0.0),
+            from: None,
+            gravity: 0.0,
+            arc_scale: 0.0,
+        },
+    ));
+    rig.take();
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "ONUPDATE",
+                "UNIT_EXITED_VEHICLE",
+                "VEHICLE_PASSENGERS_CHANGED"
+            ],
+            &[]
+        ),
+        [
+            "ONUPDATE",
+            "UNIT_EXITED_VEHICLE player VehicleDismount",
+            "VEHICLE_PASSENGERS_CHANGED"
+        ]
+    );
+}

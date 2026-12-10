@@ -85,43 +85,26 @@ impl Plugin for PerfPlugin {
                 Update,
                 // `toggle_hud` needs no ordering against the UI keyboard feed: its dev chord
                 // cannot be typed text.
+                // An instrument with no 12340 counterpart: it reads the frame, so it runs with the
+                // render.
                 (
                     hud::toggle_hud,
                     hud::refresh_hud_snapshot,
                     stats::sample_frame_time,
-                ),
+                )
+                    .in_set(crate::game_loop::PaintStep::Render),
             )
             .add_systems(Update, hud::pill_quads.in_set(crate::ui_pass::UiQuadAppend))
             // `Last`, so a row carries all of this frame's Stream chain; it runs untraced too, to
             // reset the per-frame counters.
             .add_systems(Last, trace::trace_stream);
-        if std::env::var_os("WOW_MESH_EVENTS").is_some() {
-            app.add_systems(Update, census::count_mesh_events);
-        }
-        if std::env::var_os("WOW_PART_CHURN").is_some() {
-            app.add_systems(Update, census::count_part_churn);
-        }
         if std::env::var_os("WOW_MESH_HOLDERS").is_some() {
             app.add_systems(Last, census::mesh_holders);
-        }
-        if std::env::var_os("WOW_CAM_CHANGED").is_some() {
-            app.add_systems(bevy::app::PostUpdate, census::count_camera_changes);
         }
         // Before propagation, so the counts are what `mark_dirty_trees` and the visibility
         // propagation see this frame.
         if std::env::var_os("WOW_TABLE_CENSUS").is_some() {
             app.add_systems(bevy::app::Last, census::table_census);
-        }
-        if std::env::var_os("WOW_XFORM_CENSUS").is_some() {
-            app.add_systems(
-                bevy::app::PostUpdate,
-                (
-                    census::transform_census,
-                    census::transform_census_by_archetype,
-                )
-                    .chain()
-                    .before(bevy::transform::TransformSystems::Propagate),
-            );
         }
         if let Some(at) = std::env::var("WOW_ARCH_CENSUS")
             .ok()
@@ -130,29 +113,11 @@ impl Plugin for PerfPlugin {
             app.insert_resource(census::ArchCensusAt(at));
             app.add_systems(Last, census::arch_census);
         }
-        if std::env::var("WOW_ROW_BLOAT")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .is_some_and(|n| n > 0)
-        {
-            app.add_systems(Update, census::row_bloat);
-        }
-        if let Some(at) = std::env::var("WOW_MESH_TOUCH")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
-            app.insert_resource(census::MeshTouchAt(at));
-            app.add_systems(Update, census::mesh_touch);
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(c) = census::cpu_census::CpuCensus::from_env() {
-            app.insert_resource(c);
-            app.add_systems(Update, census::cpu_census::cpu_census);
-        }
         if let Some(c) = census::res_census::ResCensus::from_env() {
             app.insert_resource(c);
             app.add_systems(Last, census::res_census::res_census);
         }
+        counters(app, false);
         // `WOW_CRASH_INJECT=<at>`: armed here, on every platform, not in the macOS-only sampler.
         crash_inject::arm(app);
         #[cfg(target_os = "macos")]
@@ -160,5 +125,94 @@ impl Plugin for PerfPlugin {
         phases::plugin(app);
         gpu::plugin(app);
         blend_check::plugin(app);
+    }
+}
+
+/// The env-gated counters that run in `Update` and `PostUpdate`, each switched on by its variable,
+/// or `every` one, for the slot census to read.
+#[cfg(feature = "dev")]
+fn counters(app: &mut App, every: bool) {
+    if every || std::env::var_os("WOW_MESH_EVENTS").is_some() {
+        app.add_systems(
+            Update,
+            census::count_mesh_events.in_set(crate::game_loop::Probe::Read),
+        );
+    }
+    if every || std::env::var_os("WOW_PART_CHURN").is_some() {
+        app.add_systems(
+            Update,
+            census::count_part_churn.in_set(crate::game_loop::Probe::Read),
+        );
+    }
+    if every || std::env::var_os("WOW_CAM_CHANGED").is_some() {
+        app.add_systems(
+            bevy::app::PostUpdate,
+            census::count_camera_changes.in_set(crate::game_loop::Probe::Read),
+        );
+    }
+    if every || std::env::var_os("WOW_XFORM_CENSUS").is_some() {
+        app.add_systems(
+            bevy::app::PostUpdate,
+            (
+                census::transform_census,
+                census::transform_census_by_archetype,
+            )
+                .chain()
+                // Reads the world update's transforms ahead of their propagation.
+                .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                .before(bevy::transform::TransformSystems::Propagate),
+        );
+    }
+    if every
+        || std::env::var("WOW_ROW_BLOAT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|n| n > 0)
+    {
+        app.add_systems(
+            Update,
+            census::row_bloat.in_set(crate::game_loop::Probe::Read),
+        );
+    }
+    if let Some(at) = std::env::var("WOW_MESH_TOUCH")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .or(every.then_some(0.0))
+    {
+        app.insert_resource(census::MeshTouchAt(at));
+        app.add_systems(
+            Update,
+            census::mesh_touch.in_set(crate::game_loop::Probe::Read),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(c) = census::cpu_census::CpuCensus::from_env() {
+        app.insert_resource(c);
+        app.add_systems(
+            Update,
+            census::cpu_census::cpu_census.in_set(crate::game_loop::Probe::Read),
+        );
+    } else if every {
+        app.add_systems(
+            Update,
+            census::cpu_census::cpu_census.in_set(crate::game_loop::Probe::Read),
+        );
+    }
+}
+
+/// Every counter at once, switched on or not, for the slot census.
+#[cfg(test)]
+pub(crate) struct EveryCounterPlugin;
+
+#[cfg(test)]
+impl bevy::app::Plugin for EveryCounterPlugin {
+    #[cfg_attr(not(feature = "dev"), allow(unused_variables))]
+    fn build(&self, app: &mut bevy::app::App) {
+        #[cfg(feature = "dev")]
+        {
+            counters(app, true);
+            crash_inject::systems(app);
+            phases::stamps(app);
+        }
     }
 }

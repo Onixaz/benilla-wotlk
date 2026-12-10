@@ -34,7 +34,7 @@ pub(crate) struct ProbeGuardPoiPlugin;
 impl Plugin for ProbeGuardPoiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GuardPoiProbe>()
-            .add_systems(Update, guard_poi_probe);
+            .add_systems(Update, guard_poi_probe.in_set(crate::game_loop::Probe::Act));
     }
 }
 

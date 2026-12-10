@@ -137,7 +137,11 @@ impl Plugin for DebugPanelPlugin {
                     .in_set(crate::ui_script::UiDrain),
             )
             // Always recording; messages persist two frames, so no ordering is needed.
-            .add_systems(Update, journal::record_casts)
+            .add_systems(
+                Update,
+                // The cast journal has no 12340 counterpart: it reads the frame's cast edges.
+                journal::record_casts.in_set(crate::game_loop::PaintStep::Render),
+            )
             .add_systems(
                 EguiPrimaryContextPass,
                 (inspect::inspect_ui, journal::journal_ui),
@@ -156,7 +160,13 @@ impl Plugin for DebugPanelPlugin {
                 (debug_panel_ui, track_pointer_over_ui),
             )
             // No ordering against `UiInput`: a dev chord cannot be typed text.
-            .add_systems(Update, (toggle_panel, gate_egui_lane).chain())
+            .add_systems(
+                Update,
+                // A dev chord with no 12340 counterpart, read with the frame's input.
+                (toggle_panel, gate_egui_lane)
+                    .chain()
+                    .in_set(crate::game_loop::GameLoop::Input),
+            )
             // bevy_egui's end-pass set builds two fresh `QueryState`s every frame
             // (`run_egui_context_pass_loop_system`), ~0.1 ms against this world's archetypes
             // even with every context on `run_manually`; the set waits for an open lane.
@@ -168,7 +178,9 @@ impl Plugin for DebugPanelPlugin {
             // skipped and the output consumer that still runs.
             .add_systems(
                 PostUpdate,
+                // An instrument with no 12340 counterpart, drawn with the render.
                 feed_gated_egui_output
+                    .in_set(crate::game_loop::PostPaint::Render)
                     .after(EguiPostUpdateSet::EndPass)
                     .before(EguiPostUpdateSet::ProcessOutput),
             );

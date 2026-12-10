@@ -259,6 +259,8 @@ impl Plugin for SkyboxPlugin {
                     .after(crate::wmo_portal::WmoPvsSet)
                     // After the lighting resolve: this frame's crossfade, clock and overrides.
                     .after(crate::lighting::LightingResolveSet)
+                    // The blend skies read the last render's viewer liquid (`0x7f3245`).
+                    .before(crate::liquid::SubmersionVerdict)
                     .in_set(SkyboxResolve),
             )
             // Camera-anchored placement runs after propagation, off this frame's camera pose.

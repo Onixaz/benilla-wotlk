@@ -24,7 +24,10 @@ impl Plugin for ParticleCensusPlugin {
             after_shown,
             fired: false,
         })
-        .add_systems(Update, fire_particle_census);
+        .add_systems(
+            Update,
+            fire_particle_census.in_set(crate::game_loop::Probe::Read),
+        );
     }
 }
 

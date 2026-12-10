@@ -24,7 +24,7 @@ pub(crate) struct RealmWalkPlugin;
 
 impl Plugin for RealmWalkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, walk_realm_list);
+        app.add_systems(Update, walk_realm_list.in_set(crate::game_loop::Probe::Act));
     }
 }
 

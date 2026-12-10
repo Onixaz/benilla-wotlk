@@ -137,7 +137,13 @@ pub(super) fn gate_rig_animation(
 
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(PostUpdate, gate_rig_animation.before(AnimationSystems));
+    // The objects' display (`0x4d4b30` at `0x4faa74`): which models animate this frame.
+    app.add_systems(
+        PostUpdate,
+        gate_rig_animation
+            .in_set(crate::game_loop::PostPaint::WorldUpdate)
+            .before(AnimationSystems),
+    );
 }
 
 #[cfg(test)]

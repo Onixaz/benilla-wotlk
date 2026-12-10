@@ -251,22 +251,22 @@ fn resolve(prev: Option<u32>, cur: u32) -> Option<Play> {
     }
 }
 
-/// Caller 1, the wire: seeds the state at first sight, then follows an edge of the state byte of
-/// `GAMEOBJECT_BYTES_1`, so an unrelated field change never re-closes a looted chest.
-#[allow(clippy::type_complexity)]
-fn sync_wire_go_state(
-    mut edges: MessageReader<crate::net::FieldChanged>,
-    // The seed leg and the edge leg both write `GoAnim`; one `ParamSet`, two disjoint views.
-    mut gos: ParamSet<(
-        Query<(&ObjectStore, &mut GoAnim), Added<GoAnim>>,
-        Query<&mut GoAnim>,
-    )>,
-) {
-    for (store, mut anim) in &mut gos.p0() {
+/// The model-loaded leg (`0x713f50`): an object whose model just attached takes its wire state as
+/// its first sight, armed by the type's leg at `0x714015` (`0x70fcd0` -> `0x70d600`).
+fn seed_go_state(mut gos: Query<(&ObjectStore, &mut GoAnim), Added<GoAnim>>) {
+    for (store, mut anim) in &mut gos {
         // Absent is `0`, ACTIVE: vmangos omits zero fields.
         anim.state = Some(store.0.gameobject_state().unwrap_or(GO_STATE_ACTIVE));
     }
-    let mut live = gos.p1();
+}
+
+/// Caller 1, the wire: an edge of the state byte of `GAMEOBJECT_BYTES_1`, in the values update's
+/// field handler (`0x711050`, the state change at `0x7110a4`), so an unrelated field change never
+/// re-closes a looted chest.
+fn sync_wire_go_state(
+    mut edges: MessageReader<crate::net::FieldChanged>,
+    mut live: Query<&mut GoAnim>,
+) {
     for e in edges.read() {
         if e.kind != benilla_protocol::messages::ObjectType::GameObject
             || e.index != benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
@@ -408,7 +408,7 @@ fn reset_go_state(
 type FreshGoAnim = (Added<GoAnim>, With<crate::net::FreshSpawn>);
 
 /// Caller 1's spawn leg: a GameObject created by update type 3 queues Spawn once its model is in,
-/// as the reference defers it to the load (`0x70c370`).
+/// as the reference defers it to the load (`0x70c370`, pending at `0x70c388`, played at `0x71407a`).
 fn arm_spawn_anim(mut commands: Commands, mut gos: Query<(Entity, &mut GoAnim), FreshGoAnim>) {
     for (e, mut go) in &mut gos {
         debug!("go anim: {e} created by update type 3 queues Spawn ({ANIM_SPAWN})");
@@ -680,22 +680,12 @@ fn drive_go_anim(
 }
 
 /// Gates a door or button's collider on its wire state, the server's passability: solid when
-/// READY, disabled when open, since the static hull cannot swing. Reconciles on a state edge or on
-/// the collider's arrival, which `entities::attach` inserts only once the M2 loads, frames after
-/// the descriptor.
-fn drive_go_collision(
-    mut commands: Commands,
-    gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
-    arrived: Query<Entity, Added<Collider>>,
-    mut edges: MessageReader<crate::net::FieldChanged>,
+/// READY, disabled when open, since the static hull cannot swing.
+fn reconcile_go_collision(
+    commands: &mut Commands,
+    gos: &Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
+    due: impl IntoIterator<Item = Entity>,
 ) {
-    let state_edges = edges.read().filter(|e| {
-        e.kind == benilla_protocol::messages::ObjectType::GameObject
-            && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
-            && gameobject_state_of(e.old) != gameobject_state_of(e.new)
-    });
-    let mut due: bevy::ecs::entity::EntityHashSet = arrived.iter().collect();
-    due.extend(state_edges.map(|e| e.entity));
     for entity in due {
         let Ok((store, disabled)) = gos.get(entity) else {
             continue;
@@ -710,6 +700,36 @@ fn drive_go_collision(
             commands.entity(entity).insert(ColliderDisabled);
         }
     }
+}
+
+/// Caller 1's collision leg: a state edge of `GAMEOBJECT_BYTES_1` sets a door's solid bit in the
+/// state change (`0x70d8d0` -> `0x70d510` at `0x70d8da`).
+fn drive_go_collision(
+    mut commands: Commands,
+    gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
+    mut edges: MessageReader<crate::net::FieldChanged>,
+) {
+    let due: bevy::ecs::entity::EntityHashSet = edges
+        .read()
+        .filter(|e| {
+            e.kind == benilla_protocol::messages::ObjectType::GameObject
+                && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
+                && gameobject_state_of(e.old) != gameobject_state_of(e.new)
+        })
+        .map(|e| e.entity)
+        .collect();
+    reconcile_go_collision(&mut commands, &gos, due);
+}
+
+/// The model-loaded leg's collision: the type's leg at `0x714015` (`0x70fcd0` -> `0x70d600`, a
+/// door's state set `0x70d8d0` setting its solid bit at `0x70d8ec`), in the call that loads the
+/// model, where `entities::attach` inserts the collider.
+fn arm_loaded_collision(
+    mut commands: Commands,
+    gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
+    arrived: Query<Entity, Added<Collider>>,
+) {
+    reconcile_go_collision(&mut commands, &gos, arrived);
 }
 
 /// A ghost walks through doors: the mover's mask gains bit `0x8000` for a player body with
@@ -790,9 +810,31 @@ fn fire_go_anim_events(
     }
 }
 
-/// After the net drain, the state callers write [`GoAnim::state`], the animation and collision
-/// consumers act on it, and the event scanner reads what the drive settled.
+/// The sequence arm run inside its caller's step: the state path sets the sequence in the same call
+/// that changes the state (`0x70d690` -> `0x70d510` -> `0x70d1e0`), so each caller group arms before
+/// its slot ends. [`drive_go_anim`] acts only on a state it has not shown, so a second run is a no-op.
+fn arm_go_sequences(world: &mut World) {
+    if let Err(e) = world.run_system_cached(drive_go_anim) {
+        warn!("go anim: the in-step arm did not run: {e}");
+    }
+}
+
+/// The model-loaded leg's arm (`0x713f50`): the state at `0x714015`, then the deferred one-shot
+/// at `0x71407a`.
+fn arm_loaded_go(world: &mut World) {
+    arm_go_sequences(world);
+}
+
+/// The UI callers' arm: the loot's object set (`0x5896b0`, the display state at `0x58971c`) and the
+/// interact target's GameObject legs (`0x51fdc2`, `0x5130c4`) change the state inside their call.
+fn arm_closed_go(world: &mut World) {
+    arm_go_sequences(world);
+}
+
+/// Each state caller writes [`GoAnim::state`] in the slot of its 12340 call and the sequence arms
+/// there; the event scanner reads what the arms settled in the render.
 pub(crate) fn plugin(app: &mut App) {
+    use crate::game_loop::{GameLoop, PaintStep, WorldStep};
     app.add_message::<GoLidOpen>()
         .add_message::<GoCustomAnim>()
         .add_message::<GoResetState>()
@@ -800,33 +842,59 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                // The wire's own state and Spawn first; a lid or custom anim this frame wins.
-                (reset_go_state, arm_spawn_anim).chain(),
+                // The network poll (`0x47dc20`): the state field's handler in the values update
+                // (`0x711050` -> `0x70d690` at `0x7110a4`), the reset, the open-lock spell-go, the
+                // custom and despawn anims; a door's solid bit is set on the same path (`0x70d8d0`
+                // -> `0x70d510` at `0x70d8da`), ahead of the movement idle that reads the door set.
                 (
-                    sync_wire_go_state,
-                    open_go_lid,
-                    // After the selection writers, whose teardown can close the loot.
-                    close_go_lid,
-                    queue_custom_anim,
-                    interaction_anim,
-                    arm_despawn_anim,
-                    // Clears `shown` from last frame's finished flags before the drive, so the
-                    // re-arm lands one frame after the window end, as in the reference.
-                    retire_transient_anim,
-                ),
-                (drive_go_anim, drive_go_collision),
-                // The pin release reads what the drive just armed.
-                release_despawn_pin,
-                fire_go_anim_events,
-            )
-                .chain()
-                .in_set(WorldStage::Present),
-        );
-    // In `Input`, ahead of the mover: `WorldCollision::cast_mover` reads the set inside the
-    // player controller, and `Present` would hand it the previous frame's doors.
+                    reset_go_state,
+                    (
+                        sync_wire_go_state,
+                        open_go_lid,
+                        queue_custom_anim,
+                        arm_despawn_anim,
+                        // Clears `shown` from last frame's finished flags before the drive, so the
+                        // re-arm lands one frame after the window end, as in the reference.
+                        retire_transient_anim,
+                    ),
+                    (drive_go_anim, drive_go_collision),
+                    // The pin release reads what the drive just armed.
+                    release_despawn_pin,
+                )
+                    .chain()
+                    .after(WorldStage::Net)
+                    .in_set(GameLoop::Net),
+                // The model-loaded leg, where the model attaches in the objects' display.
+                // Ahead of the swing keys' raise, which reads the animate's keys that follow it.
+                (
+                    seed_go_state,
+                    arm_spawn_anim,
+                    (arm_loaded_go, arm_loaded_collision),
+                )
+                    .chain()
+                    .after(crate::entities::EntityVisualsSet)
+                    .before(crate::creature_anim::route_swing_impacts)
+                    .in_set(WorldStep::Objects),
+                // The UI callers, after the layer update's selection writers and drains, whose
+                // teardown can close the loot; 12340 sets the state inside their call (#1793).
+                ((close_go_lid, interaction_anim), arm_closed_go)
+                    .chain()
+                    .after(crate::target::TargetUpdate)
+                    .after(crate::ui_script::UiDrain)
+                    .after(crate::ui_script::UiInput)
+                    .after(crate::ui_barber::BarberDrain)
+                    .in_set(PaintStep::LayerUpdate),
+            ),
+        )
+        // The scene's animate (`0x821a20` at `0x79ac13`) fires the keys the clip crossed.
+        .add_systems(Update, fire_go_anim_events.in_set(WorldStage::Present));
+    // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
+    // set inside the player controller, and `Present` would hand it the previous frame's doors.
     app.add_systems(
-        Update,
-        publish_ghost_door_exclusions.in_set(WorldStage::Input),
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        publish_ghost_door_exclusions
+            .in_set(WorldStage::Input)
+            .before(crate::player::PlayerControlSet),
     );
 }
 
@@ -1493,6 +1561,36 @@ mod tests {
         // scan would answer "owns nothing".
         let book = owning(&[146, 147, 148, 149]);
         assert!(book.owns(147) && !book.owns(0) && !book.owns(150));
+    }
+
+    /// A door whose model loads open is passable in the model load's own call (`0x714015` ->
+    /// `0x70fcd0` -> `0x70d600`, the door's solid bit at `0x70d8ec`), not at the next state edge.
+    #[test]
+    fn a_door_that_loads_open_is_passable_when_its_collider_attaches() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<crate::net::FieldChanged>()
+            .add_systems(Update, arm_loaded_collision);
+        let door = |state: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                state,
+            )]))
+        };
+        let open = app
+            .world_mut()
+            .spawn((door(GO_STATE_ACTIVE), Collider::sphere(1.0)))
+            .id();
+        let shut = app
+            .world_mut()
+            .spawn((door(GO_STATE_READY), Collider::sphere(1.0)))
+            .id();
+        app.update();
+        assert!(
+            app.world().entity(open).contains::<ColliderDisabled>(),
+            "an open door is passable the frame its collider attaches"
+        );
+        assert!(!app.world().entity(shut).contains::<ColliderDisabled>());
     }
 
     #[test]

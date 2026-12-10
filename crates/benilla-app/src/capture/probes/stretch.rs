@@ -105,7 +105,12 @@ impl Plugin for StretchPlugin {
             every,
             ..default()
         })
-        .add_systems(Update, (install_verbs, publish, drive).chain())
+        .add_systems(
+            Update,
+            (install_verbs, publish, drive)
+                .chain()
+                .in_set(crate::game_loop::Probe::Act),
+        )
         .add_systems(
             bevy::app::PreUpdate,
             press_keys

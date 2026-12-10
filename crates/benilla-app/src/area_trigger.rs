@@ -63,8 +63,8 @@ impl Plugin for AreaTriggerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InsideTrigger>()
             .add_systems(Startup, load_area_triggers.after(AssetSet::Open))
-            // After Input has moved the avatar, so the position tested is the one the movement
-            // stream reports, which the server re-checks the claim against.
+            // After the movement idle has moved the avatar, so the position tested is the one the
+            // movement stream reports; 12340 runs it as a 100 ms client timer (`0x6dbe30`), #1736.
             .add_systems(
                 Update,
                 check_area_triggers

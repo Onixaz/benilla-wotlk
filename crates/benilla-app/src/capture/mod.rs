@@ -44,11 +44,11 @@ use benilla_world::schedule::WorldStage;
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::view::WorldCamera;
 
-mod depth_probe;
+pub(crate) mod depth_probe;
 mod glue_create;
 mod glue_press;
 mod live_shot;
-mod phase_probe;
+pub(crate) mod phase_probe;
 mod pick_probe;
 mod probe_auction;
 mod probe_bank;
@@ -401,25 +401,47 @@ pub(crate) fn probe_uncap_mode() -> bevy::window::PresentMode {
 
 pub(crate) struct CapturePlugin;
 
+/// The capture's per-frame systems, each in its loop slot; the slot census reads them through
+/// this, with no scenario armed.
+pub(crate) fn capture_systems(app: &mut App) {
+    // The `waterfx` dummy moves before the foam emitter reads its motion.
+    app.add_systems(
+        Update,
+        (waterfx::spawn, waterfx::drive)
+            .chain()
+            .before(benilla_world::water_fx::WaterFoamSet)
+            .in_set(benilla_world::schedule::WorldStage::Present),
+    );
+    // The `fxview` driver creates the subject's display-cache entry, so it runs before the
+    // frame's display build.
+    app.add_systems(
+        Update,
+        fxview::drive_fx_view
+            .in_set(crate::entities::EntityVisualsSet)
+            .before(crate::entities::DisplayBuildSet),
+    );
+    app.add_systems(Update, pin_scene.in_set(WorldStage::Present))
+        .init_resource::<probes::ProbeChunks>()
+        // A chunk runs as a typed line does, ahead of the frame's feeds.
+        .add_systems(
+            Update,
+            probes::run_probe_chunks.in_set(crate::game_loop::Probe::Act),
+        )
+        // The capture's stand-ins for the server write what the poll's packets would.
+        .add_systems(
+            Update,
+            (
+                subject::seed_subject,
+                realm_list::seed_realm_list,
+                glue_create::seed_char_create,
+            )
+                .in_set(crate::game_loop::GameLoop::Net),
+        );
+}
+
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
-        // The `waterfx` dummy moves before the foam emitter reads its motion.
-        app.add_systems(
-            Update,
-            (waterfx::spawn, waterfx::drive)
-                .chain()
-                .before(benilla_world::water_fx::WaterFoamSet)
-                .in_set(benilla_world::schedule::WorldStage::Present),
-        );
-        // The `fxview` driver creates the subject's display-cache entry, so it runs before the
-        // frame's display build, after the net stage.
-        app.add_systems(
-            Update,
-            fxview::drive_fx_view
-                .in_set(crate::entities::EntityVisualsSet)
-                .before(crate::entities::DisplayBuildSet)
-                .after(benilla_world::schedule::WorldStage::Net),
-        );
+        capture_systems(app);
         let name = std::env::var("WOW_CAPTURE").unwrap_or_default();
         // A glue capture has no map, viewpoint or fixture; only the shutter is shared.
         let glue = GLUE_SCENARIOS.iter().find(|g| g.name == name).copied();
@@ -645,20 +667,6 @@ impl Plugin for CapturePlugin {
                 frames: 0,
                 bailed: false,
             })
-            .add_systems(Update, pin_scene.in_set(WorldStage::Present))
-            // Before `UnitFeed`, so a chunk's writes reach the same frame's feeds.
-            .init_resource::<probes::ProbeChunks>()
-            .add_systems(
-                Update,
-                probes::run_probe_chunks
-                    .in_set(crate::ui_script::UiFeed)
-                    .before(crate::ui_unit::UnitFeed),
-            )
-            .add_systems(Update, subject::seed_subject)
-            .add_systems(
-                Update,
-                (realm_list::seed_realm_list, glue_create::seed_char_create),
-            )
             .add_systems(Last, drive_capture);
     }
 }

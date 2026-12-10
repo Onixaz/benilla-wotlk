@@ -70,8 +70,10 @@ pub(crate) struct ProbeVendorSwapPlugin;
 
 impl Plugin for ProbeVendorSwapPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VendorSwapProbe>()
-            .add_systems(Update, vendor_swap_probe);
+        app.init_resource::<VendorSwapProbe>().add_systems(
+            Update,
+            vendor_swap_probe.in_set(crate::game_loop::Probe::Act),
+        );
     }
 }
 
