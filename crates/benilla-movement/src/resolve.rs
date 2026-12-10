@@ -27,6 +27,30 @@ pub trait Unit {
     /// stop, forward or backward and strafe, each through the unit's state machine, then clears
     /// the pending bits (`0x1fc000`). Whether the four move bits changed.
     fn pending_actions(&mut self, b: &mut MoveBlock) -> bool;
+
+    /// What follows each step of a frame's move (`0x6eb0b0`): a spline that ran out finishing,
+    /// the landing animation and sound when a fall ended (`0x73d4a0`), and for the unit the
+    /// client moves the move messages its flags now call for: a fall landing, a jump starting,
+    /// a start or stop, leaving water.
+    fn step_events(&mut self, b: &MoveBlock, e: &StepEvents);
+}
+
+/// What a step of a frame's move changed, for [`Unit::step_events`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepEvents {
+    /// The time the step ended at, ms.
+    pub time: u32,
+    /// The ms of the frame left after it.
+    pub left: u32,
+    /// The flags before the step.
+    pub flags: u32,
+    /// The second flag word before the step.
+    pub flags2: u16,
+    /// Whether the body fell with a vertical speed before the step
+    /// ([`MoveBlock::falls_with_speed`]).
+    pub fell_with_speed: bool,
+    /// Whether the step changed the transport.
+    pub transport_changed: bool,
 }
 
 /// One move in progress: the block it moves, the lists it sweeps, the gather that refills them,
@@ -48,6 +72,11 @@ impl Resolve<'_, '_> {
     /// facet, up to `distance` ([`sweep_body`] from the block's own position, the lists brought
     /// up to date for the move first). `None` when that gather fails.
     pub fn sweep(&mut self, dir: Vec3, distance: f32) -> Option<Contact> {
+        self.sweep_in(List::Movement, dir, distance)
+    }
+
+    /// [`Self::sweep`] through either list.
+    pub fn sweep_in(&mut self, list: List, dir: Vec3, distance: f32) -> Option<Contact> {
         let Self {
             block,
             lists,
@@ -55,7 +84,7 @@ impl Resolve<'_, '_> {
             ..
         } = self;
         let b: &MoveBlock = block;
-        sweep_body(b, lists, List::Movement, dir, distance, None, |l, mv| {
+        sweep_body(b, lists, list, dir, distance, None, |l, mv| {
             gather.for_move(b, l, mv)
         })
     }

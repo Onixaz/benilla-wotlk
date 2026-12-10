@@ -8,7 +8,7 @@ use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Bounds, Facet, Plane, Vec2, Vec3};
 use benilla_movement::query::Mover;
-use benilla_movement::resolve::{Resolve, Unit};
+use benilla_movement::resolve::{Resolve, StepEvents, Unit};
 use benilla_movement::world::FacetSource;
 
 fn f(b: u32) -> f32 {
@@ -86,6 +86,7 @@ impl Unit for Alone {
     fn pending_actions(&mut self, _: &mut MoveBlock) -> bool {
         false
     }
+    fn step_events(&mut self, _: &MoveBlock, _: &StepEvents) {}
 }
 
 /// The block's words by offset, every field it holds but the spline.

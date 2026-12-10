@@ -2,8 +2,8 @@
 //! offset in the block; fields join as the functions that read them are transcribed.
 
 use crate::flags::{
-    BACKWARD, FALLING, FALLING_FAR, FLYING, ON_TRANSPORT, PENDING_ROOT, ROOT, SPLINE_ELEVATION,
-    STRAFE_LEFT, SWIMMING, WALKING,
+    BACKWARD, DISABLE_GRAVITY, FALLING, FALLING_FAR, FLYING, HOVER, ON_TRANSPORT, PENDING_ROOT,
+    ROOT, SPLINE_ELEVATION, STRAFE_LEFT, SWIMMING, WALKING,
 };
 use crate::math::{Vec2, Vec3};
 use crate::x87::{fild_u32, store};
@@ -25,6 +25,24 @@ const LEFT_BY_A_FALL: u32 = 0x06e0_0000;
 /// What a pending root keeps of the flags when it lands: everything but the moves, turns,
 /// pitches and pending bits.
 const KEPT_BY_A_ROOT: u32 = 0xff20_3f00;
+/// The spline flag of a spline that falls: it holds the body to its own path unless the body
+/// swims or flies.
+const SPLINE_FALLS: u32 = 0x200;
+/// The spline flag of a parabolic spline.
+const SPLINE_PARABOLIC: u32 = 0x800;
+/// The spline flag of a flying spline: the body moves in three dimensions and never jumps.
+pub(crate) const SPLINE_FLIES: u32 = 0x2000;
+/// The second-word bit (`+0x48`) that holds the body off gravity as [`DISABLE_GRAVITY`] does.
+const FLOATS: u16 = 0x4;
+/// `MOVEMENTFLAG2_NO_JUMPING` (`+0x48`).
+const NO_JUMPING: u16 = 0x2;
+/// The second-word bit (`+0x48`) with which a parabolic spline moves the body in three
+/// dimensions.
+const PARABOLIC_3D: u16 = 0x80;
+/// The vertical speed a jump starts with, upward (`0xaa33dc`).
+pub const JUMP_VELOCITY: f32 = f32::from_bits(0xc0fe_93d8);
+/// The vertical speed a jump out of water starts with, upward (`0xaa33e0`).
+pub const SWIM_JUMP_VELOCITY: f32 = f32::from_bits(0xc111_8c48);
 
 /// The fields of a spline (`+0xbc`) the fall math reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -42,6 +60,8 @@ pub struct SplineFall {
 /// The movement block.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveBlock {
+    /// `+0x04`: the block is in its transport's list of passengers.
+    pub boarded: bool,
     /// `+0x08`: the transport the unit rides, zero for none.
     pub transport: u64,
     /// `+0x10`: the position, in the transport's frame when on one.
@@ -135,6 +155,102 @@ impl MoveBlock {
         } else {
             0.0
         }
+    }
+
+    /// The flags of a spline that still runs: one there whose finished flag is clear
+    /// (`0x4f5240`).
+    pub fn live_spline(&self) -> Option<u32> {
+        self.spline
+            .map(|s| s.flags)
+            .filter(|f| f & SPLINE_DONE == 0)
+    }
+
+    /// Whether gravity is off for the body (`0x6e9ad0`): a falling spline keeps it on, a flying
+    /// one turns it off, and otherwise [`DISABLE_GRAVITY`] or its second-word bit does.
+    pub fn gravity_off(&self) -> bool {
+        if let Some(sf) = self.live_spline() {
+            if sf & SPLINE_FALLS != 0 {
+                return false;
+            }
+            if sf & SPLINE_FLIES != 0 {
+                return true;
+            }
+        }
+        self.flags2 & FLOATS != 0 || self.flags & DISABLE_GRAVITY != 0
+    }
+
+    /// Whether the body moves free of the ground (`0x75eda0`): swimming or flying, or with
+    /// gravity off; under a falling spline only swimming or flying.
+    pub fn moves_free(&self) -> bool {
+        if let Some(sf) = self.live_spline() {
+            if sf & SPLINE_FALLS != 0 {
+                return self.flags & (SWIMMING | FLYING) != 0;
+            }
+            if sf & SPLINE_FLIES != 0 {
+                return true;
+            }
+        }
+        self.flags2 & FLOATS != 0
+            || self.flags & DISABLE_GRAVITY != 0
+            || self.flags & (SWIMMING | FLYING) != 0
+    }
+
+    /// Whether the body moves in three dimensions (`0x75ee00`): free of the ground
+    /// ([`Self::moves_free`]), or on a falling spline, or on a parabolic one with its
+    /// second-word bit.
+    pub fn moves_3d(&self) -> bool {
+        if self.moves_free() {
+            return true;
+        }
+        let live = self.live_spline();
+        if self.flags2 & PARABOLIC_3D != 0 && live.is_some_and(|f| f & SPLINE_PARABOLIC != 0) {
+            return true;
+        }
+        live.is_some_and(|f| f & SPLINE_FALLS != 0)
+    }
+
+    /// Starts a fall from rest unless the body already falls or moves free of the ground
+    /// (`0x98b710`); whether it started.
+    pub fn start_falling_unless_free(&mut self) -> bool {
+        if self.flags & FALLING != 0 || self.moves_free() {
+            return false;
+        }
+        self.start_falling(0.0)
+    }
+
+    /// Whether the body falls with a vertical speed: falling, with a speed other than zero or a
+    /// NaN one (`0x5fede0`).
+    pub fn falls_with_speed(&self) -> bool {
+        // `0x5fedf6`: only an equal zero is no speed.
+        self.flags & FALLING != 0 && f64::from(self.fall_velocity) != 0.0
+    }
+
+    /// Starts a jump (`0x9883f0`), [`JUMP_VELOCITY`] upward, or [`SWIM_JUMP_VELOCITY`] for a
+    /// swimmer. Refused for a hoverer out of water when `hover_holds`, on a flying spline, while
+    /// flying, rooted or already falling, with gravity off unless the second word's float bit
+    /// says so, and with `MOVEMENTFLAG2_NO_JUMPING`.
+    pub fn start_jump(&mut self, hover_holds: bool) -> bool {
+        if hover_holds && self.flags & HOVER != 0 && self.flags & SWIMMING == 0 {
+            return false;
+        }
+        if self.live_spline().is_some_and(|f| f & SPLINE_FLIES != 0) {
+            return false;
+        }
+        if self.flags & (FLYING | ROOT | FALLING) != 0 {
+            return false;
+        }
+        if self.flags2 & FLOATS == 0 && self.gravity_off() {
+            return false;
+        }
+        if self.flags2 & NO_JUMPING != 0 {
+            return false;
+        }
+        self.start_falling(if self.flags & SWIMMING != 0 {
+            SWIM_JUMP_VELOCITY
+        } else {
+            JUMP_VELOCITY
+        });
+        true
     }
 
     /// The direction the anchor faces (`0x987e30`): on the ground plane from the facing, and in

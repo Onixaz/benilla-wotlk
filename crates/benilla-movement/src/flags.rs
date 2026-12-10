@@ -15,6 +15,8 @@ pub const MOVING: u32 = FORWARD | BACKWARD | STRAFE_LEFT | STRAFE_RIGHT;
 pub const WALKING: u32 = 0x100;
 /// `MOVEMENTFLAG_ONTRANSPORT`.
 pub const ON_TRANSPORT: u32 = 0x200;
+/// `MOVEMENTFLAG_DISABLE_GRAVITY`: the body neither falls nor moves on the ground.
+pub const DISABLE_GRAVITY: u32 = 0x400;
 /// `MOVEMENTFLAG_ROOT`.
 pub const ROOT: u32 = 0x800;
 /// `MOVEMENTFLAG_PENDING_ROOT`: a root waits for the fall to end.
