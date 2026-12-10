@@ -124,6 +124,12 @@ pub struct WmoModel {
     pub group_light_refs: Vec<Vec<u16>>,
     /// Per-group MLIQ liquid surface in WMO model space; `None` for a group without one.
     pub group_liquids: Vec<Option<LiquidMesh>>,
+    /// Per-group MODR refs into [`Self::doodads`], in file order: the doodads the map links into
+    /// each placed group (`0x7bf740`).
+    pub group_doodad_refs: Vec<Vec<u16>>,
+    /// The root and its groups as the map's facet query reads them (`0x7a55e0`); `None` only in a
+    /// test scaffold.
+    pub movement: Option<Arc<benilla_movement::wmo::Model>>,
 }
 
 /// One MODD doodad's lighting base. The reference fills an interior doodad's words at create from
@@ -475,6 +481,7 @@ struct ParsedWmoGroup {
     light_refs: Vec<u16>,
     footprints: Option<FootprintTris>,
     liquid: Option<LiquidMesh>,
+    movement: Option<Arc<benilla_movement::wmo::Group>>,
 }
 
 fn parse_wmo_group(
@@ -538,6 +545,7 @@ fn parse_wmo_group(
     let light_refs = wmo_group_light_refs(gbytes);
     let footprints = wmo_group_footprint_tris(gbytes, root);
     let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
+    let movement = crate::movement::wmo_group(gbytes).map(Arc::new);
     Ok(ParsedWmoGroup {
         nav,
         gpos,
@@ -557,6 +565,7 @@ fn parse_wmo_group(
         light_refs,
         footprints,
         liquid,
+        movement,
     })
 }
 
@@ -664,6 +673,8 @@ impl AssetLoader for WmoModelLoader {
         let mut group_liquids: Vec<Option<LiquidMesh>> = (0..group_count).map(|_| None).collect();
         let mut group_footprints: Vec<Option<FootprintTris>> =
             (0..group_count).map(|_| None).collect();
+        let mut group_movement: Vec<Option<Arc<benilla_movement::wmo::Group>>> =
+            vec![None; group_count];
 
         for (gi, parsed) in parsed_groups.into_iter().enumerate() {
             let Some(g) = parsed? else {
@@ -701,6 +712,7 @@ impl AssetLoader for WmoModelLoader {
             group_light_refs[gi] = g.light_refs;
             group_footprints[gi] = g.footprints;
             group_liquids[gi] = g.liquid;
+            group_movement[gi] = g.movement;
             for sub in g.subs {
                 // Lowercased: Bevy's loader lookup is case-sensitive, and an uppercase `.BLP` falls
                 // to type-based resolution, ambiguous with Bevy's own image loader.
@@ -777,6 +789,11 @@ impl AssetLoader for WmoModelLoader {
         let group_collision_grids = collision_tri_grids(&group_collision_tris);
         let group_detail_grids = collision_tri_grids(&group_detail_tris);
         let group_footprint_grids = footprint_tri_grids(&group_footprints);
+        let movement = Arc::new(crate::movement::wmo_model(
+            &bytes,
+            root.group_infos(),
+            group_movement,
+        ));
         Ok(WmoModel {
             wmo_id: benilla_formats::wmo_root_id(&bytes),
             root_bbox: benilla_formats::wmo_root_bbox(&bytes),
@@ -813,6 +830,8 @@ impl AssetLoader for WmoModelLoader {
             group_footprint_grids,
             group_light_refs,
             group_liquids,
+            group_doodad_refs,
+            movement: Some(movement),
         })
     }
 

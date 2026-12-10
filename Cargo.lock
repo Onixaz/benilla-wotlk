@@ -558,6 +558,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "benilla-formats",
+ "benilla-movement",
+ "benilla-wmo",
  "bevy",
  "image",
  "serde",
