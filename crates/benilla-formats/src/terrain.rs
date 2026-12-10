@@ -305,6 +305,9 @@ pub struct TileMesh {
     pub chunks: Vec<ChunkMesh>,
     pub doodads: Vec<Doodad>,
     pub wmos: Vec<WmoInstance>,
+    /// MFBO: nine ceiling heights, then nine floor heights, which the movement query's flight
+    /// bounds read (`tile+0xb0`); `None` without the chunk.
+    pub flight_bounds: Option<[[i16; 9]; 2]>,
 }
 
 impl TileMesh {
@@ -599,6 +602,7 @@ pub fn adt_to_tile_mesh(
         chunks,
         doodads,
         wmos,
+        flight_bounds: root.flight_bounds,
     })
 }
 
