@@ -1043,6 +1043,7 @@ mod tests {
     fn bare_model() -> WmoModel {
         WmoModel {
             root_bbox: None,
+            convex_volume: Vec::new(),
             wmo_id: 0,
             submeshes: Vec::new(),
             submesh_group: Vec::new(),

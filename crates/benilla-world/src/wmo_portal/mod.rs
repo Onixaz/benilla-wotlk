@@ -1572,6 +1572,7 @@ mod tests {
         WmoModel {
             wmo_id: 0,
             root_bbox: None,
+            convex_volume: Vec::new(),
             submeshes: Vec::new(),
             submesh_group: Vec::new(),
             portal_vertices: vec![

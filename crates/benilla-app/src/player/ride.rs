@@ -15,7 +15,7 @@ pub(super) fn carry(player: &mut Player, cam: &mut FlyCam, transports: &Transpor
     // nor `seat_camera`'s look-session gate.
     if let Some(ride) = player.ride.as_ref() {
         match transports.get(ride.entity) {
-            Ok((boat, _, _)) => {
+            Ok((boat, ..)) => {
                 let world = boat.translation + boat.rotation * ride.local_pos;
                 let yaw_now = boat.rotation.to_euler(EulerRot::YXZ).0;
                 let mut dyaw = yaw_now - ride.boat_yaw;
@@ -35,31 +35,51 @@ pub(super) fn carry(player: &mut Player, cam: &mut FlyCam, transports: &Transpor
     }
 }
 
-/// Attaches or detaches against this frame's walkable support, then re-snapshots the deck-local
-/// pose. `ground` is the mover's resolved support ([`super::mover::Outcome::ground`]).
+/// Attaches or detaches against this frame's support, then re-snapshots the deck-local pose.
+/// `ground` is the mover's resolved support ([`super::mover::Outcome::ground`]); `afloat` is a
+/// swimming or flying step.
+///
+/// 12340 attaches only from ground support on a transport (the walk, land and hover paths). Every
+/// clear goes through `0x6ec7b0`, which refuses it while the deck-local position is inside the
+/// transport's hull volume ([`crate::transport::TransportHull`]): standing on world geometry, a
+/// fall (`0x7618b0`) and a swim or flight step (`0x760b40`, which never attaches) each ask to
+/// clear. So a passenger who takes off on the deck stays aboard, the hull static in their frame,
+/// until they leave its volume.
 pub(super) fn update_attachment(
     player: &mut Player,
     transports: &TransportQuery,
     child_of: &Query<&ChildOf>,
     ground: Option<Entity>,
     grounded: bool,
-    swimming: bool,
+    afloat: bool,
 ) {
-    // Attach on a transport's hull or a deck prop's collider child, found up the parent chain;
-    // detach on world geometry or in water. Airborne keeps the attachment, so a jump above the
-    // deck is deck-frame ballistics.
     let owning_transport = |mut e: Entity| {
         for _ in 0..4 {
-            if let Ok((t, g, _)) = transports.get(e) {
+            if let Ok((t, g, ..)) = transports.get(e) {
                 return Some((e, t, g));
             }
             e = child_of.get(e).ok()?.parent();
         }
         None
     };
-    if swimming {
+    // The feet against the ridden transport's hull; `None` for a hull not read (an M2 car), where
+    // a fall keeps the ride and a swim, a flight or world ground drops it.
+    let inside_hull = player
+        .ride
+        .as_ref()
+        .and_then(|r| transports.get(r.entity).ok())
+        .and_then(|(boat, _, _, hull)| {
+            let local = boat.compute_affine().inverse().transform_point3(player.pos);
+            hull?.contains(local)
+        });
+    let clear = |player: &mut Player, why: &str| {
         if player.ride.take().is_some() {
-            info!("transport: deboard (entered the water)");
+            info!("transport: deboard ({why})");
+        }
+    };
+    if afloat {
+        if inside_hull != Some(true) {
+            clear(player, "swimming or flying outside its hull");
         }
     } else if grounded {
         match ground.and_then(owning_transport) {
@@ -74,12 +94,13 @@ pub(super) fn update_attachment(
                     boat_yaw: 0.0,
                 });
             }
-            None => {
-                if player.ride.take().is_some() {
-                    info!("transport: deboard (support is world geometry)");
-                }
+            None if inside_hull != Some(true) => {
+                clear(player, "support is world geometry outside its hull")
             }
+            None => {}
         }
+    } else if inside_hull == Some(false) {
+        clear(player, "fell outside its hull");
     }
     let feet = player.pos;
     // The `ride` trace (`WOW_MOVE_TRACE_TAGS=ride`): the deck-relative path, which no other
@@ -89,7 +110,7 @@ pub(super) fn update_attachment(
             .ride
             .as_ref()
             .and_then(|r| transports.get(r.entity).ok())
-            .map(|(t, _, aabb)| {
+            .map(|(t, _, aabb, _)| {
                 (
                     t.translation,
                     t.rotation.to_euler(EulerRot::YXZ).0,
@@ -138,7 +159,7 @@ pub(super) fn update_attachment(
                     aabb_col,
                 ),
             );
-        } else if !swimming {
+        } else if !afloat {
             // Not riding: a line only when standing on a transport, a missed attach.
             if let Some((_, _, guid)) = ground.and_then(owning_transport) {
                 benilla_assets::trace::line(
@@ -152,10 +173,95 @@ pub(super) fn update_attachment(
         }
     }
     if let Some(ride) = player.ride.as_mut() {
-        if let Ok((boat, _, _)) = transports.get(ride.entity) {
+        if let Ok((boat, ..)) = transports.get(ride.entity) {
             // The deck-local pose through the deck's inverse matrix, as boarding does (`0x4f47b0`).
             ride.local_pos = boat.compute_affine().inverse().transform_point3(feet);
             ride.boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+    use crate::transport::{Transport, TransportHull};
+
+    /// A 10-yard cube hull about the deck origin, WoW axes: `|x|, |y|, |z| <= 5`.
+    fn cube() -> Vec<[f32; 4]> {
+        vec![
+            [1.0, 0.0, 0.0, -5.0],
+            [-1.0, 0.0, 0.0, -5.0],
+            [0.0, 1.0, 0.0, -5.0],
+            [0.0, -1.0, 0.0, -5.0],
+            [0.0, 0.0, 1.0, -5.0],
+            [0.0, 0.0, -1.0, -5.0],
+        ]
+    }
+
+    /// Whether a rider at `feet` (Bevy, the deck at the origin) is still aboard after one step.
+    fn kept(hull: Option<Vec<[f32; 4]>>, feet: Vec3, grounded: bool, afloat: bool) -> bool {
+        let mut world = World::new();
+        let boat = world
+            .spawn((
+                Transform::default(),
+                crate::net::Guid(0xB0A7),
+                Transport::parked(),
+                TransportHull::of(hull),
+            ))
+            .id();
+        let mut player = Player {
+            pos: feet,
+            ride: Some(PlayerRide {
+                entity: boat,
+                guid: 0xB0A7,
+                local_pos: Vec3::ZERO,
+                boat_yaw: 0.0,
+            }),
+            ..Default::default()
+        };
+        world
+            .run_system_once(
+                move |transports: TransportQuery, child_of: Query<&ChildOf>| {
+                    update_attachment(&mut player, &transports, &child_of, None, grounded, afloat);
+                    player.ride.is_some()
+                },
+            )
+            .unwrap()
+    }
+
+    const INSIDE: Vec3 = Vec3::new(1.0, 2.0, -3.0);
+    const OUTSIDE: Vec3 = Vec3::new(0.0, 9.0, 0.0);
+
+    /// A take-off or a swim keeps the ride inside the hull and drops it outside.
+    #[test]
+    fn afloat_keeps_the_ride_only_inside_the_hull() {
+        assert!(kept(Some(cube()), INSIDE, false, true));
+        assert!(!kept(Some(cube()), OUTSIDE, false, true));
+    }
+
+    /// A fall keeps the ride inside the hull and drops it outside.
+    #[test]
+    fn a_fall_drops_the_ride_only_outside_the_hull() {
+        assert!(kept(Some(cube()), INSIDE, false, false));
+        assert!(!kept(Some(cube()), OUTSIDE, false, false));
+    }
+
+    /// World ground inside the hull is refused as a clear, as `0x6ec7b0` refuses it.
+    #[test]
+    fn world_ground_inside_the_hull_keeps_the_ride() {
+        assert!(kept(Some(cube()), INSIDE, true, false));
+        assert!(!kept(Some(cube()), OUTSIDE, true, false));
+    }
+
+    /// A WMO with no planes holds every point (`0x7aea10`); an unread hull keeps the old rule:
+    /// a fall rides on, a swim or flight drops it.
+    #[test]
+    fn empty_and_unread_hulls() {
+        assert!(kept(Some(Vec::new()), OUTSIDE, false, true));
+        assert!(kept(None, OUTSIDE, false, false));
+        assert!(!kept(None, INSIDE, false, true));
+        assert!(!kept(None, INSIDE, true, false));
     }
 }
