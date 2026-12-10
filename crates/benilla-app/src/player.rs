@@ -40,6 +40,7 @@ mod camera_water;
 pub(crate) mod camera_view;
 mod drunk;
 mod embody;
+mod facet_probe;
 mod flags;
 mod flight;
 mod follow;
@@ -249,6 +250,15 @@ impl Plugin for PlayerPlugin {
                 .in_set(crate::game_loop::WorldStep::Stream)
                 .after(benilla_world::schedule::WorldStage::Stream),
         );
+        // `WOW_FACET_PROBE`: the map's facet query asked about our feet, after our move.
+        if let Some(probe) = facet_probe::from_env() {
+            app.insert_resource(probe).add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                facet_probe::probe_facets
+                    .after(control)
+                    .in_set(crate::char_select::InWorldGated),
+            );
+        }
         app.add_observer(camera::on_cvar);
         app.add_observer(camera_dynamics::on_cvar);
         app.init_resource::<camera::LookConfig>();

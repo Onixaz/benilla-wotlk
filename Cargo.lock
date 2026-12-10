@@ -512,6 +512,7 @@ dependencies = [
  "benilla-assets",
  "benilla-cinematics",
  "benilla-formats",
+ "benilla-movement",
  "benilla-protocol",
  "benilla-srp",
  "benilla-ui",

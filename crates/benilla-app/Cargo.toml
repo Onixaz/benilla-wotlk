@@ -46,6 +46,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 crossbeam-channel = "0.5"
 benilla-assets = { path = "../benilla-assets", default-features = false }
 benilla-formats = { path = "../benilla-formats", default-features = false }
+benilla-movement = { path = "../benilla-movement" }
 benilla-protocol = { path = "../benilla-protocol" }
 benilla-world = { path = "../benilla-world", default-features = false }
 # The missile motion scripts' own Lua 5.1 state, the interface's mlua build.
