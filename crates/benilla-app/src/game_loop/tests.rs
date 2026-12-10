@@ -1305,12 +1305,13 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
 }
 
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
-/// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it);
-/// the scene's animate keys (`0x821a20` at `0x79ac13`) before the sounds and shakes that read
-/// them; the zone sounds' idle ahead of the interior and weather the world update moves
-/// (`0x78d170` at `0x7833f5`); the world text (`0x7e5140` at `0x4fb042`) under the bubbles in
-/// the append lane; the names' seat (`0x7e6480` at `0x4fb036`) ahead of the world render
-/// (`0x4f8ea0` at `0x4fb03d`).
+/// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it, the
+/// zone sounds' idle `0x4c9910`, registered before it at `0x4c9bd7`, after it); the kit play's
+/// shakes (`0x73b140` at `0x73b4f7`) before the scene's animate keys (`0x821a20` at `0x79ac13`),
+/// those before the sounds and shakes that read them; the zone sounds ahead of the interior and
+/// weather the world update moves (`0x78d170` at `0x7833f5`); the world text (`0x7e5140` at
+/// `0x4fb042`) under the bubbles in the append lane; the names' seat (`0x7e6480` at `0x4fb036`)
+/// ahead of the world render (`0x4f8ea0` at `0x4fb03d`).
 #[test]
 fn the_render_runs_in_its_sub_order() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
@@ -1341,7 +1342,15 @@ fn the_render_runs_in_its_sub_order() {
         ),
         (
             "::go_anim::fire_go_anim_events",
-            "::doodad_events::fire_doodad_anim_events",
+            "::sound::anim_events::route_anim_events",
+        ),
+        (
+            "::go_anim::fire_go_anim_events",
+            "::camera_shake::fire_shakes",
+        ),
+        (
+            "::camera_shake::fire_kit_shakes",
+            "::camera_shake::fire_shakes",
         ),
         (
             "::doodad_events::fire_doodad_anim_events",
@@ -1364,12 +1373,16 @@ fn the_render_runs_in_its_sub_order() {
             "::sound::anim_events::route_anim_events",
         ),
         (
-            "::sound::anim_events::route_anim_events",
-            "::sound::gameobject::go_display_sounds",
-        ),
-        (
             "::sound::combat::combat_sounds",
             "::sound::emitter_pool::pump_emitters",
+        ),
+        (
+            "::sound::liquid_loop::drive_liquid_loop",
+            "::sound::zone::zone_audio",
+        ),
+        (
+            "::sound::zone::zone_audio",
+            "::go_anim::fire_go_anim_events",
         ),
         (
             "::sound::zone::zone_audio",
@@ -1419,6 +1432,15 @@ fn the_render_runs_in_its_sub_order() {
         .collect();
     missing.sort();
     assert!(missing.is_empty(), "the render's sub-order: {missing:#?}");
+    // The GameObject dispatcher handles each key's every arm in one callback, so its display-slot
+    // arm runs inside the router's walk of the stream, never as a second pass over it.
+    let second_pass: Vec<_> = update
+        .systems
+        .values()
+        .filter(|s| s.name.contains("::sound::gameobject::"))
+        .map(|s| s.name.clone())
+        .collect();
+    assert!(second_pass.is_empty(), "a second key pass: {second_pass:?}");
 }
 
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`

@@ -166,10 +166,13 @@ impl Plugin for CameraShakePlugin {
             // records: an emitter running without it would leak a record per footfall.
             .add_systems(
                 Update,
+                // The kit play appends its shakes (`0x73b140` at `0x73b4f7`) ahead of the scene
+                // animate's footfall and death keys (`0x821a20` at `0x79ac13`), so a tie keeps the kit's.
                 (
-                    fire_shakes.after(crate::go_anim::AnimKeyFire),
                     fire_kit_shakes,
+                    fire_shakes.after(crate::go_anim::AnimKeyFire),
                 )
+                    .chain()
                     // A missile's targeting kit shakes from the visuals set, a step earlier.
                     .in_set(WorldStage::Present)
                     .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),

@@ -46,6 +46,7 @@ impl Plugin for CombatLogPlugin {
                 log_missile_misses
                     .after(crate::area::ZoneEventsSet)
                     .after(crate::sound::LiquidLoopSet)
+                    .after(crate::sound::ZoneSoundsSet)
                     .in_set(crate::ui_script::UiPaint)
                     .in_set(crate::game_loop::RenderStep::Ahead),
             );

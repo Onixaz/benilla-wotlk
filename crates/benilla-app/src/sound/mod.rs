@@ -66,6 +66,10 @@ pub(crate) use zone::ExplorationSounds;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct LiquidLoopSet;
 
+/// The zone sounds' idle (`0x4c9910`), with the Lua music's loop and the server's plays ahead of it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ZoneSoundsSet;
+
 /// The world render's one-shot plays and registrars, which share the voice budget: behind the
 /// frame's anim keys, ahead of the ambient emitters' pump.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]

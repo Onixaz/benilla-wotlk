@@ -76,8 +76,8 @@ pub(crate) struct GoAnim {
 #[derive(Message)]
 pub(crate) struct GoStateDispatch(pub(crate) Entity);
 
-/// The scene's animate (`0x821a20` at `0x79ac13`) firing the frame's model keys, GameObjects' then
-/// doodads'; the render's readers of [`AnimSoundEvent`] run behind it.
+/// The scene's animate (`0x821a20` at `0x79ac13`) firing the frame's GameObject and doodad keys;
+/// the render's readers of [`AnimSoundEvent`] run behind it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AnimKeyFire;
 

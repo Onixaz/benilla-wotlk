@@ -24,7 +24,7 @@
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
 //! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`] |
 //! | `0x52af40`, the UI idle | 0.0 | FrameXML init `0x52ae4f`, UI shutdown `0x529112`, both inside a `/reload` (`0x52b03e`, `0x52b043`) | [`IdleHandler::Ui`] |
-//! | the zone sounds' idle | 0.0 | world entry `0x4055e7` | the zone audio runs in the render (#1683) |
+//! | `0x4c9910`, the zone sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd7` | the zone audio runs at the render's head, behind the water sounds' idle registered after it (`0x4d2747`) (#1683) |
 //! | `0x4dab40`, the glue screen's idle | 0.0 | glue init `0x4dbb27` (process start, `0x4041ef`), glue shutdown `0x4dbbf9` | [`IdleHandler::Glue`]: the glue screens' polls and raises (`drive_glue_mgr`), then the world entry's owed login and its game init |
 //! | `0x4f8730`, the world frame's idle | -1000.0 | world frame create `0x4fae91`, destroy `0x4fa3b3` | [`IdleHandler::WorldFrame`]: the active mover's display, its tracking walk (`0x6deb8c` -> `0x7317a0`) |
 
@@ -123,10 +123,10 @@ pub(crate) enum WorldStep {
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at the render's head, so it
     /// keeps 12340's order against every render step: the zone update's events (`0x6d7bb0` in the
-    /// client idle, #1683), then the water sounds' idle (`0x4d2390`, #1683), the missile arrivals'
-    /// log (`0x703b00` at `0x4faa88`, in the world update, #1795), a dead socket's channel
-    /// teardown (the poll at `0x47f149`, #1796), and the font engine's build, which 12340 has up
-    /// before any text draws.
+    /// client idle, #1683), then the water sounds' idle (`0x4d2390`) and the zone sounds'
+    /// (`0x4c9910`, #1683), the missile arrivals' log (`0x703b00` at `0x4faa88`, in the world
+    /// update, #1795), a dead socket's channel teardown (the poll at `0x47f149`, #1796), and the
+    /// font engine's build, which 12340 has up before any text draws.
     Ahead,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
     /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene animate fires the

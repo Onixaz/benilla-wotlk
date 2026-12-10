@@ -36,8 +36,8 @@ pub(super) fn route_anim_events(
     transforms: Query<&GlobalTransform, Without<Camera3d>>,
     units: Query<(Option<&ObjectStore>, Option<&CastHold>)>,
     // A family-A GameObject's events take the reference's GameObject dispatcher, whose `$DS*` arms
-    // differ from the placed-M2 handler's.
-    go_lane: Query<(), With<crate::go_anim::GoAnim>>,
+    // differ from the placed-M2 handler's and whose display-slot arm runs in the key's place.
+    mut go_lane: super::gameobject::GoDisplayLane,
     // The attachment read `$CSD` needs.
     attach: crate::entities::AttachPoints,
     owners: VoiceOwners,
@@ -55,6 +55,7 @@ pub(super) fn route_anim_events(
     mut complained: Local<std::collections::HashSet<u32>>,
     mut pool: ResMut<AmbientEmitterPool>,
 ) {
+    go_lane.release(&mut pool);
     if events.is_empty() {
         return;
     }
@@ -103,7 +104,7 @@ pub(super) fn route_anim_events(
                     // The placed-M2 arm swaps on a new id; the GameObject arm never compares it and
                     // only repositions a live handle, so Onyxia's lava trap keeps its Stand
                     // `$DSL(8681)` over Custom0's `$DSL(8682)`.
-                    if go_lane.contains(ev.entity) {
+                    if go_lane.animated(ev.entity) {
                         super::emitter_pool::register_keeping_first(
                             &mut pool, ev.entity, ev.data, at, listener,
                         );
@@ -116,7 +117,7 @@ pub(super) fn route_anim_events(
             // id keeps sounding while another doodad names it. The GameObject dispatcher has no
             // `$DSE` arm: there the registration drops with the state dispatch
             // ([`crate::go_anim::GoStateDispatch`]).
-            b"$DSE" if !go_lane.contains(ev.entity) => {
+            b"$DSE" if !go_lane.animated(ev.entity) => {
                 super::emitter_pool::release(&mut pool, ev.entity);
             }
             // `$SND`/`$DSO` at the fired key: both lanes pass the event's point unchanged to the
@@ -187,6 +188,9 @@ pub(super) fn route_anim_events(
                     ring(&mut kits, &mut out, kit, &unit_root, &mut complained);
                 }
             }
+            _ if go_lane.play(
+                ev, &mut kits, &assets, &mut out, &config, listener, &mut pool,
+            ) => {}
             other => {
                 trace!(
                     "anim event {} (data {}) — no route yet",

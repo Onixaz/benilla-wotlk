@@ -867,11 +867,6 @@ pub(crate) mod schedule_tests {
                 "TrajectoryCasts",
                 TypeId::of::<crate::vehicle::TrajectoryCasts>,
             ),
-            // The footfall and kit shakes append; the camera's applier combines the live set.
-            (
-                "CameraShakes",
-                TypeId::of::<crate::camera_shake::CameraShakes>,
-            ),
             // The effect families append draws; the queue sorts each by its anchor's view depth and rung.
             (
                 "EffectQuads",

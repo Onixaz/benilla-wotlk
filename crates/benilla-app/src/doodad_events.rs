@@ -79,7 +79,9 @@ pub(crate) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         fire_doodad_anim_events
-            .after(crate::go_anim::fire_go_anim_events)
+            // The animate interleaves the two lanes by the scene list (`0x823f10` links at the head,
+            // filled per distance bucket by `0x79a790`), which neither walk models yet (#1797).
+            .ambiguous_with(crate::go_anim::fire_go_anim_events)
             .in_set(crate::go_anim::AnimKeyFire)
             .in_set(WorldStage::Present),
     );
