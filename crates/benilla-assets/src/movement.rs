@@ -73,6 +73,7 @@ pub fn wmo_group(bytes: &[u8]) -> Option<wmo::Group> {
             })
             .collect(),
         refs: g.bsp_faces,
+        liquid: None,
     })
 }
 

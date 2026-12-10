@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use crate::doodad::{self, box_faces, overlaps, plane_through, DOODADS, ID_DOODADS};
+use crate::liquid::{self, KEPT_TYPE, LIQUID};
 use crate::math::{Bounds, Facet, Plane, Vec3};
 use crate::object::{self, ObjectLayer, OBJECTS};
 use crate::terrain::{self, Chunk, CHUNK_SIZE, MAP_ORIGIN};
 use crate::visited::Visited;
 use crate::wmo::{self, PlacedWmo, Sphere};
 use crate::world::FacetSource;
-use crate::x87::{fistp, store};
+use crate::x87::{fistp, store, truncate};
 
 /// The terrain kinds of a query: the map chunks' cells.
 pub const TERRAIN: u32 = 0x100;
@@ -57,6 +58,12 @@ pub trait MapData {
     fn objects(&self) -> Option<&dyn ObjectLayer> {
         None
     }
+    /// The LiquidType.dbc flags of type `id` (`record+0x8`, `0xad4074`), which a query of liquid
+    /// kind `0x10000` alone tests for [`KEPT_TYPE`]; 0 for a type the table lacks.
+    fn liquid_type_flags(&self, id: u32) -> u32 {
+        let _ = id;
+        0
+    }
 }
 
 /// The query's scale from map units to cells, `0.24` (`0xa3fdac`).
@@ -85,6 +92,7 @@ pub fn query_facets(
         body,
         query,
         flags,
+        &|id| map.liquid_type_flags(id),
         &mut visited,
         facets,
         ids,
@@ -191,8 +199,15 @@ fn chunk_facets(
     if flags & TERRAIN != 0 {
         terrain::intersect(chunk, clamp, &local, facets);
     }
-    // `0x7a5c7d`: the chunk's liquid (kinds `0x30000`, `0x7a3cf0`).
-    // Deviation: a chunk's liquid is not transcribed; a liquid query gets none of its facets.
+    // `0x7a5c7d`: the chunk's liquids, those of a type with flag `0x4` alone for kind `0x10000`.
+    if flags & LIQUID != 0 {
+        let kept_only = liquid::kept_only(flags);
+        for l in &chunk.liquids {
+            if !kept_only || map.liquid_type_flags(l.kind) & KEPT_TYPE != 0 {
+                liquid::chunk_liquid_facets(chunk, l, &local, clamp, facets);
+            }
+        }
+    }
     // `0x7a5d14`: the facets added so far have id 0.
     ids.resize(facets.len(), 0);
     if flags & (DOODADS | ID_DOODADS) != 0 {
@@ -345,16 +360,6 @@ const FLIGHT_TRIANGLES: [[usize; 3]; 8] = [
     [7, 6, 4],
     [6, 3, 4],
 ];
-
-/// A double to an integer by truncation (`0x88b9c0`), the integer indefinite out of range.
-fn truncate(v: f64) -> i32 {
-    let t = v.trunc();
-    if (-2_147_483_648.0..2_147_483_648.0).contains(&t) {
-        t as i32
-    } else {
-        i32::MIN
-    }
-}
 
 /// One tile's flight bounds (`0x7a4590`): the ceiling's triangles not wholly above the query's
 /// top and the floor's not wholly below its bottom, with id 0. Fails for a tile not loaded.

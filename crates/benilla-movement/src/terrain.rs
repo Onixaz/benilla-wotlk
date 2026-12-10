@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::doodad::Doodad;
+use crate::liquid::ChunkLiquid;
 use crate::math::{Bounds, Facet, Plane, Vec3};
 use crate::object::Entity;
 use crate::sse::rsqrtss;
@@ -20,7 +21,7 @@ const CELL_STEP: f32 = f32::from_bits(0xc085_5555);
 const HALF_CELL: f32 = f32::from_bits(0x4005_5555);
 /// The slack a vertex may lie outside the query box and still count inside it, `0.019445`
 /// (`0xa3fdb8`).
-const OUTCODE_SLACK: f32 = f32::from_bits(0x3c9f_49f4);
+pub(crate) const OUTCODE_SLACK: f32 = f32::from_bits(0x3c9f_49f4);
 
 /// One loaded map chunk, the fields of it the facet query reads.
 #[derive(Clone, Debug)]
@@ -43,6 +44,9 @@ pub struct Chunk {
     pub doodads: Vec<Arc<Doodad>>,
     /// The game objects inside the chunk (`chunk+0xdc`), in its order.
     pub objects: Vec<Arc<Entity>>,
+    /// The chunk's liquids (`chunk+0x108`): its MCLQ blocks in slot order, then its MH2O
+    /// instances in layer order, as `0x7c5690` links them.
+    pub liquids: Vec<ChunkLiquid>,
 }
 
 /// The chunk's box (`0x7c5220`, `chunk+0x4c`): its square on the map, from its lowest height to its
@@ -236,6 +240,7 @@ mod tests {
             impassable: false,
             doodads: Vec::new(),
             objects: Vec::new(),
+            liquids: Vec::new(),
         };
         let o = chunk_origin(&c);
         assert_eq!(o.y, MAP_ORIGIN);
@@ -269,6 +274,7 @@ mod tests {
             impassable: false,
             doodads: vec![Arc::new(waiting)],
             objects: Vec::new(),
+            liquids: Vec::new(),
         };
         assert_eq!(chunk_bounds(&c).max.z, 3.0);
         c.doodads.push(tall);

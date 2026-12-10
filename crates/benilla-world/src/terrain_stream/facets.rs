@@ -186,6 +186,7 @@ impl FacetMap {
                 impassable: c.impassable,
                 doodads: list,
                 objects: Vec::new(),
+                liquids: Vec::new(),
             });
         }
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));

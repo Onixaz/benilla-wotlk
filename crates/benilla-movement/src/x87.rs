@@ -48,6 +48,17 @@ pub fn fistp(v: f64) -> i32 {
     }
 }
 
+/// A double to an integer by truncation (`0x88b9c0`), the integer indefinite out of range.
+#[inline]
+pub fn truncate(v: f64) -> i32 {
+    let t = v.trunc();
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&t) {
+        t as i32
+    } else {
+        i32::MIN
+    }
+}
+
 /// `fsincos` on an `f32` angle, each result stored by `fstp dword`: `(sin, cos)`. The instruction
 /// works in the 64-bit significand whatever the precision control, so only the processor's own
 /// gives its bits.

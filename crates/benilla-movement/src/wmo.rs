@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::doodad::{self, box_faces, overlaps, Doodad, DOODADS, ID_DOODADS};
+use crate::liquid::{self, GroupLiquid, LIQUID};
 use crate::math::{Bounds, Facet, Matrix, Plane, Vec3};
 use crate::matrix::{self, IDENTITY};
 use crate::object::{self, Entity, ObjectLayer, OBJECTS};
@@ -17,8 +18,6 @@ use crate::x87::store;
 const ACTIVE_MOVER: u32 = 0x8000_0000;
 /// The query kinds a WMO's own faces answer to.
 pub const WMO: u32 = 0xf0;
-/// The liquid kinds.
-const LIQUID: u32 = 0x3_0000;
 /// Degrees to radians, `0.017453292` (`0x9e2b40`).
 const DEG_TO_RAD: f32 = f32::from_bits(0x3c8e_fa35);
 /// `π` (`0xa401c0`), added to the turn about z.
@@ -81,6 +80,8 @@ pub struct Group {
     pub nodes: Vec<BspNode>,
     /// MOBR, the leaves' face lists.
     pub refs: Vec<u16>,
+    /// MLIQ, as the group's read keeps it; `None` for a group without one.
+    pub liquid: Option<GroupLiquid>,
 }
 
 /// A WMO root and its groups as the client holds them (`mapObj`).
@@ -243,7 +244,8 @@ pub struct Sphere {
 }
 
 /// The map objects' facets (`0x7a55e0`): fails for a query near a pending building, or reaching
-/// a map object not loaded yet unless it is for the unit the client moves.
+/// a map object not loaded yet unless it is for the unit the client moves. `liquid_flags` gives a
+/// LiquidType's flags.
 #[allow(clippy::too_many_arguments)]
 pub fn map_object_facets(
     spheres: &[Sphere],
@@ -252,6 +254,7 @@ pub fn map_object_facets(
     body: &Bounds,
     query: &Bounds,
     flags: u32,
+    liquid_flags: &dyn Fn(u32) -> u32,
     visited: &mut Visited,
     facets: &mut Vec<Facet>,
     ids: &mut Vec<u64>,
@@ -319,12 +322,15 @@ pub fn map_object_facets(
             ),
         );
         // `0x7ae7e0`: the local box must reach the root's.
-        if model.loaded && overlaps(&model.bounds, &local) && flags & WMO != 0 {
-            wmo_facets(model, def, &local, flags, facets, ids);
+        if model.loaded && overlaps(&model.bounds, &local) {
+            if flags & WMO != 0 {
+                wmo_facets(model, def, &local, flags, liquid_flags, facets, ids);
+            }
+            // `0x7a58d2`: the WMO's liquid.
+            if flags & LIQUID != 0 {
+                liquid::map_object_liquid(model, def, &local, flags, liquid_flags, facets, ids);
+            }
         }
-        // `0x7af000`: the WMO's liquid (kinds `0x30000`).
-        // Deviation: a WMO's liquid is not transcribed; a liquid query gets none of its facets.
-        let _ = LIQUID;
         for g in &def.groups {
             if !overlaps(query, &g.bounds) {
                 continue;
@@ -353,28 +359,46 @@ pub fn map_object_facets(
     true
 }
 
-/// The faces of a WMO's index ranges the face query met (`0x7c7ae0`), batched as the client
-/// batches them before turning them into facets.
-struct Batch<'a> {
-    group: &'a Group,
-    faces: Vec<u16>,
+/// A batch of the table (`0xcd8080`): a group's faces the face query met (`0x7c7ae0`), or its
+/// liquid's triangles (`0x7c94b0`), batched as the client batches them before turning them into
+/// facets.
+enum Batch<'a> {
+    Faces(&'a Group, Vec<u16>),
+    Liquid(&'a GroupLiquid, Vec<[u16; 3]>),
 }
 
 /// The batch table's fill (`0xcb752c`, `0xcb7534`, `0xcb7530`), reset per def (`0x7a5871`).
 #[derive(Default)]
-struct Table {
+pub(crate) struct Table {
     batches: u32,
     indices: u32,
     faces: u32,
 }
 
-/// The faces the WMO's groups hold in the local box `local`, as facets with the def's id
-/// (`0x7aef00`, then `0x782740`).
+impl Table {
+    /// A liquid batch asking for `indices` indices (`0x7a6140`, `0x7a6190`): false with no batch
+    /// left or no room for the indices, the batch then holding no face.
+    pub(crate) fn liquid(&mut self, indices: u32) -> bool {
+        if self.batches + 1 >= MAX_BATCHES {
+            return false;
+        }
+        self.batches += 1;
+        if self.indices.wrapping_add(indices) >= MAX_INDICES {
+            return false;
+        }
+        self.indices += indices;
+        true
+    }
+}
+
+/// The faces the WMO's groups hold in the local box `local`, each group's liquid after its faces
+/// for a liquid query (`0x7cb833`), as facets with the def's id (`0x7aef00`, then `0x782740`).
 fn wmo_facets(
     model: &Model,
     def: &PlacedWmo,
     local: &Bounds,
     flags: u32,
+    liquid_flags: &dyn Fn(u32) -> u32,
     facets: &mut Vec<Facet>,
     ids: &mut Vec<u64>,
 ) {
@@ -394,26 +418,38 @@ fn wmo_facets(
         let hits = group_faces(group, local, ignore);
         // `0x7c7d2e`: a batch for one to `0x2000` faces, if the table has room (`0x7c7710`).
         let n = hits.len() as u32;
-        if n == 0 || n > MAX_TESTED as u32 {
-            continue;
-        }
-        if table.batches + 1 >= MAX_BATCHES
-            || table.indices + 3 * n >= MAX_INDICES
-            || table.faces + n >= MAX_FACES
+        if n != 0
+            && n <= MAX_TESTED as u32
+            && table.batches + 1 < MAX_BATCHES
+            && table.indices + 3 * n < MAX_INDICES
+            && table.faces + n < MAX_FACES
         {
+            table.batches += 1;
+            table.indices += 3 * n;
+            table.faces += n;
+            batches.push(Batch::Faces(group, hits));
+        }
+        if flags & LIQUID == 0 {
             continue;
         }
-        table.batches += 1;
-        table.indices += 3 * n;
-        table.faces += n;
-        batches.push(Batch { group, faces: hits });
+        let Some(l) = &group.liquid else { continue };
+        if let Some((faces, n)) = liquid::group_liquid_tris(l, local, flags, liquid_flags) {
+            if table.liquid(n) {
+                batches.push(Batch::Liquid(l, faces));
+            }
+        }
     }
     let start = facets.len();
     for b in &batches {
-        for &face in &b.faces {
-            let k = 3 * usize::from(face);
-            let v = |j: usize| b.group.vertices[usize::from(b.group.indices[k + j])];
-            facets.push(triangle_facet(v(0), v(1), v(2), &def.matrix));
+        match b {
+            Batch::Faces(group, faces) => {
+                for &face in faces {
+                    let k = 3 * usize::from(face);
+                    let v = |j: usize| group.vertices[usize::from(group.indices[k + j])];
+                    facets.push(triangle_facet(v(0), v(1), v(2), &def.matrix));
+                }
+            }
+            Batch::Liquid(l, faces) => liquid::push_faces(faces, &l.vertices, &def.matrix, facets),
         }
     }
     ids.resize(start, 0);
@@ -730,6 +766,7 @@ mod tests {
                 dist: 0.0,
             }],
             refs: vec![0, 1],
+            liquid: None,
         }
     }
 
@@ -752,6 +789,44 @@ mod tests {
         g.nodes[0].count = 3;
         let all = Bounds::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(2.0, 2.0, 1.0));
         assert_eq!(group_faces(&g, &all, 0x84), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_liquid_query_batches_each_groups_liquid_after_its_faces() {
+        let mut g = square();
+        let tiles = vec![0; 4];
+        let lq = GroupLiquid::new(0, 0x1000, 0, [3, 3], [2, 2], [0.0; 2], &[0.5; 9], tiles);
+        g.liquid = lq;
+        let b = Bounds::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(9.0, 9.0, 1.0));
+        let model = Model {
+            bounds: b,
+            group_bounds: vec![b],
+            loaded: true,
+            groups: vec![Some(Arc::new(g))],
+        };
+        let mut def = PlacedWmo::new(&Placement::default(), Vec3::default());
+        def.id = 3;
+        let (mut f, mut ids) = (Vec::new(), Vec::new());
+        wmo_facets(&model, &def, &b, 0x3_00f0, &|_| 0, &mut f, &mut ids);
+        // The square's two faces on z = 0, then the pool's eight on z = 0.5.
+        let z: Vec<f32> = f.iter().map(|x: &Facet| x.v[0].z).collect();
+        assert_eq!(z.len(), 10);
+        assert!(z[..2].iter().all(|&z| z == 0.0) && z[2..].iter().all(|&z| z == 0.5));
+        assert_eq!(ids, vec![3; 10]);
+        let (mut f, mut ids) = (Vec::new(), Vec::new());
+        wmo_facets(&model, &def, &b, 0xf0, &|_| 0, &mut f, &mut ids);
+        assert_eq!(f.len(), 2);
+    }
+
+    #[test]
+    fn a_liquid_batch_takes_a_batch_even_without_room_for_its_indices() {
+        let mut t = Table::default();
+        assert!(t.liquid(6));
+        assert!(!t.liquid(MAX_INDICES));
+        assert_eq!((t.batches, t.indices), (2, 6));
+        t.batches = MAX_BATCHES - 1;
+        assert!(!t.liquid(6));
+        assert_eq!(t.batches, MAX_BATCHES - 1);
     }
 
     #[test]
@@ -871,6 +946,7 @@ mod tests {
             &body,
             &q,
             0x111,
+            &|_| 0,
             &mut seen,
             &mut f,
             &mut ids
@@ -889,6 +965,7 @@ mod tests {
             &body,
             &q,
             0x111,
+            &|_| 0,
             &mut seen,
             &mut f,
             &mut ids
@@ -903,6 +980,7 @@ mod tests {
             &body,
             &q,
             mover,
+            &|_| 0,
             &mut seen,
             &mut f,
             &mut ids
@@ -930,6 +1008,7 @@ mod tests {
             &q,
             &q,
             0x111,
+            &|_| 0,
             &mut seen,
             &mut f,
             &mut ids
@@ -941,6 +1020,7 @@ mod tests {
             &q,
             &q,
             0x111,
+            &|_| 0,
             &mut seen,
             &mut f,
             &mut ids

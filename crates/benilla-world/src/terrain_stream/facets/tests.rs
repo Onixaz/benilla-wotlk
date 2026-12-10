@@ -200,6 +200,7 @@ impl FileMap<'_> {
                         })
                         .collect(),
                     refs: g.bsp_faces.clone(),
+                    liquid: None,
                 })),
                 _ => None,
             });
@@ -318,6 +319,7 @@ impl FileMap<'_> {
                     .filter_map(|&r| placed.get(r as usize).cloned().flatten())
                     .collect(),
                 objects: Vec::new(),
+                liquids: Vec::new(),
             });
         }
         self.tiles.insert(
