@@ -1,6 +1,6 @@
 //! The loop's rule and slot census, the idle list, and the frame map `scripts/genmap.sh` prints.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bevy::ecs::schedule::graph::Direction;
 use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
@@ -1204,6 +1204,64 @@ fn the_model_tiles_draw_behind_the_paints_walk() {
         walk < tiles && tiles < composite,
         "paint_script {walk}, sync_tiles {tiles}, compose_tiles {composite}"
     );
+}
+
+/// Whether `a` runs before `b` by a declared order, the `…suffix` of one system each.
+fn declared_before(c: &crate::game_plugins::schedule_tests::Census, a: &str, b: &str) -> bool {
+    let one = |suffix: &str| {
+        let hits: Vec<_> = c
+            .systems
+            .iter()
+            .filter(|(_, s)| s.name.ends_with(suffix))
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}`");
+        hits[0]
+    };
+    let (from, to) = (one(a), one(b));
+    let mut next: HashMap<_, Vec<_>> = HashMap::new();
+    for (x, y) in &c.dependencies {
+        next.entry(*x).or_default().push(*y);
+    }
+    let (mut seen, mut stack) = (HashSet::new(), vec![from]);
+    while let Some(n) = stack.pop() {
+        for m in next.get(&n).into_iter().flatten() {
+            if *m == to {
+                return true;
+            }
+            if seen.insert(*m) {
+                stack.push(*m);
+            }
+        }
+    }
+    false
+}
+
+/// The water sounds' idle (`0x4d2390`) reads the frame's liquid verdict and hands its gains to the
+/// frame's channel pump.
+#[test]
+fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::drive_liquid_loop"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(declared_before(
+        &update,
+        "::liquid::query::detect_submersion",
+        "::sound::liquid_loop::drive_liquid_loop"
+    ));
+    assert!(declared_before(
+        &update,
+        "::sound::liquid_loop::drive_liquid_loop",
+        "::sound::kit::pump_channels"
+    ));
 }
 
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
