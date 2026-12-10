@@ -25,7 +25,6 @@ mod passenger;
 mod ride;
 mod seats;
 mod shot;
-pub(crate) use shot::send_trajectory_casts;
 mod targeting;
 mod transit;
 
@@ -169,9 +168,7 @@ impl Plugin for VehiclePlugin {
                         .after(benilla_world::schedule::WorldStage::Net),
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
-                    passenger::advance_transits
-                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
-                        .before(crate::player::CameraSeatSet),
+                    passenger::advance_transits.in_set(crate::game_loop::WorldStep::Passengers),
                     // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
                     // here in the unit feed: #1685).
                     drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
@@ -180,20 +177,18 @@ impl Plugin for VehiclePlugin {
                     // after the objects' display (`0x4faa74`) whose release keys it reads, and
                     // ahead of the UI render (`0x495410`).
                     shot::send_trajectory_casts
-                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
-                        .after(crate::creature_anim::route_swing_impacts)
-                        .after(crate::entities::EntityVisualsSet),
+                        .in_set(crate::game_loop::WorldStep::Tail)
+                        .after(crate::creature_anim::route_swing_impacts),
                     // After the frame's sends, which name the spell it draws, and its pose.
                     targeting::update_trajectory_targeting
-                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                        .in_set(crate::game_loop::WorldStep::Tail)
                         .after(shot::send_trajectory_casts)
                         .run_if(targeting::preview_may_run),
                     // The vehicle camera's state, in the camera update (`0x606fe0` -> `0x600984` ->
                     // `0x75af40`), behind this frame's walk and ahead of the seat; the next movement
                     // idle's subject and zoom read it.
                     camera::feed_vehicle_camera
-                        .in_set(crate::game_loop::PaintStep::WorldUpdate)
-                        .after(passenger::advance_transits)
+                        .in_set(crate::game_loop::WorldStep::Camera)
                         .before(crate::player::CameraSeatSet),
                     // With the entity visuals, after the rigs are built and any mount re-seat.
                     (

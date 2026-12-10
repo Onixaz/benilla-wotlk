@@ -5,7 +5,6 @@ use bevy::prelude::*;
 
 use crate::net::Embodied;
 use crate::player::{head_height, CameraPivot, Player};
-use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 
 mod anim_events;
@@ -224,9 +223,9 @@ fn apply_focus_gate(
 /// Copy the cinematic flag and its shot into [`SoundConfig::music_suppressed`] and
 /// [`SoundConfig::cinematic_shot`].
 ///
-/// Runs in `WorldStage::Stream`, not `PreUpdate`: the cinematic starts in `Input`, and
-/// [`zone::zone_audio`] in `Present` must see the flag that same frame, or it starts a track (and
-/// consumes the zone's intro fanfare) on the cinematic's first frame.
+/// Runs in the world update's listener step, not `PreUpdate`: the trigger sets the flag in the
+/// poll, and [`zone::zone_audio`] in the render must see it that same frame, or it starts a track
+/// (and consumes the zone's intro fanfare) on the cinematic's first frame.
 fn feed_music_suppression(
     mut config: ResMut<SoundConfig>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
@@ -484,13 +483,15 @@ impl Plugin for SoundPlugin {
         .add_systems(PreUpdate, feed_world_hold)
         .add_systems(
             Update,
-            feed_music_suppression.in_set(benilla_world::schedule::WorldStage::Stream),
+            // The sound's state at the listener (`0x4c5b20`, the world update's listener step).
+            feed_music_suppression.in_set(crate::game_loop::WorldStep::Listener),
         )
         .add_systems(
             Update,
             (
-                // After Input writes the pose and camera, before Present's consumers read it.
-                update_audio_listener.in_set(WorldStage::Stream),
+                // At the camera, after day and night (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`), before
+                // the render's consumers read it.
+                update_audio_listener.in_set(crate::game_loop::WorldStep::Listener),
                 // A dev chord with no 12340 counterpart, read with the frame's keys.
                 toggle_mute.in_set(crate::game_loop::GameLoop::Input),
                 // The device's state, on the sound engine's heartbeat, which the poll runs

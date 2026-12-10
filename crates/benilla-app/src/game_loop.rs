@@ -3,9 +3,10 @@
 //! puts every existing set into one; a plugin orders its own systems inside their slot only, and
 //! [`tests`] fails a cross-slot order declared anywhere else.
 //!
-//! Systems with no 12340 counterpart sit in the slot of what they read and write: the terrain and
-//! asset streaming take their results where the world's update reads them (`0x7831a0`), the quad
-//! lane and the loading cover where the render draws them.
+//! Systems with no 12340 counterpart sit in the slot of what they read and write: the terrain
+//! streaming takes its results after the camera and ahead of what reads them ([`WorldStep::Stream`]),
+//! the art scopes with the world's upkeep (`0x7831a0`), the quad lane and the loading cover where
+//! the render draws them.
 //!
 //! The idle step keeps 12340's handler list (`0x4804f0`): [`IdleList`] holds the registered
 //! handlers in their run order, each registered and unregistered at 12340's moment, and
@@ -18,7 +19,7 @@
 //!
 //! | Handler | Priority | Registered, unregistered | benilla |
 //! |---|---|---|---|
-//! | the console's idle | 7.0 | process start | not run: benilla has no drop-down console, whose idle draws and scrolls it |
+//! | `0x7659c0`, the console's idle | 7.0 | console make `0x76601d` | not run: it slides the drop-down console, which benilla does not draw, and runs the `repeat` command's pending line once per call (`0x7659fd`-`0x765a2a`), and benilla registers no `repeat` (#1788) |
 //! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleHandler::Movement`]: our player's control, the transports |
 //! | `0x6e2be0`, auto-combat | 0.0 | the combat-mode enter's auto-ranged path `0x6e4b3a`, taken with `autoRangedCombat` on and an auto-ranged spell known (`0x6e4995`-`0x6e49a3`; else the melee enter `0x6e4a99` -> `0x6e2610`); the teardown `0x6e16e5`, the exit `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: [`crate::auto_combat::idle`] |
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
@@ -65,9 +66,8 @@ pub(crate) enum PaintStep {
     /// (`0x4953a0`-`0x4953d1`): every shown frame's update in its walk slot, the world frame's
     /// own work ([`WorldFrameWork`]) in the world frame's, after its `OnUpdate`.
     LayerUpdate,
-    /// The world update (`0x4fa5f0`, reached from the render `0x4fb080` -> `0x4faf90`): the camera
-    /// (`0x607b00` at `0x4fa7bc`), the frame's view calls drained ahead of it, day and night
-    /// (`0x4f8410`), every object's display (`0x4d4b30`), the world at the camera (`0x7831a0`).
+    /// The world update (`0x4fa5f0`, reached from the render `0x4fb080` -> `0x4faf90`), in its
+    /// call order ([`WorldStep`]).
     WorldUpdate,
     /// The world and UI render (`0x4f8ea0`, `0x495410`): the frames' quads, the nameplates, the
     /// loading cover.
@@ -75,6 +75,37 @@ pub(crate) enum PaintStep {
     /// The present (`0x682a00`): Bevy's render sub-app presents after the main schedules, so no
     /// `Update` system runs here.
     Present,
+}
+
+/// The world update's steps (`0x4fa5f0`), in its call order, inside [`PaintStep::WorldUpdate`].
+/// 12340's other calls there have no benilla system of their own yet: the object effect managers
+/// and the pending portraits (`0x744140` at `0x4faa47`, `0x616e80` at `0x4faa4c`), the effect and
+/// missile lists (`0x6fa450` at `0x4faa83` to `0x804c10` at `0x4faa9b`), and the units' smooth
+/// facing (`0x739630` at `0x4fabb7`), which rides the poll (#1688).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum WorldStep {
+    /// The passengers' walk (`0x74b130` at `0x4fa7ae`).
+    Passengers,
+    /// The camera (`0x607b00` at `0x4fa7bc`), with its view calls drained ahead of it and the
+    /// world projection it sets (`0x5fe880` at `0x4fa812`).
+    Camera,
+    /// No 12340 counterpart, which streams off the main loop: the terrain and art streamed around
+    /// this frame's camera, the camera's area and its WMO group, which day and night, the objects'
+    /// display and the world read.
+    Stream,
+    /// Day and night (`0x4f8410` at `0x4fa820`): the light, sky, skybox and weather at the camera.
+    DayNight,
+    /// The sound listener at the camera (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`).
+    Listener,
+    /// Every visible object's display (`0x4d4b30` at `0x4faa74`).
+    Objects,
+    /// The world at the camera (`0x7831a0` at `0x4faadf`): the scene, its art, models, fades and
+    /// shades.
+    World,
+    /// The tail's missile trajectory update (`0x6fe7e0` at `0x4fabb2`).
+    Tail,
+    /// The world state UI timers (`0x5488f0` at `0x4fabbc`), the update's last call.
+    StateTimers,
 }
 
 /// The paint's engine half, `PostUpdate`, which Bevy runs after every `Update` step and before the
@@ -493,49 +524,43 @@ fn map_sets(app: &mut App) {
                 crate::ui_barber::BarberDrain,
             )
                 .in_set(PaintStep::LayerUpdate),
-            // The world update: the camera (`0x607b00`), the world at the camera and the terrain
-            // streamed under it (`0x7831a0`), day and night (`0x4f8410`), every object's
-            // display (`0x4d4b30`).
+            // The world update, in `0x4fa5f0`'s call order ([`WorldStep`]).
             (
-                crate::player::CameraSeatSet,
+                WorldStep::Passengers,
+                WorldStep::Camera,
+                WorldStep::Stream,
+                WorldStep::DayNight,
+                WorldStep::Listener,
+                WorldStep::Objects,
+                WorldStep::World,
+                WorldStep::Tail,
+                WorldStep::StateTimers,
+            )
+                .chain()
+                .in_set(PaintStep::WorldUpdate),
+            (crate::player::CameraSeatSet, view::CameraPoseSet).in_set(WorldStep::Camera),
+            (
                 WorldStage::Stream,
                 terrain_stream::AreaAuthoritySet,
-                view::CameraPoseSet,
                 benilla_world::wmo_portal::WmoPvsSet,
+            )
+                .in_set(WorldStep::Stream),
+            (
+                liquid::SubmersionVerdict,
+                weather::WeatherTick,
                 lighting::LightingResolveSet,
                 lighting::LightingConsumeSet,
                 skybox::SkyboxResolve,
-                weather::WeatherTick,
-                liquid::SubmersionVerdict,
+            )
+                .in_set(WorldStep::DayNight),
+            (
                 crate::entities::EntityVisualsSet,
                 crate::entities::DisplayBuildSet,
                 crate::entities::DisplayEvictSet,
                 crate::entities::MountReseatSet,
-                benilla_world::model_render::ModelVisSet,
-                // The world's upkeep at the camera (`0x7831a0` at `0x4faadf`): the scene, its art,
-                // models, fades and shades.
-                WorldWork::Update,
             )
-                .in_set(PaintStep::WorldUpdate),
-            // The camera update (`0x607b00` at `0x4fa7bc`) heads the world update, ahead of the
-            // objects' (`0x4d4b30` at `0x4faa74`), the world's (`0x7831a0` at `0x4faadf`) and day
-            // and night (`0x4f8410` at `0x4fa820`).
-            crate::player::CameraSeatSet
-                .before(WorldStage::Stream)
-                .before(terrain_stream::AreaAuthoritySet)
-                .before(view::CameraPoseSet)
-                .before(benilla_world::wmo_portal::WmoPvsSet)
-                .before(lighting::LightingResolveSet)
-                .before(lighting::LightingConsumeSet)
-                .before(skybox::SkyboxResolve)
-                .before(weather::WeatherTick)
-                .before(liquid::SubmersionVerdict)
-                .before(crate::entities::EntityVisualsSet)
-                .before(crate::entities::DisplayBuildSet)
-                .before(crate::entities::DisplayEvictSet)
-                .before(crate::entities::MountReseatSet)
-                .before(benilla_world::model_render::ModelVisSet)
-                .before(WorldWork::Update),
+                .in_set(WorldStep::Objects),
+            (benilla_world::model_render::ModelVisSet, WorldWork::Update).in_set(WorldStep::World),
             // The render: the frames' quads, the nameplates, the bubbles, the loading cover, and
             // the systems still in the paint's set until they take their own slot (the zone
             // events', #1683).

@@ -701,10 +701,13 @@ fn every_system_is_in_its_slot() {
     }
 }
 
-/// The passengers' walk (`0x74b130` at `0x4fa7ae`) runs in the world update ahead of the camera
-/// (`0x607b00` at `0x4fa7bc`), after the frame's `OnUpdate` pass.
+/// The world update runs in `0x4fa5f0`'s call order ([`WorldStep`]), after the frame's `OnUpdate`
+/// pass: the passengers' walk (`0x4fa7ae`), the camera (`0x4fa7bc`), the streaming the rest reads
+/// (no counterpart), day and night (`0x4fa820`), the listener (`0x4fa98e`), the objects' display
+/// (`0x4faa74`), the world (`0x4faadf`), the trajectory update (`0x4fabb2`) and the world state UI
+/// timers last (`0x4fabbc`).
 #[test]
-fn the_passengers_walk_runs_ahead_of_the_camera_in_the_world_update() {
+fn the_world_update_runs_in_its_call_order() {
     let mut app = census_client();
     let f = frame(&mut app, Update);
     if !named(&f) {
@@ -717,9 +720,51 @@ fn the_passengers_walk_runs_ahead_of_the_camera_in_the_world_update() {
             .position(|k| f.names[&NodeId::System(*k)] == path)
             .unwrap_or_else(|| panic!("{path} runs"))
     };
-    let walk = at("benilla_app::vehicle::passenger::advance_transits");
-    assert!(walk > at("benilla_app::ui_script::extract::tick_script"));
-    assert!(walk < at("benilla_app::player::controller::seat"));
+    // Each step's systems, in the step's order; inside a step the plugin orders its own.
+    let steps: [&[&str]; 10] = [
+        &["benilla_app::ui_script::extract::tick_script"],
+        &["benilla_app::vehicle::passenger::advance_transits"],
+        &[
+            "benilla_app::vehicle::camera::feed_vehicle_camera",
+            "benilla_app::player::controller::seat",
+            "benilla_app::cinematic::drive",
+        ],
+        &[
+            "benilla_world::terrain_stream::stream_terrain",
+            "benilla_world::terrain_stream::queries::update_current_area",
+            "benilla_world::wmo_portal::compute_wmo_pvs",
+        ],
+        &[
+            "benilla_world::weather::weather_tick",
+            "benilla_world::lighting::resolve::update_time_lighting",
+            "benilla_world::skybox::resolve_camera_skybox",
+            "benilla_world::sky::update_sky_colors",
+        ],
+        &["benilla_app::sound::update_audio_listener"],
+        &[
+            "benilla_app::entities::evict_display_caches",
+            "benilla_app::entities::update_display_models",
+            "benilla_app::entities::mount::reseat_mounts",
+        ],
+        &[
+            "benilla_world::model_render::visibility::apply_model_visibility",
+            "benilla_world::art_scope::track_art_scope",
+        ],
+        &["benilla_app::vehicle::shot::send_trajectory_casts"],
+        &["benilla_app::ui_notices::world_state_ui_timers"],
+    ];
+    let spans: Vec<(usize, usize)> = steps
+        .iter()
+        .map(|step| {
+            let at: Vec<usize> = step.iter().map(|s| at(s)).collect();
+            (*at.iter().min().unwrap(), *at.iter().max().unwrap())
+        })
+        .collect();
+    assert!(
+        spans.windows(2).all(|w| w[0].1 < w[1].0),
+        "the world update runs in its call order: {:?}",
+        steps.iter().zip(&spans).collect::<Vec<_>>()
+    );
 }
 
 /// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
@@ -978,6 +1023,9 @@ fn only_the_loop_page_configures_the_slots() {
     assert!(configures_a_slot(
         "app.configure_sets(\n    Update,\n    (A, B).chain().in_set(crate::game_loop::PaintStep::Render),\n);"
     ));
+    assert!(configures_a_slot(
+        "app.configure_sets(PostUpdate, MySet.in_set(PostPaint::Render));"
+    ));
     assert!(!configures_a_slot(
         "app.add_systems(Update, x.in_set(GameLoop::Net));"
     ));
@@ -998,7 +1046,7 @@ fn configures_a_slot(text: &str) -> bool {
                 depth > 0
             })
             .collect();
-        ["GameLoop::", "PaintStep::"]
+        ["GameLoop::", "PaintStep::", "PostPaint::"]
             .iter()
             .any(|s| call.contains(s))
     })
