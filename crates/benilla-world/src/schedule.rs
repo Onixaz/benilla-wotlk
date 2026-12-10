@@ -45,7 +45,7 @@ pub enum WorldStage {
 /// Where a world system's work sits in the frame, by what it reads and writes, for the systems in
 /// no [`WorldStage`] or other set of their own, in `Update` and in `PostUpdate`. A game puts each
 /// into its loop slot; a program with no game orders `Update`'s against the stages
-/// ([`order_stages`]), and `PostUpdate`'s run by their own orders against the engine's passes.
+/// ([`order_stages`]), and `PostUpdate`'s `Update` ahead of its `Render`.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorldWork {
     /// What follows the world stream into entities: a world left released, a map change
