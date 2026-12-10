@@ -436,6 +436,10 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_chat::channels::", "Render/Ahead"),
     ("benilla_app::ui_text::", "Render/Ahead"),
     ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
+    // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
+    ("benilla_app::sound::zone::lua_music", "Render/Ahead"),
+    ("benilla_app::sound::zone::server_sounds", "Render/Ahead"),
+    ("benilla_app::sound::zone::zone_audio", "Render/Ahead"),
     // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
     // (`0x4f8ea0`), whose scene animate fires the doodads' and game objects' keys (`0x821a20` at
     // `0x79ac13`) and the sounds and shakes they play, and its target.
