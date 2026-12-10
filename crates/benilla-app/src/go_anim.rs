@@ -76,8 +76,9 @@ pub(crate) struct GoAnim {
 #[derive(Message)]
 pub(crate) struct GoStateDispatch(pub(crate) Entity);
 
-/// The scene's animate (`0x821a20` at `0x79ac13`) firing the frame's GameObject and doodad keys;
-/// the render's readers of [`AnimSoundEvent`] run behind it.
+/// The scene's time advance (`0x81c9c0` at `0x79ac08`) firing the frame's GameObject and doodad
+/// keys in its animate list's order ([`crate::scene_keys`]); the render's readers of
+/// [`AnimSoundEvent`] run behind it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AnimKeyFire;
 
@@ -771,7 +772,7 @@ fn ghost_passable(kind: benilla_protocol::EntityKind, type_id: i32) -> bool {
 
 /// What the event scanner reads per object: its clock, its park state, and the frame its fired
 /// keys resolve in ([`crate::creature_anim::EventFrame`]).
-type ScannedGo = (
+pub(crate) type ScannedGo = (
     Entity,
     &'static ModelAnimations,
     &'static AnimationPlayer,
@@ -780,37 +781,28 @@ type ScannedGo = (
     Option<&'static benilla_world::rig_anim::RigPose>,
 );
 
-/// Fires the event keys an animated object's clip crossed this frame. The reference registers an
-/// event callback per family-A object (vtable `+0x30`), the [`GoAnim`] population;
-/// [`crate::sound::gameobject`] routes `$GO0..5`/`$GC0..3` to `GameObjectDisplayInfo.Sound[0..9]`.
-/// The bobber's Custom0 `$GC0` splash plays beside the server's object-sound packet, so on vmangos
-/// it sounds twice, as in the reference.
-pub(crate) fn fire_go_anim_events(
-    gos: Query<ScannedGo, With<GoAnim>>,
-    globals: Query<&GlobalTransform>,
-    mut last: Local<crate::creature_anim::TrackMemory>,
-    mut out: MessageWriter<AnimSoundEvent>,
+/// Fires the event keys an animated object's clip crossed this frame, at its place in the scene's
+/// animate list ([`crate::scene_keys`]). The reference registers an event callback per family-A
+/// object (vtable `+0x30`), the [`GoAnim`] population; [`crate::sound::gameobject`] routes
+/// `$GO0..5`/`$GC0..3` to `GameObjectDisplayInfo.Sound[0..9]`. The bobber's Custom0 `$GC0` splash
+/// plays beside the server's object-sound packet, so on vmangos it sounds twice, as in the
+/// reference.
+pub(crate) fn fire_go_keys(
+    entity: Entity,
+    anims: &ModelAnimations,
+    player: &AnimationPlayer,
+    frame: &crate::creature_anim::EventFrame<'_>,
+    last: &mut crate::creature_anim::TrackMemory,
+    out: &mut MessageWriter<AnimSoundEvent>,
 ) {
-    for (entity, anims, player, parked, world, pose) in &gos {
-        // A parked object is not scanned (`MORE_AUDIBLE` is creature-only); its memory drops so
-        // a wake re-arms rather than scanning the gap as one crossing.
-        if parked {
-            last.remove(&entity);
-            continue;
-        }
-        let playing = anims
-            .clips
-            .iter()
-            .filter_map(|c| player.animation(c.node).map(|a| (c, a.seek_time())))
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((clip, cur)) = playing {
-            if let Some(prev) = advance_track(&mut last, entity, clip.node, cur) {
-                let frame = crate::creature_anim::EventFrame {
-                    world,
-                    rig: pose.and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
-                };
-                scan_events(clip, entity, prev, cur, &frame, &mut out);
-            }
+    let playing = anims
+        .clips
+        .iter()
+        .filter_map(|c| player.animation(c.node).map(|a| (c, a.seek_time())))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((clip, cur)) = playing {
+        if let Some(prev) = advance_track(last, entity, clip.node, cur) {
+            scan_events(clip, entity, prev, cur, frame, out);
         }
     }
 }
@@ -890,13 +882,6 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::ui_barber::BarberDrain)
                     .in_set(PaintStep::LayerUpdate),
             ),
-        )
-        // The scene's animate (`0x821a20` at `0x79ac13`) fires the keys the clip crossed.
-        .add_systems(
-            Update,
-            fire_go_anim_events
-                .in_set(AnimKeyFire)
-                .in_set(WorldStage::Present),
         );
     // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
     // set inside the player controller, and `Present` would hand it the previous frame's doors.

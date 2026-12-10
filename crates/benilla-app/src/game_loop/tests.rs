@@ -441,14 +441,13 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::zone::server_sounds", "Render/Ahead"),
     ("benilla_app::sound::zone::zone_audio", "Render/Ahead"),
     // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
-    // (`0x4f8ea0`), whose scene animate fires the doodads' and game objects' keys (`0x821a20` at
-    // `0x79ac13`) and the sounds and shakes they play, and its target.
+    // (`0x4f8ea0`), whose scene time advance fires the doodads' and game objects' keys (`0x81c9c0`
+    // at `0x79ac08`) and the sounds and shakes they play, and its target.
     ("benilla_app::camera_shake::", "Render/World"),
     ("benilla_app::death::", "Render/World"),
-    ("benilla_app::doodad_events::", "Render/World"),
     ("benilla_app::footprints::", "Render/World"),
-    ("benilla_app::go_anim::fire_go_anim_events", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
+    ("benilla_app::scene_keys::", "Render/World"),
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
     ("benilla_app::ui_title::", "Render/World"),
@@ -1311,7 +1310,7 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
 /// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it, the
 /// zone sounds' idle `0x4c9910`, registered before it at `0x4c9bd7`, after it); the kit play's
-/// shakes (`0x73b140` at `0x73b4f7`) before the scene's animate keys (`0x821a20` at `0x79ac13`),
+/// shakes (`0x73b140` at `0x73b4f7`) before the scene's keys (`0x81c9c0` at `0x79ac08`),
 /// those before the sounds and shakes that read them; the zone sounds ahead of the interior and
 /// weather the world update moves (`0x78d170` at `0x7833f5`); the world text (`0x7e5140` at
 /// `0x4fb042`) under the bubbles in the append lane; the names' seat (`0x7e6480` at `0x4fb036`)
@@ -1346,11 +1345,11 @@ fn the_render_runs_in_its_sub_order() {
             "::combat_log::log_missile_misses",
         ),
         (
-            "::go_anim::fire_go_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
             "::sound::anim_events::route_anim_events",
         ),
         (
-            "::go_anim::fire_go_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
             "::camera_shake::fire_shakes",
         ),
         (
@@ -1358,19 +1357,19 @@ fn the_render_runs_in_its_sub_order() {
             "::camera_shake::fire_shakes",
         ),
         (
-            "::doodad_events::fire_doodad_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
             "::sound::anim_events::route_anim_events",
         ),
         (
-            "::doodad_events::fire_doodad_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
             "::sound::footsteps::footstep_sounds",
         ),
         (
-            "::doodad_events::fire_doodad_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
             "::camera_shake::fire_shakes",
         ),
         (
-            "::doodad_events::fire_doodad_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
             "::footprints::spawn_footprints",
         ),
         (
@@ -1387,7 +1386,7 @@ fn the_render_runs_in_its_sub_order() {
         ),
         (
             "::sound::zone::zone_audio",
-            "::go_anim::fire_go_anim_events",
+            "::scene_keys::fire_scene_anim_keys",
         ),
         (
             "::sound::zone::zone_audio",

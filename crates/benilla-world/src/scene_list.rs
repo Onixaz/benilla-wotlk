@@ -1,0 +1,491 @@
+//! The world scene's animate list: the order the frame's model keys fire in.
+//!
+//! The scene's time advance (`0x81c9c0` at `0x79ac08`) fires every animating model's keys in one
+//! walk of the list from its head (`0x81c9f1`-`0x81c9fd`). A model joins the list when the world
+//! scene's render (`0x79a870`) sets it animating, linked at the head (`0x823f10`, `0x823f4b`), so
+//! the walk runs the models in the reverse of the order they were set this frame.
+//!
+//! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
+//! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
+//! chunks' doodads (`0x799d40` at `0x79a7f2`), the objects (`0x793060` at `0x79a806`), then the
+//! doodads of the buildings' exterior groups (`0x7987a0` at `0x79a830`). Then the room walk
+//! (`0x79a260` at `0x79ab2a`), group by group: its doodads (`0x799b70` at `0x79a2eb`), then its
+//! objects (`0x793270` at `0x79a30b`). [`SetStep`]'s order is that call order.
+//!
+//! A bucket is the distance along the camera's horizontal facing times `0.03` (33.3 yd a bucket):
+//! the nearest corner of an object's box (`0x792e60`), of a map chunk's (`0x7c3e70`) and of an
+//! exterior group's (`0x792ad0`), and a group doodad's sphere centre, never below its group's
+//! (`0x7998a0`). Within one lane the reference keeps the map's link order, which benilla has no
+//! counterpart of; the walk orders a lane's models by entity (#1798).
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_assets::WmoModel;
+
+use crate::doodad_anim::DoodadAnimHost;
+use crate::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
+
+/// The bucket scale (`0x792f1b`): one bucket per 33.3 yd.
+const BUCKET_SCALE: f32 = 0.03;
+
+/// The table's bucket count: a distance past the last is in no bucket and never set animating.
+const BUCKETS: i32 = 64;
+
+/// A WMO group the sort table takes from outdoors: `0x8` or `0x10000` (`0x792ad0`, `0x79a2b5`).
+const SORTED_GROUP: u32 = 0x10008;
+
+/// The map chunk's side, the grid a map chunk's corners sit on.
+const CHUNK: f32 = benilla_formats::CHUNK_SIZE;
+
+/// Which of the sort table's culls sets a model animating in its bucket, in their call order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum SortLane {
+    /// A map chunk's doodads (`0x799d40` -> `0x799980`).
+    Chunk,
+    /// The bucket's objects (`0x793060`).
+    Object,
+    /// The doodads an exterior group linked into the bucket (`0x7987a0`).
+    Group,
+}
+
+/// Which of the room walk's culls sets a model animating in its group, in their call order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum RoomLane {
+    /// The group's doodads (`0x799b70`).
+    Doodad,
+    /// The objects linked into the group (`0x793270`).
+    Object,
+}
+
+/// Where the world scene's render sets a model animating; ascending is the set order, so the key
+/// walk runs it descending.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum SetStep {
+    /// The sort table's cull (`0x79a790`): bucket, then lane.
+    SortTable(u8, SortLane),
+    /// The room walk (`0x79a260`): the placement and its group, then lane.
+    Room(Entity, u16, RoomLane),
+}
+
+/// The camera's horizontal facing plane (`0x795400`): the camera position and the facing's
+/// horizontal part, normalized unless the camera looks straight up or down, in WoW axes.
+#[derive(Clone, Copy, Debug)]
+pub struct SortView {
+    eye: Vec3,
+    facing: Vec2,
+}
+
+impl SortView {
+    /// The plane of a camera at `eye` looking along `forward`, both in Bevy space.
+    pub fn new(eye: Vec3, forward: Vec3) -> Self {
+        let dir = Vec3::from(bevy_to_wow(forward)).normalize_or_zero();
+        let xy = dir.truncate();
+        // A facing within 0.01 of vertical keeps its unnormalized remainder (`0x795400`).
+        let facing = if xy.length_squared() > 0.000_1 {
+            xy.normalize()
+        } else {
+            xy
+        };
+        Self {
+            eye: Vec3::from(bevy_to_wow(eye)),
+            facing,
+        }
+    }
+
+    /// The camera's view plane, off its world frame.
+    pub fn of_camera(camera: &GlobalTransform) -> Self {
+        Self::new(camera.translation(), camera.forward().into())
+    }
+
+    /// The signed distance of a WoW point along the horizontal facing.
+    fn distance(&self, p: Vec3) -> f32 {
+        self.facing.dot(p.truncate() - self.eye.truncate())
+    }
+
+    /// The distance of a WoW box's nearest corner (`0x790650`): the low side of each axis the
+    /// camera faces up, the high side of the others.
+    fn nearest(&self, min: Vec3, max: Vec3) -> f32 {
+        let x = if self.facing.x >= 0.0 { min.x } else { max.x };
+        let y = if self.facing.y >= 0.0 { min.y } else { max.y };
+        self.distance(Vec3::new(x, y, 0.0))
+    }
+}
+
+/// A distance's bucket: `fistp(d · 0.03 − 0.5)` past the plane, the first bucket on or behind it,
+/// none past the last (`0x792f1b`-`0x792f36`).
+pub fn bucket(distance: f32) -> Option<u8> {
+    if distance <= 0.0 {
+        return Some(0);
+    }
+    // `fistp` rounds to nearest, ties to even.
+    let b = (distance * BUCKET_SCALE - 0.5).round_ties_even() as i32;
+    (b < BUCKETS).then(|| b.max(0) as u8)
+}
+
+/// The world-space WoW box of a model-space box under a world frame.
+pub fn world_box(world: &GlobalTransform, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
+    let mut lo = Vec3::INFINITY;
+    let mut hi = Vec3::NEG_INFINITY;
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                let p = Vec3::from(bevy_to_wow(world.transform_point(Vec3::new(x, y, z))));
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// The buildings' groups: their flags and world boxes.
+#[derive(SystemParam)]
+pub struct SceneRooms<'w, 's> {
+    portals: Query<'w, 's, &'static WmoPortalInstance>,
+    wmos: Res<'w, Assets<WmoModel>>,
+}
+
+impl SceneRooms<'_, '_> {
+    /// A placed group's MOGP flags and world box in WoW axes; `None` before its building loads.
+    fn group(&self, instance: Entity, group: u16) -> Option<(u32, Vec3, Vec3)> {
+        let portal = self.portals.get(instance).ok()?;
+        let nav = self
+            .wmos
+            .get(&portal.handle)?
+            .group_nav
+            .get(group as usize)?;
+        let mut lo = Vec3::INFINITY;
+        let mut hi = Vec3::NEG_INFINITY;
+        for x in [nav.bbox_min[0], nav.bbox_max[0]] {
+            for y in [nav.bbox_min[1], nav.bbox_max[1]] {
+                for z in [nav.bbox_min[2], nav.bbox_max[2]] {
+                    let world = portal
+                        .world_from_local
+                        .transform_point3(wow_to_bevy([x, y, z]));
+                    let p = Vec3::from(bevy_to_wow(world));
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        Some((nav.flags, lo, hi))
+    }
+
+    /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
+    fn sorted(&self, instance: Entity, group: u16) -> bool {
+        self.group(instance, group)
+            .is_none_or(|(flags, ..)| flags & SORTED_GROUP != 0)
+    }
+}
+
+/// Where an object is set animating: its room's walk when it is linked into an interior group
+/// (the link sets `0x1` at `0x7c2f48` or `0x7c2b9b`, which keeps it out of the buckets at
+/// `0x792ea3`), else the sort table at its box's nearest corner (`0x792e60`). `None` past the last
+/// bucket.
+pub fn object_step(
+    view: &SortView,
+    (min, max): (Vec3, Vec3),
+    room: Option<&UnitWmoRoom>,
+    rooms: &SceneRooms,
+) -> Option<SetStep> {
+    if let Some(r) = room.and_then(UnitWmoRoom::room) {
+        if !rooms.sorted(r.instance, r.group) {
+            return Some(SetStep::Room(r.instance, r.group, RoomLane::Object));
+        }
+    }
+    Some(SetStep::SortTable(
+        bucket(view.nearest(min, max))?,
+        SortLane::Object,
+    ))
+}
+
+/// Where a placed doodad is set animating. A map doodad goes with the nearest map chunk its
+/// sphere's square overlaps, the chunks that list it (`0x799d40`). A building's doodad goes with
+/// its first exterior group's bucket, or its own sphere centre's if that is farther (`0x7998a0`);
+/// a doodad of interior groups alone goes with its first group's room walk (`0x799b70`). `None`
+/// past the last bucket.
+pub fn doodad_step(host: &DoodadAnimHost, view: &SortView, rooms: &SceneRooms) -> Option<SetStep> {
+    let fade = &host.fade;
+    let centre = Vec3::from(bevy_to_wow(fade.center));
+    let Some(instance) = fade.instance else {
+        let r = Vec3::new(fade.radius, fade.radius, 0.0);
+        let lo = ((centre - r) / CHUNK).floor() * CHUNK;
+        let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
+        return Some(SetStep::SortTable(
+            bucket(view.nearest(lo, hi))?,
+            SortLane::Chunk,
+        ));
+    };
+    let groups = fade.room.as_ref().map_or(&[][..], |r| &r.groups[..]);
+    let mut group_bucket = None;
+    let mut any_sorted = groups.is_empty();
+    for &g in groups {
+        match rooms.group(instance, g) {
+            Some((flags, ..)) if flags & SORTED_GROUP == 0 => {}
+            Some((_, lo, hi)) => {
+                any_sorted = true;
+                if let Some(b) = bucket(view.nearest(lo, hi)) {
+                    group_bucket = Some(group_bucket.map_or(b, |m: u8| m.min(b)));
+                }
+            }
+            None => any_sorted = true,
+        }
+    }
+    if !any_sorted {
+        let first = groups.iter().copied().min().unwrap_or_default();
+        return Some(SetStep::Room(instance, first, RoomLane::Doodad));
+    }
+    let own = view.distance(centre);
+    let b = match (bucket(own), group_bucket) {
+        (None, _) => return None,
+        (Some(own_b), Some(g)) if own > 0.0 => own_b.max(g),
+        (_, Some(g)) => g,
+        (Some(own_b), None) => own_b,
+    };
+    Some(SetStep::SortTable(b, SortLane::Group))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A camera at the WoW origin looking along WoW +X.
+    fn facing_north() -> SortView {
+        SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]))
+    }
+
+    #[test]
+    fn a_bucket_is_a_third_of_a_hundred_yards_past_the_plane() {
+        assert_eq!(
+            bucket(-5.0),
+            Some(0),
+            "behind the plane is the first bucket"
+        );
+        assert_eq!(bucket(0.0), Some(0));
+        assert_eq!(bucket(10.0), Some(0), "0.3 − 0.5 rounds to 0");
+        assert_eq!(bucket(40.0), Some(1), "1.2 − 0.5 rounds to 1");
+        assert_eq!(bucket(66.0), Some(1), "1.98 − 0.5 rounds to 1");
+        assert_eq!(bucket(70.0), Some(2));
+        assert_eq!(bucket(2_150.0), None, "64.5 − 0.5 is past the last bucket");
+    }
+
+    #[test]
+    fn a_box_is_bucketed_by_its_corner_nearest_the_plane() {
+        let view = facing_north();
+        let near = view.nearest(Vec3::new(30.0, -5.0, 0.0), Vec3::new(80.0, 5.0, 10.0));
+        assert_eq!(near, 30.0, "facing +X the low X side is nearest");
+        let south = SortView::new(Vec3::ZERO, wow_to_bevy([-1.0, 0.0, 0.0]));
+        let far = south.nearest(Vec3::new(-80.0, -5.0, 0.0), Vec3::new(-30.0, 5.0, 10.0));
+        assert_eq!(far, 30.0, "facing −X the high X side is nearest");
+    }
+
+    #[test]
+    fn a_camera_looking_straight_down_puts_everything_in_one_bucket() {
+        let view = SortView::new(Vec3::ZERO, Vec3::NEG_Y);
+        assert_eq!(view.distance(Vec3::new(500.0, 500.0, 0.0)), 0.0);
+    }
+
+    /// The sort table's lanes run chunk doodads, objects, then group doodads within a bucket, and
+    /// a nearer bucket before a farther; the room walk runs after the whole table.
+    #[test]
+    fn the_set_order_is_the_render_cull_order() {
+        let room = Entity::from_raw_u32(7).unwrap();
+        let mut steps = [
+            SetStep::Room(room, 3, RoomLane::Object),
+            SetStep::SortTable(1, SortLane::Chunk),
+            SetStep::SortTable(0, SortLane::Group),
+            SetStep::Room(room, 3, RoomLane::Doodad),
+            SetStep::SortTable(0, SortLane::Object),
+            SetStep::SortTable(0, SortLane::Chunk),
+        ];
+        steps.sort();
+        assert_eq!(
+            steps,
+            [
+                SetStep::SortTable(0, SortLane::Chunk),
+                SetStep::SortTable(0, SortLane::Object),
+                SetStep::SortTable(0, SortLane::Group),
+                SetStep::SortTable(1, SortLane::Chunk),
+                SetStep::Room(room, 3, RoomLane::Doodad),
+                SetStep::Room(room, 3, RoomLane::Object),
+            ]
+        );
+    }
+
+    /// A doodad host at a WoW point: a map doodad, or a building's of `groups`.
+    fn host(at: [f32; 3], building: Option<(Entity, &[u16])>) -> DoodadAnimHost {
+        let mut fade = crate::particles::EmitterFade::sphere(1.0, wow_to_bevy(at));
+        if let Some((instance, groups)) = building {
+            fade.instance = Some(instance);
+            fade.room = Some(crate::wmo_portal::WmoGroupVis {
+                instance,
+                groups: groups.into(),
+            });
+        }
+        DoodadAnimHost {
+            meshes: Vec::new(),
+            fade,
+            clip: None,
+            armed_at: 0.0,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            active: true,
+            parked_at: 0.0,
+            fade_out: None,
+        }
+    }
+
+    /// The #1797 cases through the step rules: two buckets, one bucket holding a map doodad, an
+    /// object and a building's exterior doodad, and an interior group's doodad and object. The
+    /// walk runs the set order backwards: the far bucket, then the near bucket's group doodad,
+    /// object and map doodad, with the room walk, set after the whole table, first of all.
+    #[test]
+    fn the_culls_place_each_model_in_the_walk() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let group = |flags, lo: [f32; 3], hi: [f32; 3]| benilla_assets::WmoGroupNav {
+            flags,
+            bbox_min: lo,
+            bbox_max: hi,
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        };
+        // Group 0 an exterior courtyard 50 yd ahead of the eye, group 1 an interior room.
+        let model = WmoModel {
+            group_nav: vec![
+                group(0x8, [60.0, -5.0, 0.0], [70.0, 5.0, 10.0]),
+                group(0, [300.0, -5.0, 0.0], [310.0, 5.0, 10.0]),
+            ],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true, true],
+                interior_fog: vec![false, false],
+                liquid_visited: vec![false, false],
+                flooded: vec![None, None],
+            })
+            .id();
+        // Off the chunk grid, so no corner sits on a rounding tie.
+        let view = SortView::new(wow_to_bevy([10.0, 0.0, 0.0]), wow_to_bevy([1.0, 0.0, 0.0]));
+        let far_map = world.spawn(host([250.0, 5.0, 0.0], None)).id();
+        let near_map = world.spawn(host([80.0, 5.0, 0.0], None)).id();
+        let courtyard = world
+            .spawn(host([65.0, 0.0, 0.0], Some((building, &[0]))))
+            .id();
+        let room_prop = world
+            .spawn(host([305.0, 0.0, 0.0], Some((building, &[1]))))
+            .id();
+        let steps = world
+            .run_system_once(
+                move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    let mut steps: Vec<(SetStep, Entity)> = hosts
+                        .iter()
+                        .map(|(e, h)| (doodad_step(h, &view, &rooms).expect("in the table"), e))
+                        .collect();
+                    let object = Entity::from_raw_u32(900).expect("valid entity id");
+                    let chest = Entity::from_raw_u32(901).expect("valid entity id");
+                    let near_box = (Vec3::new(52.0, -1.0, 0.0), Vec3::new(54.0, 1.0, 2.0));
+                    steps.push((object_step(&view, near_box, None, &rooms).unwrap(), object));
+                    let claim = UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
+                        instance: building,
+                        group: 1,
+                    });
+                    let room_box = (Vec3::new(301.0, -1.0, 0.0), Vec3::new(302.0, 1.0, 2.0));
+                    steps.push((
+                        object_step(&view, room_box, Some(&claim), &rooms).unwrap(),
+                        chest,
+                    ));
+                    steps
+                },
+            )
+            .expect("the step system runs");
+        let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
+        assert_eq!(
+            step_of(far_map),
+            Some(SetStep::SortTable(6, SortLane::Chunk))
+        );
+        assert_eq!(
+            step_of(near_map),
+            Some(SetStep::SortTable(1, SortLane::Chunk))
+        );
+        assert_eq!(
+            step_of(courtyard),
+            Some(SetStep::SortTable(1, SortLane::Group))
+        );
+        assert_eq!(
+            step_of(room_prop),
+            Some(SetStep::Room(building, 1, RoomLane::Doodad))
+        );
+        let object = Entity::from_raw_u32(900).expect("valid entity id");
+        let chest = Entity::from_raw_u32(901).expect("valid entity id");
+        assert_eq!(
+            step_of(object),
+            Some(SetStep::SortTable(1, SortLane::Object))
+        );
+        assert_eq!(
+            step_of(chest),
+            Some(SetStep::Room(building, 1, RoomLane::Object))
+        );
+        let mut walk = steps;
+        walk.sort_unstable_by_key(|&s| std::cmp::Reverse(s));
+        let order: Vec<Entity> = walk.into_iter().map(|(_, e)| e).collect();
+        assert_eq!(
+            order,
+            [chest, room_prop, far_map, courtyard, object, near_map],
+            "the room walk, the far bucket, then the near bucket's group doodad, object and map doodad"
+        );
+    }
+
+    /// A building's doodad nearer than its group's corner takes the group's bucket (`0x79994b`).
+    #[test]
+    fn a_group_doodad_never_sits_below_its_groups_bucket() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [110.0, -5.0, 0.0],
+                bbox_max: [120.0, 5.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                flooded: vec![None],
+            })
+            .id();
+        let view = SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]));
+        // Its centre is 40 yd out (bucket 1), its group's nearest corner 110 yd (bucket 3).
+        world.spawn(host([40.0, 0.0, 0.0], Some((building, &[0]))));
+        let step = world
+            .run_system_once(move |hosts: Query<&DoodadAnimHost>, rooms: SceneRooms| {
+                doodad_step(hosts.single().expect("one host"), &view, &rooms)
+            })
+            .expect("the step system runs");
+        assert_eq!(step, Some(SetStep::SortTable(3, SortLane::Group)));
+    }
+}

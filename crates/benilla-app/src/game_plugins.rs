@@ -127,7 +127,7 @@ impl PluginGroup for GamePlugins {
             .add(FootprintsPlugin)
             .add(crate::go_anim::plugin)
             .add(crate::go_difficulty::plugin)
-            .add(crate::doodad_events::plugin)
+            .add(crate::scene_keys::plugin)
             .add(PlayerPlugin)
             .add(crate::screen_fade::ScreenFadePlugin)
             // After PlayerPlugin, whose `control` it overrides in the same stage.

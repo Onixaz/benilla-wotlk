@@ -129,8 +129,8 @@ pub(crate) enum RenderStep {
     /// font engine's build, which 12340 has up before any text draws.
     Ahead,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
-    /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene animate fires the
-    /// models' keys and the sounds they play (`0x821a20` at `0x79ac13`), and the world text
+    /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene time advance fires the
+    /// models' keys and the sounds they play (`0x81c9c0` at `0x79ac08`), and the world text
     /// (`0x7e5140` at `0x4fb042`).
     World,
     /// The UI's batches built (`0x494ee0` at `0x49544f`): the nameplates seated, the frames'
