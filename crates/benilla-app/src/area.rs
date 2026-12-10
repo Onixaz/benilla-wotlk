@@ -515,10 +515,9 @@ impl Plugin for AreaPlugin {
             )
             .add_systems(
                 Update,
-                // The ambience at the area the world's update resolves at the camera (`0x7831a0`).
-                follow_character_ambient
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
-                    .after(benilla_world::terrain_stream::AreaAuthoritySet),
+                // The characters' ambient at our player's area, in the world's update after its
+                // stream (`0x782560` at `0x783434`).
+                follow_character_ambient.in_set(crate::game_loop::WorldStep::World),
             )
             .console_command(
                 "characterAmbient",

@@ -489,7 +489,7 @@ impl Plugin for SoundPlugin {
         .add_systems(
             Update,
             (
-                // At the camera, after day and night (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`), before
+                // At the camera, after day and night's inputs (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`), before
                 // the render's consumers read it.
                 update_audio_listener.in_set(crate::game_loop::WorldStep::Listener),
                 // A dev chord with no 12340 counterpart, read with the frame's keys.

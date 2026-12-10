@@ -535,7 +535,7 @@ impl Plugin for QuestMarkersPlugin {
                 // the objects' display (`0x4d4b30` at `0x4faa74`).
                 (sync_markers, build_markers, pose_markers, bake_seat_scale)
                     .chain()
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate),
+                    .in_set(crate::game_loop::WorldStep::Objects),
             ),
         )
         .add_systems(

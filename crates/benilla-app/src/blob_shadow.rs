@@ -92,8 +92,8 @@ impl Plugin for BlobShadowPlugin {
                 (sync_shadows, update_shadows)
                     .chain()
                     .run_if(blob_mode)
-                    // In the objects' display, after this frame's movement.
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate),
+                    // The objects' display (`0x4d4b30` at `0x4faa74`), after this frame's movement.
+                    .in_set(crate::game_loop::WorldStep::Objects),
             )
             // After the frame's stream clear, which the world update runs.
             .add_systems(

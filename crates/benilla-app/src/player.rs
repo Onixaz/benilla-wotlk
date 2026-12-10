@@ -234,21 +234,19 @@ impl Plugin for PlayerPlugin {
         follow::plugin(app);
         approach::plugin(app);
         camera_view::plugin(app);
-        // The stream focus is published after `control`'s teleport snap and before the stream
-        // stage, and the post-snap hold released after it: the world's update at the camera
-        // (`0x7831a0` at `0x4faadf`). Both edges are needed: without
-        // `.after(Input)` the focus can precede the snap, the world streams around the departure,
-        // and the hold releases at once.
+        // The stream focus is published ahead of the stream stage, and the post-snap hold
+        // released after it, in the world's update at the camera, whose area of interest is the
+        // stream (`0x780860` at `0x783209`); the movement idle's snap ran before the paint.
         app.add_systems(
             Update,
             (world_focus::publish_viewer, world_focus::publish_view_focus)
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::WorldStep::Stream)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
             Update,
             world_focus::release_post_snap_hold
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::WorldStep::Stream)
                 .after(benilla_world::schedule::WorldStage::Stream),
         );
         app.add_observer(camera::on_cvar);
@@ -427,7 +425,7 @@ impl Plugin for PlayerPlugin {
         .add_systems(
             Update,
             apply_self_model_fade
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::WorldStep::World)
                 .after(benilla_world::interior::classify_entity_interior)
                 .after(benilla_world::model_fade::apply_render_fade)
                 .after(benilla_world::model_render::ModelVisSet)

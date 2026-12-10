@@ -712,8 +712,8 @@ impl Plugin for EntitiesPlugin {
             (
                 evict_display_caches.in_set(DisplayEvictSet),
                 // Art streaming, no 12340 counterpart: the skins the objects' display (`0x4d4b30`)
-                // reads, kept by distance.
-                scope_entity_art.in_set(crate::game_loop::PaintStep::WorldUpdate),
+                // reads, kept by distance with the stream around the camera.
+                scope_entity_art.in_set(crate::game_loop::WorldStep::Stream),
             ),
         )
         // An arrival is stamped the frame it streams in, before its visual is asked for: the
@@ -729,7 +729,8 @@ impl Plugin for EntitiesPlugin {
             Update,
             (follow_component_level, land_skin_composites)
                 .chain()
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                // The objects' display (`0x4d4b30` at `0x4faa74`): each body's skin.
+                .in_set(crate::game_loop::WorldStep::Objects)
                 .after(evict_display_caches)
                 .before(EntityVisualsSet),
         )
@@ -748,7 +749,7 @@ impl Plugin for EntitiesPlugin {
         .add_systems(
             Update,
             warn_unsettled_equipment
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::WorldStep::Objects)
                 .after(resolve_equipment),
         )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
@@ -865,11 +866,12 @@ impl Plugin for EntitiesPlugin {
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         // After every steady-state writer of the render-alpha field, before the self-avatar
-        // feather that overrides it.
+        // feather that overrides it. The model visibility it follows is the world's step, so the
+        // unit's alpha and the aura layer after it run there, not in the objects' display.
         .add_systems(
             Update,
             apply_unit_mat_alpha
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::WorldStep::World)
                 .after(benilla_world::interior::classify_entity_interior)
                 .after(benilla_world::model_render::ModelVisSet)
                 .after(apply_render_fade)
@@ -894,7 +896,7 @@ impl Plugin for EntitiesPlugin {
                 ),
             )
                 .chain()
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                .in_set(crate::game_loop::WorldStep::World)
                 .after(apply_unit_mat_alpha)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
                 .after(EntityVisualsSet)

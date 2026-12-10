@@ -11,7 +11,6 @@ use benilla_formats::AnimDataCatalog;
 use bevy::prelude::*;
 
 use benilla_assets::AssetSet;
-use benilla_world::schedule::WorldStage;
 
 /// The pure selection logic: the tables, the gait, swing and ready picks, the rate math.
 pub(crate) mod select;
@@ -1359,7 +1358,7 @@ impl AnimDriver {
     }
 }
 
-/// Drives unit animation after `WorldStage::Net`, so it reads the current frame's movement.
+/// Drives unit animation in the objects' display (`0x4d4b30`), after the frame's movement.
 pub(crate) struct CreatureAnimPlugin;
 
 impl Plugin for CreatureAnimPlugin {
@@ -1372,10 +1371,9 @@ impl Plugin for CreatureAnimPlugin {
         // The breath classifier runs at its own 10 s cadence, outside the chain.
         app.add_systems(
             Update,
-            // The objects' display (`0x4d4b30` at `0x4faa74`): the unit's breath, off its area.
-            classify_breath
-                .in_set(crate::game_loop::PaintStep::WorldUpdate)
-                .after(benilla_world::terrain_stream::AreaAuthoritySet),
+            // The objects' display (`0x4d4b30` at `0x4faa74`): the unit's breath, off the area the
+            // last world update located (`0x7831a0` runs after it, at `0x4faadf`).
+            classify_breath.in_set(crate::game_loop::WorldStep::Objects),
         );
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
@@ -1435,8 +1433,7 @@ impl Plugin for CreatureAnimPlugin {
                     (
                         arm_loot_fx,
                         arm_go_loot_fx,
-                        // After the stream stage, whose collider finish is an exclusive system.
-                        play_dest_loc_casts.after(WorldStage::Stream),
+                        play_dest_loc_casts,
                         play_delayed_area_kits,
                         arm_unit_edge_fx,
                         arm_mount_poof_fx,
@@ -1478,7 +1475,7 @@ impl Plugin for CreatureAnimPlugin {
                     .chain()
                     // The objects' display update (`0x4d4b30` at `0x4faa74`), after the frame's
                     // packets, presses, movement and `OnUpdate` calls.
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .in_set(crate::game_loop::WorldStep::Objects)
                     // Same frame as the loot kneel: the reference force-plays Loot 50 in the
                     // handler that arms the latch.
                     .after(crate::ui_loot::resolve_loot_kneel)
@@ -1491,14 +1488,15 @@ impl Plugin for CreatureAnimPlugin {
             .add_systems(
                 Update,
                 route_swing_impacts
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .in_set(crate::game_loop::WorldStep::Objects)
                     .after(fire_anim_events),
             )
-            // The CharProc 11 freeze marks after the driver; clocks hold only inside the chain.
+            // The CharProc 11 freeze marks after the driver; clocks hold only inside the chain. It
+            // reads the aura layer, which runs after the model visibility, so both sit in the world's step.
             .add_systems(
                 Update,
                 crate::aura_visual::apply_aura_anim_rate
-                    .in_set(crate::game_loop::PaintStep::WorldUpdate)
+                    .in_set(crate::game_loop::WorldStep::World)
                     .after(drive_animations)
                     .after(crate::aura_visual::tick_body_procs),
             )

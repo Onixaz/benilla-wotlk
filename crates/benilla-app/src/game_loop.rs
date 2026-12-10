@@ -3,10 +3,9 @@
 //! puts every existing set into one; a plugin orders its own systems inside their slot only, and
 //! [`tests`] fails a cross-slot order declared anywhere else.
 //!
-//! Systems with no 12340 counterpart sit in the slot of what they read and write: the terrain
-//! streaming takes its results after the camera and ahead of what reads them ([`WorldStep::Stream`]),
-//! the art scopes with the world's upkeep (`0x7831a0`), the quad lane and the loading cover where
-//! the render draws them.
+//! Systems with no 12340 counterpart sit in the slot of what they read and write: the art scopes
+//! with the stream around the camera ([`WorldStep::Stream`]), the quad lane and the loading cover
+//! where the render draws them.
 //!
 //! The idle step keeps 12340's handler list (`0x4804f0`): [`IdleList`] holds the registered
 //! handlers in their run order, each registered and unregistered at 12340's moment, and
@@ -78,10 +77,12 @@ pub(crate) enum PaintStep {
 }
 
 /// The world update's steps (`0x4fa5f0`), in its call order, inside [`PaintStep::WorldUpdate`].
-/// 12340's other calls there have no benilla system of their own yet: the object effect managers
-/// and the pending portraits (`0x744140` at `0x4faa47`, `0x616e80` at `0x4faa4c`), the effect and
-/// missile lists (`0x6fa450` at `0x4faa83` to `0x804c10` at `0x4faa9b`), and the units' smooth
-/// facing (`0x739630` at `0x4fabb7`), which rides the poll (#1688).
+/// Day and night's own call (`0x4f8410` at `0x4fa820`) only hands it its inputs (the camera, the
+/// time of day, the last weather update's intensity); its resolve runs inside the world's update
+/// ([`WorldStep::DayNight`]). 12340's other calls there have no benilla system of their own yet:
+/// the object effect managers and the pending portraits (`0x744140` at `0x4faa47`, `0x616e80` at
+/// `0x4faa4c`), and the units' smooth facing (`0x739630` at `0x4fabb7`), which rides the poll
+/// (#1688).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum WorldStep {
     /// The passengers' walk (`0x74b130` at `0x4fa7ae`).
@@ -89,18 +90,23 @@ pub(crate) enum WorldStep {
     /// The camera (`0x607b00` at `0x4fa7bc`), with its view calls drained ahead of it and the
     /// world projection it sets (`0x5fe880` at `0x4fa812`).
     Camera,
-    /// No 12340 counterpart, which streams off the main loop: the terrain and art streamed around
-    /// this frame's camera, the camera's area and its WMO group, which day and night, the objects'
-    /// display and the world read.
-    Stream,
-    /// Day and night (`0x4f8410` at `0x4fa820`): the light, sky, skybox and weather at the camera.
-    DayNight,
     /// The sound listener at the camera (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`).
     Listener,
-    /// Every visible object's display (`0x4d4b30` at `0x4faa74`).
+    /// Every visible object's display (`0x4d4b30` at `0x4faa74`), then the effect and missile
+    /// lists and the spells in transit (`0x6fa450` at `0x4faa83` to `0x804c10` at `0x4faa9b`).
     Objects,
-    /// The world at the camera (`0x7831a0` at `0x4faadf`): the scene, its art, models, fades and
-    /// shades.
+    /// The world's update at the camera (`0x7831a0` at `0x4faadf`), its head: the frame time
+    /// (`0x7831bc`), the area of interest (`0x780860` at `0x783209`), the map's prepare (`0x7b6b00`
+    /// at `0x783352`) and the viewer's locate (`0x795d40` at `0x783381`): the terrain and art
+    /// streamed around the camera, the camera's area and its WMO group.
+    Stream,
+    /// Its day and night (`0x7816f0` at `0x783394`): the light, sky, skybox and clouds at the
+    /// camera, and the sky's parts shown off them.
+    DayNight,
+    /// Its weather (`0x78d170` at `0x7833f5`), after the day and night that read the last one.
+    Weather,
+    /// The rest of it: the characters' ambient at our player's area (`0x782560` at `0x783434`),
+    /// then the scene the render draws: its art, models, fades and shades.
     World,
     /// The tail's missile trajectory update (`0x6fe7e0` at `0x4fabb2`).
     Tail,
@@ -492,7 +498,7 @@ fn map_post_sets(app: &mut App) {
 /// listed with it; `InWorldGated` is a run condition across slots, not a place.
 fn map_sets(app: &mut App) {
     use crate::ui_script::{UiDrain, UiFeed, UiInput, UiPaint, UiPress};
-    use benilla_world::{lighting, liquid, skybox, terrain_stream, view, water_fx, weather};
+    use benilla_world::{lighting, liquid, skybox, view, water_fx, weather};
     app.configure_sets(
         Update,
         (
@@ -541,10 +547,11 @@ fn map_sets(app: &mut App) {
             (
                 WorldStep::Passengers,
                 WorldStep::Camera,
-                WorldStep::Stream,
-                WorldStep::DayNight,
                 WorldStep::Listener,
                 WorldStep::Objects,
+                WorldStep::Stream,
+                WorldStep::DayNight,
+                WorldStep::Weather,
                 WorldStep::World,
                 WorldStep::Tail,
                 WorldStep::StateTimers,
@@ -553,26 +560,28 @@ fn map_sets(app: &mut App) {
                 .in_set(PaintStep::WorldUpdate),
             (crate::player::CameraSeatSet, view::CameraPoseSet).in_set(WorldStep::Camera),
             (
-                WorldStage::Stream,
-                terrain_stream::AreaAuthoritySet,
-                benilla_world::wmo_portal::WmoPvsSet,
-            )
-                .in_set(WorldStep::Stream),
-            (
-                liquid::SubmersionVerdict,
-                weather::WeatherTick,
-                lighting::LightingResolveSet,
-                lighting::LightingConsumeSet,
-                skybox::SkyboxResolve,
-            )
-                .in_set(WorldStep::DayNight),
-            (
                 crate::entities::EntityVisualsSet,
                 crate::entities::DisplayBuildSet,
                 crate::entities::DisplayEvictSet,
                 crate::entities::MountReseatSet,
             )
                 .in_set(WorldStep::Objects),
+            (
+                WorldStage::Stream,
+                benilla_world::terrain_stream::AreaAuthoritySet,
+                benilla_world::wmo_portal::WmoPvsSet,
+            )
+                .in_set(WorldStep::Stream),
+            // The submersion verdict reads the camera's WMO group, which the stream settles; 12340
+            // tests it in the camera's update (`0x5fe7b0` at `0x607b39`, `0x607b78`, `0x607bb7`).
+            (
+                liquid::SubmersionVerdict,
+                lighting::LightingResolveSet,
+                lighting::LightingConsumeSet,
+                skybox::SkyboxResolve,
+            )
+                .in_set(WorldStep::DayNight),
+            weather::WeatherTick.in_set(WorldStep::Weather),
             (benilla_world::model_render::ModelVisSet, WorldWork::Update).in_set(WorldStep::World),
             // The render: the frames' quads, the nameplates, the bubbles, the loading cover, and
             // the systems still in the paint's set until they take their own slot (the zone

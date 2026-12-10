@@ -69,8 +69,8 @@ impl Plugin for CloudsPlugin {
                     layer::apply_cloud_visibility
                         .after(crate::skybox::SkyboxResolve)
                         .after(crate::liquid::SubmersionVerdict)
-                        // Day and night (`0x4f8410` at `0x4fa820`): the sky's parts.
-                        .in_set(crate::schedule::WorldWork::Update),
+                        // Day and night (`0x7816f0` at `0x783394`): the sky's parts, shown off its resolve.
+                        .in_set(crate::lighting::LightingConsumeSet),
                 ),
             )
             // Camera-anchored after transform propagation, like the sky dome.
