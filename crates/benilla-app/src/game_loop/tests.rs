@@ -237,6 +237,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::entities::collision_height::", "Net"),
     ("benilla_app::entities::stamp_arrivals", "Net"),
     ("benilla_app::entities::publish_world_units", "Net"),
+    // A game object's state, sequence and door collision change in the values update's field
+    // handler (`0x711050` -> `0x70d690` at `0x7110a4`) and the GameObject packets' handlers.
+    ("benilla_app::go_anim::", "Net"),
     ("benilla_app::nameplates::", "Net"),
     ("benilla_app::net::", "Net"),
     ("benilla_app::poi_marker::", "Net"),
@@ -288,6 +291,14 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
     ("benilla_app::debug_panel::inspect::", "Paint/LayerUpdate"),
+    // A loot close (`0x5896b0`, the lid at `0x58971c`) and the interact target's GameObject legs
+    // (`0x51fdc2`, `0x5130c4`) set a game object's state inside their call (#1793).
+    ("benilla_app::go_anim::arm_closed_go", "Paint/LayerUpdate"),
+    ("benilla_app::go_anim::close_go_lid", "Paint/LayerUpdate"),
+    (
+        "benilla_app::go_anim::interaction_anim",
+        "Paint/LayerUpdate",
+    ),
     (
         "benilla_app::screenshot::ask_for_captures",
         "Paint/LayerUpdate",
@@ -331,8 +342,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::fxview::", "World/Objects"),
     ("benilla_app::creature_anim::", "World/Objects"),
     ("benilla_app::entities::", "World/Objects"),
-    // A game object's display update (`0x70d040` at `0x4f69ca`): its sequence and its type's leg.
-    ("benilla_app::go_anim::", "World/Objects"),
+    // A game object's model-loaded arm (`0x713f50`, at `0x71407a`), where its model attaches.
+    ("benilla_app::go_anim::arm_loaded_go", "World/Objects"),
+    ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
+    ("benilla_app::go_anim::seed_go_state", "World/Objects"),
+    // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
     ("benilla_app::go_difficulty::", "World/Objects"),
     ("benilla_app::quest_markers::", "World/Objects"),
     ("benilla_app::ranged_flex::", "World/Objects"),
@@ -964,8 +978,47 @@ fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_read
     for reader in [
         "benilla_world::model_render::classify_water_side",
         "benilla_world::straddle::band_instances",
+        // The particulate's dispatch is the verdict's own (`0x79b8e0` at `0x790a35`).
+        "benilla_world::liquid::drift::configure_drift",
     ] {
         assert!(at(reader) > verdict, "{reader} reads this render's");
+    }
+}
+
+/// A game object's state field lands in the values update's handler (`0x711050`), which runs the
+/// state change (`0x70d690` at `0x7110a4`): the sequence (`0x70d510` -> `0x70d1e0`) and a door's
+/// solid bit (`0x70d8d0` -> `0x70d510` at `0x70d8da`) change in the network poll, ahead of the
+/// movement idle (`0x6f1490`) whose mover reads the door set.
+#[test]
+fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let idle = at("benilla_app::game_loop::run_idle");
+    for system in [
+        "benilla_app::go_anim::sync_wire_go_state",
+        "benilla_app::go_anim::drive_go_anim",
+        "benilla_app::go_anim::drive_go_collision",
+    ] {
+        assert!(
+            at(system) < idle,
+            "{system} runs after the movement idle that reads its door"
+        );
+        let key = f.order[at(system)];
+        assert_eq!(
+            f.slot.get(&NodeId::System(key)).copied(),
+            Some("Net"),
+            "{system} is the poll's"
+        );
     }
 }
 

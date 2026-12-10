@@ -153,7 +153,7 @@ pub(crate) fn tag(entity: &mut EntityCommands, kind: EntityKind, type_id: i32, d
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    // The object's display update (`0x70d040` at `0x4f69ca`), its type's leg called at `0x70d058`.
+    // The object's display update (`0x70d040` at `0x4f69ca`): its type's leg, `0x710a50`, at `0x70d058`.
     app.add_systems(
         Update,
         step_difficulty_objects
