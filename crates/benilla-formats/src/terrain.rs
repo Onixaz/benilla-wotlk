@@ -79,6 +79,17 @@ pub struct ChunkMesh {
     /// The chunk's liquid surfaces, its MCLQ blocks then its MH2O instances (`0x7c5690`); a river
     /// mouth has a stream and a sea.
     pub liquids: Vec<crate::liquid::LiquidMesh>,
+    /// MCVT as stored: 145 heights over [`Self::base_z`], which the movement query reads raw
+    /// (`chunk+0x11c`).
+    pub mcvt: Vec<f32>,
+    /// The MCNK header's position z (`+0x70`), the heights' base.
+    pub base_z: f32,
+    /// The MCNK header's flags word (`+0x00`).
+    pub flags: u32,
+    /// The MDDF unique ids MCRF names for this chunk, in MCRF order.
+    pub doodad_refs: Vec<u32>,
+    /// The MODF unique ids MCRF names for this chunk, in MCRF order.
+    pub wmo_refs: Vec<u32>,
 }
 
 impl ChunkMesh {
@@ -259,6 +270,12 @@ pub struct Doodad {
     pub scale: f32,
     /// MDDF uniqueId, shared by every tile a doodad straddles; the reference dedups by it.
     pub unique_id: u32,
+    /// MDDF flags.
+    pub flags: u16,
+    /// MDDF scale as stored, ×1024: the movement query builds its own matrix from it (`0x7becd0`).
+    pub raw_scale: u16,
+    /// MDDF position as stored, before the conversion above.
+    pub raw_position: [f32; 3],
 }
 
 /// A placed WMO (building): which model, and where, in raw WoW world coords.
@@ -276,6 +293,10 @@ pub struct WmoInstance {
     pub doodad_set: u16,
     /// MODF name-set index, the placement's `WMOAreaTable.NameSetID`.
     pub name_set: u16,
+    /// MODF flags.
+    pub flags: u16,
+    /// MODF position as stored, before the conversion above.
+    pub raw_position: [f32; 3],
 }
 
 /// One ADT tile: its chunk meshes, placed doodads and buildings.
@@ -524,6 +545,23 @@ pub fn adt_to_tile_mesh(
             area_id: h.area_id,
             impassable: h.impassable(),
             liquids,
+            mcvt: mcvt.heights[..145].to_vec(),
+            base_z: wz,
+            flags: h.flags,
+            doodad_refs: mcnk
+                .refs
+                .iter()
+                .take(h.doodad_refs as usize)
+                .filter_map(|&i| root.doodad_placements.get(i as usize))
+                .map(|d| d.unique_id)
+                .collect(),
+            wmo_refs: mcnk
+                .refs
+                .iter()
+                .skip(h.doodad_refs as usize)
+                .filter_map(|&i| root.wmo_placements.get(i as usize))
+                .map(|w| w.unique_id)
+                .collect(),
         });
     }
 
@@ -548,6 +586,9 @@ pub fn adt_to_tile_mesh(
                 rotation: d.rotation,
                 scale: d.scale as f32 / 1024.0,
                 unique_id: d.unique_id,
+                flags: d.flags,
+                raw_scale: d.scale,
+                raw_position: d.position,
             })
         })
         .collect();
@@ -585,6 +626,8 @@ fn static_wmos(names: &[String], placements: &[benilla_adt::WmoPlacement]) -> Ve
                 unique_id: w.unique_id,
                 doodad_set: w.doodad_set,
                 name_set: w.name_set,
+                flags: w.flags,
+                raw_position: w.position,
             })
         })
         .collect()
@@ -861,6 +904,11 @@ mod tests {
             area_id: 0,
             impassable: false,
             liquids: Vec::new(),
+            mcvt: Vec::new(),
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
         }
     }
 

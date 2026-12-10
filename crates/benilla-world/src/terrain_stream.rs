@@ -587,6 +587,8 @@ fn stream_terrain(
                     unique_id: GLOBAL_WMO_UID,
                     doodad_set: g.doodad_set,
                     name_set: g.name_set,
+                    flags: g.flags,
+                    raw_position: g.position,
                 },
             );
             state.global_wmo = true;

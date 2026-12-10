@@ -227,6 +227,10 @@ pub struct McnkHeader {
     /// `AreaTable.dbc` id of the chunk's zone or subzone (`+0x34`).
     pub area_id: u32,
     pub holes_low_res: u16,
+    /// How many of MCRF's entries are MDDF indices (`+0x10`); the rest are MODF indices.
+    pub doodad_refs: u32,
+    /// How many MODF indices follow them in MCRF (`+0x38`).
+    pub map_object_refs: u32,
     pub pred_tex: [u8; 8],
     pub no_effect_doodad: [u8; 8],
     pub unknown_8bytes: [u8; 8],
@@ -252,6 +256,9 @@ pub struct McnkChunk {
     pub vertex_colors: Option<MccvChunk>,
     /// The MCLQ liquid blocks in disk order: none on a dry chunk, two at a river mouth.
     pub liquids: Vec<MclqChunk>,
+    /// MCRF in disk order: [`McnkHeader::doodad_refs`] MDDF indices, then
+    /// [`McnkHeader::map_object_refs`] MODF indices; the chunks a placement reaches into.
+    pub refs: Vec<u32>,
 }
 
 /// MDDF: a placed M2 doodad (36 bytes).
@@ -517,6 +524,8 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         index_y: h.u32_at(0x08).ok_or(Error::Truncated("MCNK header"))?,
         area_id: h.u32_at(0x34).ok_or(Error::Truncated("MCNK header"))?,
         holes_low_res: h.u16_at(0x3C).ok_or(Error::Truncated("MCNK header"))?,
+        doodad_refs: h.u32_at(0x10).ok_or(Error::Truncated("MCNK header"))?,
+        map_object_refs: h.u32_at(0x38).ok_or(Error::Truncated("MCNK header"))?,
         pred_tex: h
             .bytes_at(0x40, 8)
             .ok_or(Error::Truncated("MCNK header"))?
@@ -548,6 +557,7 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         shadow: None,
         vertex_colors: None,
         liquids: Vec::new(),
+        refs: Vec::new(),
     };
 
     // Sub-chunks sit at the header's offsets, not in sequence (AhnQiraj's are not contiguous).
@@ -581,6 +591,20 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
             heights.push(sub.f32_at(i * 4).ok_or(Error::Truncated("MCVT"))?);
         }
         chunk.heights = Some(McvtChunk { heights });
+    }
+    if let Some((p, n)) = locate(
+        h.u32_at(0x20).ok_or(Error::Truncated("MCNK header"))?,
+        b"FRCM",
+    ) {
+        let sub = slice(p, n);
+        let count = (chunk.header.doodad_refs as usize)
+            .saturating_add(chunk.header.map_object_refs as usize)
+            .min(sub.len() / 4);
+        for i in 0..count {
+            chunk
+                .refs
+                .push(sub.u32_at(i * 4).ok_or(Error::Truncated("MCRF"))?);
+        }
     }
     if let Some((p, n)) = locate(
         h.u32_at(0x18).ok_or(Error::Truncated("MCNK header"))?,
@@ -762,6 +786,26 @@ mod tests {
         // No offset: no MCCV, as on a chunk of a map without vertex colours.
         let ParsedAdt::Root(root) = parse(&chunk(b"KNCM", &mcnk_with_mcvt())).expect("parses");
         assert!(root.mcnk_chunks[0].vertex_colors.is_none());
+    }
+
+    /// MCRF at the header's `0x20`: the header's doodad count of MDDF indices, then its map
+    /// object count of MODF indices; a trailing extra entry is not read.
+    #[test]
+    fn mcrf_parses_the_header_counts_of_doodad_then_map_object_refs() {
+        let mut data = mcnk_with_mcvt();
+        data[0x10..0x14].copy_from_slice(&2u32.to_le_bytes());
+        data[0x38..0x3c].copy_from_slice(&1u32.to_le_bytes());
+        let at = data.len() as u32;
+        data[0x20..0x24].copy_from_slice(&at.to_le_bytes());
+        let refs: Vec<u8> = [5u32, 3, 9, 99]
+            .iter()
+            .flat_map(|r| r.to_le_bytes())
+            .collect();
+        data.extend(chunk(b"FRCM", &refs));
+        let ParsedAdt::Root(root) = parse(&chunk(b"KNCM", &data)).expect("parses");
+        let c = &root.mcnk_chunks[0];
+        assert_eq!((c.header.doodad_refs, c.header.map_object_refs), (2, 1));
+        assert_eq!(c.refs, [5, 3, 9]);
     }
 
     #[test]
