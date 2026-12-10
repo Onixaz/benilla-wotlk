@@ -5,6 +5,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use benilla_formats::{M2Model, WmoGroupInfo};
+use benilla_movement::liquid::GroupLiquid;
 use benilla_movement::math::{Bounds, Vec3};
 use benilla_movement::{doodad, wmo};
 
@@ -47,8 +48,9 @@ pub fn m2_hull(m2: &M2Model) -> doodad::Model {
 }
 
 /// A WMO group file's collision as the query reads it: the MOGP flags and box, MOVT, MOVI, the
-/// MOPY flags, MOBN and MOBR; `None` for a file that does not parse as a group.
-pub fn wmo_group(bytes: &[u8]) -> Option<wmo::Group> {
+/// MOPY flags, MOBN and MOBR, and its MLIQ as the group's read keeps it (`0x7d7c30`) under its
+/// root's MOHD flags `root_flags`; `None` for a file that does not parse as a group.
+pub fn wmo_group(bytes: &[u8], root_flags: u32) -> Option<wmo::Group> {
     let Ok(benilla_wmo::ParsedWmo::Group(g)) = benilla_wmo::parse_wmo(&mut Cursor::new(bytes))
     else {
         return None;
@@ -73,7 +75,18 @@ pub fn wmo_group(bytes: &[u8]) -> Option<wmo::Group> {
             })
             .collect(),
         refs: g.bsp_faces,
-        liquid: None,
+        liquid: g.liquid.as_ref().and_then(|l| {
+            GroupLiquid::new(
+                root_flags,
+                g.flags,
+                g.group_liquid,
+                [l.xverts as i32, l.yverts as i32],
+                [l.xtiles as i32, l.ytiles as i32],
+                [l.base[0], l.base[1]],
+                &l.heights,
+                l.tile_flags.clone(),
+            )
+        }),
     })
 }
 

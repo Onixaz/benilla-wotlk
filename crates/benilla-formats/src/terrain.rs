@@ -79,6 +79,9 @@ pub struct ChunkMesh {
     /// The chunk's liquid surfaces, its MCLQ blocks then its MH2O instances (`0x7c5690`); a river
     /// mouth has a stream and a sea.
     pub liquids: Vec<crate::liquid::LiquidMesh>,
+    /// The chunk's liquids as the movement query links them (`0x7c5690`): every MCLQ block in
+    /// slot order, then every MH2O instance in layer order, none dropped.
+    pub liquid_grids: Vec<ChunkLiquidGrid>,
     /// MCVT as stored: 145 heights over [`Self::base_z`], which the movement query reads raw
     /// (`chunk+0x11c`).
     pub mcvt: Vec<f32>,
@@ -90,6 +93,26 @@ pub struct ChunkMesh {
     pub doodad_refs: Vec<u32>,
     /// The MODF unique ids MCRF names for this chunk, in MCRF order.
     pub wmo_refs: Vec<u32>,
+}
+
+/// One chunk liquid as the movement query reads it (`0x7c5690`): an MCLQ block or an MH2O
+/// instance, its LiquidType and its heights as the vertex data reads them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkLiquidGrid {
+    /// The LiquidType id: [`crate::mclq_liquid_type`] for MCLQ, the instance's for MH2O.
+    pub kind: u32,
+    /// An MCLQ block's tile bytes, eight a row; `None` for an MH2O instance.
+    pub cells: Option<[u8; 64]>,
+    /// An MH2O instance's first tile column and row and its width and height in tiles.
+    pub x_offset: u8,
+    pub y_offset: u8,
+    pub width: u8,
+    pub height: u8,
+    /// An MH2O instance's exists bits, row-major over `width`×`height`.
+    pub exists: Vec<bool>,
+    /// Each vertex's stored height where the vertex format has one, else 0 (`0x8a3200`,
+    /// `0x8a3130`): 81 for MCLQ, `(width + 1)·(height + 1)` for MH2O.
+    pub heights: Vec<f32>,
 }
 
 impl ChunkMesh {
@@ -527,6 +550,46 @@ pub fn adt_to_tile_mesh(
             .iter()
             .filter_map(|i| crate::liquid::build_mh2o_mesh(i, h.position, types));
         let liquids: Vec<_> = mclq.chain(mh2o).collect();
+        let liquid_grids = mcnk
+            .liquids
+            .iter()
+            .map(|b| {
+                let kind = crate::liquid::mclq_liquid_type(b.slot, map_id);
+                // `0x8a3200`: a height only under a LiquidMaterial vertex format with one.
+                let has = types
+                    .get(kind)
+                    .and_then(|r| r.vertex_format)
+                    .is_some_and(|f| f.has_height());
+                ChunkLiquidGrid {
+                    kind,
+                    cells: Some(b.tile_flags),
+                    x_offset: 0,
+                    y_offset: 0,
+                    width: 8,
+                    height: 8,
+                    exists: Vec::new(),
+                    heights: b
+                        .vertices
+                        .iter()
+                        .map(|v| if has { v.height } else { 0.0 })
+                        .collect(),
+                }
+            })
+            .chain(
+                root.mh2o_instances(h.index_x, h.index_y)
+                    .iter()
+                    .map(|i| ChunkLiquidGrid {
+                        kind: u32::from(i.liquid_type),
+                        cells: None,
+                        x_offset: i.x_offset,
+                        y_offset: i.y_offset,
+                        width: i.width,
+                        height: i.height,
+                        exists: i.exists.clone(),
+                        heights: (0..i.vertex_count()).map(|k| i.height_at(k)).collect(),
+                    }),
+            )
+            .collect();
 
         chunks.push(ChunkMesh {
             positions,
@@ -548,6 +611,7 @@ pub fn adt_to_tile_mesh(
             area_id: h.area_id,
             impassable: h.impassable(),
             liquids,
+            liquid_grids,
             mcvt: mcvt.heights[..145].to_vec(),
             base_z: wz,
             flags: h.flags,
@@ -909,6 +973,7 @@ mod tests {
             area_id: 0,
             impassable: false,
             liquids: Vec::new(),
+            liquid_grids: Vec::new(),
             mcvt: Vec::new(),
             base_z: 0.0,
             flags: 0,

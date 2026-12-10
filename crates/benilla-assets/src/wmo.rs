@@ -545,7 +545,7 @@ fn parse_wmo_group(
     let light_refs = wmo_group_light_refs(gbytes);
     let footprints = wmo_group_footprint_tris(gbytes, root);
     let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
-    let movement = crate::movement::wmo_group(gbytes).map(Arc::new);
+    let movement = crate::movement::wmo_group(gbytes, u32::from(root.flags())).map(Arc::new);
     Ok(ParsedWmoGroup {
         nav,
         gpos,

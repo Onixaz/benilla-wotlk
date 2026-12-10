@@ -6,9 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use benilla_assets::{m2_url, wmo_url, AdtTile, M2Model, WdtIndex, WmoModel};
-use benilla_formats::{ChunkMesh, Doodad as Placed, WmoInstance};
+use benilla_assets::{m2_url, wmo_url, AdtTile, LiquidTables, M2Model, WdtIndex, WmoModel};
+use benilla_formats::{ChunkLiquidGrid, ChunkMesh, Doodad as Placed, LiquidTypes, WmoInstance};
 use benilla_movement::doodad::{self, Doodad, Placement};
+use benilla_movement::liquid::ChunkLiquid;
 use benilla_movement::map::{Map, MapData, Tile, TileData};
 use benilla_movement::math::{Facet, Vec3};
 use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
@@ -65,6 +66,8 @@ pub struct FacetMap {
     /// The placed WMOs in the order they were created, and the tiles holding each.
     defs: Vec<Arc<PlacedWmo>>,
     def_refs: HashMap<u32, u32>,
+    /// LiquidType.dbc, whose flags a query of liquid kind `0x10000` alone reads.
+    liquid_types: Option<Arc<LiquidTypes>>,
 }
 
 impl Default for FacetMap {
@@ -76,6 +79,7 @@ impl Default for FacetMap {
             doodads: HashMap::new(),
             defs: Vec::new(),
             def_refs: HashMap::new(),
+            liquid_types: None,
         }
     }
 }
@@ -97,6 +101,11 @@ impl FacetMap {
             }
         }
         map
+    }
+
+    /// Reads LiquidType flags from `types`.
+    pub fn set_liquid_types(&mut self, types: Arc<LiquidTypes>) {
+        self.liquid_types = Some(types);
     }
 
     /// Whether tile `(tile_x, tile_y)` is in.
@@ -177,7 +186,7 @@ impl FacetMap {
             };
             let mut heights = [0f32; 145];
             heights.copy_from_slice(&c.mcvt[..145]);
-            *slot = Some(Chunk {
+            let mut chunk = Chunk {
                 row: (tile_y * 16 + c.index_y) as i32,
                 col: (tile_x * 16 + c.index_x) as i32,
                 z: c.base_z,
@@ -187,7 +196,13 @@ impl FacetMap {
                 doodads: list,
                 objects: Vec::new(),
                 liquids: Vec::new(),
-            });
+            };
+            chunk.liquids = c
+                .liquid_grids
+                .iter()
+                .map(|l| chunk_liquid(&chunk, l))
+                .collect();
+            *slot = Some(chunk);
         }
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
     }
@@ -313,6 +328,31 @@ impl MapData for FacetMap {
     fn map_objects(&self) -> &[Arc<PlacedWmo>] {
         &self.defs
     }
+
+    fn liquid_type_flags(&self, id: u32) -> u32 {
+        self.liquid_types
+            .as_ref()
+            .and_then(|t| t.get(id))
+            .map_or(0, |r| r.flags)
+    }
+}
+
+/// A chunk's liquid as `0x7c5690` links it: an MCLQ block over the whole grid, an MH2O instance
+/// over its rectangle.
+fn chunk_liquid(chunk: &Chunk, l: &ChunkLiquidGrid) -> ChunkLiquid {
+    match l.cells {
+        Some(cells) => ChunkLiquid::mclq(chunk, l.kind, &l.heights, cells),
+        None => ChunkLiquid::mh2o(
+            chunk,
+            l.kind,
+            l.x_offset,
+            l.y_offset,
+            l.width,
+            l.height,
+            l.exists.clone(),
+            &l.heights,
+        ),
+    }
 }
 
 /// What a movement system borrows to ask the world for facets: `facets.source()` is the query.
@@ -417,6 +457,7 @@ pub(super) fn feed_facet_map(
     wdts: Res<Assets<WdtIndex>>,
     m2s: Res<Assets<M2Model>>,
     wmos: Res<Assets<WmoModel>>,
+    liquid: Option<Res<LiquidTables>>,
 ) {
     if feed.map_dir != streamer.map_dir {
         *feed = FacetFeed {
@@ -435,6 +476,11 @@ pub(super) fn feed_facet_map(
             }
         } else if streamer.wdt_ungated {
             feed.wdt_read = true;
+        }
+    }
+    if map.liquid_types.is_none() {
+        if let Some(l) = &liquid {
+            map.set_liquid_types(Arc::new(l.0.types.clone()));
         }
     }
     // Tiles the streamer let go of.

@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
-use benilla_formats::{Chain, WmoDoodad};
+use benilla_formats::{Chain, LiquidTypes, WmoDoodad};
 use benilla_movement::doodad::{self, Doodad, Placement};
+use benilla_movement::liquid::{self as liq, ChunkLiquid, GroupLiquid};
 use benilla_movement::map::{query_facets, MapData, Tile, TileData};
 use benilla_movement::math::{Bounds, Facet, Vec3};
 use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
@@ -58,7 +59,9 @@ impl AppModels<'_> {
                 );
                 groups.push(
                     g.as_deref()
-                        .and_then(benilla_assets::movement::wmo_group)
+                        .and_then(|g| {
+                            benilla_assets::movement::wmo_group(g, u32::from(root.flags()))
+                        })
                         .map(Arc::new),
                 );
             }
@@ -110,6 +113,8 @@ impl TileData for FileTile {
 
 struct FileMap<'a> {
     chain: &'a Chain,
+    map_id: u32,
+    types: &'a LiquidTypes,
     tiles: HashMap<(u32, u32), FileTile>,
     models: HashMap<String, Arc<doodad::Model>>,
     doodads: HashMap<u32, Arc<Doodad>>,
@@ -200,7 +205,18 @@ impl FileMap<'_> {
                         })
                         .collect(),
                     refs: g.bsp_faces.clone(),
-                    liquid: None,
+                    liquid: g.liquid.as_ref().and_then(|l| {
+                        GroupLiquid::new(
+                            u32::from(raw.flags),
+                            g.flags,
+                            g.group_liquid,
+                            [l.xverts as i32, l.yverts as i32],
+                            [l.xtiles as i32, l.ytiles as i32],
+                            [l.base[0], l.base[1]],
+                            &l.heights,
+                            l.tile_flags.clone(),
+                        )
+                    }),
                 })),
                 _ => None,
             });
@@ -307,7 +323,7 @@ impl FileMap<'_> {
             }
             let mut heights = [0f32; 145];
             heights.copy_from_slice(&mcvt.heights[..145]);
-            chunks[(h.index_y * 16 + h.index_x) as usize] = Some(Chunk {
+            let mut chunk = Chunk {
                 row: (tile_y * 16 + h.index_y) as i32,
                 col: (tile_x * 16 + h.index_x) as i32,
                 z: h.position[2],
@@ -320,7 +336,39 @@ impl FileMap<'_> {
                     .collect(),
                 objects: Vec::new(),
                 liquids: Vec::new(),
-            });
+            };
+            // MCLQ blocks in slot order, their heights where the type's format has them, then the
+            // MH2O instances in layer order.
+            for b in &m.liquids {
+                let kind = liq::mclq_kind(u32::from(b.slot), self.map_id);
+                let has = self
+                    .types
+                    .get(kind)
+                    .and_then(|r| r.vertex_format)
+                    .is_some_and(|f| f.has_height());
+                let hs: Vec<f32> = b
+                    .vertices
+                    .iter()
+                    .map(|v| if has { v.height } else { 0.0 })
+                    .collect();
+                let l = ChunkLiquid::mclq(&chunk, kind, &hs, b.tile_flags);
+                chunk.liquids.push(l);
+            }
+            for i in adt.mh2o_instances(h.index_x, h.index_y) {
+                let hs: Vec<f32> = (0..i.vertex_count()).map(|k| i.height_at(k)).collect();
+                let l = ChunkLiquid::mh2o(
+                    &chunk,
+                    u32::from(i.liquid_type),
+                    i.x_offset,
+                    i.y_offset,
+                    i.width,
+                    i.height,
+                    i.exists.clone(),
+                    &hs,
+                );
+                chunk.liquids.push(l);
+            }
+            chunks[(h.index_y * 16 + h.index_x) as usize] = Some(chunk);
         }
         self.tiles.insert(
             (tile_y, tile_x),
@@ -345,6 +393,9 @@ impl MapData for FileMap<'_> {
     fn map_objects(&self) -> &[Arc<PlacedWmo>] {
         &self.defs
     }
+    fn liquid_type_flags(&self, id: u32) -> u32 {
+        self.types.get(id).map_or(0, |r| r.flags)
+    }
 }
 
 fn words(f: &Facet) -> [u32; 13] {
@@ -357,21 +408,44 @@ fn words(f: &Facet) -> [u32; 13] {
 }
 
 /// Every query kind the movement layer asks: the terrain, its doodads and objects, the unit the
-/// client moves, a flight query, and the WMO faces alone.
-const FLAGS: [u32; 6] = [0x100, 0x10_0111, 0x8010_0111, 0x10_0311, 0xf0, 0xf];
+/// client moves, a flight query, the WMO faces alone, and the liquids: those of a kept type, all,
+/// both, and with the mover's kinds.
+const FLAGS: [u32; 10] = [
+    0x100,
+    0x10_0111,
+    0x8010_0111,
+    0x10_0311,
+    0xf0,
+    0xf,
+    0x1_0000,
+    0x2_0000,
+    0x3_0000,
+    0x8013_0111,
+];
 
 #[test]
 fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
     let data = benilla_formats::wow_data_or_skip!();
     let chain = Chain::open(&data).expect("open the chain");
     let liquid = benilla_formats::TerrainLiquid::load(&chain).expect("liquid tables");
-    // Goldshire and Dalaran: terrain, doodads, an inn and a city of WMOs.
-    let spots: [(&str, [f32; 3]); 2] = [
-        ("Azeroth", [-9464.0, 62.0, 55.9]),
-        ("Northrend", [5842.4, 595.6, 650.7]),
+    // Goldshire and Dalaran: terrain, doodads, an inn and a city of WMOs. Then liquids: a
+    // Teldrassil shore (MH2O water), Booty Bay (MH2O ocean), the Dalaran sewers (WMO water), the
+    // Undercity canals (WMO slime) and Zangarmarsh (MCLQ).
+    let spots: [(&str, u32, [f32; 3]); 7] = [
+        ("Azeroth", 0, [-9464.0, 62.0, 55.9]),
+        ("Northrend", 571, [5842.4, 595.6, 650.7]),
+        ("Kalimdor", 1, [9761.0, 2361.0, 1313.8]),
+        ("Azeroth", 0, [-14297.0, 530.0, 8.8]),
+        ("Northrend", 571, [5843.0, 680.0, 609.9]),
+        ("Azeroth", 0, [1633.0, 240.0, -66.0]),
+        ("Expansion01", 530, [-183.0, 5483.0, 19.0]),
     ];
     let (mut queries, mut facets_total, mut wmo_facets, mut doodad_facets) = (0, 0, 0, 0);
-    for (dir, at) in spots {
+    let (mut liquid_facets, mut kept_facets) = (0, 0);
+    let mut by_spot = Vec::new();
+    for (dir, map_id, at) in spots {
+        assert_eq!(liquid.map_id(dir), map_id, "{dir}");
+        let mut spot_liquid = 0;
         let reach = 50.0;
         let tile = |v: f32| ((f64::from(MAP_ORIGIN) - f64::from(v)) / TILE) as u32;
         let mut keys = Vec::new();
@@ -387,6 +461,7 @@ fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
             wmo: HashMap::new(),
         };
         let mut map = FacetMap::new(false, |_, _| true);
+        map.set_liquid_types(Arc::new(liquid.types.clone()));
         let meshes: Vec<_> = keys
             .iter()
             .map(|&(tx, ty)| {
@@ -412,6 +487,8 @@ fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
         }
         let mut files = FileMap {
             chain: &chain,
+            map_id,
+            types: &liquid.types,
             tiles: HashMap::new(),
             models: HashMap::new(),
             doodads: HashMap::new(),
@@ -424,7 +501,7 @@ fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
         assert_eq!(map.defs.len(), files.defs.len(), "{dir}: map objects");
         for dx in [-30.0, -10.0, 0.0, 10.0, 30.0] {
             for dy in [-30.0, -10.0, 0.0, 10.0, 30.0] {
-                for dz in [-1.0, 0.0, 3.0] {
+                for dz in [-8.0, -1.0, 0.0, 3.0] {
                     for half in [Vec3::new(0.6, 0.6, 1.0), Vec3::new(6.0, 6.0, 6.0)] {
                         let c = Vec3::new(at[0] + dx, at[1] + dy, at[2] + dz);
                         let query = Bounds::new(
@@ -464,6 +541,13 @@ fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
                             if flags == 0xf {
                                 doodad_facets += a.len();
                             }
+                            if flags == 0x2_0000 {
+                                liquid_facets += a.len();
+                                spot_liquid += a.len();
+                            }
+                            if flags == 0x1_0000 {
+                                kept_facets += a.len();
+                            }
                         }
                     }
                 }
@@ -474,13 +558,18 @@ fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
             map.remove_tile(tx, ty);
         }
         assert!(map.doodads.is_empty() && map.defs.is_empty() && map.def_refs.is_empty());
+        by_spot.push(spot_liquid);
     }
     eprintln!(
-        "{queries} queries agree: {facets_total} facets, {wmo_facets} WMO faces, {doodad_facets} doodad faces"
+        "{queries} queries agree: {facets_total} facets, {wmo_facets} WMO faces, {doodad_facets} doodad faces, {liquid_facets} liquid facets ({kept_facets} of a kept type), by spot {by_spot:?}"
     );
     assert!(
         wmo_facets > 0 && doodad_facets > 0,
         "the spots reach WMOs and doodads"
+    );
+    assert!(
+        by_spot[2..].iter().all(|&n| n > 0),
+        "every liquid spot answers liquid: {by_spot:?}"
     );
 }
 
@@ -513,6 +602,7 @@ fn a_probed_run_answers_as_its_files_do() {
     };
     let data = benilla_formats::wow_data_or_skip!();
     let chain = Chain::open(&data).expect("open the chain");
+    let liquid = benilla_formats::TerrainLiquid::load(&chain).expect("liquid tables");
     let text = std::fs::read_to_string(&log).expect("read the log");
     let mut maps: HashMap<u32, FileMap> = HashMap::new();
     let (mut same, mut total) = (0, 0);
@@ -542,6 +632,8 @@ fn a_probed_run_answers_as_its_files_do() {
         let dir = map_dir(id);
         let files = maps.entry(id).or_insert_with(|| FileMap {
             chain: &chain,
+            map_id: id,
+            types: &liquid.types,
             tiles: HashMap::new(),
             models: HashMap::new(),
             doodads: HashMap::new(),
