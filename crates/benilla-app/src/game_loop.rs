@@ -144,8 +144,9 @@ pub(crate) enum IdleHandler {
     Glue,
     /// `0x4f8730`, the world frame's idle: registered at -1000.0 when the world frame is made
     /// (`0x4fae91`), with FrameXML, and unregistered when it goes (`0x4fa3b3`). With an active
-    /// player (`0x4f874e`) it updates the mover's display (`0x6deb30`): an auto-tracking walk, the
-    /// follow and Click to Move (`0x6deb71` -> `0x7317a0`).
+    /// player (`0x4f874e`) it updates the mover's display (`0x6deb30` at `0x4f875a`): the
+    /// auto-tracking test (`0x6deb71`), then the follow and Click to Move walk (`0x7317a0` at
+    /// `0x6deb8c`).
     WorldFrame,
 }
 

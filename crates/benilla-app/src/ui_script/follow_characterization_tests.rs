@@ -220,10 +220,11 @@ fn control_saw_follow(rig: &Rig) -> bool {
         .expect("the movement idle ran")
 }
 
-/// A move key ends a follow inside its binding's call, in the input pass: the start's sync
-/// (`0x5fbe10` -> `0x5fbbc0` -> `0x5fae70`) starts the move (`0x72e5d0` at `0x5faf70`), which clears
-/// the tracking (`0x72e606`). `AUTOFOLLOW_END` fires in the press's frame, and that frame's movement
-/// idle (`0x6f1490`) already sees no follow, so its control reads the key alone.
+/// A move key ends a follow in the press's input pass, after the binding pass (12340 clears inside
+/// the call: `0x5fc200` -> `0x5fbbc0` at `0x5fc234` -> `0x5fae70` at `0x5fbd7f` -> `0x72e5d0` at
+/// `0x5faf70` -> `0x7272c0` at `0x72e606`; #1694 moves it there). `AUTOFOLLOW_END` fires in the
+/// press's frame, and that frame's movement idle (`0x6f1490`) already sees no follow, so its control
+/// reads the key alone.
 #[test]
 fn a_move_key_ends_the_follow_ahead_of_the_movement_idle() {
     let Some(mut rig) = following() else {
@@ -242,8 +243,9 @@ fn a_move_key_ends_the_follow_ahead_of_the_movement_idle() {
     );
 }
 
-/// Autorun's on edge ends a follow in its call (`0x5fc190` sets the bit, whose sync starts the
-/// move), ahead of the movement idle; its off edge stops the move and ends nothing.
+/// Autorun's on edge ends a follow in the press's input pass (12340: `0x5fc190` sets the bit, and
+/// its sync at `0x5fc1ea` starts the move), ahead of the movement idle; its off edge stops the move
+/// and ends nothing.
 #[test]
 fn autoruns_on_edge_ends_the_follow_and_its_off_edge_does_not() {
     let Some(mut rig) = following() else {

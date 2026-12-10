@@ -526,7 +526,7 @@ pub(super) fn steer_approach(
     if !approach.active() {
         return;
     }
-    // The start edges ended it in the input pass ([`follow::end_auto_move_on_start`]).
+    // The start edges ended it after the binding pass ([`follow::end_auto_move_on_start`]).
     if input.level_cancels(&player) {
         info!("approach: cancelled by the player's own movement input");
         approach.stop();

@@ -187,7 +187,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
     ("benilla_app::player::camera::", "Input"),
-    // A move start ends a follow or a walk inside its binding's call (`0x72e606`).
+    // A move start ends a follow or a walk after the binding pass; #1694 moves it into the call
+    // (`0x72e606`).
     (
         "benilla_app::player::follow::end_auto_move_on_start",
         "Input",

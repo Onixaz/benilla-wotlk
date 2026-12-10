@@ -666,9 +666,10 @@ pub(crate) fn latch_and_dispatch(
     }
 }
 
-/// End the frame's binding edges once the idle's readers (`control` and posture in the movement, the
-/// follow cancel in the world frame's) have read them. Temporary: a binding function moves its bit inside its call (`0x5fa170`,
-/// `0x5fa450`), but the mover's resync it owes runs in `control` (#1694), and the sheath, zoom, jump
+/// End the frame's binding edges once their readers (the follow cancel after the binding pass,
+/// `control` and posture in the movement idle) have read them. Temporary: a binding function moves
+/// its bit inside its call (`0x5fa170`, `0x5fa450`), but the mover's resync it owes runs off these
+/// edges (#1694), and the sheath, zoom, jump
 /// and run toggles act off their edge there (#1710); this clear goes with both.
 pub(crate) fn clear_binding_edges(mut state: ResMut<BindingsState>) {
     state.just.clear();

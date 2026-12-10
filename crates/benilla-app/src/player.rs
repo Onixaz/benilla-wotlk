@@ -401,8 +401,10 @@ impl Plugin for PlayerPlugin {
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),
         )
-        // The player's own movement start ends `/follow` and Click to Move in the input pass, inside
-        // the binding's call (`0x5fae70` -> `0x72e5d0`, the clear at `0x72e606`), before `control`.
+        // The player's own movement start ends `/follow` and Click to Move after the binding pass,
+        // off its latched edges, ahead of `control`; 12340 clears in the verb's mover sync
+        // (`0x5fc234` -> `0x5fbbc0`, `0x5faf70` -> `0x72e5d0`, the clear at `0x72e606`), and #1694
+        // moves this leg into that call.
         .add_systems(
             Update,
             follow::end_auto_move_on_start
@@ -410,7 +412,7 @@ impl Plugin for PlayerPlugin {
                 .after(camera::latch_world_mouse)
                 .in_set(crate::char_select::InWorldGated),
         )
-        // `/follow` and Click to Move walk in the world frame's idle (`0x6deb71` -> `0x7317a0`),
+        // `/follow` and Click to Move walk in the world frame's idle (`0x7317a0` at `0x6deb8c`),
         // behind every 0.0 handler; the next frame's `control` reads their steering.
         .add_systems(
             crate::game_loop::IdleWork(crate::game_loop::IdleHandler::WorldFrame),

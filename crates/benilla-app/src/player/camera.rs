@@ -1062,9 +1062,10 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
     }
 }
 
-/// End the frame's scripted rise and disarm once the idle's readers (the look session and the
-/// both-button run in the movement, its follow cancel in the world frame's) have read them; a call after them keeps its edge
-/// for the next frame's. #1694 moves those readers' work into the call and this clear goes.
+/// End the frame's scripted rise and disarm once their readers (the both-button run's follow
+/// cancel after the binding pass, the look session and the run in the movement idle) have read
+/// them; a call after them keeps its edge for the next frame's. #1694 moves those readers' work
+/// into the call and this clear goes.
 pub(crate) fn end_world_mouse_edges(mut rig: ResMut<CameraControl>) {
     rig.world_mouse.scripted_rise = false;
     rig.world_mouse.disarmed = false;

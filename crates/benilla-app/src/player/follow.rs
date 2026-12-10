@@ -152,8 +152,8 @@ impl FollowInput<'_, '_> {
     }
 
     /// The cancel set, the start emitters' and the input tick's teardown, which end any auto-move:
-    /// read in the input pass, where the binding's call ends the walk, before `control` toggles
-    /// `autorun`.
+    /// read after the binding pass (12340 ends the walk in the binding's call; #1694), before
+    /// `control` toggles `autorun`.
     pub(super) fn cancels(&self, player: &Player) -> bool {
         // The world's buttons, not the device's: the both-button run is two bindings held, and a
         // press a UI frame captured dispatches neither.
@@ -203,11 +203,14 @@ impl FollowInput<'_, '_> {
     }
 }
 
-/// The player's own movement start ends a follow or a walk inside its binding's call, in the input
-/// pass: the move start's sync (`0x5fc200` -> `0x5fbe10` -> `0x5fbbc0`) starts the move
-/// (`0x5fbd7f` -> `0x5fae70` -> `0x72e5d0` at `0x5faf70`), which clears the tracking (`0x72e606`),
-/// ahead of the movement idle (`0x6f1490`) and the world frame's (`0x4f8730`) that walks it. So the
-/// frame's `control` reads no steering, and the key alone moves the body.
+/// The player's own movement start ends a follow or a walk in the input pass, after the binding
+/// pass, off the edges it latched, ahead of the movement idle (`0x6f1490`) and the world frame's
+/// (`0x4f8730`) that walks it: the frame's `control` reads no steering. 12340 clears inside the
+/// verb's call: the move start's sync (`0x5fc200` -> `0x5fbbc0` at `0x5fc234`, autorun's on edge
+/// at `0x5fc1ea`) starts the move (`0x5fae70` at `0x5fbd7f`, `0x72e5d0` at `0x5faf70`), which
+/// clears the tracking (`0x7272c0` at `0x72e606`). Interim until #1694 runs the mover sync in the
+/// verb's call: a move key and a later `/follow` in one pass end the new follow, and
+/// `AUTOFOLLOW_END` fires after the pass's other keys.
 pub(super) fn end_auto_move_on_start(
     mut commands: Commands,
     mut follow: ResMut<FollowState>,
@@ -236,7 +239,8 @@ pub(super) fn end_auto_move_on_start(
 }
 
 /// Re-resolve the followee, steer, and set [`Player::auto_forward`] for the next frame's
-/// `control`, in the world frame's idle (`0x6deb71` -> `0x7317a0`).
+/// `control`, in the world frame's idle (`0x4f8730` -> `0x6deb30` at `0x4f875a`, which walks at
+/// `0x6deb8c` -> `0x7317a0`).
 pub(super) fn steer_follow(
     mut commands: Commands,
     time: Res<Time>,
@@ -257,7 +261,7 @@ pub(super) fn steer_follow(
     if follow.guid.is_none() {
         return;
     }
-    // The start edges ended it in the input pass ([`end_auto_move_on_start`]).
+    // The start edges ended it after the binding pass ([`end_auto_move_on_start`]).
     if input.level_cancels(&player) {
         info!("follow: cancelled by the player's own movement input");
         follow.stop();
