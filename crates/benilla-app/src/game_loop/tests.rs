@@ -342,7 +342,12 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::fxview::", "World/Objects"),
     ("benilla_app::creature_anim::", "World/Objects"),
     ("benilla_app::entities::", "World/Objects"),
-    // A game object's model-loaded arm (`0x713f50`, at `0x71407a`), where its model attaches.
+    // A game object's model-loaded arm (`0x713f50`): its state at `0x714015`, its deferred one-shot
+    // at `0x71407a`, where its model attaches.
+    (
+        "benilla_app::go_anim::arm_loaded_collision",
+        "World/Objects",
+    ),
     ("benilla_app::go_anim::arm_loaded_go", "World/Objects"),
     ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
     ("benilla_app::go_anim::seed_go_state", "World/Objects"),
@@ -1019,6 +1024,56 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             Some("Net"),
             "{system} is the poll's"
         );
+    }
+}
+
+/// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
+/// (`0x70fcd0` -> `0x70d600`, a door's state set `0x70d8d0` writing it at `0x70d8ec`), so a door
+/// that loads open is passable for every collider trace after the objects' display that attached
+/// it, in the same frame.
+#[test]
+fn a_door_loaded_open_is_passable_from_the_objects_display_that_attached_it() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let arm = at("benilla_app::go_anim::arm_loaded_collision");
+    assert!(
+        at("benilla_app::entities::attach::attach_entity_visuals") < arm,
+        "the collision arm reads the collider the attach inserted"
+    );
+    assert_eq!(
+        f.slot.get(&NodeId::System(f.order[arm])).copied(),
+        Some("World/Objects"),
+        "the collision arm is the model load's"
+    );
+    let later = [
+        "World/Stream",
+        "World/DayNight",
+        "World/Weather",
+        "World/World",
+        "World/Tail",
+        "World/StateTimers",
+    ];
+    for (i, key) in f.order.iter().enumerate() {
+        let Some(slot) = f.slot.get(&NodeId::System(*key)) else {
+            continue;
+        };
+        if later.contains(slot) {
+            assert!(
+                arm < i,
+                "{} in {slot} runs before the collision arm",
+                f.names[&NodeId::System(*key)]
+            );
+        }
     }
 }
 

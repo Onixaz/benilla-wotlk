@@ -252,7 +252,7 @@ fn resolve(prev: Option<u32>, cur: u32) -> Option<Play> {
 }
 
 /// The model-loaded leg (`0x713f50`): an object whose model just attached takes its wire state as
-/// its first sight, armed at `0x71407a` with the substate its state path deferred while it loaded.
+/// its first sight, armed by the type's leg at `0x714015` (`0x70fcd0` -> `0x70d600`).
 fn seed_go_state(mut gos: Query<(&ObjectStore, &mut GoAnim), Added<GoAnim>>) {
     for (store, mut anim) in &mut gos {
         // Absent is `0`, ACTIVE: vmangos omits zero fields.
@@ -408,7 +408,7 @@ fn reset_go_state(
 type FreshGoAnim = (Added<GoAnim>, With<crate::net::FreshSpawn>);
 
 /// Caller 1's spawn leg: a GameObject created by update type 3 queues Spawn once its model is in,
-/// as the reference defers it to the load (`0x70c370`, pending at `0x70c388`).
+/// as the reference defers it to the load (`0x70c370`, pending at `0x70c388`, played at `0x71407a`).
 fn arm_spawn_anim(mut commands: Commands, mut gos: Query<(Entity, &mut GoAnim), FreshGoAnim>) {
     for (e, mut go) in &mut gos {
         debug!("go anim: {e} created by update type 3 queues Spawn ({ANIM_SPAWN})");
@@ -680,22 +680,12 @@ fn drive_go_anim(
 }
 
 /// Gates a door or button's collider on its wire state, the server's passability: solid when
-/// READY, disabled when open, since the static hull cannot swing. Reconciles on a state edge or on
-/// the collider's arrival, which `entities::attach` inserts only once the M2 loads, frames after
-/// the descriptor.
-fn drive_go_collision(
-    mut commands: Commands,
-    gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
-    arrived: Query<Entity, Added<Collider>>,
-    mut edges: MessageReader<crate::net::FieldChanged>,
+/// READY, disabled when open, since the static hull cannot swing.
+fn reconcile_go_collision(
+    commands: &mut Commands,
+    gos: &Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
+    due: impl IntoIterator<Item = Entity>,
 ) {
-    let state_edges = edges.read().filter(|e| {
-        e.kind == benilla_protocol::messages::ObjectType::GameObject
-            && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
-            && gameobject_state_of(e.old) != gameobject_state_of(e.new)
-    });
-    let mut due: bevy::ecs::entity::EntityHashSet = arrived.iter().collect();
-    due.extend(state_edges.map(|e| e.entity));
     for entity in due {
         let Ok((store, disabled)) = gos.get(entity) else {
             continue;
@@ -710,6 +700,36 @@ fn drive_go_collision(
             commands.entity(entity).insert(ColliderDisabled);
         }
     }
+}
+
+/// Caller 1's collision leg: a state edge of `GAMEOBJECT_BYTES_1` sets a door's solid bit in the
+/// state change (`0x70d8d0` -> `0x70d510` at `0x70d8da`).
+fn drive_go_collision(
+    mut commands: Commands,
+    gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
+    mut edges: MessageReader<crate::net::FieldChanged>,
+) {
+    let due: bevy::ecs::entity::EntityHashSet = edges
+        .read()
+        .filter(|e| {
+            e.kind == benilla_protocol::messages::ObjectType::GameObject
+                && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
+                && gameobject_state_of(e.old) != gameobject_state_of(e.new)
+        })
+        .map(|e| e.entity)
+        .collect();
+    reconcile_go_collision(&mut commands, &gos, due);
+}
+
+/// The model-loaded leg's collision: the type's leg at `0x714015` (`0x70fcd0` -> `0x70d600`, a
+/// door's state set `0x70d8d0` setting its solid bit at `0x70d8ec`), in the call that loads the
+/// model, where `entities::attach` inserts the collider.
+fn arm_loaded_collision(
+    mut commands: Commands,
+    gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
+    arrived: Query<Entity, Added<Collider>>,
+) {
+    reconcile_go_collision(&mut commands, &gos, arrived);
 }
 
 /// A ghost walks through doors: the mover's mask gains bit `0x8000` for a player body with
@@ -799,7 +819,8 @@ fn arm_go_sequences(world: &mut World) {
     }
 }
 
-/// The model-loaded leg's arm (`0x713f50`, the deferred substate at `0x71407a`).
+/// The model-loaded leg's arm (`0x713f50`): the state at `0x714015`, then the deferred one-shot
+/// at `0x71407a`.
 fn arm_loaded_go(world: &mut World) {
     arm_go_sequences(world);
 }
@@ -845,7 +866,11 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(GameLoop::Net),
                 // The model-loaded leg, where the model attaches in the objects' display.
                 // Ahead of the swing keys' raise, which reads the animate's keys that follow it.
-                (seed_go_state, arm_spawn_anim, arm_loaded_go)
+                (
+                    seed_go_state,
+                    arm_spawn_anim,
+                    (arm_loaded_go, arm_loaded_collision),
+                )
                     .chain()
                     .after(crate::entities::EntityVisualsSet)
                     .before(crate::creature_anim::route_swing_impacts)
@@ -1536,6 +1561,36 @@ mod tests {
         // scan would answer "owns nothing".
         let book = owning(&[146, 147, 148, 149]);
         assert!(book.owns(147) && !book.owns(0) && !book.owns(150));
+    }
+
+    /// A door whose model loads open is passable in the model load's own call (`0x714015` ->
+    /// `0x70fcd0` -> `0x70d600`, the door's solid bit at `0x70d8ec`), not at the next state edge.
+    #[test]
+    fn a_door_that_loads_open_is_passable_when_its_collider_attaches() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<crate::net::FieldChanged>()
+            .add_systems(Update, arm_loaded_collision);
+        let door = |state: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                state,
+            )]))
+        };
+        let open = app
+            .world_mut()
+            .spawn((door(GO_STATE_ACTIVE), Collider::sphere(1.0)))
+            .id();
+        let shut = app
+            .world_mut()
+            .spawn((door(GO_STATE_READY), Collider::sphere(1.0)))
+            .id();
+        app.update();
+        assert!(
+            app.world().entity(open).contains::<ColliderDisabled>(),
+            "an open door is passable the frame its collider attaches"
+        );
+        assert!(!app.world().entity(shut).contains::<ColliderDisabled>());
     }
 
     #[test]
