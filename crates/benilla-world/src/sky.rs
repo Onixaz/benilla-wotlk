@@ -106,10 +106,11 @@ impl Plugin for SkyPlugin {
                     // Reads the resolved atmosphere: unordered, it would paint last frame's
                     // palette, the underwater one on a surfacing frame.
                     update_sky_colors.in_set(crate::lighting::LightingConsumeSet),
-                    // The skybox and submersion gates must read their settled resolves.
+                    // The skybox gate reads its settled resolve; the submersion gate the last
+                    // render's viewer liquid (`0x780620`).
                     apply_sky_visibility
                         .after(crate::skybox::SkyboxResolve)
-                        .after(crate::liquid::SubmersionVerdict)
+                        .before(crate::liquid::SubmersionVerdict)
                         // Day and night (`0x7816f0` at `0x783394`): the sky's parts, shown off its resolve.
                         .in_set(crate::lighting::LightingConsumeSet),
                 ),

@@ -58,17 +58,17 @@ impl Plugin for CloudsPlugin {
             .add_systems(
                 Update,
                 (
-                    // After the submersion verdict, so surfacing rebuilds the tile the frame the
-                    // dome reappears, and after the lighting resolve, so that rebuild takes the
-                    // air's density and palette rather than the water's.
+                    // Off the last render's viewer liquid, as day and night reads it (`0x780620`),
+                    // and after the lighting resolve, so a surfacing rebuild takes the air's
+                    // density and palette rather than the water's.
                     tick_clouds
-                        .after(crate::liquid::SubmersionVerdict)
+                        .before(crate::liquid::SubmersionVerdict)
                         .in_set(crate::lighting::LightingConsumeSet),
-                    // After the skybox resolve and the submersion verdict, so the dome hides in
-                    // the same frame as the rest of the sky.
+                    // After the skybox resolve, off the last render's viewer liquid, so the dome
+                    // hides in the same frame as the rest of the sky.
                     layer::apply_cloud_visibility
                         .after(crate::skybox::SkyboxResolve)
-                        .after(crate::liquid::SubmersionVerdict)
+                        .before(crate::liquid::SubmersionVerdict)
                         // Day and night (`0x7816f0` at `0x783394`): the sky's parts, shown off its resolve.
                         .in_set(crate::lighting::LightingConsumeSet),
                 ),

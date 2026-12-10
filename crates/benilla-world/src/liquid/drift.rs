@@ -477,10 +477,12 @@ pub(super) fn register(app: &mut App) {
             Update,
             (
                 setup_drift,
-                // After `CameraPoseSet` too: until it runs, a camera's `GlobalTransform` is last
-                // frame's, and a stale pose turns a teleport's re-scatter into a shove.
+                // Off the last render's viewer liquid, as the particulate's update reads it
+                // (`0x7833dc`), and after `CameraPoseSet`: until it runs, a camera's
+                // `GlobalTransform` is last frame's, and a stale pose turns a teleport's
+                // re-scatter into a shove.
                 simulate_drift
-                    .after(super::SubmersionVerdict)
+                    .before(super::SubmersionVerdict)
                     .after(crate::view::CameraPoseSet)
                     .after(setup_drift),
             )

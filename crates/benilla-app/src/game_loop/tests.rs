@@ -354,7 +354,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::ffx_glow::sync_gain", "World/DayNight"),
     ("benilla_world::interior::", "World/DayNight"),
     ("benilla_world::lighting::", "World/DayNight"),
-    ("benilla_world::liquid::", "World/DayNight"),
     ("benilla_world::sky::", "World/DayNight"),
     ("benilla_world::skybox::", "World/DayNight"),
     ("benilla_world::sun::", "World/DayNight"),
@@ -375,6 +374,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::doodad_anim::", "World/World"),
     ("benilla_world::entity_shade::", "World/World"),
     ("benilla_world::ffx_glow::", "World/World"),
+    // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
+    ("benilla_world::liquid::", "World/World"),
     ("benilla_world::liquid::drift::", "World/World"),
     ("benilla_world::model_fade::", "World/World"),
     ("benilla_world::model_render::", "World/World"),
@@ -927,6 +928,44 @@ fn a_part_attached_this_frame_takes_this_frames_interior_light() {
         "benilla_app::entities::spell_fx::attach_spell_fx",
     ] {
         assert!(at(display) < classify, "{display} runs ahead of the light");
+    }
+}
+
+/// The viewer's liquid is decided at the scene render's head (`0x790920` at `0x79a888`, inside
+/// `0x79a870`), which runs after the world update: the update's readers take the last render's
+/// (`0x780620`; day and night at `0x7f17ce` and `0x7f3245`, the particulate at `0x7833dc`, the
+/// screen pass at `0x4f87fb`), and the render's water interleave this one's (`0x4f915b`).
+#[test]
+fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_readers() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let verdict = at("benilla_world::liquid::query::detect_submersion");
+    for reader in [
+        "benilla_world::lighting::resolve::update_time_lighting",
+        "benilla_world::skybox::resolve_camera_skybox",
+        "benilla_world::sky::apply_sky_visibility",
+        "benilla_world::clouds::layer::apply_cloud_visibility",
+        "benilla_world::sun::apply_celestial_visibility",
+        "benilla_world::liquid::drift::simulate_drift",
+        "benilla_world::ffx_glow::sync_haze",
+    ] {
+        assert!(at(reader) < verdict, "{reader} reads the last render's");
+    }
+    for reader in [
+        "benilla_world::model_render::classify_water_side",
+        "benilla_world::straddle::band_instances",
+    ] {
+        assert!(at(reader) > verdict, "{reader} reads this render's");
     }
 }
 

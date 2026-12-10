@@ -106,7 +106,8 @@ pub(crate) enum WorldStep {
     /// Its weather (`0x78d170` at `0x7833f5`), after the day and night that read the last one.
     Weather,
     /// The rest of it: the characters' ambient at our player's area (`0x782560` at `0x783434`),
-    /// then the scene the render draws: its art, models, fades and shades.
+    /// then the scene the render draws: its art, models, fades and shades, and the viewer's liquid
+    /// the scene render decides at its head (`0x790920` at `0x79a888`).
     World,
     /// The tail's missile trajectory update (`0x6fe7e0` at `0x4fabb2`).
     Tail,
@@ -572,17 +573,21 @@ fn map_sets(app: &mut App) {
                 benilla_world::wmo_portal::WmoPvsSet,
             )
                 .in_set(WorldStep::Stream),
-            // The submersion verdict reads the camera's WMO group, which the stream settles; 12340
-            // tests it in the camera's update (`0x5fe7b0` at `0x607b39`, `0x607b78`, `0x607bb7`).
             (
-                liquid::SubmersionVerdict,
                 lighting::LightingResolveSet,
                 lighting::LightingConsumeSet,
                 skybox::SkyboxResolve,
             )
                 .in_set(WorldStep::DayNight),
             weather::WeatherTick.in_set(WorldStep::Weather),
-            (benilla_world::model_render::ModelVisSet, WorldWork::Update).in_set(WorldStep::World),
+            // The viewer's liquid, decided at the scene render's head (`0x790920` at `0x79a888`), the
+            // render scene benilla keeps in this step; the world update's readers take the last one.
+            (
+                liquid::SubmersionVerdict,
+                benilla_world::model_render::ModelVisSet,
+                WorldWork::Update,
+            )
+                .in_set(WorldStep::World),
             // The render: the frames' quads, the nameplates, the bubbles, the loading cover, and
             // the systems still in the paint's set until they take their own slot (the zone
             // events', #1683).

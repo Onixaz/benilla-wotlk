@@ -71,8 +71,8 @@ fn force_submersion(mut underwater: ResMut<Underwater>, mut frame: Local<u32>) {
     }
 }
 
-/// The set that writes [`Underwater`]; every consumer of the verdict runs after it, since a
-/// frame-old verdict shows one mixed frame (murk with the sky still up) on every surface crossing.
+/// The set that writes [`Underwater`], the scene render's viewer liquid (`0x790920` at `0x79a888`):
+/// the render's readers run after it, the world update's ahead of it on the last render's.
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubmersionVerdict;
 
@@ -92,8 +92,8 @@ impl Plugin for LiquidPlugin {
             .add_systems(
                 Update,
                 (
-                    // After the portal pass publishes this frame's `CameraInteriorClaim`: a
-                    // frame-old room flashes the wrong atmosphere on every doorway crossing.
+                    // After the portal pass publishes this frame's `CameraInteriorClaim`, as the
+                    // render reads the viewer's locate (`0x795d40` at `0x783381`).
                     query::detect_submersion
                         .after(crate::wmo_portal::WmoPvsSet)
                         .in_set(SubmersionVerdict),

@@ -74,12 +74,13 @@ impl Plugin for SunPlugin {
                 PostUpdate,
                 (follow_sun, follow_moons, follow_stars).in_set(crate::billboard::BillboardPlace),
             )
-            // After both resolves, so the skybox, the murk and these bodies agree within a frame.
+            // After the skybox resolve and off the last render's viewer liquid (`0x780620`), as the
+            // sky's own gate reads them, so the bodies agree with the sky within a frame.
             .add_systems(
                 Update,
                 apply_celestial_visibility
                     .after(crate::skybox::SkyboxResolve)
-                    .after(crate::liquid::SubmersionVerdict)
+                    .before(crate::liquid::SubmersionVerdict)
                     // Day and night (`0x7816f0` at `0x783394`): the sky's parts, shown off its resolve.
                     .in_set(crate::lighting::LightingConsumeSet),
             );
