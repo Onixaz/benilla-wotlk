@@ -823,6 +823,7 @@ mod tests {
             unique_id,
             position: [100.0, 50.0, 200.0],
             rotation: [0.0, 90.0, 0.0],
+            extents: [[0.0; 3]; 2],
             flags,
             doodad_set: 0,
             name_set: 0,

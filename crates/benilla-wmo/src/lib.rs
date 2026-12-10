@@ -24,6 +24,8 @@ pub struct WmoRoot {
     pub materials: Vec<Material>,
     /// Group count (`MOHD.nGroups`).
     pub n_groups: u32,
+    /// The model's box, min then max (`MOHD+0x24`), which the client keeps at `mapObj+0x1a8`.
+    pub bounds: [Vec3; 2],
 }
 
 /// One MOMT material (the fields the renderer reads).
@@ -60,6 +62,7 @@ impl Material {
 }
 
 /// A 3-float vector (MOVT position / MONR normal).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {
     pub x: f32,
     pub y: f32,
@@ -206,11 +209,23 @@ fn parse_root(b: &[u8]) -> Result<WmoRoot> {
         texture_offset_index_map: HashMap::new(),
         materials: Vec::new(),
         n_groups: 0,
+        bounds: [Vec3::default(); 2],
     };
     for (magic, p) in chunks(b) {
         match &magic {
-            // MOHD: nTextures@0, nGroups@4
-            b"DHOM" => root.n_groups = p.u32_at(4).ok_or(Error::Truncated("MOHD"))?,
+            // MOHD: nTextures@0, nGroups@4, the box@0x24 (zero in a payload too short for it)
+            b"DHOM" => {
+                root.n_groups = p.u32_at(4).ok_or(Error::Truncated("MOHD"))?;
+                for (i, v) in root.bounds.iter_mut().enumerate() {
+                    let o = 0x24 + 12 * i;
+                    let f = |k: usize| p.f32_at(o + k).unwrap_or(0.0);
+                    *v = Vec3 {
+                        x: f(0),
+                        y: f(4),
+                        z: f(8),
+                    };
+                }
+            }
             b"XTOM" => {
                 let (t, m) = parse_motx(p);
                 root.textures = t;
@@ -442,6 +457,8 @@ mod tests {
     fn root_parses_textures_materials_and_group_count() {
         let mut mohd = vec![0u8; 64];
         mohd[4..8].copy_from_slice(&7u32.to_le_bytes()); // nGroups
+        mohd[0x24..0x28].copy_from_slice(&(-2.5f32).to_le_bytes()); // box min x
+        mohd[0x38..0x3c].copy_from_slice(&9.0f32.to_le_bytes()); // box max z
         let motx = b"a.blp\0\0b.blp\0";
         let mut momt = vec![0u8; 64];
         momt[8..12].copy_from_slice(&1u32.to_le_bytes()); // blend_mode
@@ -453,6 +470,8 @@ mod tests {
             panic!("expected a root");
         };
         assert_eq!(root.n_groups, 7);
+        assert_eq!(root.bounds[0].x, -2.5);
+        assert_eq!(root.bounds[1].z, 9.0);
         assert_eq!(
             root.textures,
             vec!["a.blp".to_string(), "b.blp".to_string()]

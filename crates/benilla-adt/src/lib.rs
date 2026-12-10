@@ -279,6 +279,8 @@ pub struct WmoPlacement {
     pub unique_id: u32,
     pub position: [f32; 3],
     pub rotation: [f32; 3],
+    /// The placement's box as the file stores it, min then max, y up (`0x20..0x38`).
+    pub extents: [[f32; 3]; 2],
     pub flags: u16,
     pub doodad_set: u16,
     /// `WMOAreaTable.NameSetID`: which name and audio variant of the WMO this placement is
@@ -297,6 +299,9 @@ pub struct RootAdt {
     pub mcnk_chunks: Vec<McnkChunk>,
     /// MH2O's instances per chunk, indexed `x + 16·y` like MCIN (`0x8a3070`); empty without MH2O.
     pub mh2o: Vec<Vec<Mh2oInstance>>,
+    /// MFBO, the flight bounds: nine heights of the ceiling, then nine of the floor, on a 3×3
+    /// grid over the tile; `None` without the chunk.
+    pub flight_bounds: Option<[[i16; 9]; 2]>,
 }
 
 impl RootAdt {
@@ -355,6 +360,7 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
     let mut wmo_placements = Vec::new();
     let mut mcnk_chunks = Vec::new();
     let mut mh2o = Vec::new();
+    let mut flight_bounds = None;
 
     for (magic, data) in chunks(b) {
         match &magic {
@@ -367,6 +373,7 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
             b"FDOM" => wmo_placements = read_modf(data)?,    // MODF
             b"KNCM" => mcnk_chunks.push(read_mcnk(data)?),   // MCNK
             b"O2HM" => mh2o = read_mh2o(data),               // MH2O
+            b"OBFM" => flight_bounds = read_mfbo(data),      // MFBO
             _ => {}
         }
     }
@@ -389,7 +396,19 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
         wmo_placements,
         mcnk_chunks,
         mh2o,
+        flight_bounds,
     })))
+}
+
+/// MFBO: two planes of nine `i16`, the ceiling then the floor; `None` for a short payload.
+fn read_mfbo(data: &[u8]) -> Option<[[i16; 9]; 2]> {
+    let mut out = [[0i16; 9]; 2];
+    for (p, plane) in out.iter_mut().enumerate() {
+        for (i, h) in plane.iter_mut().enumerate() {
+            *h = data.u16_at(18 * p + 2 * i)? as i16;
+        }
+    }
+    Some(out)
 }
 
 /// MH2O's 256 chunk headers (`SMLiquidChunkDesc`, 12 bytes: instance offset, layer count,
@@ -502,7 +521,7 @@ fn read_modf(data: &[u8]) -> Result<Vec<WmoPlacement>> {
                 r.f32_at(24).ok_or(Error::Truncated("MODF"))?,
                 r.f32_at(28).ok_or(Error::Truncated("MODF"))?,
             ],
-            // 0x20..0x38: the bounding box (6 f32), unread.
+            extents: [0x20, 0x2c].map(|o| [0, 4, 8].map(|k| r.f32_at(o + k).unwrap_or(0.0))),
             flags: r.u16_at(56).ok_or(Error::Truncated("MODF"))?,
             doodad_set: r.u16_at(58).ok_or(Error::Truncated("MODF"))?,
             name_set: r.u16_at(60).ok_or(Error::Truncated("MODF"))?,
@@ -821,6 +840,11 @@ mod tests {
 
         let mut modf = vec![0u8; 64];
         modf[58..60].copy_from_slice(&3u16.to_le_bytes()); // doodad_set
+        modf[0x20..0x24].copy_from_slice(&(-4.5f32).to_le_bytes()); // extents min x
+        modf[0x34..0x38].copy_from_slice(&6.25f32.to_le_bytes()); // extents max z
+        let mut mfbo = vec![0u8; 36];
+        mfbo[0..2].copy_from_slice(&300i16.to_le_bytes()); // ceiling 0
+        mfbo[34..36].copy_from_slice(&(-20i16).to_le_bytes()); // floor 8
 
         let mut b = chunk(b"XETM", mtex);
         b.extend(chunk(b"XDMM", mmdx));
@@ -829,9 +853,14 @@ mod tests {
         b.extend(chunk(b"DIWM", &mwid));
         b.extend(chunk(b"FDDM", &mddf));
         b.extend(chunk(b"FDOM", &modf));
+        b.extend(chunk(b"OBFM", &mfbo));
         b.extend(chunk(b"KNCM", &mcnk_with_mcvt()));
 
         let ParsedAdt::Root(root) = parse(&b).expect("parses");
+        assert_eq!(root.wmo_placements[0].extents[0][0], -4.5);
+        assert_eq!(root.wmo_placements[0].extents[1][2], 6.25);
+        let fb = root.flight_bounds.expect("MFBO parsed");
+        assert_eq!((fb[0][0], fb[1][8]), (300, -20));
         assert_eq!(root.textures, vec!["tex1.blp", "tex2.blp"]);
         assert_eq!(root.models, vec!["model.m2"]);
         assert_eq!(root.wmos, vec!["world.wmo"]);
