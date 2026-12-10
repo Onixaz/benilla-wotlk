@@ -581,6 +581,12 @@ pub(super) struct PendingKnockback {
 }
 
 impl Player {
+    /// Whether a walk (follow, Click to Move) steers our mover forward this frame.
+    #[cfg(test)]
+    pub(crate) fn auto_forward(&self) -> bool {
+        self.auto_forward
+    }
+
     /// The camera's aim pitch as mouselook last pitched the mover with it (the camera pitch plus
     /// its pivot bias), for the vehicle aim's camera route.
     pub(crate) fn mouse_aim_pitch(&self) -> f32 {

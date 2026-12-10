@@ -277,3 +277,50 @@ fn autoruns_on_edge_ends_the_follow_and_its_off_edge_does_not() {
     assert_eq!(pin(&seen, &["AUTOFOLLOW_END"], &[]), ["AUTOFOLLOW_END"]);
     assert!(!control_saw_follow(&rig));
 }
+
+/// Whether each frame's control saw the walk's forward steering, read just ahead of it.
+#[derive(bevy::prelude::Resource, Default)]
+struct ControlSeesSteer(Vec<bool>);
+
+fn capture_steer(
+    player: bevy::prelude::Res<crate::player::Player>,
+    mut seen: bevy::prelude::ResMut<ControlSeesSteer>,
+) {
+    seen.0.push(player.auto_forward());
+}
+
+/// A follow begun between frames walks from the world frame's idle (`0x4f8730`, -1000.0, its walk
+/// `0x7317a0` at `0x6deb8c`), behind the movement idle (`0x6f1490`, 2.0) whose control reads the
+/// walk's steering: the first frame's control has none, the second frame's moves forward. Before
+/// #1368 benilla steered ahead of `control`, which moved in the first frame.
+#[test]
+fn a_follow_begun_between_frames_reaches_control_in_the_second_frame() {
+    use bevy::prelude::IntoScheduleConfigs;
+    const MID: u64 = 0x23;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            name_answer(MID, "Meran"),
+            player(MID, [-8935.0, -132.5, 83.5]),
+        ],
+        3,
+    );
+    rig.app.init_resource::<ControlSeesSteer>().add_systems(
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_steer.before(crate::player::PlayerControlSet),
+    );
+    rig.run(1);
+    assert_eq!(
+        call(&mut rig, "FollowUnit('Meran')"),
+        "AUTOFOLLOW_BEGIN:Meran"
+    );
+    let start = rig.app.world().resource::<ControlSeesSteer>().0.len();
+    rig.run(3);
+    assert_eq!(
+        rig.app.world().resource::<ControlSeesSteer>().0[start..],
+        [false, true, true],
+        "control steers from the second frame"
+    );
+}

@@ -1157,3 +1157,70 @@ fn a_right_click_on_an_npc_against_the_frames_on_update() {
         "the OnUpdate reads the clicked NPC, and the click's sends lead its own"
     );
 }
+
+/// The human intro (`CinematicSequences.dbc` 81).
+const HUMAN_INTRO: u32 = 81;
+
+/// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
+/// (`0x5ed120` at `0x5ed429`; its layer z 10.0, `0x5ed53e`), which the paint (`0x4a8720`) draws
+/// after the UI's (z 1.0, `0x495f97`): in the begin's frame the `OnUpdate` runs first, with
+/// `InCinematic()` already 1 (the flag the trigger set), and its send leaves ahead of the
+/// begin's first shot announce; `CINEMATIC_START` fires behind them (`0x527fec`). Before #1368
+/// benilla began in the movement step, so the announce left ahead of that frame's `OnUpdate`.
+#[test]
+fn a_cinematic_begins_after_the_frames_on_update() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+        f:SetScript("OnUpdate", function()
+            CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE\t" .. tostring(InCinematic()) .. "\t"
+            RequestTimePlayed()
+        end)"#,
+    );
+    rig.run(1);
+    rig.take();
+    rx.try_iter().count();
+    rig.send(SessionEvent::CinematicTriggered {
+        cinematic_id: HUMAN_INTRO,
+    });
+    let watched = |c: ClientCommand| match c {
+        ClientCommand::PlayedTime { .. } => Some("played time"),
+        ClientCommand::NextCinematicCamera => Some("next camera"),
+        _ => None,
+    };
+    for _ in 0..600 {
+        // The rig streams no terrain, so its cover never finishes its load on its own: the load
+        // is in, as a live login's is by now.
+        rig.app
+            .world_mut()
+            .insert_resource(crate::loading_screen::LoadingScreen::test_loaded());
+        rig.run(1);
+        let sent: Vec<&str> = rx.try_iter().filter_map(watched).collect();
+        let seen = rig.take();
+        if seen.iter().any(|s| s.event == "CINEMATIC_START") {
+            assert_eq!(
+                pin(&seen, &["ONUPDATE", "CINEMATIC_START"], &[]),
+                ["ONUPDATE 1", "CINEMATIC_START"]
+            );
+            assert_eq!(sent, ["played time", "next camera"]);
+            return;
+        }
+        assert!(
+            !sent.contains(&"next camera"),
+            "no announce before the begin's frame"
+        );
+    }
+    let w = rig.app.world();
+    let c = w.resource::<crate::cinematic::Cinematic>();
+    panic!(
+        "the cinematic did not begin: in progress {}, waiting {}, holds {}, covering {}, black {:?}",
+        c.in_progress(),
+        c.is_waiting(),
+        c.holds_loading_screen(),
+        w.resource::<crate::loading_screen::LoadingScreen>().covering(),
+        w.get_resource::<crate::screen_fade::ScreenFade>().map(|f| f.is_black()),
+    );
+}
