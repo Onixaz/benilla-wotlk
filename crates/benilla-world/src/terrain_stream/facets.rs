@@ -12,6 +12,7 @@ use benilla_movement::doodad::{self, Doodad, Placement};
 use benilla_movement::liquid::ChunkLiquid;
 use benilla_movement::map::{Map, MapData, Tile, TileData};
 use benilla_movement::math::{Facet, Vec3};
+use benilla_movement::object::ObjectLayer;
 use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
 use benilla_movement::wmo::{self, PlacedWmo};
 use bevy::asset::LoadState;
@@ -20,8 +21,11 @@ use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
+mod objects;
 #[cfg(test)]
 mod tests;
+
+pub use objects::{FacetObject, FacetObjects};
 
 /// One tile's chunks as the query reads them (`tile+0xbc`), and the placements it holds.
 pub struct FacetTile {
@@ -68,6 +72,8 @@ pub struct FacetMap {
     def_refs: HashMap<u32, u32>,
     /// LiquidType.dbc, whose flags a query of liquid kind `0x10000` alone reads.
     liquid_types: Option<Arc<LiquidTypes>>,
+    /// The game objects, linked into the chunks and groups.
+    objects: objects::Objects,
 }
 
 impl Default for FacetMap {
@@ -80,6 +86,7 @@ impl Default for FacetMap {
             defs: Vec::new(),
             def_refs: HashMap::new(),
             liquid_types: None,
+            objects: objects::Objects::default(),
         }
     }
 }
@@ -136,6 +143,7 @@ impl FacetMap {
         models: &dyn FacetModels,
     ) {
         self.remove_tile(tile_x, tile_y);
+        self.objects.mark_stale();
         let mut placed: HashMap<u32, &Placed> = HashMap::new();
         for d in doodads {
             placed.entry(d.unique_id).or_insert(d);
@@ -212,6 +220,7 @@ impl FacetMap {
         let Some(tile) = self.tiles[(tile_y * 64 + tile_x) as usize].take() else {
             return;
         };
+        self.objects.mark_stale();
         for uid in tile.doodads {
             if let Some(e) = self.doodads.get_mut(&uid) {
                 e.1 -= 1;
@@ -233,6 +242,7 @@ impl FacetMap {
             ..w.clone()
         };
         self.hold_wmo(&w, Vec3::default(), models);
+        self.objects.mark_stale();
     }
 
     /// A reference on the WMO `w`, its def built on the first: placed about `centre` (`0x7bf460`),
@@ -329,6 +339,10 @@ impl MapData for FacetMap {
         &self.defs
     }
 
+    fn objects(&self) -> Option<&dyn ObjectLayer> {
+        Some(self)
+    }
+
     fn liquid_type_flags(&self, id: u32) -> u32 {
         self.liquid_types
             .as_ref()
@@ -417,6 +431,8 @@ pub(crate) struct FacetFeed {
     map_dir: Option<String>,
     wdt_read: bool,
     waiting: HashMap<(i32, i32), Waiting>,
+    /// The game objects' models, by URL.
+    object_models: HashMap<String, Handle<M2Model>>,
 }
 
 /// The map-global WMO's waiting key, off the tile grid.
@@ -458,6 +474,7 @@ pub(super) fn feed_facet_map(
     m2s: Res<Assets<M2Model>>,
     wmos: Res<Assets<WmoModel>>,
     liquid: Option<Res<LiquidTables>>,
+    objects: Option<Res<FacetObjects>>,
 ) {
     if feed.map_dir != streamer.map_dir {
         *feed = FacetFeed {
@@ -528,6 +545,18 @@ pub(super) fn feed_facet_map(
                 props: false,
             },
         );
+    }
+    if let Some(objects) = objects {
+        for o in &objects.0 {
+            let url = m2_url(&o.model);
+            if !feed.object_models.contains_key(&url) {
+                feed.object_models.insert(url.clone(), server.load(url));
+            }
+        }
+        let held = &feed.object_models;
+        map.set_objects(&objects.0, &|name| {
+            m2s.get(held.get(&m2_url(name))?).map(|m| m.hull.clone())
+        });
     }
     if feed.waiting.is_empty() {
         return;

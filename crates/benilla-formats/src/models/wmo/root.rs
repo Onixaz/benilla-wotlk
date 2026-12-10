@@ -47,6 +47,8 @@ pub struct WmoGroupInfo {
     /// `groupFlags & 0x2000 == 0`: the world liquid query searches this group's MLIQ for any
     /// subject, as `0x7a09d0` passes `0x2000` as the skip mask to `0x7aeb90`.
     pub liquid_queried: bool,
+    /// The MOGI flags as stored, which the map's object links read (`0x7ae7b0`).
+    pub flags: u32,
     pub bbox_min: [f32; 3],
     pub bbox_max: [f32; 3],
 }
@@ -220,6 +222,7 @@ fn parse_wmo_group_infos(bytes: &[u8]) -> Vec<WmoGroupInfo> {
                 interior: (flags & 0x48) == 0,
                 show_skybox: (flags & 0x40000) != 0,
                 liquid_queried: (flags & 0x2000) == 0,
+                flags,
                 bbox_min: [f(4), f(8), f(12)],
                 bbox_max: [f(16), f(20), f(24)],
             }

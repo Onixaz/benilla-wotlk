@@ -574,6 +574,7 @@ pub(super) fn spawn_loaded_placements(
                                     })
                                     .collect(),
                             })
+                            .insert(crate::wmo_portal::WmoPlacementId(unique_id))
                             .id()
                     });
                     let SpawnedModel {

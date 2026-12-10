@@ -14,7 +14,7 @@ use benilla_movement::math::{Bounds, Facet, Vec3};
 use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
 use benilla_movement::wmo::{self, PlacedWmo};
 
-use super::{answer_hash, FacetMap, FacetModels};
+use super::{answer_hash, FacetMap, FacetModels, FacetObject};
 use benilla_assets::WmoModel;
 
 /// A tile's side in yards.
@@ -233,6 +233,7 @@ impl FileMap<'_> {
                     )
                 })
                 .collect(),
+            group_flags: root.group_infos().iter().map(|g| g.flags).collect(),
             loaded: true,
             groups,
         });
@@ -672,4 +673,209 @@ fn a_probed_run_answers_as_its_files_do() {
     }
     eprintln!("{same}/{total} logged answers equal the files'; {streaming} given while streaming");
     assert!(total > 0 && same == total);
+}
+
+/// The ids a query answers with, other than the map's own (0).
+fn object_ids(map: &FacetMap, query: Bounds, flags: u32) -> Vec<u64> {
+    let (mut facets, mut ids) = (Vec::new(), Vec::new());
+    query_facets(map, &query, &query, flags, &mut facets, &mut ids);
+    let mut out: Vec<u64> = ids.into_iter().filter(|&id| id != 0).collect();
+    out.dedup();
+    out
+}
+
+#[test]
+fn the_streamed_objects_link_and_answer_where_the_map_puts_them() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = Chain::open(&data).expect("open the chain");
+    let liquid = benilla_formats::TerrainLiquid::load(&chain).expect("liquid tables");
+    // The Undercity's tile.
+    let spot = Vec3::new(1633.0, 240.0, -66.0);
+    let tile = |v: f32| ((f64::from(MAP_ORIGIN) - f64::from(v)) / TILE) as u32;
+    let (tx, ty) = (tile(spot.y), tile(spot.x));
+    let mut chain_mut = Chain::open(&data).expect("open the chain");
+    let mut app = AppModels {
+        chain: &chain,
+        m2: RefCell::default(),
+        wmo: HashMap::new(),
+    };
+    let mesh = benilla_formats::load_tile_mesh_with(&mut chain_mut, &liquid, "Azeroth", tx, ty)
+        .expect("tile");
+    for w in &mesh.wmos {
+        app.load_wmo(&w.model);
+    }
+    let mut map = FacetMap::new(false, |_, _| true);
+    map.insert_tile(
+        tx,
+        ty,
+        &mesh.chunks,
+        &mesh.doodads,
+        &mesh.wmos,
+        mesh.flight_bounds,
+        &app,
+    );
+    // The centre of an outdoor group of the city.
+    let at = map
+        .defs
+        .iter()
+        .find_map(|d| {
+            d.groups.iter().find_map(|g| {
+                let b = g.bounds;
+                let c = Vec3::new(
+                    (b.min.x + b.max.x) / 2.0,
+                    (b.min.y + b.max.y) / 2.0,
+                    (b.min.z + b.max.z) / 2.0,
+                );
+                let point = Bounds::new(c, c);
+                (!benilla_movement::link::outdoor_groups(d, &point).is_empty()).then_some(c)
+            })
+        })
+        .expect("an outdoor group");
+    // A model of the tile's own with faces to answer by.
+    let model = mesh
+        .doodads
+        .iter()
+        .map(|d| d.model.clone())
+        .find(|m| app.m2(m).is_some_and(|h| !h.indices.is_empty()))
+        .expect("a doodad with collision");
+    let hull = app.m2(&model).expect("read");
+    let place = |guid: u64, go_type: u32, offset: Vec3, solid: bool, doodad: bool| FacetObject {
+        guid,
+        model: model.clone(),
+        position: [at.x + offset.x, at.y + offset.y, at.z + offset.z],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: 1.0,
+        go_type,
+        id: guid,
+        solid,
+        doodad,
+        room: None,
+    };
+    let (lift, chest, door) = (
+        0xf120_0000_0000_0001,
+        0xf110_0000_0000_0002,
+        0xf110_0000_0000_0003,
+    );
+    let objects = [
+        place(lift, 11, Vec3::new(0.0, 0.0, 0.0), false, true),
+        place(chest, 3, Vec3::new(6.0, 0.0, 0.0), true, false),
+        place(door, 0, Vec3::new(-6.0, 0.0, 0.0), true, false),
+    ];
+    let lift_extent = {
+        let o = &objects[0];
+        let m = benilla_movement::object::object_matrix(at, o.rotation, o.scale);
+        doodad::extent(&m, &hull.bounds, at)
+    };
+    let reached: Vec<(u32, Vec<usize>)> = map
+        .defs
+        .iter()
+        .map(|d| {
+            (
+                d.unique_id,
+                benilla_movement::link::outdoor_groups(d, &lift_extent),
+            )
+        })
+        .filter(|(_, g)| !g.is_empty())
+        .collect();
+    let before: Vec<_> = map
+        .defs
+        .iter()
+        .map(|d| d.groups.iter().map(|g| g.doodads.len()).collect::<Vec<_>>())
+        .collect();
+    let models = |name: &str| app.m2(name);
+    map.set_objects(&objects, &models);
+
+    // The lift's M2 is a doodad with its guid: at the tail of every outdoor group it reaches,
+    // whose box grows round it, and answered by the id kinds only.
+    assert!(!reached.is_empty(), "the lift reaches an outdoor group");
+    for (uid, groups) in &reached {
+        let def = map.defs.iter().find(|d| d.unique_id == *uid).expect("def");
+        for &g in groups {
+            let group = &def.groups[g];
+            assert_eq!(
+                group.doodads.last().map(|d| d.id),
+                Some(lift),
+                "def {uid} group {g}"
+            );
+            assert_eq!(
+                group.bounds.union(&lift_extent),
+                group.bounds,
+                "def {uid} group {g}"
+            );
+        }
+    }
+    // Each object's model box where it stands.
+    let center = |o: &FacetObject| {
+        let d = Vec3::new(
+            o.position[0] - at.x,
+            o.position[1] - at.y,
+            o.position[2] - at.z,
+        );
+        Bounds::new(
+            Vec3::new(
+                lift_extent.min.x + d.x,
+                lift_extent.min.y + d.y,
+                lift_extent.min.z + d.z,
+            ),
+            Vec3::new(
+                lift_extent.max.x + d.x,
+                lift_extent.max.y + d.y,
+                lift_extent.max.z + d.z,
+            ),
+        )
+    };
+    let lifted = object_ids(&map, center(&objects[0]), 0x10_0000);
+    assert!(lifted.contains(&lift), "{lifted:x?}");
+    assert!(!object_ids(&map, center(&objects[0]), 0xf).contains(&lift));
+    // A map entity answers through the object layer; a door not for kind 0x8000.
+    assert!(object_ids(&map, center(&objects[1]), 0x10_0000).contains(&chest));
+    assert!(object_ids(&map, center(&objects[2]), 0x10_0000).contains(&door));
+    assert!(!object_ids(&map, center(&objects[2]), 0x10_8000).contains(&door));
+    // An open door is not solid.
+    let mut open = objects.clone();
+    open[2].solid = false;
+    map.set_objects(&open, &models);
+    assert!(!object_ids(&map, center(&objects[2]), 0x10_0000).contains(&door));
+
+    // An object whose cast hit a group links into that group first and into no chunk.
+    let (uid, groups) = &reached[0];
+    let def = map.defs.iter().find(|d| d.unique_id == *uid).expect("def");
+    let hit = def.groups[groups[0]].index;
+    let inside = 0xf110_0000_0000_0004;
+    let mut with_inside = open.to_vec();
+    with_inside.push(FacetObject {
+        room: Some((*uid, hit)),
+        ..place(inside, 3, Vec3::new(0.0, 0.0, 0.0), true, false)
+    });
+    map.set_objects(&with_inside, &models);
+    let def = map.defs.iter().find(|d| d.unique_id == *uid).expect("def");
+    assert_eq!(def.groups[groups[0]].objects[0].guid, inside);
+    assert!(map
+        .tiles
+        .iter()
+        .flatten()
+        .flat_map(|t| t.chunks.iter().flatten())
+        .all(|c| c.objects.iter().all(|e| e.guid != inside)));
+
+    // Gone, every list is as the tile left it, the grown boxes kept.
+    map.set_objects(&[], &models);
+    let after: Vec<_> = map
+        .defs
+        .iter()
+        .map(|d| d.groups.iter().map(|g| g.doodads.len()).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(before, after);
+    for o in &objects {
+        assert!(object_ids(&map, center(o), 0x10_0000)
+            .iter()
+            .all(|&id| id != o.guid));
+    }
+    let chunk_objects: usize = map
+        .tiles
+        .iter()
+        .flatten()
+        .flat_map(|t| t.chunks.iter().flatten())
+        .map(|c| c.objects.len())
+        .sum();
+    assert_eq!(chunk_objects, 0);
 }

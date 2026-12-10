@@ -91,6 +91,8 @@ pub struct Model {
     pub bounds: Bounds,
     /// The MOGI boxes, one a group (`mapObj+0x130`).
     pub group_bounds: Vec<Bounds>,
+    /// The MOGI flags, one a group, which the object links read (`0x7ae7b0`).
+    pub group_flags: Vec<u32>,
     /// The root is read (`mapObj+0x1e0`).
     pub loaded: bool,
     /// Each group's file, `None` while it is not read (`mapObj+0x1f8`, bit 0 of `group+0x198`).
@@ -801,6 +803,7 @@ mod tests {
         let model = Model {
             bounds: b,
             group_bounds: vec![b],
+            group_flags: vec![0],
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };
@@ -930,6 +933,7 @@ mod tests {
         let model = Model {
             bounds: g.bounds,
             group_bounds: vec![g.bounds],
+            group_flags: vec![0],
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };
@@ -1058,6 +1062,7 @@ mod tests {
         def.prepare(Arc::new(Model {
             bounds: Bounds::new(Vec3::default(), Vec3::new(1.0, 1.0, 1.0)),
             group_bounds: vec![Bounds::new(Vec3::default(), Vec3::new(1.0, 1.0, 1.0))],
+            group_flags: vec![0],
             loaded: true,
             groups: vec![None],
         }));

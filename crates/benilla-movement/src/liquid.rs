@@ -673,6 +673,7 @@ mod tests {
         let model = |g: Group| Model {
             bounds: b,
             group_bounds: vec![b],
+            group_flags: vec![0],
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };

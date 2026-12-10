@@ -51,7 +51,9 @@ pub use spawn::{
     m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode, SpawnedModel,
 };
 // The position queries and the area authority.
-pub use facets::{answer_hash, FacetMap, FacetModels, FacetTile, WorldFacets};
+pub use facets::{
+    answer_hash, FacetMap, FacetModels, FacetObject, FacetObjects, FacetTile, WorldFacets,
+};
 use queries::update_current_area;
 pub use queries::{
     area_id_under, doodad_ground_shade, ground_effect_under, terrain_height_under,

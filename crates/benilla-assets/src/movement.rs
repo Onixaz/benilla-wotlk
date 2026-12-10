@@ -90,7 +90,7 @@ pub fn wmo_group(bytes: &[u8], root_flags: u32) -> Option<wmo::Group> {
     })
 }
 
-/// A WMO root as the query reads it once read (`mapObj`): the MOHD box, the MOGI boxes and each
+/// A WMO root as the query reads it once read (`mapObj`): the MOHD box, the MOGI boxes and flags and each
 /// group's collision, `None` for a group whose file is not there.
 pub fn wmo_model(
     root_bytes: &[u8],
@@ -104,6 +104,7 @@ pub fn wmo_model(
             .iter()
             .map(|g| bounds(g.bbox_min, g.bbox_max))
             .collect(),
+        group_flags: infos.iter().map(|g| g.flags).collect(),
         loaded: true,
         groups,
     }

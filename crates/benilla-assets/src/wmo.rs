@@ -898,6 +898,7 @@ mod doodad_base_tests {
             interior,
             show_skybox: false,
             liquid_queried: !interior,
+            flags: if interior { 0 } else { 0x8 },
             bbox_min: [-1.0; 3],
             bbox_max: [1.0; 3],
         }
