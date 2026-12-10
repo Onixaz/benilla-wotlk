@@ -702,6 +702,7 @@ pub(super) fn plugin(app: &mut App) {
                 .before(super::kit::pump_channels)
                 // A despawned unit's loops are cut loose before the reaper reaches them.
                 .before(super::greeting::stop_on_despawn)
+                .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         );
 }

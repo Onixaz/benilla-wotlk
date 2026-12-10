@@ -266,7 +266,7 @@ pub(crate) struct PointerArbiter;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiFeed;
 
-/// The player-UI paint pass, after the camera so world-anchored widgets use this frame's view.
+/// The VM's holders in the paint's render, each in its [`crate::game_loop::RenderStep`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiPaint;
 
@@ -542,8 +542,8 @@ impl Plugin for UiScriptPlugin {
                 Update,
                 extract::paint_script
                     .in_set(UiPaint)
-                    .after(crate::vplates::VPlateSet)
-                    .before(crate::ui_pass::UiQuadAppend),
+                    .in_set(crate::game_loop::RenderStep::UiBatches)
+                    .after(crate::vplates::VPlateSet),
             )
             // After the hover is known and before the world mouse latch reads `PointerOverUi`.
             .add_systems(

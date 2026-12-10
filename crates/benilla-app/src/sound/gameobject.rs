@@ -152,7 +152,14 @@ pub(super) fn go_display_sounds(
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_go_sounds.after(AssetSet::Open))
         // In `Present`, with the GO scanner that feeds it and the state machine that dispatches.
-        .add_systems(Update, go_display_sounds.in_set(WorldStage::Present));
+        .add_systems(
+            Update,
+            go_display_sounds
+                // Both register on the ambient emitter pool, the anim keys' registrar first.
+                .after(super::anim_events::route_anim_events)
+                .in_set(super::SoundPlays)
+                .in_set(WorldStage::Present),
+        );
 }
 
 #[cfg(test)]

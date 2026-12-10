@@ -76,6 +76,11 @@ pub(crate) struct GoAnim {
 #[derive(Message)]
 pub(crate) struct GoStateDispatch(pub(crate) Entity);
 
+/// The scene's animate (`0x821a20` at `0x79ac13`) firing the frame's model keys, GameObjects' then
+/// doodads'; the render's readers of [`AnimSoundEvent`] run behind it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AnimKeyFire;
+
 /// Slot 14 sends a completed Spawn (145) or Custom0..3 (153..156) back through the dispatch; a
 /// motion advances and a rest pose re-arms without it.
 fn completion_redispatches(id: u16) -> bool {
@@ -780,7 +785,7 @@ type ScannedGo = (
 /// [`crate::sound::gameobject`] routes `$GO0..5`/`$GC0..3` to `GameObjectDisplayInfo.Sound[0..9]`.
 /// The bobber's Custom0 `$GC0` splash plays beside the server's object-sound packet, so on vmangos
 /// it sounds twice, as in the reference.
-fn fire_go_anim_events(
+pub(crate) fn fire_go_anim_events(
     gos: Query<ScannedGo, With<GoAnim>>,
     globals: Query<&GlobalTransform>,
     mut last: Local<crate::creature_anim::TrackMemory>,
@@ -887,7 +892,12 @@ pub(crate) fn plugin(app: &mut App) {
             ),
         )
         // The scene's animate (`0x821a20` at `0x79ac13`) fires the keys the clip crossed.
-        .add_systems(Update, fire_go_anim_events.in_set(WorldStage::Present));
+        .add_systems(
+            Update,
+            fire_go_anim_events
+                .in_set(AnimKeyFire)
+                .in_set(WorldStage::Present),
+        );
     // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
     // set inside the player controller, and `Present` would hand it the previous frame's doors.
     app.add_systems(

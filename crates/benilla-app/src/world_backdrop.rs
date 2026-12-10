@@ -269,7 +269,7 @@ impl Plugin for WorldBackdropPlugin {
                 // The world render's target (`0x4f8ea0`).
                 (track_render_size, retarget_world_camera, claim_backdrop)
                     .chain()
-                    .in_set(crate::game_loop::PaintStep::Render),
+                    .in_set(crate::game_loop::RenderStep::World),
             );
     }
 }

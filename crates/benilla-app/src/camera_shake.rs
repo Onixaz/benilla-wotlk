@@ -166,7 +166,10 @@ impl Plugin for CameraShakePlugin {
             // records: an emitter running without it would leak a record per footfall.
             .add_systems(
                 Update,
-                (fire_shakes, fire_kit_shakes)
+                (
+                    fire_shakes.after(crate::go_anim::AnimKeyFire),
+                    fire_kit_shakes,
+                )
                     // A missile's targeting kit shakes from the visuals set, a step earlier.
                     .in_set(WorldStage::Present)
                     .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),

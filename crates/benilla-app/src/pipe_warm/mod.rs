@@ -76,7 +76,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         run_warm_pass
-            .in_set(crate::game_loop::PaintStep::Render)
+            .in_set(crate::game_loop::RenderStep::World)
             .before(benilla_world::schedule::WorldStage::Present),
     );
     // Both warm writers push into streams cleared at the top of their sets, so they run after.
@@ -87,7 +87,10 @@ pub(crate) fn plugin(app: &mut App) {
     );
     app.add_systems(
         Update,
-        warm_ui_quad_lane.in_set(crate::ui_pass::UiQuadAppend),
+        // No 12340 counterpart: the warm quads append after every drawn one.
+        warm_ui_quad_lane
+            .after(crate::ui_models::compose_tiles)
+            .in_set(crate::ui_pass::UiQuadAppend),
     );
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;

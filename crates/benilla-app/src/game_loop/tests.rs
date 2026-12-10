@@ -7,9 +7,9 @@ use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
 use super::*;
 
-/// Every slot a system can sit in, in run order; `Paint` and its world update only through their
-/// steps.
-fn slots() -> Vec<(&'static str, InternedSystemSet)> {
+/// Every slot a system can sit in, in run order; `Paint`, its world update and its render only
+/// through their steps.
+pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
     vec![
         ("Timers", GameLoop::Timers.intern()),
         ("Input", GameLoop::Input.intern()),
@@ -27,16 +27,25 @@ fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("World/World", WorldStep::World.intern()),
         ("World/Tail", WorldStep::Tail.intern()),
         ("World/StateTimers", WorldStep::StateTimers.intern()),
-        ("Paint/Render", PaintStep::Render.intern()),
+        ("Render/Ahead", RenderStep::Ahead.intern()),
+        ("Render/World", RenderStep::World.intern()),
+        ("Render/UiBatches", RenderStep::UiBatches.intern()),
+        ("Render/UiRender", RenderStep::UiRender.intern()),
+        ("Render/Layers", RenderStep::Layers.intern()),
+        ("Render/Read", RenderStep::Read.intern()),
         ("Paint/Present", PaintStep::Present.intern()),
         ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
         ("Post/Render", PostPaint::Render.intern()),
     ]
 }
 
-/// The slots that only hold steps: the paint, and its world update.
-fn parents() -> [InternedSystemSet; 2] {
-    [GameLoop::Paint.intern(), PaintStep::WorldUpdate.intern()]
+/// The slots that only hold steps: the paint, its world update and its render.
+fn parents() -> [InternedSystemSet; 3] {
+    [
+        GameLoop::Paint.intern(),
+        PaintStep::WorldUpdate.intern(),
+        PaintStep::Render.intern(),
+    ]
 }
 
 /// One schedule's graph, read for the rule: each node's slot, each declared order, and the names.
@@ -163,10 +172,13 @@ fn frame(app: &mut App, label: impl ScheduleLabel) -> Frame {
     })
 }
 
-/// The loop slot a step's census name belongs to: the world update's steps are one slot.
+/// The loop slot a step's census name belongs to: the world update's steps are one slot, and the
+/// render's.
 fn loop_slot(step: &str) -> &str {
     if step.starts_with("World/") {
         "Paint/WorldUpdate"
+    } else if step.starts_with("Render/") {
+        "Paint/Render"
     } else {
         step
     }
@@ -417,78 +429,141 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::vehicle::shot::", "World/Tail"),
     ("benilla_app::vehicle::targeting::", "World/Tail"),
     ("benilla_app::ui_notices::", "World/StateTimers"),
-    // The world and UI render (`0x4f8ea0`, `0x495410`), and the instruments that read the frame.
-    ("benilla_app::area::feed_zone_events", "Paint/Render"),
-    ("benilla_app::camera_shake::", "Paint/Render"),
-    ("benilla_app::chat_bubble::", "Paint/Render"),
-    // The cinematic's begin and its edges, in the fade layer's paint after the UI's (`0x5ed429`).
-    ("benilla_app::cinematic::feed_ui", "Paint/Render"),
-    ("benilla_app::cinematic::start_pending", "Paint/Render"),
-    ("benilla_app::combat_log::", "Paint/Render"),
-    ("benilla_app::combat_text::", "Paint/Render"),
+    // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
+    // #1795, #1796), and the font engine's build.
+    ("benilla_app::area::feed_zone_events", "Render/Ahead"),
+    ("benilla_app::combat_log::", "Render/Ahead"),
+    ("benilla_app::ui_chat::channels::", "Render/Ahead"),
+    ("benilla_app::ui_text::", "Render/Ahead"),
+    ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
+    // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
+    // (`0x4f8ea0`), whose scene animate fires the doodads' and game objects' keys (`0x821a20` at
+    // `0x79ac13`) and the sounds and shakes they play, and its target.
+    ("benilla_app::camera_shake::", "Render/World"),
+    ("benilla_app::death::", "Render/World"),
+    ("benilla_app::doodad_events::", "Render/World"),
+    ("benilla_app::footprints::", "Render/World"),
+    ("benilla_app::go_anim::fire_go_anim_events", "Render/World"),
+    ("benilla_app::pipe_warm::", "Render/World"),
+    ("benilla_app::sound::", "Render/World"),
+    ("benilla_app::ui_session::", "Render/World"),
+    ("benilla_app::ui_title::", "Render/World"),
+    ("benilla_app::world_backdrop::", "Render/World"),
+    (
+        "benilla_world::assets::release_unshown_sprites",
+        "Render/World",
+    ),
+    ("benilla_world::rig_palette::", "Render/World"),
+    ("benilla_world::static_gx::", "Render/World"),
+    ("benilla_world::water_fx::", "Render/World"),
+    ("benilla_app::capture::pin_scene", "Render/World"),
+    ("benilla_app::capture::waterfx::", "Render/World"),
+    // The UI's batches built (`0x494ee0`): the plates seated, the frames', the panes' and the
+    // minimap's draws.
+    ("benilla_app::vplates::", "Render/UiBatches"),
+    (
+        "benilla_app::ui_script::extract::paint_script",
+        "Render/UiBatches",
+    ),
+    ("benilla_app::ui_models::sync_tiles", "Render/UiBatches"),
+    (
+        "benilla_app::ui_pass::clear_ui_overlays",
+        "Render/UiBatches",
+    ),
+    ("benilla_app::minimap::", "Render/UiBatches"),
+    // The batches rendered (`0x494f30`): the append lane, the plates and marks, the model booths.
+    ("benilla_app::chat_bubble::", "Render/UiRender"),
+    ("benilla_app::combat_text::", "Render/UiRender"),
+    ("benilla_app::minimap::composite::", "Render/UiRender"),
+    (
+        "benilla_app::nameplates::drive_nameplates",
+        "Render/UiRender",
+    ),
+    ("benilla_app::perf::hud::pill_quads", "Render/UiRender"),
+    (
+        "benilla_app::pipe_warm::warm_ui_quad_lane",
+        "Render/UiRender",
+    ),
+    ("benilla_app::portrait::", "Render/UiRender"),
+    ("benilla_app::raid_marks::", "Render/UiRender"),
+    ("benilla_app::ui_char::", "Render/UiRender"),
+    ("benilla_app::ui_companion::", "Render/UiRender"),
+    ("benilla_app::ui_dressup::", "Render/UiRender"),
+    ("benilla_app::ui_gamma::", "Render/UiRender"),
+    ("benilla_app::ui_models::", "Render/UiRender"),
+    ("benilla_app::ui_pass::", "Render/UiRender"),
+    ("benilla_app::ui_pet_doll::", "Render/UiRender"),
+    ("benilla_app::ui_script::glue_scene::", "Render/UiRender"),
+    // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
+    // (`0x4dacd1`), whose move is #1787.
+    ("benilla_app::login::", "Render/UiRender"),
+    ("benilla_app::ui_tabard::", "Render/UiRender"),
+    // The layers over the UI's: the loading screen's (z 9.0) and its tip, the fading screen's
+    // (z 10.0) with the cinematic's begin and edges (`0x5ed429`), then the camera's switch and the
+    // cursor.
+    ("benilla_app::loading_screen::", "Render/Layers"),
+    ("benilla_app::game_tip::", "Render/Layers"),
+    ("benilla_app::cinematic::feed_ui", "Render/Layers"),
+    ("benilla_app::cinematic::start_pending", "Render/Layers"),
+    ("benilla_app::player::setup::", "Render/Layers"),
     #[cfg(not(target_os = "macos"))]
     (
         "benilla_app::cursor::other::place_software_cursor",
-        "Paint/Render",
+        "Render/Layers",
     ),
     // The macOS cursor's park and set, the frame's last word on the pointer.
     #[cfg(target_os = "macos")]
-    ("benilla_app::cursor::park_displayed_cursor", "Paint/Render"),
+    (
+        "benilla_app::cursor::park_displayed_cursor",
+        "Render/Layers",
+    ),
     #[cfg(target_os = "macos")]
-    ("benilla_app::cursor::macos::", "Paint/Render"),
-    ("benilla_app::death::", "Paint/Render"),
-    ("benilla_app::debug_panel::journal::", "Paint/Render"),
-    // A doodad's keys fire in the scene render's animate (`0x821a20` at `0x79ac13`).
-    ("benilla_app::doodad_events::", "Paint/Render"),
-    ("benilla_app::footprints::", "Paint/Render"),
-    ("benilla_app::game_tip::", "Paint/Render"),
-    // A game object's keys fire in the same animate as a doodad's.
-    ("benilla_app::go_anim::fire_go_anim_events", "Paint/Render"),
-    ("benilla_app::loading_screen::", "Paint/Render"),
-    ("benilla_app::minimap::", "Paint/Render"),
-    ("benilla_app::nameplates::drive_nameplates", "Paint/Render"),
-    ("benilla_app::perf::", "Paint/Render"),
+    ("benilla_app::cursor::macos::", "Render/Layers"),
+    // The instruments that read the drawn frame ([`Probe::Read`]).
+    ("benilla_app::debug_panel::journal::", "Render/Read"),
+    ("benilla_app::perf::", "Render/Read"),
+    ("benilla_app::preflight::", "Render/Read"),
+    ("benilla_app::portrait::log_booth_pose", "Render/Read"),
+    (
+        "benilla_app::portrait::test_bake::dump_booth_target",
+        "Render/Read",
+    ),
+    ("benilla_app::ui_models::dump_atlas", "Render/Read"),
     // The phase stamps close a span at each slot boundary, between slots, not in one.
     ("benilla_app::perf::phases::", "Between"),
-    // The dev instruments that read the frame ([`Probe::Read`]) and the capture's scene parts.
-    ("benilla_app::capture::depth_probe::", "Paint/Render"),
-    ("benilla_app::capture::live_shot::", "Paint/Render"),
-    ("benilla_app::capture::phase_probe::", "Paint/Render"),
-    ("benilla_app::capture::pick_probe::", "Paint/Render"),
-    ("benilla_app::capture::pin_scene", "Paint/Render"),
-    ("benilla_app::capture::waterfx::", "Paint/Render"),
+    ("benilla_app::capture::depth_probe::", "Render/Read"),
+    ("benilla_app::capture::live_shot::", "Render/Read"),
+    ("benilla_app::capture::phase_probe::", "Render/Read"),
+    ("benilla_app::capture::pick_probe::", "Render/Read"),
     (
         "benilla_app::capture::probes::dress_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
     (
         "benilla_app::capture::probes::ground_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
-    (
-        "benilla_app::capture::probes::lift_census::",
-        "Paint/Render",
-    ),
-    ("benilla_app::capture::probes::live_fps::", "Paint/Render"),
+    ("benilla_app::capture::probes::lift_census::", "Render/Read"),
+    ("benilla_app::capture::probes::live_fps::", "Render/Read"),
     (
         "benilla_app::capture::probes::particle_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
     (
         "benilla_app::capture::probes::sched_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
     (
         "benilla_app::capture::probes::trail_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
     (
         "benilla_app::capture::probes::visual_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
     (
         "benilla_app::capture::probes::world_census::",
-        "Paint/Render",
+        "Render/Read",
     ),
     (
         "benilla_app::capture::probes::act::fire_probe_glue_lua",
@@ -498,41 +573,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::glue_create::", "Net"),
     ("benilla_app::capture::realm_list::", "Net"),
     ("benilla_app::capture::subject::", "Net"),
-    ("benilla_app::pipe_warm::", "Paint/Render"),
-    ("benilla_app::player::setup::", "Paint/Render"),
-    ("benilla_app::portrait::", "Paint/Render"),
-    ("benilla_app::preflight::", "Paint/Render"),
-    ("benilla_app::raid_marks::", "Paint/Render"),
-    ("benilla_app::sound::", "Paint/Render"),
-    ("benilla_app::ui_char::", "Paint/Render"),
-    ("benilla_app::ui_chat::channels::", "Paint/Render"),
-    ("benilla_app::ui_companion::", "Paint/Render"),
-    ("benilla_app::ui_dressup::", "Paint/Render"),
-    ("benilla_app::ui_gamma::", "Paint/Render"),
-    ("benilla_app::ui_models::", "Paint/Render"),
-    ("benilla_app::ui_pass::", "Paint/Render"),
-    ("benilla_app::ui_pet_doll::", "Paint/Render"),
-    (
-        "benilla_app::ui_script::extract::paint_script",
-        "Paint/Render",
-    ),
-    ("benilla_app::ui_script::glue_scene::", "Paint/Render"),
-    // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
-    // (`0x4dacd1`), whose move is #1787.
-    ("benilla_app::login::", "Paint/Render"),
-    ("benilla_app::ui_session::", "Paint/Render"),
-    ("benilla_app::ui_tabard::", "Paint/Render"),
-    ("benilla_app::ui_text::", "Paint/Render"),
-    ("benilla_app::ui_title::", "Paint/Render"),
-    ("benilla_app::vplates::", "Paint/Render"),
-    ("benilla_app::world_backdrop::", "Paint/Render"),
-    (
-        "benilla_world::assets::release_unshown_sprites",
-        "Paint/Render",
-    ),
-    ("benilla_world::rig_palette::", "Paint/Render"),
-    ("benilla_world::static_gx::", "Paint/Render"),
-    ("benilla_world::water_fx::", "Paint/Render"),
     // Engine systems: another crate's system takes no set from outside its plugin, so these run
     // in `Update` unslotted. None is 12340 work.
     // the physics crate's collider set-up, which benilla's collision does not use.
@@ -1331,7 +1371,7 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
             Update,
             (
                 fixture_a.in_set(GameLoop::Input),
-                fixture_b.in_set(PaintStep::Render).after(fixture_a),
+                fixture_b.in_set(RenderStep::UiRender).after(fixture_a),
             ),
         );
     });
@@ -1365,7 +1405,7 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
     let mut app = fixture_app(|app| {
         app.add_systems(
             Update,
-            (fixture_a, fixture_b.after(fixture_a)).in_set(PaintStep::Render),
+            (fixture_a, fixture_b.after(fixture_a)).in_set(RenderStep::UiRender),
         );
     });
     assert_eq!(

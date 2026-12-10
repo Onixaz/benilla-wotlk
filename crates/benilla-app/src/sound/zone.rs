@@ -258,7 +258,7 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 
 /// The per-frame scheduler: area and phase changes, the silence timer, the next track, and the
 /// stream volumes.
-fn zone_audio(
+pub(super) fn zone_audio(
     mut zone: NonSendMut<ZoneAudio>,
     mut out: NonSendMut<SoundOutput>,
     areas: Option<Res<AreaSounds>>,
@@ -1181,15 +1181,13 @@ pub(super) fn plugin(app: &mut App) {
             (server_sounds, zone_audio)
                 .chain()
                 .run_if(super::world_audio_live)
+                .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         )
         // Before the zone scheduler, so a `PlayMusic` stream's loop already holds the slot.
         .add_systems(
             Update,
-            lua_music
-                .before(server_sounds)
-                .in_set(WorldStage::Present)
-                .in_set(crate::ui_script::UiPaint),
+            lua_music.before(server_sounds).in_set(WorldStage::Present),
         )
         // Unconditional, so the count falls to zero when the soundscape stops.
         .add_systems(

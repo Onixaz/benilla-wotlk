@@ -115,6 +115,38 @@ pub(crate) enum WorldStep {
     StateTimers,
 }
 
+/// The render's steps inside [`PaintStep::Render`], in the paint's order (`0x4a8720`): its layers
+/// from the lowest z, the UI's (z 1.0, `0x495f97`) first, in whose pass the world frame's render
+/// callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`) draws the world under the UI's frames,
+/// then the loading screen's (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RenderStep {
+    /// Work 12340 runs ahead of the paint that benilla still runs here, at the render's head, so it
+    /// keeps 12340's order against every render step: the zone update's events (`0x6d7bb0` in the
+    /// client idle, #1683), then the water sounds' idle (`0x4d2390`, #1683), the missile arrivals'
+    /// log (`0x703b00` at `0x4faa88`, in the world update, #1795), a dead socket's channel
+    /// teardown (the poll at `0x47f149`, #1796), and the font engine's build, which 12340 has up
+    /// before any text draws.
+    Ahead,
+    /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
+    /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene animate fires the
+    /// models' keys and the sounds they play (`0x821a20` at `0x79ac13`), and the world text
+    /// (`0x7e5140` at `0x4fb042`).
+    World,
+    /// The UI's batches built (`0x494ee0` at `0x49544f`): the nameplates seated, the frames'
+    /// draws, the model panes' and the minimap's, each lending the `World` to its raises.
+    UiBatches,
+    /// The batches rendered (`0x494f30` at `0x495456`): the append lane's quads, the plates and
+    /// marks, the model booths, and the UI mesh they make.
+    UiRender,
+    /// The layers over the UI's, in z order: the loading screen's cover (z 9.0, `0x40aa83`), then
+    /// the fading screen's paint (z 10.0, `0x5ed53e`) and the cinematic it starts (`0x5ed429`);
+    /// then the world camera's switch and the software cursor, benilla's own, which read the cover.
+    Layers,
+    /// The instruments that read the drawn frame ([`Probe::Read`]), after everything they read.
+    Read,
+}
+
 /// The dev instruments, which have no 12340 counterpart, by what they do: [`Probe::Act`] drives the
 /// client as a player does, so it runs in the input pass (`0x480410`), where a player's keys,
 /// clicks and typed lines run; [`Probe::Read`] reads the frame, so it runs with the render.
@@ -469,6 +501,19 @@ impl Plugin for GameLoopPlugin {
                 .chain()
                 .in_set(GameLoop::Paint),
         );
+        app.configure_sets(
+            Update,
+            (
+                RenderStep::Ahead,
+                RenderStep::World,
+                RenderStep::UiBatches,
+                RenderStep::UiRender,
+                RenderStep::Layers,
+                RenderStep::Read,
+            )
+                .chain()
+                .in_set(PaintStep::Render),
+        );
         app.add_systems(
             Update,
             (
@@ -498,7 +543,7 @@ fn map_post_sets(app: &mut App) {
 /// Every set of `Update` into its slot. A set nested in another takes its parent's slot and is
 /// listed with it; `InWorldGated` is a run condition across slots, not a place.
 fn map_sets(app: &mut App) {
-    use crate::ui_script::{UiDrain, UiFeed, UiInput, UiPaint, UiPress};
+    use crate::ui_script::{UiDrain, UiFeed, UiInput, UiPress};
     use benilla_world::{lighting, liquid, skybox, view, water_fx, weather};
     app.configure_sets(
         Update,
@@ -588,27 +633,36 @@ fn map_sets(app: &mut App) {
                 WorldWork::Update,
             )
                 .in_set(WorldStep::World),
-            // The render: the frames' quads, the nameplates, the bubbles, the loading cover, and
-            // the systems still in the paint's set until they take their own slot (the zone
-            // events', #1683).
+            // The render ([`RenderStep`]): the zone events at its head until they take their idle
+            // slot (#1683); the world render's keys, sounds and foam, with what reads the frame's
+            // drawn set (the sprites nothing showed, the static pass's camera); the plates seated
+            // ahead of the UI's batches; the append lane and the glue pane's scene where the
+            // batches render; the instruments last.
+            crate::area::ZoneEventsSet.in_set(RenderStep::Ahead),
             (
-                UiPaint,
-                crate::ui_pass::UiQuadAppend,
-                crate::vplates::VPlateSet,
-                crate::chat_bubble::BubbleSet,
-                crate::area::ZoneEventsSet,
-                crate::portrait::GluePreviewFeed,
                 WorldStage::Present,
                 water_fx::WaterFoamSet,
-                // What reads the frame's drawn set: the sprites nothing showed, the static pass's
-                // camera.
                 WorldWork::Render,
-                Probe::Read,
             )
-                .in_set(PaintStep::Render),
+                .in_set(RenderStep::World),
+            crate::vplates::VPlateSet.in_set(RenderStep::UiBatches),
+            (
+                crate::ui_pass::UiQuadAppend,
+                crate::chat_bubble::BubbleSet,
+                crate::portrait::GluePreviewFeed,
+            )
+                .in_set(RenderStep::UiRender),
+            // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
+            (
+                crate::loading_screen::LoadingScreenPaint,
+                crate::cinematic::FadingScreenPaint,
+            )
+                .chain()
+                .in_set(RenderStep::Layers),
+            Probe::Read.in_set(RenderStep::Read),
         ),
     );
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

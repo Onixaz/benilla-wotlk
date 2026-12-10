@@ -525,17 +525,20 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String]) -> Mesh {
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn drive_nameplates(
     mut commands: Commands,
-    units: Query<(
-        Entity,
-        &NetEntity,
-        &Guid,
-        &Transform,
-        Option<&ObjectStore>,
-        // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
-        (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
-        // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
-        Option<&InheritedVisibility>,
-    )>,
+    units: Query<
+        (
+            Entity,
+            &NetEntity,
+            &Guid,
+            &Transform,
+            Option<&ObjectStore>,
+            // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
+            (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
+            // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
+            Option<&InheritedVisibility>,
+        ),
+        crate::portrait::NotBooth,
+    >,
     self_store: Query<(&Guid, &ObjectStore), With<SelfPlayer>>,
     // The optimistic AFK mirror, the own player's `<AFK>` override.
     mirror: Res<crate::ui_chat::AfkMirror>,
@@ -571,7 +574,7 @@ pub(crate) fn drive_nameplates(
     net_commands: Res<NetCommands>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
-    camera: Query<&Transform, With<WorldCamera>>,
+    camera: Query<&Transform, (With<WorldCamera>, crate::portrait::NotBooth)>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut plates: ResMut<Nameplates>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -905,6 +908,10 @@ pub(crate) fn drive_nameplates(
     });
 }
 
+/// The names' seat in the paint's engine half, which the overhead marks follow.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct NameSeat;
+
 /// Seat every live plate from this frame's propagated pose, so a moving name does not trail;
 /// plates are roots, so writing `GlobalTransform` directly is exact.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -1024,7 +1031,7 @@ impl Plugin for NameplatesPlugin {
         .add_systems(
             Update,
             drive_nameplates
-                .in_set(crate::game_loop::PaintStep::Render)
+                .in_set(crate::game_loop::RenderStep::UiRender)
                 .after(crate::vplates::VPlateSet)
                 .after(crate::chat_bubble::BubbleSet),
         )
@@ -1035,10 +1042,13 @@ impl Plugin for NameplatesPlugin {
         )
         .add_systems(
             PostUpdate,
-            // The render's nameplates (`0x4f8ea0`).
+            // The names' world text update (`0x7e6480` at `0x4fb036`), ahead of the world render
+            // (`0x4f8ea0` at `0x4fb03d`).
             place_nameplates
+                .in_set(NameSeat)
                 .in_set(crate::game_loop::PostPaint::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
+                .before(benilla_world::schedule::WorldWork::Render)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );
     }

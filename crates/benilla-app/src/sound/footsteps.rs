@@ -218,5 +218,10 @@ fn footstep_sounds(
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_footsteps.after(AssetSet::Open))
-        .add_systems(Update, footstep_sounds.in_set(WorldStage::Present));
+        .add_systems(
+            Update,
+            footstep_sounds
+                .in_set(super::SoundPlays)
+                .in_set(WorldStage::Present),
+        );
 }
