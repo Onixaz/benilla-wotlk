@@ -699,8 +699,10 @@ name = "benilla-world"
 version = "0.1.0"
 dependencies = [
  "avian3d",
+ "benilla-adt",
  "benilla-assets",
  "benilla-formats",
+ "benilla-movement",
  "benilla-wmo",
  "bevy",
  "bytemuck",

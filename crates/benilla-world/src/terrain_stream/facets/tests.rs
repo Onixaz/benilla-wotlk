@@ -1,0 +1,581 @@
+//! The streamed map's facet query against the same query over a map read straight from the
+//! install's files, bit for bit.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
+use std::sync::Arc;
+
+use benilla_formats::{Chain, WmoDoodad};
+use benilla_movement::doodad::{self, Doodad, Placement};
+use benilla_movement::map::{query_facets, MapData, Tile, TileData};
+use benilla_movement::math::{Bounds, Facet, Vec3};
+use benilla_movement::terrain::{Chunk, MAP_ORIGIN};
+use benilla_movement::wmo::{self, PlacedWmo};
+
+use super::{answer_hash, FacetMap, FacetModels};
+use benilla_assets::WmoModel;
+
+/// A tile's side in yards.
+const TILE: f64 = 1600.0 / 3.0;
+
+/// An M2 path as the chain holds it.
+fn m2_path(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    match lower
+        .strip_suffix(".mdx")
+        .or_else(|| lower.strip_suffix(".mdl"))
+    {
+        Some(stem) => format!("{stem}.m2"),
+        None => lower,
+    }
+}
+
+/// The app's side: the models through the loaders' conversions.
+struct AppModels<'a> {
+    chain: &'a Chain,
+    m2: RefCell<HashMap<String, Option<Arc<doodad::Model>>>>,
+    wmo: HashMap<String, Option<WmoModel>>,
+}
+
+impl AppModels<'_> {
+    fn load_wmo(&mut self, name: &str) {
+        let key = name.to_ascii_lowercase();
+        if self.wmo.contains_key(&key) {
+            return;
+        }
+        let model = (|| {
+            let bytes = self.chain.read(name).ok()?;
+            let root = benilla_formats::parse_wmo_root(&bytes).ok()?;
+            let stem = name.strip_suffix(".wmo").or(name.strip_suffix(".WMO"))?;
+            let (mut groups, mut refs) = (Vec::new(), Vec::new());
+            for i in 0..root.group_count() {
+                let g = self.chain.read(&format!("{stem}_{i:03}.wmo")).ok();
+                refs.push(
+                    g.as_deref()
+                        .map(benilla_formats::wmo_group_doodad_refs)
+                        .unwrap_or_default(),
+                );
+                groups.push(
+                    g.as_deref()
+                        .and_then(benilla_assets::movement::wmo_group)
+                        .map(Arc::new),
+                );
+            }
+            let movement = benilla_assets::movement::wmo_model(&bytes, root.group_infos(), groups);
+            Some(WmoModel {
+                doodads: root.doodads().to_vec(),
+                doodad_sets: root.doodad_sets().to_vec(),
+                group_doodad_refs: refs,
+                movement: Some(Arc::new(movement)),
+                ..WmoModel::default()
+            })
+        })();
+        self.wmo.insert(key, model);
+    }
+}
+
+impl FacetModels for AppModels<'_> {
+    fn m2(&self, name: &str) -> Option<Arc<doodad::Model>> {
+        let path = m2_path(name);
+        self.m2
+            .borrow_mut()
+            .entry(path.clone())
+            .or_insert_with(|| {
+                let m = benilla_formats::read_m2(self.chain, &path).ok()?;
+                Some(Arc::new(benilla_assets::movement::m2_hull(&m)))
+            })
+            .clone()
+    }
+
+    fn wmo(&self, name: &str) -> Option<&WmoModel> {
+        self.wmo.get(&name.to_ascii_lowercase())?.as_ref()
+    }
+}
+
+/// The file side: a map read from the ADT, M2 and WMO bytes by their own parsers.
+struct FileTile {
+    chunks: Vec<Option<Chunk>>,
+    mfbo: Option<[[i16; 9]; 2]>,
+}
+
+impl TileData for FileTile {
+    fn chunk(&self, row: u32, col: u32) -> Option<&Chunk> {
+        self.chunks[(row * 16 + col) as usize].as_ref()
+    }
+    fn flight_bounds(&self) -> Option<&[[i16; 9]; 2]> {
+        self.mfbo.as_ref()
+    }
+}
+
+struct FileMap<'a> {
+    chain: &'a Chain,
+    tiles: HashMap<(u32, u32), FileTile>,
+    models: HashMap<String, Arc<doodad::Model>>,
+    doodads: HashMap<u32, Arc<Doodad>>,
+    defs: Vec<Arc<PlacedWmo>>,
+    def_ids: HashSet<u32>,
+}
+
+fn f32_at(b: &[u8], o: usize) -> f32 {
+    f32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+fn u32_at(b: &[u8], o: usize) -> usize {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize
+}
+fn vec_at(b: &[u8], o: usize) -> Vec3 {
+    Vec3::new(f32_at(b, o), f32_at(b, o + 4), f32_at(b, o + 8))
+}
+
+impl FileMap<'_> {
+    fn model(&mut self, name: &str) -> Arc<doodad::Model> {
+        let path = m2_path(name);
+        if let Some(m) = self.models.get(&path) {
+            return m.clone();
+        }
+        let m = Arc::new(match self.chain.read(&path) {
+            Ok(b) if b.len() > 0xf0 && &b[..4] == b"MD20" => {
+                let (nt, ot) = (u32_at(&b, 0xd8), u32_at(&b, 0xdc));
+                let (nv, ov) = (u32_at(&b, 0xe0), u32_at(&b, 0xe4));
+                let (nn, on) = (u32_at(&b, 0xe8), u32_at(&b, 0xec));
+                doodad::Model {
+                    bounds: Bounds::new(vec_at(&b, 0xa0), vec_at(&b, 0xac)),
+                    collision_box: Bounds::new(vec_at(&b, 0xbc), vec_at(&b, 0xc8)),
+                    vertices: (0..nv).map(|i| vec_at(&b, ov + 12 * i)).collect(),
+                    indices: (0..nt)
+                        .map(|i| u16::from_le_bytes([b[ot + 2 * i], b[ot + 2 * i + 1]]))
+                        .collect(),
+                    normals: (0..nn).map(|i| vec_at(&b, on + 12 * i)).collect(),
+                }
+            }
+            _ => doodad::Model::default(),
+        });
+        self.models.insert(path, m.clone());
+        m
+    }
+
+    fn wmo_def(&mut self, name: &str, p: &benilla_adt::WmoPlacement) -> PlacedWmo {
+        let place = wmo::Placement {
+            unique_id: p.unique_id,
+            position: p.position,
+            rotation: p.rotation,
+            extents: p.extents,
+        };
+        let mut def = PlacedWmo::new(&place, Vec3::new(MAP_ORIGIN, MAP_ORIGIN, 0.0));
+        let Ok(bytes) = self.chain.read(name) else {
+            return def;
+        };
+        let root = benilla_formats::parse_wmo_root(&bytes).expect("wmo root");
+        let Ok(benilla_wmo::ParsedWmo::Root(raw)) =
+            benilla_wmo::parse_wmo(&mut Cursor::new(&bytes[..]))
+        else {
+            panic!("{name}: no root");
+        };
+        let v = |a: benilla_wmo::Vec3| Vec3::new(a.x, a.y, a.z);
+        let stem = name.trim_end_matches(".wmo").trim_end_matches(".WMO");
+        let (mut groups, mut refs) = (Vec::new(), Vec::new());
+        for i in 0..root.group_count() {
+            let gb = self
+                .chain
+                .read(&format!("{stem}_{i:03}.wmo"))
+                .unwrap_or_default();
+            refs.push(benilla_formats::wmo_group_doodad_refs(&gb));
+            groups.push(match benilla_wmo::parse_wmo(&mut Cursor::new(&gb[..])) {
+                Ok(benilla_wmo::ParsedWmo::Group(g)) => Some(Arc::new(wmo::Group {
+                    flags: g.flags,
+                    bounds: Bounds::new(v(g.bounds[0]), v(g.bounds[1])),
+                    vertices: g.vertex_positions.iter().map(|&p| v(p)).collect(),
+                    indices: g.vertex_indices.clone(),
+                    face_flags: g.material_info.iter().map(|m| m.flags).collect(),
+                    nodes: g
+                        .bsp_nodes
+                        .iter()
+                        .map(|n| wmo::BspNode {
+                            flags: n.flags,
+                            neg: n.neg_child as u16,
+                            pos: n.pos_child as u16,
+                            count: n.face_count,
+                            start: n.face_start,
+                            dist: n.plane_dist,
+                        })
+                        .collect(),
+                    refs: g.bsp_faces.clone(),
+                })),
+                _ => None,
+            });
+        }
+        let model = Arc::new(wmo::Model {
+            bounds: Bounds::new(v(raw.bounds[0]), v(raw.bounds[1])),
+            group_bounds: root
+                .group_infos()
+                .iter()
+                .map(|g| {
+                    Bounds::new(
+                        Vec3::new(g.bbox_min[0], g.bbox_min[1], g.bbox_min[2]),
+                        Vec3::new(g.bbox_max[0], g.bbox_max[1], g.bbox_max[2]),
+                    )
+                })
+                .collect(),
+            loaded: true,
+            groups,
+        });
+        def.prepare(model);
+        let sets: Vec<(u32, u32)> = root
+            .doodad_sets()
+            .iter()
+            .map(|s| (s.start, s.count))
+            .collect();
+        let modd: Vec<WmoDoodad> = root.doodads().to_vec();
+        let mut made: HashMap<u16, Arc<Doodad>> = HashMap::new();
+        for gi in 0..def.groups.len() {
+            let index = def.groups[gi].index as usize;
+            for &r in refs.get(index).into_iter().flatten() {
+                let s = sets
+                    .iter()
+                    .position(|&(a, n)| u32::from(r) >= a && u32::from(r) < a + n);
+                if s != Some(0) && s != Some(usize::from(p.doodad_set)) {
+                    continue;
+                }
+                let Some(md) = modd.get(usize::from(r)) else {
+                    continue;
+                };
+                let d = match made.get(&r) {
+                    Some(d) => d.clone(),
+                    None => {
+                        let model = self.model(&md.model);
+                        let at = Vec3::new(md.position[0], md.position[1], md.position[2]);
+                        let d =
+                            Arc::new(def.doodad(u32::from(r), at, md.orientation, md.scale, model));
+                        made.insert(r, d.clone());
+                        d
+                    }
+                };
+                def.add_doodad(gi, d);
+            }
+        }
+        def
+    }
+
+    fn load(&mut self, dir: &str, tile_x: u32, tile_y: u32) {
+        let name = format!("World\\Maps\\{dir}\\{dir}_{tile_x}_{tile_y}.adt");
+        if self.tiles.contains_key(&(tile_y, tile_x)) {
+            return;
+        }
+        let Ok(bytes) = self.chain.read(&name) else {
+            return;
+        };
+        let benilla_adt::ParsedAdt::Root(adt) =
+            benilla_adt::parse_adt(&mut Cursor::new(&bytes[..])).expect("adt parse");
+        let mut placed: Vec<Option<Arc<Doodad>>> = Vec::new();
+        for p in &adt.doodad_placements {
+            if let Some(d) = self.doodads.get(&p.unique_id) {
+                placed.push(Some(d.clone()));
+                continue;
+            }
+            let Some(name) = adt.models.get(p.name_id as usize) else {
+                placed.push(None);
+                continue;
+            };
+            let place = Placement {
+                unique_id: p.unique_id,
+                position: p.position,
+                rotation: p.rotation,
+                scale: p.scale,
+            };
+            let model = self.model(name);
+            let d = Arc::new(Doodad::new(&place, 0, model));
+            self.doodads.insert(p.unique_id, d.clone());
+            placed.push(Some(d));
+        }
+        let mut chunks: Vec<Option<Chunk>> = (0..256).map(|_| None).collect();
+        for m in &adt.mcnk_chunks {
+            let h = &m.header;
+            let Some(mcvt) = &m.heights else { continue };
+            for &r in m.refs.iter().skip(h.doodad_refs as usize) {
+                let Some(p) = adt.wmo_placements.get(r as usize) else {
+                    continue;
+                };
+                if p.flags & 1 != 0 || !self.def_ids.insert(p.unique_id) {
+                    continue;
+                }
+                let Some(n) = adt.wmos.get(p.name_id as usize) else {
+                    continue;
+                };
+                let def = self.wmo_def(n, p);
+                self.defs.push(Arc::new(def));
+            }
+            let mut heights = [0f32; 145];
+            heights.copy_from_slice(&mcvt.heights[..145]);
+            chunks[(h.index_y * 16 + h.index_x) as usize] = Some(Chunk {
+                row: (tile_y * 16 + h.index_y) as i32,
+                col: (tile_x * 16 + h.index_x) as i32,
+                z: h.position[2],
+                heights,
+                holes: h.holes_low_res,
+                impassable: h.impassable(),
+                doodads: m.refs[..(h.doodad_refs as usize).min(m.refs.len())]
+                    .iter()
+                    .filter_map(|&r| placed.get(r as usize).cloned().flatten())
+                    .collect(),
+                objects: Vec::new(),
+            });
+        }
+        self.tiles.insert(
+            (tile_y, tile_x),
+            FileTile {
+                chunks,
+                mfbo: adt.flight_bounds,
+            },
+        );
+    }
+}
+
+impl MapData for FileMap<'_> {
+    fn wmo_only(&self) -> bool {
+        false
+    }
+    fn tile(&self, row: u32, col: u32) -> Tile<'_> {
+        match self.tiles.get(&(row, col)) {
+            Some(t) => Tile::Loaded(t),
+            None => Tile::Pending,
+        }
+    }
+    fn map_objects(&self) -> &[Arc<PlacedWmo>] {
+        &self.defs
+    }
+}
+
+fn words(f: &Facet) -> [u32; 13] {
+    let mut w = [0u32; 13];
+    w[..4].copy_from_slice(&[f.plane.n.x, f.plane.n.y, f.plane.n.z, f.plane.d].map(f32::to_bits));
+    for (j, v) in f.v.iter().enumerate() {
+        w[4 + 3 * j..7 + 3 * j].copy_from_slice(&[v.x, v.y, v.z].map(f32::to_bits));
+    }
+    w
+}
+
+/// Every query kind the movement layer asks: the terrain, its doodads and objects, the unit the
+/// client moves, a flight query, and the WMO faces alone.
+const FLAGS: [u32; 6] = [0x100, 0x10_0111, 0x8010_0111, 0x10_0311, 0xf0, 0xf];
+
+#[test]
+fn the_streamed_map_answers_the_facet_query_as_its_files_do() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = Chain::open(&data).expect("open the chain");
+    let liquid = benilla_formats::TerrainLiquid::load(&chain).expect("liquid tables");
+    // Goldshire and Dalaran: terrain, doodads, an inn and a city of WMOs.
+    let spots: [(&str, [f32; 3]); 2] = [
+        ("Azeroth", [-9464.0, 62.0, 55.9]),
+        ("Northrend", [5842.4, 595.6, 650.7]),
+    ];
+    let (mut queries, mut facets_total, mut wmo_facets, mut doodad_facets) = (0, 0, 0, 0);
+    for (dir, at) in spots {
+        let reach = 50.0;
+        let tile = |v: f32| ((f64::from(MAP_ORIGIN) - f64::from(v)) / TILE) as u32;
+        let mut keys = Vec::new();
+        for ty in tile(at[0] + reach)..=tile(at[0] - reach) {
+            for tx in tile(at[1] + reach)..=tile(at[1] - reach) {
+                keys.push((tx, ty));
+            }
+        }
+        let mut chain_mut = Chain::open(&data).expect("open the chain");
+        let mut app = AppModels {
+            chain: &chain,
+            m2: RefCell::default(),
+            wmo: HashMap::new(),
+        };
+        let mut map = FacetMap::new(false, |_, _| true);
+        let meshes: Vec<_> = keys
+            .iter()
+            .map(|&(tx, ty)| {
+                benilla_formats::load_tile_mesh_with(&mut chain_mut, &liquid, dir, tx, ty)
+                    .expect("tile")
+            })
+            .collect();
+        for m in &meshes {
+            for w in &m.wmos {
+                app.load_wmo(&w.model);
+            }
+        }
+        for (&(tx, ty), m) in keys.iter().zip(&meshes) {
+            map.insert_tile(
+                tx,
+                ty,
+                &m.chunks,
+                &m.doodads,
+                &m.wmos,
+                m.flight_bounds,
+                &app,
+            );
+        }
+        let mut files = FileMap {
+            chain: &chain,
+            tiles: HashMap::new(),
+            models: HashMap::new(),
+            doodads: HashMap::new(),
+            defs: Vec::new(),
+            def_ids: HashSet::new(),
+        };
+        for &(tx, ty) in &keys {
+            files.load(dir, tx, ty);
+        }
+        assert_eq!(map.defs.len(), files.defs.len(), "{dir}: map objects");
+        for dx in [-30.0, -10.0, 0.0, 10.0, 30.0] {
+            for dy in [-30.0, -10.0, 0.0, 10.0, 30.0] {
+                for dz in [-1.0, 0.0, 3.0] {
+                    for half in [Vec3::new(0.6, 0.6, 1.0), Vec3::new(6.0, 6.0, 6.0)] {
+                        let c = Vec3::new(at[0] + dx, at[1] + dy, at[2] + dz);
+                        let query = Bounds::new(
+                            Vec3::new(c.x - half.x, c.y - half.y, c.z - half.z),
+                            Vec3::new(c.x + half.x, c.y + half.y, c.z + half.z),
+                        );
+                        let body = Bounds::new(
+                            Vec3::new(c.x - 0.3, c.y - 0.3, c.z),
+                            Vec3::new(c.x + 0.3, c.y + 0.3, c.z + 2.0),
+                        );
+                        for flags in FLAGS {
+                            let (mut ours, mut our_ids) = (Vec::new(), Vec::new());
+                            let ok =
+                                query_facets(&map, &body, &query, flags, &mut ours, &mut our_ids);
+                            let (mut theirs, mut their_ids) = (Vec::new(), Vec::new());
+                            let their_ok = query_facets(
+                                &files,
+                                &body,
+                                &query,
+                                flags,
+                                &mut theirs,
+                                &mut their_ids,
+                            );
+                            let a: Vec<_> = ours.iter().map(words).collect();
+                            let b: Vec<_> = theirs.iter().map(words).collect();
+                            assert!(
+                                ok == their_ok && a == b && our_ids == their_ids,
+                                "{dir} at {c:?} half {half:?} flags {flags:#x}: {} ({ok}) vs {} ({their_ok})",
+                                a.len(),
+                                b.len()
+                            );
+                            queries += 1;
+                            facets_total += a.len();
+                            if flags == 0xf0 {
+                                wmo_facets += a.len();
+                            }
+                            if flags == 0xf {
+                                doodad_facets += a.len();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Every doodad and WMO goes with the last tile holding it.
+        for &(tx, ty) in &keys {
+            map.remove_tile(tx, ty);
+        }
+        assert!(map.doodads.is_empty() && map.defs.is_empty() && map.def_refs.is_empty());
+    }
+    eprintln!(
+        "{queries} queries agree: {facets_total} facets, {wmo_facets} WMO faces, {doodad_facets} doodad faces"
+    );
+    assert!(
+        wmo_facets > 0 && doodad_facets > 0,
+        "the spots reach WMOs and doodads"
+    );
+}
+
+/// The map directory of a map id the probe visits.
+fn map_dir(id: u32) -> &'static str {
+    match id {
+        0 => "Azeroth",
+        1 => "Kalimdor",
+        530 => "Expansion01",
+        571 => "Northrend",
+        _ => panic!("map {id} not named here"),
+    }
+}
+
+fn bounds_from(hex: &str) -> Bounds {
+    let v: Vec<f32> = hex
+        .split(',')
+        .map(|w| f32::from_bits(u32::from_str_radix(w, 16).expect("hex word")))
+        .collect();
+    Bounds::new(Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5]))
+}
+
+/// `WOW_FACET_REPLAY=<log>`: each answer a `WOW_FACET_PROBE` run logged equals the answer of the
+/// map read from the install's files, its WMOs walked in the order the run walked them.
+#[test]
+#[ignore = "replays a WOW_FACET_PROBE log"]
+fn a_probed_run_answers_as_its_files_do() {
+    let Ok(log) = std::env::var("WOW_FACET_REPLAY") else {
+        return;
+    };
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = Chain::open(&data).expect("open the chain");
+    let text = std::fs::read_to_string(&log).expect("read the log");
+    let mut maps: HashMap<u32, FileMap> = HashMap::new();
+    let (mut same, mut total) = (0, 0);
+    let mut streaming = 0;
+    for line in text.lines().filter(|l| l.starts_with("facets ")) {
+        // An answer given while a tile it reaches was still loading is the streaming one.
+        if line.contains(" pending=1 ") {
+            streaming += 1;
+            continue;
+        }
+        let field = |k: &str| {
+            line.split(' ')
+                .find_map(|f| f.strip_prefix(k))
+                .unwrap_or_else(|| panic!("{k} in {line}"))
+        };
+        let id: u32 = field("map=").parse().expect("map");
+        let query = bounds_from(field("q="));
+        let body = bounds_from(field("b="));
+        let flags =
+            u32::from_str_radix(field("flags=").trim_start_matches("0x"), 16).expect("flags");
+        let hash = u64::from_str_radix(field("hash="), 16).expect("hash");
+        let order: Vec<u32> = field("defs=")
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().expect("uid"))
+            .collect();
+        let dir = map_dir(id);
+        let files = maps.entry(id).or_insert_with(|| FileMap {
+            chain: &chain,
+            tiles: HashMap::new(),
+            models: HashMap::new(),
+            doodads: HashMap::new(),
+            defs: Vec::new(),
+            def_ids: HashSet::new(),
+        });
+        let tile = |v: f32| ((f64::from(MAP_ORIGIN) - f64::from(v)) / TILE) as u32;
+        let (tx, ty) = (
+            tile((query.min.y + query.max.y) * 0.5),
+            tile((query.min.x + query.max.x) * 0.5),
+        );
+        for y in ty.saturating_sub(1)..=ty + 1 {
+            for x in tx.saturating_sub(1)..=tx + 1 {
+                files.load(dir, x, y);
+            }
+        }
+        // The run's walk order; a WMO of a tile not read here is too far to answer.
+        let all = std::mem::take(&mut files.defs);
+        files.defs = order
+            .iter()
+            .filter_map(|uid| all.iter().find(|d| d.unique_id == *uid).cloned())
+            .collect();
+        let (mut out, mut ids) = (Vec::new(), Vec::new());
+        let ok = query_facets(&*files, &body, &query, flags, &mut out, &mut ids);
+        files.defs = all;
+        total += 1;
+        let ours = answer_hash(ok, &out, &ids);
+        if ours == hash {
+            same += 1;
+        } else {
+            eprintln!(
+                "differs: {line}\n  files {} facets ({ok}) hash {ours:016x}",
+                out.len()
+            );
+        }
+    }
+    eprintln!("{same}/{total} logged answers equal the files'; {streaming} given while streaming");
+    assert!(total > 0 && same == total);
+}
