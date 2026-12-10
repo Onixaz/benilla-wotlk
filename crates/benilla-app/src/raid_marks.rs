@@ -208,7 +208,10 @@ fn place_raid_marks(
     plates: Res<Nameplates>,
     camera: Query<&Transform, (With<WorldCamera>, Without<RaidMarkBillboard>)>,
     units: Query<&Transform, (Without<RaidMarkBillboard>, Without<WorldCamera>)>,
-    mut mark_tfs: Query<(&mut Transform, &mut GlobalTransform), With<RaidMarkBillboard>>,
+    mut mark_tfs: Query<
+        (&mut Transform, &mut GlobalTransform),
+        (With<RaidMarkBillboard>, crate::nameplates::NotViewOrLight),
+    >,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,

@@ -912,6 +912,15 @@ pub(crate) fn drive_nameplates(
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NameSeat;
 
+/// A billboard's pose write, proven off the views and lights whose `GlobalTransform` Bevy's frusta,
+/// cascades and light gizmos read in the same step.
+pub(crate) type NotViewOrLight = (
+    Without<bevy::camera::Projection>,
+    Without<PointLight>,
+    Without<SpotLight>,
+    Without<DirectionalLight>,
+);
+
 /// Seat every live plate from this frame's propagated pose, so a moving name does not trail;
 /// plates are roots, so writing `GlobalTransform` directly is exact.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -919,7 +928,7 @@ fn place_nameplates(
     plates: Res<Nameplates>,
     camera: Query<&Transform, (With<WorldCamera>, Without<NamePlate>)>,
     units: Query<&Transform, (Without<NamePlate>, Without<WorldCamera>)>,
-    mut plate_tfs: Query<(&mut Transform, &mut GlobalTransform), With<NamePlate>>,
+    mut plate_tfs: Query<(&mut Transform, &mut GlobalTransform), (With<NamePlate>, NotViewOrLight)>,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,

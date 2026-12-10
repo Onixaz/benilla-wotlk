@@ -1315,7 +1315,8 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
 /// those before the sounds and shakes that read them; the zone sounds ahead of the interior and
 /// weather the world update moves (`0x78d170` at `0x7833f5`); the world text (`0x7e5140` at
 /// `0x4fb042`) under the bubbles in the append lane; the names' seat (`0x7e6480` at `0x4fb036`)
-/// ahead of the world render (`0x4f8ea0` at `0x4fb03d`).
+/// ahead of the world render (`0x4f8ea0` at `0x4fb03d`); Bevy's own `Update` systems after the
+/// loop's every slot.
 #[test]
 fn the_render_runs_in_its_sub_order() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
@@ -1445,6 +1446,15 @@ fn the_render_runs_in_its_sub_order() {
         .map(|s| s.name.clone())
         .collect();
     assert!(second_pass.is_empty(), "a second key pass: {second_pass:?}");
+    // The engine's own `Update` work runs after the loop's last slot, so none races a slot's.
+    let ours = |k| update.name(k).starts_with("benilla_");
+    let raced: Vec<_> = update
+        .conflicts
+        .iter()
+        .filter(|(a, b, _)| ours(*a) != ours(*b))
+        .map(|(a, b, _)| format!("{} <-> {}", update.name(*a), update.name(*b)))
+        .collect();
+    assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
 }
 
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`

@@ -527,6 +527,7 @@ dependencies = [
  "half",
  "image",
  "include_dir",
+ "indexmap",
  "kira",
  "libc",
  "md-5",

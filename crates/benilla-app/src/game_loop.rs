@@ -523,6 +523,114 @@ impl Plugin for GameLoopPlugin {
         );
         map_sets(app);
         map_post_sets(app);
+        app.edit_schedule(Update, |schedule| {
+            schedule.add_build_pass(EngineAfterLoop);
+        });
+    }
+}
+
+/// Bevy's and its plugins' own `Update` systems (the window close, the terminal's exit, the
+/// screenshots' trigger, the collider constructors, the render's checks) are no 12340 work and sit
+/// in no slot; they run after the loop, with `PostUpdate` as the paint's tail, so each takes what
+/// the frame's loop wrote and none can land between two of its slots. Most are private to their
+/// crates, so the order is added at build, from every loop system to each of them; a system
+/// declared against a loop node keeps that order instead.
+#[derive(Debug)]
+struct EngineAfterLoop;
+
+impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
+    type EdgeOptions = ();
+
+    fn add_dependency(
+        &mut self,
+        _from: bevy::ecs::schedule::NodeId,
+        _to: bevy::ecs::schedule::NodeId,
+        _options: Option<&()>,
+    ) {
+    }
+
+    fn collapse_set(
+        &mut self,
+        _set: bevy::ecs::schedule::SystemSetKey,
+        _systems: &indexmap::IndexSet<
+            bevy::ecs::schedule::SystemKey,
+            bevy::platform::hash::FixedHasher,
+        >,
+        _flattening: &bevy::ecs::schedule::graph::DiGraph<bevy::ecs::schedule::NodeId>,
+    ) -> impl Iterator<Item = (bevy::ecs::schedule::NodeId, bevy::ecs::schedule::NodeId)> {
+        std::iter::empty()
+    }
+
+    fn build(
+        &mut self,
+        _world: &mut World,
+        graph: &mut bevy::ecs::schedule::ScheduleGraph,
+        flat: &mut bevy::ecs::schedule::graph::Dag<bevy::ecs::schedule::SystemKey>,
+    ) -> Result<(), bevy::ecs::schedule::ScheduleBuildError> {
+        use bevy::ecs::schedule::graph::Direction;
+        use bevy::ecs::schedule::{ApplyDeferred, NodeId};
+        use bevy::ecs::system::System;
+        let slots: Vec<_> = [
+            GameLoop::Timers,
+            GameLoop::Input,
+            GameLoop::Net,
+            GameLoop::Posted,
+            GameLoop::Idle,
+            GameLoop::Paint,
+        ]
+        .into_iter()
+        .filter_map(|slot| graph.system_sets.get_key(slot.intern()))
+        .collect();
+        // A node with every set above it, in the hierarchy.
+        let hierarchy = graph.hierarchy().graph();
+        let lineage = |node: NodeId| {
+            let (mut found, mut stack) = (vec![node], vec![node]);
+            while let Some(n) = stack.pop() {
+                for parent in hierarchy.neighbors_directed(n, Direction::Incoming) {
+                    if !found.contains(&parent) {
+                        found.push(parent);
+                        stack.push(parent);
+                    }
+                }
+            }
+            found
+        };
+        // A node is in the loop when a slot is among the sets above it.
+        let in_loop = |node: NodeId| {
+            lineage(node)
+                .iter()
+                .any(|n| matches!(n, NodeId::Set(key) if slots.contains(key)))
+        };
+        let dependency = graph.dependency().graph();
+        let (mut inside, mut engine) = (Vec::new(), Vec::new());
+        for (key, system, _) in graph.systems.iter() {
+            // The build's own sync points sit between the loop's systems.
+            if System::type_id(&**system) == std::any::TypeId::of::<ApplyDeferred>() {
+                continue;
+            }
+            let node = NodeId::System(key);
+            if in_loop(node) {
+                inside.push(key);
+                continue;
+            }
+            // A system ordered against a loop node is placed by that order, not as the engine's.
+            let placed = lineage(node).into_iter().any(|n| {
+                dependency
+                    .neighbors_directed(n, Direction::Incoming)
+                    .chain(dependency.neighbors_directed(n, Direction::Outgoing))
+                    .any(in_loop)
+            });
+            if !placed {
+                engine.push(key);
+            }
+        }
+        let edges = flat.graph_mut();
+        for &e in &engine {
+            for &l in &inside {
+                edges.add_edge(l, e);
+            }
+        }
+        Ok(())
     }
 }
 
