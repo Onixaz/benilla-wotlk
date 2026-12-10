@@ -8,6 +8,8 @@ use std::io::Cursor;
 use benilla_bytes::{chunks, ByteExt};
 
 /// A parsed WMO file: the root or one group.
+// One value per parsed file, matched and dropped at once: the size gap costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum ParsedWmo {
     Root(WmoRoot),
     Group(WmoGroup),
@@ -123,6 +125,23 @@ pub struct WmoLiquid {
     pub tile_flags: Vec<u8>,
 }
 
+/// A MOBN node of a group's collision BSP (16 bytes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BspNode {
+    /// The split axis in the low two bits (`0` x, `1` y, `2` z), `0x4` for a leaf.
+    pub flags: u16,
+    /// The child on the low side of the plane, `-1` for none.
+    pub neg_child: i16,
+    /// The child on the high side, `-1` for none.
+    pub pos_child: i16,
+    /// A leaf's face count in MOBR.
+    pub face_count: u16,
+    /// A leaf's first face in MOBR.
+    pub face_start: u32,
+    /// The split plane's distance along its axis.
+    pub plane_dist: f32,
+}
+
 /// One WMO group's render geometry.
 pub struct WmoGroup {
     /// MOGP group flags (bit test `& 0x48` selects exterior vs interior).
@@ -138,6 +157,12 @@ pub struct WmoGroup {
     pub render_batches: Vec<Batch>,
     pub material_info: Vec<MopyEntry>,
     pub liquid: Option<WmoLiquid>,
+    /// MOGP's bounding box (`+0x0c`), min then max, in the WMO's frame.
+    pub bounds: [Vec3; 2],
+    /// MOBN: the collision BSP, node 0 the root.
+    pub bsp_nodes: Vec<BspNode>,
+    /// MOBR: triangle indices, each leaf's run of them.
+    pub bsp_faces: Vec<u16>,
 }
 
 /// WMO parse error.
@@ -249,6 +274,13 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
         render_batches: Vec::new(),
         material_info: Vec::new(),
         liquid: None,
+        bounds: [0x0c, 0x18].map(|o| Vec3 {
+            x: mogp.f32_at(o).unwrap_or(0.0),
+            y: mogp.f32_at(o + 4).unwrap_or(0.0),
+            z: mogp.f32_at(o + 8).unwrap_or(0.0),
+        }),
+        bsp_nodes: Vec::new(),
+        bsp_faces: Vec::new(),
     };
     if mogp.len() < 68 {
         return Ok(g);
@@ -320,6 +352,24 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
                 }
             }
             b"QILM" => g.liquid = parse_mliq(s)?,
+            b"NBOM" => {
+                for c in s.as_chunks::<16>().0 {
+                    g.bsp_nodes.push(BspNode {
+                        flags: c.u16_at(0).ok_or(Error::Truncated("MOBN"))?,
+                        neg_child: c.u16_at(2).ok_or(Error::Truncated("MOBN"))? as i16,
+                        pos_child: c.u16_at(4).ok_or(Error::Truncated("MOBN"))? as i16,
+                        face_count: c.u16_at(6).ok_or(Error::Truncated("MOBN"))?,
+                        face_start: c.u32_at(8).ok_or(Error::Truncated("MOBN"))?,
+                        plane_dist: c.f32_at(12).ok_or(Error::Truncated("MOBN"))?,
+                    });
+                }
+            }
+            b"RBOM" => {
+                for c in s.as_chunks::<2>().0 {
+                    g.bsp_faces
+                        .push(c.u16_at(0).ok_or(Error::Truncated("MOBR"))?);
+                }
+            }
             _ => {}
         }
     }
@@ -430,6 +480,39 @@ mod tests {
         assert_eq!(g.vertex_positions.len(), 1);
         assert_eq!(g.vertex_positions[0].y, 2.0);
         assert_eq!(g.vertex_indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn group_parses_its_bounds_and_collision_bsp() {
+        let mut mogp = vec![0u8; 68];
+        for (i, v) in [-1.0f32, -2.0, -3.0, 4.0, 5.0, 6.0].iter().enumerate() {
+            mogp[0x0c + 4 * i..0x10 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut node = Vec::new();
+        node.extend(2u16.to_le_bytes());
+        node.extend((-1i16).to_le_bytes());
+        node.extend(7i16.to_le_bytes());
+        node.extend(3u16.to_le_bytes());
+        node.extend(9u32.to_le_bytes());
+        node.extend(0.5f32.to_le_bytes());
+        mogp.extend(chunk(b"NBOM", &node));
+        mogp.extend(chunk(b"RBOM", &[4u8, 0, 1, 0]));
+        let ParsedWmo::Group(g) = parse(&chunk(b"PGOM", &mogp)).expect("parses") else {
+            panic!("expected a group");
+        };
+        assert_eq!((g.bounds[0].z, g.bounds[1].x), (-3.0, 4.0));
+        assert_eq!(
+            g.bsp_nodes,
+            [BspNode {
+                flags: 2,
+                neg_child: -1,
+                pos_child: 7,
+                face_count: 3,
+                face_start: 9,
+                plane_dist: 0.5,
+            }]
+        );
+        assert_eq!(g.bsp_faces, [4, 1]);
     }
 
     #[test]
