@@ -143,7 +143,7 @@ pub(super) struct DriftCloud {
     last_cam: Vec3,
     /// `None`: the enable byte is clear (never configured, or slime).
     mode: Option<DriftMode>,
-    /// Last frame's [`Underwater`]; an unchanged liquid type skips reconfiguring.
+    /// The last verdict's [`Underwater`]; an unchanged liquid type skips reconfiguring.
     was: Submersion,
     gust_dir: Vec3,
     gust_freq: f32,
@@ -292,8 +292,41 @@ fn setup_drift(
     });
 }
 
-/// Reconfigure on a liquid-class change, then advect: the reference's update leg, with the
-/// reference's type dispatch folded in ahead of it.
+/// The type dispatch, inside the viewer-liquid verdict (`0x790920`): on a change to a liquid, the
+/// field re-initialises (`0x79b8e0` at `0x790a35`) and takes its scale (`0x79b360` at `0x790a4d`),
+/// so this render draws the new mode.
+fn configure_drift(
+    mut cloud: ResMut<DriftCloud>,
+    underwater: Res<Underwater>,
+    cam: Query<&GlobalTransform, With<WorldCamera>>,
+) {
+    let Ok(cam_tf) = cam.single() else {
+        return;
+    };
+    let now = underwater.0;
+    if now == cloud.was {
+        return;
+    }
+    cloud.was = now;
+    match now {
+        // Going dry keeps the configuration: the verdict dispatches only to a liquid (`0x7909ce`).
+        Submersion::Dry => {}
+        // Slime disables outright, with no re-scatter.
+        Submersion::Slime => cloud.mode = None,
+        // One configuration: the cell set is keyed on liquid types 0 and 1.
+        Submersion::Water | Submersion::Ocean => {
+            cloud.scatter(DriftMode::Water);
+            cloud.last_cam = cam_tf.translation();
+        }
+        Submersion::Magma => {
+            cloud.scatter(DriftMode::Magma);
+            cloud.last_cam = cam_tf.translation();
+        }
+    }
+}
+
+/// The advect, the world update's particulate leg (`0x79bf40` at `0x7833ea`), on the last render's
+/// viewer liquid and configuration.
 fn simulate_drift(
     mut cloud: ResMut<DriftCloud>,
     underwater: Res<Underwater>,
@@ -303,36 +336,15 @@ fn simulate_drift(
     let Ok(cam_tf) = cam.single() else {
         return;
     };
-    let eye = cam_tf.translation();
-    let now = underwater.0;
-    if now != cloud.was {
-        cloud.was = now;
-        match now {
-            // Going dry keeps the configuration: the camera probe intercepts `0xf` before the type
-            // dispatch, and the frame gate alone hides the field.
-            Submersion::Dry => {}
-            // Slime disables outright, with no re-scatter.
-            Submersion::Slime => cloud.mode = None,
-            // One configuration: the cell set is keyed on liquid types 0 and 1.
-            Submersion::Water | Submersion::Ocean => {
-                cloud.scatter(DriftMode::Water);
-                cloud.last_cam = eye;
-            }
-            Submersion::Magma => {
-                cloud.scatter(DriftMode::Magma);
-                cloud.last_cam = eye;
-            }
-        }
-    }
     // The frame gate's second conjunct; the first, render-flag `0x2000000`, is the unwired
     // `waterParticulates` console latch (default on, not a CVar).
-    if !now.any() || cloud.off {
+    if !underwater.0.any() || cloud.off {
         return;
     }
     let Some(mode) = cloud.mode else {
         return;
     };
-    cloud.advect(mode, eye, time.delta_secs());
+    cloud.advect(mode, cam_tf.translation(), time.delta_secs());
 }
 
 /// Emit the surviving motes into the effect stream: the render leg.
@@ -484,6 +496,10 @@ pub(super) fn register(app: &mut App) {
                 simulate_drift
                     .before(super::SubmersionVerdict)
                     .after(crate::view::CameraPoseSet)
+                    .after(setup_drift),
+                // The dispatch, with the verdict that decides the liquid it keys on.
+                configure_drift
+                    .after(super::SubmersionVerdict)
                     .after(setup_drift),
             )
                 // The world at the camera (`0x7831a0` at `0x4faadf`).
@@ -763,6 +779,49 @@ mod tests {
             );
             assert_eq!(q.draws[0].bias, Rung::DRIFT_CLOUD);
         }
+    }
+
+    /// The verdict re-initialises the field when the eye first enters a liquid (`0x79b8e0` at
+    /// `0x790a35`), and the same render draws it (`0x77f9d0`, gated at `0x77f9dc` on this render's
+    /// liquid): the first submerged frame draws motes, and a water-to-magma change draws magma's.
+    #[test]
+    fn the_first_submerged_render_draws_the_field_the_verdict_configured() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.insert_resource(EffectQuads::default());
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(DriftAssets {
+            motes: Handle::default(),
+        });
+        world.insert_resource(DriftCloud::default());
+        world.spawn((
+            WorldCamera,
+            GlobalTransform::default(),
+            Projection::default(),
+        ));
+        let render = |world: &mut World, now: Submersion| {
+            world.insert_resource(Underwater(now));
+            world.run_system_once(configure_drift).unwrap();
+            *world.resource_mut::<EffectQuads>() = EffectQuads::default();
+            world.run_system_once(push_drift).unwrap();
+        };
+
+        render(&mut world, Submersion::Water);
+        assert_eq!(
+            world.resource::<EffectQuads>().draws.len(),
+            1,
+            "the first submerged render drew no field"
+        );
+        assert_eq!(world.resource::<DriftCloud>().mode, Some(DriftMode::Water));
+
+        render(&mut world, Submersion::Magma);
+        let q = world.resource::<EffectQuads>();
+        assert_eq!(q.draws.len(), 1);
+        assert!(
+            matches!(q.draws[0].fog, EffectFog::Scene),
+            "the change's render drew the old mode's motes"
+        );
     }
 
     #[test]
