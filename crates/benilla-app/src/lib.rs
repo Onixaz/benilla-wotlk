@@ -69,6 +69,7 @@ mod debug_panel;
 mod dev;
 mod doodad_events;
 mod entities;
+mod facet_objects;
 mod fishing_line;
 mod footprints;
 mod fps_limit;

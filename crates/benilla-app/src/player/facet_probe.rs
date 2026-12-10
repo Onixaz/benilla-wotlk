@@ -1,8 +1,9 @@
 //! `WOW_FACET_PROBE=<path>`: every two seconds in world, asks the map's facet query (`0x7a5f20`)
-//! a few boxes about our feet from the movement idle and appends one line per answer to `<path>`:
-//! the map, the boxes and flags as bits, the answer's success, count and hash, the time it took,
-//! and the placed WMOs in the order the query walks them, so a run's answers can be replayed
-//! against the install's files. A dev instrument with no 12340 counterpart.
+//! a few boxes about our feet, the widest 80 yards across, from the movement idle and appends one
+//! line per answer to `<path>`: the map, the boxes and flags as bits, the answer's success, count
+//! and hash, the time it took, the ids it carries and the placed WMOs in the order the query walks
+//! them, so a run's answers can be replayed against the install's files. A dev instrument with no
+//! 12340 counterpart.
 
 use std::io::Write;
 use std::time::Instant;
@@ -70,6 +71,11 @@ pub(super) fn probe_facets(
             Vec3::new(x - 8.0, y - 8.0, z - 8.0),
             Vec3::new(x + 8.0, y + 8.0, z + 8.0),
         ),
+        // Wide enough to reach the game objects about the player.
+        Bounds::new(
+            Vec3::new(x - 40.0, y - 40.0, z - 20.0),
+            Vec3::new(x + 40.0, y + 40.0, z + 20.0),
+        ),
     ];
     let source = facets.map();
     let defs: Vec<String> = MapData::map_objects(source)
@@ -91,14 +97,28 @@ pub(super) fn probe_facets(
             let t0 = Instant::now();
             let ok = query_facets(source, &body, query, flags, &mut out, &mut ids);
             let us = t0.elapsed().as_secs_f64() * 1e6;
+            // The ids in answer order, each run of one id as `id:count`.
+            let mut runs: Vec<(u64, usize)> = Vec::new();
+            for &id in &ids {
+                match runs.last_mut() {
+                    Some((last, n)) if *last == id => *n += 1,
+                    _ => runs.push((id, 1)),
+                }
+            }
+            let runs: Vec<String> = runs
+                .iter()
+                .filter(|(id, _)| *id != 0)
+                .map(|(id, n)| format!("{id:x}:{n}"))
+                .collect();
             lines += &format!(
-                "facets map={map_id} q={} b={} flags={flags:#x} pending={} ok={} n={} hash={:016x} us={us:.1} defs={defs}\n",
+                "facets map={map_id} q={} b={} flags={flags:#x} pending={} ok={} n={} hash={:016x} us={us:.1} ids={} defs={defs}\n",
                 bits(query),
                 bits(&body),
                 u8::from(pending),
                 u8::from(ok),
                 out.len(),
                 answer_hash(ok, &out, &ids),
+                runs.join(","),
             );
         }
     }
