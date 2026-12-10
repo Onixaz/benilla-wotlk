@@ -1,6 +1,9 @@
 //! The terrain's share of the map's facet query: a map chunk's cells as triangles (`0x7d8840`),
 //! with the chunk's place (`0x7c64b0`) and its vertex grid (`0x7c3c60`).
 
+use std::sync::Arc;
+
+use crate::doodad::Doodad;
 use crate::math::{Bounds, Facet, Plane, Vec3};
 use crate::sse::rsqrtss;
 use crate::x87::store;
@@ -34,6 +37,9 @@ pub struct Chunk {
     /// The MCNK header's flag `0x2`, which the client keeps as `chunk+0xc & 0x40`: the chunk is
     /// fenced off.
     pub impassable: bool,
+    /// The doodads the chunk's MCRF lists, in its order (`chunk+0xc4`, linked by `0x7c6150`); the
+    /// map keeps one doodad per unique id (`0x7becd0`), so chunks listing it share it.
+    pub doodads: Vec<Arc<Doodad>>,
 }
 
 /// The chunk's north-west corner (`chunk+0x7c`, `+0x80`, `+0x84`), as `0x7c64b0` places it.
@@ -189,6 +195,7 @@ mod tests {
             heights: [0.0; 145],
             holes: 0,
             impassable: false,
+            doodads: Vec::new(),
         };
         let o = chunk_origin(&c);
         assert_eq!(o.y, MAP_ORIGIN);

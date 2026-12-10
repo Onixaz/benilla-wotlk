@@ -48,6 +48,42 @@ pub fn fistp(v: f64) -> i32 {
     }
 }
 
+/// `fsincos` on an `f32` angle, each result stored by `fstp dword`: `(sin, cos)`. The instruction
+/// works in the 64-bit significand whatever the precision control, so only the processor's own
+/// gives its bits.
+///
+/// Deviation: a target without the x87 takes `f64` `sin` and `cos` rounded to `f32`, which can
+/// differ in the last bit.
+#[inline]
+pub fn fsincos(angle: f32) -> (f32, f32) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        let (mut s, mut c) = (0f32, 0f32);
+        // SAFETY: the x87 is part of every x86 and x86_64 processor; the block loads one value,
+        // leaves two and stores both, so the register stack is empty again at its end.
+        unsafe {
+            core::arch::asm!(
+                "fld dword ptr [{a}]",
+                "fsincos",
+                "fstp dword ptr [{c}]",
+                "fstp dword ptr [{s}]",
+                a = in(reg) &angle,
+                c = in(reg) &mut c,
+                s = in(reg) &mut s,
+                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
+                options(nostack),
+            );
+        }
+        (s, c)
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        let a = f64::from(angle);
+        (a.sin() as f32, a.cos() as f32)
+    }
+}
+
 /// `0.001`, the ms-to-seconds factor (`0x9e1134`).
 pub const MS_TO_S: f32 = f32::from_bits(0x3a83_126f);
 
@@ -74,6 +110,16 @@ mod tests {
         assert_eq!(fistp(-0.5), 0);
         assert_eq!(fistp(f64::NAN), i32::MIN);
         assert_eq!(fistp(3e9), i32::MIN);
+    }
+
+    #[test]
+    fn the_sine_and_cosine_are_the_rounded_values() {
+        for a in [0.0f32, 0.5, 1.0, 3.0, -2.0, 6.0] {
+            let (s, c) = fsincos(a);
+            assert!((f64::from(s) - f64::from(a).sin()).abs() < 1e-7, "{a}");
+            assert!((f64::from(c) - f64::from(a).cos()).abs() < 1e-7, "{a}");
+        }
+        assert_eq!(fsincos(0.0), (0.0, 1.0));
     }
 
     #[test]

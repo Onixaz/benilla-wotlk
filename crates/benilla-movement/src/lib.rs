@@ -8,6 +8,7 @@
 pub mod block;
 pub mod body;
 pub mod contact;
+pub mod doodad;
 pub mod facet;
 pub mod fall;
 pub mod falling;
@@ -18,6 +19,7 @@ pub mod ground;
 pub mod lists;
 pub mod map;
 pub mod math;
+pub mod matrix;
 pub mod push;
 pub mod query;
 pub mod resolve;

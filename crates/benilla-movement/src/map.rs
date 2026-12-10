@@ -1,6 +1,7 @@
 //! The map's facet query (`0x7a5f20`) over the map's own data: the world's answer to a
 //! [`FacetSource`] query, transcribed. The data comes through [`MapData`].
 
+use crate::doodad::{self, DOODADS, ID_DOODADS};
 use crate::math::{Bounds, Facet, Vec3};
 use crate::terrain::{self, Chunk, MAP_ORIGIN};
 use crate::world::FacetSource;
@@ -80,10 +81,23 @@ pub fn query_facets(
     let col0 = cell(f64::from(store(b)));
     let row0 = cell(f64::from(store(a)));
     let cells = [row0, col0, row1, col1];
+    // `0x7a5f35`: a fresh stamp, so each doodad answers once however many chunks list it.
+    let mut visited = Vec::new();
     let mut ok = true;
     for row in (row0 >> 3)..=(row1 >> 3) {
         for col in (col0 >> 3)..=(col1 >> 3) {
-            if !chunk_facets(map, col, row, cells, body, query, flags, facets, ids) {
+            if !chunk_facets(
+                map,
+                col,
+                row,
+                cells,
+                body,
+                query,
+                flags,
+                &mut visited,
+                facets,
+                ids,
+            ) {
                 ok = false;
             }
         }
@@ -104,7 +118,7 @@ fn map_object_facets(
 }
 
 /// One chunk's facets (`0x7a5a60`): its cells in `cells` (`[row0, col0, row1, col1]` in map
-/// cells) when [`TERRAIN`] is asked; a facet added here has id 0.
+/// cells) when [`TERRAIN`] is asked, with id 0, then its doodads not in `visited` yet.
 fn chunk_facets(
     map: &dyn MapData,
     col: i32,
@@ -113,6 +127,7 @@ fn chunk_facets(
     _body: &Bounds,
     query: &Bounds,
     flags: u32,
+    visited: &mut Vec<u32>,
     facets: &mut Vec<Facet>,
     ids: &mut Vec<u64>,
 ) -> bool {
@@ -143,6 +158,11 @@ fn chunk_facets(
     }
     // `0x7a5d14`: the facets added so far have id 0.
     ids.resize(facets.len(), 0);
+    if flags & (DOODADS | ID_DOODADS) != 0 {
+        doodad::chunk_doodads(&chunk.doodads, query, flags, visited, facets, ids);
+    }
+    // `0x7a5da2`: the game objects the chunk holds (`0x7a5240`, kinds `0xf00000`, answered
+    // through the object layer's callback at `0xce04b0`) are not transcribed yet: none.
     true
 }
 
