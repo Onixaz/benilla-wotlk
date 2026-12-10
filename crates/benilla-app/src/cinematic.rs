@@ -163,7 +163,7 @@ pub(crate) struct CinematicPlugin;
 /// The fading screen's paint (`0x5ed120`), its layer over the loading screen's (z 10.0,
 /// `0x5ed53e`): the cinematic's start at its fade's end and its edges.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct FadingScreenPaint;
+pub(crate) struct FadeLayer;
 
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
@@ -190,7 +190,7 @@ impl Plugin for CinematicPlugin {
                         .in_set(crate::ui_script::UiPaint),
                 )
                     .chain()
-                    .in_set(FadingScreenPaint),
+                    .in_set(FadeLayer),
             )
             // The pose in the camera update after the seat and the shake (`0x607b00`), so no
             // follow-camera frame shows and this pose is the last word on it.

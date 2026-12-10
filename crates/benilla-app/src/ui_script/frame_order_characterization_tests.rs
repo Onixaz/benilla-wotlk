@@ -1197,8 +1197,8 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         (|mut screen: ResMut<crate::loading_screen::LoadingScreen>| {
             *screen = crate::loading_screen::LoadingScreen::test_loaded();
         })
-        .after(crate::loading_screen::LoadingScreenPaint)
-        .before(crate::cinematic::FadingScreenPaint),
+        .after(crate::loading_screen::LoadingCoverLayer)
+        .before(crate::cinematic::FadeLayer),
     );
     for _ in 0..600 {
         rig.run(1);

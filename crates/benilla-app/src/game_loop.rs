@@ -654,8 +654,8 @@ fn map_sets(app: &mut App) {
                 .in_set(RenderStep::UiRender),
             // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
             (
-                crate::loading_screen::LoadingScreenPaint,
-                crate::cinematic::FadingScreenPaint,
+                crate::loading_screen::LoadingCoverLayer,
+                crate::cinematic::FadeLayer,
             )
                 .chain()
                 .in_set(RenderStep::Layers),

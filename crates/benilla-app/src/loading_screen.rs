@@ -433,7 +433,7 @@ pub(crate) struct LoadingScreenPlugin;
 
 /// The loading screen's paint, its layer over the UI's (z 9.0, `0x40aa83`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct LoadingScreenPaint;
+pub(crate) struct LoadingCoverLayer;
 
 impl Plugin for LoadingScreenPlugin {
     fn build(&self, app: &mut App) {
@@ -454,7 +454,7 @@ impl Plugin for LoadingScreenPlugin {
                     draw_ship_route,
                 )
                     .chain()
-                    .in_set(LoadingScreenPaint),
+                    .in_set(LoadingCoverLayer),
             );
         // The cover's input rule, registered here so the two cannot be registered apart.
         input::build(app);

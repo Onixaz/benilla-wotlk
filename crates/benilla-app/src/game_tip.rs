@@ -231,8 +231,8 @@ impl Plugin for GameTipPlugin {
                 Update,
                 drive_game_tip
                     .in_set(crate::game_loop::RenderStep::Layers)
-                    .after(crate::loading_screen::LoadingScreenPaint)
-                    .before(crate::cinematic::FadingScreenPaint),
+                    .after(crate::loading_screen::LoadingCoverLayer)
+                    .before(crate::cinematic::FadeLayer),
             );
     }
 }

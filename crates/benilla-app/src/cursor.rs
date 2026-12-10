@@ -319,7 +319,7 @@ impl Plugin for CursorPlugin {
                     .in_set(crate::game_loop::RenderStep::Layers)
                     // After the controller's look grab and the loading cover, as the other
                     // platforms' software cursor: the frame's last word on the pointer.
-                    .after(crate::cinematic::FadingScreenPaint),
+                    .after(crate::cinematic::FadeLayer),
             );
         #[cfg(not(target_os = "macos"))]
         app.init_resource::<other::PayloadCursorImages>()
@@ -339,7 +339,7 @@ impl Plugin for CursorPlugin {
                     other::place_software_cursor
                         .in_set(crate::game_loop::RenderStep::Layers)
                         .run_if(resource_exists::<crate::video::VideoConfig>)
-                        .after(crate::cinematic::FadingScreenPaint),
+                        .after(crate::cinematic::FadeLayer),
                 ),
             );
     }
