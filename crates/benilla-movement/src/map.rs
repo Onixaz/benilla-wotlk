@@ -1,9 +1,14 @@
 //! The map's facet query (`0x7a5f20`) over the map's own data: the world's answer to a
 //! [`FacetSource`] query, transcribed. The data comes through [`MapData`].
 
-use crate::doodad::{self, DOODADS, ID_DOODADS};
-use crate::math::{Bounds, Facet, Vec3};
-use crate::terrain::{self, Chunk, MAP_ORIGIN};
+use std::sync::Arc;
+
+use crate::doodad::{self, box_faces, overlaps, plane_through, DOODADS, ID_DOODADS};
+use crate::math::{Bounds, Facet, Plane, Vec3};
+use crate::object::{self, ObjectLayer, OBJECTS};
+use crate::terrain::{self, Chunk, CHUNK_SIZE, MAP_ORIGIN};
+use crate::visited::Visited;
+use crate::wmo::{self, PlacedWmo, Sphere};
 use crate::world::FacetSource;
 use crate::x87::{fistp, store};
 
@@ -11,6 +16,8 @@ use crate::x87::{fistp, store};
 pub const TERRAIN: u32 = 0x100;
 /// The query is for the unit the client moves; beside a chunk not yet loaded it meets a wall.
 pub const ACTIVE_MOVER: u32 = 0x8000_0000;
+/// The query is for a unit in flight: the tiles' flight bounds answer too.
+pub const FLIGHT_BOUNDS: u32 = 0x200;
 
 /// One slot of the map's tile table (`0xce48d0`, with its flags at `0xce88d0`).
 pub enum Tile<'a> {
@@ -26,6 +33,10 @@ pub enum Tile<'a> {
 pub trait TileData {
     /// The chunk at `row`, `col` within the tile (`0..16` each), if it is loaded.
     fn chunk(&self, row: u32, col: u32) -> Option<&Chunk>;
+    /// The tile's MFBO (`tile+0xb0`): nine ceiling heights, then nine floor heights.
+    fn flight_bounds(&self) -> Option<&[[i16; 9]; 2]> {
+        None
+    }
 }
 
 /// The map's data the facet query reads.
@@ -34,6 +45,18 @@ pub trait MapData {
     fn wmo_only(&self) -> bool;
     /// The tile at `row`, `col` of the 64×64 grid, rows counted from +x.
     fn tile(&self, row: u32, col: u32) -> Tile<'_>;
+    /// The destructible buildings not built yet (`0xaeede8`), in the list's order.
+    fn pending_buildings(&self) -> &[Sphere] {
+        &[]
+    }
+    /// The placed WMOs (`0xd25440`), in the list's order.
+    fn map_objects(&self) -> &[Arc<PlacedWmo>] {
+        &[]
+    }
+    /// The object layer that answers for game objects (`0xce04b0`), if one is set.
+    fn objects(&self) -> Option<&dyn ObjectLayer> {
+        None
+    }
 }
 
 /// The query's scale from map units to cells, `0.24` (`0xa3fdac`).
@@ -53,7 +76,19 @@ pub fn query_facets(
     ids: &mut Vec<u64>,
 ) -> bool {
     facets.clear();
-    if !map_object_facets(map, body, query, flags, facets, ids) {
+    // `0x7a5f35`: a fresh stamp, so each doodad and object answers once however many lists hold it.
+    let mut visited = Visited::default();
+    if !wmo::map_object_facets(
+        map.pending_buildings(),
+        map.map_objects(),
+        map.objects(),
+        body,
+        query,
+        flags,
+        &mut visited,
+        facets,
+        ids,
+    ) {
         return false;
     }
     if map.wmo_only() {
@@ -81,8 +116,6 @@ pub fn query_facets(
     let col0 = cell(f64::from(store(b)));
     let row0 = cell(f64::from(store(a)));
     let cells = [row0, col0, row1, col1];
-    // `0x7a5f35`: a fresh stamp, so each doodad answers once however many chunks list it.
-    let mut visited = Vec::new();
     let mut ok = true;
     for row in (row0 >> 3)..=(row1 >> 3) {
         for col in (col0 >> 3)..=(col1 >> 3) {
@@ -102,46 +135,48 @@ pub fn query_facets(
             }
         }
     }
+    // `0x7a60c0`: the flight bounds of each tile the query reaches.
+    if flags & FLIGHT_BOUNDS != 0 {
+        for row in (row0 >> 7)..=(row1 >> 7) {
+            for col in (col0 >> 7)..=(col1 >> 7) {
+                if !flight_facets(map, row, col, query, facets, ids) {
+                    ok = false;
+                }
+            }
+        }
+    }
     ok
 }
 
-/// The WMO and doodad facets in the query (`0x7a55e0`). Not transcribed yet: none.
-fn map_object_facets(
-    _map: &dyn MapData,
-    _body: &Bounds,
-    _query: &Bounds,
-    _flags: u32,
-    _facets: &mut Vec<Facet>,
-    _ids: &mut Vec<u64>,
-) -> bool {
-    true
-}
-
-/// One chunk's facets (`0x7a5a60`): its cells in `cells` (`[row0, col0, row1, col1]` in map
-/// cells) when [`TERRAIN`] is asked, with id 0, then its doodads not in `visited` yet.
+/// One chunk's facets (`0x7a5a60`): the fence of an impassable chunk, its cells in `cells`
+/// (`[row0, col0, row1, col1]` in map cells) when [`TERRAIN`] is asked, with id 0, then its
+/// doodads and game objects not in `visited` yet. Beside a tile not loaded yet the unit the client
+/// moves meets a wall of the chunk's square; any other query fails there.
+#[allow(clippy::too_many_arguments)]
 fn chunk_facets(
     map: &dyn MapData,
     col: i32,
     row: i32,
     cells: [i32; 4],
-    _body: &Bounds,
+    body: &Bounds,
     query: &Bounds,
     flags: u32,
-    visited: &mut Vec<u32>,
+    visited: &mut Visited,
     facets: &mut Vec<Facet>,
     ids: &mut Vec<u64>,
 ) -> bool {
     let tile = map.tile(((row >> 4) & 0x3f) as u32, ((col >> 4) & 0x3f) as u32);
     let chunk = match tile {
         Tile::Absent => return true,
-        // `0x7a5ab0`: the pending tile's wall for the unit the client moves is not transcribed
-        // yet; every query beside a pending tile fails.
-        Tile::Pending => return false,
+        Tile::Pending => return pending_wall(col, row, body, query, flags, facets, ids),
         Tile::Loaded(t) => match t.chunk((row & 0xf) as u32, (col & 0xf) as u32) {
             Some(c) => c,
             None => return false,
         },
     };
+    if chunk.impassable {
+        fence(chunk, query, facets);
+    }
     let clamp = [
         (cells[0] - row * 8).max(0),
         (cells[1] - col * 8).max(0),
@@ -156,13 +191,233 @@ fn chunk_facets(
     if flags & TERRAIN != 0 {
         terrain::intersect(chunk, clamp, &local, facets);
     }
+    // `0x7a5c7d`: the chunk's liquid (kinds `0x30000`, `0x7a3cf0`).
+    // Deviation: a chunk's liquid is not transcribed; a liquid query gets none of its facets.
     // `0x7a5d14`: the facets added so far have id 0.
     ids.resize(facets.len(), 0);
     if flags & (DOODADS | ID_DOODADS) != 0 {
         doodad::chunk_doodads(&chunk.doodads, query, flags, visited, facets, ids);
     }
-    // `0x7a5da2`: the game objects the chunk holds (`0x7a5240`, kinds `0xf00000`, answered
-    // through the object layer's callback at `0xce04b0`) are not transcribed yet: none.
+    if flags & OBJECTS != 0 {
+        object::entity_facets(
+            &chunk.objects,
+            map.objects(),
+            query,
+            flags,
+            visited,
+            facets,
+            ids,
+        );
+    }
+    true
+}
+
+/// A chunk's side, negated: `-33.333332` (`0xa3fdb0`).
+const CHUNK_STEP: f32 = f32::from_bits(0xc205_5555);
+/// How far the pending tile's wall reaches above and below the query, `1000` (`0x9ea080`).
+const WALL_REACH: f32 = 1000.0;
+/// How high an impassable chunk's fence stands, `32000` (`0xa3e9d8`).
+const FENCE_HEIGHT: f32 = 32000.0;
+
+/// The wall a pending tile's chunk puts up for the unit the client moves (`0x7a5ab0`): its square,
+/// a thousand yards above and below the query, unless the body already stands inside it.
+fn pending_wall(
+    col: i32,
+    row: i32,
+    body: &Bounds,
+    query: &Bounds,
+    flags: u32,
+    facets: &mut Vec<Facet>,
+    ids: &mut Vec<u64>,
+) -> bool {
+    if flags & ACTIVE_MOVER == 0 {
+        return false;
+    }
+    let (k, o) = (f64::from(CHUNK_STEP), f64::from(MAP_ORIGIN));
+    let reach = f64::from(WALL_REACH);
+    let wall = Bounds::new(
+        Vec3::new(
+            store(f64::from(row + 1) * k + o),
+            store(f64::from(col + 1) * k + o),
+            store(f64::from(query.min.z) - reach),
+        ),
+        Vec3::new(
+            store(f64::from(row) * k + o),
+            store(f64::from(col) * k + o),
+            store(reach + f64::from(query.max.z)),
+        ),
+    );
+    if overlaps(&wall, body) {
+        return false;
+    }
+    box_faces(&wall, facets, ids);
+    true
+}
+
+/// An impassable chunk's fence (`0x7a43d0`): a wall up each side of its box the query reaches
+/// past, two facets a side (`0x7a4270`).
+fn fence(c: &Chunk, query: &Bounds, facets: &mut Vec<Facet>) {
+    let b = terrain::chunk_bounds(c);
+    let (lo, hi) = (b.min, b.max);
+    let span = |a: f32, z: f32| store(f64::from(a) - f64::from(z));
+    if lo.y > query.min.y {
+        let e = Vec3::new(span(hi.x, lo.x), 0.0, 0.0);
+        fence_side(
+            Vec3::new(lo.x, lo.y, lo.z),
+            e,
+            Vec3::new(0.0, -1.0, 0.0),
+            facets,
+        );
+    }
+    if hi.y < query.max.y {
+        let e = Vec3::new(span(lo.x, hi.x), 0.0, 0.0);
+        fence_side(
+            Vec3::new(hi.x, hi.y, lo.z),
+            e,
+            Vec3::new(0.0, 1.0, 0.0),
+            facets,
+        );
+    }
+    if lo.x > query.min.x {
+        let e = Vec3::new(0.0, span(lo.y, hi.y), 0.0);
+        fence_side(
+            Vec3::new(lo.x, hi.y, lo.z),
+            e,
+            Vec3::new(-1.0, 0.0, 0.0),
+            facets,
+        );
+    }
+    if hi.x < query.max.x {
+        let e = Vec3::new(0.0, span(hi.y, lo.y), 0.0);
+        fence_side(
+            Vec3::new(hi.x, lo.y, lo.z),
+            e,
+            Vec3::new(1.0, 0.0, 0.0),
+            facets,
+        );
+    }
+}
+
+/// One side of the fence (`0x7a4270`): from `o` along `e`, [`FENCE_HEIGHT`] high, facing `n`.
+fn fence_side(o: Vec3, e: Vec3, n: Vec3, facets: &mut Vec<Facet>) {
+    let f = f64::from;
+    let d = store(-((f(n.z) * f(o.z) + f(o.x) * f(n.x)) + f(n.y) * f(o.y)));
+    let plane = Plane::new(n, d);
+    let h = f(FENCE_HEIGHT);
+    let along = (f(o.x) + f(e.x), f(o.y) + f(e.y), f(o.z) + f(e.z));
+    let end = Vec3::new(store(along.0), store(along.1), store(along.2));
+    let end_top = Vec3::new(store(along.0), store(along.1), store(along.2 + h));
+    let top = Vec3::new(o.x, o.y, store(f(o.z) + h));
+    facets.push(Facet {
+        plane,
+        v: [o, end, end_top],
+    });
+    facets.push(Facet {
+        plane,
+        v: [o, end_top, top],
+    });
+}
+
+/// The flight-bounds grid's corner offsets from the tile's corner (`0xadfdf0`), x then y.
+const FLIGHT_GRID: [[f32; 2]; 9] = {
+    const A: f32 = f32::from_bits(0xc385_5555);
+    const B: f32 = f32::from_bits(0xc405_5555);
+    [
+        [0.0, 0.0],
+        [0.0, A],
+        [0.0, B],
+        [A, 0.0],
+        [A, A],
+        [A, B],
+        [B, 0.0],
+        [B, A],
+        [B, B],
+    ]
+};
+/// The flight bounds' eight triangles round the grid's centre (`0xadfd90`).
+const FLIGHT_TRIANGLES: [[usize; 3]; 8] = [
+    [3, 0, 4],
+    [0, 1, 4],
+    [1, 2, 4],
+    [2, 5, 4],
+    [5, 8, 4],
+    [8, 7, 4],
+    [7, 6, 4],
+    [6, 3, 4],
+];
+
+/// A double to an integer by truncation (`0x88b9c0`), the integer indefinite out of range.
+fn truncate(v: f64) -> i32 {
+    let t = v.trunc();
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&t) {
+        t as i32
+    } else {
+        i32::MIN
+    }
+}
+
+/// One tile's flight bounds (`0x7a4590`): the ceiling's triangles not wholly above the query's
+/// top and the floor's not wholly below its bottom, with id 0. Fails for a tile not loaded.
+fn flight_facets(
+    map: &dyn MapData,
+    row: i32,
+    col: i32,
+    query: &Bounds,
+    facets: &mut Vec<Facet>,
+    ids: &mut Vec<u64>,
+) -> bool {
+    let Tile::Loaded(t) = map.tile(row as u32, col as u32) else {
+        return false;
+    };
+    let Some(&[ceiling, floor]) = t.flight_bounds() else {
+        return true;
+    };
+    let start = facets.len();
+    let size = f64::from(CHUNK_SIZE);
+    let corner_x = store(f64::from(MAP_ORIGIN) + -(f64::from(row << 4) * size));
+    let corner_y = store(f64::from(col << 4) * f64::from(CHUNK_STEP) + f64::from(MAP_ORIGIN));
+    let vertex = |i: usize, h: i16| {
+        let [x, y] = FLIGHT_GRID[i];
+        Vec3::new(
+            store(f64::from(x) + f64::from(corner_x)),
+            store(f64::from(y) + f64::from(corner_y)),
+            f32::from(h),
+        )
+    };
+    let top = truncate(f64::from(query.max.z) + 1.0) as i16;
+    let above = ceiling.map(|h| top < h);
+    for [a, b, c] in FLIGHT_TRIANGLES {
+        if above[a] && above[b] && above[c] {
+            continue;
+        }
+        let v = [
+            vertex(a, ceiling[a]),
+            vertex(b, ceiling[b]),
+            vertex(c, ceiling[c]),
+        ];
+        facets.push(Facet {
+            plane: plane_through(v[0], v[1], v[2]),
+            v,
+        });
+    }
+    let bottom = truncate(f64::from(query.min.z) - 1.0) as i16;
+    let below = floor.map(|h| bottom > h);
+    for [a, b, c] in FLIGHT_TRIANGLES {
+        if below[a] && below[b] && below[c] {
+            continue;
+        }
+        let v = [
+            vertex(a, floor[a]),
+            vertex(c, floor[c]),
+            vertex(b, floor[b]),
+        ];
+        facets.push(Facet {
+            plane: plane_through(v[0], v[1], v[2]),
+            v,
+        });
+    }
+    ids.resize(start, 0);
+    ids.resize(facets.len(), 0);
     true
 }
 

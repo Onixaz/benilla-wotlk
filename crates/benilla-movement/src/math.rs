@@ -53,6 +53,25 @@ impl Bounds {
     pub const fn new(min: Vec3, max: Vec3) -> Self {
         Self { min, max }
     }
+
+    /// The box around both (`0x715130`): per axis `other`'s side unless it lies inside this one's
+    /// (`0x714d10`, `0x714d70`), so a NaN in `other` wins.
+    pub fn union(&self, other: &Bounds) -> Bounds {
+        let lo = |a: f32, b: f32| if b > a { a } else { b };
+        let hi = |a: f32, b: f32| if b < a { a } else { b };
+        Bounds::new(
+            Vec3::new(
+                lo(self.min.x, other.min.x),
+                lo(self.min.y, other.min.y),
+                lo(self.min.z, other.min.z),
+            ),
+            Vec3::new(
+                hi(self.max.x, other.max.x),
+                hi(self.max.y, other.max.y),
+                hi(self.max.z, other.max.z),
+            ),
+        )
+    }
 }
 
 /// A 4×4 transform as the client stores it: rows `a`, `b`, `c`, then `d`, the translation; a

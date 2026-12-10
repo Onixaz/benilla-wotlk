@@ -92,6 +92,64 @@ pub fn resize(m: &mut Matrix, s: f32) {
     }
 }
 
+/// The rotation of the unit quaternion `(x, y, z, w)` (`0x4c1c40`), each element stored as the
+/// binary builds it from the doubled components.
+pub fn quaternion(q: [f32; 4]) -> Matrix {
+    let f = f64::from;
+    let [x, y, z, w] = q.map(f);
+    let k = 2.0;
+    let (x2, y2, z2) = (x * k, y * k, k * z);
+    let (wx, wy, wz) = (w * x2, w * y2, w * z2);
+    let xx = x2 * x;
+    let xy = x * y2;
+    let xz = f(store(x * z2));
+    let yy = y2 * y;
+    let yz = f(store(y * z2));
+    let zz = z2 * z;
+    let zz_stored = f(store(zz));
+    let mut m = IDENTITY;
+    m.rows[0][0] = store(1.0 - (zz + yy));
+    m.rows[0][1] = store(xy + wz);
+    m.rows[0][2] = store(xz - wy);
+    m.rows[1][0] = store(xy - wz);
+    m.rows[1][1] = store(1.0 - (zz_stored + xx));
+    m.rows[1][2] = store(yz + wx);
+    m.rows[2][0] = store(xz + wy);
+    m.rows[2][1] = store(yz - wx);
+    m.rows[2][2] = store(1.0 - (xx + yy));
+    m
+}
+
+/// Turns `m` by the quaternion `q`: `quaternion(q)·m` (`0x4c33c0`).
+pub fn rotate(m: &mut Matrix, q: [f32; 4]) {
+    *m = mul(&quaternion(q), m);
+}
+
+/// Moves `m` by `p` in its own frame: the translation row becomes `p` through `m` (`0x4c1b30`).
+pub fn translate(m: &mut Matrix, p: Vec3) {
+    let t = transform(p, m);
+    m.rows[3][0] = t.x;
+    m.rows[3][1] = t.y;
+    m.rows[3][2] = t.z;
+}
+
+/// The inverse of a rotation and translation (`0x4c2fc0`): the 3×3 transposed, the translation
+/// turned back through it, each sum in the binary's order.
+pub fn affine_inverse(m: &Matrix) -> Matrix {
+    let a = |i: usize, j: usize| f64::from(m.rows[i][j]);
+    let (tx, ty, tz) = (-a(3, 0), -a(3, 1), -a(3, 2));
+    let mut out = IDENTITY;
+    for i in 0..3 {
+        for j in 0..3 {
+            out.rows[i][j] = m.rows[j][i];
+        }
+    }
+    out.rows[3][0] = store(a(0, 0) * tx + (a(0, 1) * ty + a(0, 2) * tz));
+    out.rows[3][1] = store(a(1, 0) * tx + (a(1, 2) * tz + ty * a(1, 1)));
+    out.rows[3][2] = store((tz * a(2, 2) + ty * a(2, 1)) + tx * a(2, 0));
+    out
+}
+
 /// A point through the matrix, `p·M` (`0x4c21b0`).
 pub fn transform(p: Vec3, m: &Matrix) -> Vec3 {
     let r = |i: usize, j: usize| f64::from(m.rows[i][j]);
@@ -125,9 +183,44 @@ pub fn turned_box(m: &Matrix, b: &Bounds) -> Bounds {
     )
 }
 
+/// The box around `b` turned by the upper 3×3 of `m` alone (`0x7f93d0`), from a zero origin.
+pub fn turned_box_3x3(m: &Matrix, b: &Bounds) -> Bounds {
+    let mut r = *m;
+    r.rows[3] = [0.0, 0.0, 0.0, 1.0];
+    turned_box(&r, b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inverse_undoes_a_placement() {
+        let mut m = IDENTITY;
+        m.rows[3] = [100.0, -50.0, 7.0, 1.0];
+        turn_z(&mut m, 0.8);
+        turn_x(&mut m, 0.3);
+        let p = Vec3::new(3.0, 4.0, 5.0);
+        let back = transform(transform(p, &m), &affine_inverse(&m));
+        assert!((back.x - 3.0).abs() < 1e-4 && (back.y - 4.0).abs() < 1e-4);
+        assert!((back.z - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_identity_quaternion_is_the_identity() {
+        assert_eq!(quaternion([0.0, 0.0, 0.0, 1.0]), IDENTITY);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let m = quaternion([0.0, 0.0, half, half]);
+        let p = transform(Vec3::new(1.0, 0.0, 0.0), &m);
+        assert!(p.x.abs() < 1e-6 && (p.y - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_translation_moves_along_the_turned_axes() {
+        let mut m = z_turn(std::f32::consts::FRAC_PI_2);
+        translate(&mut m, Vec3::new(2.0, 0.0, 0.0));
+        assert!(m.rows[3][0].abs() < 1e-6 && (m.rows[3][1] - 2.0).abs() < 1e-6);
+    }
 
     #[test]
     fn a_quarter_turn_about_z_takes_x_to_y() {

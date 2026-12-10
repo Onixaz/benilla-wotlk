@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::math::{Bounds, Facet, Matrix, Plane, Vec3};
 use crate::matrix::{self, IDENTITY};
 use crate::terrain::MAP_ORIGIN;
+use crate::visited::Visited;
 use crate::x87::store;
 
 /// The query kinds a doodad without an id answers to.
@@ -41,6 +42,8 @@ pub struct Placement {
 /// A model's collision data, the header fields the query reads.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
+    /// The model's box (`header+0xa0`, read by `0x4f5e20`).
+    pub bounds: Bounds,
     /// The collision box (`header+0xbc`).
     pub collision_box: Bounds,
     /// The collision vertices (`header+0xe0`, `+0xe4`).
@@ -54,12 +57,16 @@ pub struct Model {
 /// A placed doodad, the fields of its def the query reads.
 #[derive(Clone, Debug)]
 pub struct Doodad {
-    /// The placement's unique id: the query visits a doodad once however many chunks list it.
+    /// The placement's unique id.
     pub unique_id: u32,
     /// The id its facets carry (`def+0xb8`), 0 for a map's own doodads.
     pub id: u64,
     /// Model space to world (`def+0xd8`).
     pub matrix: Matrix,
+    /// Its position in the world (`def+0x6c`).
+    pub position: Vec3,
+    /// The world box around the model's box (`def+0x48`), which grows its owners' boxes.
+    pub extent: Bounds,
     /// The world box around its collision box (`def+0xc0`).
     pub bounds: Bounds,
     /// While the model is not read yet (def flag `0x80` clear), the box it was opened with
@@ -73,15 +80,40 @@ impl Doodad {
     /// sets them once the model is read.
     pub fn new(p: &Placement, id: u64, model: Arc<Model>) -> Self {
         let matrix = placement_matrix(p);
+        // `0x7bed28`: the position is the matrix's translation, summed the same way.
+        let [x, y, z, _] = matrix.rows[3];
+        Self::loaded(p.unique_id, id, matrix, Vec3::new(x, y, z), model)
+    }
+
+    /// A doodad at `position` through `matrix`, its boxes as `0x7bdb10` sets them once the
+    /// model is read.
+    pub fn loaded(
+        unique_id: u32,
+        id: u64,
+        matrix: Matrix,
+        position: Vec3,
+        model: Arc<Model>,
+    ) -> Self {
         Self {
-            unique_id: p.unique_id,
+            unique_id,
             id,
+            extent: extent(&matrix, &model.bounds, position),
             bounds: matrix::turned_box(&matrix, &model.collision_box),
             matrix,
+            position,
             pending: None,
             model,
         }
     }
+}
+
+/// The world box around a model's box (`0x7bdc2f`): a box inside out on every axis stays the
+/// point at the doodad's position, any other is turned by its matrix.
+pub fn extent(m: &Matrix, b: &Bounds, position: Vec3) -> Bounds {
+    if b.min.x > b.max.x && b.min.y > b.max.y && b.min.z > b.max.z {
+        return Bounds::new(position, position);
+    }
+    matrix::turned_box(m, b)
 }
 
 /// An MDDF entry's matrix (`0x7becd0`): the file's y-up position into the map's frame as the
@@ -112,7 +144,7 @@ pub fn placement_matrix(p: &Placement) -> Matrix {
 }
 
 /// Whether `query` and `b` overlap, faces touching included; a NaN never does (`0x78f370`).
-fn overlaps(query: &Bounds, b: &Bounds) -> bool {
+pub(crate) fn overlaps(query: &Bounds, b: &Bounds) -> bool {
     query.max.x >= b.min.x
         && query.max.y >= b.min.y
         && query.max.z >= b.min.z
@@ -123,13 +155,12 @@ fn overlaps(query: &Bounds, b: &Bounds) -> bool {
 
 /// A chunk's doodads in `query` (`0x7a50c0`): each one not visited yet this query and of a kind
 /// `flags` asks for, whose bounds reach the query, adds its facets; a facet's id is the doodad's.
-/// `visited` holds the unique ids met so far in the query (the stamp `def+0x2c` against
-/// `0xce04c4`).
+/// `visited` holds the defs met so far in the query (the stamp `def+0x2c` against `0xce04c4`).
 pub fn chunk_doodads(
     doodads: &[Arc<Doodad>],
     query: &Bounds,
     flags: u32,
-    visited: &mut Vec<u32>,
+    visited: &mut Visited,
     facets: &mut Vec<Facet>,
     ids: &mut Vec<u64>,
 ) {
@@ -137,7 +168,7 @@ pub fn chunk_doodads(
         return;
     }
     for d in doodads {
-        if visited.contains(&d.unique_id) {
+        if visited.has(Arc::as_ptr(d)) {
             continue;
         }
         let kinds = if d.id != 0 { ID_DOODADS } else { DOODADS };
@@ -159,7 +190,7 @@ pub fn chunk_doodads(
                 ids.resize(facets.len(), d.id);
             }
         }
-        visited.push(d.unique_id);
+        visited.stamp(Arc::as_ptr(d));
     }
 }
 
@@ -373,6 +404,7 @@ mod tests {
 
     fn triangle_model() -> Model {
         Model {
+            bounds: unit_box(),
             collision_box: unit_box(),
             vertices: vec![
                 Vec3::new(0.0, 0.0, 0.0),
@@ -418,7 +450,7 @@ mod tests {
             Vec3::new(t[0] - 2.0, t[1] - 2.0, t[2] - 1.0),
             Vec3::new(t[0] + 2.0, t[1] + 2.0, t[2] + 1.0),
         );
-        let (mut f, mut ids, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut f, mut ids, mut seen) = (Vec::new(), Vec::new(), Visited::default());
         chunk_doodads(
             &[d.clone(), d.clone()],
             &q,
@@ -427,12 +459,10 @@ mod tests {
             &mut f,
             &mut ids,
         );
-        assert!(f.is_empty() && seen.is_empty());
+        assert!(f.is_empty() && !seen.has(Arc::as_ptr(&d)));
         chunk_doodads(&[d.clone(), d.clone()], &q, 1, &mut seen, &mut f, &mut ids);
-        assert_eq!(
-            (f.len(), ids.as_slice(), seen.as_slice()),
-            (1, &[0][..], &[7][..])
-        );
+        assert_eq!((f.len(), ids.as_slice()), (1, &[0][..]));
+        assert!(seen.has(Arc::as_ptr(&d)));
         chunk_doodads(&[d], &q, 1, &mut seen, &mut f, &mut ids);
         assert_eq!(f.len(), 1);
     }
@@ -452,7 +482,7 @@ mod tests {
             Vec3::new(t[0] - 2.0, t[1] - 2.0, t[2] - 1.0),
             Vec3::new(t[0] + 2.0, t[1] + 2.0, t[2] + 1.0),
         );
-        let (mut f, mut ids, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut f, mut ids, mut seen) = (Vec::new(), Vec::new(), Visited::default());
         chunk_doodads(&[Arc::new(d)], &q, 1, &mut seen, &mut f, &mut ids);
         assert_eq!((f.len(), ids.len()), (12, 12));
     }

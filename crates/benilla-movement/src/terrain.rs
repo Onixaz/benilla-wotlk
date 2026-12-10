@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::doodad::Doodad;
 use crate::math::{Bounds, Facet, Plane, Vec3};
+use crate::object::Entity;
 use crate::sse::rsqrtss;
 use crate::x87::store;
 
@@ -40,6 +41,44 @@ pub struct Chunk {
     /// The doodads the chunk's MCRF lists, in its order (`chunk+0xc4`, linked by `0x7c6150`); the
     /// map keeps one doodad per unique id (`0x7becd0`), so chunks listing it share it.
     pub doodads: Vec<Arc<Doodad>>,
+    /// The game objects inside the chunk (`chunk+0xdc`), in its order.
+    pub objects: Vec<Arc<Entity>>,
+}
+
+/// The chunk's box (`0x7c5220`, `chunk+0x4c`): its square on the map, from its lowest height to its
+/// highest, raised to the top of each read doodad it lists (`0x7b4fa0`; a NaN top wins).
+pub fn chunk_bounds(c: &Chunk) -> Bounds {
+    let size = f64::from(CHUNK_SIZE);
+    let origin = f64::from(MAP_ORIGIN);
+    let (row, col) = (f64::from(c.row), f64::from(c.col));
+    let (mut lo, mut hi) = (f32::MAX, -f32::MAX);
+    for &h in &c.heights {
+        if lo > h {
+            lo = h;
+        }
+        if hi < h {
+            hi = h;
+        }
+    }
+    let z = f64::from(c.z);
+    let mut top = store(z + f64::from(hi));
+    for d in c.doodads.iter().filter(|d| d.pending.is_none()) {
+        if d.extent.max.z.partial_cmp(&top) != Some(std::cmp::Ordering::Less) {
+            top = d.extent.max.z;
+        }
+    }
+    Bounds::new(
+        Vec3::new(
+            store(-((row + 1.0) * size) + origin),
+            store(-((col + 1.0) * size) + origin),
+            store(z + f64::from(lo)),
+        ),
+        Vec3::new(
+            store(-(row * size) + origin),
+            store(-(col * size) + origin),
+            top,
+        ),
+    )
 }
 
 /// The chunk's north-west corner (`chunk+0x7c`, `+0x80`, `+0x84`), as `0x7c64b0` places it.
@@ -196,6 +235,7 @@ mod tests {
             holes: 0,
             impassable: false,
             doodads: Vec::new(),
+            objects: Vec::new(),
         };
         let o = chunk_origin(&c);
         assert_eq!(o.y, MAP_ORIGIN);
@@ -204,5 +244,35 @@ mod tests {
             o.x,
             store(-(512.0 * f64::from(CHUNK_SIZE)) + f64::from(MAP_ORIGIN))
         );
+    }
+
+    #[test]
+    fn a_read_doodad_raises_the_chunk_box_and_one_not_read_does_not() {
+        use crate::doodad::{Doodad, Model, Placement};
+        let model = Arc::new(Model {
+            bounds: Bounds::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 40.0)),
+            ..Model::default()
+        });
+        let place = Placement {
+            scale: 1024,
+            ..Placement::default()
+        };
+        let tall = Arc::new(Doodad::new(&place, 0, model.clone()));
+        let mut waiting = Doodad::new(&place, 0, model);
+        waiting.pending = Some(Bounds::default());
+        let mut c = Chunk {
+            row: 0,
+            col: 0,
+            z: 3.0,
+            heights: [0.0; 145],
+            holes: 0,
+            impassable: false,
+            doodads: vec![Arc::new(waiting)],
+            objects: Vec::new(),
+        };
+        assert_eq!(chunk_bounds(&c).max.z, 3.0);
+        c.doodads.push(tall);
+        assert_eq!(chunk_bounds(&c).max.z, 40.0);
+        assert_eq!(chunk_bounds(&c).min.z, 3.0);
     }
 }
