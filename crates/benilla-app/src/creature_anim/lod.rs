@@ -2,8 +2,9 @@
 //! its pose evaluation ([`AnimParked`]) while its clocks run on; every [`RigPose`] is covered,
 //! GameObject rigs included. The reference elects every scene object each frame: a pass-2 unit is
 //! neither drawn, animated nor event-ticked, except a `MORE_AUDIBLE` creature, re-linked for the
-//! tick. So a parked rig fires no event keys unless flagged, and wakes to the pose its absolute
-//! clock dictates (samples the world clock). Unlike the doodad gate
+//! tick. So a parked unit fires no event keys unless flagged, and wakes to the pose its absolute
+//! clock dictates (samples the world clock); a GameObject's keys follow the scene's culls
+//! ([`crate::scene_keys`]). Unlike the doodad gate
 //! ([`benilla_world::doodad_anim`]) this never stops the [`AnimationPlayer`], whose clock the
 //! driver and the event scan still use.
 //!

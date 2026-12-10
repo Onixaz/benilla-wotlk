@@ -10,13 +10,18 @@
 //! chunks' doodads (`0x799d40` at `0x79a7f2`), the objects (`0x793060` at `0x79a806`), then the
 //! doodads of the buildings' exterior groups (`0x7987a0` at `0x79a830`). Then the room walk
 //! (`0x79a260` at `0x79ab2a`), group by group: its doodads (`0x799b70` at `0x79a2eb`), then its
-//! objects (`0x793270` at `0x79a30b`). [`SetStep`]'s order is that call order.
+//! objects (`0x793270` at `0x79a30b`). Last the sorted-models pass (`0x793450` at `0x79ab2f`)
+//! walks the objects the culls left out, the interior-linked ones listed when the map prepared
+//! them (`0x792edb`) and then the ones the frustum rejected (`0x793205`), and sets each within
+//! 33.3 yd of the camera (`0x793510`, `0x793551`). [`SetStep`]'s order is that call order.
 //!
 //! A bucket is the distance along the camera's horizontal facing times `0.03` (33.3 yd a bucket):
 //! the nearest corner of an object's box (`0x792e60`), of a map chunk's (`0x7c3e70`) and of an
 //! exterior group's (`0x792ad0`), and a group doodad's sphere centre, never below its group's
 //! (`0x7998a0`). Within one lane the reference keeps the map's link order, which benilla has no
 //! counterpart of; the walk orders a lane's models by entity (#1798).
+//! The reference keeps the list across frames, a set model staying at its first link (`0x823f39`);
+//! benilla rebuilds it each frame from that frame's culls (#1799).
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -35,6 +40,10 @@ const BUCKETS: i32 = 64;
 
 /// A WMO group the sort table takes from outdoors: `0x8` or `0x10000` (`0x792ad0`, `0x79a2b5`).
 const SORTED_GROUP: u32 = 0x10008;
+
+/// The sorted-models pass's reach, squared (`0x793510`): a left-out object within 33.3 yd of the
+/// camera is still set animating.
+const NEAR_SQ: f32 = 1111.1111;
 
 /// The map chunk's side, the grid a map chunk's corners sit on.
 const CHUNK: f32 = benilla_formats::CHUNK_SIZE;
@@ -59,6 +68,15 @@ pub enum RoomLane {
     Object,
 }
 
+/// Which part of the sorted-models pass's list an object sits in, in list order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum LeftOut {
+    /// Linked into an interior group, listed when the map prepared it (`0x792edb`).
+    Interior,
+    /// Rejected by the sort table's frustum cull, listed in bucket order (`0x793205`).
+    Rejected,
+}
+
 /// Where the world scene's render sets a model animating; ascending is the set order, so the key
 /// walk runs it descending.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -67,6 +85,9 @@ pub enum SetStep {
     SortTable(u8, SortLane),
     /// The room walk (`0x79a260`): the placement and its group, then lane.
     Room(Entity, u16, RoomLane),
+    /// The sorted-models pass (`0x793450`): its list's part, then the bucket a rejected object was
+    /// listed from.
+    LeftOut(LeftOut, u8),
 }
 
 /// The camera's horizontal facing plane (`0x795400`): the camera position and the facing's
@@ -173,6 +194,16 @@ impl SceneRooms<'_, '_> {
         Some((nav.flags, lo, hi))
     }
 
+    /// Whether the room walk visits a group, the portal walk's verdict; a seam that fails reads
+    /// visited.
+    fn visited(&self, instance: Entity, group: u16) -> bool {
+        self.portals
+            .get(instance)
+            .ok()
+            .and_then(|p| p.visible.get(group as usize).copied())
+            .unwrap_or(true)
+    }
+
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
     fn sorted(&self, instance: Entity, group: u16) -> bool {
         self.group(instance, group)
@@ -180,25 +211,38 @@ impl SceneRooms<'_, '_> {
     }
 }
 
-/// Where an object is set animating: its room's walk when it is linked into an interior group
-/// (the link sets `0x1` at `0x7c2f48` or `0x7c2b9b`, which keeps it out of the buckets at
-/// `0x792ea3`), else the sort table at its box's nearest corner (`0x792e60`). `None` past the last
-/// bucket.
+/// Where an object is set animating. Linked into an interior group (the link sets `0x1` at
+/// `0x7c2f48` or `0x7c2b9b`, which keeps it out of the buckets at `0x792ea3`), its room's walk sets
+/// it when the walk visits the group and the frustum keeps it (`0x7932f2`); else the sort table at
+/// its box's nearest corner (`0x792e60`) when the frustum keeps it. One either left out is set by
+/// the sorted-models pass when its box's centre is within 33.3 yd of the camera (`0x793510`); an
+/// object past the last bucket is never listed. `None` when nothing sets it.
 pub fn object_step(
     view: &SortView,
     (min, max): (Vec3, Vec3),
+    in_frustum: bool,
     room: Option<&UnitWmoRoom>,
     rooms: &SceneRooms,
 ) -> Option<SetStep> {
+    let near = view.eye.distance_squared((min + max) * 0.5) < NEAR_SQ;
     if let Some(r) = room.and_then(UnitWmoRoom::room) {
         if !rooms.sorted(r.instance, r.group) {
-            return Some(SetStep::Room(r.instance, r.group, RoomLane::Object));
+            let claim = room.map_or(&[][..], UnitWmoRoom::also_linked);
+            let visited = std::iter::once(r.group)
+                .chain(claim.iter().copied())
+                .any(|g| rooms.visited(r.instance, g));
+            if in_frustum && visited {
+                return Some(SetStep::Room(r.instance, r.group, RoomLane::Object));
+            }
+            return near.then_some(SetStep::LeftOut(LeftOut::Interior, 0));
         }
     }
-    Some(SetStep::SortTable(
-        bucket(view.nearest(min, max))?,
-        SortLane::Object,
-    ))
+    let b = bucket(view.nearest(min, max))?;
+    if in_frustum {
+        Some(SetStep::SortTable(b, SortLane::Object))
+    } else {
+        near.then_some(SetStep::LeftOut(LeftOut::Rejected, b))
+    }
 }
 
 /// Where a placed doodad is set animating. A map doodad goes with the nearest map chunk its
@@ -288,12 +332,17 @@ mod tests {
     }
 
     /// The sort table's lanes run chunk doodads, objects, then group doodads within a bucket, and
-    /// a nearer bucket before a farther; the room walk runs after the whole table.
+    /// a nearer bucket before a farther; the room walk runs after the whole table, and the
+    /// sorted-models pass after both (`0x79ab2f`): its interior-linked objects, then its rejected
+    /// ones by bucket.
     #[test]
     fn the_set_order_is_the_render_cull_order() {
         let room = Entity::from_raw_u32(7).unwrap();
         let mut steps = [
+            SetStep::LeftOut(LeftOut::Rejected, 2),
             SetStep::Room(room, 3, RoomLane::Object),
+            SetStep::LeftOut(LeftOut::Interior, 0),
+            SetStep::LeftOut(LeftOut::Rejected, 0),
             SetStep::SortTable(1, SortLane::Chunk),
             SetStep::SortTable(0, SortLane::Group),
             SetStep::Room(room, 3, RoomLane::Doodad),
@@ -310,6 +359,9 @@ mod tests {
                 SetStep::SortTable(1, SortLane::Chunk),
                 SetStep::Room(room, 3, RoomLane::Doodad),
                 SetStep::Room(room, 3, RoomLane::Object),
+                SetStep::LeftOut(LeftOut::Interior, 0),
+                SetStep::LeftOut(LeftOut::Rejected, 0),
+                SetStep::LeftOut(LeftOut::Rejected, 2),
             ]
         );
     }
@@ -396,14 +448,17 @@ mod tests {
                     let object = Entity::from_raw_u32(900).expect("valid entity id");
                     let chest = Entity::from_raw_u32(901).expect("valid entity id");
                     let near_box = (Vec3::new(52.0, -1.0, 0.0), Vec3::new(54.0, 1.0, 2.0));
-                    steps.push((object_step(&view, near_box, None, &rooms).unwrap(), object));
+                    steps.push((
+                        object_step(&view, near_box, true, None, &rooms).unwrap(),
+                        object,
+                    ));
                     let claim = UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
                         instance: building,
                         group: 1,
                     });
                     let room_box = (Vec3::new(301.0, -1.0, 0.0), Vec3::new(302.0, 1.0, 2.0));
                     steps.push((
-                        object_step(&view, room_box, Some(&claim), &rooms).unwrap(),
+                        object_step(&view, room_box, true, Some(&claim), &rooms).unwrap(),
                         chest,
                     ));
                     steps
@@ -487,5 +542,82 @@ mod tests {
             })
             .expect("the step system runs");
         assert_eq!(step, Some(SetStep::SortTable(3, SortLane::Group)));
+    }
+    /// The sorted-models pass (`0x793450`): an object the frustum rejected, or an interior-linked
+    /// one whose room the walk skips, is still set animating within 33.3 yd of the camera
+    /// (`0x793510`), and last of all, so its keys fire first; farther, nothing sets it.
+    #[test]
+    fn a_left_out_object_within_a_third_of_a_hundred_yards_is_set_last() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0,
+                bbox_min: [-20.0, -20.0, -5.0],
+                bbox_max: [20.0, 20.0, 15.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let instance = |visible| WmoPortalInstance {
+            handle: handle.clone(),
+            world_from_local: bevy::math::Affine3A::IDENTITY,
+            name_set: 0,
+            visible: vec![visible],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            flooded: vec![None],
+        };
+        let shut = world.spawn(instance(false)).id();
+        let open = world.spawn(instance(true)).id();
+        let view = SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]));
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let at = |x: f32| (Vec3::new(x - 1.0, -1.0, 0.0), Vec3::new(x + 1.0, 1.0, 2.0));
+                let claim = |instance| {
+                    UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom { instance, group: 0 })
+                };
+                [
+                    // A chest 10 yd behind the camera, outside the frustum.
+                    object_step(&view, at(-10.0), false, None, &rooms),
+                    // A chest 40 yd ahead, just outside the frustum.
+                    object_step(&view, at(40.0), false, None, &rooms),
+                    // The same chest in the frustum.
+                    object_step(&view, at(40.0), true, None, &rooms),
+                    // An interior chest 10 yd off in a room the portal walk does not reach.
+                    object_step(&view, at(10.0), true, Some(&claim(shut)), &rooms),
+                    // An interior chest 40 yd off in that room.
+                    object_step(&view, at(40.0), true, Some(&claim(shut)), &rooms),
+                    // An interior chest 10 yd off in a room the walk visits, the frustum rejecting it.
+                    object_step(&view, at(10.0), false, Some(&claim(open)), &rooms),
+                    // And the frustum keeping it.
+                    object_step(&view, at(10.0), true, Some(&claim(open)), &rooms),
+                ]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            steps,
+            [
+                Some(SetStep::LeftOut(LeftOut::Rejected, 0)),
+                None,
+                Some(SetStep::SortTable(1, SortLane::Object)),
+                Some(SetStep::LeftOut(LeftOut::Interior, 0)),
+                None,
+                Some(SetStep::LeftOut(LeftOut::Interior, 0)),
+                Some(SetStep::Room(open, 0, RoomLane::Object)),
+            ]
+        );
+        let walk_first = steps.iter().flatten().max().copied();
+        assert_eq!(
+            walk_first,
+            Some(SetStep::LeftOut(LeftOut::Rejected, 0)),
+            "the pass sets after every cull, so its objects fire before the buckets and rooms"
+        );
     }
 }

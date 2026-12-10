@@ -20,6 +20,7 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So a parked host's track memory is
 //! dropped and its resume is an arm frame.
 
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::prelude::*;
 
 use benilla_world::doodad_anim::DoodadAnimHost;
@@ -69,7 +70,7 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn fire_scene_anim_keys(
     time: Res<Time>,
-    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    camera: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
     gos: Query<(ScannedGo, PlacedGo), With<GoAnim>>,
@@ -79,7 +80,7 @@ fn fire_scene_anim_keys(
     mut out: MessageWriter<AnimSoundEvent>,
 ) {
     // No world camera, no world scene render and no animate list.
-    let Ok(camera) = camera.single() else {
+    let Ok((camera, frustum)) = camera.single() else {
         last.clear();
         return;
     };
@@ -97,18 +98,17 @@ fn fire_scene_anim_keys(
             None => _ = last.remove(&entity),
         }
     }
-    for ((entity, _, _, parked, world, _), (unit, room)) in &gos {
-        // A parked object is not set animating (`MORE_AUDIBLE` is creature-only).
-        if parked {
-            continue;
-        }
+    for ((entity, _, _, _, world, _), (unit, room)) in &gos {
         let (min, max) = unit
             .and_then(|u| u.bound.as_ref())
             .map_or((Vec3::ZERO, Vec3::ZERO), |b| {
                 (b.min().into(), b.max().into())
             });
+        // The culls' frustum test (`0x793060`, `0x7932f2`), off the frustum `PostUpdate` last built.
+        let in_frustum =
+            frustum.intersects_obb(&Aabb::from_min_max(min, max), &world.affine(), true, false);
         let world_box = scene_list::world_box(world, min, max);
-        match scene_list::object_step(&view, world_box, room, &rooms) {
+        match scene_list::object_step(&view, world_box, in_frustum, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Object)),
             None => _ = last.remove(&entity),
         }
@@ -148,10 +148,7 @@ fn fire_scene_anim_keys(
     // Keep only the live, set-animating models' tracks: a resume re-arms rather than replaying
     // what the park skipped, and placements stream in and out by the tens of thousands. The memory
     // holds the active few, so this costs far less than a removal per parked model.
-    last.retain(|e, _| {
-        doodads.get(*e).is_ok_and(|(_, host, ..)| host.active)
-            || gos.get(*e).is_ok_and(|((_, _, _, parked, ..), _)| !parked)
-    });
+    last.retain(|e, _| doodads.get(*e).is_ok_and(|(_, host, ..)| host.active) || gos.contains(*e));
 }
 
 /// Fires the event keys a doodad host's armed clip crossed this frame. A variation re-roll changes
@@ -190,7 +187,7 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_world::scene_list::{RoomLane, SortLane};
+    use benilla_world::scene_list::{LeftOut, RoomLane, SortLane};
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -237,5 +234,22 @@ mod tests {
             Model::Object,
         );
         assert_eq!(walked(vec![outside, prop, chest]), [e(3), e(2), e(1)]);
+    }
+    /// The sorted-models pass (`0x793450` at `0x79ab2f`) sets the left-out objects within 33.3 yd
+    /// after every cull, so a chest behind the camera fires before the room walk and the buckets.
+    #[test]
+    fn a_left_out_object_fires_ahead_of_every_cull() {
+        let near = (SetStep::SortTable(0, SortLane::Object), e(1), Model::Object);
+        let chest = (SetStep::LeftOut(LeftOut::Rejected, 0), e(2), Model::Object);
+        let prop = (
+            SetStep::Room(e(9), 4, RoomLane::Doodad),
+            e(3),
+            Model::Doodad,
+        );
+        let linked = (SetStep::LeftOut(LeftOut::Interior, 0), e(4), Model::Object);
+        assert_eq!(
+            walked(vec![near, chest, prop, linked]),
+            [e(2), e(4), e(3), e(1)]
+        );
     }
 }
