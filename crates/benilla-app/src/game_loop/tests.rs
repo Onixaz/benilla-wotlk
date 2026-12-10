@@ -1304,6 +1304,123 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
     ));
 }
 
+/// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
+/// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it);
+/// the scene's animate keys (`0x821a20` at `0x79ac13`) before the sounds and shakes that read
+/// them; the zone sounds' idle ahead of the interior and weather the world update moves
+/// (`0x78d170` at `0x7833f5`); the world text (`0x7e5140` at `0x4fb042`) under the bubbles in
+/// the append lane; the names' seat (`0x7e6480` at `0x4fb036`) ahead of the world render
+/// (`0x4f8ea0` at `0x4fb03d`).
+#[test]
+fn the_render_runs_in_its_sub_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::feed_zone_events"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
+    let update_order = [
+        ("::ui_text::engine::gpu::init", "::area::feed_zone_events"),
+        (
+            "::ui_chat::channels::end_session_channels_on_disconnect",
+            "::area::feed_zone_events",
+        ),
+        (
+            "::area::feed_zone_events",
+            "::sound::liquid_loop::drive_liquid_loop",
+        ),
+        (
+            "::sound::liquid_loop::drive_liquid_loop",
+            "::combat_log::log_missile_misses",
+        ),
+        (
+            "::go_anim::fire_go_anim_events",
+            "::doodad_events::fire_doodad_anim_events",
+        ),
+        (
+            "::doodad_events::fire_doodad_anim_events",
+            "::sound::anim_events::route_anim_events",
+        ),
+        (
+            "::doodad_events::fire_doodad_anim_events",
+            "::sound::footsteps::footstep_sounds",
+        ),
+        (
+            "::doodad_events::fire_doodad_anim_events",
+            "::camera_shake::fire_shakes",
+        ),
+        (
+            "::doodad_events::fire_doodad_anim_events",
+            "::footprints::spawn_footprints",
+        ),
+        (
+            "::sound::emitter_pool::release_emitters_on_despawn",
+            "::sound::anim_events::route_anim_events",
+        ),
+        (
+            "::sound::anim_events::route_anim_events",
+            "::sound::gameobject::go_display_sounds",
+        ),
+        (
+            "::sound::combat::combat_sounds",
+            "::sound::emitter_pool::pump_emitters",
+        ),
+        (
+            "::sound::zone::zone_audio",
+            "::sound::interior::resolve_interior",
+        ),
+        (
+            "::sound::reverb::zone_reverb",
+            "::sound::interior::resolve_interior",
+        ),
+        (
+            "::sound::zone::zone_audio",
+            "::sound::weather::track_weather_kit",
+        ),
+        (
+            "::combat_text::float_combat_text",
+            "::chat_bubble::drive_bubbles",
+        ),
+        ("::chat_bubble::drive_bubbles", "::ui_models::compose_tiles"),
+        (
+            "::ui_models::compose_tiles",
+            "::pipe_warm::warm_ui_quad_lane",
+        ),
+        (
+            "::portrait::log_booth_pose",
+            "::portrait::test_bake::dump_booth_target",
+        ),
+    ];
+    let post_order = [
+        (
+            "::nameplates::place_nameplates",
+            "::raid_marks::place_raid_marks",
+        ),
+        (
+            "::raid_marks::place_raid_marks",
+            "::weather::precip::push_precip",
+        ),
+    ];
+    let mut missing: Vec<String> = update_order
+        .iter()
+        .filter(|(a, b)| !declared_before(&update, a, b))
+        .chain(
+            post_order
+                .iter()
+                .filter(|(a, b)| !declared_before(&post, a, b)),
+        )
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the render's sub-order: {missing:#?}");
+}
+
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
 /// (`0x4fa052` -> `0x490770`, then `0x4fa057` onward), with the `World` lent: a hooked
 /// `WorldFrame` `OnUpdate` runs before the hit test, and a child of the world frame after it.
