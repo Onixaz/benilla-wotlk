@@ -331,6 +331,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::fxview::", "World/Objects"),
     ("benilla_app::creature_anim::", "World/Objects"),
     ("benilla_app::entities::", "World/Objects"),
+    // A game object's display update (`0x70d040` at `0x4f69ca`): its sequence and its type's leg.
+    ("benilla_app::go_anim::", "World/Objects"),
+    ("benilla_app::go_difficulty::", "World/Objects"),
     ("benilla_app::quest_markers::", "World/Objects"),
     ("benilla_app::ranged_flex::", "World/Objects"),
     ("benilla_app::ui_loot::resolve_loot_kneel", "World/Objects"),
@@ -415,11 +418,12 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::cursor::macos::", "Paint/Render"),
     ("benilla_app::death::", "Paint/Render"),
     ("benilla_app::debug_panel::journal::", "Paint/Render"),
+    // A doodad's keys fire in the scene render's animate (`0x821a20` at `0x79ac13`).
     ("benilla_app::doodad_events::", "Paint/Render"),
     ("benilla_app::footprints::", "Paint/Render"),
     ("benilla_app::game_tip::", "Paint/Render"),
-    ("benilla_app::go_anim::", "Paint/Render"),
-    ("benilla_app::go_difficulty::", "Paint/Render"),
+    // A game object's keys fire in the same animate as a doodad's.
+    ("benilla_app::go_anim::fire_go_anim_events", "Paint/Render"),
     ("benilla_app::loading_screen::", "Paint/Render"),
     ("benilla_app::minimap::", "Paint/Render"),
     ("benilla_app::nameplates::drive_nameplates", "Paint/Render"),

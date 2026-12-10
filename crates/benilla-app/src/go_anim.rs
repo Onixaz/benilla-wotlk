@@ -790,8 +790,8 @@ fn fire_go_anim_events(
     }
 }
 
-/// After the net drain, the state callers write [`GoAnim::state`], the animation and collision
-/// consumers act on it, and the event scanner reads what the drive settled.
+/// In the objects' step, the state callers write [`GoAnim::state`] and the animation and collision
+/// consumers act on it; in the render, the event scanner reads what the drive settled.
 pub(crate) fn plugin(app: &mut App) {
     app.add_message::<GoLidOpen>()
         .add_message::<GoCustomAnim>()
@@ -817,11 +817,15 @@ pub(crate) fn plugin(app: &mut App) {
                 (drive_go_anim, drive_go_collision),
                 // The pin release reads what the drive just armed.
                 release_despawn_pin,
-                fire_go_anim_events,
             )
                 .chain()
-                .in_set(WorldStage::Present),
-        );
+                // The object's display update (`0x70d040`, from the objects' walk `0x4f6970` at
+                // `0x4f69ca`) sets the model's sequence (`0x832ab0` at `0x70d402`) after its model.
+                .after(crate::entities::EntityVisualsSet)
+                .in_set(crate::game_loop::WorldStep::Objects),
+        )
+        // The scene's animate (`0x821a20` at `0x79ac13`) fires the keys the clip crossed.
+        .add_systems(Update, fire_go_anim_events.in_set(WorldStage::Present));
     // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
     // set inside the player controller, and `Present` would hand it the previous frame's doors.
     app.add_systems(
