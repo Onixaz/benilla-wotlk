@@ -23,8 +23,6 @@ use bevy::app::{First, Last, MainScheduleOrder, PostUpdate, PreUpdate, Update};
 use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 
-use benilla_world::schedule::WorldStage;
-
 /// The marker schedules spliced between the main ones; the index is the position.
 #[derive(ScheduleLabel, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PhaseMark(u8);
@@ -101,25 +99,32 @@ pub(super) fn plugin(app: &mut App) {
     stamps(app);
 }
 
-/// The `Update` stamps, each an exclusive system closing its span at a slot boundary: an
-/// instrument with no 12340 counterpart that sits between slots, not in one.
+/// The `Update` stamps, each an exclusive system closing the span of the loop's slot it follows:
+/// an instrument with no 12340 counterpart that sits between slots, not in one.
 pub(super) fn stamps(app: &mut App) {
-    // Exclusive systems, so each stamp is a sync point and each span is its stage's own.
+    use crate::game_loop::{GameLoop, PaintStep};
+    // Exclusive systems, so each stamp is a sync point and each span is its slot's own.
     app.add_systems(
         Update,
         (
-            stamp("Update/pre-Net").before(WorldStage::Net),
+            // The event timers and the input pass.
+            stamp("Update/Input")
+                .after(GameLoop::Input)
+                .before(GameLoop::Net),
             stamp("Update/Net")
-                .after(WorldStage::Net)
-                .before(crate::game_loop::GameLoop::Idle),
+                .after(GameLoop::Net)
+                .before(GameLoop::Idle),
             // The idle's handlers, our movement among them.
             stamp("Update/Idle")
-                .after(crate::game_loop::GameLoop::Idle)
-                .before(WorldStage::Stream),
-            stamp("Update/Stream")
-                .after(WorldStage::Stream)
-                .before(WorldStage::Present),
-            stamp("Update/Present").after(WorldStage::Present),
+                .after(GameLoop::Idle)
+                .before(GameLoop::Paint),
+            stamp("Update/LayerUpdate")
+                .after(PaintStep::LayerUpdate)
+                .before(PaintStep::WorldUpdate),
+            stamp("Update/WorldUpdate")
+                .after(PaintStep::WorldUpdate)
+                .before(PaintStep::Render),
+            stamp("Update/Render").after(PaintStep::Render),
         ),
     );
 }
@@ -133,8 +138,8 @@ fn stamp(name: &'static str) -> impl IntoSystem<(), (), ()> {
     })
 }
 
-/// Print the previous frame's tape if it was slow. The `Update` stages fold in where they fell,
-/// so the marker `Update` span is only what ran after `WorldStage::Present`.
+/// Print the previous frame's tape if it was slow. The `Update` slots fold in where they fell, so
+/// the marker `Update` span is only what ran after the render's slot.
 fn report(p: &mut Phases) {
     let Some((_, t0)) = p.marks.first().copied() else {
         return;
