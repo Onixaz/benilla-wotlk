@@ -291,8 +291,7 @@ fn capture_steer(
 
 /// A follow begun between frames walks from the world frame's idle (`0x4f8730`, -1000.0, its walk
 /// `0x7317a0` at `0x6deb8c`), behind the movement idle (`0x6f1490`, 2.0) whose control reads the
-/// walk's steering: the first frame's control has none, the second frame's moves forward. Before
-/// #1368 benilla steered ahead of `control`, which moved in the first frame.
+/// walk's steering: the first frame's control has none, the second frame's moves forward.
 #[test]
 fn a_follow_begun_between_frames_reaches_control_in_the_second_frame() {
     use bevy::prelude::IntoScheduleConfigs;

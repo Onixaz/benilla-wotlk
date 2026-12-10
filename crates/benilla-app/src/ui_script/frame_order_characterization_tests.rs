@@ -658,7 +658,7 @@ fn an_on_updates_camera_cvar_reaches_the_camera_in_the_same_frame() {
     rig.app.init_resource::<SeatStyles>().add_systems(
         Update,
         capture_seat_style
-            .in_set(crate::game_loop::PaintStep::WorldUpdate)
+            .in_set(crate::game_loop::WorldStep::Camera)
             .before(crate::player::CameraSeatSet),
     );
     lua(
@@ -1165,8 +1165,7 @@ const HUMAN_INTRO: u32 = 81;
 /// (`0x5ed120` at `0x5ed429`; its layer z 10.0, `0x5ed53e`), which the paint (`0x4a8720`) draws
 /// after the UI's (z 1.0, `0x495f97`): in the begin's frame the `OnUpdate` runs first, with
 /// `InCinematic()` already 1 (the flag the trigger set), and its send leaves ahead of the
-/// begin's first shot announce; `CINEMATIC_START` fires behind them (`0x527fec`). Before #1368
-/// benilla began in the movement step, so the announce left ahead of that frame's `OnUpdate`.
+/// begin's first shot announce; `CINEMATIC_START` fires behind them (`0x527fec`).
 #[test]
 fn a_cinematic_begins_after_the_frames_on_update() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {

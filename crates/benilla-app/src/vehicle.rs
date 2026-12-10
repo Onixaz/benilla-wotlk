@@ -186,9 +186,9 @@ impl Plugin for VehiclePlugin {
                         .in_set(crate::game_loop::WorldStep::Tail)
                         .after(shot::send_trajectory_casts)
                         .run_if(targeting::preview_may_run),
-                    // The vehicle camera's state, in the camera update (`0x606fe0` -> `0x600984` ->
-                    // `0x75af40`), behind this frame's walk and ahead of the seat; the next movement
-                    // idle's subject and zoom read it.
+                    // The vehicle camera's state, in the camera update (`0x607b00` calls `0x606f90`
+                    // at `0x607b71`, it `0x600970` at `0x606fe0`, it `0x75af40` at `0x600984`),
+                    // behind this frame's walk and ahead of the seat; the next movement idle reads it.
                     camera::feed_vehicle_camera
                         .in_set(crate::game_loop::WorldStep::Camera)
                         .before(crate::player::CameraSeatSet),

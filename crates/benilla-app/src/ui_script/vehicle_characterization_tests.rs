@@ -491,9 +491,9 @@ fn capture_zoom(
 }
 
 /// A seat's zoom reaches our control a frame after the seat sets it: the vehicle camera's state is
-/// the camera update's (`0x607b00` -> `0x606fe0` -> `0x600984` -> `0x75af40`), in the world update,
-/// and the movement idle (`0x6f1490`) that runs our control comes ahead of the world update. Before
-/// #1368 benilla fed the seat ahead of the movement idle, which read it in the same frame.
+/// the camera update's (`0x607b00` calls `0x606f90` at `0x607b71`, it `0x600970` at `0x606fe0`, it
+/// `0x75af40` at `0x600984`), in the world update, and the movement idle (`0x6f1490`) that runs our
+/// control comes ahead of the world update.
 #[test]
 fn a_seats_zoom_reaches_our_control_the_next_frame() {
     use bevy::prelude::IntoScheduleConfigs;
@@ -544,8 +544,7 @@ fn a_seats_zoom_reaches_our_control_the_next_frame() {
 
 /// A seat change whose motion runs out posts its events from the passengers' walk (`0x74b130` at
 /// `0x4fa7ae`, `0x74b0b0` -> `0x74af70`), in the world update, after the frame's `OnUpdate` pass
-/// (`0x4a8720` paints the UI's layer update ahead of the world's). Before #1368 benilla walked
-/// them in the poll, ahead of the `OnUpdate`.
+/// (`0x4a8720` paints the UI's layer update ahead of the world's).
 #[test]
 fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
     let Some(mut rig) = demolisher_rig() else {
