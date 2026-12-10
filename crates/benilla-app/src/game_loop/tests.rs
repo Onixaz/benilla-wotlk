@@ -764,6 +764,17 @@ fn census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
     bad
 }
 
+/// The census of the client's frame `f`: the player build compiles the instruments out, so only the
+/// dev build holds a system for every row.
+fn live_census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
+    census(f, rows)
+        .into_iter()
+        .filter(|e| {
+            crate::run_mode::dev_affordances() || !e.ends_with("a census row no system takes")
+        })
+        .collect()
+}
+
 /// The client the census reads: the game with the instruments `main` adds to every dev build, and
 /// every probe and counter their variables switch on.
 fn census_client() -> App {
@@ -831,7 +842,7 @@ fn every_system_is_in_its_slot() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let bad = census(&f, CENSUS);
+    let bad = live_census(&f, CENSUS);
     assert!(
         bad.is_empty(),
         "the slot census, {} wrong; give each system the slot whose work it does, and its row:\n  {}",
@@ -840,7 +851,7 @@ fn every_system_is_in_its_slot() {
     );
     // `PostUpdate`, the paint's engine half: every benilla system in its step, the engine's in none.
     let post = frame(&mut app, PostUpdate);
-    let bad = census(&post, POST_CENSUS);
+    let bad = live_census(&post, POST_CENSUS);
     assert!(
         bad.is_empty(),
         "the PostUpdate census, {} wrong; give each system the step whose work it does, and its \
