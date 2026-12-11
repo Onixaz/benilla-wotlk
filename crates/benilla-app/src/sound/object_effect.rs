@@ -1,9 +1,19 @@
-//! Object effect sounds: a unit whose display carries an `ObjectEffectPackage` plays its package's
-//! sounds by state, an Isle of Conquest Demolisher's engine idle while it stands and its run loop
-//! and gear shift while it moves, its launch and load as it throws. A per-unit manager holds the
-//! entered states and the live loops (`0x6f7270` enter, `0x6f61d0` exit, `0x6f6420` the loop's
-//! reference count); it starts on a display change (`0x725df0`) in states 1 and 38 (`0x6f7420`),
-//! then follows the unit's movement flags (`0x721300`) and its animation (`0x71e5b0`).
+//! Object effect sounds: a unit or a GameObject whose display carries an `ObjectEffectPackage`
+//! plays its package's sounds by state, an Isle of Conquest Demolisher's engine idle while it
+//! stands and its run loop and gear shift while it moves, a Deeprun Tram car's start and stop, a
+//! gunship's engines. A manager per owner holds the entered states and the live loops (`0x6f7270`
+//! enter, `0x6f61d0` exit, `0x6f6420` the loop's reference count) and starts in states 1 and 38
+//! (`0x6f7420`).
+//!
+//! A unit's starts on a display change (`0x725df0`), then follows its movement flags and gait
+//! (`0x721300`) and the three sequences its models play (`0x71e5b0`). A GameObject's starts once
+//! with the object, off its template's display (`0x712400`); a type-11 car feeds it the sequence
+//! of its path's span (`0x70daa0` -> `0x70bb10`), a boat its ship state (`0x7134a0` ->
+//! `0x70b390`), and a transport's model or world-object prop its ship keys (`0x7bd5a0`).
+//!
+//! Each sound sits at its effect's attachment and offset and follows it (`0x6f1d70`, `0x6f1fb0`,
+//! `0x6f39b0`); an effect with a modifier sets its pitch from the owner's speed, a transport's
+//! distance over its frame, anything else's -1 (`0x6f1790`).
 //!
 //! A loop fades. One whose kit has a `SoundEntriesAdvanced` row, as 74 of the 80 loop effects'
 //! kits do, the engines' among them, plays through the reference's advanced-sound layer
@@ -15,32 +25,31 @@
 //! Deviations, each with its reason:
 //! - an enter in the very frame of the exit also starts the loop where the reference's handle is
 //!   gone or its sound not yet begun, and leaves it silent until the next exit: that is a bug;
-//! - the speed → pitch modifier (11 rows, none a siege engine's) is not applied: a live channel
-//!   has no pitch control here;
-//! - the sounds play at the unit's origin, not at the effect's attachment and offset, and a
-//!   one-shot stays where it started;
 //! - a loop always loops: the `SoundEntriesAdvanced` row itself is not read, so its usage, which
-//!   can make the kit play once now and then, and its change of take over time are missing;
-//! - the walk and run states (49-60) are not entered: they need the base-speed test, and no 12340
-//!   package lists them;
-//! - the animation feed reads the driver's requested mount, base and overlay ids, not the three
-//!   played sequences after their fallback, and never a variation, so Stand's and SwimIdle's
-//!   alternate states (41, 42) are not entered.
-//!
-//! GameObject packages (a transport's states 2-5, a door's 71-74) are not built.
+//!   can make the kit play once now and then, and its change of take over time are missing.
 
+use bevy::animation::graph::AnimationNodeIndex;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use benilla_formats::ObjectEffectCatalog;
+use benilla_formats::{ObjectEffect, ObjectEffectCatalog};
 use benilla_protocol::EntityKind;
 
-use crate::creature_anim::select::unify;
-use crate::creature_anim::{move_flags, AnimDriver, MovementState};
+use crate::creature_anim::select::{unify, DEFAULT_WALK_SPEED};
+use crate::creature_anim::{move_flags, AnimDriver, AnimSoundEvent, MovementState};
 use crate::entities::mount::{MountBody, MountChild};
-use crate::net::{CreatureSwimming, NetEntity, RemoteMotion, Spline, UnitMoveModes};
-use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use crate::entities::{BoneAttach, VisualAttached};
+use crate::go_templates::GameObjectTemplates;
+use crate::net::{
+    CreatureSwimming, Guid, NetEntity, RemoteMotion, Spline, UnitMoveModes, UnitSpeeds,
+};
+use crate::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_assets::{AssetSet, LockRecover, ModelAnimations, WorldAssets};
+use benilla_world::rig_anim::RigPose;
 use benilla_world::schedule::WorldStage;
+use benilla_world::world_map::CurrentMap;
 
 use super::kit::{
     play_kit_ext, stop_source_kit, ActiveChannel, ChannelFade, KitRef, PlayExtras, SoundCategory,
@@ -71,6 +80,11 @@ fn load_object_effects(mut commands: Commands, assets: Option<Res<WorldAssets>>)
 mod state {
     /// Entered when the manager starts and never left by a unit (`0x6f7420`).
     pub const STARTED: u32 = 1;
+    /// A transport's ship states: waiting, accelerating, moving, decelerating.
+    pub const SHIP_WAIT: u32 = 2;
+    pub const SHIP_ACCELERATE: u32 = 3;
+    pub const SHIP_MOVE: u32 = 4;
+    pub const SHIP_DECELERATE: u32 = 5;
     pub const ASCENDING: u32 = 6;
     pub const DESCENDING: u32 = 7;
     pub const DEATH: u32 = 15;
@@ -79,17 +93,19 @@ mod state {
     pub const STILL: u32 = 38;
     pub const TURNING: u32 = 47;
     pub const NOT_TURNING: u32 = 48;
-    pub const FLYING: u32 = 61;
-    pub const FLY_FORWARD: u32 = 62;
-    pub const FLY_BACK: u32 = 63;
-    pub const FLY_LEFT: u32 = 64;
-    pub const FLY_RIGHT: u32 = 65;
-    pub const FLY_STRAFE: u32 = 66;
     pub const DEAD: u32 = 81;
 }
 
-/// The animation → state map (`0x6f1820`, read by `0x6f17f0` at variation 0); 0 for none.
-fn anim_state(anim: u16) -> u32 {
+/// The animation → state map (`0x6f1820`), read by `0x6f17f0`: variation 1 takes the alternate
+/// column, which only Stand (41) and SwimIdle (42) fill; 0 for none.
+fn anim_state(anim: u16, variation: u16) -> u32 {
+    if variation == 1 {
+        return match anim {
+            0 => 41,  // Stand's alternate
+            41 => 42, // SwimIdle's alternate
+            _ => 0,
+        };
+    }
     match anim {
         107 => 8,  // AttackThrown
         111 => 9,  // HoldThrown
@@ -147,6 +163,54 @@ const DEATH_LEAVES: [u32; 24] = [
     37, 38, 6, 7, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
 ];
 
+/// One gait's states (`0x721300`), each a base state and the five after it: forward, back, left,
+/// right and strafe. Flying is 61, the fast gait 49 and the slow one 55.
+#[derive(Clone, Copy)]
+struct Gait {
+    base: u32,
+    /// The bases of the gaits whose base, forward and back states a forward or back move leaves,
+    /// in order.
+    ahead_others: [u32; 2],
+    /// The bases of the gaits whose side states a strafe leaves, in order.
+    side_others: [u32; 2],
+}
+
+impl Gait {
+    const FAST: Gait = Gait {
+        base: 49,
+        ahead_others: [55, 61],
+        side_others: [55, 61],
+    };
+    const SLOW: Gait = Gait {
+        base: 55,
+        ahead_others: [61, 49],
+        side_others: [49, 61],
+    };
+    const FLY: Gait = Gait {
+        base: 61,
+        ahead_others: [55, 49],
+        side_others: [49, 55],
+    };
+    /// The order a stop leaves every gait in.
+    const ALL: [u32; 3] = [49, 55, 61];
+
+    fn forward(self) -> u32 {
+        self.base + 1
+    }
+    fn back(self) -> u32 {
+        self.base + 2
+    }
+    fn left(self) -> u32 {
+        self.base + 3
+    }
+    fn right(self) -> u32 {
+        self.base + 4
+    }
+    fn strafe(self) -> u32 {
+        self.base + 5
+    }
+}
+
 /// A loop's fade-out, and its fade-in where its kit has no advanced row (`0x6f1ef0`, `0x6f61d0`).
 const LOOP_FADE_SECS: f32 = 0.7;
 /// The fade-in of a loop whose kit has an advanced row, which the advanced layer gives it in place
@@ -156,7 +220,10 @@ const ADVANCED_FADE_IN_SECS: f32 = 3.0;
 /// What the manager asks of the sound output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cue {
-    OneShot(u32),
+    OneShot {
+        effect: u32,
+        kit: u32,
+    },
     /// Keep an effect's loop sounding: fade its channel back in, or start one.
     Loop {
         effect: u32,
@@ -181,33 +248,64 @@ struct LiveLoop {
     holds: u32,
 }
 
-/// One unit's package state.
-struct UnitEffects {
+/// A played sequence: its `AnimationData.dbc` id and its variation.
+type Played = (u16, u16);
+
+/// One owner's package state, a unit's or a GameObject's (`[+0xcc]`).
+struct EffectManager {
     package: u32,
     /// Bit `n`: state `n` entered (82 states).
     states: u128,
     loops: Vec<LiveLoop>,
-    /// The state each animation slot last entered (mount, base, overlay).
+    /// The state each animation slot last entered (mount, base, torso; `[unit+0x958]`).
     slot_states: [u32; 3],
-    /// The movement flags and animation ids last fed, so a feed runs on a change.
-    fed_flags: u32,
-    fed_anims: [Option<u16>; 3],
+    /// The movement flags and walk-speed test last fed, and the played sequences, so a feed runs
+    /// on a change.
+    fed_motion: (u32, bool),
+    fed_slots: Option<[Option<Played>; 3]>,
+    /// A GameObject's animation state (`[GO+0x214]`).
+    go_state: u32,
+    /// The car sequence and the ship state last fed, so a feed runs on a change.
+    fed_car: Option<u16>,
+    fed_ship: Option<u16>,
+    /// The owner's speed, the modifiers' input: a transport's distance over its frame
+    /// (`0x70c550`), -1 for anything else (`0x6f1700`, `0x712f00`).
+    speed: f32,
+    last_pos: Option<Vec3>,
 }
 
-impl UnitEffects {
+impl EffectManager {
     /// Start on `package` in states 1 and 38, then take the movement flags (`0x6f7420`, `0x725df0`).
-    fn start(cat: &ObjectEffectCatalog, package: u32, flags: u32, cues: &mut Vec<Cue>) -> Self {
+    fn start(
+        cat: &ObjectEffectCatalog,
+        package: u32,
+        (flags, fast): (u32, bool),
+        cues: &mut Vec<Cue>,
+    ) -> Self {
+        let mut m = Self::init(cat, package, cues);
+        m.fed_motion = (flags, fast);
+        m.movement(cat, flags, fast, cues);
+        m
+    }
+
+    /// The manager's own start, in states 1 and 38 (`0x6f7420`): a GameObject's, created once with
+    /// its object (`0x712400`).
+    fn init(cat: &ObjectEffectCatalog, package: u32, cues: &mut Vec<Cue>) -> Self {
         let mut m = Self {
             package,
             states: 0,
             loops: Vec::new(),
             slot_states: [0; 3],
-            fed_flags: flags,
-            fed_anims: [None; 3],
+            fed_motion: (0, false),
+            fed_slots: None,
+            go_state: 0,
+            fed_car: None,
+            fed_ship: None,
+            speed: -1.0,
+            last_pos: None,
         };
         m.enter(cat, state::STARTED, cues);
         m.enter(cat, state::STILL, cues);
-        m.movement(cat, flags, cues);
         m
     }
 
@@ -222,13 +320,7 @@ impl UnitEffects {
         }
         self.states |= 1 << state;
         for group in cat.state_groups(self.package, state) {
-            cues.extend(
-                group
-                    .enter
-                    .iter()
-                    .filter_map(|e| e.sound_kit())
-                    .map(Cue::OneShot),
-            );
+            cues.extend(group.enter.iter().filter_map(one_shot));
             for effect in &group.looping {
                 // A loop the group already plays takes one more hold (`0x6f6420`).
                 if let Some(live) = self
@@ -269,13 +361,7 @@ impl UnitEffects {
         self.states &= !(1 << state);
         for group in cat.state_groups(self.package, state) {
             if play_exit {
-                cues.extend(
-                    group
-                        .exit
-                        .iter()
-                        .filter_map(|e| e.sound_kit())
-                        .map(Cue::OneShot),
-                );
+                cues.extend(group.exit.iter().filter_map(one_shot));
             }
             self.loops.retain_mut(|l| {
                 if l.group != group.id {
@@ -294,86 +380,94 @@ impl UnitEffects {
         }
     }
 
-    /// The movement feed (`0x721300`): the moving, climbing, turning and flying states from the
-    /// flags, then the exits of those they no longer hold.
-    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: u32, cues: &mut Vec<Cue>) {
+    /// The movement feed (`0x721300`): the moving, climbing, turning, flying and gait states from
+    /// the flags, then the exits of those they no longer hold. `fast` is the walk-speed test
+    /// (`0x71c8b0`): twice the walk speed below the base speed, or unordered; otherwise
+    /// (`0x716fa0`) the slow gait states. A unit at rest has base speed 0, so it enters the slow
+    /// gait state (55) and leaves it again in the same call, sound and all.
+    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: u32, fast: bool, cues: &mut Vec<Cue>) {
         use move_flags as f;
         let moving = flags & (f::FORWARD | f::BACKWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
         let turning = flags & (f::TURN_LEFT | f::TURN_RIGHT) != 0;
         let flying = flags & f::FLYING != 0;
+        let ahead = flags & (f::FORWARD | f::BACKWARD) != 0;
         let strafing = flags & (f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
+        let forward = flags & f::FORWARD != 0;
+        let left = flags & f::STRAFE_LEFT != 0;
         self.enter(cat, if moving { state::MOVING } else { state::STILL }, cues);
         if flags & f::ASCENDING != 0 {
             self.enter(cat, state::ASCENDING, cues);
         } else if flags & f::DESCENDING != 0 {
             self.enter(cat, state::DESCENDING, cues);
         }
-        self.enter(
-            cat,
-            if turning {
-                state::TURNING
-            } else {
-                state::NOT_TURNING
-            },
-            cues,
-        );
-        if flying {
-            self.enter(cat, state::FLYING, cues);
-            if flags & f::FORWARD != 0 {
-                self.enter(cat, state::FLY_FORWARD, cues);
-            }
-            if flags & f::BACKWARD != 0 {
-                self.enter(cat, state::FLY_BACK, cues);
-            }
-            if strafing {
-                self.enter(cat, state::FLY_STRAFE, cues);
-                if flags & f::STRAFE_LEFT != 0 {
-                    self.enter(cat, state::FLY_LEFT, cues);
-                }
-                if flags & f::STRAFE_RIGHT != 0 {
-                    self.enter(cat, state::FLY_RIGHT, cues);
-                }
-            }
-        }
-        // The reference's walk and run exits are left out with their enters (49-60).
-        let ahead = [state::FLYING, state::FLY_FORWARD, state::FLY_BACK];
-        if flags & (f::FORWARD | f::BACKWARD) != 0 && flying {
-            let other = if flags & f::FORWARD != 0 {
-                state::FLY_BACK
-            } else {
-                state::FLY_FORWARD
-            };
-            self.exit(cat, other, true, cues);
+        let turn = if turning {
+            state::TURNING
         } else {
-            ahead.iter().for_each(|&s| self.exit(cat, s, true, cues));
-        }
-        let side = [state::FLY_LEFT, state::FLY_RIGHT, state::FLY_STRAFE];
-        if strafing && flying {
-            let other = if flags & f::STRAFE_LEFT != 0 {
-                state::FLY_RIGHT
-            } else {
-                state::FLY_LEFT
-            };
-            self.exit(cat, other, true, cues);
+            state::NOT_TURNING
+        };
+        self.enter(cat, turn, cues);
+        // Flying, else the fast gait, else the slow one: each a base state, then forward, back,
+        // and a strafe state ahead of its side.
+        let gait = if flying {
+            Gait::FLY
+        } else if fast {
+            Gait::FAST
         } else {
-            side.iter().for_each(|&s| self.exit(cat, s, true, cues));
+            Gait::SLOW
+        };
+        self.enter(cat, gait.base, cues);
+        if forward {
+            self.enter(cat, gait.forward(), cues);
         }
-        self.exit(
-            cat,
-            if moving { state::STILL } else { state::MOVING },
-            true,
-            cues,
-        );
-        self.exit(
-            cat,
-            if turning {
-                state::NOT_TURNING
-            } else {
-                state::TURNING
-            },
-            true,
-            cues,
-        );
+        if flags & f::BACKWARD != 0 {
+            self.enter(cat, gait.back(), cues);
+        }
+        if strafing {
+            self.enter(cat, gait.strafe(), cues);
+            if left {
+                self.enter(cat, gait.left(), cues);
+            }
+            if flags & f::STRAFE_RIGHT != 0 {
+                self.enter(cat, gait.right(), cues);
+            }
+        }
+        // The other gaits' ahead states, in the reference's order, then this gait's opposite.
+        let others = if ahead {
+            &gait.ahead_others[..]
+        } else {
+            &Gait::ALL[..]
+        };
+        for &b in others {
+            for s in [b, b + 1, b + 2] {
+                self.exit(cat, s, true, cues);
+            }
+        }
+        if ahead {
+            let opposite = if forward { gait.back() } else { gait.forward() };
+            self.exit(cat, opposite, true, cues);
+        }
+        let others = if strafing {
+            &gait.side_others[..]
+        } else {
+            &Gait::ALL[..]
+        };
+        for &b in others {
+            for s in [b + 3, b + 4, b + 5] {
+                self.exit(cat, s, true, cues);
+            }
+        }
+        if strafing {
+            let opposite = if left { gait.right() } else { gait.left() };
+            self.exit(cat, opposite, true, cues);
+        }
+        let still = if moving { state::STILL } else { state::MOVING };
+        self.exit(cat, still, true, cues);
+        let turn = if turning {
+            state::NOT_TURNING
+        } else {
+            state::TURNING
+        };
+        self.exit(cat, turn, true, cues);
         if flags & f::ASCENDING == 0 {
             self.exit(cat, state::ASCENDING, true, cues);
         }
@@ -392,26 +486,31 @@ impl UnitEffects {
         }));
     }
 
-    /// The animation feed (`0x71e5b0`): each slot's anim enters its state, a death or dead pose
-    /// leaves the movement states, and a state no slot plays any more is left.
+    /// The animation feed (`0x71e5b0`): each playing slot's sequence enters its state, a death or
+    /// dead pose leaves the movement states, and a state no slot plays any more is left. A slot
+    /// with no sequence (`None`, the reader's -1) takes no part.
     fn animation(
         &mut self,
         cat: &ObjectEffectCatalog,
-        anims: [Option<u16>; 3],
+        slots: [Option<Played>; 3],
         cues: &mut Vec<Cue>,
     ) {
-        let now: Vec<(u32, usize)> = anims
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, a)| a.map(|a| (anim_state(a), slot)))
-            .collect();
+        let mut now = [(0u32, 0usize); 3];
+        let mut count = 0;
+        for (slot, played) in slots.iter().enumerate() {
+            if let Some(&(id, variation)) = played.as_ref() {
+                now[count] = (anim_state(id, variation), slot);
+                count += 1;
+            }
+        }
+        let now = &now[..count];
         let previous = self.slot_states;
         for s in &mut self.slot_states {
             if *s != 0 && !now.iter().any(|&(n, _)| n == *s) {
                 *s = 0;
             }
         }
-        for &(s, slot) in &now {
+        for &(s, slot) in now {
             // A state a slot already holds, 0 included, is skipped (`j != 3`).
             if self.slot_states.contains(&s) {
                 continue;
@@ -433,6 +532,37 @@ impl UnitEffects {
         }
     }
 
+    /// A GameObject's animation feed (`0x70bb10`): the sequence's state at variation 0 replaces
+    /// the last one, leaving it with its exit sound; a death or dead pose leaves the movement
+    /// states. No state, or the one held, changes nothing.
+    fn go_animation(&mut self, cat: &ObjectEffectCatalog, sequence: u16, cues: &mut Vec<Cue>) {
+        let s = anim_state(sequence, 0);
+        if s == 0 || s == self.go_state {
+            return;
+        }
+        self.exit(cat, self.go_state, true, cues);
+        self.enter(cat, s, cues);
+        if s == state::DEATH || s == state::DEAD {
+            DEATH_LEAVES
+                .iter()
+                .for_each(|&d| self.exit(cat, d, true, cues));
+        }
+        self.go_state = s;
+    }
+
+    /// A transport's ship state (2-5): entered, and the other three left (`0x70b390`, `0x7bd5a0`).
+    fn ship_state(&mut self, cat: &ObjectEffectCatalog, s: u32, cues: &mut Vec<Cue>) {
+        let others: [u32; 3] = match s {
+            state::SHIP_WAIT => [3, 4, 5],
+            state::SHIP_ACCELERATE => [2, 4, 5],
+            state::SHIP_MOVE => [3, 2, 5],
+            state::SHIP_DECELERATE => [3, 4, 2],
+            _ => return,
+        };
+        self.enter(cat, s, cues);
+        others.iter().for_each(|&o| self.exit(cat, o, true, cues));
+    }
+
     /// Shut down, playing no exit effect (`0x6f70b0`): the loops fade where they are left, and the
     /// one-shots are cut.
     fn tear_down(&mut self, cat: &ObjectEffectCatalog, cues: &mut Vec<Cue>) {
@@ -447,6 +577,55 @@ impl UnitEffects {
     }
 }
 
+/// An enter or exit effect's one-shot cue, for a sound effect.
+fn one_shot(e: &ObjectEffect) -> Option<Cue> {
+    e.sound_kit().map(|kit| Cue::OneShot { effect: e.id, kit })
+}
+
+/// A transport's ship sequence → its state (`0x70b390`): Stand waits, ShipStart accelerates,
+/// ShipMoving moves, ShipStop decelerates.
+fn ship_sequence_state(sequence: u16) -> Option<u32> {
+    match sequence {
+        0 => Some(state::SHIP_WAIT),
+        162 => Some(state::SHIP_ACCELERATE),
+        163 => Some(state::SHIP_MOVE),
+        164 => Some(state::SHIP_DECELERATE),
+        _ => None,
+    }
+}
+
+/// A transport model's event key → its ship state (`0x7bd5a0`).
+fn ship_event_state(ident: &[u8; 4]) -> Option<u32> {
+    match ident {
+        b"$EWT" => Some(state::SHIP_WAIT),
+        b"$EAC" => Some(state::SHIP_ACCELERATE),
+        b"$EMV" => Some(state::SHIP_MOVE),
+        b"$EDC" => Some(state::SHIP_DECELERATE),
+        _ => None,
+    }
+}
+
+/// The movement feed's inputs: the flags, and whether twice the walk speed falls below the base
+/// speed (`0x71c8b0`), the reference's `fcompp` taking an unordered compare as below. The base
+/// speed is the movement's (`0x987570`): 0 with no direction or climb bit, a spline's own speed,
+/// else the flags' pick of the unit's speeds.
+// The negated compare is the reference's: an unordered speed counts as below.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn motion_of(state: MovementState, on_spline: bool, speeds: Option<&UnitSpeeds>) -> (u32, bool) {
+    use move_flags as f;
+    let flags = state.flags;
+    let base = if flags & (f::ANY_MOVE | f::ASCENDING | f::DESCENDING) == 0 {
+        0.0
+    } else {
+        match speeds {
+            Some(s) if !on_spline => crate::net::current_speed(&s.0, flags),
+            _ => state.speed,
+        }
+    };
+    let walk = speeds.map_or(DEFAULT_WALK_SPEED, |s| s.0.walk);
+    (flags, !(2.0 * walk >= base))
+}
+
 /// The package a unit's display carries: the mount's display first, as the reference's
 /// `+0x9c0 ?: +0x9d4` / `UNIT_FIELD_DISPLAYID` (`0x725df0`); 0 for none or a package with no row.
 fn package_of(cat: &ObjectEffectCatalog, display: Option<u32>) -> u32 {
@@ -456,47 +635,171 @@ fn package_of(cat: &ObjectEffectCatalog, display: Option<u32>) -> u32 {
         .unwrap_or(0)
 }
 
-/// Runs each unit's manager: start, swap or drop it on its display or despawn, feed it the movement
-/// flags and animation when they change, play its cues, and keep each held loop sounding, starting
-/// again one whose channel is gone (culled out of range or never opened), as the per-frame update
-/// does (`0x6f39b0`).
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
+/// A unit's or mount's model: its sequences, its player and its base slot.
+type ModelView<'a> = (
+    &'a ModelAnimations,
+    &'a AnimationPlayer,
+    Option<&'a AnimationTransitions>,
+);
+
+/// The played sequence on `node`: its id and its variation, the variations being the sequences
+/// sharing the id in file order, as [`ModelAnimations::pick_variation`] walks them. A masked
+/// upper-body arm is the clip's own sequence.
+fn played(anims: &ModelAnimations, node: AnimationNodeIndex) -> Option<Played> {
+    let i = anims
+        .clips
+        .iter()
+        .position(|c| c.node == node || c.upper_node == Some(node))?;
+    let id = anims.clips[i].anim_id;
+    let variation = anims.clips[..i].iter().filter(|c| c.anim_id == id).count();
+    Some((id, variation as u16))
+}
+
+/// The three slots the animation feed reads (`0x7173f0`, kept finished, then `0x71e5b0`'s load
+/// tests): the mount model's base sequence, -1 with no mount or a finished one; the unit's base
+/// sequence; and the key bone's (SpineLow, else Head; `[unit+0xb84]`), the overlay over the base
+/// where it plays one, or Stand at variation 0 on a model with neither bone. `None` while the unit's
+/// or its mount's model is not loaded: the feed returns.
+fn played_slots(
+    unit: Option<ModelView<'_>>,
+    mount: Option<Option<ModelView<'_>>>,
+    overlay: Option<AnimationNodeIndex>,
+) -> Option<[Option<Played>; 3]> {
+    let mount = match mount {
+        None => None,
+        Some(None) => return None,
+        Some(Some((anims, player, transitions))) => transitions
+            .and_then(|t| t.get_main_animation())
+            .filter(|&n| player.animation(n).is_some_and(|a| !a.is_finished()))
+            .and_then(|n| played(anims, n)),
+    };
+    let (anims, _, transitions) = unit?;
+    let base = played(anims, transitions?.get_main_animation()?)?;
+    let key_bone = anims.clips.iter().any(|c| c.upper_node.is_some());
+    let torso = if key_bone {
+        overlay.and_then(|n| played(anims, n)).unwrap_or(base)
+    } else {
+        (0, 0)
+    };
+    Some([mount, Some(base), Some(torso)])
+}
+
+/// The world frames an effect sits in: a rigged model's posed attachment, else the owner's frame.
+#[derive(SystemParam)]
+struct EffectFrames<'w, 's> {
+    anchors: Query<'w, 's, &'static BoneAttach>,
+    poses: Query<'w, 's, &'static RigPose>,
+    globals: Query<'w, 's, &'static GlobalTransform>,
+    transforms: Query<'w, 's, &'static Transform>,
+}
+
+impl EffectFrames<'_, '_> {
+    /// The world position of `effect` on `owner` (`0x6f1d70`): its offset in the frame of the
+    /// model's attachment where the model has it, else in the model's own frame.
+    fn point(&self, owner: Entity, effect: &ObjectEffect) -> Option<Vec3> {
+        let offset = wow_to_bevy(effect.offset);
+        let posed = self.anchors.get(owner).ok().and_then(|a| {
+            let &(bone, at) = a.points.get(&(effect.attachment as u16))?;
+            let pose = self.poses.get(owner).ok()?;
+            pose.posed_point(self.globals.get(pose.joints_root).ok()?, bone, at + offset)
+        });
+        posed.or_else(|| Some(self.transforms.get(owner).ok()?.transform_point(offset)))
+    }
+}
+
+/// The sound side of the system: the kits, the output and where the listener stands.
+#[derive(SystemParam)]
+struct EffectSound<'w> {
+    kits: Option<ResMut<'w, SoundKits>>,
+    assets: Option<Res<'w, WorldAssets>>,
+    out: NonSendMut<'w, SoundOutput>,
+    config: Res<'w, SoundConfig>,
+    listener: Res<'w, AudioListener>,
+}
+
+/// A GameObject's package, decided once per object as its base load reads its template's display
+/// (`0x712400`); 0 for none.
+#[derive(Default)]
+struct GoPackages(EntityHashMap<u32>);
+
+/// Runs each owner's manager. A unit's starts, swaps or drops on its display or despawn and takes
+/// its movement flags and played sequences when they change; a GameObject's starts once on its
+/// template's display and takes a car's sequence, a ship's state and its model's ship keys. Each
+/// cue plays, each held loop keeps sounding (starting again one whose channel is gone, culled out
+/// of range or never opened), and every effect sound follows its attachment and its modifier, as
+/// the per-frame update does (`0x6f39b0`, `0x6f1fb0`).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn run_object_effects(
     units: Query<
         (
             Entity,
             &NetEntity,
-            &Transform,
             Option<&MountChild>,
             Option<&AnimDriver>,
+            Option<ModelView>,
             (
                 Option<&MovementState>,
                 Option<&RemoteMotion>,
                 Option<&Spline>,
                 Has<CreatureSwimming>,
                 Option<&UnitMoveModes>,
+                Option<&UnitSpeeds>,
             ),
         ),
         Without<MountBody>,
     >,
-    mounts: Query<(&NetEntity, Option<&AnimDriver>), With<MountBody>>,
-    mut managers: Local<EntityHashMap<UnitEffects>>,
+    mounts: Query<(&NetEntity, Option<ModelView>), With<MountBody>>,
+    objects: Query<(
+        Entity,
+        &NetEntity,
+        &Guid,
+        &Transform,
+        Option<(&Transport, &TransportAnchor)>,
+        Option<&CarSequence>,
+        Has<VisualAttached>,
+    )>,
+    ship_props: Query<(Entity, &ShipProps), With<Transport>>,
+    mut keys: MessageReader<AnimSoundEvent>,
+    templates: Option<Res<GameObjectTemplates>>,
+    current_map: Option<Res<CurrentMap>>,
+    time: Res<Time>,
+    frames: EffectFrames,
+    mut managers: Local<EntityHashMap<EffectManager>>,
+    mut go_packages: Local<GoPackages>,
+    mut scratch: Local<(EntityHashSet, Vec<Cue>)>,
+    mut next_sample: Local<f32>,
     effects: Res<ObjectEffects>,
-    kits: Option<ResMut<SoundKits>>,
-    assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
-    listener: Res<AudioListener>,
+    mut sound: EffectSound,
 ) {
-    let (Some(mut kits), Some(assets)) = (kits, assets) else {
+    let EffectSound {
+        kits,
+        assets,
+        out,
+        config,
+        listener,
+    } = &mut sound;
+    let (Some(kits), Some(assets)) = (kits.as_deref_mut(), assets.as_deref()) else {
         return;
     };
+    let out = &mut **out;
+    let traced = benilla_assets::trace::enabled_for("ofx");
+    let play = Play {
+        assets,
+        config,
+        listener: listener.pos,
+        traced,
+    };
     let cat = &effects.0;
-    let listener = listener.pos;
-    let mut seen = EntityHashSet::default();
-    let mut cues = Vec::new();
-    for (entity, net, transform, mount_child, driver, (movement, remote, spline, swim, modes)) in
-        &units
+    let (seen, cues) = &mut *scratch;
+    seen.clear();
+    for (
+        entity,
+        net,
+        mount_child,
+        driver,
+        model,
+        (movement, remote, spline, swim, modes, speeds),
+    ) in &units
     {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
@@ -504,63 +807,202 @@ fn run_object_effects(
         let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
         let display = mount.and_then(|(m, _)| m.display_id).or(net.display_id);
         let package = package_of(cat, display);
-        let flags = unify(movement, remote, spline, swim, modes).flags;
+        let on_spline = movement.is_none() && remote.is_none() && spline.is_some();
+        let motion = motion_of(
+            unify(movement, remote, spline, swim, modes),
+            on_spline,
+            speeds,
+        );
         cues.clear();
         if managers.get(&entity).is_some_and(|m| m.package != package) {
             if let Some(mut old) = managers.remove(&entity) {
-                old.tear_down(cat, &mut cues);
+                old.tear_down(cat, cues);
             }
         }
         if package != 0 {
             seen.insert(entity);
+            if traced && !managers.contains_key(&entity) {
+                let line = format!("start unit {entity} package {package}");
+                benilla_assets::trace::line("ofx", &line);
+            }
             let m = managers
                 .entry(entity)
-                .or_insert_with(|| UnitEffects::start(cat, package, flags, &mut cues));
-            if m.fed_flags != flags {
-                m.fed_flags = flags;
-                m.movement(cat, flags, &mut cues);
+                .or_insert_with(|| EffectManager::start(cat, package, motion, cues));
+            if m.fed_motion != motion {
+                m.fed_motion = motion;
+                m.movement(cat, motion.0, motion.1, cues);
             }
-            let (base, overlay) = driver.map_or((None, None), |d| d.playing());
-            let mount_anim = mount.and_then(|(_, d)| d).and_then(|d| d.playing().0);
-            let anims = [mount_anim, base, overlay];
-            if m.fed_anims != anims {
-                m.fed_anims = anims;
-                m.animation(cat, anims, &mut cues);
+            let overlay = driver.and_then(AnimDriver::overlay_node);
+            let slots = played_slots(model, mount.map(|(_, view)| view), overlay);
+            if let Some(slots) = slots.filter(|s| m.fed_slots.as_ref() != Some(s)) {
+                m.fed_slots = Some(slots);
+                m.animation(cat, slots, cues);
             }
         }
-        play_cues(
-            &cues,
-            entity,
-            transform.translation,
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
-            listener,
-        );
-        let Some(m) = managers.get(&entity) else {
+        play.cues(cues, entity, kits, out, &frames, cat);
+    }
+    let here = current_map.map(|m| m.0);
+    let dt = time.delta_secs();
+    for (entity, net, guid, transform, transport, car, attached) in &objects {
+        if net.kind != EntityKind::GameObject {
+            continue;
+        }
+        let package = *go_packages.0.entry(entity).or_insert_with(|| {
+            let display = templates
+                .as_deref()
+                .and_then(|t| t.get(guid.0))
+                .map(|t| t.display_id);
+            display.map_or(u32::MAX, |d| {
+                cat.package_for_go_display(d)
+                    .filter(|&p| cat.has_package(p))
+                    .unwrap_or(0)
+            })
+        });
+        // The template has not come back yet: ask again next frame.
+        if package == u32::MAX {
+            go_packages.0.remove(&entity);
+            continue;
+        }
+        if package == 0 {
+            continue;
+        }
+        seen.insert(entity);
+        cues.clear();
+        if traced && !managers.contains_key(&entity) {
+            let at = bevy_to_wow(transform.translation);
+            let line = format!("start go {entity} package {package} at {at:.1?}");
+            benilla_assets::trace::line("ofx", &line);
+        }
+        let m = managers
+            .entry(entity)
+            .or_insert_with(|| EffectManager::init(cat, package, cues));
+        if let Some((transport, anchor)) = transport {
+            // The transport's speed off its frame's move (`0x70c550`), from rest at its creation.
+            let pos = transform.translation;
+            if let Some(last) = m.last_pos.replace(pos) {
+                if dt > 0.0 {
+                    m.speed = last.distance(pos) / dt;
+                }
+            } else {
+                m.speed = 0.0;
+            }
+            // A boat's world object shows its ship state once loaded (`0x7134a0` -> `0x70b390`).
+            let ship = here.and_then(|h| transport.ship_sequence(anchor, h));
+            if let Some(sequence) = ship.filter(|&s| attached && m.fed_ship != Some(s)) {
+                m.fed_ship = Some(sequence);
+                if traced {
+                    let line = format!("ship {entity} sequence {sequence} speed {:.2}", m.speed);
+                    benilla_assets::trace::line("ofx", &line);
+                }
+                if let Some(s) = ship_sequence_state(sequence) {
+                    m.ship_state(cat, s, cues);
+                }
+            }
+        }
+        // A car's sequence change (`0x70daa0` -> `0x70bb10`); a manager made after the car's first
+        // set still takes it, as the reference's manager always predates it.
+        if let Some(&CarSequence(sequence)) = car.filter(|c| m.fed_car != Some(c.0)) {
+            m.fed_car = Some(sequence);
+            if traced {
+                let line = format!("car {entity} sequence {sequence} speed {:.2}", m.speed);
+                benilla_assets::trace::line("ofx", &line);
+            }
+            m.go_animation(cat, sequence, cues);
+        }
+        play.cues(cues, entity, kits, out, &frames, cat);
+    }
+    // A transport's ship keys, from its own model or a prop of its world object (`0x7bd5a0`).
+    for key in keys.read() {
+        let Some(s) = ship_event_state(&key.ident) else {
+            continue;
+        };
+        let owner = if objects.get(key.entity).is_ok_and(|o| o.4.is_some()) {
+            Some(key.entity)
+        } else {
+            ship_props
+                .iter()
+                .find(|(_, props)| props.0.contains(&key.entity))
+                .map(|(boat, _)| boat)
+        };
+        let Some((owner, m)) = owner.and_then(|o| Some((o, managers.get_mut(&o)?))) else {
             continue;
         };
         cues.clear();
-        m.keep_playing(&mut cues);
-        play_cues(
-            &cues,
-            entity,
-            transform.translation,
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
-            listener,
-        );
+        if traced {
+            let tag = String::from_utf8_lossy(&key.ident);
+            benilla_assets::trace::line("ofx", &format!("key {owner} {tag} state {s}"));
+        }
+        m.ship_state(cat, s, cues);
+        play.cues(cues, owner, kits, out, &frames, cat);
     }
-    shut_down_gone(&mut managers, &seen, &mut out);
+    for (&owner, m) in managers.iter() {
+        cues.clear();
+        m.keep_playing(cues);
+        play.cues(cues, owner, kits, out, &frames, cat);
+    }
+    shut_down_gone(&mut managers, seen, out);
+    go_packages.0.retain(|e, _| objects.contains(*e));
+    follow_owners(out, &managers, &frames, cat, traced);
+    // Once a second, each held loop's place and pitch as the manager computes them, which needs
+    // no sound device.
+    if traced && time.elapsed_secs() >= *next_sample {
+        *next_sample = time.elapsed_secs() + 1.0;
+        for (&owner, m) in managers.iter() {
+            for l in &m.loops {
+                let Some(effect) = cat.effect(l.effect) else {
+                    continue;
+                };
+                let at = frames.point(owner, effect).map(bevy_to_wow);
+                let pitch = effect.modifier.and_then(|md| md.pitch(m.speed));
+                let line = format!(
+                    "loop {owner} effect {} kit {:?} at {at:.1?} speed {:.2} pitch {pitch:?}",
+                    l.effect, l.kit, m.speed
+                );
+                benilla_assets::trace::line("ofx", &line);
+            }
+        }
+    }
+}
+
+/// Each effect sound's position and pitch, every frame (`0x6f1fb0`, `0x6f39b0`): at its owner's
+/// attachment and offset, and at the pitch its modifier maps the owner's speed to. A one-shot's
+/// pitch is set as it starts and again as the speed changes, which writing only a change is.
+fn follow_owners(
+    out: &mut SoundOutput,
+    managers: &EntityHashMap<EffectManager>,
+    frames: &EffectFrames,
+    cat: &ObjectEffectCatalog,
+    traced: bool,
+) {
+    for c in out.channels.iter_mut() {
+        let (Some(owner), Some(id)) = (c.source(), c.effect) else {
+            continue;
+        };
+        let Some(effect) = cat.effect(id) else {
+            continue;
+        };
+        if let Some(p) = frames.point(owner, effect) {
+            c.place(p);
+        }
+        let speed = managers.get(&owner).map_or(-1.0, |m| m.speed);
+        if let Some(pitch) = effect.modifier.and_then(|m| m.pitch(speed)) {
+            if c.set_pitch(pitch) && traced {
+                benilla_assets::trace::line(
+                    "ofx",
+                    &format!(
+                        "pitch {owner} effect {id} kit {} {pitch:.3} speed {speed:.2}",
+                        c.kit
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// Shut down the managers of units that are gone: their loops fade where they stood, cut loose
 /// before the despawn reaper would stop them.
 fn shut_down_gone(
-    managers: &mut EntityHashMap<UnitEffects>,
+    managers: &mut EntityHashMap<EffectManager>,
     seen: &EntityHashSet,
     out: &mut SoundOutput,
 ) {
@@ -573,11 +1015,12 @@ fn shut_down_gone(
     });
 }
 
-/// The channels looping `owner`'s object effects.
+/// The channels looping `owner`'s object effects; its one-shots carry their effect too, and are
+/// cut, not faded.
 fn loop_channels(out: &mut SoundOutput, owner: Entity) -> impl Iterator<Item = &mut ActiveChannel> {
     out.channels
         .iter_mut()
-        .filter(move |c| c.effect.is_some() && c.source() == Some(owner))
+        .filter(move |c| c.effect.is_some() && c.looping() && c.source() == Some(owner))
 }
 
 /// Fade `owner`'s loop of `effect` back in from wherever its fade stands (`0x6f6420`, `0x6f1fb0`);
@@ -632,62 +1075,86 @@ fn loop_fade(advanced: bool) -> ChannelFade {
     ChannelFade::from_silence(fade_in, LOOP_FADE_SECS)
 }
 
-#[allow(clippy::too_many_arguments)] // the play path's inputs, as `play_kit_ext` takes them
-fn play_cues(
-    cues: &[Cue],
-    entity: Entity,
-    pos: Vec3,
-    kits: &mut SoundKits,
-    assets: &WorldAssets,
-    out: &mut SoundOutput,
-    config: &SoundConfig,
+/// The play path's fixed inputs for a frame.
+struct Play<'a> {
+    assets: &'a WorldAssets,
+    config: &'a SoundConfig,
     listener: Vec3,
-) {
-    for &cue in cues {
-        let (kit, looped) = match cue {
-            Cue::Stop(kit) => {
-                stop_source_kit(out, entity, kit);
-                continue;
+    traced: bool,
+}
+
+impl Play<'_> {
+    /// Play `owner`'s cues: a one-shot and a new loop open at the effect's place, tagged with the
+    /// effect so [`follow_owners`] keeps them there.
+    fn cues(
+        &self,
+        cues: &[Cue],
+        owner: Entity,
+        kits: &mut SoundKits,
+        out: &mut SoundOutput,
+        frames: &EffectFrames,
+        cat: &ObjectEffectCatalog,
+    ) {
+        for &cue in cues {
+            if self.traced && !matches!(cue, Cue::Loop { .. }) {
+                benilla_assets::trace::line("ofx", &format!("{owner} {cue:?}"));
             }
-            Cue::Release { effect, kit } => {
-                release_loop(out, entity, effect, is_advanced(kits, kit));
-                continue;
-            }
-            Cue::Orphan => {
-                orphan_loops(out, entity);
-                continue;
-            }
-            Cue::OneShot(kit) => (kit, None),
-            Cue::Loop { effect, kit } => {
-                if fade_loop_in(out, entity, effect) {
+            let (effect, kit, looped) = match cue {
+                Cue::Stop(kit) => {
+                    stop_source_kit(out, owner, kit);
                     continue;
                 }
-                (kit, Some(effect))
+                Cue::Release { effect, kit } => {
+                    release_loop(out, owner, effect, is_advanced(kits, kit));
+                    continue;
+                }
+                Cue::Orphan => {
+                    orphan_loops(out, owner);
+                    continue;
+                }
+                Cue::OneShot { effect, kit } => (effect, kit, false),
+                Cue::Loop { effect, kit } => {
+                    if fade_loop_in(out, owner, effect) {
+                        continue;
+                    }
+                    (effect, kit, true)
+                }
+            };
+            // A kit absent from SoundEntries is silent, as the kit play returns on it.
+            if kits.catalog().get(kit).is_none() {
+                continue;
             }
-        };
-        // A kit absent from SoundEntries is silent, as the kit play returns on it.
-        if kits.catalog().get(kit).is_none() {
-            continue;
-        }
-        let extras = PlayExtras {
-            source: Some(entity),
-            force_loop: looped.is_some(),
-            fade: looped.map(|_| loop_fade(is_advanced(kits, kit))),
-            effect: looped,
-            ..default()
-        };
-        if let Err(e) = play_kit_ext(
-            kits,
-            assets,
-            out,
-            config,
-            listener,
-            KitRef::Id(kit),
-            Some(pos),
-            SoundCategory::Sfx,
-            extras,
-        ) {
-            warn!("object effect sound (kit {kit}): {e:#}");
+            let pos = cat.effect(effect).and_then(|e| frames.point(owner, e));
+            // A loop re-asks every frame until it opens: the once-a-second loop line covers it.
+            if self.traced && !looped {
+                benilla_assets::trace::line(
+                    "ofx",
+                    &format!(
+                        "play {owner} effect {effect} kit {kit} loop={looped} at {:.1?}",
+                        pos.map(bevy_to_wow)
+                    ),
+                );
+            }
+            let extras = PlayExtras {
+                source: Some(owner),
+                force_loop: looped,
+                fade: looped.then(|| loop_fade(is_advanced(kits, kit))),
+                effect: Some(effect),
+                ..default()
+            };
+            if let Err(e) = play_kit_ext(
+                kits,
+                self.assets,
+                out,
+                self.config,
+                self.listener,
+                KitRef::Id(kit),
+                pos,
+                SoundCategory::Sfx,
+                extras,
+            ) {
+                warn!("object effect sound (kit {kit}): {e:#}");
+            }
         }
     }
 }

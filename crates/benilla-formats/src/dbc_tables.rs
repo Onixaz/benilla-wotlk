@@ -169,6 +169,7 @@ tables! {
         "Package" => packages::schema(),
         "ObjectEffect" => object_effects::effect_schema(),
         "ObjectEffectGroup" => object_effects::group_schema(),
+        "ObjectEffectModifier" => object_effects::modifier_schema(),
         "ObjectEffectPackage" => object_effects::package_schema(),
         "ObjectEffectPackageElem" => object_effects::package_elem_schema(),
         "PageTextMaterial" => page_text_material::schema(),

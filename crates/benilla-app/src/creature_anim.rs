@@ -1208,6 +1208,12 @@ impl AnimDriver {
         (base, self.overlay.map(|o| o.id))
     }
 
+    /// The overlay's armed node, which the key bone plays over the base; the object effects'
+    /// animation feed reads the sequence it plays.
+    pub(crate) fn overlay_node(&self) -> Option<bevy::animation::graph::AnimationNodeIndex> {
+        self.overlay.map(|o| o.node)
+    }
+
     /// The base slot's playback rate, for the inspector.
     pub(crate) fn rate(&self) -> f32 {
         self.gait_rate
