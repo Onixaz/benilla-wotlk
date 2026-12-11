@@ -220,7 +220,9 @@ pub mod nameplate;
 pub(crate) mod quest_blob;
 mod quest_poi;
 mod quest_poi_frame;
-pub use nameplate::{PlateCast, PlateGeometry, PlateLevel, PlateState, PlateVisit};
+pub use nameplate::{
+    PlateCastSource, PlateCastSpell, PlateGeometry, PlateLevel, PlateState, PlateVisit,
+};
 mod macro_options;
 
 mod model;

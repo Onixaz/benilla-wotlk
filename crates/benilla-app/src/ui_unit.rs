@@ -967,10 +967,33 @@ pub(crate) fn world_entry(world: &mut World) {
 /// usable update's signals and `PLAYER_TARGET_CHANGED` with the `World` lent and no borrow held, so
 /// a listener's own select runs the whole setter nested and this tail's caller reads what it left.
 pub(crate) fn target_set_tail(world: &mut World) {
+    // The target the VM last heard, the clear's old guid (`0x524f2b` -> `0x5241b0`).
+    let old = world
+        .get_non_send_resource::<UiScript>()
+        .and_then(UiScript::target_signalled);
     let Ok(Some(usable)) = world.run_system_cached(target_tail_writes) else {
         return;
     };
+    // `target_tail_writes` answered, so the selection moved off `old`.
+    let new = world.resource::<Selection>().guid;
+    let cast = new.and_then(|g| {
+        world
+            .run_system_cached_with(crate::vplates::target_plate_cast, g)
+            .ok()
+            .flatten()
+    });
     crate::ui_script::safe_world::lend(world, |script| {
+        // The clear stops the old target's plate (`0x524278`) before `PLAYER_TARGET_CHANGED`.
+        if let Some(old) = old {
+            script.feed_nameplate_cast(old, None);
+        }
+        // Deviation: the new target's plate is fed here. 12340's feed (`0x524dc9`) runs while
+        // `[0xbd07b0]` still holds the old target (written at `0x524f38`), so its target test
+        // (`0x720e6d`) refuses it and the bar waits for the unit's next cast write; we show the
+        // cast the unit is running at once.
+        if let Some(new) = new {
+            script.feed_nameplate_cast(new, cast.as_ref());
+        }
         crate::ui_action::usable_cache::fire_into(script, usable);
         script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
     });

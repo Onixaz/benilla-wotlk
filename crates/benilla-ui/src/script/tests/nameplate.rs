@@ -1,7 +1,9 @@
 //! The nameplate ABI as plate addons read it, one idiom per test; the region positions are 12340's
 //! (`0x98f790`).
 
-use crate::script::{PlateCast, PlateGeometry, PlateState, PlateVisit, UiScript};
+use crate::script::{
+    PlateCastSource, PlateCastSpell, PlateGeometry, PlateState, PlateVisit, UiScript,
+};
 
 /// A VM with a `WorldFrame` to hang plates off, all [`UiScript::sync_nameplates`] requires.
 fn vm() -> UiScript {
@@ -524,24 +526,29 @@ fn the_elite_icon_is_written_by_a_bind_alone() {
     assert!(elite_shown(&mut s), "a fresh bind writes it");
 }
 
-fn bolt(value: f32, shielded: bool) -> PlateCast {
-    PlateCast {
-        shown: true,
-        min: 0.0,
-        max: 2.5,
-        value,
-        colour: [1.0, 0.7, 0.0, 1.0],
-        shielded,
-        icon: Some(r"Interface\Icons\Spell_Fire_FlameBolt".into()),
-        alpha: 1.0,
-        push: 1,
+const BOLT_ICON: &str = r"Interface\Icons\Spell_Fire_FlameBolt";
+
+/// A Fireball from `start_ms` to `end_ms` on the `GetTime` clock, shielded or not.
+fn bolt(start_ms: f64, end_ms: f64, shielded: bool) -> PlateCastSource {
+    PlateCastSource {
+        spell_id: 133,
+        channel: false,
+        start_ms,
+        end_ms,
+        not_interruptible: shielded,
+        spell: Some(PlateCastSpell {
+            icon: Some(BOLT_ICON.into()),
+        }),
     }
 }
 
-/// `cast` as the writer's `push`th push (`0x98f040`); a view that keeps its count is the
-/// per-frame step's (`0x98e9f0`).
-fn pushed(cast: PlateCast, push: u32) -> PlateCast {
-    PlateCast { push, ..cast }
+/// `state` as the player's target running `cast`: the one plate the feed writes (`0x720e6d`).
+fn targeted(state: &PlateState, cast: Option<PlateCastSource>) -> PlateState {
+    PlateState {
+        target: true,
+        cast,
+        ..state.clone()
+    }
 }
 
 /// The cast bar (`0x98f040`): shown with its value, the casting colour and the spell icon; its
@@ -551,9 +558,8 @@ fn pushed(cast: PlateCast, push: u32) -> PlateCast {
 #[test]
 fn the_cast_bar_shows_under_the_health_bar() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 30.0, 40.0);
-    wolf.cast = Some(bolt(1.0, false));
-    drive(&mut s, &[wolf]);
+    let wolf = targeted(&plate("Wolf", 30.0, 40.0), Some(bolt(0.0, 2_500.0, false)));
+    drive_at(&mut s, 1.0, &[wolf]);
     let got: (bool, f32, f32, f32, String) = s
         .eval(
             r#"
@@ -615,9 +621,8 @@ fn the_cast_bar_shows_under_the_health_bar() {
 #[test]
 fn the_shield_moves_the_bar_and_icon_and_the_stop_hides_all() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 30.0, 40.0);
-    wolf.cast = Some(bolt(1.0, true));
-    drive(&mut s, &[wolf.clone()]);
+    let mut wolf = targeted(&plate("Wolf", 30.0, 40.0), Some(bolt(0.0, 2_500.0, true)));
+    drive_at(&mut s, 1.0, std::slice::from_ref(&wolf));
     let got: Vec<f32> = s
         .eval::<Vec<f32>>(
             r#"
@@ -632,7 +637,7 @@ fn the_shield_moves_the_bar_and_icon_and_the_stop_hides_all() {
         .unwrap();
     assert_eq!(got, vec![0.0, 1.0, 348.0, 352.0, 368.0]);
     wolf.cast = None;
-    drive(&mut s, &[wolf]);
+    drive_at(&mut s, 1.0, &[wolf]);
     assert!(s
         .eval::<bool>(
             r#"
@@ -1032,8 +1037,8 @@ fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
 #[test]
 fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 20.0, 40.0);
-    drive(&mut s, &[wolf.clone()]);
+    let mut wolf = targeted(&plate("Wolf", 20.0, 40.0), None);
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
     s.run(
         r#"
         Seen = {}
@@ -1059,19 +1064,20 @@ fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
         s.eval::<String>("local t = table.concat(Seen, ',') Seen = {} return t")
             .unwrap()
     };
-    wolf.cast = Some(bolt(1.0, false));
-    drive(&mut s, &[wolf.clone()]);
+    // Every frame below is at the same clock: the step moves nothing.
+    wolf.cast = Some(bolt(1_000.0, 3_500.0, false));
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
     assert_eq!(
         seen(&s),
         "range 0-2.5 at 0 hidden,value 1 hidden,show 1 nil"
     );
     // A push over the same range: only the value's script.
-    wolf.cast = Some(pushed(bolt(1.5, false), 2));
-    drive(&mut s, &[wolf.clone()]);
+    wolf.cast = Some(bolt(500.0, 3_000.0, false));
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
     assert_eq!(seen(&s), "value 1.5 shown");
     // A push whose value is past the max: the writer returns ahead of both setters.
-    wolf.cast = Some(pushed(bolt(3.0, false), 3));
-    drive(&mut s, &[wolf.clone()]);
+    wolf.cast = Some(bolt(0.0, 1_000.0, false));
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
     assert_eq!(seen(&s), "");
     assert_eq!(
         s.eval::<f32>(
@@ -1081,7 +1087,7 @@ fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
         1.5
     );
     wolf.cast = None;
-    drive(&mut s, &[wolf.clone()]);
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
     assert_eq!(seen(&s), "range 0-0 at 1.5 shown,value 0 shown,hide 1nil1");
     let art: bool = s
         .eval(
@@ -1091,21 +1097,20 @@ fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
         .unwrap();
     assert!(art, "the art hides after the bar");
     // The stopped plate's next bind finds the cast bar at 0..0 and 0 already: no script.
-    drive(&mut s, &[]);
-    drive(&mut s, &[wolf]);
+    drive_at(&mut s, 2.0, &[]);
+    drive_at(&mut s, 2.0, &[wolf]);
     assert_eq!(seen(&s), "");
     assert!(s.take_errors().is_empty());
 }
 
-/// The per-frame step's hide pushes nothing (`0x98ee0c`): the bar keeps the range and the value it
-/// held and only its `OnHide` runs. The hide does nothing at all on a bar whose own shown flag is
-/// clear (`0x98e7e9`): a bar a script hid keeps its art.
+/// The fade's end is the step's bare hide (`0x98ebd4` -> `0x98ee0c`): the bar keeps the range and
+/// the value it held and only its `OnHide` runs. The hide does nothing at all on a bar whose own
+/// shown flag is clear (`0x98e7e9`): a bar a script hid keeps its art through the stop.
 #[test]
 fn a_cast_bars_bare_hide_keeps_its_range_and_a_hidden_bars_art() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 20.0, 40.0);
-    wolf.cast = Some(bolt(1.0, false));
-    drive(&mut s, &[wolf.clone()]);
+    let mut wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_500.0, false)));
+    drive_at(&mut s, 1.0, std::slice::from_ref(&wolf));
     s.run(
         r#"
         Seen = {}
@@ -1128,37 +1133,31 @@ fn a_cast_bars_bare_hide_keeps_its_range_and_a_hidden_bars_art() {
         )
         .unwrap()
     };
-    let faded = PlateCast {
-        shown: false,
-        ..bolt(1.0, false)
-    };
-    wolf.cast = Some(faded.clone());
-    drive(&mut s, &[wolf.clone()]);
-    assert_eq!(read(&s), "hide|0-2.5 1|nilnil");
-    // A script hides the shown bar itself: the engine's hide then leaves the art alone.
-    wolf.cast = Some(pushed(bolt(1.5, false), 2));
-    drive(&mut s, &[wolf.clone()]);
+    // The cast runs out: its value at the max, the fade started.
+    drive_at(&mut s, 3.0, std::slice::from_ref(&wolf));
+    assert_eq!(read(&s), "value|0-2.5 2.5|11");
+    drive_at(&mut s, 4.0, std::slice::from_ref(&wolf));
+    assert_eq!(read(&s), "hide|0-2.5 2.5|nilnil");
+    // A script hides the shown bar itself: the stop's hide then leaves the art alone.
+    wolf.cast = Some(bolt(3_500.0, 6_000.0, false));
+    drive_at(&mut s, 4.0, std::slice::from_ref(&wolf));
     s.run("local _, bar = WorldFrame:GetChildren():GetChildren() bar:Hide() Seen = {}")
         .unwrap();
-    wolf.cast = Some(PlateCast {
-        value: 1.5,
-        push: 2,
-        ..faded
-    });
-    drive(&mut s, &[wolf]);
-    assert_eq!(read(&s), "|0-2.5 1.5|11");
+    wolf.cast = None;
+    drive_at(&mut s, 4.0, &[wolf]);
+    assert_eq!(read(&s), "range,value|0-0 0|11");
     assert!(s.take_errors().is_empty());
 }
 
 /// Only the writer shows the cast bar (`0x98f305`): the per-frame step sets the value alone
-/// (`0x98edfe`), tints and fades, and hides (`0x98ee0c`). So a bar a script hid mid-cast takes the
-/// step's values hidden, with no `OnShow`, and comes back with the next push.
+/// (`0x98edfe`) against the bar's own range (`0x98ed14`, `0x98ed88`), tints and fades, and hides
+/// (`0x98ee0c`). So a bar a script hid mid-cast takes the step's values hidden, with no `OnShow`,
+/// and comes back with the next push.
 #[test]
 fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 20.0, 40.0);
-    wolf.cast = Some(bolt(1.0, false));
-    drive(&mut s, &[wolf.clone()]);
+    let mut wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_500.0, false)));
+    drive_at(&mut s, 1.0, std::slice::from_ref(&wolf));
     s.run(
         r#"
         Seen = {}
@@ -1167,7 +1166,7 @@ fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
         local _, bar = p:GetChildren()
         bar:Hide()
         border:SetVertexColor(0.2, 0.4, 0.6)
-        bar:SetMinMaxValues(0, 5)
+        bar:SetMinMaxValues(0, 2)
         bar:SetScript("OnShow", function() Seen[#Seen + 1] = "show" end)
         bar:SetScript("OnMinMaxChanged", function(_, lo, hi) Seen[#Seen + 1] = "range " .. hi end)
         bar:SetScript("OnValueChanged", function(_, v) Seen[#Seen + 1] = "value " .. v end)
@@ -1187,20 +1186,17 @@ fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
         .unwrap()
     };
     // The step moves the value: its script, the range a script set left alone, no show.
-    wolf.cast = Some(bolt(1.5, false));
-    drive(&mut s, &[wolf.clone()]);
+    drive_at(&mut s, 1.5, std::slice::from_ref(&wolf));
     assert_eq!(read(&s), "value 1.5|nil|0.2 0.4 0.6 1.0");
-    // The fade scales the art's alpha only (`0x98ec17`).
-    wolf.cast = Some(PlateCast {
-        colour: [0.0, 1.0, 0.0, 0.5],
-        alpha: 0.5,
-        ..bolt(1.5, false)
-    });
-    drive(&mut s, &[wolf.clone()]);
+    // It runs out at the script's max, 2, not the pushed 2.5.
+    drive_at(&mut s, 2.5, std::slice::from_ref(&wolf));
+    assert_eq!(read(&s), "value 2|nil|0.2 0.4 0.6 1.0");
+    // The fade scales the art's alpha (`0x98ec17`).
+    drive_at(&mut s, 3.0, std::slice::from_ref(&wolf));
     assert_eq!(read(&s), "|nil|0.2 0.4 0.6 0.5");
     // The next push writes the range and shows the bar again.
-    wolf.cast = Some(pushed(bolt(0.5, false), 2));
-    drive(&mut s, &[wolf]);
+    wolf.cast = Some(bolt(2_500.0, 5_000.0, false));
+    drive_at(&mut s, 3.0, &[wolf]);
     assert_eq!(read(&s), "range 2.5,value 0.5,show|1|1.0 1.0 1.0 1.0");
     assert!(s.take_errors().is_empty());
 }
@@ -1212,18 +1208,17 @@ fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
 #[test]
 fn a_shown_push_seats_the_cast_bar_whatever_the_plate_last_held() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 20.0, 40.0);
-    wolf.cast = Some(bolt(1.0, true));
-    drive(&mut s, &[wolf]);
-    drive(&mut s, &[]);
-    let mut bear = plate("Bear", 7.0, 40.0);
-    bear.cast = Some(PlateCast {
-        shown: false,
-        ..bolt(1.0, false)
-    });
-    drive(&mut s, &[bear.clone()]);
-    bear.cast = Some(pushed(bolt(1.0, false), 2));
-    drive(&mut s, &[bear]);
+    let wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_500.0, true)));
+    drive_at(&mut s, 1.0, &[wolf]);
+    drive_at(&mut s, 1.0, &[]);
+    let trade = PlateCastSource {
+        spell: None,
+        ..bolt(0.0, 2_500.0, false)
+    };
+    let mut bear = targeted(&plate("Bear", 7.0, 40.0), Some(trade));
+    drive_at(&mut s, 1.0, std::slice::from_ref(&bear));
+    bear.cast = Some(bolt(500.0, 3_000.0, false));
+    drive_at(&mut s, 1.0, &[bear]);
     let got: Vec<f32> = s
         .eval::<Vec<f32>>(
             r#"
@@ -1246,13 +1241,12 @@ fn a_shown_push_seats_the_cast_bar_whatever_the_plate_last_held() {
 /// Every bind resets the cast bar inside the plate's initialise, the range to 0..0 (`0x98f648`)
 /// and the value to 0 (`0x98f661`), between the health bar's load and the name's text: a pooled
 /// plate that last held a cast fires the cast bar's scripts while it still reads the previous
-/// unit's name, and an idle plate's cast bar answers 0, 0.
+/// unit's name, and its cast bar answers 0, 0 and 0.
 #[test]
 fn a_bind_resets_the_cast_bar_ahead_of_the_new_units_name() {
     let mut s = vm();
-    let mut wolf = plate("Wolf", 20.0, 40.0);
-    wolf.cast = Some(bolt(1.0, false));
-    drive(&mut s, &[wolf]);
+    let wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_500.0, false)));
+    drive_at(&mut s, 1.0, &[wolf]);
     s.run(
         r#"
         Seen = {}
@@ -1268,21 +1262,205 @@ fn a_bind_resets_the_cast_bar_ahead_of_the_new_units_name() {
     "#,
     )
     .unwrap();
-    drive(&mut s, &[]);
-    drive(&mut s, &[plate("Bear", 7.0, 40.0)]);
+    drive_at(&mut s, 1.0, &[]);
+    drive_at(&mut s, 1.0, &[plate("Bear", 7.0, 40.0)]);
     assert_eq!(
         s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
         "health,range 0-0 at 1 Wolf,value 0 Wolf,show Bear"
     );
-    let got: (f32, f32, f32, bool) = s
+    let got: (f32, f32, f32) = s
         .eval(
             r#"local _, bar = WorldFrame:GetChildren():GetChildren()
             local lo, hi = bar:GetMinMaxValues()
-            return lo, hi, bar:GetValue(), bar:IsShown() == nil"#,
+            return lo, hi, bar:GetValue()"#,
         )
         .unwrap();
-    assert_eq!(got, (0.0, 0.0, 0.0, true));
+    assert_eq!(got, (0.0, 0.0, 0.0));
     assert!(s.take_errors().is_empty());
+}
+
+/// The cast run lives on the plate (`[plate+0x2f4]`, `+0x2fc`): the release only hides the plate
+/// (`0x725870`), the initialise resets range, value and colour alone (`0x98f648`-`0x98f69c`) and
+/// the bind's feed writes no plate but the target's (`0x725755` -> `0x720e6d`). So a plate released
+/// mid-cast and bound to a unit that is not the target keeps its bar shown, steps it past the
+/// reset's 0..0 into the green fade (`0x98ed88`-`0x98ede1`) and runs its own `OnHide` only when
+/// that fade ends (`0x98ebd4` -> `0x98ee0c`).
+#[test]
+fn a_released_plate_runs_its_cast_on_under_a_non_target() {
+    let mut s = vm();
+    let wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_500.0, false)));
+    drive_at(&mut s, 1.0, &[wolf]);
+    s.run(
+        r#"
+        Seen = {}
+        local _, bar = WorldFrame:GetChildren():GetChildren()
+        bar:SetScript("OnHide", function() Seen[#Seen + 1] = "hide" end)
+    "#,
+    )
+    .unwrap();
+    let read = |s: &UiScript| {
+        s.eval::<String>(
+            r#"local _, bar = WorldFrame:GetChildren():GetChildren()
+            local r, g, b = bar:GetStatusBarColor()
+            local t = table.concat(Seen, ',') Seen = {}
+            return t .. "|" .. tostring(bar:IsShown()) .. "|"
+                .. string.format("%.1f %.1f %.1f", r, g, b)"#,
+        )
+        .unwrap()
+    };
+    // The release hides the plate and so the bar under it; the bar's own shown flag stands.
+    drive_at(&mut s, 1.2, &[]);
+    assert_eq!(read(&s), "hide|1|1.0 0.7 0.0");
+    let bear = plate("Bear", 7.0, 40.0);
+    drive_at(&mut s, 1.5, std::slice::from_ref(&bear));
+    assert_eq!(
+        read(&s),
+        "|1|0.0 1.0 0.0",
+        "shown, run out over 0..0: green"
+    );
+    drive_at(&mut s, 2.0, std::slice::from_ref(&bear));
+    assert_eq!(read(&s), "|1|0.0 1.0 0.0", "half way through the fade");
+    drive_at(&mut s, 2.5, std::slice::from_ref(&bear));
+    assert_eq!(read(&s), "hide|nil|0.0 1.0 0.0", "the fade ran out");
+    assert!(s.take_errors().is_empty());
+}
+
+/// The feed writes the target's plate alone (`0x720e6d`-`0x720e82`): a plate whose unit is not the
+/// target runs no cast-bar script whatever its unit or the target casts, and its bar steps on as
+/// it stood.
+#[test]
+fn a_non_target_plate_runs_no_cast_bar_script_on_the_targets_cast_changes() {
+    let mut s = vm();
+    let mut wolf = targeted(&plate("Wolf", 20.0, 40.0), None);
+    let mut bear = plate("Bear", 7.0, 40.0);
+    drive_at(&mut s, 1.0, &[wolf.clone(), bear.clone()]);
+    s.run(
+        r#"
+        Seen = {}
+        local _, p = WorldFrame:GetChildren()
+        local _, bar = p:GetChildren()
+        for _, script in ipairs({ "OnMinMaxChanged", "OnValueChanged", "OnShow", "OnHide" }) do
+            bar:SetScript(script, function() Seen[#Seen + 1] = script end)
+        end
+    "#,
+    )
+    .unwrap();
+    // The bear's own cast in its state is not read: it is not the target.
+    bear.cast = Some(bolt(0.0, 2_500.0, false));
+    for (t, cast) in [
+        (1.0, Some(bolt(0.0, 2_500.0, false))),
+        (1.5, Some(bolt(1_000.0, 4_000.0, true))),
+        (2.0, None),
+    ] {
+        wolf.cast = cast;
+        drive_at(&mut s, t, &[wolf.clone(), bear.clone()]);
+    }
+    s.feed_nameplate_cast(wolf.key, Some(&bolt(1_500.0, 3_000.0, false)));
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        ""
+    );
+    assert!(s.take_errors().is_empty());
+}
+
+/// The stop (`0x715b20` -> `0x715b40`), as the target change runs it on the old target's plate
+/// (`0x524278`): the range and the value to 0 and the bar hidden at once, its `OnHide` in the call;
+/// a unit holding no plate writes nothing (`0x715b26`).
+#[test]
+fn the_stop_zeroes_and_hides_the_plates_bar() {
+    let mut s = vm();
+    let wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_500.0, false)));
+    drive_at(&mut s, 1.0, std::slice::from_ref(&wolf));
+    s.run(
+        r#"
+        Seen = {}
+        local _, bar = WorldFrame:GetChildren():GetChildren()
+        bar:SetScript("OnHide", function()
+            local lo, hi = bar:GetMinMaxValues()
+            Seen[#Seen + 1] = "hide " .. lo .. "-" .. hi .. " " .. bar:GetValue()
+        end)
+    "#,
+    )
+    .unwrap();
+    s.feed_nameplate_cast(plate("Bear", 1.0, 1.0).key, None);
+    s.feed_nameplate_cast(wolf.key, None);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "hide 0-0 0"
+    );
+}
+
+/// The feed's values are unsigned ms differences (`0x720eb2`-`0x720eb4`, `0x720f23`-`0x720f25`): a
+/// cast pushed ahead of its start or a channel past its end is a value past the max, which the
+/// setter refuses (`0x98f057`); a channel drains from its time left and a cast pushed at its very
+/// end starts the fade in red (`0x98f1c9`).
+#[test]
+fn the_feed_values_a_cast_and_a_channel_by_the_clock() {
+    let mut s = vm();
+    let read = |s: &UiScript| {
+        s.eval::<String>(
+            r#"local _, bar = WorldFrame:GetChildren():GetChildren()
+            local lo, hi = bar:GetMinMaxValues()
+            local r, g, b = bar:GetStatusBarColor()
+            return lo .. "-" .. hi .. " " .. bar:GetValue() .. " " .. tostring(bar:IsShown())
+                .. string.format(" %.1f %.1f %.1f", r, g, b)"#,
+        )
+        .unwrap()
+    };
+    let early = targeted(
+        &plate("Wolf", 20.0, 40.0),
+        Some(bolt(2_000.0, 4_000.0, false)),
+    );
+    drive_at(&mut s, 1.0, &[early]);
+    assert_eq!(
+        read(&s),
+        "0-0 0 nil 0.7 0.0 1.0",
+        "ahead of its start: the reset stands"
+    );
+    let drain = PlateCastSource {
+        channel: true,
+        ..bolt(0.0, 5_000.0, false)
+    };
+    let mut wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(drain.clone()));
+    drive_at(&mut s, 1.0, std::slice::from_ref(&wolf));
+    assert_eq!(read(&s), "0-5 4 1 1.0 0.7 0.0");
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
+    assert_eq!(read(&s), "0-5 3 1 1.0 0.7 0.0", "drains");
+    wolf.cast = Some(PlateCastSource {
+        end_ms: 1_000.0,
+        ..drain
+    });
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
+    assert_eq!(read(&s), "0-5 3 1 1.0 0.7 0.0", "past its end: no write");
+    wolf.cast = Some(bolt(0.0, 2_000.0, false));
+    drive_at(&mut s, 2.0, &[wolf]);
+    assert_eq!(read(&s), "0-2 2 1 1.0 0.0 0.0", "at its end: red");
+}
+
+/// `showVKeyCastbar` "0" hides every plate's bar at the step and drops the run (`0x98eb5d`-
+/// `0x98eb67` -> `0x98e7e0`), so turning it back on mid-cast shows nothing until the next push.
+#[test]
+fn the_cast_bar_cvar_hides_the_bar_and_drops_the_run() {
+    let mut s = vm();
+    s.register_cvars([("showVKeyCastbar", "1")]);
+    let shown = |s: &UiScript| {
+        s.eval::<bool>(
+            "local _, bar = WorldFrame:GetChildren():GetChildren() return bar:IsShown() == 1",
+        )
+        .unwrap()
+    };
+    let mut wolf = targeted(&plate("Wolf", 20.0, 40.0), Some(bolt(0.0, 2_000.0, false)));
+    drive_at(&mut s, 0.5, std::slice::from_ref(&wolf));
+    assert!(shown(&s));
+    s.set_cvar_host("showVKeyCastbar", "0");
+    drive_at(&mut s, 0.6, std::slice::from_ref(&wolf));
+    assert!(!shown(&s));
+    s.set_cvar_host("showVKeyCastbar", "1");
+    drive_at(&mut s, 0.7, std::slice::from_ref(&wolf));
+    assert!(!shown(&s), "no push since, nothing to show");
+    wolf.cast = Some(bolt(0.0, 3_000.0, false));
+    drive_at(&mut s, 0.8, &[wolf]);
+    assert!(shown(&s), "a pushback re-pushes");
 }
 
 /// One walk binds and releases (`0x4d4b64`-`0x4d4b92`): a unit ahead in it shows its plate before a

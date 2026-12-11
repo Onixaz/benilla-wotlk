@@ -37,11 +37,10 @@ use benilla_world::view::WorldCamera;
 
 /// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
 pub(crate) mod border;
-/// The plate cast bar's state.
+/// The target's cast as the plate feed reads it.
 mod cast_bar;
 
 pub(crate) use cast_bar::CastSource;
-use cast_bar::PlateCastBar;
 
 /// The plate CVars as the gate reads them: `nameplateShowEnemies`/`Friends` (`[0xbd09b8]`,
 /// `[0xbd09c8]`), which the V keys' stock bodies write (`Bindings.xml:544-573`), the six owned-unit
@@ -57,8 +56,6 @@ pub(crate) struct VPlateMode {
     pub(crate) guardians: [bool; 2],
     pub(crate) totems: [bool; 2],
     pub(crate) allow_overlap: bool,
-    /// `showVKeyCastbar` (`[0xbd0934]`), the Combat panel's row: the target plate's cast bar.
-    pub(crate) cast_bar: bool,
 }
 
 impl Default for VPlateMode {
@@ -72,7 +69,6 @@ impl Default for VPlateMode {
             guardians: [true; 2],
             totems: [true; 2],
             allow_overlap: true,
-            cast_bar: true,
         }
     }
 }
@@ -407,7 +403,6 @@ pub(crate) fn read_plate_cvars(
             on("nameplateShowFriendlyTotems"),
         ],
         allow_overlap: on("nameplateAllowOverlap"),
-        cast_bar: on("showVKeyCastbar"),
     };
     if *mode != now {
         info!(
@@ -459,14 +454,31 @@ pub(crate) struct PlateWorld<'w, 's> {
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
 }
 
-/// The plate cast bar's inputs: the units' casts, the spell rows, and each plate's bar with the
-/// `GetTime` stamp of the last frame, keyed as the plates are.
+/// The plate feed's inputs (`0x720e50`): the units' casts, the interrupt schools for the shield
+/// and the spell rows. The bars themselves are the widget layer's, each kept on its plate.
 #[derive(SystemParam)]
-pub(crate) struct PlateCasts<'w, 's> {
+pub(crate) struct PlateCasts<'w> {
     units: Option<Res<'w, crate::ui_cast::UnitCasts>>,
     schools: Option<Res<'w, crate::ui_cast::InterruptSchools>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
-    bars: Local<'s, (std::collections::HashMap<u64, PlateCastBar>, Option<f64>)>,
+}
+
+impl PlateCasts<'_> {
+    /// `guid`'s cast as the feed reads it, `None` the stop's.
+    pub(crate) fn source(&self, guid: u64) -> Option<benilla_ui::script::PlateCastSource> {
+        let schools = self.schools.as_deref().copied().unwrap_or_default();
+        let source = self.units.as_deref()?.plate_source(guid, schools)?;
+        let spells = self.spells.as_deref();
+        Some(source.for_plate(|id| spells?.catalog.get(id)))
+    }
+}
+
+/// The target edge's feed of the new target's plate: its cast as [`PlateCasts::source`] reads it.
+pub(crate) fn target_plate_cast(
+    In(guid): In<u64>,
+    casts: PlateCasts,
+) -> Option<benilla_ui::script::PlateCastSource> {
+    casts.source(guid)
 }
 
 /// The plate driver's inputs, read up front and dropped before the sync runs the plates' handlers.
@@ -488,7 +500,7 @@ pub(crate) struct PlateDrive<'w, 's> {
     // Claim bucket 0, the plates', rebuilt every frame; combat text owns bucket 1.
     bucket: Local<'s, crate::smart_rect::SmartBucket>,
     group: Res<'w, crate::ui_party::GroupState>,
-    casts: PlateCasts<'w, 's>,
+    casts: PlateCasts<'w>,
     // The held threat lists, for the flash; absent in a run without the threat plugin.
     threat: Option<Res<'w, crate::ui_threat::Threat>>,
 }
@@ -587,7 +599,7 @@ fn gate_plates(
         anchor_q,
         mut bucket,
         group,
-        mut casts,
+        casts,
         threat,
     } = p;
     plates.0.clear();
@@ -595,13 +607,11 @@ fn gate_plates(
     // Every early return retires the plates first, or the widgets stay on screen; the reference
     // hides each live plate and returns it to the pool.
     if !mode.enemies && !mode.friends {
-        casts.bars.0.clear();
         return refuse_all(&world, script.as_deref(), walk);
     }
     let (Ok((cam, cam_pose)), Ok((self_guid, self_tf, self_store))) =
         (world.camera.single(), world.self_q.single())
     else {
-        casts.bars.0.clear();
         return refuse_all(&world, script.as_deref(), walk);
     };
     let Some(script) = script else {
@@ -609,18 +619,12 @@ fn gate_plates(
     };
     // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
     if !script.world_ui_visible() {
-        casts.bars.0.clear();
         return refuse_all(&world, Some(&*script), walk);
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
     let Some(viewport) = cam.logical_viewport_size() else {
-        casts.bars.0.clear();
         return refuse_all(&world, Some(&*script), walk);
     };
-    // The cast bars step by the `GetTime` clock their casts are stamped on.
-    let now = script.now();
-    let dt = casts.bars.1.map_or(0.0, |t| (now - t).max(0.0) as f32);
-    casts.bars.1 = Some(now);
     let basis = plate_basis(viewport);
     let gx = |v: f32| gx_px(v, basis);
     let window = world.window.single().ok();
@@ -850,18 +854,9 @@ fn gate_plates(
         //
         // The raid-target index is 1-based here, 0-based for the atlas cell.
         let mark = group.raid_target_index(guid.0);
-        // Only the target's plate is fed a cast (`0x720e50`); any other plate reads the stop.
-        let source = targeted
-            .then(|| {
-                let schools = casts.schools.as_deref().copied().unwrap_or_default();
-                casts.units.as_deref()?.plate_source(guid.0, schools)
-            })
-            .flatten();
-        let spells = casts.spells.as_deref();
-        let bar = casts.bars.0.entry(guid.0).or_default();
-        bar.feed(source, now * 1000.0, |id| spells?.catalog.get(id));
-        bar.tick(dt, mode.cast_bar);
-        let cast = bar.view();
+        // The feed writes the target's plate alone (`0x720e6d`); every other plate's bar runs
+        // on as its plate holds it.
+        let cast = targeted.then(|| casts.source(guid.0)).flatten();
         let x_units = (plate.min.x + plate.max.x) * 0.5 / seam;
         let y_units = (viewport.y - plate.min.y) / seam;
         let record = store
@@ -902,12 +897,6 @@ fn gate_plates(
                 .map_or(0, |t| t.status(guid.0, self_guid.0)),
         });
     }
-    // A plate gone takes its cast bar with it, as the reference's plate does.
-    casts
-        .bars
-        .0
-        .retain(|key, _| states.iter().any(|s| s.key == *key));
-
     // The widget layer rewrites the static anchors only when this moves, so an addon's own
     // re-anchoring survives between resizes.
     PlateStep::Sync(PlateGeometry {
@@ -975,6 +964,11 @@ pub(crate) mod test_plate {
 
     /// A `WorldFrame` and one plate on `key`'s unit, through the walk the app drives.
     pub(crate) fn bind(script: &mut UiScript, key: u64) {
+        bind_all(script, &[key]);
+    }
+
+    /// A `WorldFrame` and a plate on each of `keys`' units, in pool order, none the target's.
+    pub(crate) fn bind_all(script: &mut UiScript, keys: &[u64]) {
         script.set_screen_size(1024.0, 768.0);
         script
             .run(
@@ -1007,7 +1001,7 @@ pub(crate) mod test_plate {
             level_height: 11.0,
             shadow_offset: 1.0,
         };
-        let state = PlateState {
+        let state = |key| PlateState {
             key,
             top_centre: (500.0, 400.0),
             health: 1.0,
@@ -1026,11 +1020,14 @@ pub(crate) mod test_plate {
             cast: None,
             threat: 0,
         };
-        let walk = [PlateVisit {
-            key,
-            state: Some(0),
-        }];
-        script.sync_nameplates(geometry, &walk, &[state]);
+        let states: Vec<PlateState> = keys.iter().map(|&k| state(k)).collect();
+        let walk: Vec<PlateVisit> = (0..keys.len() as u32)
+            .map(|i| PlateVisit {
+                key: keys[i as usize],
+                state: Some(i),
+            })
+            .collect();
+        script.sync_nameplates(geometry, &walk, &states);
     }
 
     /// Whether the plate's name is red, the damage feedback's colour (`0x98e5b0`).
@@ -1047,6 +1044,91 @@ pub(crate) mod test_plate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The target edge ahead of `PLAYER_TARGET_CHANGED` (`0x524f54`): the clear stops the old
+    /// target's plate (`0x524f2b` -> `0x524278`), its bar zeroed and hidden in the call, then the
+    /// new target's plate takes the unit's running cast (a deviation from the refused feed at
+    /// `0x524dc9`, see `target_set_tail`).
+    #[test]
+    fn a_target_change_stops_the_old_plate_and_feeds_the_new_before_the_event() {
+        use benilla_ui::script::{PlateCastSource, PlateCastSpell, UiScript};
+        const OLD: u64 = 0xF130_0000_0000_0001;
+        const NEW: u64 = 0xF130_0000_0000_0002;
+        let mut script = UiScript::new().unwrap();
+        test_plate::bind_all(&mut script, &[OLD, NEW]);
+        script.set_target_signalled(Some(OLD));
+        let bolt = PlateCastSource {
+            spell_id: 133,
+            channel: false,
+            start_ms: 0.0,
+            end_ms: 2_500.0,
+            not_interruptible: false,
+            spell: Some(PlateCastSpell { icon: None }),
+        };
+        script.feed_nameplate_cast(OLD, Some(&bolt));
+        script
+            .run(
+                r#"
+                Seen = {}
+                for i, p in ipairs({ WorldFrame:GetChildren() }) do
+                    local who = i == 1 and "old" or "new"
+                    local _, bar = p:GetChildren()
+                    bar:SetScript("OnShow", function() Seen[#Seen + 1] = who .. " show" end)
+                    bar:SetScript("OnHide", function()
+                        local lo, hi = bar:GetMinMaxValues()
+                        Seen[#Seen + 1] = who .. " hide " .. lo .. "-" .. hi .. " " .. bar:GetValue()
+                    end)
+                end
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("PLAYER_TARGET_CHANGED")
+                f:SetScript("OnEvent", function(_, e) Seen[#Seen + 1] = e end)
+            "#,
+            )
+            .unwrap();
+        let mut world = World::new();
+        world.insert_non_send_resource(script);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<NameCache>();
+        world.init_resource::<Reputations>();
+        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::ui_guild::GuildCache>();
+        let mut casts = crate::ui_cast::UnitCasts::default();
+        casts.run_for_test(NEW, 133);
+        world.insert_resource(casts);
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(133, benilla_formats::SpellDisplay::default())]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        world.insert_resource(Selection {
+            guid: Some(NEW),
+            ..Default::default()
+        });
+        crate::ui_unit::target_set_tail(&mut world);
+        let script = world.non_send_resource::<UiScript>().share();
+        assert_eq!(
+            script
+                .eval::<String>("return table.concat(Seen, ',')")
+                .unwrap(),
+            "old hide 0-0 0,new show,PLAYER_TARGET_CHANGED"
+        );
+        // The clear (`0x524c30` -> `0x5241b0`) stops the target's plate ahead of its event.
+        script.run("Seen = {}").unwrap();
+        *world.resource_mut::<Selection>() = Selection::default();
+        crate::ui_unit::target_set_tail(&mut world);
+        let script = world.non_send_resource::<UiScript>();
+        assert_eq!(
+            script
+                .eval::<String>("return table.concat(Seen, ',')")
+                .unwrap(),
+            "new hide 0-0 0,PLAYER_TARGET_CHANGED"
+        );
+        assert!(script.errors().is_empty(), "{:?}", script.errors());
+    }
 
     /// The con colour at level 30 (grayband[6] = 7: green down to 23, gray at 22) and the low edge.
     #[test]
