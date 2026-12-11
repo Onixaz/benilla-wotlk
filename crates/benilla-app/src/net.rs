@@ -37,10 +37,7 @@ pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
 
 pub(crate) use io::LoginRequest;
-use motion::{
-    drain_pending_moves, extrapolate_remote_units, ground_clamp_creatures, mark_swimming_creatures,
-    sample_splines,
-};
+use motion::{ground_clamp_creatures, mark_swimming_creatures, move_remote_units, sample_splines};
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
@@ -155,9 +152,8 @@ impl Plugin for NetPlugin {
                     // After the raw spline Z: re-ground walkers (the client discards a ground
                     // spline's Z); a swimmer keeps its wire Z.
                     ground_clamp_creatures,
-                    // Due relays fire before the extrapolator advances the fresh state.
-                    drain_pending_moves,
-                    extrapolate_remote_units,
+                    // Other players through the frame's update, taking their relayed statuses.
+                    move_remote_units,
                     // A finished walk's final facing becomes the pump's raw goal.
                     apply_walk_end_facing,
                     // After the movers, so a turn reads the goal's position this frame.

@@ -1,7 +1,7 @@
 //! Per-frame motion for streamed units between server packets. A [`Spline`] is a server path
 //! sampled at constant speed, from `SMSG_MONSTER_MOVE` or joined mid-path from a create block;
-//! [`RemoteMotion`] is another player's flag-driven dead-reckoning, snapped to each new packet,
-//! with a jump played out locally under gravity. Poses live in raw WoW space on the components;
+//! [`RemoteBody`] is another player's movement block, moved by 12340's movement layer between its
+//! relayed statuses. Poses live in raw WoW space on the components;
 //! the `Transform` is derived from them and keeps the renderer's baked scale.
 
 use benilla_assets::coords::{wow_rotation_to_bevy, wow_to_bevy};
@@ -26,9 +26,9 @@ pub(crate) use modes::ROOT_APPLY_WIPE;
 pub(crate) use modes::{standing_bits, SwimFlyTransition, UnitMoveModes};
 pub(crate) use relay::{PendingMove, RelayMove};
 pub(crate) use remote::jump_seed;
-pub(crate) use remote::RemoteMotion;
-pub(in crate::net) use remote::{apply_move, arrival_snap, trace_relay, RelayOutcome};
-pub(super) use remote::{drain_pending_moves, extrapolate_remote_units};
+pub(super) use remote::move_remote_units;
+pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
+pub(crate) use remote::{RemoteBody, RemoteMotion};
 pub(super) use spline::{
     create_spline, ground_clamp_creatures, mark_swimming_creatures, monster_move_spline,
     sample_splines, trace_create_spline, trace_move_snap,

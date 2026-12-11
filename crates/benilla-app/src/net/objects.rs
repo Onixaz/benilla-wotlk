@@ -114,7 +114,6 @@ pub(crate) struct Scene<'w, 's> {
     signals: NonSendMut<'w, crate::ui_script::live::UniqueSignals>,
     /// The current target, whose aura state the usable update watches (`0x716810`).
     selection: Option<Res<'w, crate::target::Selection>>,
-    hard_landings: MessageWriter<'w, crate::creature_anim::HardLanding>,
     go_custom_anims: MessageWriter<'w, crate::go_anim::GoCustomAnim>,
     go_resets: MessageWriter<'w, crate::go_anim::GoResetState>,
     names: Res<'w, NameCache>,
@@ -520,7 +519,11 @@ fn apply_mover(
 ) {
     commands
         .entity(e)
-        .remove::<(RemoteMotion, super::motion::FlightRest)>()
+        .remove::<(
+            RemoteMotion,
+            super::motion::RemoteBody,
+            super::motion::FlightRest,
+        )>()
         .insert(UnitSpeeds(speeds));
     seed_unit_word(e, mover, init_tier, commands);
     match unit_rider(kind, transport) {
@@ -899,7 +902,6 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &sc.self_guid,
             &mut sc.remote,
             &mut sc.transforms,
-            &mut sc.hard_landings,
             &mut sc.self_moves,
         );
     }
@@ -1405,9 +1407,9 @@ fn item_create(
     None
 }
 
-/// A relayed `MSG_MOVE_*`. The reference schedules a remote's apply: the mover's replay chain gives
-/// the packet a fire-time, a due move applies now and a later one queues for `drain_pending_moves`,
-/// with dead-reckoning in between. `WOW_REMOTE_SNAP=1` applies at arrival.
+/// A relayed `MSG_MOVE_*`. The mover's replay chain gives the packet a fire-time and the move
+/// waits in the unit's queue for the movement update, which takes it at that time
+/// (`move_remote_units`); the unit's first move places it at once.
 fn unit_move(
     guid: u64,
     mv: crate::net::motion::RelayMove,
@@ -1417,10 +1419,9 @@ fn unit_move(
     self_guid: &SelfGuid,
     remote_motion: &mut Query<&mut RemoteMotion>,
     transforms: &mut Query<&mut Transform>,
-    landings: &mut MessageWriter<crate::creature_anim::HardLanding>,
     self_moves: &mut MessageWriter<crate::net::SelfMoveMessage>,
 ) {
-    use crate::net::motion::{apply_move, arrival_snap, trace_relay, PendingMove, RelayOutcome};
+    use crate::net::motion::{apply_move, trace_relay, PendingMove, RelayOutcome, RemoteBody};
     // Our own guid: the server writing our pose (`SetAsServerSide`, `ctime = 0`), which the
     // reference applies with no mover gate; it goes to `player::wire_in`.
     if self_guid.0 == Some(guid) {
@@ -1455,65 +1456,52 @@ fn unit_move(
         );
         return;
     };
+    // A relayed status drops the unit's spline only without spline-enabled (`0x6eda60`).
+    if !mv
+        .flags
+        .intersects(crate::creature_anim::move_flags::SPLINE_ENABLED)
     {
-        // The server's pose supersedes a stale spline.
         commands.entity(e).remove::<Spline>();
-        if let Ok(mut rm) = remote_motion.get_mut(e) {
-            // The chain reads the state before this move applies, as the reference times the
-            // packet off the live `[esi+0x44]`/`[esi+0x140]`.
-            let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
-            let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, flags, queue_empty);
-            let at_arrival = arrival_snap() || rm.fires_at_arrival(fire_ms, now_ms);
-            trace_relay(
-                guid,
-                &mv,
-                &rm.relay,
-                now_ms,
-                rm.pending.len(),
-                if at_arrival {
-                    RelayOutcome::Now
-                } else {
-                    RelayOutcome::Queued
-                },
-            );
-            if at_arrival {
-                apply_move(e, &mv, &mut rm, now_ms, commands, landings);
-            } else {
-                // Fire-times are monotone per unit, so the queue stays ordered.
-                rm.pending.push_back(PendingMove { fire_ms, mv });
-            }
-        } else {
-            // The first move seeds the chain and applies at arrival; the insert is deferred, so
-            // the extrapolator sees it next frame.
-            let mut rm = RemoteMotion {
-                wow_pos: mv.position,
-                orientation: mv.orientation,
-                flags: MoveFlags::empty(),
-                pitch: 0.0,
-                speed: 0.0,
-                vertical_velocity: 0.0,
-                jump_xy_vel: [0.0; 2],
-                fall_start_z: None,
-                pending: std::collections::VecDeque::new(),
-                relay: Default::default(),
-                last_apply_ms: now_ms,
-                last_apply_pos: mv.position,
-            };
-            let fire_ms = rm
-                .relay
-                .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
-            debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
-            trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
-            apply_move(e, &mv, &mut rm, now_ms, commands, landings);
-            write_pose(
-                commands,
-                transforms,
-                e,
-                mv.position,
-                wire_yaw(mv.orientation),
-            );
-            commands.entity(e).insert(rm);
-        }
+    }
+    if let Ok(mut rm) = remote_motion.get_mut(e) {
+        // The chain reads the state before this move applies, as the reference times the
+        // packet off the live `[esi+0x44]`/`[esi+0x140]`.
+        let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
+        let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, flags, queue_empty);
+        trace_relay(
+            guid,
+            &mv,
+            &rm.relay,
+            now_ms,
+            rm.pending.len(),
+            RelayOutcome::Queued,
+        );
+        // Fire-times are monotone per unit, so the queue stays ordered.
+        rm.pending.push_back(PendingMove {
+            fire_ms,
+            mv,
+            armed: false,
+        });
+    } else {
+        // The first move seeds the chain and places the unit; the insert is deferred, so the
+        // update sees it next frame.
+        let mut rm = RemoteMotion::seeded(&mv, now_ms);
+        let fire_ms = rm
+            .relay
+            .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
+        debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
+        trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
+        apply_move(e, &mv, &mut rm, now_ms, commands);
+        write_pose(
+            commands,
+            transforms,
+            e,
+            mv.position,
+            wire_yaw(mv.orientation),
+        );
+        let mut body = RemoteBody::seeded(&mv, now_ms as u32);
+        body.wrote = Some(benilla_assets::coords::wow_to_bevy(mv.position));
+        commands.entity(e).insert((rm, body));
     }
 }
 
@@ -1583,7 +1571,12 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     }
     ent.remove::<Guid>();
     // The movement disable (`0x6ec390` at `0x735198`) deletes the spline and frees the move queue.
-    ent.remove::<(Spline, super::motion::WalkEndFacing, RemoteMotion)>();
+    ent.remove::<(
+        Spline,
+        super::motion::WalkEndFacing,
+        RemoteMotion,
+        super::motion::RemoteBody,
+    )>();
     ent.insert(DespawnFade::default());
     // The disable releases the effect list, so nothing the object wore fades out with it
     // (`0x7355a7`).
@@ -1734,7 +1727,9 @@ fn monster_move(
         }
         // The spline supersedes the relay stream: a splined player (charge, taxi) would otherwise
         // keep stale flags that outrank the spline in the anim selector.
-        commands.entity(e).remove::<RemoteMotion>();
+        commands
+            .entity(e)
+            .remove::<(RemoteMotion, super::motion::RemoteBody)>();
         match monster_move_spline(
             path,
             spline_id,

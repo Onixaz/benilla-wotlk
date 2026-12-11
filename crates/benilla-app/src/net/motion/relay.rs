@@ -26,14 +26,6 @@ pub(crate) struct RelayMove {
     pub(crate) verb: RelayVerb,
 }
 
-impl RelayMove {
-    /// Whether this move arms the pre-fire facing and position blends: every relay but a teleport
-    /// (node tag `0x26`); a heartbeat blends like any other.
-    pub(crate) fn reconciles(&self) -> bool {
-        self.verb != RelayVerb::Teleport
-    }
-}
-
 /// A scheduled relayed move, the reference's queued node (fire-time at `node[+8]`, pose at
 /// `node[+0x10]`).
 #[derive(Clone)]
@@ -41,6 +33,8 @@ pub(crate) struct PendingMove {
     /// On the real-time ms clock.
     pub(crate) fire_ms: f64,
     pub(crate) mv: RelayMove,
+    /// Its arrival was settled: it waits in the queue, the head blended toward (`0x6ec9f2`).
+    pub(crate) armed: bool,
 }
 
 /// The skew clamp (`skew + 0x1f4` saturated into `[0, 0x5dc]`).

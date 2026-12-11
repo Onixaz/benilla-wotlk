@@ -8,9 +8,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 use super::{
-    CAPSULE_HEIGHT, CAPSULE_RADIUS, FOOT_CONE_HEIGHT, GRAVITY, GROUND_COS, SKIN_WIDTH,
-    STEP_SLOPE_RATIO, STEP_SNAP_SLACK, STEP_UP_ADVANCE_PER_YARD, STEP_UP_HEIGHT,
-    WATER_WALK_PITCH_FLOOR,
+    CAPSULE_HEIGHT, CAPSULE_RADIUS, FOOT_CONE_HEIGHT, GROUND_COS, SKIN_WIDTH, STEP_SLOPE_RATIO,
+    STEP_SNAP_SLACK, STEP_UP_ADVANCE_PER_YARD, STEP_UP_HEIGHT, WATER_WALK_PITCH_FLOOR,
 };
 
 /// The trace-mask arm as a predicate: the liquid surface a server ride may stand on this frame, or
@@ -305,30 +304,6 @@ pub(crate) fn grounded_step(
     }
 }
 
-/// One frame of the fall, exactly: the end-of-step vertical speed and the mean speed to move at,
-/// whose `mean · dt` is the closed form `v₀·dt − ½g·dt²`. The reference evaluates its arc in closed
-/// form from the launch every substep (`+0x84 − D(+0x80)`, `0x987050`), so it cannot drift with
-/// the frame rate, and nor can this. A step reaching terminal partway is split at `t_c`, since a
-/// clamped mean would under-move it.
-pub(crate) fn fall_step(v0: f32, dt: f32, terminal: f32) -> (f32, f32) {
-    let unclamped = v0 - GRAVITY * dt;
-    if unclamped >= -terminal {
-        // Wholly inside the clamp: the mean of the endpoints, exact.
-        return (unclamped, 0.5 * (v0 + unclamped));
-    }
-    if v0 <= -terminal {
-        // At terminal for the whole step: constant velocity (`0x986e10` holds it).
-        return (-terminal, -terminal);
-    }
-    // The clamp engages partway: accelerate for `t_c`, then coast the remainder.
-    let t_c = (v0 + terminal) / GRAVITY;
-    let displacement = 0.5 * (v0 - terminal) * t_c - terminal * (dt - t_c);
-    (-terminal, displacement / dt)
-}
-
-/// One airborne step against the world: the arc's slide alone, with steep faces sheared
-/// ([`steep_contact_shear`]); gravity owns the height and the next ground probe the landing.
-/// Shared with the remote dead-reckon's arcs ([`crate::net::motion::remote`]).
 /// The most movement one frame runs (`0x6f0a12`); only a spline, on absolute time, takes the gap.
 pub(crate) const MAX_MOVE_STEP: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -345,31 +320,6 @@ fn a_long_frame_moves_at_most_the_last_250_ms() {
     assert_eq!(move_step(&time), std::time::Duration::from_millis(16));
     time.advance_by(std::time::Duration::from_secs(4));
     assert_eq!(move_step(&time), MAX_MOVE_STEP);
-}
-
-pub(crate) fn airborne_step(
-    world: &benilla_world::collision::WorldCollision<'_, '_>,
-    capsule: &Collider,
-    center: Vec3,
-    velocity: Vec3,
-    dt: std::time::Duration,
-) -> Vec3 {
-    world
-        .slide_mover(
-            capsule,
-            center,
-            velocity,
-            dt,
-            &MoveAndSlideConfig::default(),
-            |hit| {
-                // A wall met in the air pushes out horizontally alone (`0x75e9c0`).
-                if let Some(followed) = steep_contact_shear(**hit.normal, *hit.velocity) {
-                    *hit.velocity = followed;
-                }
-                MoveAndSlideHitResponse::Accept
-            },
-        )
-        .position
 }
 
 /// The overhang line, just below zero: an axis-aligned wall's normal has `y = ±0` by rounding, and
@@ -639,10 +589,7 @@ pub(crate) fn step_up(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::player::TERMINAL_VELOCITY;
 
-    /// The jump's take-off speed, `0xc0fe93d8` down-positive (`0x9883f0`).
-    const JUMP_SPEED: f32 = 7.955_547;
     use crate::player::state::STEP_UP_ADVANCE;
     use crate::player::CAPSULE_RADIUS;
     use bevy::ecs::system::RunSystemOnce;
@@ -1125,73 +1072,6 @@ mod tests {
         let n = face(60.0);
         // …and the true plane no longer opposes what is left, so nothing further is clipped.
         assert!(out.dot(n) >= -1e-6);
-    }
-
-    /// One step of `dt` and `n` steps of `dt/n` land on the same height, as the reference's closed
-    /// form does.
-    #[test]
-    fn the_fall_step_is_frame_rate_independent() {
-        let total = 0.5_f32;
-        let drop = |steps: u32| {
-            let dt = total / steps as f32;
-            let (mut v, mut y) = (JUMP_SPEED, 0.0_f32);
-            for _ in 0..steps {
-                let (end, mean) = fall_step(v, dt, TERMINAL_VELOCITY);
-                y += mean * dt;
-                v = end;
-            }
-            y
-        };
-        let analytic = JUMP_SPEED * total - 0.5 * GRAVITY * total * total;
-        for steps in [1_u32, 2, 8, 30, 120] {
-            let got = drop(steps);
-            assert!(
-                (got - analytic).abs() < 1.0e-4,
-                "{steps} steps must reproduce the closed form {analytic}, got {got}"
-            );
-        }
-    }
-
-    /// The jump apex is `v₀²/2g` = 1.640 yd at any frame rate.
-    #[test]
-    fn the_jump_apex_is_the_analytic_one_at_any_frame_rate() {
-        let apex = JUMP_SPEED * JUMP_SPEED / (2.0 * GRAVITY);
-        for fps in [30.0_f32, 60.0, 144.0] {
-            let dt = 1.0 / fps;
-            let (mut v, mut y, mut high) = (JUMP_SPEED, 0.0_f32, 0.0_f32);
-            while v > -1.0 {
-                let (end, mean) = fall_step(v, dt, TERMINAL_VELOCITY);
-                y += mean * dt;
-                high = high.max(y);
-                v = end;
-            }
-            // The apex falls between frames: a step's worth of sampling, not drift.
-            assert!(
-                (high - apex).abs() < 0.5 * GRAVITY * dt * dt + 1.0e-4,
-                "at {fps} fps the apex should be ~{apex}, got {high}"
-            );
-        }
-    }
-
-    /// A step reaching terminal partway is two regimes; below terminal the clamp changes nothing.
-    #[test]
-    fn the_terminal_clamp_is_exact_on_the_step_that_reaches_it() {
-        let dt = 1.0 / 60.0;
-        let (end, mean) = fall_step(0.0, dt, TERMINAL_VELOCITY);
-        assert!((end - -GRAVITY * dt).abs() < 1.0e-6);
-        assert!((mean - -0.5 * GRAVITY * dt).abs() < 1.0e-6);
-        // Straddling terminal: reach it at `t_c`, coast the rest.
-        let v0 = -TERMINAL_VELOCITY + 0.5 * GRAVITY * dt;
-        let (end, mean) = fall_step(v0, dt, TERMINAL_VELOCITY);
-        assert_eq!(end, -TERMINAL_VELOCITY, "the step ends at terminal");
-        let t_c = (v0 + TERMINAL_VELOCITY) / GRAVITY;
-        let want = (0.5 * (v0 - TERMINAL_VELOCITY) * t_c - TERMINAL_VELOCITY * (dt - t_c)) / dt;
-        assert!(
-            (mean - want).abs() < 1.0e-6,
-            "piecewise, not a clamped mean"
-        );
-        let (end, mean) = fall_step(-TERMINAL_VELOCITY, dt, TERMINAL_VELOCITY);
-        assert_eq!((end, mean), (-TERMINAL_VELOCITY, -TERMINAL_VELOCITY));
     }
 
     /// The wire's `zspeed` is down-positive: a rising knockback's is negative (stores it in the
