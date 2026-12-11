@@ -103,9 +103,16 @@ pub(crate) struct BindGate<'w, 's> {
     /// The can-use test's reads (`0x6dc3f0`), off the `World` the caller holds: the gate runs inside
     /// a verb's applier, where the lent `World` is already borrowed and the VM's view cannot read it.
     reqs: crate::ui_items::feed::UseReqs<'w, 's>,
+    /// The trade window, whose offered-item test (`0x5864d0`) refuses an auto-equip (`0x6dff3b`).
+    trade: Option<Res<'w, crate::ui_trade::TradeSession>>,
 }
 
 impl BindGate<'_, '_> {
+    /// Whether `guid` sits in our trade offer (`0x5864d0`): no with no trade partner.
+    pub(crate) fn offered(&self, guid: u64) -> bool {
+        self.trade.as_deref().is_some_and(|t| t.offers(guid))
+    }
+
     /// The client's item-usable predicate (`0x6dc3f0`) on item `entry`: an item the player cannot
     /// use is never asked about. A record not yet cached and an unpushed player read usable.
     pub(crate) fn usable(&self, entry: u32) -> bool {

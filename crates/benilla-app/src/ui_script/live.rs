@@ -2143,6 +2143,59 @@ impl LiveState for LiveView<'_, '_> {
         Some(self.item_usable_now(item_id))
     }
 
+    fn item_id_by_name(&self, name: &str) -> Option<u32> {
+        let bound = self.bound.as_deref()?;
+        let containers = self.containers.as_ref()?;
+        let (objects, items, commands) = containers.item_reads();
+        let held = self.me().map(|(_, me)| crate::ui_macro::Held {
+            me: &me.0,
+            objects,
+            items,
+            commands,
+            props: containers.props(),
+        });
+        Some(bound.1.item_names().find(name, held.as_ref()))
+    }
+
+    fn item_count(&self, item_id: u32, bank: bool, charges: bool) -> Option<u32> {
+        let (_, me) = self.me()?;
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        let catalog = self.spells.as_deref().map(|s| &s.catalog);
+        Some(crate::ui_items::item_count(
+            &me.0,
+            objects,
+            items.template_cached(item_id),
+            |spell| catalog?.get(spell).map(|d| d.reagents),
+            item_id,
+            bank,
+            charges,
+        ))
+    }
+
+    fn item_spell_cooldown(
+        &self,
+        spell_id: u32,
+        item_id: u32,
+        anchor: std::time::Instant,
+        ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
+        Some(
+            self.cooldowns
+                .as_deref()?
+                .info(spell_id, item_id, d, std::time::Instant::now())
+                .ui_triple(anchor, ui_now),
+        )
+    }
+
+    fn item_dbc_icon(&self, item_id: u32) -> Option<Option<String>> {
+        Some(self.containers.as_ref()?.icons()?.dbc_icon(item_id))
+    }
+
+    fn item_dbc_art(&self, item_id: u32) -> Option<String> {
+        Some(self.containers.as_ref()?.icons()?.carried_icon(item_id))
+    }
+
     fn temp_action_bar(&self) -> Option<u32> {
         Some(self.pages.as_deref().map_or(0, |p| p.flags))
     }

@@ -7,7 +7,7 @@ use mlua::{Lua, MultiValue, Table, Value};
 use super::binding_abi::{flag, ftol};
 use super::item_link::{item_hyperlink, reference_atoi, ItemLinkFields};
 use super::item_search::{find_item, held_count, ItemQuery, CARRIED};
-use super::item_stats::{ask_item_record, item_record};
+use super::item_stats::item_record;
 use super::item_summary::StatSummary;
 use super::model::Model;
 use super::{ItemTemplateView, ModelCell};
@@ -37,15 +37,12 @@ fn item_arg(lua: &Lua, model: &Model, v: &Value) -> mlua::Result<u32> {
     })
 }
 
-/// A template by argument; a miss records the ask, which the reference's cache read also makes.
+/// A template by argument, read with no callback: a miss answers nothing and asks nothing
+/// (`0x67ca5d`).
 fn template_of(lua: &Lua, v: &Value) -> mlua::Result<Option<ItemTemplateView>> {
-    let mut model = crate::script::model_mut_of(lua);
+    let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
     let id = item_arg(lua, &model, v)?;
-    let view = item_record(&model, id);
-    if view.is_none() {
-        ask_item_record(&mut model, id);
-    }
-    Ok(view)
+    Ok(item_record(&model, id))
 }
 
 /// A Lua boolean argument as the reference's string-or-number read takes it: nil, false, 0 and
@@ -60,16 +57,11 @@ fn bool_arg(v: &Value) -> bool {
     }
 }
 
-/// `GetItemStats`'s and `GetItemStatDelta`'s item: a link's template and fields (`0x6207a0`).
-fn link_summary(model: &mut Model, link: &str) -> Option<StatSummary> {
+/// `GetItemStats`'s and `GetItemStatDelta`'s item: a link's template and fields (`0x6207a0`), read
+/// with no callback, so a miss asks nothing.
+fn link_summary(model: &Model, link: &str) -> Option<StatSummary> {
     let (id, fields) = ItemLinkFields::parse(link)?;
-    match item_record(model, id) {
-        Some(v) => Some(StatSummary::of(model, &v, &fields)),
-        None => {
-            ask_item_record(model, id);
-            None
-        }
-    }
+    item_record(model, id).map(|v| StatSummary::of(model, &v, &fields))
 }
 
 /// Fills `table`, or a new one, as `0x6085d0` does: the DPS, then every named stat.
@@ -120,20 +112,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetItemCount(item[, includeBank[, includeCharges]]) (`0x51c2e0`): the stacks the search walks.
-    // The bank flag adds the bank; the charges flag reads broken items too. Not built: its
-    // charge count for an unstackable item.
+    // GetItemCount(item[, includeBank[, includeCharges]]) (`0x51c2e0`): counted through our
+    // player's own inventory at the call (`0x754d00`), the bank flag adding the bank and the
+    // charges flag broken items, a charged item's charges and a reagent's uses. Without a live
+    // view, the stacks the containers' view holds.
     g.set(
         "GetItemCount",
         lua.create_function(|lua, (item, bank, charges): (Value, Value, Value)| {
             let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
             let id = item_arg(lua, &model, &item)?;
-            Ok(i64::from(held_count(
-                &model,
-                id,
-                bool_arg(&bank),
-                bool_arg(&charges),
-            )))
+            let (bank, charges) = (bool_arg(&bank), bool_arg(&charges));
+            let count = super::read_live(|l| l.item_count(id, bank, charges))
+                .flatten()
+                .unwrap_or_else(|| held_count(&model, id, bank, charges));
+            Ok(i64::from(count))
         })?,
     )?;
 
@@ -154,12 +146,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetItemIcon(item) (`0x517020`): the icon path. Not built: the `Item.dbc` read, so an uncached
-    // id answers nothing and asks.
+    // GetItemIcon(item) (`0x517020`): the art of the `Item.dbc` row's display, nothing with no row;
+    // no template is read. Without a live view, the cached template's icon.
     g.set(
         "GetItemIcon",
         lua.create_function(|lua, item: Value| {
-            Ok(match template_of(lua, &item)?.and_then(|t| t.icon) {
+            let id = {
+                let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+                item_arg(lua, &model, &item)?
+            };
+            let icon = super::read_live(|l| l.item_dbc_icon(id))
+                .flatten()
+                .unwrap_or_else(|| {
+                    let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+                    item_record(&model, id).and_then(|t| t.icon)
+                });
+            Ok(match icon {
                 Some(icon) => MultiValue::from_vec(vec![Value::String(lua.create_string(icon)?)]),
                 None => MultiValue::new(),
             })
@@ -223,7 +225,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(i) = usize::try_from(index).ok().filter(|&i| i < 3) else {
                 return Ok(MultiValue::new());
             };
-            let mut model = crate::script::model_mut_of(lua);
+            let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
             let enchant = if text.contains("item:") {
                 ItemLinkFields::parse(&text).map_or(0, |(_, f)| f.gems[i])
             } else {
@@ -237,8 +239,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 })
             });
             let level = crate::script::item_stats::player_level();
+            // Read with no callback (`0x51c150`): an uncached gem asks nothing.
             let Some(t) = item_record(&model, gem) else {
-                ask_item_record(&mut model, gem);
                 return Ok(MultiValue::new());
             };
             let link = item_hyperlink(gem, t.quality, &ItemLinkFields::default(), level, &t.name);
@@ -249,14 +251,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetItemCooldown(item) (`0x510fc0`) → start, duration, enable, as a carried stack's. Not
-    // built: a shared cooldown on an item not held.
+    // GetItemCooldown(item) (`0x510fc0`) → start, duration, enable: the history read of the
+    // template's first on-use spell, or with none the worn copy's use enchant (`0x5a86b0`), keyed
+    // with the item (`0x809030`), held or not; 0, 0, 0 with no record or no spell. The record's
+    // read leaves a callback, so a miss asks. Without a live view, a carried stack's.
     g.set(
         "GetItemCooldown",
         lua.create_function(|lua, item: Value| {
             let now = super::clock::now(lua);
-            let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+            let mut model = crate::script::model_mut_of(lua);
             let id = item_arg(lua, &model, &item)?;
+            if super::read_live(|_| ()).is_some() {
+                if id == 0 {
+                    return Ok((0.0, 0.0, 0));
+                }
+                if item_record(&model, id).is_none() {
+                    super::item_stats::ask_item_record(&mut model, id);
+                    return Ok((0.0, 0.0, 0));
+                }
+                let spell = super::item_search::use_spell(&model, id)
+                    .or_else(|| super::item_search::enchant_use_spell(&model, id));
+                let Some(spell) = spell else {
+                    return Ok((0.0, 0.0, 0));
+                };
+                let (anchor, ui_now) = (model.clock_wall.get(), model.now);
+                let running =
+                    super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now))
+                        .flatten()
+                        .flatten();
+                return Ok(match running {
+                    Some((start_ms, duration_ms, enabled)) => (
+                        start_ms as f64 / 1000.0,
+                        f64::from(duration_ms) / 1000.0,
+                        i32::from(enabled),
+                    ),
+                    None => (0.0, 0.0, 1),
+                });
+            }
             let held = (id != 0)
                 .then(|| find_item(&model, &ItemQuery::Id(id), CARRIED))
                 .flatten();
@@ -295,7 +326,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // IsHelpfulItem(item) (`0x5171f0`), IsHarmfulItem(item) (`0x5172e0`): the use spell's intent, 1
-    // or nil. Not built: an on-use enchant standing in for a use spell.
+    // or nil, a worn copy's use enchant standing in for a missing use spell.
     for (name, helpful) in [("IsHelpfulItem", true), ("IsHarmfulItem", false)] {
         g.set(
             name,
@@ -303,12 +334,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(t) = template_of(lua, &item)? else {
                     return Ok(Value::Nil);
                 };
-                let source = crate::script::model_mut_of(lua).spell_info.clone();
-                let intent = t
+                // The template's use spell, else the worn copy's use enchant (`0x5a86b0`,
+                // `0x707c60`).
+                let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+                let source = model.spell_info.clone();
+                let spell = t
                     .item_spells
                     .iter()
                     .find(|s| s.trigger == 0 && s.spell != 0)
-                    .and_then(|s| source?.spell_stat_effects(s.spell));
+                    .map(|s| s.spell)
+                    .or_else(|| {
+                        let id = item_arg(lua, &model, &item).ok()?;
+                        super::item_search::enchant_use_spell(&model, id)
+                    });
+                let intent = spell.and_then(|s| source?.spell_stat_effects(s));
                 Ok(flag(intent.is_some_and(|e| {
                     if helpful {
                         e.helpful
@@ -361,7 +400,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: GetItemStats(itemLink[, statTable])";
             let link = string_arg(lua, link, USAGE)?;
             let table = table_arg(table, USAGE)?;
-            let summary = link_summary(&mut crate::script::model_mut_of(lua), &link);
+            let summary = link_summary(
+                &lua.app_data_ref::<ModelCell>().expect("model app_data"),
+                &link,
+            );
             Ok(match summary {
                 Some(s) => MultiValue::from_vec(vec![push_stats(lua, &s, table)?]),
                 None => MultiValue::new(),
@@ -378,11 +420,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let second = string_arg(lua, second, USAGE)?;
             let table = table_arg(table, USAGE)?;
             let (a, b) = {
-                let mut model = crate::script::model_mut_of(lua);
-                (
-                    link_summary(&mut model, &first),
-                    link_summary(&mut model, &second),
-                )
+                let model = lua.app_data_ref::<ModelCell>().expect("model app_data");
+                (link_summary(&model, &first), link_summary(&model, &second))
             };
             Ok(match (a, b) {
                 (Some(a), Some(b)) => {
@@ -413,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn the_template_verbs_read_by_id_and_link_and_ask_on_a_miss() {
+    fn the_template_verbs_read_by_id_and_link_and_ask_nothing_on_a_miss() {
         let mut s = with_item(ItemTemplateView {
             name: "Loop".into(),
             bag_family: 8,
@@ -443,7 +482,24 @@ mod tests {
             (12, 3)
         );
         assert!(s.eval::<bool>("return GetItemIcon(7001) == nil").unwrap());
-        assert_eq!(s.take_item_stat_asks(), vec![7001]);
+        assert!(s.take_item_stat_asks().is_empty(), "no template is read");
+        // The other verbs read with no callback (`0x67ca5d`): a miss answers nothing and asks
+        // nothing.
+        for verb in [
+            "GetItemFamily(7001)",
+            "GetItemUniqueness(7001)",
+            "IsConsumableItem(7001)",
+            "IsHelpfulItem(7001)",
+            "IsHarmfulItem(7001)",
+            "GetItemStats('item:7001')",
+            "GetItemStatDelta('item:7001', 'item:7000')",
+        ] {
+            assert!(
+                s.eval::<bool>(&format!("return {verb} == nil")).unwrap(),
+                "{verb}"
+            );
+            assert!(s.take_item_stat_asks().is_empty(), "{verb} asks nothing");
+        }
     }
 
     #[test]

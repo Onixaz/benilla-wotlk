@@ -1396,6 +1396,41 @@ pub trait LiveState {
         None
     }
 
+    /// The item-by-name table's entry for `name` (`0x709de0`), 0 for none; `None` without a view.
+    fn item_id_by_name(&self, _name: &str) -> Option<u32> {
+        None
+    }
+
+    /// `GetItemCount`'s answer (`0x51c2e0`) through our player's own inventory fields and item
+    /// objects at the call (`0x754d00`); `None` without a view.
+    fn item_count(&self, _item_id: u32, _bank: bool, _charges: bool) -> Option<u32> {
+        None
+    }
+
+    /// The player's cooldown history for `spell_id` used by item `item_id` (`0x807980`), as
+    /// `GetItemCooldown` reads it: the inner `None` with nothing running; `None` without a view.
+    fn item_spell_cooldown(
+        &self,
+        _spell_id: u32,
+        _item_id: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        None
+    }
+
+    /// The art of `item_id`'s `Item.dbc` display (`0x517020`), the inner `None` with no row; `None`
+    /// without a view.
+    fn item_dbc_icon(&self, _item_id: u32) -> Option<Option<String>> {
+        None
+    }
+
+    /// The art of `item_id`'s `Item.dbc` display, display 0 with no row (`0x523019`); `None`
+    /// without a view.
+    fn item_dbc_art(&self, _item_id: u32) -> Option<String> {
+        None
+    }
+
     /// The stance bar as `GetShapeshiftFormInfo` reads it at the call (`0x53de90`): the cached list
     /// in bar order, each entry's active test and icon read now, castable off its cache; `None`
     /// without a view. The cooldown is read apart, as the spell's.

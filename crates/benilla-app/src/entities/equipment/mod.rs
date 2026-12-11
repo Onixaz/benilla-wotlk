@@ -101,7 +101,24 @@ impl ItemDisplays {
     /// A carried item's icon (`0x70aa00`, `0x70a910`): `Item.dbc`'s display, display 0 with no
     /// row, ending on [`FALLBACK_ITEM_ICON`]. No template is read.
     pub(crate) fn carried_icon(&self, entry: u32) -> String {
-        self.icon(self.item_dbc.get(&entry).map_or(0, |r| r.display))
+        self.icon(self.dbc_display(entry))
+    }
+
+    /// `entry`'s `Item.dbc` display, 0 with no row.
+    pub(crate) fn dbc_display(&self, entry: u32) -> u32 {
+        self.item_dbc.get(&entry).map_or(0, |r| r.display)
+    }
+
+    /// The art of `entry`'s `Item.dbc` display (`0x70a910`), `None` with no row: `GetItemIcon`'s
+    /// read (`0x517020`), which answers nothing only then.
+    pub(crate) fn dbc_icon(&self, entry: u32) -> Option<String> {
+        self.item_dbc.get(&entry).map(|r| self.icon(r.display))
+    }
+
+    /// A visible item's display (`0x758e50`): the cached record's, else the `Item.dbc` row's by
+    /// entry, else 0.
+    pub(crate) fn visible_display(&self, cached: Option<u32>, entry: u32) -> u32 {
+        cached.unwrap_or_else(|| self.dbc_display(entry))
     }
 
     /// A display's inventory art (`0x70a910`), the `violenceLevel` read on its first lookup.
