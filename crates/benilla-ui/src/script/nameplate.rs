@@ -31,10 +31,11 @@ pub const CAST_SHIELD_TEXTURE: &str = "Interface\\Tooltips\\Nameplate-CastBar-Sh
 /// `NAMEPLATE_FONT`: Friz Quadrata.
 pub const PLATE_FONT: &str = "Fonts\\FRIZQT__.TTF";
 
-/// The plate's level; the bar's is one less, set absolutely. The draw walks levels outermost and
-/// each level's layers inside, so the whole bar draws before the border that caps it.
-const PLATE_LEVEL: u16 = 1;
-const BAR_LEVEL: u16 = 0;
+/// The per-frame step's plate levels (`0x98ea16`-`0x98ea22`): the target's plate over every
+/// other, each moving its bars with it. The draw walks levels outermost and each level's layers
+/// inside, so a bar a level under its plate draws before the border that caps it.
+const TARGET_PLATE_LEVEL: u16 = 20;
+const PLATE_LEVEL: u16 = 10;
 
 /// The plate geometry that follows from the window rather than the unit, in FrameXML units with
 /// the seam scale divided out. Written only when it changes, so an addon's bar anchor survives.
@@ -105,6 +106,8 @@ pub struct PlateState {
     pub alpha: f32,
     /// Mouseover or target: the bar brightens.
     pub lit: bool,
+    /// The unit is the player's target: its plate steps to the higher level (`0x98e9ff`).
+    pub target: bool,
     /// The pointer is on the plate: the name goes yellow and the glow region shows.
     pub hovered: bool,
     /// The cast bar as last pushed; `None` is the stop's bar, hidden over 0..0 at 0 (`0x715b40`).
@@ -258,14 +261,10 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
     if let Some(was) = step.cast {
         Plate::drive_cast(lua, step.slot, was.as_ref(), state.cast.as_ref());
     }
-    // The flash's first write is the per-frame step's (`0x98e9f0`), after the show and the cast
-    // feed, so the bind's cast-bar scripts still read the constructor's or last unit's flash.
+    // The level's and flash's first writes are the per-frame step's (`0x98e9f0`), after the show
+    // and the cast feed, so the bind's scripts still read the constructor's or last unit's.
     if step.fresh {
-        Plate::step_flash(
-            &mut crate::script::model_mut_of(lua),
-            step.slot,
-            state.threat,
-        );
+        Plate::step(&mut crate::script::model_mut_of(lua), step.slot, state);
     }
 }
 
@@ -565,7 +564,7 @@ fn bind_and_drive(
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
     } else {
         (step.health, step.cast) = Plate::drive(model, slot, state);
-        Plate::step_flash(model, slot, state.threat);
+        Plate::step(model, slot, state);
     }
     step
 }
@@ -588,7 +587,9 @@ impl Plate {
             .map(|f| f.strata)
             .unwrap_or_default();
         model.arena.set_frame_strata(frame, strata);
-        model.arena.set_frame_level(frame, PLATE_LEVEL, true);
+        // The parent's level plus one, as the frame constructor's parent set gives (`0x491234`).
+        let level = model.arena.frame(world).map_or(0, |f| f.level) + 1;
+        model.arena.set_frame_level(frame, level, true);
         // Mouse-enabled from birth by the button constructor, and registered for both buttons on
         // the up edge (`RegisterForClicks(0x500)`); the arena's Button default is the left alone.
         if let Some(KindState::Button(bs)) = model.arena.frame_mut(frame).map(|f| &mut f.kind_state)
@@ -1110,12 +1111,24 @@ impl Plate {
         }
     }
 
-    /// The per-frame step's threat flash write (`0x98e9f0`), every step once the plate is up, so a
-    /// bind's `OnShow` reads the flash the plate last held: a status past 1 with the warning flag
-    /// (`[0xbd08c0]`) on sets the status's colour and shows (`0x98eb23`-`0x98eb44`), anything
-    /// else hides (`0x98eb58`).
-    fn step_flash(model: &mut Model, i: usize, status: u8) {
-        let flash = model.nameplates.plates[i].flash;
+    /// The per-frame step's level and threat flash writes (`0x98e9f0`), every step once the plate
+    /// is up, so a bind's `OnShow` reads the level and flash the plate last held. The level comes
+    /// first: 20 for the target's plate, 10 for any other, its children shifted with it
+    /// (`0x98e9f9`-`0x98ea22`), so an addon's level holds only until the next step. Then a status
+    /// past 1 with the warning flag (`[0xbd08c0]`) on sets the status's colour and shows
+    /// (`0x98eb23`-`0x98eb44`), anything else hides (`0x98eb58`).
+    fn step(model: &mut Model, i: usize, state: &PlateState) {
+        let (frame, flash) = {
+            let p = &model.nameplates.plates[i];
+            (p.frame, p.flash)
+        };
+        let level = if state.target {
+            TARGET_PLATE_LEVEL
+        } else {
+            PLATE_LEVEL
+        };
+        model.arena.set_frame_level(frame, level, true);
+        let status = state.threat;
         let shown = status > 1 && super::instance::threat_warning_enabled(model);
         let data = model.region_data.entry(flash).or_default();
         data.hidden = !shown;
@@ -1184,7 +1197,8 @@ fn seat_cast(model: &mut Model, i: usize, g: PlateGeometry, shielded: bool) {
     model.touch_layout();
 }
 
-/// A plate status bar: a child a level under the plate, filled with the bar-fill texture.
+/// A plate status bar: a child a level under the plate (`0x98fa1a`-`0x98fa2c`), filled with the
+/// bar-fill texture.
 fn status_bar(
     model: &mut Model,
     frame: FrameHandle,
@@ -1192,7 +1206,12 @@ fn status_bar(
 ) -> (FrameHandle, RegionHandle) {
     let bar = model.arena.create(FrameKind::StatusBar, None, Some(frame));
     model.arena.set_frame_strata(bar, strata);
-    model.arena.set_frame_level(bar, BAR_LEVEL, true);
+    let level = model
+        .arena
+        .frame(frame)
+        .map_or(1, |f| f.level)
+        .saturating_sub(1);
+    model.arena.set_frame_level(bar, level, true);
     let fill = model
         .arena
         .create_region(bar, RegionKind::Texture, DrawLayer::Artwork, 0)

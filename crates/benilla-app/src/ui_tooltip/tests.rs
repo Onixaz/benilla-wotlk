@@ -1417,6 +1417,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
                 raid_icon: None,
                 alpha: 1.0,
                 lit: false,
+                target: false,
                 hovered: false,
                 cast: None,
                 threat: 0,

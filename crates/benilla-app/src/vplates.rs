@@ -862,6 +862,7 @@ fn gate_plates(
             raid_icon: (mark >= 1).then(|| mark - 1),
             alpha,
             lit,
+            target: world.selection.target == Some(entity),
             hovered: hover,
             cast,
             // The active player's status on this unit's list (`0x98eb13`).

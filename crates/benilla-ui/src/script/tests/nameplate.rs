@@ -58,6 +58,7 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
         raid_icon: None,
         alpha: 1.0,
         lit: false,
+        target: false,
         hovered: false,
         cast: None,
         threat: 0,
@@ -296,6 +297,71 @@ fn a_rebound_plates_onshow_reads_the_flash_it_last_held() {
     assert!(s
         .eval::<bool>("return WorldFrame:GetChildren():GetRegions():IsShown() == nil")
         .unwrap());
+}
+
+/// Each plate's level and its two bars' levels, in child order.
+fn levels(s: &mut UiScript) -> Vec<(i64, i64, i64)> {
+    s.eval::<Vec<Vec<i64>>>(
+        "local out = {}
+         for _, p in ipairs({ WorldFrame:GetChildren() }) do
+             local bar, cast = p:GetChildren()
+             out[#out + 1] = { p:GetFrameLevel(), bar:GetFrameLevel(), cast:GetFrameLevel() }
+         end
+         return out",
+    )
+    .unwrap()
+    .into_iter()
+    .map(|l| (l[0], l[1], l[2]))
+    .collect()
+}
+
+/// The constructor seats each bar a level under its plate (`0x98fa1a`-`0x98fa2c`,
+/// `0x98fb36`-`0x98fb48`); the per-frame step lifts the target's plate to 20 and any other to 10,
+/// shifting the bars with it (`0x98e9f9`-`0x98ea22`), and takes an addon's level back.
+#[test]
+fn the_target_plate_steps_to_level_20_and_the_rest_to_10() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    let mut bear = plate("Bear", 10.0, 90.0);
+    wolf.target = true;
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    assert_eq!(levels(&mut s), vec![(20, 19, 19), (10, 9, 9)]);
+
+    // The target moves: the two plates swap levels on the next step.
+    wolf.target = false;
+    bear.target = true;
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    assert_eq!(levels(&mut s), vec![(10, 9, 9), (20, 19, 19)]);
+
+    // An addon's level lasts until the next step.
+    s.run("WorldFrame:GetChildren():SetFrameLevel(3)").unwrap();
+    drive(&mut s, &[wolf, bear]);
+    assert_eq!(levels(&mut s), vec![(10, 9, 9), (20, 19, 19)]);
+}
+
+/// A rebound plate's `OnShow` reads the level the last unit left, its bars' too; the step after the
+/// show writes the new unit's (`0x7256f9` ahead of `0x98e9f0`).
+#[test]
+fn a_rebound_plates_onshow_reads_the_level_it_last_held() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    wolf.target = true;
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.run(
+        r#"local p = WorldFrame:GetChildren()
+           p:HookScript("OnShow", function(self)
+               local bar = self:GetChildren()
+               LevelAtShow = { self:GetFrameLevel(), bar:GetFrameLevel() }
+           end)"#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    drive(&mut s, &[plate("Bear", 10.0, 90.0)]);
+    assert_eq!(
+        s.eval::<Vec<i64>>("return LevelAtShow").unwrap(),
+        vec![20, 19]
+    );
+    assert_eq!(levels(&mut s), vec![(10, 9, 9)]);
 }
 
 /// The flash shown and its vertex colour as the first plate holds them.

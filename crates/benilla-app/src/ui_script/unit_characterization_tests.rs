@@ -1788,6 +1788,7 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
             raid_icon: None,
             alpha: 1.0,
             lit: false,
+            target: false,
             hovered: false,
             cast: None,
             threat: 0,
