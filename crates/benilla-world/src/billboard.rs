@@ -539,7 +539,7 @@ impl Plugin for BillboardPlugin {
                 BillboardPlace
                     // The scene render's animate (`0x821a20` at `0x79ac13`): the faced cards, the
                     // effects on the joints, the camera-anchored sky.
-                    .in_set(crate::schedule::WorldWork::Update)
+                    .in_set(crate::schedule::WorldWork::Scene)
                     .after(bevy::transform::TransformSystems::Propagate)
                     // The view's frustum (`0x984240` at `0x79a8d4`) and the scene's cull
                     // (`0x79a790` at `0x79aa56`) come first in the scene render.

@@ -496,8 +496,9 @@ fn bake_seat_scale(
     }
 }
 
-/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation and
-/// before [`benilla_world::billboard::BillboardPlace`], so a card rides the same frame's seat.
+/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation, in
+/// the world update ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
+/// rides the same frame's seat.
 fn re_seat_cards(
     seats: Query<&GlobalTransform, With<MarkerSeat>>,
     roots: Query<(&QuestMarkerRoot, &Children)>,
@@ -547,8 +548,7 @@ impl Plugin for QuestMarkersPlugin {
             // The objects' display (`0x4d4b30` at `0x4faa74`): the marker on its seat.
             re_seat_cards
                 .in_set(crate::game_loop::PostPaint::WorldUpdate)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(benilla_world::billboard::BillboardPlace),
+                .after(bevy::transform::TransformSystems::Propagate),
         );
     }
 }

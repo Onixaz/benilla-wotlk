@@ -976,13 +976,12 @@ pub fn plugin(app: &mut App) {
             // The objects' display (`0x4d4b30` at `0x4faa74`).
             .in_set(crate::schedule::WorldWork::Update),
     )
-    // After every `Update` fade writer and the self feather, before the effect sims that read it.
+    // After every `Update` fade writer and the self feather; the scene's effect sims that read it
+    // follow the world update (`WorldWork::Scene`).
     .add_systems(
         PostUpdate,
         // The objects' display (`0x4d4b30` at `0x4faa74`): each model's fade.
-        publish_model_alpha
-            .in_set(crate::schedule::WorldWork::Update)
-            .before(crate::billboard::BillboardPlace),
+        publish_model_alpha.in_set(crate::schedule::WorldWork::Update),
     );
 }
 

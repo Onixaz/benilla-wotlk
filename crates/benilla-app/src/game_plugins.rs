@@ -1188,8 +1188,8 @@ pub(crate) mod schedule_tests {
     }
 
     /// The world update's steps and the layer update leave no pair undeclared, in `Update` and
-    /// in `PostUpdate`'s world update half, the engine's systems beside it included: every one is
-    /// ordered by 12340's calls, filtered apart, or classed.
+    /// in `PostUpdate`'s world update and the render's scene, the engine's systems beside them
+    /// included: every one is ordered by 12340's calls, filtered apart, or classed.
     #[test]
     fn the_world_update_and_the_layer_update_have_no_undeclared_order() {
         let mut app = headless_client();
@@ -1205,6 +1205,7 @@ pub(crate) mod schedule_tests {
                         slots.contains("World/")
                             || slots.contains("Paint/LayerUpdate")
                             || slots.contains("Post/WorldUpdate")
+                            || slots.contains("Post/Scene")
                     })
                     .map(|(a, b, _)| format!("{label}: {} <-> {}", c.name(a), c.name(b))),
             );

@@ -206,17 +206,21 @@ pub(crate) enum Probe {
 
 /// The paint's engine half, `PostUpdate`, which Bevy runs after every `Update` step and before the
 /// render sub-app draws: the world update's work on what Bevy propagates there, then the render's
-/// inputs that read it. Its own chain keeps 12340's order inside it, the objects' display
+/// scene and inputs that read it. Its own chain keeps 12340's order inside it, the objects' display
 /// (`0x4d4b30` at `0x4faa74`) and the world at the camera (`0x7831a0` at `0x4faadf`) ahead of the
 /// render (`0x4f8ea0`). Deviation: `Update`'s render step runs ahead of this half, so a value it reads
 /// from here (a pose, a propagated transform) is a frame old; 12340's world update runs whole
 /// before its render (#1786).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PostPaint {
-    /// The objects' display and the world at the camera: each model's animation, pose, fade and
-    /// tilt, the cards and effects on its joints, the doodads, the cull, the camera-anchored sky,
-    /// and Bevy's transform propagation among them.
+    /// The objects' display and the world at the camera: each model's animation, fade and tilt,
+    /// the doodads, the shadow's aim, and Bevy's transform propagation after them.
     WorldUpdate,
+    /// The world render's scene (`0x4f8ea0` at `0x4fb03d`, its scene render `0x79a870` at
+    /// `0x77effe`): the cull, the joints, the cards and effects on them and the camera-anchored
+    /// sky, then the models' draw callbacks and the spell visuals' lines (`0x823cb0` at `0x4f911d`,
+    /// `0x7f9ec0` at `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
+    Scene,
     /// The render's inputs: the effect streams, the plates and marks, the shadow, the lights, the
     /// static pass, the fading screen, and the instruments that read the frame.
     Render,
@@ -680,14 +684,15 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
     }
 }
 
-/// `PostUpdate`'s order, the paint's engine half after `Update`: the world update, then the render
-/// ([`PostPaint`]), each with the world crate's own sets.
+/// `PostUpdate`'s order, the paint's engine half after `Update`: the world update, then the
+/// render's scene, then the rest of the render ([`PostPaint`]), each with the world crate's own sets.
 fn map_post_sets(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         (
-            (PostPaint::WorldUpdate, PostPaint::Render).chain(),
+            (PostPaint::WorldUpdate, PostPaint::Scene, PostPaint::Render).chain(),
             WorldWork::Update.in_set(PostPaint::WorldUpdate),
+            WorldWork::Scene.in_set(PostPaint::Scene),
             (WorldWork::Render, benilla_assets::TexPolicySet, Probe::Read)
                 .in_set(PostPaint::Render),
         ),

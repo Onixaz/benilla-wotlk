@@ -45,18 +45,19 @@ pub enum WorldStage {
 /// Where a world system's work sits in the frame, by what it reads and writes, for the systems in
 /// no [`WorldStage`] or other set of their own, in `Update` and in `PostUpdate`. A game puts each
 /// into its loop slot; a program with no game orders `Update`'s against the stages
-/// ([`order_stages`]), and `PostUpdate`'s `Update` ahead of its `Render`.
+/// ([`order_stages`]), and `PostUpdate`'s `Update`, `Scene` and `Render` in that order.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorldWork {
     /// What follows the world stream into entities: a world left released, a map change
     /// announced, the clip planes the new map validates.
     Net,
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
-    /// shades, and in `PostUpdate` each model's animation, pose and the cards on its joints.
+    /// shades, and in `PostUpdate` each model's animation and tilt.
     Update,
     /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: the
     /// materials' animation on the alpha and visibility that update left, and the instruments that
-    /// read the cull.
+    /// read the cull; in `PostUpdate`, the scene's cull, joints, cards, effects, sky and draws
+    /// ([`SceneStep`]).
     Scene,
     /// What reads the frame's drawn set: the sprites nothing showed, the camera the static pass
     /// draws into, the palette census, and in `PostUpdate` the effect streams, the shadow, the
@@ -64,7 +65,8 @@ pub enum WorldWork {
     Render,
 }
 
-/// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`], in 12340's order:
+/// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`] and
+/// [`WorldWork::Scene`], in 12340's order:
 /// the scene render's animate (`0x821a20` at `0x79ac13`) poses each model's bones (`0x82f0f0` at
 /// `0x821b4e`) and then its emitters (`0x82d2f0` at `0x830943`), the sky draws at the eye
 /// (`0x7f09b0` at `0x79acbc`), and the models' draw callbacks and the spell visuals' lines run in
@@ -140,9 +142,12 @@ pub fn order_stages(app: &mut App) {
             WorldWork::Render.after(WorldStage::Present),
         ),
     );
-    // `PostUpdate`'s world update ahead of its render: the joint and effect-stream writers before
-    // their readers.
-    app.configure_sets(PostUpdate, WorldWork::Update.before(WorldWork::Render));
+    // `PostUpdate`'s world update, then the render's scene (`0x79a870` at `0x77effe`), then the
+    // rest of the render: the joint and effect-stream writers before their readers.
+    app.configure_sets(
+        PostUpdate,
+        (WorldWork::Update, WorldWork::Scene, WorldWork::Render).chain(),
+    );
 }
 
 /// Run the initial state's `OnEnter` after startup. `bevy_state` seeds the startup
