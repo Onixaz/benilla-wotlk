@@ -129,6 +129,12 @@ pub fn drop_below_apex(b: &MoveBlock) -> f64 {
     }
 }
 
+/// Whether a landing reports itself: a drop below the apex over `1/36` yd (`0xa3f854`) sends
+/// the fall's landing, which stands in for the step's move message (`0x73d4cc`, `0x6eb255`).
+pub fn landing_reported(b: &MoveBlock) -> bool {
+    drop_below_apex(b) > f64::from(f32::from_bits(0x3ce3_8e39))
+}
+
 /// The fall's drop after `time_ms`, relative to the fall's start when falling: `D(t) + (z − z₀)`,
 /// in that grouping (`0x987050`, `fld z; fsub [+0x84]; faddp`).
 pub fn drop_since_start(b: &MoveBlock, time_ms: u32, z: f32) -> f64 {
@@ -443,5 +449,30 @@ mod tests {
         b.flags |= SAFE_FALL;
         latch_far_fall(&mut b);
         assert_eq!(b.flags & FALLING_FAR, 0);
+    }
+
+    #[test]
+    fn a_jump_landing_reports_itself_and_a_curb_step_does_not() {
+        let jump = MoveBlock {
+            fall_velocity: JUMP,
+            fall_start_z: 10.0,
+            position: Vec3::new(0.0, 0.0, 10.0),
+            ..Default::default()
+        };
+        assert!(landing_reported(&jump), "the climb above the start counts");
+        let curb = MoveBlock {
+            fall_start_z: 10.02,
+            position: Vec3::new(0.0, 0.0, 10.0),
+            ..Default::default()
+        };
+        assert!(
+            !landing_reported(&curb),
+            "a drop under 1/36 yd sends the move's own message"
+        );
+        let ledge = MoveBlock {
+            fall_start_z: 10.03,
+            ..curb
+        };
+        assert!(landing_reported(&ledge));
     }
 }

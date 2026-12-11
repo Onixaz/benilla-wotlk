@@ -5,7 +5,8 @@ use crate::flags::{
     BACKWARD, DISABLE_GRAVITY, FALLING, FALLING_FAR, FLYING, HOVER, ON_TRANSPORT, PENDING_ROOT,
     ROOT, SPLINE_ELEVATION, STRAFE_LEFT, SWIMMING, WALKING,
 };
-use crate::math::{Vec2, Vec3};
+use crate::math::{Matrix, Vec2, Vec3};
+use crate::matrix::transform;
 use crate::x87::{fild_u32, store};
 
 /// The step height of a unit the client does not control (`0xa4040c`).
@@ -343,6 +344,49 @@ impl MoveBlock {
         };
     }
 
+    /// Carries the body into another frame of reference by `m`, a transport's inverse to board
+    /// it (`0x98ba20`) or its matrix to leave it (`0x98b9a0`): the position through `m` and the
+    /// facing turned by `angle` (`0x4f47b0`, `0x4f46e0`), then the move's own state
+    /// ([`Self::transport_transform`]).
+    pub fn change_frame(&mut self, m: &Matrix, angle: f32) {
+        let old = self.position;
+        self.position = transform(old, m);
+        self.facing =
+            crate::verbs::normalize_angle(store(f64::from(self.facing) + f64::from(angle)));
+        self.transport_transform(m, angle, old);
+    }
+
+    /// The move's state through `m` (`0x98b850`): the fall's and the climb's start heights at the
+    /// body's place before the change, the anchor, the anchor's facing turned by `angle`, and the
+    /// move direction turned, its ground part renormalized over `2^-22`. A spline the binary
+    /// turns after it is not the block's.
+    pub fn transport_transform(&mut self, m: &Matrix, angle: f32, old: Vec3) {
+        let r = |i: usize, j: usize| f64::from(m.rows[i][j]);
+        let (ox, oy) = (f64::from(old.x), f64::from(old.y));
+        let height =
+            |z: f32| store(((r(1, 2) * oy + r(2, 2) * f64::from(z)) + r(0, 2) * ox) + r(3, 2));
+        self.fall_start_z = height(self.fall_start_z);
+        self.climb_start_z = height(self.climb_start_z);
+        self.anchor_position = transform(self.anchor_position, m);
+        self.anchor_facing =
+            crate::verbs::normalize_angle(store(f64::from(self.anchor_facing) + f64::from(angle)));
+        let d = self.move_dir;
+        let (x, y, z) = (f64::from(d.x), f64::from(d.y), f64::from(d.z));
+        self.move_dir = Vec3::new(
+            store((r(2, 0) * z + r(1, 0) * y) + r(0, 0) * x),
+            store((r(0, 1) * x + r(2, 1) * z) + r(1, 1) * y),
+            store((r(1, 2) * y + r(0, 2) * x) + r(2, 2) * z),
+        );
+        let (gx, gy) = (f64::from(self.move_dir.x), f64::from(self.move_dir.y));
+        let len2 = gx * gx + gy * gy;
+        self.move_dir_2d = Vec2::new(self.move_dir.x, self.move_dir.y);
+        // `0x98b94a`: only a squared length over `2^-22` renormalizes.
+        if f64::from(f32::from_bits(0x3480_0000)) < len2 {
+            let inv = 1.0 / len2.sqrt();
+            self.move_dir_2d = Vec2::new(store(gx * inv), store(gy * inv));
+        }
+    }
+
     /// Moves the anchor to where the body is now (`0x9881d0`): its position, facing and pitch,
     /// the clock back to zero, and the direction the flags move it in
     /// ([`Self::set_move_direction`]). The owner call that follows (`0x5eeb70`) is empty.
@@ -486,4 +530,35 @@ pub struct SavedState {
     move_dir_2d: Vec2,
     flags: u32,
     current_speed: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::matrix::{affine_inverse, z_turn};
+
+    #[test]
+    fn boarding_and_leaving_carry_the_fall_with_the_body() {
+        let mut deck = z_turn(1.0);
+        deck.rows[3] = [10.0, -4.0, 70.0, 1.0];
+        let mut b = MoveBlock {
+            position: Vec3::new(12.0, -3.0, 85.0),
+            facing: 0.5,
+            ..Default::default()
+        };
+        b.start_falling(0.0);
+        b.fall_start_z = 90.0;
+        b.change_frame(&affine_inverse(&deck), -1.0);
+        assert!((b.position.z - 15.0).abs() < 1e-4, "{:?}", b.position);
+        assert!(
+            (b.fall_start_z - 20.0).abs() < 1e-4,
+            "the start rides the frame: {}",
+            b.fall_start_z
+        );
+        assert!((b.facing - (0.5 - 1.0 + std::f32::consts::TAU)).abs() < 1e-5);
+        b.change_frame(&deck, 1.0);
+        assert!((b.position.z - 85.0).abs() < 1e-4);
+        assert!((b.fall_start_z - 90.0).abs() < 1e-4);
+        assert!((b.position.x - 12.0).abs() < 1e-4 && (b.position.y + 3.0).abs() < 1e-4);
+    }
 }
