@@ -25,7 +25,7 @@ use crate::query_cache::QueryCache;
 /// |---|---|
 /// | `0x1` | TAMEABLE |
 /// | `0x2` | VISIBLE_TO_GHOSTS |
-/// | `0x4` | [`BOSS_MOB`] |
+/// | `0x4` | [`BOSS`] |
 /// | `0x8` | [`DO_NOT_PLAY_WOUND_ANIM`] |
 /// | `0x10` | [`NO_FACTION_TOOLTIP`], its getter inverted |
 /// | `0x20` | [`MORE_AUDIBLE`] |
@@ -36,7 +36,7 @@ use crate::query_cache::QueryCache;
 pub(crate) mod type_flags {
     /// `0x4`: the boss flag (`0x715d70`), read with no pet-number gate; the plate's elite icon and
     /// skull read it.
-    pub(crate) const BOSS_MOB: u32 = 0x4;
+    pub(crate) const BOSS: u32 = 0x4;
 
     /// `0x8`: the reference skips the victim wound flinch for it; the blood spurt and the floating
     /// combat text still play.

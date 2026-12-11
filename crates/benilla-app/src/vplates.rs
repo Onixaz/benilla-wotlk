@@ -219,6 +219,18 @@ const PLATE_CLASS: [[u8; 3]; 12] = [
     [0xff, 0x7c, 0x0a],
 ];
 
+/// The boss type flag (`0x715d70`, record `[+0xc]` bit `0x4`), with no pet-number gate: the
+/// skull's and the elite icon's.
+fn plate_boss(record: Option<&crate::names::CreatureRecord>) -> bool {
+    record.is_some_and(|r| r.type_flags & crate::names::type_flags::BOSS != 0)
+}
+
+/// The elite icon (`0x98e6e0`): the boss flag (`0x715d70`), or rank elite (1) or rare elite (2)
+/// through `gated_rank`, which reads 0 for a unit with a pet number (`0x718a00`).
+fn plate_elite(record: Option<&crate::names::CreatureRecord>, store: Option<&ObjectStore>) -> bool {
+    plate_boss(record) || matches!(crate::names::gated_rank(record, store), 1 | 2)
+}
+
 /// The level seat's skull (`0x98ef10`): the boss type flag (`0x715d70`), whatever the rank, or a
 /// hostile (reaction 1 or less) 10 or more levels up that is not grey.
 fn plate_skull(boss: bool, reaction: u8, level: u32, my_level: u32) -> bool {
@@ -813,8 +825,7 @@ fn gate_plates(
         let record = store
             .and_then(|s| s.0.object_entry())
             .and_then(|e| names.creature_record(e));
-        // The boss type flag (`0x715d70`), with no pet-number gate: the skull's and the elite's.
-        let boss = record.is_some_and(|r| r.type_flags & crate::names::type_flags::BOSS_MOB != 0);
+        let boss = plate_boss(record);
         states.push(PlateState {
             // A plate stays bound to its unit for its life, as the reference's `[unit+0xc38]`;
             // addons cache per plate on it.
@@ -843,9 +854,7 @@ fn gate_plates(
                     .map_or([1.0, 1.0, 1.0, 1.0], |level| con_color(my_level, level));
                 [c[0], c[1], c[2]]
             },
-            // The elite icon (`0x98e6e0`): the boss flag (`0x715d70`), or rank elite (1) or rare
-            // elite (2) through `gated_rank`, which reads 0 for a unit with a pet number (`0x718a00`).
-            elite: boss || matches!(crate::names::gated_rank(record, store), 1 | 2),
+            elite: plate_elite(record, store),
             // 0-based for the atlas: `col = idx & 3`, `row = idx >> 2`.
             raid_icon: (mark >= 1).then(|| mark - 1),
             alpha,
@@ -1112,6 +1121,44 @@ mod tests {
         assert!(!plate_skull(false, 1, 80, 80), "an even-level hostile");
         assert!(plate_skull(false, 1, 70, 60), "a hostile ten up");
         assert!(!plate_skull(false, 4, 70, 60), "a friendly ten up");
+    }
+
+    /// The elite icon (`0x98e6e0`) shows for the boss flag (`0x715d70`, no pet gate) or a gated
+    /// rank (`0x718a00`) of 1 or 2; normal (0), rank 3, rare (4) and a pet-numbered elite hide.
+    #[test]
+    fn the_elite_icon_reads_the_boss_flag_or_an_elite_rank() {
+        use crate::names::{type_flags, CreatureRecord};
+        let rec = |rank: u32, type_flags: u32| CreatureRecord {
+            rank,
+            type_flags,
+            ..Default::default()
+        };
+        let unit = |pet: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_PETNUMBER,
+                pet,
+            )]))
+        };
+        let free = unit(0);
+        let pet = unit(7);
+        assert!(plate_elite(Some(&rec(1, 0)), Some(&free)), "elite");
+        assert!(plate_elite(Some(&rec(2, 0)), Some(&free)), "rare elite");
+        assert!(
+            plate_elite(Some(&rec(0, type_flags::BOSS)), Some(&free)),
+            "boss flag, rank 0"
+        );
+        assert!(!plate_elite(Some(&rec(0, 0)), Some(&free)), "normal");
+        assert!(!plate_elite(Some(&rec(3, 0)), Some(&free)), "rank 3");
+        assert!(!plate_elite(Some(&rec(4, 0)), Some(&free)), "rare");
+        assert!(!plate_elite(None, Some(&free)), "no record yet");
+        assert!(
+            !plate_elite(Some(&rec(1, 0)), Some(&pet)),
+            "a pet-numbered elite"
+        );
+        assert!(
+            plate_elite(Some(&rec(1, type_flags::BOSS)), Some(&pet)),
+            "the boss flag has no pet gate"
+        );
     }
 
     #[test]
