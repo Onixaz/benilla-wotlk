@@ -76,27 +76,33 @@ pub(crate) enum PaintStep {
     Present,
 }
 
-/// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each where the
-/// loop runs the work it stands in for (#1392 moves each into its call): the input pass's, the
-/// movement idle's, the walk's from the world frame's slot up, then the present's.
+/// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each standing
+/// in for work 12340 runs in a call (#1392 moves each into it): the input pass's, the movement
+/// idle's, the world frame's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
     /// The world click's game object openers (`0x51fb00`, the input pass at `0x47f12d`).
     Input,
-    /// The loot's close on a movement start (`0x72e653`, in the movement idle `0x6f1490`), then
-    /// the pickup sounds of its takes.
+    /// The loot's close on a move start, seen by the controller in the movement idle (`0x6f1490`
+    /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
+    /// takes' pickup sounds (`0x58907f` in `0x588f90`).
     Idle,
-    /// The world frame's cursor, on its hit test's verdict (`0x4fa314`).
+    /// The world frame's cursor, on its hit test's verdict (`0x4fa314` in the world frame's update
+    /// `0x4fa040`), the lowest slot of the walk these drains stand in for.
     WorldFrame,
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`).
     Cvars,
-    /// The stable's model pane, on the pet the walk's calls picked.
+    /// The stable's model pane, a `UIParent` panel above the world frame whose walk slot
+    /// (`0x495320`, `0x4953a0`-`0x4953d1`) moves at runtime; fixed here until #1808.
     Stable,
-    /// The world map's feed and the dev jump off its click.
+    /// The world map's feed and the dev jump off its click, a `UIParent` panel; fixed as
+    /// [`LayerDrain::Stable`] until #1808.
     Map,
-    /// The barber's close effects, ahead of the camera's seat that reads them.
+    /// The barber's close effects, owed by the close's call (`0x52e9f0`) that runs them in 12340
+    /// (#1392, the stand request #1712); only the camera's seat after the walk reads them.
     Barber,
-    /// The playing movie's frame and its tick.
+    /// The playing movie's frame and its tick, a root frame; fixed as [`LayerDrain::Stable`] until
+    /// #1808.
     Movie,
     /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`).
     Present,

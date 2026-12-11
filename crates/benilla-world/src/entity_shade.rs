@@ -231,8 +231,10 @@ impl Plugin for EntityShadePlugin {
             )
                 .chain()
                 .after(classify_entity_interior)
-                // In the visibility authority's set, after its verdict, which the shade's root
-                // election reads, so every alpha writer after the set writes after the shade too.
+                // A unit's world-object update samples its shade (`0x7a1bc0` at `0x7804e9`, the
+                // sample at `0x7a1e32`) ahead of its pre-animate's tint and fade (`0x73dc1a`,
+                // `0x73dc4e`), each a byte of the one tag: in the visibility authority's set, whose
+                // verdict benilla's own election of drawn roots reads, ahead of every alpha writer.
                 .in_set(crate::model_render::ModelVisSet)
                 // The objects' display (`0x4d4b30` at `0x4faa74`).
                 .in_set(crate::schedule::WorldWork::Update),

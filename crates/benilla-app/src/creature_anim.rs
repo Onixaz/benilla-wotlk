@@ -1502,21 +1502,23 @@ impl Plugin for CreatureAnimPlugin {
                     .in_set(crate::game_loop::WorldStep::World)
                     .after(drive_animations)
                     .after(crate::aura_visual::tick_body_procs)
-                    // Off the same node list as the alpha and tint, ahead of them.
-                    .before(crate::aura_visual::apply_aura_alpha),
+                    // A freeze takes at its effect's start (`0x6f80b0`), ahead of the unit's
+                    // pre-animate that reads the same node list for its tint (`0x73dc1a`).
+                    .before(crate::aura_visual::apply_aura_tint),
             )
             .add_systems(
                 PostUpdate,
                 (
+                    // The scene's time advance (`0x81c9c0` at `0x79ac08`), held for a frozen rig.
                     crate::aura_visual::hold_frozen_clocks
+                        .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                        .in_set(bevy::app::AnimationSystems)
                         .after(bevy::animation::transition::advance_transitions)
                         .before(bevy::animation::advance_animations),
+                    // Thawed after the animate posed off the held clock (`0x821a20` at `0x79ac13`).
                     crate::aura_visual::release_frozen_clocks
-                        .after(bevy::animation::transition::expire_completed_transitions),
-                )
-                    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation.
-                    .in_set(crate::game_loop::PostPaint::WorldUpdate)
-                    .in_set(bevy::app::AnimationSystems),
+                        .in_set(benilla_world::rig_anim::PosePost),
+                ),
             );
     }
 }

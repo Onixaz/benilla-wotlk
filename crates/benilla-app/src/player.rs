@@ -243,6 +243,8 @@ impl Plugin for PlayerPlugin {
         // stream (`0x780860` at `0x783209`); the movement idle's snap ran before the paint.
         app.add_systems(
             Update,
+            // The viewer, then the focus the area of interest streams from (`0x780860` at
+            // `0x783209`), which may put the body the viewer read on the settle hold.
             (world_focus::publish_viewer, world_focus::publish_view_focus)
                 .chain()
                 .in_set(crate::game_loop::StreamStep::Interest)

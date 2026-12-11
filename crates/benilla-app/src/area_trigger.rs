@@ -71,6 +71,8 @@ impl Plugin for AreaTriggerPlugin {
                 check_area_triggers
                     .in_set(crate::game_loop::StreamStep::Interest)
                     .after(WorldStage::Stream)
+                    // The timers (`0x47f113`) run ahead of the world update (`0x4faadf`) whose
+                    // stream the snap hold's release waits on.
                     .before(crate::player::PostSnapRelease)
                     .in_set(crate::char_select::InWorldGated),
             );

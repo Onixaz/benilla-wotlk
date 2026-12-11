@@ -1327,7 +1327,13 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
 /// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
 /// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
 /// the beams after the missiles (`0x703b00` at `0x4faa88`), the materials' animation after the
-/// alphas (`0x821a20` at `0x79ac13`), and the loot sounds after the drain that writes them.
+/// alphas (`0x821a20` at `0x79ac13`), the loot sounds after the drain that writes them (`0x58907f`
+/// in `0x588f90`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at `0x73dc1a`) before
+/// the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
+/// list (`0x804c10` at `0x4faa9b`), the missiles' models before the dest casts' (`0x703b00` at
+/// `0x4faa88`, `0x804d20` at `0x4faa93`), a model's keys before its completion (`0x830fb0` at
+/// `0x8323bf`, `0x82e790` at `0x8323dc`), the shade before the detail doodads' refill (`0x7a1e32`,
+/// `0x7b2a80` at `0x79a946`) and the viewer before its focus (`0x780860` at `0x783209`).
 #[test]
 fn the_world_and_layer_updates_run_in_their_call_order() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
@@ -1376,6 +1382,34 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::entities::chain_beam::spawn_chain_beams",
         ),
         ("::go_anim::interaction_anim", "::go_anim::close_go_lid"),
+        (
+            "::aura_visual::apply_aura_anim_rate",
+            "::aura_visual::apply_aura_tint",
+        ),
+        (
+            "::aura_visual::apply_aura_tint",
+            "::aura_visual::apply_aura_alpha",
+        ),
+        (
+            "::dest_fx::spawn_ground_bursts",
+            "::dest_fx::arm_ground_effects",
+        ),
+        (
+            "::missile::attach_missile_models",
+            "::dest_fx::attach_ground_fx_models",
+        ),
+        (
+            "::spell_fx::fire_fx_anim_events",
+            "::spell_fx::lifecycle::advance_fx_anim",
+        ),
+        (
+            "::entity_shade::update_ground_shade",
+            "::terrain_stream::rescatter_clutter",
+        ),
+        (
+            "::world_focus::publish_viewer",
+            "::world_focus::publish_view_focus",
+        ),
     ];
     let mut missing: Vec<String> = order
         .iter()
@@ -1384,6 +1418,122 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         .collect();
     missing.sort();
     assert!(missing.is_empty(), "the world update's order: {missing:#?}");
+}
+
+/// `PostUpdate`'s world update half runs in 12340's order: the unit's tilt in the objects' update
+/// (`0x7197d0` at `0x71fed0`, reached from `0x4faa74`), the doodads' gate on the camera's
+/// projection (`0x5fe880` at `0x4fa812`) and the shadow's aim off day and night (`0x7816f0` at
+/// `0x783394`) ahead of the scene's time advance (`0x81c9c0` at `0x79ac08`); the bones' tracks
+/// (`0x828680` at `0x82f82a`) before the procedural turns (`0x8272f0`); the frustum (`0x984240`
+/// at `0x79a8d4`) and the cull (`0x79a790` at `0x79aa56`) before the animate (`0x79ac13`), whose
+/// bones come before its emitters (`0x82d2f0` at `0x830943`); the sky (`0x7f09b0` at `0x79acbc`)
+/// in its draw order after it; and the models' draw callbacks and the spell visuals' lines
+/// (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`) last.
+#[test]
+fn the_scene_runs_in_its_render_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    // `Update`'s systems register the resources the class table names.
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::face_billboards"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let order = [
+        (
+            "::entities::conform::conform_units",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "bevy_render::camera::camera_system",
+            "::doodad_anim::gate_doodad_anim",
+        ),
+        (
+            "::doodad_anim::gate_doodad_anim",
+            "::ext_shadow::mute_world_casters",
+        ),
+        (
+            "::ext_shadow::aim_shadow_light",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "bevy_animation::transition::expire_completed_transitions",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::rig_anim::pose::evaluate_rig_poses",
+            "::aura_visual::release_frozen_clocks",
+        ),
+        (
+            "::rig_anim::global_seq::apply_global_sequences",
+            "::creature_anim::twist::apply_body_twist",
+        ),
+        (
+            "::rig_anim::global_seq::apply_global_sequences",
+            "::creature_anim::wheels::spin_wheels",
+        ),
+        (
+            "bevy_camera::visibility::update_frusta",
+            "::billboard::billboard_joint_palette",
+        ),
+        (
+            "::exterior_cull::apply_exterior_cull",
+            "::billboard::billboard_joint_palette",
+        ),
+        (
+            "::billboard::face_billboards",
+            "::particles::sim::simulate_particles",
+        ),
+        (
+            "::billboard::face_billboards",
+            "::ribbons::simulate_ribbons",
+        ),
+        (
+            "::rig_anim::compose::finalize_rig_worlds",
+            "::ground_fx::update_ground_fx_decals",
+        ),
+        (
+            "::particles::model::update_model_particles",
+            "::sun::follow::follow_stars",
+        ),
+        ("::sun::follow::follow_stars", "::sun::follow::follow_sun"),
+        ("::sun::follow::follow_sun", "::sun::follow::follow_moons"),
+        ("::sun::follow::follow_moons", "::sky::follow_camera"),
+        ("::sky::follow_camera", "::clouds::layer::follow_cloud_dome"),
+        (
+            "::clouds::layer::follow_cloud_dome",
+            "::skybox::follow_camera",
+        ),
+        ("::skybox::follow_camera", "::bowstring::draw_bowstrings"),
+        (
+            "::skybox::follow_camera",
+            "::fishing_line::draw_fishing_lines",
+        ),
+        (
+            "::skybox::follow_camera",
+            "::weapon_trail::draw_weapon_trails",
+        ),
+        (
+            "::skybox::follow_camera",
+            "::chain_beam::simulate_chain_beams",
+        ),
+        (
+            "::particles::model::update_model_particles",
+            "::target::highlight::apply_highlight",
+        ),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&post, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the scene's order: {missing:#?}");
 }
 
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
@@ -1657,6 +1807,65 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
         cross_slot_orders(&frame(&mut app, Update)),
         Vec::<String>::new()
     );
+}
+
+/// The camera's update seats it (`0x607b00` at `0x4fa7bc`) before the world projection takes
+/// its pose (`0x5fe880` at `0x4fa812`): the pose reads this frame's seat, not the last.
+#[test]
+fn the_pose_reads_this_frames_seat() {
+    #[derive(Resource, Default)]
+    struct Frame {
+        seat: u32,
+        posed: u32,
+    }
+    fn seat(mut f: ResMut<Frame>) {
+        f.seat += 1;
+    }
+    fn pose(mut f: ResMut<Frame>) {
+        f.posed = f.seat;
+    }
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Frame>().add_systems(
+            Update,
+            (
+                seat.in_set(crate::player::CameraSeatSet),
+                pose.in_set(benilla_world::view::CameraPoseSet),
+            ),
+        );
+    });
+    for frame in 1..=3 {
+        app.update();
+        let f = app.world().resource::<Frame>();
+        assert_eq!((f.seat, f.posed), (frame, frame), "the pose lags the seat");
+    }
+}
+
+/// The loot drain's takes (`0x588f90`) play their pickup sounds (`0x58907f`) inside it: the
+/// sounds' reader runs after the drain in its frame.
+#[test]
+fn the_takes_sound_in_the_drains_frame() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    let drain = update
+        .systems
+        .values()
+        .find(|s| s.name.ends_with("::ui_loot::drain_loot"));
+    let Some(drain) = drain else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    let sounds = update
+        .systems
+        .values()
+        .find(|s| s.name.ends_with("::sound::ui::play_loot_pickup_sounds"))
+        .expect("the pickup sounds' reader");
+    assert_eq!(drain.slot, sounds.slot, "one slot, one frame");
+    assert!(declared_before(
+        &update,
+        "::ui_loot::drain_loot",
+        "::sound::ui::play_loot_pickup_sounds"
+    ));
 }
 
 /// Every system in the world update sits in one of its steps ([`WorldStep`]), never in the update

@@ -758,7 +758,7 @@ impl Plugin for EntitiesPlugin {
             warn_unsettled_equipment
                 .in_set(crate::game_loop::WorldStep::Objects)
                 .after(resolve_equipment)
-                // After the step's last display work, whose result it reads.
+                // An instrument with no 12340 counterpart, after the step's last exclusive work.
                 .after(crate::creature_anim::route_swing_impacts),
         )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
@@ -778,14 +778,15 @@ impl Plugin for EntitiesPlugin {
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
-                // The dest-anchored lane's producers also create entries: a cast's dest one-shots,
-                // in the go's turn, ahead of the DynamicObject create that follows it on the wire.
+                // The dest-anchored lane's three producers also create entries. The cast's go
+                // (`0x80e1b0`) plays its dest one-shots ahead of the DynamicObject create that
+                // follows it on the wire; the in-transit list (`0x804c10` at `0x4faa9b`) holds that
+                // object's display (`0x704f60`).
                 (
-                    spawn_ground_bursts,
                     (record_spells_in_transit, arm_ground_effects).chain(),
+                    spawn_ground_bursts.before(arm_ground_effects),
                     tick_shard_emitters,
-                )
-                    .chain(),
+                ),
                 update_display_models.in_set(DisplayBuildSet),
                 // The glue screens' character, assembled from the display built just above.
                 build_glue_preview,
@@ -817,20 +818,20 @@ impl Plugin for EntitiesPlugin {
                 // Spell-kit effect models and held-item glows, after the item roots exist.
                 // A GameObject's art kit models, on its built body.
                 // A model's load seats it, then its effects' attachments (`0x7442f7`, then
-                // `0x6f8c50` at `0x744316`); the missiles' lists run ahead of the dest casts'
-                // (`0x703b00` at `0x4faa88`, `0x804d20` at `0x4faa93`).
+                // `0x6f8c50` at `0x744316`).
                 (attach_item_glows, attach_spell_fx, art_kit::apply_art_kits).chain(),
                 (
-                    attach_missile_models,
-                    attach_ground_fx_models,
+                    // The missiles' lists run ahead of the dest casts' (`0x703b00` at `0x4faa88`,
+                    // `0x804d20` at `0x4faa93`).
+                    (attach_missile_models, attach_ground_fx_models).chain(),
                     spell_fx::tend_world_plants,
-                )
-                    .chain(),
+                ),
                 // After attach, so a tint clone's first drawn frame is on its own clock.
                 spell_fx::tick_fx_tint,
                 // Event keyframes and completion callbacks, after attach so a just-spawned
                 // instance's first window `[0, cur]` fires this frame.
-                // The keys a tick crossed, then the completions drained at its end.
+                // The scene's time advance runs a model's keys (`0x830fb0` at `0x8323bf`), then its
+                // sequence's completion (`0x82e790` at `0x8323dc`).
                 (spell_fx::fire_fx_anim_events, spell_fx::advance_fx_anim).chain(),
                 // A gear change re-dresses the standing visual in place, every attachment left
                 // alone as in the reference; a new corpse arms its Dead or Drowned pose.
@@ -876,7 +877,7 @@ impl Plugin for EntitiesPlugin {
         .add_systems(
             PostUpdate,
             simulate_chain_beams
-                .in_set(benilla_world::billboard::BillboardPlace)
+                .in_set(benilla_world::schedule::SceneStep::Draw)
                 .after(benilla_world::billboard::billboard_joint_palette)
                 .after(benilla_world::rig_anim::finalize_rig_worlds)
                 .after(benilla_world::particles::buffer::begin_effect_frame),
@@ -884,9 +885,11 @@ impl Plugin for EntitiesPlugin {
         // Terrain conform, before propagation so the globals carry this frame's tilt.
         .add_systems(
             PostUpdate,
-            // The objects' display (`0x4d4b30` at `0x4faa74`): each unit's tilt.
+            // The objects' update (`0x4d4b30` at `0x4faa74`): each unit's tilt, its world matrix set
+            // in its animate (`0x7197d0` at `0x71fed0`), ahead of the scene render's (`0x79ac13`).
             conform::conform_units
                 .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                .before(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         // After every steady-state writer of the render-alpha field, before the self-avatar
@@ -913,10 +916,11 @@ impl Plugin for EntitiesPlugin {
                 // The kit plays' flash and fade, then this frame's flash colour and fade returns.
                 crate::aura_visual::play_body_procs,
                 crate::aura_visual::tick_body_procs,
-                // The alpha's ramp, then the tint publish off the same node list.
+                // The unit's pre-animate updates its tint (`0x720db0` at `0x73dc1a`), then its fade
+                // (`0x744030` at `0x73dc4e`), off the one node list.
                 (
-                    crate::aura_visual::apply_aura_alpha,
                     crate::aura_visual::apply_aura_tint,
+                    crate::aura_visual::apply_aura_alpha,
                 )
                     .chain(),
             )

@@ -457,8 +457,8 @@ impl Plugin for TerrainPlugin {
                 Update,
                 crate::model_forms::furnish_model_forms
                     .in_set(WorldStage::Stream)
-                    // After the cells' furnish, both counting into the frame's activity.
-                    .after(furnish_tile_cells)
+                    // benilla's own stream, no 12340 call: after the exclusive collider take.
+                    .after(finish_colliders)
                     .before(spawn_loaded_placements),
             )
             // Leaving the world releases it; the gate above only stops it being maintained.
@@ -480,11 +480,12 @@ impl Plugin for TerrainPlugin {
             // Ungated, so the density tracker never misses a boot-time config apply.
             .add_systems(
                 Update,
-                // The world at the camera (`0x7831a0` at `0x4faadf`), ahead of the shade that
-                // samples the same streamer.
+                // The world at the camera (`0x7831a0` at `0x4faadf`): the detail doodads' pools refill
+                // in the scene render (`0x7b2a80` at `0x79a946`), after the objects' shade samples
+                // the same streamer (`0x7a1e32`, from `0x4faa74`).
                 rescatter_clutter
                     .in_set(crate::schedule::WorldWork::Update)
-                    .before(crate::entity_shade::detect_shade_reclaims),
+                    .after(crate::entity_shade::update_ground_shade),
             )
             .add_systems(
                 Update,

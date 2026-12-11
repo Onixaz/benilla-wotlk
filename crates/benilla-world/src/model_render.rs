@@ -1013,6 +1013,7 @@ pub fn plugin(app: &mut App) {
         visibility::apply_model_visibility
             .after(crate::wmo_portal::WmoPvsSet)
             .in_set(ModelVisSet)
+            // The shade's election of drawn roots reads the verdict.
             .before(crate::entity_shade::detect_shade_reclaims),
     );
     // `WOW_VIS_TRACE=<label>` traces one model's placements.
