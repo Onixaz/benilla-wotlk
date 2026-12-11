@@ -21,8 +21,6 @@
 //!   one-shot stays where it started;
 //! - a loop always loops: the `SoundEntriesAdvanced` row itself is not read, so its usage, which
 //!   can make the kit play once now and then, and its change of take over time are missing;
-//! - the walk and run states (49-60) are not entered: they need the base-speed test, and no 12340
-//!   package lists them;
 //! - the animation feed reads the driver's requested mount, base and overlay ids, not the three
 //!   played sequences after their fallback, and never a variation, so Stand's and SwimIdle's
 //!   alternate states (41, 42) are not entered.
@@ -35,10 +33,10 @@ use bevy::prelude::*;
 use benilla_formats::ObjectEffectCatalog;
 use benilla_protocol::EntityKind;
 
-use crate::creature_anim::select::unify;
+use crate::creature_anim::select::{unify, DEFAULT_WALK_SPEED};
 use crate::creature_anim::{move_flags, AnimDriver, MovementState};
 use crate::entities::mount::{MountBody, MountChild};
-use crate::net::{CreatureSwimming, NetEntity, RemoteMotion, Spline, UnitMoveModes};
+use crate::net::{CreatureSwimming, NetEntity, RemoteMotion, Spline, UnitMoveModes, UnitSpeeds};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
@@ -79,12 +77,6 @@ mod state {
     pub const STILL: u32 = 38;
     pub const TURNING: u32 = 47;
     pub const NOT_TURNING: u32 = 48;
-    pub const FLYING: u32 = 61;
-    pub const FLY_FORWARD: u32 = 62;
-    pub const FLY_BACK: u32 = 63;
-    pub const FLY_LEFT: u32 = 64;
-    pub const FLY_RIGHT: u32 = 65;
-    pub const FLY_STRAFE: u32 = 66;
     pub const DEAD: u32 = 81;
 }
 
@@ -147,6 +139,54 @@ const DEATH_LEAVES: [u32; 24] = [
     37, 38, 6, 7, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
 ];
 
+/// One gait's states (`0x721300`), each a base state and the five after it: forward, back, left,
+/// right and strafe. Flying is 61, the fast gait 49 and the slow one 55.
+#[derive(Clone, Copy)]
+struct Gait {
+    base: u32,
+    /// The bases of the gaits whose base, forward and back states a forward or back move leaves,
+    /// in order.
+    ahead_others: [u32; 2],
+    /// The bases of the gaits whose side states a strafe leaves, in order.
+    side_others: [u32; 2],
+}
+
+impl Gait {
+    const FAST: Gait = Gait {
+        base: 49,
+        ahead_others: [55, 61],
+        side_others: [55, 61],
+    };
+    const SLOW: Gait = Gait {
+        base: 55,
+        ahead_others: [61, 49],
+        side_others: [49, 61],
+    };
+    const FLY: Gait = Gait {
+        base: 61,
+        ahead_others: [55, 49],
+        side_others: [49, 55],
+    };
+    /// The order a stop leaves every gait in.
+    const ALL: [u32; 3] = [49, 55, 61];
+
+    fn forward(self) -> u32 {
+        self.base + 1
+    }
+    fn back(self) -> u32 {
+        self.base + 2
+    }
+    fn left(self) -> u32 {
+        self.base + 3
+    }
+    fn right(self) -> u32 {
+        self.base + 4
+    }
+    fn strafe(self) -> u32 {
+        self.base + 5
+    }
+}
+
 /// A loop's fade-out, and its fade-in where its kit has no advanced row (`0x6f1ef0`, `0x6f61d0`).
 const LOOP_FADE_SECS: f32 = 0.7;
 /// The fade-in of a loop whose kit has an advanced row, which the advanced layer gives it in place
@@ -189,25 +229,31 @@ struct UnitEffects {
     loops: Vec<LiveLoop>,
     /// The state each animation slot last entered (mount, base, overlay).
     slot_states: [u32; 3],
-    /// The movement flags and animation ids last fed, so a feed runs on a change.
-    fed_flags: u32,
+    /// The movement flags and walk-speed test last fed, and the animation ids, so a feed runs on
+    /// a change.
+    fed_motion: (u32, bool),
     fed_anims: [Option<u16>; 3],
 }
 
 impl UnitEffects {
     /// Start on `package` in states 1 and 38, then take the movement flags (`0x6f7420`, `0x725df0`).
-    fn start(cat: &ObjectEffectCatalog, package: u32, flags: u32, cues: &mut Vec<Cue>) -> Self {
+    fn start(
+        cat: &ObjectEffectCatalog,
+        package: u32,
+        (flags, fast): (u32, bool),
+        cues: &mut Vec<Cue>,
+    ) -> Self {
         let mut m = Self {
             package,
             states: 0,
             loops: Vec::new(),
             slot_states: [0; 3],
-            fed_flags: flags,
+            fed_motion: (flags, fast),
             fed_anims: [None; 3],
         };
         m.enter(cat, state::STARTED, cues);
         m.enter(cat, state::STILL, cues);
-        m.movement(cat, flags, cues);
+        m.movement(cat, flags, fast, cues);
         m
     }
 
@@ -294,86 +340,94 @@ impl UnitEffects {
         }
     }
 
-    /// The movement feed (`0x721300`): the moving, climbing, turning and flying states from the
-    /// flags, then the exits of those they no longer hold.
-    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: u32, cues: &mut Vec<Cue>) {
+    /// The movement feed (`0x721300`): the moving, climbing, turning, flying and gait states from
+    /// the flags, then the exits of those they no longer hold. `fast` is the walk-speed test
+    /// (`0x71c8b0`): twice the walk speed below the base speed, or unordered; otherwise
+    /// (`0x716fa0`) the slow gait states. A unit at rest has base speed 0, so it enters the slow
+    /// gait state (55) and leaves it again in the same call, sound and all.
+    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: u32, fast: bool, cues: &mut Vec<Cue>) {
         use move_flags as f;
         let moving = flags & (f::FORWARD | f::BACKWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
         let turning = flags & (f::TURN_LEFT | f::TURN_RIGHT) != 0;
         let flying = flags & f::FLYING != 0;
+        let ahead = flags & (f::FORWARD | f::BACKWARD) != 0;
         let strafing = flags & (f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
+        let forward = flags & f::FORWARD != 0;
+        let left = flags & f::STRAFE_LEFT != 0;
         self.enter(cat, if moving { state::MOVING } else { state::STILL }, cues);
         if flags & f::ASCENDING != 0 {
             self.enter(cat, state::ASCENDING, cues);
         } else if flags & f::DESCENDING != 0 {
             self.enter(cat, state::DESCENDING, cues);
         }
-        self.enter(
-            cat,
-            if turning {
-                state::TURNING
-            } else {
-                state::NOT_TURNING
-            },
-            cues,
-        );
-        if flying {
-            self.enter(cat, state::FLYING, cues);
-            if flags & f::FORWARD != 0 {
-                self.enter(cat, state::FLY_FORWARD, cues);
-            }
-            if flags & f::BACKWARD != 0 {
-                self.enter(cat, state::FLY_BACK, cues);
-            }
-            if strafing {
-                self.enter(cat, state::FLY_STRAFE, cues);
-                if flags & f::STRAFE_LEFT != 0 {
-                    self.enter(cat, state::FLY_LEFT, cues);
-                }
-                if flags & f::STRAFE_RIGHT != 0 {
-                    self.enter(cat, state::FLY_RIGHT, cues);
-                }
-            }
-        }
-        // The reference's walk and run exits are left out with their enters (49-60).
-        let ahead = [state::FLYING, state::FLY_FORWARD, state::FLY_BACK];
-        if flags & (f::FORWARD | f::BACKWARD) != 0 && flying {
-            let other = if flags & f::FORWARD != 0 {
-                state::FLY_BACK
-            } else {
-                state::FLY_FORWARD
-            };
-            self.exit(cat, other, true, cues);
+        let turn = if turning {
+            state::TURNING
         } else {
-            ahead.iter().for_each(|&s| self.exit(cat, s, true, cues));
-        }
-        let side = [state::FLY_LEFT, state::FLY_RIGHT, state::FLY_STRAFE];
-        if strafing && flying {
-            let other = if flags & f::STRAFE_LEFT != 0 {
-                state::FLY_RIGHT
-            } else {
-                state::FLY_LEFT
-            };
-            self.exit(cat, other, true, cues);
+            state::NOT_TURNING
+        };
+        self.enter(cat, turn, cues);
+        // Flying, else the fast gait, else the slow one: each a base state, then forward, back,
+        // and a strafe state ahead of its side.
+        let gait = if flying {
+            Gait::FLY
+        } else if fast {
+            Gait::FAST
         } else {
-            side.iter().for_each(|&s| self.exit(cat, s, true, cues));
+            Gait::SLOW
+        };
+        self.enter(cat, gait.base, cues);
+        if forward {
+            self.enter(cat, gait.forward(), cues);
         }
-        self.exit(
-            cat,
-            if moving { state::STILL } else { state::MOVING },
-            true,
-            cues,
-        );
-        self.exit(
-            cat,
-            if turning {
-                state::NOT_TURNING
-            } else {
-                state::TURNING
-            },
-            true,
-            cues,
-        );
+        if flags & f::BACKWARD != 0 {
+            self.enter(cat, gait.back(), cues);
+        }
+        if strafing {
+            self.enter(cat, gait.strafe(), cues);
+            if left {
+                self.enter(cat, gait.left(), cues);
+            }
+            if flags & f::STRAFE_RIGHT != 0 {
+                self.enter(cat, gait.right(), cues);
+            }
+        }
+        // The other gaits' ahead states, in the reference's order, then this gait's opposite.
+        let others = if ahead {
+            &gait.ahead_others[..]
+        } else {
+            &Gait::ALL[..]
+        };
+        for &b in others {
+            for s in [b, b + 1, b + 2] {
+                self.exit(cat, s, true, cues);
+            }
+        }
+        if ahead {
+            let opposite = if forward { gait.back() } else { gait.forward() };
+            self.exit(cat, opposite, true, cues);
+        }
+        let others = if strafing {
+            &gait.side_others[..]
+        } else {
+            &Gait::ALL[..]
+        };
+        for &b in others {
+            for s in [b + 3, b + 4, b + 5] {
+                self.exit(cat, s, true, cues);
+            }
+        }
+        if strafing {
+            let opposite = if left { gait.right() } else { gait.left() };
+            self.exit(cat, opposite, true, cues);
+        }
+        let still = if moving { state::STILL } else { state::MOVING };
+        self.exit(cat, still, true, cues);
+        let turn = if turning {
+            state::NOT_TURNING
+        } else {
+            state::TURNING
+        };
+        self.exit(cat, turn, true, cues);
         if flags & f::ASCENDING == 0 {
             self.exit(cat, state::ASCENDING, true, cues);
         }
@@ -447,6 +501,27 @@ impl UnitEffects {
     }
 }
 
+/// The movement feed's inputs: the flags, and whether twice the walk speed falls below the base
+/// speed (`0x71c8b0`), the reference's `fcompp` taking an unordered compare as below. The base
+/// speed is the movement's (`0x987570`): 0 with no direction or climb bit, a spline's own speed,
+/// else the flags' pick of the unit's speeds.
+// The negated compare is the reference's: an unordered speed counts as below.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn motion_of(state: MovementState, on_spline: bool, speeds: Option<&UnitSpeeds>) -> (u32, bool) {
+    use move_flags as f;
+    let flags = state.flags;
+    let base = if flags & (f::ANY_MOVE | f::ASCENDING | f::DESCENDING) == 0 {
+        0.0
+    } else {
+        match speeds {
+            Some(s) if !on_spline => crate::net::current_speed(&s.0, flags),
+            _ => state.speed,
+        }
+    };
+    let walk = speeds.map_or(DEFAULT_WALK_SPEED, |s| s.0.walk);
+    (flags, !(2.0 * walk >= base))
+}
+
 /// The package a unit's display carries: the mount's display first, as the reference's
 /// `+0x9c0 ?: +0x9d4` / `UNIT_FIELD_DISPLAYID` (`0x725df0`); 0 for none or a package with no row.
 fn package_of(cat: &ObjectEffectCatalog, display: Option<u32>) -> u32 {
@@ -475,6 +550,7 @@ fn run_object_effects(
                 Option<&Spline>,
                 Has<CreatureSwimming>,
                 Option<&UnitMoveModes>,
+                Option<&UnitSpeeds>,
             ),
         ),
         Without<MountBody>,
@@ -495,8 +571,14 @@ fn run_object_effects(
     let listener = listener.pos;
     let mut seen = EntityHashSet::default();
     let mut cues = Vec::new();
-    for (entity, net, transform, mount_child, driver, (movement, remote, spline, swim, modes)) in
-        &units
+    for (
+        entity,
+        net,
+        transform,
+        mount_child,
+        driver,
+        (movement, remote, spline, swim, modes, speeds),
+    ) in &units
     {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
@@ -504,7 +586,12 @@ fn run_object_effects(
         let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
         let display = mount.and_then(|(m, _)| m.display_id).or(net.display_id);
         let package = package_of(cat, display);
-        let flags = unify(movement, remote, spline, swim, modes).flags;
+        let on_spline = movement.is_none() && remote.is_none() && spline.is_some();
+        let motion = motion_of(
+            unify(movement, remote, spline, swim, modes),
+            on_spline,
+            speeds,
+        );
         cues.clear();
         if managers.get(&entity).is_some_and(|m| m.package != package) {
             if let Some(mut old) = managers.remove(&entity) {
@@ -515,10 +602,10 @@ fn run_object_effects(
             seen.insert(entity);
             let m = managers
                 .entry(entity)
-                .or_insert_with(|| UnitEffects::start(cat, package, flags, &mut cues));
-            if m.fed_flags != flags {
-                m.fed_flags = flags;
-                m.movement(cat, flags, &mut cues);
+                .or_insert_with(|| UnitEffects::start(cat, package, motion, &mut cues));
+            if m.fed_motion != motion {
+                m.fed_motion = motion;
+                m.movement(cat, motion.0, motion.1, &mut cues);
             }
             let (base, overlay) = driver.map_or((None, None), |d| d.playing());
             let mount_anim = mount.and_then(|(_, d)| d).and_then(|d| d.playing().0);
