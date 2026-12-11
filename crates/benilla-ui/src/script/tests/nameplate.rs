@@ -1818,9 +1818,11 @@ fn the_targets_plate_is_never_picked() {
     let wolf = plate("Wolf", 30.0, 40.0);
     let key = wolf.key;
     drive(&mut s, &[wolf]);
+    // A fresh plate's HIGHLIGHT layer is off, as the frame constructor leaves it (`0x49263e`).
+    assert_eq!(focus_look(&s, 0), (false, false, false));
     assert_eq!(s.pick_nameplate_focus(ON_PLATE, Some(key), false), None);
-    // Never gained: the constructor's hidden glow, the bind's white name, the layer still on.
-    assert_eq!(focus_look(&s, 0), (false, false, true));
+    // Never gained: the constructor's hidden glow, the bind's white name, the layer still off.
+    assert_eq!(focus_look(&s, 0), (false, false, false));
 }
 
 /// Among overlapping plates the smaller depth wins, whatever the seat order: a candidate replaces

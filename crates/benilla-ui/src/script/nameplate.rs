@@ -1,10 +1,11 @@
 //! The nameplate widgets: the reference's nameplate frame (`0x98f790`), an anonymous plain frame
 //! with its mouse disabled, parented to the `WorldFrame` at strata WORLD, stepped to level 20 for
 //! the target's plate and 10 for any other (`0x98ea16`-`0x98ea22`). The pointer never lands on one:
-//! the world frame's layer update picks the plate under it ([`UiScript::pick_nameplate_focus`]). 3.3.5a plate addons find it in
-//! `WorldFrame:GetChildren()` and read it positionally: eleven regions in the constructor's
-//! creation order, then two children, the health bar and the cast bar. Addons take plates over, so
-//! static properties are written once, anchors when the window changes and state when it moves.
+//! the world frame's layer update picks the plate under it ([`UiScript::pick_nameplate_focus`]).
+//! 3.3.5a plate addons find it in `WorldFrame:GetChildren()` and read it positionally: eleven
+//! regions in the constructor's creation order, then two children, the health bar and the cast
+//! bar. Addons take plates over, so static properties are written once, anchors when the window
+//! changes and state when it moves.
 
 use crate::layout::{Anchor, Point};
 use crate::order::DrawLayer;
@@ -502,10 +503,9 @@ impl UiScript {
     }
 }
 
-/// A click on `id`, if it is a live plate, acts on its unit inside the click: the default action
-/// with a plate under the pointer runs the unit's left click or its right one (`0x4f78be`,
-/// `0x4f78db`, `0x4f78ea`). Every button click comes here with `pointer` naming the pointer's own:
-/// a scripted one, which 12340's plate does not have, keeps only its left select until #1770.
+/// A click on `id`, if it is a live plate, acts on its unit: the default action with a plate under
+/// the pointer runs the unit's left click or its right one (`0x4f78be`, `0x4f78db`, `0x4f78ea`).
+/// Unreached while the plate is a plain frame, which takes no click.
 pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str, pointer: bool) {
     let key = {
         let model = lua
@@ -675,6 +675,10 @@ impl Plate {
         // the pointer passes through to the world frame, which picks the plate itself.
         let frame = model.arena.create(FrameKind::Frame, None, Some(world));
         model.arena.set_mouse_enabled(frame, false);
+        // The frame constructor leaves the HIGHLIGHT layer off (`0x49263e`); the gain turns it on.
+        if let Some(f) = model.arena.frame_mut(frame) {
+            f.disabled_layers |= 1 << DrawLayer::Highlight.index();
+        }
         // The plate constructor (`0x98f790`) marks it explicitly protected, so `WorldFrame` is too.
         model.protected_frames.insert(frame);
         let strata = model
@@ -1240,7 +1244,7 @@ impl Plate {
     /// The focus steps: the gain (`0x98e910`) shows the glow, turns the name yellow and enables the
     /// HIGHLIGHT layer; the lose (`0x98e980`) hides the glow, turns the name white and disables the
     /// layer. The name is written only while the damage timer `[plate+0x2f0]` is not above 0
-    /// (`0x98e929`, `0x98e999`); benilla has no damage timer yet, so it always is.
+    /// (`0x98e929`, `0x98e999`); benilla keeps no damage timer, so the name is always written.
     fn focus_look(model: &mut Model, i: usize, focused: bool) {
         let p = &model.nameplates.plates[i];
         let (frame, glow, name) = (p.frame, p.glow, p.name);
