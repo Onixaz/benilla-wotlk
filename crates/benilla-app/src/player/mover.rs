@@ -430,7 +430,7 @@ fn steep_contact_shear(n: Vec3, v: Vec3) -> Option<Vec3> {
     Some(v - (vn / h.length_squared()) * h)
 }
 
-/// What one step-up attempt decided; [`super::step_probe`] reads it back off each rung it tries.
+/// What one step-up attempt decided.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum StepVerdict {
     /// Nothing steep and opposing within the look-ahead: not a step-up frame.
@@ -552,8 +552,7 @@ fn step_up_along(
 /// advance by `advance` into the face, and settle by the snap's reach onto a walkable floor that is
 /// higher. It only certifies: the reference restores the position on every exit (`0x762093`,
 /// `0x7620b3`). A graze or a wall taller than `rise` lands no higher, and a pinch between trunks
-/// only on steep faces, so none commits and the plain slide keeps the frame. [`super::step_probe`]
-/// sweeps `advance` to find where a step would clear.
+/// only on steep faces, so none commits and the plain slide keeps the frame.
 pub(crate) fn step_up(
     cast: &impl Fn(Vec3, Vec3) -> Option<MoveHitData>,
     floor: &impl Fn(Vec3, f32) -> Option<(f32, f32)>,
