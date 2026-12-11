@@ -439,6 +439,11 @@ impl UiScript {
         model.set_epoch(quiet);
     }
 
+    /// Whether the levels flag (bit `0x2` of `[0xca1208]`) is set.
+    pub fn nameplate_levels(&self) -> bool {
+        self.model_ref().nameplates.levels_due
+    }
+
     /// A unit's level handler (`0x72e3a0`) on a unit holding a plate (`0x72e41a`): its level seat
     /// rewritten now (`0x72e425` -> `0x98ef10`); a unit with none writes nothing.
     pub fn update_nameplate_level(&mut self, key: u64, view: PlateLevel) {

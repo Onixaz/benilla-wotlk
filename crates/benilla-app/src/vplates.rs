@@ -258,10 +258,14 @@ fn plate_level(
 /// A unit's level handler (`0x72e3a0`), the field's type handler ahead of its script watch: the
 /// unit's plate, if it holds one, rewrites its level seat in the call (`0x72e41a` -> `0x98ef10`).
 pub(crate) fn level_watch(world: &mut World, guid: u64) {
-    let self_store = world
+    // The writer returns with no active player (`0x98ef1a` -> `0x98f038`).
+    let Some(self_store) = world
         .query_filtered::<&ObjectStore, With<SelfPlayer>>()
         .iter(world)
-        .next();
+        .next()
+    else {
+        return;
+    };
     let Some(store) = world
         .get_resource::<crate::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid))
@@ -281,13 +285,13 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
         reputations,
         group,
         Some(store),
-        self_store,
+        Some(self_store),
     );
     let record = store
         .0
         .object_entry()
         .and_then(|e| names.creature_record(e));
-    let my_level = self_store.and_then(|s| s.0.unit_level()).unwrap_or(1);
+    let my_level = self_store.0.unit_level().unwrap_or(1);
     let view = plate_level(record, reaction, Some(store), my_level);
     world
         .resource_mut::<crate::ui_script::live::UiEvents>()

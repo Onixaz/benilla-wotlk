@@ -1847,25 +1847,96 @@ fn a_units_level_move_rewrites_its_plates_level_at_the_values_step() {
     assert_eq!(plate_level_text(&mut rig), "75", "at the step");
 }
 
-/// Our level's handler sets the levels flag (`0x6d6709` -> `0x7153a0`): the next walk rewrites the
-/// held plate's level from its state (`0x72576e` -> `0x725778`); cleared, as the plate driver
-/// clears it after its walk (`0x4f90bd`), the next writes none.
+/// Our level's handler sets the levels flag (`0x6d6709` -> `0x7153a0`): the driver's next walk
+/// rewrites every held plate's level from its state (`0x72576e` -> `0x725778`) and clears the flag
+/// after the walk (`0x4f90bb` -> `0x7153a0`), so the walk after writes none.
 #[test]
 fn our_level_move_refreshes_every_held_plate_at_the_next_walk() {
     let Some(mut rig) = focused() else {
         return;
     };
-    bind_plate(&mut rig, OTHER);
+    let world = rig.app.world_mut();
+    aim_plate_camera(world);
+    drive_plates(world);
+    // Every shown plate's level seat overwritten by a script, then read back.
+    let mark = |world: &mut bevy::prelude::World| {
+        super::live::with_live_world(world, |s| {
+            s.run(
+                "for _, p in ipairs({ WorldFrame:GetChildren() }) do
+                     local r = select(8, p:GetRegions())
+                     if p:IsShown() and r and r.SetText then r:SetText('x') end
+                 end",
+            )
+            .unwrap();
+        })
+        .expect("a VM");
+    };
+    let read = |world: &mut bevy::prelude::World| {
+        super::live::with_live_world(world, |s| {
+            s.eval::<Vec<String>>(
+                "local t = {}
+                 for _, p in ipairs({ WorldFrame:GetChildren() }) do
+                     local r = select(8, p:GetRegions())
+                     if p:IsShown() and r and r.GetText then t[#t + 1] = r:GetText() end
+                 end
+                 return t",
+            )
+            .unwrap()
+        })
+        .expect("a VM")
+    };
+    let due = |world: &mut bevy::prelude::World| {
+        super::live::with_live_world(world, |s| s.nameplate_levels()).expect("a VM")
+    };
+    assert_eq!(read(world).len(), 1, "the driver bound a plate");
+    mark(world);
+    // Within ten levels of both units, so neither plate skulls.
+    crate::net::handlers::dispatch(world, vec![self_values(&[(FIELD_UNIT_LEVEL, 75)])]);
+    assert!(due(world), "our level move sets the flag");
+    assert_eq!(read(world), ["x"], "no write before the walk");
+    drive_plates(world);
+    assert_eq!(read(world), ["80"], "the walk under the flag");
+    assert!(!due(world), "the driver cleared the flag after its walk");
+    mark(world);
+    drive_plates(world);
+    assert_eq!(read(world), ["x"], "the walk after writes none");
+}
+
+/// The level type handler (`0x730050` -> `0x72e3a0`) runs ahead of the object's own watches
+/// (`0x4d5661` before `0x4d567b`): the unit's `UNIT_LEVEL` handler reads its plate's new level.
+#[test]
+fn a_units_plate_holds_its_new_level_when_unit_level_fires() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    bind_plate(&mut rig, MOB);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            "SEEN = nil
+             local f = CreateFrame('Frame')
+             f:RegisterEvent('UNIT_LEVEL')
+             f:SetScript('OnEvent', function(_, _, unit)
+                 if unit == 'target' then
+                     SEEN = (select(8, PLATE:GetRegions()):GetText())
+                 end
+             end)",
+        )
+        .unwrap();
+    })
+    .expect("a VM");
     crate::net::handlers::dispatch(
         rig.app.world_mut(),
-        vec![self_values(&[(FIELD_UNIT_LEVEL, 70)])],
+        vec![values(MOB, &[(FIELD_UNIT_LEVEL, 75)])],
     );
-    assert_eq!(plate_level_text(&mut rig), "12", "no write before the walk");
-    sync_plate(&mut rig, OTHER, 40);
-    assert_eq!(plate_level_text(&mut rig), "40", "the walk under the flag");
-    super::live::with_live_world(rig.app.world_mut(), |s| s.set_nameplate_levels(false));
-    sync_plate(&mut rig, OTHER, 41);
-    assert_eq!(plate_level_text(&mut rig), "40", "the flag cleared");
+    let seen = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Option<String>>("return SEEN").unwrap()
+    })
+    .expect("a VM");
+    assert_eq!(
+        seen.as_deref(),
+        Some("75"),
+        "UNIT_LEVEL read the written seat"
+    );
 }
 
 /// The pointer's click on a live plate selects inside its call: the button-up's default action
@@ -1951,16 +2022,9 @@ fn a_plates_right_click_acts_on_its_own_unit_whatever_the_press_pick() {
     );
 }
 
-/// The plate driver lends the `World` around the plates' handlers: a plate's `OnShow` and `OnHide`
-/// run at the show and the hide inside the world render's plate step (`0x7256f9`, `0x725870`), so
-/// a verb one calls acts before the driver returns.
-#[test]
-fn the_plate_driver_runs_a_plates_handlers_with_the_world_lent() {
+/// A world camera 12 yards off the held units, looking at them, so the plate driver walks both.
+fn aim_plate_camera(world: &mut bevy::prelude::World) {
     use bevy::prelude::*;
-    let Some(mut rig) = focused() else {
-        return;
-    };
-    let world = rig.app.world_mut();
     let other = world.resource::<crate::net::GuidIndex>().0[&OTHER];
     let at = world.get::<Transform>(other).expect("placed").translation;
     let mut camera = Camera::default();
@@ -1979,6 +2043,28 @@ fn the_plate_driver_runs_a_plates_handlers_with_the_world_lent() {
         world.despawn(entity);
     }
     world.spawn((camera, pose, benilla_world::view::WorldCamera));
+    let mut mode = world.resource_mut::<crate::vplates::VPlateMode>();
+    (mode.enemies, mode.friends) = (true, true);
+}
+
+/// The plate driver's frame.
+fn drive_plates(world: &mut bevy::prelude::World) {
+    world
+        .run_system_cached(crate::vplates::drive_vplates)
+        .expect("the driver runs");
+}
+
+/// The plate driver lends the `World` around the plates' handlers: a plate's `OnShow` and `OnHide`
+/// run at the show and the hide inside the world render's plate step (`0x7256f9`, `0x725870`), so
+/// a verb one calls acts before the driver returns.
+#[test]
+fn the_plate_driver_runs_a_plates_handlers_with_the_world_lent() {
+    use bevy::prelude::*;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    aim_plate_camera(world);
     let live = |world: &mut World| {
         super::live::with_live_world(world, |s| s.nameplates_live()).expect("a VM")
     };
