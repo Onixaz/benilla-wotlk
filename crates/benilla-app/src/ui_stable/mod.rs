@@ -27,20 +27,16 @@ impl Plugin for UiStablePlugin {
         net::register(app);
         app.init_resource::<StableOpen>().add_systems(
             Update,
-            (
-                // After the VM ticks: the selection is written by a click in `UiPress` and by `PetStable_Update`'s re-pick (`PetStable.lua:48-63`) inside the handlers' events, so an earlier read shows the previous pet for a frame.
-                feed_stable_booth
-                    .in_set(crate::game_loop::LayerDrain::Stable)
-                    // Gated: the feed starts with a name lookup over every UI frame.
-                    .run_if(
-                        |open: Res<StableOpen>, booth: Res<crate::portrait::StableBooth>| {
-                            // One more run after the close, which empties the booth.
-                            open.npc().is_some()
-                                || booth.unit.is_some()
-                                || booth.display_id.is_some()
-                        },
-                    ),
-            ),
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
+            sync_stable_booth
+                .in_set(crate::game_loop::RenderStep::UiRender)
+                .run_if(crate::ui_script::ingame_ui_up)
+                // Gated: the read looks the pane up by name; one more run after the close empties it.
+                .run_if(
+                    |open: Res<StableOpen>, booth: Res<crate::portrait::StableBooth>| {
+                        open.npc().is_some() || booth.display_id.is_some()
+                    },
+                ),
         );
     }
 }
@@ -326,62 +322,32 @@ impl StableView<'_, '_> {
     }
 }
 
-/// Point the model pane at the pet `GetSelectedStablePet()` names, as the reference's
-/// `SetPetStablePaperdoll` does: the summoned pet shows its live body once its record is cached
-/// (`[unit+0x964]`, `0x5a1602`), and anything else, or a failed live resolve, shows the row's
-/// creature display, whose late cache answer re-points the pane.
-fn feed_stable_booth(
-    script: Option<NonSendMut<UiScript>>,
-    stable: Option<Res<StableOpen>>,
-    pet_bar: Option<Res<crate::ui_pet::PetBar>>,
-    pet: crate::ui_pet::PetUnit,
+/// The stable pane as its model frame renders (`0x960240`): its facing, and the creature record
+/// `SetPetStablePaperdoll` set on it inside its call (`0x597840` at `0x5a1679`), drawn by the
+/// record's display.
+pub(crate) fn sync_stable_booth(
+    script: Option<NonSend<UiScript>>,
+    open: Res<StableOpen>,
     names: Res<NameCache>,
     mut booth: ResMut<crate::portrait::StableBooth>,
 ) {
-    let Some(mut script) = script else {
+    let Some(script) = script else {
         return;
     };
-    // Every frame, so a stale yaw cannot snap the model when a pet is picked.
-    booth.yaw = script.model_pane_facing("PetStableModel");
-
-    // `GetSelectedStablePet()`: 0 the current pet, `1..=n` a stabled pet, -1 nothing, including a
-    // pet the latest list no longer holds.
-    let slot = script.stable_selection();
-
-    let live_pet = pet_bar.as_ref().map_or(0, |bar| bar.spells.pet_guid);
-    let Some(open) = stable.as_deref() else {
-        return;
-    };
-    let (unit, display_id) = stable_subject(
-        slot,
-        (live_pet != 0).then(|| pet.entity(live_pet)).flatten(),
-        open,
-        |entry| names.creature_record(entry).map(|r| r.display_id),
-    );
-    booth.unit = unit;
-    booth.display_id = display_id;
-}
-
-/// The selection's `(live unit, display id)`. The live arm reads the pet guid and no row; the
-/// display is resolved too, as the reference falls through to it when the live resolve fails.
-/// Display 0 reads as no answer.
-fn stable_subject(
-    slot: i32,
-    live_pet: Option<Entity>,
-    open: &StableOpen,
-    display_of: impl Fn(u32) -> Option<u32>,
-) -> (Option<Entity>, Option<u32>) {
-    let unit = if slot == 0 { live_pet } else { None };
-    let row = match slot {
-        0 => open.current(),
-        k => usize::try_from(k - 1)
-            .ok()
-            .and_then(|k| open.stabled().nth(k)),
-    };
-    let display = row
-        .and_then(|row| display_of(row.creature_entry))
+    // A closed stable hides the pane, which draws nothing.
+    let pane = open.npc().and_then(|_| script.model_pane("PetStableModel"));
+    let yaw = pane.as_ref().map_or(0.61, |m| m.facing);
+    let display = pane
+        .and_then(|m| m.creature)
+        .and_then(|entry| names.creature_record(entry))
+        .map(|r| r.display_id)
         .filter(|&d| d != 0);
-    (unit, display)
+    if booth.yaw != yaw {
+        booth.yaw = yaw;
+    }
+    if booth.display_id != display {
+        booth.display_id = display;
+    }
 }
 
 /// `StableSlotPrices.dbc`, the purchase row's prices; absent, the row quotes 0.
@@ -407,67 +373,6 @@ mod tests {
         let mut open = StableOpen::default();
         open.open(0x42, 4, pets);
         open
-    }
-
-    /// One display per entry; entry `9` is the template that ships none.
-    fn display_of(entry: u32) -> Option<u32> {
-        match entry {
-            1 => Some(4449),
-            2 => Some(822),
-            9 => Some(0),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn the_selection_forks_between_a_live_body_and_a_bare_display() {
-        // The stabled row first on the wire: indices follow the flags, not the position.
-        let pets = open_with(vec![row(1, 2, false), row(0, 1, true)]);
-        let live = Entity::from_raw_u32(7).expect("a test entity id");
-
-        // Nothing selected: neither source, so the pane empties.
-        assert_eq!(
-            stable_subject(-1, Some(live), &pets, display_of),
-            (None, None)
-        );
-
-        // Slot 0 with the pet out: the body, and the display beside it so a dismiss keeps the pane.
-        assert_eq!(
-            stable_subject(0, Some(live), &pets, display_of),
-            (Some(live), Some(4449))
-        );
-
-        // Slot 0 with the pet dismissed: the display alone.
-        assert_eq!(
-            stable_subject(0, None, &pets, display_of),
-            (None, Some(4449))
-        );
-
-        // A stabled slot never takes the live body: the live arm is gated on the selection.
-        assert_eq!(
-            stable_subject(1, Some(live), &pets, display_of),
-            (None, Some(822))
-        );
-
-        // An index past the stabled pets: nothing.
-        assert_eq!(
-            stable_subject(2, Some(live), &pets, display_of),
-            (None, None)
-        );
-    }
-
-    #[test]
-    fn an_unanswered_or_display_less_template_empties_the_pane() {
-        assert_eq!(
-            stable_subject(1, None, &open_with(vec![row(1, 404, false)]), display_of),
-            (None, None),
-            "the query has not landed yet"
-        );
-        assert_eq!(
-            stable_subject(1, None, &open_with(vec![row(1, 9, false)]), display_of),
-            (None, None),
-            "the template ships no display"
-        );
     }
 
     /// The close clears the master and keeps the list; the world entry zeroes both.

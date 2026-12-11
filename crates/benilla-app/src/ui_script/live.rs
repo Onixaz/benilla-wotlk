@@ -1440,20 +1440,15 @@ impl LiveState for LiveView<'_, '_> {
         self.stable.family(entry, callback, me)
     }
 
-    /// The pet list's head held as a unit with a pet number and a hunter creator held as a player (`0x71b630`), and its creature record cached (`0x5a1602`).
-    fn stable_live_pet(&self) -> bool {
-        let Some(pet) = self.pets.head().and_then(|g| self.unit(g)) else {
-            return false;
-        };
+    /// The pet list's head held as a unit with a pet number and a hunter creator held as a player (`0x71b630`), and its creature record cached (`0x5a1602`): its entry.
+    fn stable_live_pet(&self) -> Option<u32> {
+        let pet = self.pets.head().and_then(|g| self.unit(g))?;
         let hunter = pet
             .unit_created_by()
             .and_then(|g| self.player_class(g))
             .is_some_and(|(_, class)| class == 3);
-        pet.unit_pet_number() != 0
-            && hunter
-            && pet
-                .object_entry()
-                .is_some_and(|entry| self.stable.has_record(entry))
+        let entry = pet.object_entry()?;
+        (pet.unit_pet_number() != 0 && hunter && self.stable.has_record(entry)).then_some(entry)
     }
 
     fn stable_slot_price(&self, slot: u32) -> Option<u32> {

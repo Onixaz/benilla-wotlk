@@ -698,7 +698,13 @@ impl Plugin for MoviePlayerPlugin {
         .init_resource::<MovieUpload>()
         .add_systems(
             Update,
-            drive_movie.in_set(crate::game_loop::LayerDrain::Movie),
+            // The movie frame's render queues its callback into the UI's batches (`0x95f340`
+            // queues `0x95f2e0` at `0x95f362`), which runs the timing (`0x95ebf0` at `0x95f2f2`),
+            // its finish's stop (`0x95eba0` at `0x95ed1a`) and its captions (`0x95dae0` at
+            // `0x95ee2a`) as the batches render.
+            drive_movie
+                .in_set(crate::ui_script::UiPaint)
+                .in_set(crate::game_loop::RenderStep::UiRender),
         );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app

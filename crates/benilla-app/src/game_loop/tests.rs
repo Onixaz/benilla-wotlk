@@ -314,9 +314,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
     ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
     ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
-    ("benilla_app::ui_movie::", "Paint/LayerUpdate"),
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_stable::", "Paint/LayerUpdate"),
     ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
     // The world update (`0x4fa5f0`), by its steps ([`WorldStep`]).
     // The passengers' walk (`0x74b130`).
@@ -501,11 +499,14 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::raid_marks::", "Render/UiRender"),
     ("benilla_app::ui_char::", "Render/UiRender"),
     ("benilla_app::ui_companion::", "Render/UiRender"),
+    // The movie frame's render callback in the batches (`0x95f340` -> `0x95f2e0`).
+    ("benilla_app::ui_movie::", "Render/UiRender"),
     ("benilla_app::ui_dressup::", "Render/UiRender"),
     ("benilla_app::ui_gamma::", "Render/UiRender"),
     ("benilla_app::ui_models::", "Render/UiRender"),
     ("benilla_app::ui_pass::", "Render/UiRender"),
     ("benilla_app::ui_pet_doll::", "Render/UiRender"),
+    ("benilla_app::ui_stable::", "Render/UiRender"),
     ("benilla_app::ui_script::glue_scene::", "Render/UiRender"),
     // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
     // (`0x4dacd1`), whose move is #1787.
@@ -1679,6 +1680,12 @@ fn the_render_runs_in_its_sub_order() {
             "::chat_bubble::drive_bubbles",
         ),
         ("::chat_bubble::drive_bubbles", "::ui_models::compose_tiles"),
+        // The movie's timing in its frame's render callback, as the batches render (`0x95f340`
+        // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
+        (
+            "::ui_script::extract::paint_script",
+            "::ui_movie::player::drive_movie",
+        ),
         (
             "::ui_models::compose_tiles",
             "::pipe_warm::warm_ui_quad_lane",

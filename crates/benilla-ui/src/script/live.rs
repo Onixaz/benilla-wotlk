@@ -874,9 +874,10 @@ pub trait LiveState {
         None
     }
 
-    /// The pet held as a hunter's unit with its creature record, the paperdoll's live arm (`0x5a15df`-`0x5a160a`).
-    fn stable_live_pet(&self) -> bool {
-        false
+    /// The creature entry of the pet held as a hunter's unit with its creature record, the
+    /// paperdoll's live arm (`0x5a15df`-`0x5a160a`).
+    fn stable_live_pet(&self) -> Option<u32> {
+        None
     }
 
     /// `StableSlotPrices.dbc` row `slot`'s price (`0x5a14d0`).
@@ -2776,8 +2777,8 @@ pub(crate) struct TestView {
     pub open_stable_aura: bool,
     /// The player's cooldown history by spell, as `(start_ms, duration_ms, enabled)`.
     pub cooldowns: std::collections::HashMap<u32, (i64, u32, bool)>,
-    /// The pet is out as a hunter's unit with its creature record.
-    pub stable_live_pet: bool,
+    /// The entry of the pet out as a hunter's unit with its creature record.
+    pub stable_live_pet: Option<u32>,
     /// The pet bar's bar-wide state.
     pub pet_bar: Option<super::PetBarLive>,
     /// The pet bar's slots, which the drag writes.
@@ -3962,7 +3963,7 @@ impl LiveState for TestView {
         found
     }
 
-    fn stable_live_pet(&self) -> bool {
+    fn stable_live_pet(&self) -> Option<u32> {
         self.stable_live_pet
     }
 

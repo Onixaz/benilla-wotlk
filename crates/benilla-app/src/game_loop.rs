@@ -92,18 +92,12 @@ pub(crate) enum LayerDrain {
     WorldFrame,
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`).
     Cvars,
-    /// The stable's model pane, a `UIParent` panel above the world frame whose walk slot
-    /// (`0x495320`, `0x4953a0`-`0x4953d1`) moves at runtime; fixed here until #1808.
-    Stable,
-    /// The world map's feed and the dev jump off its click, a `UIParent` panel; fixed as
-    /// [`LayerDrain::Stable`] until #1808.
+    /// The world map's feed and the dev jump off its click, a `UIParent` panel whose verbs 12340
+    /// reads live (#1808).
     Map,
     /// The barber's close effects, owed by the close's call (`0x52e9f0`) that runs them in 12340
     /// (#1392, the stand request #1712); only the camera's seat after the walk reads them.
     Barber,
-    /// The playing movie's frame and its tick, a root frame; fixed as [`LayerDrain::Stable`] until
-    /// #1808.
-    Movie,
     /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`).
     Present,
 }
@@ -757,10 +751,8 @@ fn map_sets(app: &mut App) {
                     LayerDrain::Idle,
                     LayerDrain::WorldFrame,
                     LayerDrain::Cvars,
-                    LayerDrain::Stable,
                     LayerDrain::Map,
                     LayerDrain::Barber,
-                    LayerDrain::Movie,
                     LayerDrain::Present,
                 )
                     .chain()

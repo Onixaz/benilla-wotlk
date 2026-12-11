@@ -358,14 +358,12 @@ impl Default for PetDollBooth {
     }
 }
 
-/// The stable pane's input. `SetPetStablePaperdoll` resolves the summoned pet by GUID (`unit`, when
-/// out and streamed) and any other through the creature cache (`display_id`; a dismissed pet falls
-/// back to the summoned record's entry). Both `None` empties the booth. No size ramp: the stable
-/// pane writes no scale, and the model setup applies only the texture variation.
+/// The stable pane's input: the display of the creature record `SetPetStablePaperdoll` set on it
+/// (`0x597840` at `0x5a1679`), the live pet's record included; `None` empties the booth. No size
+/// ramp: the stable pane writes no scale, and the model setup applies only the texture variation.
 #[derive(Resource)]
 pub(crate) struct StableBooth {
     pub(crate) yaw: f32,
-    pub(crate) unit: Option<Entity>,
     pub(crate) display_id: Option<u32>,
 }
 
@@ -374,7 +372,6 @@ impl Default for StableBooth {
         Self {
             // `Model_OnLoad`'s default facing (`UIParent.lua:1422`).
             yaw: 0.61,
-            unit: None,
             display_id: None,
         }
     }
@@ -822,7 +819,9 @@ impl Plugin for PortraitPlugin {
                     sync_petdoll_booth.after(crate::ui_pet_doll::sync_pet_booth),
                     // After the companion pane's creature and facing are read as its model frame
                     // renders; the stand-in must exist before the booth mirrors it.
-                    sync_creature_standins.after(crate::ui_companion::sync_companion_booth),
+                    sync_creature_standins
+                        .after(crate::ui_companion::sync_companion_booth)
+                        .after(crate::ui_stable::sync_stable_booth),
                     sync_creature_booths,
                     // The scene before the character standing in it: they commit as one pair
                     // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
@@ -1844,9 +1843,7 @@ fn sync_creature_standins(
     mut stable_state: ResMut<StableStandIn>,
     mut companion_state: ResMut<CompanionStandIn>,
 ) {
-    // The live pet wins: the reference reaches the creature cache only after the GUID resolve
-    // fails.
-    let want = stable.unit.is_none().then_some(stable.display_id).flatten();
+    let want = stable.display_id;
     let creatures = creatures.as_deref();
     keep_stand_in(
         &mut commands,
@@ -1940,7 +1937,7 @@ fn sync_creature_booths(
         return;
     }
     let subjects = [
-        (STABLE_SLOT, stable.unit.or(stable_in.0.entity), stable.yaw),
+        (STABLE_SLOT, stable_in.0.entity, stable.yaw),
         (COMPANION_SLOT, companion_in.0.entity, companion.yaw),
     ];
     for ((slot, unit, yaw), last_pose) in subjects.into_iter().zip(last_pose.iter_mut()) {
