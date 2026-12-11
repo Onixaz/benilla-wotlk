@@ -482,7 +482,7 @@ impl Plugin for TerrainPlugin {
                 Update,
                 // The world at the camera (`0x7831a0` at `0x4faadf`): the detail doodads' pools refill
                 // in the scene render (`0x7b2a80` at `0x79a946`), after the objects' shade samples
-                // the same streamer (`0x7a1e32`, from `0x4faa74`).
+                // the same streamer (`0x7a06a0` at `0x7a1e44`, from `0x4faa74`).
                 rescatter_clutter
                     .in_set(crate::schedule::WorldWork::Update)
                     .after(crate::entity_shade::update_ground_shade),

@@ -797,7 +797,9 @@ impl Plugin for EntitiesPlugin {
                 (
                     (record_spells_in_transit, arm_ground_effects).chain(),
                     spawn_ground_bursts.before(arm_ground_effects),
-                    tick_shard_emitters,
+                    // A new emitter ticks on the frame it is armed: the kit runs at the object's
+                    // create (`0x704f60` at `0x70532d`), ahead of that frame's paint.
+                    tick_shard_emitters.after(arm_ground_effects),
                 ),
                 update_display_models.in_set(DisplayBuildSet),
                 // The glue screens' character, assembled from the display built just above.

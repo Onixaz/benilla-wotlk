@@ -1332,8 +1332,9 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
 /// the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
 /// list (`0x804c10` at `0x4faa9b`), the missiles' models before the dest casts' (`0x703b00` at
 /// `0x4faa88`, `0x804d20` at `0x4faa93`), a model's keys before its completion (`0x830fb0` at
-/// `0x8323bf`, `0x82e790` at `0x8323dc`), the shade before the detail doodads' refill (`0x7a1e32`,
-/// `0x7b2a80` at `0x79a946`) and the viewer before its focus (`0x780860` at `0x783209`).
+/// `0x8323bf`, `0x82e790` at `0x8323dc`), a ground effect's arming before its first tick (`0x704f60`
+/// at `0x70532d`), the shade before the detail doodads' refill (`0x7a06a0` at `0x7a1e44`, `0x7b2a80`
+/// at `0x79a946`) and the viewer before its focus (`0x780860` at `0x783209`).
 #[test]
 fn the_world_and_layer_updates_run_in_their_call_order() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
@@ -1393,6 +1394,10 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         (
             "::dest_fx::spawn_ground_bursts",
             "::dest_fx::arm_ground_effects",
+        ),
+        (
+            "::dest_fx::arm_ground_effects",
+            "::dest_fx::tick_shard_emitters",
         ),
         (
             "::missile::attach_missile_models",
