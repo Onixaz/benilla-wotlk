@@ -226,9 +226,36 @@ pub(crate) fn owner_line<'a>(
     (title != 0).then_some(OwnerLine { owner, title })
 }
 
+/// [`owner_line`] and its owner's name for `unit`, off the live resources: `held` maps a guid to
+/// the object in view, the spell rows give the `SUMMON` effect's row, `SummonProperties.dbc` its
+/// title. The overhead name and the unit tooltip (`0x621610`) both read it.
+pub(crate) fn unit_owner_line<'s, 'n>(
+    unit: &'s ObjectStore,
+    held: impl Fn(u64) -> Option<&'s ObjectStore>,
+    spells: Option<&crate::ui_action::Spells>,
+    summons: Option<&crate::spell::SummonSlots>,
+    names: &'n NameCache,
+    net: &NetCommands,
+) -> Option<(OwnerLine, OwnerName<'n>)> {
+    let line = owner_line(
+        &unit.0,
+        |g| held(g).map(|s| &s.0).filter(|f| f.is_unit()),
+        |spell| {
+            spells
+                .and_then(|s| s.catalog.get(spell))
+                .and_then(|d| d.summon_properties_row())
+        },
+        |row| summons.and_then(|s| s.0.title(row)),
+        || crate::creature_type::CreatureTypeSources::of_resources(names, spells).of(unit),
+    )?;
+    let who = OwnerName::of(line.owner, held(line.owner), names, net);
+    Some((line, who))
+}
+
 /// The owner's name as the line reads it (`0x74d750`): a player's cached name and realm, joined
 /// `"%s-%s"` (`0x4fd220`), else the held unit's or the cached creature or pet name, asking once
-/// on a miss; `None` reads `UNKNOWNOBJECT`.
+/// on a miss; `None` reads `UNKNOWNOBJECT`. A gameobject owner is not named: 12340 reads its
+/// gameobject cache name there, which this read does not reach.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct OwnerName<'a> {
     pub(crate) name: Option<&'a str>,
@@ -279,12 +306,17 @@ fn foreign_player(names: &NameCache, guid: u64, is_self: bool) -> bool {
 /// seven bytes.
 fn foreign_server_label(global: NameGlobal) -> Option<String> {
     let mut label = global("FOREIGN_SERVER_LABEL")?;
-    let mut end = label.len().min(7);
-    while !label.is_char_boundary(end) {
+    truncate_bytes(&mut label, 7);
+    Some(label)
+}
+
+/// Cut `text` to at most `max` bytes on a char boundary, as a fixed buffer's print leaves it.
+fn truncate_bytes(text: &mut String, max: usize) {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
         end -= 1;
     }
-    label.truncate(end);
-    Some(label)
+    text.truncate(end);
 }
 
 /// The a6 slot: the creature record's subname, for a unit with no pet number (`0x72d85d`); an
@@ -312,7 +344,9 @@ fn push_tail(
 ) {
     if let Some((line, who)) = owner {
         let text = who.text(|| unknown_object(global));
-        if let Some(text) = benilla_ui::script::summon_title_line(line.title, &text, global) {
+        // The name build prints the line into a 0x80 buffer (`0x72d8a2`), so 127 bytes.
+        if let Some(mut text) = benilla_ui::script::summon_title_line(line.title, &text, global) {
+            truncate_bytes(&mut text, 127);
             lines.push(format!("<{text}>"));
         }
     }
@@ -997,28 +1031,14 @@ pub(crate) fn drive_nameplates(
                 .and_then(|u| u.4)
         };
         let owner = match (line_net.kind, line_store) {
-            (EntityKind::Unit, Some(line_fields)) => owner_line(
-                &line_fields.0,
-                |g| held(g).map(|s| &s.0).filter(|f| f.is_unit()),
-                |spell| {
-                    spells
-                        .as_deref()
-                        .and_then(|s| s.catalog.get(spell))
-                        .and_then(|d| d.summon_properties_row())
-                },
-                |row| summons.as_deref().and_then(|s| s.0.title(row)),
-                || {
-                    crate::creature_type::CreatureTypeSources::of_resources(
-                        &names,
-                        spells.as_deref(),
-                    )
-                    .of(line_fields)
-                },
-            )
-            .map(|line| {
-                let who = OwnerName::of(line.owner, held(line.owner), &names, &net_commands);
-                (line, who)
-            }),
+            (EntityKind::Unit, Some(line_fields)) => unit_owner_line(
+                line_fields,
+                held,
+                spells.as_deref(),
+                summons.as_deref(),
+                &names,
+                &net_commands,
+            ),
             _ => None,
         };
         let foreign =
@@ -2050,6 +2070,12 @@ mod tests {
         names.set_player_realm(OWNER, "Far".into());
         assert_eq!(block(&names, 3), ["Totem", "<[T3 Juozas-Far]>"]);
         assert_eq!(block(&names, 9), ["Totem"], "no UNITNAME_SUMMON_TITLE9");
+        // The line fills a 0x80 buffer (`0x72d8a2`): 127 bytes, cut on a char boundary.
+        names.set_player_realm(OWNER, format!("x{}", "é".repeat(80)));
+        let long = block(&names, 3);
+        let text = long[1].trim_start_matches('<').trim_end_matches('>');
+        assert_eq!(text.len(), 126, "the 127th byte splits an 'é'");
+        assert!(text.starts_with("[T3 Juozas-xé"));
     }
 
     /// A unit with a pet number shows no subname (`0x72d85d`); one without shows its record's.

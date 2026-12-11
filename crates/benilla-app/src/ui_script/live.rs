@@ -566,20 +566,14 @@ impl LiveState for LiveView<'_, '_> {
             let &entity = self.index.as_ref()?.0.get(&g)?;
             self.stores.get(entity).ok().filter(|s| s.0.is_unit())
         };
-        let unit = store(guid)?;
-        let spells = self.spells.as_deref();
-        let line = crate::nameplates::owner_line(
-            &unit.0,
-            |g| store(g).map(|s| &s.0),
-            |spell| {
-                spells
-                    .and_then(|s| s.catalog.get(spell))
-                    .and_then(|d| d.summon_properties_row())
-            },
-            |row| self.summons.as_deref().and_then(|s| s.0.title(row)),
-            || crate::creature_type::CreatureTypeSources::of_resources(names, spells).of(unit),
+        let (line, who) = crate::nameplates::unit_owner_line(
+            store(guid)?,
+            store,
+            self.spells.as_deref(),
+            self.summons.as_deref(),
+            names,
+            net,
         )?;
-        let who = crate::nameplates::OwnerName::of(line.owner, store(line.owner), names, net);
         Some((line.title, who.text_or_none()))
     }
 

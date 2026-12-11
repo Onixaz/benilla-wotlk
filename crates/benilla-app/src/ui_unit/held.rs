@@ -921,6 +921,66 @@ mod tests {
         assert_ne!(second.as_deref().map(|s| s.starts_with("[T")), Some(true));
     }
 
+    /// The title comes off the real tables: the created-by spell's first `SUMMON` effect (28)
+    /// names a `SummonProperties` row by its misc value (`0x61e913`), whose `Title` (`+0xc`) picks
+    /// `UNITNAME_SUMMON_TITLE<n>`; a title of 0 is no line (`0x61e9a2`).
+    #[test]
+    fn set_unit_reads_the_title_off_the_summon_row() {
+        use benilla_protocol::field::{FIELD_UNIT_CREATEDBY, FIELD_UNIT_CREATED_BY_SPELL};
+        const SPELL: u32 = 883;
+        const ROW: u32 = 64;
+        let mut app = app();
+        let display = benilla_formats::SpellDisplay {
+            effects: [0, 28, 28],
+            effect_misc_value_b: [0, ROW as i32, 65],
+            ..Default::default()
+        };
+        app.world_mut().insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays([(SPELL, display)].into()),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let summons = |title| {
+            crate::spell::SummonSlots(
+                benilla_formats::SummonPropertiesCatalog::default()
+                    .with_title(ROW, title)
+                    .with_title(65, 5),
+            )
+        };
+        app.world_mut().insert_resource(summons(7));
+        let pet = app.world().resource::<GuidIndex>().0[&MY_PET];
+        app.world_mut()
+            .entity_mut(pet)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[
+                (OBJECT_TYPE, 0x09),
+                (HEALTH, 300),
+                (MAXHEALTH, 5000),
+                (LEVEL, 60),
+                (FIELD_UNIT_CREATEDBY, ME as u32),
+                (FIELD_UNIT_CREATEDBY + 1, (ME >> 32) as u32),
+                (FIELD_UNIT_CREATED_BY_SPELL, SPELL),
+            ])));
+        app.update();
+        let second = |app: &mut App| -> Option<String> {
+            eval(
+                app,
+                r#"UNITNAME_SUMMON_TITLE5 = "[T5 %s]"
+                   UNITNAME_SUMMON_TITLE7 = "[T7 %s]"
+                   TT = TT or CreateFrame("GameTooltip", "TT")
+                   TT:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
+                   TT:SetUnit("pet")
+                   return TTTextLeft2 and TTTextLeft2:GetText()"#,
+            )
+        };
+        assert_eq!(second(&mut app).as_deref(), Some("[T7 Meg]"));
+        app.world_mut().insert_resource(summons(0));
+        app.update();
+        assert_ne!(
+            second(&mut app).as_deref().map(|s| s.starts_with("[T")),
+            Some(true),
+            "title 0"
+        );
+    }
+
     /// A getter reads with no side effect: `UnitHealth` (`0x60eb60`) resolves, looks the object up
     /// and reads, so a player whose name and guild no cache holds puts nothing on the wire.
     /// `UnitName` asks the name cache (`0x60e824`) and `GetGuildInfo` the guild cache
