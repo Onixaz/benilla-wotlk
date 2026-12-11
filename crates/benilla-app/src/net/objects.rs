@@ -1909,6 +1909,8 @@ enum FieldWatch {
     VisibleEntry(u16),
     /// Another player's visible slot range, on its first moved field: the inventory script watch (`0x614190` on `+0x21c`).
     Inventory(u16),
+    /// Another unit's `UNIT_FIELD_LEVEL` moved: its level handler's plate refresh (`0x72e3a0` -> `0x98ef10`).
+    Level,
 }
 
 impl FieldWatch {
@@ -1932,6 +1934,7 @@ impl FieldWatch {
             Self::Attack(_) | Self::Skinnable | Self::Unselectable => FIELD_UNIT_FLAGS,
             Self::Renamed => FIELD_UNIT_PET_NAME_TIMESTAMP,
             Self::Number => FIELD_UNIT_PETNUMBER,
+            Self::Level => benilla_protocol::field::FIELD_UNIT_LEVEL,
         }
     }
 }
@@ -2147,6 +2150,9 @@ fn run_watches(
             FieldWatch::Unselectable => crate::ui_focus::unselectable_watch(&mut sc.ui, guid),
             FieldWatch::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
             FieldWatch::Number => pet_number_watch(sc, guid),
+            FieldWatch::Level => sc
+                .ui
+                .world(move |world| crate::vplates::level_watch(world, guid)),
             // The guild change's event, then its unit signal (`0x6e1bd9` -> `0x6df7a0`, `0x6df7d2`).
             FieldWatch::Guild => {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
@@ -2482,10 +2488,12 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         );
     }
     // Our level's watch, a type handler ahead of the field's script watch: the book update, no
-    // re-sort (`0x6d66fd`), the trainer's re-evaluation (`0x6d6702`), then its battleground event (`0x6d6715`); the plates' level refresh between them (`0x6d6709`) is #1671.
+    // re-sort (`0x6d66fd`), the trainer's re-evaluation (`0x6d6702`), the plates' levels flag set
+    // for the next walk (`0x6d6709` -> `0x7153a0`), then its battleground event (`0x6d6715`).
     if merged.level_moved {
         sc.ui.fire("SPELLS_CHANGED", Vec::new());
         sc.ui.world(crate::ui_trainer::refresh);
+        sc.ui.write(|script| script.set_nameplate_levels(true));
         sc.ui.fire("PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE", Vec::new());
     }
     own_field_steps(
@@ -3383,6 +3391,10 @@ fn merge_fields(
             merged.display_moved |=
                 own && e.unit_field(benilla_protocol::field::FIELD_UNIT_DISPLAYID);
             merged.level_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL);
+            // Another unit's level handler, a type handler ahead of the field's script watch.
+            if !own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL) {
+                merged.watches.push(FieldWatch::Level);
+            }
             if e.unit_field(benilla_protocol::field::FIELD_UNIT_NPC_FLAGS) {
                 merged.npc_flags = Some((e.old, e.new));
             }

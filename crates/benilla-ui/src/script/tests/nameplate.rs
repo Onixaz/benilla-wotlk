@@ -1562,6 +1562,102 @@ fn a_unit_with_no_level_yet_wears_no_skull() {
         .unwrap());
 }
 
+/// Each plate's level seat in child order: the level's text, then `level` or `skull` for the
+/// region shown.
+fn seats(s: &mut UiScript) -> String {
+    s.eval::<String>(
+        r#"
+        local out = {}
+        for _, p in ipairs({ WorldFrame:GetChildren() }) do
+            local _, _, _, _, _, _, _, level, skull = p:GetRegions()
+            out[#out + 1] = (level:GetText() or "") .. "/"
+                .. (level:IsShown() and "level" or skull:IsShown() and "skull" or "empty")
+        end
+        return table.concat(out, ",")
+    "#,
+    )
+    .unwrap()
+}
+
+/// A held plate's level seat is written at the bind alone: a level, colour or skull moving in the
+/// walk's state leaves it as written (`0x72576e` writes it only under the levels flag), so a
+/// reaction flip alone neither shows nor hides the skull.
+#[test]
+fn a_held_plates_level_seat_holds_between_writes() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    let mut moved = plate("Wolf", 30.0, 40.0);
+    moved.level = Some(13);
+    moved.level_colour = [1.0, 0.0, 0.0];
+    drive(&mut s, &[moved.clone()]);
+    assert_eq!(seats(&mut s), "12/level");
+    moved.skull = true;
+    drive(&mut s, &[moved]);
+    assert_eq!(seats(&mut s), "12/level");
+}
+
+/// A unit's level handler (`0x72e3a0`) rewrites its held plate's seat in the call
+/// (`0x72e425` -> `0x98ef10`); a unit with no plate writes nothing.
+#[test]
+fn a_units_level_move_rewrites_its_plates_level() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    let view = crate::script::PlateLevel {
+        level: Some(14),
+        skull: false,
+        colour: [1.0, 0.0, 0.0],
+    };
+    s.update_nameplate_level(wolf.key, view);
+    s.update_nameplate_level(wolf.key + 1, view);
+    s.resolve();
+    assert_eq!(seats(&mut s), "14/level");
+    // The walk after it keeps the written seat, though its state still says 12.
+    drive(&mut s, &[wolf]);
+    assert_eq!(seats(&mut s), "14/level");
+}
+
+/// The skull hides the level and leaves its text as it stood (`0x98ef5a`-`0x98ef79` skip the
+/// text's write at `0x98f032`).
+#[test]
+fn a_skulled_plate_keeps_its_old_level_text() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.update_nameplate_level(
+        wolf.key,
+        crate::script::PlateLevel {
+            level: Some(70),
+            skull: true,
+            colour: [1.0, 0.1, 0.1],
+        },
+    );
+    s.resolve();
+    assert_eq!(seats(&mut s), "12/skull");
+}
+
+/// Our level's handler sets the levels flag (`0x6d6709` -> `0x7153a0`): the next walk rewrites every
+/// held plate's seat from its state (`0x72576e` -> `0x725778`), an addon's text with it, and with
+/// the flag cleared after the walk (`0x4f90bd`) the walk after that writes none.
+#[test]
+fn the_levels_flag_rewrites_every_held_plate_at_the_next_walk() {
+    let mut s = vm();
+    let (mut wolf, mut bear) = (plate("Wolf", 30.0, 40.0), plate("Bear", 7.0, 90.0));
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    s.run("select(8, (WorldFrame:GetChildren()):GetRegions()):SetText('addon')")
+        .unwrap();
+    wolf.level = Some(20);
+    bear.skull = true;
+    s.set_nameplate_levels(true);
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    s.set_nameplate_levels(false);
+    assert_eq!(seats(&mut s), "20/level,12/skull");
+    wolf.level = Some(21);
+    bear.skull = false;
+    drive(&mut s, &[wolf, bear]);
+    assert_eq!(seats(&mut s), "20/level,12/skull");
+}
+
 #[test]
 fn a_plate_created_after_the_first_frame_is_laid_out() {
     let mut s = vm();

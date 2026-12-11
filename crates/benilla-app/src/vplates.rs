@@ -27,7 +27,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
-use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateState, PlateVisit};
+use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateLevel, PlateState, PlateVisit};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
@@ -235,6 +235,63 @@ fn plate_elite(record: Option<&crate::names::CreatureRecord>, store: Option<&Obj
 /// hostile (reaction 1 or less) 10 or more levels up that is not grey.
 fn plate_skull(boss: bool, reaction: u8, level: u32, my_level: u32) -> bool {
     boss || (reaction <= 1 && level >= my_level + 10 && !unit_is_grey(my_level, level))
+}
+
+/// The level seat's view (`0x98ef10`): the unit's level, the skull, and the level's con colour
+/// toward ours. A unit with no level yet shows neither the level nor the skull.
+fn plate_level(
+    record: Option<&crate::names::CreatureRecord>,
+    reaction: u8,
+    store: Option<&ObjectStore>,
+    my_level: u32,
+) -> PlateLevel {
+    let level = store.and_then(|s| s.0.unit_level());
+    let colour = level.map_or([1.0; 4], |level| con_color(my_level, level));
+    PlateLevel {
+        level,
+        skull: level
+            .is_some_and(|level| plate_skull(plate_boss(record), reaction, level, my_level)),
+        colour: [colour[0], colour[1], colour[2]],
+    }
+}
+
+/// A unit's level handler (`0x72e3a0`), the field's type handler ahead of its script watch: the
+/// unit's plate, if it holds one, rewrites its level seat in the call (`0x72e41a` -> `0x98ef10`).
+pub(crate) fn level_watch(world: &mut World, guid: u64) {
+    let self_store = world
+        .query_filtered::<&ObjectStore, With<SelfPlayer>>()
+        .iter(world)
+        .next();
+    let Some(store) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|index| index.0.get(&guid))
+        .and_then(|&entity| world.get::<ObjectStore>(entity))
+    else {
+        return;
+    };
+    let (Some(reputations), Some(group), Some(names)) = (
+        world.get_resource::<Reputations>(),
+        world.get_resource::<crate::ui_party::GroupState>(),
+        world.get_resource::<NameCache>(),
+    ) else {
+        return;
+    };
+    let reaction = ring_reaction(
+        world.get_resource::<Factions>(),
+        reputations,
+        group,
+        Some(store),
+        self_store,
+    );
+    let record = store
+        .0
+        .object_entry()
+        .and_then(|e| names.creature_record(e));
+    let my_level = self_store.and_then(|s| s.0.unit_level()).unwrap_or(1);
+    let view = plate_level(record, reaction, Some(store), my_level);
+    world
+        .resource_mut::<crate::ui_script::live::UiEvents>()
+        .write(move |script| script.update_nameplate_level(guid, view));
 }
 
 /// The plate colour's test order (`0x98ee30`): a hostile player in its class colour while
@@ -494,6 +551,8 @@ pub(crate) fn drive_vplates(
             });
         }
     }
+    // The levels flag clears after the walk, whatever it did (`0x4f90bb` -> `0x7153a0`).
+    script.set_nameplate_levels(false);
 }
 
 /// The walk with every gate refusing (`0x72b38c`): each unit that can hold a plate, in the walk's
@@ -828,7 +887,7 @@ fn gate_plates(
         let record = store
             .and_then(|s| s.0.object_entry())
             .and_then(|e| names.creature_record(e));
-        let boss = plate_boss(record);
+        let view = plate_level(record, rank, store, my_level);
         states.push(PlateState {
             // A plate stays bound to its unit for its life, as the reference's `[unit+0xc38]`;
             // addons cache per plate on it.
@@ -846,17 +905,9 @@ fn gate_plates(
                 .resolve_unit(guid.0, store, &net_commands)
                 .map(str::to_owned)
                 .unwrap_or_default(),
-            // A unit with no level yet shows neither the level nor the skull.
-            level: store.and_then(|s| s.0.unit_level()),
-            skull: store
-                .and_then(|s| s.0.unit_level())
-                .is_some_and(|level| plate_skull(boss, rank, level, my_level)),
-            level_colour: {
-                let c = store
-                    .and_then(|s| s.0.unit_level())
-                    .map_or([1.0, 1.0, 1.0, 1.0], |level| con_color(my_level, level));
-                [c[0], c[1], c[2]]
-            },
+            level: view.level,
+            skull: view.skull,
+            level_colour: view.colour,
             elite: plate_elite(record, store),
             // 0-based for the atlas: `col = idx & 3`, `row = idx >> 2`.
             raid_icon: (mark >= 1).then(|| mark - 1),

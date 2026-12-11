@@ -93,6 +93,8 @@ pub struct PlateState {
     pub bar_colour: [f32; 3],
     pub name: String,
     /// The level to show, or `None` before `UNIT_FIELD_LEVEL` arrives: an empty seat, not a skull.
+    /// The level seat is written from these three at a bind and at a walk with the levels flag
+    /// set alone ([`UiScript::set_nameplate_levels`]); between them it holds what was written.
     pub level: Option<u32>,
     /// Show the skull in the level's seat instead of a number.
     pub skull: bool,
@@ -116,6 +118,26 @@ pub struct PlateState {
     /// The player's status on the unit's threat list as `0x7374c0` answers it, 0 off the list:
     /// past 1, with the threat warning on, the flash shows in its colour (`0x98e9f0`).
     pub threat: u8,
+}
+
+impl PlateState {
+    /// The level seat's view this state carries.
+    pub fn level_view(&self) -> PlateLevel {
+        PlateLevel {
+            level: self.level,
+            skull: self.skull,
+            colour: self.level_colour,
+        }
+    }
+}
+
+/// The level seat as the level writer (`0x98ef10`) decides it: the number in its con colour, or
+/// the skull, which leaves the number's text and colour as they stood.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlateLevel {
+    pub level: Option<u32>,
+    pub skull: bool,
+    pub colour: [f32; 3],
 }
 
 /// The plate cast bar as the frame draws it this frame.
@@ -201,6 +223,9 @@ pub(crate) struct NamePlates {
     walk: u32,
     /// The walk's entries that bind, write or release a plate, the buffer kept across frames.
     stops: Vec<u32>,
+    /// The levels flag, bit `0x2` of `[0xca1208]` (`0x7153a0`): set, the walk rewrites every held
+    /// plate's level seat (`0x72576e` -> `0x725778`).
+    levels_due: bool,
 }
 
 impl NamePlates {
@@ -254,7 +279,7 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
             // The reset's fill colour through the bar's colour setter (`0x98f689`, `0x98f69c`).
             let fill = model.nameplates.plates[step.slot].cast_fill;
             model.region_data.entry(fill).or_default().vertex_color = Some(RESET_CAST_COLOUR);
-            Plate::drive(&mut model, step.slot, state);
+            Plate::drive(&mut model, step.slot, state, true);
             model.arena.set_shown(step.frame, true)
         };
         super::event::fire_visibility_changes(lua, shown);
@@ -397,6 +422,38 @@ impl UiScript {
             effects
         };
         fire_effects(lua, effects);
+    }
+
+    /// Set or clear the levels flag (`0x7153a0`): our level's handler sets it (`0x6d6709`), the
+    /// render clears it after the walk (`0x4f90bd`), and a held plate's step in a walk with it set
+    /// rewrites the plate's level seat (`0x72576e` -> `0x725778`).
+    pub fn set_nameplate_levels(&mut self, due: bool) {
+        // Every frame clears it: an unmoved flag takes no mutable borrow, and the extract never
+        // reads it, so the mutation count stays.
+        if self.model_ref().nameplates.levels_due == due {
+            return;
+        }
+        let quiet = self.visual_epoch();
+        let mut model = crate::script::model_mut_of(self.lua());
+        model.nameplates.levels_due = due;
+        model.set_epoch(quiet);
+    }
+
+    /// A unit's level handler (`0x72e3a0`) on a unit holding a plate (`0x72e41a`): its level seat
+    /// rewritten now (`0x72e425` -> `0x98ef10`); a unit with none writes nothing.
+    pub fn update_nameplate_level(&mut self, key: u64, view: PlateLevel) {
+        let lua = self.lua();
+        let mut model = crate::script::model_mut_of(lua);
+        let Some(&i) = model.nameplates.assigned.get(&key) else {
+            return;
+        };
+        let Some(last) = model.nameplates.plates[i].last.as_mut() else {
+            return;
+        };
+        last.level = view.level;
+        last.skull = view.skull;
+        last.level_colour = view.colour;
+        Plate::write_level(&mut model, i, view);
     }
 
     /// How many plate widgets the pool holds.
@@ -564,7 +621,8 @@ fn bind_and_drive(
         let name = p.name;
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
     } else {
-        (step.health, step.cast) = Plate::drive(model, slot, state);
+        let levels = model.nameplates.levels_due;
+        (step.health, step.cast) = Plate::drive(model, slot, state, levels);
         Plate::step(model, slot, state);
     }
     step
@@ -899,14 +957,20 @@ impl Plate {
     }
 
     /// The unit's look on its plate, each property only when it moved; the seat is the seat
-    /// pass's ([`Plate::seat`]). Answers whether the bar's load is owed and the cast the plate last
-    /// showed when the cast bar's write is: both are [`finish_step`]'s, each with its script. The
-    /// bar and the per-frame look are written in the walk until #1768.
-    fn drive(model: &mut Model, i: usize, state: &PlateState) -> (bool, Option<Option<PlateCast>>) {
+    /// pass's ([`Plate::seat`]). The level seat is written at the bind (`0x98f756`) and, on a held
+    /// plate, only with `levels`, the walk's levels flag (`0x72576e` -> `0x725778`): a reaction or
+    /// level moving alone leaves it as written. Answers whether the bar's load is owed and the cast
+    /// the plate last showed when the cast bar's write is: both are [`finish_step`]'s, each with
+    /// its script. The bar and the per-frame look are written in the walk until #1768.
+    fn drive(
+        model: &mut Model,
+        i: usize,
+        state: &PlateState,
+        levels: bool,
+    ) -> (bool, Option<Option<PlateCast>>) {
         let p = &model.nameplates.plates[i];
         let frame = p.frame;
-        let (glow, name, level, skull, raid, fill) =
-            (p.glow, p.name, p.level, p.skull, p.raid, p.fill);
+        let (glow, name, raid, fill) = (p.glow, p.name, p.raid, p.fill);
         // The kept state leaves its slot for the write and goes back below: no copy of it.
         let mut last = model.nameplates.plates[i].last.take();
 
@@ -945,31 +1009,10 @@ impl Plate {
             model.region_data.entry(glow).or_default().hidden = !state.hovered;
         }
 
-        if last.as_ref().is_none_or(|l| {
-            l.level != state.level || l.skull != state.skull || l.level_colour != state.level_colour
-        }) {
-            match (state.level, state.skull) {
-                // The skull flag wins the seat, whatever the level.
-                (_, true) => {
-                    model.region_data.entry(level).or_default().hidden = true;
-                    model.region_data.entry(skull).or_default().hidden = false;
-                }
-                (Some(n), false) => {
-                    let c = state.level_colour;
-                    let data = model.region_data.entry(level).or_default();
-                    data.text = Some(n.to_string());
-                    data.vertex_color = Some([c[0], c[1], c[2], 1.0]);
-                    data.hidden = false;
-                    model.region_data.entry(skull).or_default().hidden = true;
-                    model.touch_measure(level);
-                    model.touch_layout_region(level);
-                }
-                // No level yet and no skull: the seat stays empty.
-                (None, false) => {
-                    model.region_data.entry(level).or_default().hidden = true;
-                    model.region_data.entry(skull).or_default().hidden = true;
-                }
-            }
+        // A bind's write or the flag's, whatever the seat held: an addon's text goes too.
+        let levels = levels || last.is_none();
+        if levels {
+            Plate::write_level(model, i, state.level_view());
         }
 
         // The elite icon, after the colour and the level and ahead of the raid mark (`0x98f75e`);
@@ -1000,15 +1043,51 @@ impl Plate {
         model.nameplates.plates[i].last = Some(match last {
             Some(mut l) => {
                 l.name.clone_from(&state.name);
+                let seat = if levels {
+                    state.level_view()
+                } else {
+                    l.level_view()
+                };
                 PlateState {
                     name: l.name,
                     cast: state.cast.clone(),
+                    level: seat.level,
+                    skull: seat.skull,
+                    level_colour: seat.colour,
                     ..*state
                 }
             }
             None => state.clone(),
         });
         (health, cast)
+    }
+
+    /// The level writer (`0x98ef10`): the skull shows and the number hides, its text and colour
+    /// left as they stood (`0x98ef5a`-`0x98ef79`); else the number shows in its con colour
+    /// (`0x98efbb`-`0x98f032`). A unit with no level yet leaves the seat empty.
+    fn write_level(model: &mut Model, i: usize, view: PlateLevel) {
+        let p = &model.nameplates.plates[i];
+        let (level, skull) = (p.level, p.skull);
+        match (view.level, view.skull) {
+            (_, true) => {
+                model.region_data.entry(level).or_default().hidden = true;
+                model.region_data.entry(skull).or_default().hidden = false;
+            }
+            (Some(n), false) => {
+                let c = view.colour;
+                let data = model.region_data.entry(level).or_default();
+                data.text = Some(n.to_string());
+                data.vertex_color = Some([c[0], c[1], c[2], 1.0]);
+                data.hidden = false;
+                model.region_data.entry(skull).or_default().hidden = true;
+                model.touch_measure(level);
+                model.touch_layout_region(level);
+            }
+            (None, false) => {
+                model.region_data.entry(level).or_default().hidden = true;
+                model.region_data.entry(skull).or_default().hidden = true;
+            }
+        }
     }
 
     /// The cast bar's write with no model borrow held across a script. A push is the writer (`0x98f040`): the range and the value through the bar's own setters (`0x98f071` -> `0x961800`, `0x98f08b` -> `0x961890`), then either the look, both points (`0x98f237` or `0x98f2be`, `0x98f2fa`) and the bar's show (`0x98f305`) with the icon after it (`0x98f316`, `0x98f347`), or the hide (`0x98f361`); no cast is the stop's all-zero push (`0x715b40`). A view the writer did not push is the per-frame step's ([`Plate::tick_cast`]).

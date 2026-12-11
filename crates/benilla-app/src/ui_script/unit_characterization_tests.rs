@@ -1747,6 +1747,11 @@ fn a_plate_click_fires_player_target_changed_inside_its_step() {
 /// A live plate bound to `guid` in the VM, as the plate driver's sync binds it, laid out at the
 /// screen's middle; the plate's frame is the global `PLATE`.
 fn bind_plate(rig: &mut Rig, guid: u64) {
+    sync_plate(rig, guid, 12);
+}
+
+/// The plate driver's sync of `guid`'s plate, its state's level at `level`; binds it the first time.
+fn sync_plate(rig: &mut Rig, guid: u64, level: u32) {
     use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
     super::live::with_live_world(rig.app.world_mut(), |s| {
         let geometry = PlateGeometry {
@@ -1781,7 +1786,7 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
             max_health: 40.0,
             bar_colour: [1.0, 0.0, 0.0],
             name: "Other".into(),
-            level: Some(12),
+            level: Some(level),
             skull: false,
             level_colour: [1.0, 1.0, 0.0],
             elite: false,
@@ -1813,6 +1818,54 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
         .unwrap();
     })
     .expect("a VM");
+}
+
+/// The level text of the plate `PLATE`, with the world lent.
+fn plate_level_text(rig: &mut Rig) -> String {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("return (select(8, PLATE:GetRegions()):GetText())")
+            .unwrap()
+    })
+    .expect("a VM")
+}
+
+/// Another unit's level handler (`0x72e3a0`) rewrites its plate's level inside the values update
+/// (`0x72e425` -> `0x98ef10`), with no walk between; a walk alone keeps the seat as written.
+#[test]
+fn a_units_level_move_rewrites_its_plates_level_at_the_values_step() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    bind_plate(&mut rig, OTHER);
+    assert_eq!(plate_level_text(&mut rig), "12");
+    sync_plate(&mut rig, OTHER, 40);
+    assert_eq!(plate_level_text(&mut rig), "12", "a walk keeps the seat");
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![values(OTHER, &[(FIELD_UNIT_LEVEL, 75)])],
+    );
+    assert_eq!(plate_level_text(&mut rig), "75", "at the step");
+}
+
+/// Our level's handler sets the levels flag (`0x6d6709` -> `0x7153a0`): the next walk rewrites the
+/// held plate's level from its state (`0x72576e` -> `0x725778`); cleared, as the plate driver
+/// clears it after its walk (`0x4f90bd`), the next writes none.
+#[test]
+fn our_level_move_refreshes_every_held_plate_at_the_next_walk() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    bind_plate(&mut rig, OTHER);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![self_values(&[(FIELD_UNIT_LEVEL, 70)])],
+    );
+    assert_eq!(plate_level_text(&mut rig), "12", "no write before the walk");
+    sync_plate(&mut rig, OTHER, 40);
+    assert_eq!(plate_level_text(&mut rig), "40", "the walk under the flag");
+    super::live::with_live_world(rig.app.world_mut(), |s| s.set_nameplate_levels(false));
+    sync_plate(&mut rig, OTHER, 41);
+    assert_eq!(plate_level_text(&mut rig), "40", "the flag cleared");
 }
 
 /// The pointer's click on a live plate selects inside its call: the button-up's default action
