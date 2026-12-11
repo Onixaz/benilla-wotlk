@@ -1479,6 +1479,7 @@ mod tests {
                 visible: vec![true],
                 interior_fog: vec![false],
                 liquid_visited: vec![false],
+                views: Vec::new(),
                 flooded: vec![None],
             })
             .id();

@@ -189,6 +189,10 @@ pub struct WmoPortalInstance {
     /// group is under liquid, at every z. Baked at spawn; empty on a placement spawned before its
     /// model resolved.
     pub flooded: Vec<Option<benilla_formats::LiquidKind>>,
+    /// Each view the portal walk carried into a group this frame, by absolute group index: the
+    /// portal-clipped frustum chain the room walk tests a group's objects against (`0x793270`,
+    /// followed through `[edi+0xf8]` at `0x7932fb`). Empty until a flood narrows the building.
+    pub views: Vec<(u16, Frustum)>,
 }
 
 impl WmoPortalInstance {
@@ -375,6 +379,7 @@ fn compute_wmo_pvs(
                 held.interior_fog = vec![false; groups];
                 changed = true;
             }
+            held.views.clear();
             if changed {
                 inst.set_changed();
             }
@@ -407,6 +412,15 @@ fn compute_wmo_pvs(
             inst.bypass_change_detection().interior_fog = fresh.interior_fog;
             inst.set_changed();
         }
+        // The room walk's views, read per object, never through change detection.
+        let held = inst.bypass_change_detection();
+        held.views.clear();
+        held.views.extend(fresh.views.iter().map(|&(g, rect)| {
+            (
+                g,
+                crate::exterior_cull::window_frustum(rect, &clip_from_world),
+            )
+        }));
         if let (Some(text), Some(log)) = (&mut dump_text, &log) {
             // The origin tells apart two placements of one model in the dump.
             let o = world_from_local.translation;
@@ -666,6 +680,8 @@ pub(crate) struct GroupPvs {
     /// clipped NDC rect per doorway reached onto an `0x8` group. Pass 2 and [`ExteriorWindows`]
     /// both read it, as the reference feeds both from one list.
     pub(crate) windows: Vec<Rect>,
+    /// Each visit's group and the screen rect it carried in, in visit order.
+    pub(crate) views: Vec<(u16, Rect)>,
     /// Stack steps across every run of the walk this frame, Pass 1 and each Pass-2 replay; the dump
     /// prints it.
     pub(crate) iters: u32,
@@ -694,6 +710,8 @@ struct Flood<'a> {
     /// a portal adds at most one window per frame, however many paths reach it. It guards the store
     /// only, never the recursion; the first push wins.
     portal_pushed: Vec<bool>,
+    /// Each visit's group and the rect it carried in.
+    views: Vec<(u16, Rect)>,
     /// Runaway backstop, counted across every run of the walk this frame ([`MAX_ITERS`]).
     iters: u32,
 }
@@ -711,6 +729,7 @@ impl Flood<'_> {
                 continue;
             }
             self.visible[g] = true;
+            self.views.push((g as u16, rect));
             // The interior fog, ORed over paths: an unbroken interior chain, and a true interior
             // group, since the drawer router (`flags & 0x48`) sends any other, which pushes no fog,
             // the seed's own group included.
@@ -807,6 +826,7 @@ fn compute_pvs_traced<T: FloodTrace>(
         interior_fog: vec![false; nav.len()],
         windows: Vec::new(),
         portal_pushed: vec![false; model.portal_infos.len()],
+        views: Vec::new(),
         iters: 0,
     };
 
@@ -884,11 +904,15 @@ fn compute_pvs_traced<T: FloodTrace>(
         let admitted = base.intersects_obb(&aabb, world_from_local, true, true);
         trace.pass3(gi, g.flags, admitted);
         flood.visible[gi] |= admitted;
+        if admitted {
+            flood.views.push((gi as u16, FULL_SCREEN));
+        }
     }
     GroupPvs {
         visible: flood.visible,
         interior_fog: flood.interior_fog,
         windows: flood.windows,
+        views: flood.views,
         iters: flood.iters,
     }
 }
@@ -1096,6 +1120,7 @@ mod tests {
             visible: vec![false, true, false],
             interior_fog: vec![false; 3],
             liquid_visited: vec![false; 3],
+            views: Vec::new(),
             flooded: vec![None; 3],
         };
         let key = |groups: &[u16]| WmoGroupVis {
@@ -1126,6 +1151,7 @@ mod tests {
             visible: vec![true; 3],
             interior_fog: vec![false, true, false],
             liquid_visited: vec![false; 3],
+            views: Vec::new(),
             flooded: vec![None; 3],
         };
         let key = |groups: &[u16]| WmoGroupVis {
@@ -1302,6 +1328,42 @@ mod tests {
         );
         let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
         assert!(portal_screen_rect(&model, info, &clip, &Affine3A::IDENTITY).is_none());
+    }
+
+    /// The walk keeps each view it carried into a group (`0x793270`'s chain, `0x7932fb`): the
+    /// camera's room the full screen, a room through the doorway only the doorway's rect.
+    #[test]
+    fn the_walk_keeps_the_view_it_carried_into_each_group() {
+        let model = doorway_model();
+        let eye_local = [-3.0, 0.0, 1.0];
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 3.0),
+            bevy::math::Vec3::new(0.0, 1.0, -10.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let pvs = compute_pvs_traced(&model, eye_local, None, &clip, &Affine3A::IDENTITY, &mut ());
+        assert!(pvs.views.contains(&(0, FULL_SCREEN)), "the seed room");
+        let through: Vec<Rect> = pvs
+            .views
+            .iter()
+            .filter(|(g, _)| *g == 1)
+            .map(|(_, r)| *r)
+            .collect();
+        assert!(!through.is_empty(), "the room through the doorway");
+        assert!(
+            through
+                .iter()
+                .all(|r| *r != FULL_SCREEN && r[2] - r[0] < 2.0),
+            "clipped to the doorway: {through:?}"
+        );
+        for (g, seen) in pvs.visible.iter().enumerate() {
+            assert_eq!(
+                *seen,
+                pvs.views.iter().any(|(v, _)| *v as usize == g),
+                "group {g}: a view for each visited group, none for another"
+            );
+        }
     }
 
     /// Pass 2 is a per-window test: of two portal-disconnected shells, the one through the doorway

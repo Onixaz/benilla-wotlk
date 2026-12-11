@@ -20,16 +20,17 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So a parked host's track memory is
 //! dropped and its resume is an arm frame.
 
-use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::primitives::Frustum;
 use bevy::prelude::*;
 
 use benilla_world::doodad_anim::DoodadAnimHost;
 use benilla_world::rig_anim::RigPose;
-use benilla_world::scene_list::{self, SceneRooms, SetStep, SortView};
+use benilla_world::scene_list::{
+    self, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
+};
 use benilla_world::schedule::WorldStage;
-use benilla_world::view::WorldCamera;
+use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
-use benilla_world::world_unit::WorldUnit;
 
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::go_anim::{GoAnim, ScannedGo};
@@ -44,8 +45,8 @@ type ScannedDoodad = (
     Option<&'static RigPose>,
 );
 
-/// Per GameObject: its box and its room, which place it in the scene's culls.
-type PlacedGo = (Option<&'static WorldUnit>, Option<&'static UnitWmoRoom>);
+/// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
+type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 
 /// Which model one animate-list link is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -71,6 +72,7 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
 fn fire_scene_anim_keys(
     time: Res<Time>,
     camera: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
+    distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
     gos: Query<(ScannedGo, PlacedGo), With<GoAnim>>,
@@ -85,6 +87,8 @@ fn fire_scene_anim_keys(
         return;
     };
     let view = SortView::of_camera(camera);
+    // The culls' sphere tests, off the frustum `PostUpdate` last built.
+    let cull = SceneCull::new(camera, frustum, distance.farclip);
     let list = &mut list.0;
     list.clear();
     for (entity, host, ..) in &doodads {
@@ -98,17 +102,9 @@ fn fire_scene_anim_keys(
             None => _ = last.remove(&entity),
         }
     }
-    for ((entity, _, _, _, world, _), (unit, room)) in &gos {
-        let (min, max) = unit
-            .and_then(|u| u.bound.as_ref())
-            .map_or((Vec3::ZERO, Vec3::ZERO), |b| {
-                (b.min().into(), b.max().into())
-            });
-        // The culls' frustum test (`0x793060`, `0x7932f2`), off the frustum `PostUpdate` last built.
-        let in_frustum =
-            frustum.intersects_obb(&Aabb::from_min_max(min, max), &world.affine(), true, false);
-        let world_box = scene_list::world_box(world, min, max);
-        match scene_list::object_step(&view, world_box, in_frustum, room, &rooms) {
+    for ((entity, _, _, _, world, _), (bounds, room)) in &gos {
+        let at = Placed::of(bounds, world);
+        match scene_list::object_step(&view, &cull, &at, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Object)),
             None => _ = last.remove(&entity),
         }

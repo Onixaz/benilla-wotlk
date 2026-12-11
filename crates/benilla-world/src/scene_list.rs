@@ -23,7 +23,9 @@
 //! The reference keeps the list across frames, a set model staying at its first link (`0x823f39`);
 //! benilla rebuilds it each frame from that frame's culls (#1799).
 
+use bevy::camera::primitives::Frustum;
 use bevy::ecs::system::SystemParam;
+use bevy::math::Vec3A;
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -44,6 +46,9 @@ const SORTED_GROUP: u32 = 0x10008;
 /// The sorted-models pass's reach, squared (`0x793510`): a left-out object within 33.3 yd of the
 /// camera is still set animating.
 const NEAR_SQ: f32 = 1111.1111;
+
+/// The model sphere's least radius (`0x780298`): at or below it the object update places a point.
+const MIN_SPHERE: f32 = 0.001;
 
 /// The map chunk's side, the grid a map chunk's corners sit on.
 const CHUNK: f32 = benilla_formats::CHUNK_SIZE;
@@ -145,6 +150,13 @@ pub fn bucket(distance: f32) -> Option<u8> {
     (b < BUCKETS).then(|| b.max(0) as u8)
 }
 
+/// Whether a sphere centred at `centre` is within the sorted-models pass's reach of the camera at
+/// `eye`, both in one space's axes (`0x793510`): a model there is set animating whatever the culls
+/// say.
+pub fn within_reach(eye: Vec3, centre: Vec3) -> bool {
+    eye.distance_squared(centre) < NEAR_SQ
+}
+
 /// The world-space WoW box of a model-space box under a world frame.
 pub fn world_box(world: &GlobalTransform, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
     let mut lo = Vec3::INFINITY;
@@ -159,6 +171,95 @@ pub fn world_box(world: &GlobalTransform, min: Vec3, max: Vec3) -> (Vec3, Vec3) 
         }
     }
     (lo, hi)
+}
+
+/// A body's model header box and bounding radius, model space in Bevy axes and unscaled: what its
+/// object update (`0x780240`) places as the scene entity's box and sphere, the sphere centred on
+/// the box (`0x4f5e80`). Absent before the model resolves, which places a point at the origin.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneBounds {
+    /// The header box `[min, max]`.
+    pub bbox: [Vec3; 2],
+    /// The header bounding radius.
+    pub radius: f32,
+}
+
+/// A scene entity's box and sphere this frame, as the object update places them (`0x780240`).
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    /// The world box in WoW axes, `(min, max)`.
+    pub world_box: (Vec3, Vec3),
+    /// The sphere's centre in Bevy space.
+    pub centre: Vec3,
+    /// The sphere's radius.
+    pub radius: f32,
+}
+
+impl Placed {
+    /// Places `bounds` under a body's world frame: the sphere scaled by the frame's first axis, a
+    /// radius at or below [`MIN_SPHERE`] a point at the origin (`0x780298`), and a box with no
+    /// volume on some axis the origin too (`0x7802f1`-`0x78030a`).
+    pub fn of(bounds: Option<&SceneBounds>, world: &GlobalTransform) -> Self {
+        let origin = world.translation();
+        let at = Vec3::from(bevy_to_wow(origin));
+        let Some(b) = bounds else {
+            return Self {
+                world_box: (at, at),
+                centre: origin,
+                radius: 0.0,
+            };
+        };
+        let [min, max] = b.bbox;
+        let (centre, radius) = if b.radius > MIN_SPHERE {
+            let scale = world.affine().matrix3.x_axis.length();
+            (world.transform_point((min + max) * 0.5), b.radius * scale)
+        } else {
+            (origin, 0.0)
+        };
+        let world_box = if max.cmpgt(min).all() {
+            world_box(world, min, max)
+        } else {
+            (at, at)
+        };
+        Self {
+            world_box,
+            centre,
+            radius,
+        }
+    }
+}
+
+/// The scene's cull view: the camera frustum the sort table tests a sphere against (`0x79310e`),
+/// and the eye and facing the far clip is measured along.
+#[derive(Clone, Copy)]
+pub struct SceneCull<'a> {
+    frustum: &'a Frustum,
+    farclip: f32,
+    eye: Vec3,
+    forward: Vec3,
+}
+
+impl<'a> SceneCull<'a> {
+    /// The view of the world camera at `camera`, its frustum and the `farclip` distance.
+    pub fn new(camera: &GlobalTransform, frustum: &'a Frustum, farclip: f32) -> Self {
+        Self {
+            frustum,
+            farclip,
+            eye: camera.translation(),
+            forward: camera.forward().into(),
+        }
+    }
+
+    /// Whether `frustum` keeps a sphere: no plane has it wholly outside (`0x983d20`, the loop to
+    /// six at `0x983d57`). Bevy's own far plane is its projection's, which has none
+    /// ([`crate::view::CAM_FAR`]), so the far plane is `farclip`'s ([`crate::view::within_farclip`]).
+    fn keeps(&self, frustum: &Frustum, centre: Vec3, radius: f32) -> bool {
+        let c = Vec3A::from(centre).extend(1.0);
+        frustum.half_spaces[..5]
+            .iter()
+            .all(|h| h.normal_d().dot(c) >= -radius)
+            && crate::view::within_farclip(self.farclip, self.eye, self.forward, centre, radius)
+    }
 }
 
 /// The buildings' groups: their flags and world boxes.
@@ -194,14 +295,23 @@ impl SceneRooms<'_, '_> {
         Some((nav.flags, lo, hi))
     }
 
-    /// Whether the room walk visits a group, the portal walk's verdict; a seam that fails reads
-    /// visited.
-    fn visited(&self, instance: Entity, group: u16) -> bool {
-        self.portals
-            .get(instance)
-            .ok()
-            .and_then(|p| p.visible.get(group as usize).copied())
-            .unwrap_or(true)
+    /// Whether the room walk's cull keeps a sphere in a group (`0x793270`): against each portal-
+    /// clipped view the walk carried into it (`0x7932f2`, the chain followed at `0x7932fb`). A
+    /// group the walk skips keeps nothing; a building no flood has narrowed, or a seam that fails,
+    /// is tested against the camera's frustum.
+    fn walk_keeps(&self, instance: Entity, group: u16, cull: &SceneCull, at: &Placed) -> bool {
+        let Ok(p) = self.portals.get(instance) else {
+            return cull.keeps(cull.frustum, at.centre, at.radius);
+        };
+        if !p.visible.get(group as usize).copied().unwrap_or(true) {
+            return false;
+        }
+        if p.views.is_empty() {
+            return cull.keeps(cull.frustum, at.centre, at.radius);
+        }
+        p.views
+            .iter()
+            .any(|(g, f)| *g == group && cull.keeps(f, at.centre, at.radius))
     }
 
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
@@ -212,33 +322,37 @@ impl SceneRooms<'_, '_> {
 }
 
 /// Where an object is set animating. Linked into an interior group (the link sets `0x1` at
-/// `0x7c2f48` or `0x7c2b9b`, which keeps it out of the buckets at `0x792ea3`), its room's walk sets
-/// it when the walk visits the group and the frustum keeps it (`0x7932f2`); else the sort table at
-/// its box's nearest corner (`0x792e60`) when the frustum keeps it. One either left out is set by
-/// the sorted-models pass when its box's centre is within 33.3 yd of the camera (`0x793510`); an
-/// object past the last bucket is never listed. `None` when nothing sets it.
+/// `0x7c2f48` or `0x7c2b9b`, which keeps it out of the buckets at `0x792ea3`), the room walk sets
+/// it in the first of its groups whose carried views keep its sphere (`0x7932f2`); else the sort
+/// table at its box's nearest corner (`0x792e60`) when the camera frustum keeps its sphere
+/// (`0x79310e`). One either left out is set by the sorted-models pass when its sphere's centre is
+/// within 33.3 yd of the camera (`0x793510`); an object past the last bucket is never listed.
+/// `None` when nothing sets it.
 pub fn object_step(
     view: &SortView,
-    (min, max): (Vec3, Vec3),
-    in_frustum: bool,
+    cull: &SceneCull,
+    at: &Placed,
     room: Option<&UnitWmoRoom>,
     rooms: &SceneRooms,
 ) -> Option<SetStep> {
-    let near = view.eye.distance_squared((min + max) * 0.5) < NEAR_SQ;
+    let near = within_reach(view.eye, Vec3::from(bevy_to_wow(at.centre)));
     if let Some(r) = room.and_then(UnitWmoRoom::room) {
         if !rooms.sorted(r.instance, r.group) {
             let claim = room.map_or(&[][..], UnitWmoRoom::also_linked);
-            let visited = std::iter::once(r.group)
+            let kept = std::iter::once(r.group)
                 .chain(claim.iter().copied())
-                .any(|g| rooms.visited(r.instance, g));
-            if in_frustum && visited {
-                return Some(SetStep::Room(r.instance, r.group, RoomLane::Object));
+                .filter(|&g| rooms.walk_keeps(r.instance, g, cull, at))
+                .min();
+            if let Some(g) = kept {
+                return Some(SetStep::Room(r.instance, g, RoomLane::Object));
             }
             return near.then_some(SetStep::LeftOut(LeftOut::Interior, 0));
         }
     }
+    let (min, max) = at.world_box;
     let b = bucket(view.nearest(min, max))?;
-    if in_frustum {
+    // The occlusion queries after the frustum (`0x79311c`, `0x793135`) are not modelled (#1803).
+    if cull.keeps(cull.frustum, at.centre, at.radius) {
         Some(SetStep::SortTable(b, SortLane::Object))
     } else {
         near.then_some(SetStep::LeftOut(LeftOut::Rejected, b))
@@ -254,6 +368,7 @@ pub fn doodad_step(host: &DoodadAnimHost, view: &SortView, rooms: &SceneRooms) -
     let fade = &host.fade;
     let centre = Vec3::from(bevy_to_wow(fade.center));
     let Some(instance) = fade.instance else {
+        // The chunk grid stands in for the chunks' own doodad references (#1804).
         let r = Vec3::new(fade.radius, fade.radius, 0.0);
         let lo = ((centre - r) / CHUNK).floor() * CHUNK;
         let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
@@ -298,6 +413,108 @@ mod tests {
     /// A camera at the WoW origin looking along WoW +X.
     fn facing_north() -> SortView {
         SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]))
+    }
+
+    /// A world camera at a WoW point facing WoW +X with a square 90° view, so its side planes run
+    /// at 45°: its frame, its frustum and its clip matrix.
+    fn camera_at(eye: [f32; 3]) -> (GlobalTransform, Frustum, Mat4) {
+        use bevy::camera::{CameraProjection, PerspectiveProjection};
+        let t = Transform::from_translation(wow_to_bevy(eye))
+            .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+        let proj = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        };
+        let clip = proj.get_clip_from_view() * t.to_matrix().inverse();
+        (
+            GlobalTransform::from(t),
+            Frustum::from_clip_from_world(&clip),
+            clip,
+        )
+    }
+
+    /// A chest placed at a WoW point: a box of half-size 1 about it and a sphere of `radius`.
+    fn chest(at: [f32; 3], radius: f32) -> Placed {
+        let c = Vec3::from(at);
+        Placed {
+            world_box: (c - Vec3::ONE, c + Vec3::ONE),
+            centre: wow_to_bevy(at),
+            radius,
+        }
+    }
+
+    /// The object update's placement (`0x780240`): the sphere scaled by the frame and centred on
+    /// the box, and a point at the origin for no model, a radius at or below 0.001, or a box with
+    /// no volume.
+    #[test]
+    fn the_object_update_places_the_model_sphere_and_box() {
+        let world = GlobalTransform::from(
+            Transform::from_translation(wow_to_bevy([100.0, 0.0, 0.0]))
+                .with_scale(Vec3::splat(2.0)),
+        );
+        let bounds = SceneBounds {
+            bbox: [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0)],
+            radius: 1.5,
+        };
+        let at = Placed::of(Some(&bounds), &world);
+        assert!((at.radius - 3.0).abs() < 1e-5, "the radius takes the scale");
+        assert!(
+            (at.centre - (wow_to_bevy([100.0, 0.0, 0.0]) + Vec3::Y * 2.0)).length() < 1e-4,
+            "the centre is the box's, placed"
+        );
+        let none = Placed::of(None, &world);
+        assert_eq!(none.radius, 0.0);
+        assert_eq!(none.centre, world.translation());
+        assert_eq!(
+            none.world_box.0, none.world_box.1,
+            "no model places a point"
+        );
+        let tiny = Placed::of(
+            Some(&SceneBounds {
+                radius: 0.001,
+                ..bounds
+            }),
+            &world,
+        );
+        assert_eq!((tiny.centre, tiny.radius), (world.translation(), 0.0));
+        let flat = Placed::of(
+            Some(&SceneBounds {
+                bbox: [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.0, 1.0)],
+                ..bounds
+            }),
+            &world,
+        );
+        assert_eq!(
+            flat.world_box.0, flat.world_box.1,
+            "a flat box places a point"
+        );
+        assert!(flat.radius > 0.0, "and keeps its sphere");
+    }
+
+    /// The sphere test (`0x983d20`): kept unless some plane has the whole sphere outside, and cut
+    /// at `farclip`.
+    #[test]
+    fn the_frustum_keeps_a_sphere_that_crosses_a_plane() {
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let keeps = |at: [f32; 3], r: f32| cull.keeps(&frustum, wow_to_bevy(at), r);
+        assert!(keeps([40.0, 0.0, 1.0], 1.0));
+        // 3 yd beyond the 45° plane is 2.12 yd off it.
+        assert!(
+            keeps([40.0, 43.0, 1.0], 2.5),
+            "the sphere crosses the plane"
+        );
+        assert!(
+            !keeps([40.0, 43.0, 1.0], 2.0),
+            "the sphere is wholly outside"
+        );
+        assert!(!keeps([-10.0, 0.0, 1.0], 1.0), "behind the camera");
+        let short = SceneCull::new(&camera, &frustum, 30.0);
+        assert!(!short.keeps(&frustum, wow_to_bevy([40.0, 0.0, 1.0]), 1.0));
+        assert!(short.keeps(&frustum, wow_to_bevy([40.0, 0.0, 1.0]), 10.0));
     }
 
     #[test]
@@ -425,11 +642,13 @@ mod tests {
                 visible: vec![true, true],
                 interior_fog: vec![false, false],
                 liquid_visited: vec![false, false],
+                views: Vec::new(),
                 flooded: vec![None, None],
             })
             .id();
         // Off the chunk grid, so no corner sits on a rounding tie.
-        let view = SortView::new(wow_to_bevy([10.0, 0.0, 0.0]), wow_to_bevy([1.0, 0.0, 0.0]));
+        let (camera, frustum, _) = camera_at([10.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
         let far_map = world.spawn(host([250.0, 5.0, 0.0], None)).id();
         let near_map = world.spawn(host([80.0, 5.0, 0.0], None)).id();
         let courtyard = world
@@ -441,24 +660,31 @@ mod tests {
         let steps = world
             .run_system_once(
                 move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     let mut steps: Vec<(SetStep, Entity)> = hosts
                         .iter()
                         .map(|(e, h)| (doodad_step(h, &view, &rooms).expect("in the table"), e))
                         .collect();
                     let object = Entity::from_raw_u32(900).expect("valid entity id");
                     let chest = Entity::from_raw_u32(901).expect("valid entity id");
-                    let near_box = (Vec3::new(52.0, -1.0, 0.0), Vec3::new(54.0, 1.0, 2.0));
                     steps.push((
-                        object_step(&view, near_box, true, None, &rooms).unwrap(),
+                        object_step(
+                            &view,
+                            &cull,
+                            &self::chest([53.0, 0.0, 1.0], 1.5),
+                            None,
+                            &rooms,
+                        )
+                        .unwrap(),
                         object,
                     ));
                     let claim = UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
                         instance: building,
                         group: 1,
                     });
-                    let room_box = (Vec3::new(301.0, -1.0, 0.0), Vec3::new(302.0, 1.0, 2.0));
+                    let in_room = self::chest([301.5, 0.0, 1.0], 1.5);
                     steps.push((
-                        object_step(&view, room_box, true, Some(&claim), &rooms).unwrap(),
+                        object_step(&view, &cull, &in_room, Some(&claim), &rooms).unwrap(),
                         chest,
                     ));
                     steps
@@ -530,6 +756,7 @@ mod tests {
                 visible: vec![true],
                 interior_fog: vec![false],
                 liquid_visited: vec![false],
+                views: Vec::new(),
                 flooded: vec![None],
             })
             .id();
@@ -543,8 +770,10 @@ mod tests {
             .expect("the step system runs");
         assert_eq!(step, Some(SetStep::SortTable(3, SortLane::Group)));
     }
-    /// The sorted-models pass (`0x793450`): an object the frustum rejected, or an interior-linked
-    /// one whose room the walk skips, is still set animating within 33.3 yd of the camera
+    /// The culls and the sorted-models pass (`0x793450`). The sort table keeps an object whose
+    /// sphere the camera frustum keeps, though its box be outside (`0x79310e`); the room walk one
+    /// whose sphere a view the walk carried into its group keeps (`0x7932f2`), not the camera
+    /// frustum alone. Either left out is still set animating within 33.3 yd of the camera
     /// (`0x793510`), and last of all, so its keys fire first; farther, nothing sets it.
     #[test]
     fn a_left_out_object_within_a_third_of_a_hundred_yards_is_set_last() {
@@ -555,7 +784,7 @@ mod tests {
             group_nav: vec![benilla_assets::WmoGroupNav {
                 flags: 0,
                 bbox_min: [-20.0, -20.0, -5.0],
-                bbox_max: [20.0, 20.0, 15.0],
+                bbox_max: [60.0, 60.0, 15.0],
                 ref_start: 0,
                 ref_count: 0,
                 area_table_id: 0,
@@ -565,7 +794,8 @@ mod tests {
             ..Default::default()
         };
         let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
-        let instance = |visible| WmoPortalInstance {
+        let (camera, frustum, clip) = camera_at([0.0, 0.0, 0.0]);
+        let instance = |visible, views| WmoPortalInstance {
             handle: handle.clone(),
             world_from_local: bevy::math::Affine3A::IDENTITY,
             name_set: 0,
@@ -573,31 +803,45 @@ mod tests {
             interior_fog: vec![false],
             liquid_visited: vec![false],
             flooded: vec![None],
+            views,
         };
-        let shut = world.spawn(instance(false)).id();
-        let open = world.spawn(instance(true)).id();
-        let view = SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]));
+        // A doorway a fifth of the screen wide each way, the one view the walk carried in.
+        let doorway = crate::exterior_cull::window_frustum([-0.2, -0.2, 0.2, 0.2], &clip);
+        let shut = world.spawn(instance(false, Vec::new())).id();
+        let open = world.spawn(instance(true, vec![(0, doorway)])).id();
+        let unwalked = world.spawn(instance(true, Vec::new())).id();
         let steps = world
             .run_system_once(move |rooms: SceneRooms| {
-                let at = |x: f32| (Vec3::new(x - 1.0, -1.0, 0.0), Vec3::new(x + 1.0, 1.0, 2.0));
+                let view = SortView::of_camera(&camera);
+                let cull = SceneCull::new(&camera, &frustum, 1000.0);
                 let claim = |instance| {
                     UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom { instance, group: 0 })
                 };
+                let step = |at: [f32; 3], r: f32, room: Option<Entity>| {
+                    let claim = room.map(claim);
+                    object_step(&view, &cull, &chest(at, r), claim.as_ref(), &rooms)
+                };
                 [
-                    // A chest 10 yd behind the camera, outside the frustum.
-                    object_step(&view, at(-10.0), false, None, &rooms),
-                    // A chest 40 yd ahead, just outside the frustum.
-                    object_step(&view, at(40.0), false, None, &rooms),
+                    // A chest 10 yd behind the camera.
+                    step([-10.0, 0.0, 1.0], 1.0, None),
+                    // A chest 40 yd ahead, wholly outside the frustum.
+                    step([40.0, 45.0, 1.0], 1.0, None),
                     // The same chest in the frustum.
-                    object_step(&view, at(40.0), true, None, &rooms),
+                    step([40.0, 0.0, 1.0], 1.0, None),
+                    // Its box outside a side plane, its sphere crossing it.
+                    step([40.0, 43.0, 1.0], 2.5, None),
                     // An interior chest 10 yd off in a room the portal walk does not reach.
-                    object_step(&view, at(10.0), true, Some(&claim(shut)), &rooms),
+                    step([10.0, 0.0, 1.0], 1.0, Some(shut)),
                     // An interior chest 40 yd off in that room.
-                    object_step(&view, at(40.0), true, Some(&claim(shut)), &rooms),
-                    // An interior chest 10 yd off in a room the walk visits, the frustum rejecting it.
-                    object_step(&view, at(10.0), false, Some(&claim(open)), &rooms),
-                    // And the frustum keeping it.
-                    object_step(&view, at(10.0), true, Some(&claim(open)), &rooms),
+                    step([40.0, 0.0, 1.0], 1.0, Some(shut)),
+                    // An interior chest in the doorway's view.
+                    step([10.0, 0.0, 1.0], 1.0, Some(open)),
+                    // One 40 yd off in the camera frustum, outside the doorway's view.
+                    step([40.0, 20.0, 1.0], 1.0, Some(open)),
+                    // One 11 yd off, outside the doorway's view.
+                    step([10.0, 5.0, 1.0], 1.0, Some(open)),
+                    // A chest in a building no flood has narrowed: the camera frustum keeps it.
+                    step([40.0, 20.0, 1.0], 1.0, Some(unwalked)),
                 ]
             })
             .expect("the step system runs");
@@ -607,10 +851,13 @@ mod tests {
                 Some(SetStep::LeftOut(LeftOut::Rejected, 0)),
                 None,
                 Some(SetStep::SortTable(1, SortLane::Object)),
+                Some(SetStep::SortTable(1, SortLane::Object)),
                 Some(SetStep::LeftOut(LeftOut::Interior, 0)),
                 None,
-                Some(SetStep::LeftOut(LeftOut::Interior, 0)),
                 Some(SetStep::Room(open, 0, RoomLane::Object)),
+                None,
+                Some(SetStep::LeftOut(LeftOut::Interior, 0)),
+                Some(SetStep::Room(unwalked, 0, RoomLane::Object)),
             ]
         );
         let walk_first = steps.iter().flatten().max().copied();
