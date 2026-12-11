@@ -186,7 +186,7 @@ fn step_link(
     now: f64,
     dt: f32,
 ) -> Option<Stepped> {
-    let (own_tf, _, transit, rider, _) = chain.get(link.unit).ok()?;
+    let (own_tf, held, transit, rider, _) = chain.get(link.unit).ok()?;
     let (vehicle_tf, ..) = chain.get(vehicle).ok()?;
     let entering = matches!(state, 1..=3);
     let control = entering && seat.is_some_and(|s| s.flags & 0x800 != 0);
@@ -217,12 +217,14 @@ fn step_link(
             pos += Quat::from_rotation_y(facing) * offset;
         }
     }
-    // The chase frame: the target's transport.
+    // The chase frame: the target's transport, a held passenger's vehicle even while a re-seat waits.
     let transport = if control {
         chain
             .get(vehicle)
             .ok()
             .and_then(|(.., r, _)| r.map(|r| r.transport_guid))
+    } else if entering {
+        held.map(|p| p.vehicle)
     } else {
         rider.map(|r| r.transport_guid)
     };
