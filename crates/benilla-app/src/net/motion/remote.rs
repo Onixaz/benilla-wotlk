@@ -834,4 +834,28 @@ mod tests {
         relayed_verb(&mut b, RelayVerb::Root(false));
         assert_eq!(b.flags & mf::ROOT, 0);
     }
+
+    /// A standing hoverer's frame ends.
+    #[test]
+    fn a_standing_hoverer_ends_its_frame() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (flags, z) in [(mf::HOVER, 0.0), (mf::HOVER, 5.0), (mf::HOVER, 1.0)] {
+                let mut b = runner_block();
+                b.hover_height = 1.0;
+                b.flags = flags;
+                b.position.z = z;
+                b.update_anchors(false);
+                let mut q = VecDeque::new();
+                frame(&mut b, &mut q, 1000, 1100);
+                let mut lists = FacetLists::default();
+                let mut none =
+                    |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
+                move_body(&mut b, &mut lists, &mut q, 1100, 1200, false, &mut none);
+            }
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the frame ends");
+    }
 }
