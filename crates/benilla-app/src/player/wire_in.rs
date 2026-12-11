@@ -480,22 +480,12 @@ pub(super) fn apply_server_moves(
         } else {
             player.modes.set(m.mode, m.apply);
         }
+        // An acked hover grant only sets the bit (`0x6f0311`); the jump is the relay's (`0x6eefa0`).
         if m.mode == MoveMode::Root && m.apply && !held_off {
             movement_net::park_mover(&net_cmds.0, player);
             player.airborne_since = None;
             player.vel_y = 0.0;
             player.fall_far = false;
-        }
-        // A hover grant jumps you (`Player::hover_launch`): the reference's handler runs the
-        // mover's jump on enable and the fall start on disable before it sets the flag, so Levitate
-        // cast while swimming leaves the water. Disable needs only the far latch: with
-        // `hover_offset` at zero the body falls from rest by itself.
-        else if m.mode == MoveMode::Hover {
-            if m.apply {
-                player.hover_launch = true;
-            } else {
-                player.hover_drop = true;
-            }
         }
         // A revoke ends a flight in progress before its ack (`0x6ef860` event 48, the flight stop
         // `0x98c240`), with no `CMSG_MOVE_SET_FLY` of its own.
@@ -1640,6 +1630,24 @@ mod handover_tests {
             modes.rooted && !modes.pending_root,
             "on the ground the root applies at once"
         );
+    }
+
+    /// The acked hover grant sets the bit and nothing else (`0x6f0311`).
+    #[test]
+    fn a_hover_grant_only_sets_the_bit() {
+        let (mut app, _me, _eye, rx) = harness();
+        let hover = |apply| MoveModeMessage {
+            guid: ME,
+            mode: MoveMode::Hover,
+            ..root(apply)
+        };
+        app.world_mut().write_message(hover(true));
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!(player.modes.hover && player.airborne_since.is_none());
+        let acks = mode_acks(&rx);
+        assert_eq!(acks.len(), 1);
+        assert!(acks[0].3.contains(move_flags::HOVER) && !acks[0].3.contains(move_flags::FALLING));
     }
 
     /// The Eye of Acherus launch: a speed change and a can-fly grant in one frame come back in

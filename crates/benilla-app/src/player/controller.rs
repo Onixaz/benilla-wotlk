@@ -642,9 +642,6 @@ fn control_body(
                     .vertical
                     .surface_hop(s - player.pos.y, player.collision_height.0)
             });
-        // The `Jump(force = 0)` a hover grant owes: `force` 0 skips the hover refusal, so it
-        // launches a body already hovering; root and falling still refuse it.
-        let wire_jump = player.take_wire_jump();
         // The knockback: horizontal `(cos, sin) · xy_speed` in absolute world XY, vertical
         // `−zspeed`, since the wire's take-off speed is down-positive, as in the jump tail.
         let knockbacks = player.take_knockbacks();
@@ -667,7 +664,7 @@ fn control_body(
 
         // A knockback sets FALLING, which excludes SWIMMING; it brings its own launch, so the land
         // mover flies it, not `breach_step`.
-        let breach = hop || (swimming && wire_jump);
+        let breach = hop;
         let knock_breach = swimming && knock_launch.is_some();
         if breach || knock_breach {
             player.swimming = false;
@@ -769,7 +766,6 @@ fn control_body(
                 0
             },
             jump: !held && (want_jump || hop),
-            wire_jump: !held && wire_jump,
             knock: if held { None } else { knock },
             rooted: p.modes.rooted || p.modes.pending_root,
             water_walking: p.modes.water_walking,
@@ -1070,9 +1066,8 @@ fn control_body(
             swim_pitch,
             movement_net::ArcEdges {
                 jumped,
-                // Wire launches send no `MSG_MOVE_JUMP`: the hover grant's jump sends nothing and a
-                // knockback sends its ack instead.
-                wire_launch: knocked || wire_jump,
+                // A knockback sends its ack instead of `MSG_MOVE_JUMP`.
+                wire_launch: knocked,
                 air_nudged,
                 landed: asked.fall_land,
                 fall_time: wire_fall_time,

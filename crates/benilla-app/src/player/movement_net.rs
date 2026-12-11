@@ -36,10 +36,8 @@ pub(super) struct SkipClock {
 pub(super) struct ArcEdges {
     /// A take-off launched this frame.
     pub(super) jumped: bool,
-    /// The take-off came from the server, a knockback or the jump a hover grant owes
-    /// ([`super::Player::hover_launch`]), so it sends no `MSG_MOVE_JUMP`: that packet's one
-    /// emission site is the move-command drain's jump arm; the hover handler sends nothing and the
-    /// knockback arm sends its ack (`0xf0`).
+    /// The take-off came from a knockback, so it sends no `MSG_MOVE_JUMP`: that packet's one
+    /// emission site is the move-command drain's jump arm; the knockback arm sends its ack (`0xf0`).
     pub(super) wire_launch: bool,
     /// The standstill air nudge fired (`0x988a20` from a fall with no move): the one mid-air press that moves
     /// us, so the one that breaks the airborne silence.

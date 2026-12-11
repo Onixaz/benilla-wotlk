@@ -356,8 +356,6 @@ pub(super) struct Intent {
     pub(super) vertical: i8,
     /// A jump press that reached the jump verb (`0x9883f0`).
     pub(super) jump: bool,
-    /// A server-owed jump (`Jump(force = 0)`), which skips the hover refusal.
-    pub(super) wire_jump: bool,
     /// A knockback's launch: ground direction, xy speed, vertical speed downward positive.
     pub(super) knock: Option<(MVec2, f32, f32)>,
     pub(super) rooted: bool,
@@ -374,6 +372,7 @@ impl Driven {
     pub(super) fn verbs(&mut self, i: &Intent, decks: &[Deck]) -> bool {
         let deck_facing = self.deck_facing(decks);
         let b = &mut self.block;
+        let hover_revoked = b.flags & mf::HOVER != 0 && !i.hover;
         // The granted modes, as the server's merges write them into the flags.
         let modes = [
             (mf::WATER_WALKING, i.water_walking),
@@ -386,6 +385,13 @@ impl Driven {
                 b.flags |= bit;
             } else {
                 b.flags &= !bit;
+            }
+        }
+        // A hover revoke starts the fall, far at once (`0x6e9934`, `0x6e994c`).
+        if hover_revoked {
+            b.start_falling_unless_free();
+            if b.flags & mf::FALLING != 0 {
+                b.flags |= mf::FALLING_FAR;
             }
         }
         if i.feather_fall != (b.flags & mf::SAFE_FALL != 0) {
@@ -449,8 +455,8 @@ impl Driven {
             }
         }
         let mut jumped = false;
-        if i.jump || i.wire_jump {
-            jumped = b.start_jump(!i.wire_jump);
+        if i.jump {
+            jumped = b.start_jump(true);
         }
         if let Some((dir, xy, vz)) = i.knock {
             b.launch(dir, xy, vz);
@@ -462,5 +468,31 @@ impl Driven {
             walking: i.walking,
         };
         jumped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Driven, Intent};
+    use benilla_movement::flags as mf;
+
+    /// A hover revoke starts the fall and latches it far at once (`0x6e9934`, `0x6e994c`).
+    #[test]
+    fn a_hover_revoke_drops_the_body_far_at_once() {
+        let mut d = Driven::default();
+        d.verbs(
+            &Intent {
+                hover: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(d.block.flags & (mf::HOVER | mf::FALLING), mf::HOVER);
+        d.verbs(&Intent::default(), &[]);
+        let f = d.block.flags;
+        assert_eq!(
+            f & (mf::HOVER | mf::FALLING | mf::FALLING_FAR),
+            mf::FALLING | mf::FALLING_FAR
+        );
     }
 }

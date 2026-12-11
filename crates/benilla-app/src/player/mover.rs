@@ -19,8 +19,7 @@ use super::{
 ///   whole of the flag: the surface is swept geometry at its raw Z.
 /// - `!swimming`: the swim trace takes the same layers as a bound above, so the grant does not
 ///   eject a swimmer, who stands on the water once the depth compare ends SWIMMING under
-///   `0.75·h − 1/36`. Levitate still lands a swimmer on the water: the hover grant jumps the body
-///   first, clearing SWIMMING.
+///   `0.75·h − 1/36`.
 /// - `mover_pitch` strictly above [`WATER_WALK_PITCH_FLOOR`]: aiming lower drops the layers and
 ///   sinks the body into the swim, the reference's way back into the water.
 pub(super) fn water_floor(

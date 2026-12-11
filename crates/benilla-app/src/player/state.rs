@@ -124,10 +124,7 @@ pub(crate) struct MoveModes {
     /// [`FEATHER_TERMINAL_VELOCITY`], and nothing else changes.
     pub(crate) feather_fall: bool,
     /// Hover (`SMSG_MOVE_SET_HOVER`): ground contact sits [`HOVER_HEIGHT`] up and the jump is
-    /// refused (the first test in the mover's jump); the grant itself jumps the body
-    /// ([`Player::hover_launch`]). With water walking it seems to leave a swimmer no way up, since
-    /// swimming turns water walking off and hover refuses the breach: each gate is traced, the sum
-    /// is not.
+    /// refused (the first test in the mover's jump); the acked grant only sets the bit (`0x6f0311`).
     pub(crate) hover: bool,
     /// 3.3.5a's `DISABLE_GRAVITY` (`0x400`, 1.12.1's levitating), from `SMSG_MOVE_GRAVITY_DISABLE`
     /// or merged unacked from a server-authored move: the body neither falls nor jumps while it is
@@ -410,15 +407,8 @@ pub(crate) struct Player {
     /// The feet height the climb in progress began at, the reference's `stepUpStartZ`
     /// ([`super::mover::Support::step_start`]); `None` when not climbing.
     pub(super) step_start: Option<f32>,
-    /// A hover grant owes a jump: the reference's handler calls the mover's jump at `force = 0`
-    /// before setting the flag, and its disable arm calls the fall start. Latched for the take-off
-    /// site, since our mover re-derives ground contact every frame and would cancel a jump
-    /// committed here.
-    pub(super) hover_launch: bool,
-    /// A hover revoke this frame: a fall it starts is far at once (`0x6e994c`).
-    pub(super) hover_drop: bool,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
-    /// taken at the take-off site with the jump and the hover launch.
+    /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
     /// The arc's take-off vertical speed (yd/s, WoW +Z up), the client's fall-start argument
     /// (`+0xb8`) and the jump tail's `zspeed`: the jump speed for a jump, exactly 0 for a step-off.
@@ -571,14 +561,6 @@ impl Player {
             move_flags: flags,
             ..Self::default()
         }
-    }
-
-    /// Take the jump a hover grant owes, clearing the latch: `Jump(0)` refuses only ROOT and
-    /// FALLING, skipping the hover test, and a refused jump is dropped, not retried.
-    pub(super) fn take_wire_jump(&mut self) -> bool {
-        let fire = self.hover_launch && !self.modes.rooted && self.airborne_since.is_none();
-        self.hover_launch = false;
-        fire
     }
 
     /// Take the queued knockbacks, oldest first, each launched and acked by the move queue's drain
@@ -962,8 +944,8 @@ mod autorun_tests {
 #[cfg(test)]
 mod move_mode_tests {
     use super::{
-        view_is_out, MoveModes, MoverInput, Player, FEATHER_TERMINAL_VELOCITY, GRAVITY,
-        HOVER_HEIGHT, TERMINAL_VELOCITY,
+        view_is_out, MoveModes, MoverInput, FEATHER_TERMINAL_VELOCITY, GRAVITY, HOVER_HEIGHT,
+        TERMINAL_VELOCITY,
     };
     use crate::creature_anim::move_flags as f;
     use benilla_protocol::MoveMode;
@@ -1096,44 +1078,6 @@ mod move_mode_tests {
         let mut modes = MoveModes::default();
         modes.set(MoveMode::Root, true);
         assert_eq!(modes.wire_flags(), crate::creature_anim::move_flags::ROOT);
-    }
-
-    /// `Jump(0)` is refused by ROOT and FALLING, never by hover.
-    #[test]
-    fn a_hover_grant_owes_one_jump_and_only_root_or_falling_eats_it() {
-        let granted = || Player {
-            hover_launch: true,
-            modes: MoveModes {
-                hover: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let mut p = granted();
-        assert!(p.take_wire_jump(), "hover does not refuse its own grant");
-        assert!(
-            !p.take_wire_jump(),
-            "one opcode, one jump — the latch is consumed, not level-triggered"
-        );
-
-        let mut rooted = granted();
-        rooted.modes.rooted = true;
-        assert!(!rooted.take_wire_jump(), "ROOT");
-        assert!(
-            !rooted.hover_launch,
-            "a refused Jump returns failure and nothing retries it"
-        );
-
-        let mut falling = granted();
-        falling.airborne_since = Some(0.0);
-        assert!(
-            !falling.take_wire_jump(),
-            "FALLING — the same test's other bit"
-        );
-
-        let mut ungranted = Player::default();
-        assert!(!ungranted.take_wire_jump(), "no opcode, no jump");
     }
 
     /// Stand states 1-6: sitting, the chairs (the client's 2, the server's 4, 5 and 6) and sleep.
