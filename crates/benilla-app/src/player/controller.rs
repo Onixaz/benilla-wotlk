@@ -334,10 +334,11 @@ fn control_body(
         if p.driven.wrote.is_none_or(|(pos, _)| pos != p.pos) {
             p.driven.relocate(p.pos, p.face_yaw, transport, &decks);
             if teleported {
+                // The teleport, then a fall from rest unless free (`0x6ed038`, `0x6ed06c`).
                 let b = &mut p.driven.block;
                 b.teleport(b.position, b.facing);
-            }
-            if p.airborne_since.is_none() {
+                b.start_falling_unless_free();
+            } else if p.airborne_since.is_none() {
                 p.driven.block.stop_falling();
             }
             p.driven.wrote = Some((p.pos, p.face_yaw));
@@ -345,6 +346,13 @@ fn control_body(
     }
     // On a transport, recompose the rider from the deck's pose this frame, before input integrates.
     ride::carry(&mut player, &mut cam, transports);
+    // The deck's carry is the block's own frame moving, not a write from elsewhere.
+    if player.ride.is_some() {
+        let carried = (player.pos, player.face_yaw);
+        if let Some(w) = player.driven.wrote.as_mut() {
+            *w = carried;
+        }
+    }
 
     if player.active && !player.detached {
         // Not driving, while the camera stays on the body and input, physics and the stream yield:
@@ -678,14 +686,15 @@ fn control_body(
         // The body on 12340's movement layer: this frame's verbs, then the update (`0x6f09f0`).
         let held = player.settling;
         let now_ms = time.elapsed().as_millis() as u32;
-        let (radius, scale, ghost) = {
+        let (radius, scale, ghost, hover_height) = {
             let r = world_q.3.single().map_or(1.0 / 3.0, |r| r.0);
             let q = body.single().ok();
             let scale = q.and_then(|q| q.10).map_or(1.0, |n| n.scale.max(1.0));
-            let ghost = q
-                .and_then(|q| q.5)
-                .is_some_and(|s| s.0.player_flags() & 0x10 != 0);
-            (r, scale, ghost)
+            let store = q.and_then(|q| q.5);
+            let ghost = store.is_some_and(|s| s.0.player_flags() & 0x10 != 0);
+            // The hover height is the descriptor's `UNIT_FIELD_HOVERHEIGHT` as is (`0x71ca3f`).
+            let hover = store.map_or(0.0, |s| s.0.unit_hover_height());
+            (r, scale, ghost, hover)
         };
         let knock = knockback.map(|k| {
             let l = k.launch;
@@ -736,10 +745,12 @@ fn control_body(
             b.collision_height = p.collision_height.0;
             b.collision_radius = radius;
             b.step_height = scale;
+            b.hover_height = hover_height;
             p.driven.set_speeds(&speeds);
         }
         let before = p.driven.block.flags;
         let jumped = p.driven.verbs(&intent, &decks);
+        let facing_set = intent.facing.is_some();
         let knocked = intent.knock.is_some();
         let after = p.driven.block.flags;
         // The standstill air nudge: a move started in a fall with none (`0x988a20`).
@@ -978,12 +989,13 @@ fn control_body(
                 // knockback sends its ack instead.
                 wire_launch: knocked || wire_jump,
                 air_nudged,
-                landed,
+                landed: asked.fall_land,
                 fall_time: wire_fall_time,
                 jump: jump_tail,
                 heartbeat: heartbeat_pose,
                 fall_reset: asked.fall_reset,
                 change_transport: asked.transport.is_some(),
+                facing_set,
             },
             now,
             &acks,

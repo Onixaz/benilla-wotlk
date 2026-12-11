@@ -103,6 +103,8 @@ pub(super) struct Asked {
     pub(super) transport: Option<u64>,
     /// The step that ended a fall, with the flags before it.
     pub(super) landed: Option<StepEvents>,
+    /// The landing goes out as `MSG_MOVE_FALL_LAND` in place of the step's move message.
+    pub(super) fall_land: bool,
     /// A step started a fall or its far latch (`0x6eb311`).
     pub(super) fell: bool,
 }
@@ -137,14 +139,15 @@ impl Unit for PlayerUnit<'_> {
                 }
             }
         }
-        let world = match self.deck(b.transport) {
-            Some(d) => transform(b.position, &d.matrix),
-            None => b.position,
-        };
-        b.position = match self.deck(target) {
-            Some(d) => transform(world, &affine_inverse(&d.matrix)),
-            None => world,
-        };
+        // Off the old deck (`0x98c730`), then onto the new one (`0x98ba20`), each carrying the
+        // position, the facing and the move's state between the frames.
+        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
+        if let Some(d) = self.deck(b.transport) {
+            b.change_frame(&d.matrix, yaw(d));
+        }
+        if let Some(d) = self.deck(target) {
+            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
+        }
         b.transport = target;
         b.boarded = target != 0;
         b.update_anchors(false);
@@ -185,6 +188,7 @@ impl Unit for PlayerUnit<'_> {
     fn step_events(&mut self, b: &MoveBlock, e: &StepEvents) {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             self.asked.landed = Some(*e);
+            self.asked.fall_land = benilla_movement::fall::landing_reported(b);
         }
         if (b.flags & mf::FALLING != 0 && e.flags & mf::FALLING == 0)
             || (b.flags & mf::FALLING_FAR != 0 && e.flags & mf::FALLING_FAR == 0)

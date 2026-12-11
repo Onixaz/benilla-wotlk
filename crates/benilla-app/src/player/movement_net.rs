@@ -13,50 +13,11 @@ use crate::net::{ClientCommand, MoveKind};
 
 use super::Player;
 
-/// The flag bits we send, each with its tail where it has one (`FALLING` the jump quad, `SWIMMING`
-/// the pitch, `ON_TRANSPORT` the deck pose). `FALLING_FAR` changes no opcode; it rides the arc's
-/// packets as the reference's live flags do.
-const OUTBOUND_FLAG_MASK: MoveFlags = move_flags::FORWARD
-    .union(move_flags::BACKWARD)
-    .union(move_flags::STRAFE_LEFT)
-    .union(move_flags::STRAFE_RIGHT)
-    .union(move_flags::LEFT)
-    .union(move_flags::RIGHT)
-    .union(move_flags::WALKING)
-    .union(move_flags::FALLING)
-    .union(move_flags::FALLING_FAR)
-    .union(move_flags::SWIMMING)
-    .union(move_flags::FLYING)
-    .union(move_flags::ASCENDING)
-    .union(move_flags::DESCENDING)
-    // The granted modes echo back: the reference builds its packets from the flags word the
-    // server's merges land in. vmangos stores what we report, so a dropped `DISABLE_GRAVITY` returns
-    // cleared on the next server-authored move and ends GM flight.
-    .union(move_flags::DISABLE_GRAVITY)
-    // AzerothCore takes an ack's word as our flags and its anticheat reads `CAN_FLY` there.
-    .union(move_flags::CAN_FLY)
-    // vmangos re-adds `ROOT` to a rooted mover's report (`MovementHandler.cpp:1064-1065`) and kicks
-    // a root-apply ack without it (`MovementHandler.cpp:715-722`).
-    .union(move_flags::ROOT)
-    // A root held off through a fall rides the word as the reference's status carries it.
-    .union(move_flags::PENDING_ROOT)
-    .union(move_flags::WATERWALKING)
-    .union(move_flags::FALLING_SLOW)
-    .union(move_flags::HOVER)
-    .union(move_flags::ON_TRANSPORT);
-
-/// The bits the periodic heartbeat runs under, 3.3.5a's `0xc0100f` (`0x6f0b0f`): the directions,
-/// FALLING and the vertical channel. Turning, an idle swim or flight and the modes send none.
-const HEARTBEAT_FLAGS: MoveFlags = move_flags::ANY_MOVE
-    .union(move_flags::FALLING)
-    .union(move_flags::ASCENDING)
-    .union(move_flags::DESCENDING);
-
-/// The bits under which the position changes every frame and the move stream carries it; the
-/// position reconcile runs only with none set. Turning is absent: a turn in place moves nothing.
-const IN_MOTION: MoveFlags = HEARTBEAT_FLAGS
-    .union(move_flags::FALLING_FAR)
-    .union(move_flags::ON_TRANSPORT);
+/// The flag bits we send: the block's word masked as the status takes it (`0x6e90e9`, `0x77fffdff`,
+/// pending, pitch and mode bits included), with `ON_TRANSPORT` added from the transport
+/// (`0x9871ce`) in place of the block's own `0x200` hold.
+const OUTBOUND_FLAG_MASK: MoveFlags =
+    MoveFlags::from_bits(0x77ff_fdff).union(move_flags::ON_TRANSPORT);
 
 /// This frame's input to the `CMSG_MOVE_TIME_SKIPPED` report ([`stream_skipped_time`]).
 pub(super) struct SkipClock {
@@ -83,7 +44,8 @@ pub(super) struct ArcEdges {
     /// The standstill air nudge fired (`0x988a20` from a fall with no move): the one mid-air press that moves
     /// us, so the one that breaks the airborne silence.
     pub(super) air_nudged: bool,
-    /// The arc ended this frame: `MSG_MOVE_FALL_LAND`.
+    /// The arc ended this frame with a drop worth reporting: `MSG_MOVE_FALL_LAND`, which carries
+    /// the landing's flags in place of the step's start, stop and turn messages (`0x6eb255`).
     pub(super) landed: bool,
     /// The block's fall clock (`+0x80`), which the landing leaves standing; vmangos deals fall
     /// damage only from a landing `fallTime` of 1229 ms (`Player.cpp:20954`).
@@ -98,6 +60,8 @@ pub(super) struct ArcEdges {
     pub(super) fall_reset: bool,
     /// The transport changed under the body with no landing (`0x6eb2a6`).
     pub(super) change_transport: bool,
+    /// The frame set the facing through the facing verb (`0x98c480`): a mouse turn, not a deck's.
+    pub(super) facing_set: bool,
 }
 
 /// Streams this frame's movement as the reference does: a `MSG_MOVE_*` per axis transition (its
@@ -128,6 +92,7 @@ pub(super) fn stream_self_movement(
         heartbeat,
         fall_reset,
         change_transport,
+        facing_set,
     } = arc;
     stream_skipped_time(sender, player, skip);
     let wow_pos = bevy_to_wow(player.pos);
@@ -282,7 +247,7 @@ pub(super) fn stream_self_movement(
     // The stop arms stay silent while falling even on the nudge frame: a mid-air release is always
     // deferred (`0x98c8d0`, `0x98bf80`), and this keeps one on the other axis from slipping out
     // with the nudge.
-    if !falling || air_nudged {
+    if (!falling || air_nudged) && !landed {
         if added.intersects(move_flags::FORWARD) {
             send_move!(MoveKind::StartForward);
         } else if added.intersects(move_flags::BACKWARD) {
@@ -299,26 +264,21 @@ pub(super) fn stream_self_movement(
         }
     }
     // The turn axis sends airborne too: turning works mid-air.
-    if added.intersects(move_flags::LEFT) {
+    if landed {
+        // The landing's message already carries the turn bits.
+    } else if added.intersects(move_flags::LEFT) {
         send_move!(MoveKind::StartTurnLeft);
     } else if added.intersects(move_flags::RIGHT) {
         send_move!(MoveKind::StartTurnRight);
     } else if removed.intersects(TURN) && !wire_flags.intersects(TURN) {
         send_move!(MoveKind::StopTurn);
     }
-    // One `SET_FACING` per frame the facing changed, moving or not, with no rate limit: the
-    // reference drains each facing set into a send (push `0xda`). None while a turn bit is set,
-    // which already rotates the mover for observers, and not gated on `sent`: the facing report and
-    // the broadcaster are independent emitters.
-    if !wire_flags.intersects(TURN) && facing != player.last_facing {
+    // One `SET_FACING` per frame the facing verb ran, moving or not, with no rate limit: the
+    // reference drains each facing set into a send (push `0xda`); a deck turning under us sets
+    // none. None while a turn bit is set, which already rotates the mover for observers, and not
+    // gated on `sent`: the facing report and the broadcaster are independent emitters.
+    if !wire_flags.intersects(TURN) && facing_set {
         send_move!(MoveKind::SetFacing);
-    }
-    // At rest, a position change goes out the frame it happens: the resolver settles a resting
-    // body by fractions of a millimetre after the packet that reported it, and vmangos compares
-    // positions exactly (`Player.cpp:6092`), so a stale copy arrives with the next packet as
-    // movement and interrupts the cast in flight (`Unit.cpp:10387`).
-    if !sent && !wire_flags.intersects(IN_MOTION) && wow_pos != player.last_pos {
-        send_move!(MoveKind::Heartbeat);
     }
     if sent {
         player.last_heartbeat = now;
@@ -1113,6 +1073,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 900,
+                facing_set: true,
                 ..Default::default()
             },
             1.5,
@@ -1154,6 +1115,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                facing_set: true,
                 ..Default::default()
             },
             0.05,
@@ -1283,6 +1245,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                facing_set: true,
                 ..Default::default()
             },
             0.05,
@@ -1322,40 +1285,6 @@ mod tests {
             &[],
             None,
             no_skip(),
-        );
-    }
-
-    #[test]
-    fn a_resting_body_that_drifts_reports_it_once() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut player = Player::default();
-        idle_frame(&tx, &mut player, bevy::prelude::Vec3::new(1.0, 2.0, 3.0));
-        let ClientCommand::Move {
-            kind, flags, pos, ..
-        } = rx.try_recv().expect("the drift is reported")
-        else {
-            panic!("expected a Move command");
-        };
-        assert_eq!(kind, MoveKind::Heartbeat);
-        assert!(
-            flags.is_empty(),
-            "at rest — the reconcile invents no motion"
-        );
-        assert_eq!(pos, bevy_to_wow(bevy::prelude::Vec3::new(1.0, 2.0, 3.0)));
-        idle_frame(&tx, &mut player, bevy::prelude::Vec3::new(1.0, 2.0, 3.0));
-        assert!(
-            rx.try_recv().is_err(),
-            "an unchanged resting position is silent — one packet per settle, not per frame"
-        );
-        // One ULP still counts: vmangos's compare has no epsilon.
-        idle_frame(
-            &tx,
-            &mut player,
-            bevy::prelude::Vec3::new(1.0, f32::from_bits(2.0f32.to_bits() - 1), 3.0),
-        );
-        assert!(
-            rx.try_recv().is_ok(),
-            "a one-ULP settle is exactly what the server's exact compare would read as movement"
         );
     }
 
