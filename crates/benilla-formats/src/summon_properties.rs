@@ -147,16 +147,17 @@ mod tests {
         assert_eq!(props.slot(row), Some(5), "row {row}");
     }
 
-    /// `Title` is field 3: 12340's file holds untitled rows (0) and `UNITNAME_SUMMON_TITLE1`-`11`
+    /// `Title` is field 3: 12340's file holds untitled rows (0) and `UNITNAME_SUMMON_TITLE1`-`12`
     /// rows, and no `-1` row, which the owner line still tests for (`0x61e93e`).
     #[test]
     fn the_title_field_is_field_three() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let props = load_summon_properties(&mut chain).expect("SummonProperties.dbc");
-        let titles: std::collections::HashSet<i32> =
-            (0..2000).filter_map(|id| props.title(id)).collect();
-        assert_eq!(titles, (0..=11).collect(), "{titles:?}");
+        let titles: std::collections::HashSet<i32> = (0..=u32::from(u16::MAX))
+            .filter_map(|id| props.title(id))
+            .collect();
+        assert_eq!(titles, (0..=12).collect(), "{titles:?}");
     }
 
     /// Call Pet (883), a hunter pet's `UNIT_CREATED_BY_SPELL`, has no `SUMMON` effect, so the
