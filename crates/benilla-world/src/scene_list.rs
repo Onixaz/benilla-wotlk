@@ -197,7 +197,7 @@ pub struct Placed {
 }
 
 impl Placed {
-    /// Places `bounds` under a body's world frame: the sphere scaled by the frame's first axis, a
+    /// Places `bounds` under a body's world frame: the sphere scaled by the frame's WoW x axis, a
     /// radius at or below [`MIN_SPHERE`] a point at the origin (`0x780298`), and a box with no
     /// volume on some axis the origin too (`0x7802f1`-`0x78030a`).
     pub fn of(bounds: Option<&SceneBounds>, world: &GlobalTransform) -> Self {
@@ -212,7 +212,8 @@ impl Placed {
         };
         let [min, max] = b.bbox;
         let (centre, radius) = if b.radius > MIN_SPHERE {
-            let scale = world.affine().matrix3.x_axis.length();
+            // The frame's first row, WoW's x, is Bevy's z (`0x78025c`-`0x78027d`).
+            let scale = world.affine().matrix3.z_axis.length();
             (world.transform_point((min + max) * 0.5), b.radius * scale)
         } else {
             (origin, 0.0)
@@ -355,6 +356,7 @@ pub fn object_step(
             let kept = std::iter::once(r.group)
                 .chain(claim.iter().copied())
                 .filter(|&g| rooms.walk_keeps(r.instance, g, cull, at))
+                // The lowest group, not the walk's first visit (`0x7932c4`, #1798).
                 .min();
             if let Some(g) = kept {
                 return Some(SetStep::Room(r.instance, g, RoomLane::Object));
