@@ -466,9 +466,11 @@ pub(super) fn release(pool: &mut AmbientEmitterPool, owner: Entity) {
 fn release_emitters_on_despawn(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
+    // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
+    mut transports: RemovedComponents<crate::transport::Transport>,
     mut pool: ResMut<AmbientEmitterPool>,
 ) {
-    for entity in doodads.read().chain(gos.read()) {
+    for entity in doodads.read().chain(gos.read()).chain(transports.read()) {
         pool.release(entity);
     }
 }

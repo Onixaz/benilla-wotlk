@@ -155,7 +155,8 @@ mod creature_movement_info;
 mod object_effects;
 pub use creature_movement_info::{load_creature_movement_info, CreatureMovementInfo};
 pub use object_effects::{
-    load_object_effects, EffectGroup, ObjectEffect, ObjectEffectCatalog, EFFECT_SOUND,
+    load_object_effects, EffectGroup, EffectModifier, ObjectEffect, ObjectEffectCatalog,
+    EFFECT_SOUND,
 };
 mod currency;
 pub use bank_bag_slot_prices::{load_bank_bag_slot_prices, BankBagSlotPrices};
@@ -463,7 +464,7 @@ pub use transports::{
 // Type-11 elevator and tram keyframe paths and orientation keys.
 mod elevators;
 pub use elevators::{
-    elevator_period_ms, elevator_rotation, elevator_sample, load_elevator_paths,
+    elevator_period_ms, elevator_rotation, elevator_sample, elevator_sequence, load_elevator_paths,
     load_rotation_paths, ElevatorKeyframe, ElevatorPaths, LiftStops, RotationKey, RotationPaths,
 };
 

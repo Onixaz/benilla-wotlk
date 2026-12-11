@@ -5,6 +5,10 @@
 //! ambient emitter pool's 32 entries and draws a kit's file from the one random stream. The units'
 //! keys fire ahead of it, in the objects' display update (#1805).
 //!
+//! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
+//! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
+//! take ([`crate::sound::object_effect`]).
+//!
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
 //! the frame's animate list, which the scene's culls refill each frame: frustum, horizon occlusion,
@@ -34,6 +38,7 @@ use benilla_world::wmo_portal::UnitWmoRoom;
 
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::go_anim::{GoAnim, ScannedGo};
+use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
 
 /// Per doodad host: its clock and the frame its fired keys resolve in.
@@ -47,6 +52,8 @@ type ScannedDoodad = (
 
 /// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
+/// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
+type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 
 /// Which model one animate-list link is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -75,7 +82,7 @@ fn fire_scene_anim_keys(
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
-    gos: Query<(ScannedGo, PlacedGo), With<GoAnim>>,
+    gos: Query<(ScannedGo, PlacedGo), KeyedGo>,
     globals: Query<&GlobalTransform>,
     mut list: Local<AnimateList>,
     mut last: Local<TrackMemory>,
