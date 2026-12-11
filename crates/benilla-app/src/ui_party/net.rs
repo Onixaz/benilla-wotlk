@@ -468,14 +468,24 @@ fn seat_member(
     !online
 }
 
-fn register_party_name(
-    In(guid): In<u64>,
-    mut group: ResMut<GroupState>,
-    names: Res<NameCache>,
-    commands: Res<NetCommands>,
-) {
+fn register_party_name(In(guid): In<u64>, names: Res<NameCache>, commands: Res<NetCommands>) {
     if names.resolve(guid, &commands).is_none() {
-        group.name_waits.push((guid, NameWait::Party));
+        wait(&names, guid, NameWait::Party);
+    }
+}
+
+/// Link the group's `wait` on `guid`'s record, at the tail of every module's (`0x67d7df` -> `0x66ccb0`).
+fn wait(names: &NameCache, guid: u64, wait: NameWait) {
+    names.wait(
+        crate::names::NameKey::Player(guid),
+        crate::names::NameWait::Party(wait),
+    );
+}
+
+/// Link `wait` on `guid`'s record through the world's name cache.
+fn wait_in(world: &World, guid: u64, w: NameWait) {
+    if let Some(names) = world.get_resource::<NameCache>() {
+        wait(names, guid, w);
     }
 }
 
@@ -616,10 +626,7 @@ fn loot_master_step(world: &mut World, mut tail: ListTail, new: GroupLootInfo) {
                 .flatten();
             match name {
                 Some(name) => line = Some(UiError::s("ERR_NEW_LOOT_MASTER_S", &name)),
-                None => world
-                    .resource_mut::<GroupState>()
-                    .name_waits
-                    .push((new.master, NameWait::Master)),
+                None => wait_in(world, new.master, NameWait::Master),
             }
         }
         tail.loot_changed = true;
@@ -684,10 +691,7 @@ fn list_roster(world: &mut World, mut tail: ListTail) {
             // A line whose name missed registers its callback at its step (`0x575062`, `0x575169`).
             for (guid, key) in std::mem::take(&mut tail.line_waits) {
                 let _ = world.run_system_cached_with(resolve_name, guid);
-                world
-                    .resource_mut::<GroupState>()
-                    .name_waits
-                    .push((guid, NameWait::Line(key)));
+                wait_in(world, guid, NameWait::Line(key));
             }
             let lines = std::mem::take(&mut tail.raid_lines);
             let mut ui = world.resource_mut::<UiEvents>();
@@ -735,15 +739,18 @@ fn roster_rebuild(world: &mut World, mut tail: ListTail) {
         .copied()
         .filter(|g| departures && Some(*g) != me && !rows.iter().any(|(r, _)| r == g))
         .collect();
+    if world.resource::<GroupState>().raid_names_pending != 0 {
+        if let Some(names) = world.get_resource::<NameCache>() {
+            for &guid in &tail.old_roster {
+                names.cancel_waits_on(crate::names::NameKey::Player(guid), |w| {
+                    w == crate::names::NameWait::Party(NameWait::Raid)
+                });
+            }
+        }
+    }
     {
         let mut group = world.resource_mut::<GroupState>();
         group.roster_battleground = Some(tail.battleground);
-        if group.raid_names_pending != 0 {
-            let old = &tail.old_roster;
-            group
-                .name_waits
-                .retain(|(g, w)| *w != NameWait::Raid || !old.contains(g));
-        }
         group.raid_names_pending = 0;
         group.write_roster(tail.group_type, members);
         // Our row off the active player at list time (`0x6d9002`); without one the stored row stands.
@@ -757,9 +764,8 @@ fn roster_rebuild(world: &mut World, mut tail: ListTail) {
             .flatten()
             .is_none();
         if missed {
-            let mut group = world.resource_mut::<GroupState>();
-            group.name_waits.push((guid, NameWait::Raid));
-            group.raid_names_pending += 1;
+            wait_in(world, guid, NameWait::Raid);
+            world.resource_mut::<GroupState>().raid_names_pending += 1;
         }
     }
     for &guid in &removed {
@@ -1145,7 +1151,6 @@ fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: Option<St
 /// the finish (`0x572560`).
 fn on_ready_check(
     In(ev): In<SessionEvent>,
-    mut group: ResMut<GroupState>,
     mut ui: ResMut<UiEvents>,
     names: Res<NameCache>,
     commands: Res<NetCommands>,
@@ -1156,7 +1161,7 @@ fn on_ready_check(
         SessionEvent::ReadyCheckStarted { initiator } => {
             let name = names.resolve(*initiator, &commands).map(str::to_string);
             if name.is_none() {
-                group.name_waits.push((*initiator, NameWait::ReadyCheck));
+                wait(&names, *initiator, NameWait::ReadyCheck);
             }
             name
         }
@@ -1324,69 +1329,53 @@ pub(crate) fn held_member<'a>(
     Some((stores.get(entity).ok()?, auras.get(entity).ok()))
 }
 
-/// A player name landed: the callbacks the group registered on it run (`0x52c3c0`, `0x572d60`,
-/// `0x52bbc0`, `0x574d00`), each in the answer's turn.
-pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
-    let Some(mut group) = world.get_resource_mut::<GroupState>() else {
-        return;
-    };
-    // The name's callbacks, taken off in the order they were linked (`0x67d7df` -> `0x66ccb0`).
-    let mut waits = Vec::new();
-    group.name_waits.retain(|&(g, w)| {
-        if g == guid {
-            waits.push(w);
-        }
-        g != guid
-    });
-    if waits.is_empty() {
-        return;
-    }
-    // The record the callbacks look up again: a denial leaves none (`0x67a322`).
+/// One of the group's callbacks at its turn on `guid`'s record (`0x52c3c0`, `0x572d60`,
+/// `0x52bbc0`, `0x574d00`), in the answer's turn.
+pub(crate) fn name_callback(world: &mut World, guid: u64, named: bool, wait: NameWait) {
+    // The record the callback looks up again: a denial leaves none (`0x67a322`).
     let record = world
         .get_resource::<NameCache>()
         .and_then(|n| n.peek(guid))
         .filter(|n| named && !n.is_empty())
         .map(str::to_string);
-    for wait in waits {
-        match wait {
-            NameWait::Party => {
+    match wait {
+        NameWait::Party => {
+            crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
+        }
+        // The count-down: an answer that finds the count zero or empties it signals
+        // (`0x572d60`-`0x572d83`).
+        NameWait::Raid => {
+            let Some(mut group) = world.get_resource_mut::<GroupState>() else {
+                return;
+            };
+            let signal = match group.raid_names_pending {
+                0 => true,
+                n => {
+                    group.raid_names_pending = n - 1;
+                    n == 1
+                }
+            };
+            if signal {
+                crate::ui_script::safe_world::raise(world, "RAID_ROSTER_UPDATE", Vec::new());
                 crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
             }
-            // The count-down: an answer that finds the count zero or empties it signals
-            // (`0x572d60`-`0x572d83`).
-            NameWait::Raid => {
-                let Some(mut group) = world.get_resource_mut::<GroupState>() else {
-                    return;
-                };
-                let signal = match group.raid_names_pending {
-                    0 => true,
-                    n => {
-                        group.raid_names_pending = n - 1;
-                        n == 1
-                    }
-                };
-                if signal {
-                    crate::ui_script::safe_world::raise(world, "RAID_ROSTER_UPDATE", Vec::new());
-                    crate::ui_script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
-                }
+        }
+        // The master looter's line, only with a record (`0x52bbf2`-`0x52bbf7`).
+        NameWait::Master => {
+            if let Some(name) = &record {
+                line_now(world, UiError::s("ERR_NEW_LOOT_MASTER_S", name));
             }
-            // The master looter's line, only with a record (`0x52bbf2`-`0x52bbf7`).
-            NameWait::Master => {
-                if let Some(name) = &record {
-                    line_now(world, UiError::s("ERR_NEW_LOOT_MASTER_S", name));
-                }
+        }
+        // `READY_CHECK`, only with a record (`0x574d32`-`0x574d37`).
+        NameWait::ReadyCheck => {
+            if let Some(name) = record {
+                crate::ui_script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
             }
-            // `READY_CHECK`, only with a record (`0x574d32`-`0x574d37`).
-            NameWait::ReadyCheck => {
-                if let Some(name) = record.clone() {
-                    crate::ui_script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
-                }
-            }
-            // The roster line whose name missed, shown only on success (`0x572d99`, `0x572496`).
-            NameWait::Line(key) => {
-                if let Some(name) = &record {
-                    line_now(world, UiError::s(key, name));
-                }
+        }
+        // The roster line whose name missed, shown only on success (`0x572d99`, `0x572496`).
+        NameWait::Line(key) => {
+            if let Some(name) = &record {
+                line_now(world, UiError::s(key, name));
             }
         }
     }
@@ -1406,6 +1395,38 @@ mod tests {
     use crate::ui_script::live::UniqueSignals;
     use benilla_protocol::guid;
     use benilla_protocol::messages::member_status;
+
+    /// The group's callbacks linked on the name records, in link order.
+    fn name_waits(world: &World) -> Vec<(u64, NameWait)> {
+        world
+            .resource::<NameCache>()
+            .waiting()
+            .into_iter()
+            .filter_map(|(key, wait)| match (key, wait) {
+                (crate::names::NameKey::Player(g), crate::names::NameWait::Party(w)) => {
+                    Some((g, w))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Link the group's callback `wait` on `guid`'s record.
+    fn push_wait(world: &mut World, (guid, w): (u64, NameWait)) {
+        wait_in(world, guid, w);
+    }
+
+    /// `guid`'s record answered (`named`) or denied: the group's callbacks on it, in link order.
+    fn name_landed(world: &mut World, guid: u64, named: bool) {
+        let waits = world
+            .resource::<NameCache>()
+            .take_waits(crate::names::NameKey::Player(guid));
+        for wait in waits {
+            if let crate::names::NameWait::Party(w) = wait {
+                name_callback(world, guid, named, w);
+            }
+        }
+    }
 
     fn member(g: u64, name: &str) -> GroupMemberEntry {
         GroupMemberEntry {
@@ -1881,7 +1902,7 @@ mod tests {
             "both asked, in roster order"
         );
         assert_eq!(
-            world.resource::<GroupState>().name_waits,
+            name_waits(&world),
             [(leader, NameWait::Party), (far, NameWait::Party)],
             "each slot's callback registered (`0x52d410` -> `0x52c3c0`)"
         );
@@ -1896,10 +1917,7 @@ mod tests {
             "a re-sent roster re-asks nothing"
         );
         assert!(
-            world
-                .resource::<GroupState>()
-                .name_waits
-                .contains(&(far, NameWait::Party)),
+            name_waits(&world).contains(&(far, NameWait::Party)),
             "a slot's registration outlives the next list (`0x52d667`)"
         );
         assert_eq!(
@@ -1966,7 +1984,7 @@ mod tests {
         name_landed(&mut world, x, true);
         let group = world.resource::<GroupState>();
         assert_eq!(group.raid_names_pending, 0);
-        assert!(group.name_waits.is_empty());
+        assert!(name_waits(&world).is_empty());
         let unique = world.non_send_resource::<UniqueSignals>().names();
         assert!(unique.contains(&"PARTY_MEMBERS_CHANGED"), "{unique:?}");
     }
@@ -2281,7 +2299,7 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(
-            world.resource::<GroupState>().name_waits,
+            name_waits(&world),
             [(master, NameWait::Party), (master, NameWait::Master)],
             "the seat's callback, then the setter's (`0x52d667` before `0x52be2f`)"
         );
@@ -2290,7 +2308,7 @@ mod tests {
             .insert_player(master, "Brisca".into(), None);
         crate::ui_action::take_lines_in_turn();
         name_landed(&mut world, master, true);
-        assert!(world.resource::<GroupState>().name_waits.is_empty());
+        assert!(name_waits(&world).is_empty());
     }
 
     /// `0x6d8c64` before `0x6d8dad`: a slot new to a held party shows its join line in the member
@@ -2452,7 +2470,7 @@ mod tests {
         handle(&mut world, run, SessionEvent::ReadyCheckFinished);
         handle(&mut world, run, start());
         assert_eq!(
-            world.resource::<GroupState>().name_waits,
+            name_waits(&world),
             [
                 (initiator, NameWait::ReadyCheck),
                 (initiator, NameWait::ReadyCheck)
@@ -2462,7 +2480,7 @@ mod tests {
             .resource_mut::<NameCache>()
             .insert_player(initiator, "Aldwyn".into(), None);
         name_landed(&mut world, initiator, true);
-        assert!(world.resource::<GroupState>().name_waits.is_empty());
+        assert!(name_waits(&world).is_empty());
     }
 
     /// `0x5744f0`: the confirm's `READY_CHECK_CONFIRM` names each token naming the member, read
@@ -2815,10 +2833,10 @@ mod tests {
             a,
         );
         let gone = player_guid(9);
-        world
-            .resource_mut::<GroupState>()
-            .name_waits
-            .push((gone, NameWait::Line("ERR_RAID_MEMBER_REMOVED_S")));
+        push_wait(
+            &mut world,
+            (gone, NameWait::Line("ERR_RAID_MEMBER_REMOVED_S")),
+        );
         world.init_resource::<crate::ui_chat::ChatLog>();
         let script = benilla_ui::script::UiScript::new().unwrap();
         script
@@ -2852,7 +2870,7 @@ mod tests {
             .get("Rosters")
             .unwrap();
         assert_eq!(rosters, 1, "the row's callback ignores the flag");
-        assert!(world.resource::<GroupState>().name_waits.is_empty());
+        assert!(name_waits(&world).is_empty());
     }
 
     /// `0x575113`-`0x57511e`, `0x5751df`: the rebuild walks the old rows for departures only when
@@ -2938,9 +2956,8 @@ mod tests {
         };
         let (denied, named) = (player_guid(7), player_guid(8));
         for (guid, name, ok) in [(denied, "", false), (named, "Aldwyn", true)] {
-            let mut group = world.resource_mut::<GroupState>();
-            group.name_waits.push((guid, NameWait::Master));
-            group.name_waits.push((guid, NameWait::ReadyCheck));
+            push_wait(&mut world, (guid, NameWait::Master));
+            push_wait(&mut world, (guid, NameWait::ReadyCheck));
             world
                 .resource_mut::<NameCache>()
                 .insert_player(guid, name.into(), None);
@@ -2965,7 +2982,7 @@ mod tests {
             1
         );
         assert_eq!(checks(&world), vec!["Aldwyn".to_string()]);
-        assert!(world.resource::<GroupState>().name_waits.is_empty());
+        assert!(name_waits(&world).is_empty());
     }
 
     /// `0x575062` -> `0x572d90`, `0x6d8e7b`: a roster arrival whose name is not cached shows no
@@ -2994,7 +3011,7 @@ mod tests {
         // The seat's callback, then the line's before the row's (`0x52d667`, `0x575062` before
         // `0x5753b5`).
         assert_eq!(
-            world.resource::<GroupState>().name_waits,
+            name_waits(&world),
             [
                 (x, NameWait::Party),
                 (x, NameWait::Line("ERR_RAID_MEMBER_ADDED_S")),
@@ -3039,7 +3056,7 @@ mod tests {
             world.resource::<crate::ui_chat::ChatLog>().pending_lines(),
             ["Xan has joined the raid group."]
         );
-        assert!(world.resource::<GroupState>().name_waits.is_empty());
+        assert!(name_waits(&world).is_empty());
 
         // A party whose departed slot's name is not cached shows no leave line.
         let (mut world, _rx) = list_world();

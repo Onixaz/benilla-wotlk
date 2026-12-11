@@ -90,7 +90,6 @@ impl Plugin for UiUnitPlugin {
                 .run_if(crate::ui_script::ingame_ui_up),
         )
         .init_resource::<RestStates>()
-        .init_resource::<player::PlayerInfoAsks>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
         // system-validation panic; declaring twice is idempotent.
         .add_message::<crate::net::WorldportMessage>()

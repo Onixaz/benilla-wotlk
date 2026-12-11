@@ -22,7 +22,7 @@ use crate::ui_script::live::UiEvents;
 
 mod net;
 
-pub(crate) use net::{disbanded, guild_id_changed, name_landed, record_callback};
+pub(crate) use net::{disbanded, guild_id_changed, record_callback};
 
 /// One slot as the reference keeps it (`0xc1dc40`, `0x2c` bytes): the wire fields and the lock (`+0x24`).
 #[derive(Clone, Debug, Default)]
@@ -98,8 +98,6 @@ pub(crate) struct GuildBankState {
     log_waits: u32,
     /// The log tab last answered (`0xacf8c8`).
     log_tab: Option<u8>,
-    /// The name cache's callbacks registered, in ask order; the item cache's wait on [`crate::items::RecordWaits`].
-    name_callbacks: Vec<(u64, Callback)>,
 }
 
 impl GuildBankState {

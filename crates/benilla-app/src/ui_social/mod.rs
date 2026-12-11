@@ -80,8 +80,6 @@ pub(crate) struct SocialState {
     pending_friends: u32,
     pending_ignores: u32,
     pending_mutes: u32,
-    /// The name callbacks linked, in the order they were linked.
-    name_waits: Vec<(u64, NameWait)>,
     /// Each list's selection as a guid (`+0xd488`, `+0xd7b8`, `+0xdae8`); 0 is none.
     selected_friend: u64,
     selected_ignore: u64,
@@ -113,7 +111,6 @@ impl Default for SocialState {
             pending_friends: 0,
             pending_ignores: 0,
             pending_mutes: 0,
-            name_waits: Vec::new(),
             selected_friend: 0,
             selected_ignore: 0,
             selected_mute: 0,

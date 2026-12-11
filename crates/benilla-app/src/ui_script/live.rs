@@ -2940,6 +2940,14 @@ impl LiveState for LiveView<'_, '_> {
         self.achievements.name_or_ask(guid)
     }
 
+    fn wait_achievement_name(
+        &mut self,
+        guid: u64,
+        tooltip: benilla_ui::widget::FrameHandle,
+    ) -> bool {
+        self.achievements.wait_name(guid, tooltip)
+    }
+
     fn query_inspect_achievements(&mut self, guid: u64) {
         self.achievements.query_inspect(guid);
     }
@@ -3187,7 +3195,8 @@ impl LiveState for LiveView<'_, '_> {
 
     fn cancel_combat_log_waits(&mut self, gone: &[u64]) {
         if let Some(log) = self.combat_log.as_deref_mut() {
-            crate::combat_log::cancel_waits(log, self.record_waits.as_deref_mut(), gone);
+            let waits = (self.record_waits.as_deref_mut(), self.names.as_deref());
+            let _ = crate::combat_log::cancel_waits(log, waits, gone);
         }
     }
 

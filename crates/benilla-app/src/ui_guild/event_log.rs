@@ -9,7 +9,7 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::GuildEventRow;
 use bevy::prelude::*;
 
-use crate::names::NameCache;
+use crate::names::{NameCache, NameKey, NameWait};
 use crate::net::{NetCommands, NetHandlerApp};
 use crate::ui_script::live::UiEvents;
 
@@ -27,14 +27,13 @@ struct Row {
     time: u32,
 }
 
-/// The log, its pending-name count and the name callbacks it left, one per missed name.
+/// The log and its pending-name count; its name callbacks (`0x5ca460`), one per missed name, wait
+/// on the name records.
 #[derive(Resource, Default)]
 pub(crate) struct GuildEventLog {
     rows: Vec<Row>,
     /// `[0xc22ad0]`.
     pending: u32,
-    /// The guids whose name callback (`0x5ca460`) is linked, one entry per link.
-    waits: Vec<u64>,
 }
 
 impl GuildEventLog {
@@ -48,7 +47,7 @@ impl GuildEventLog {
         names: &NameCache,
         commands: &NetCommands,
     ) -> bool {
-        self.waits.clear();
+        names.cancel_waits(|w| w == NameWait::GuildEventLog);
         self.pending = 0;
         self.rows.clear();
         for e in rows.into_iter().take(MAX_ROWS) {
@@ -82,27 +81,18 @@ impl GuildEventLog {
         }
         self.pending += 1;
         if guid != 0 {
-            self.waits.push(guid);
+            names.wait(NameKey::Player(guid), NameWait::GuildEventLog);
         }
     }
 
-    /// The name callbacks linked to `guid`, taken; each fires the update when the count was
-    /// already 0 or reaches 0 now (`0x5ca469`), named or denied alike.
-    fn name_landed(&mut self, guid: u64) -> usize {
-        let before = self.waits.len();
-        self.waits.retain(|g| *g != guid);
-        let mut fires = 0;
-        for _ in 0..before - self.waits.len() {
-            if self.pending == 0 {
-                fires += 1;
-            } else {
-                self.pending -= 1;
-                if self.pending == 0 {
-                    fires += 1;
-                }
-            }
+    /// One name callback: it fires the update when the count was already 0 or reaches 0 now
+    /// (`0x5ca469`), named or denied alike.
+    fn count_down(&mut self) -> bool {
+        if self.pending == 0 {
+            return true;
         }
-        fires
+        self.pending -= 1;
+        self.pending == 0
     }
 
     /// The row count (`[0xc22acc]`).
@@ -145,19 +135,19 @@ fn on_log(
     }
 }
 
-/// A player's name answer, named or denied: the log's callbacks linked to it run in the answer's
-/// step, in turn with the other modules' (`0x5ca460`).
-pub(crate) fn name_landed(world: &mut World, guid: u64) {
-    let fires = world
+/// One of the log's callbacks at its turn on a name record, named or denied (`0x5ca460`).
+pub(crate) fn name_callback(world: &mut World) {
+    let fire = world
         .get_resource_mut::<GuildEventLog>()
-        .map_or(0, |mut log| log.name_landed(guid));
-    for _ in 0..fires {
+        .is_some_and(|mut log| log.count_down());
+    if fire {
         crate::ui_script::safe_world::raise(world, "GUILD_EVENT_LOG_UPDATE", Vec::new());
     }
 }
 
-fn on_session_end(In(_): In<SessionEvent>, mut log: ResMut<GuildEventLog>) {
+fn on_session_end(In(_): In<SessionEvent>, mut log: ResMut<GuildEventLog>, names: Res<NameCache>) {
     *log = GuildEventLog::default();
+    names.cancel_waits(|w| w == NameWait::GuildEventLog);
 }
 
 fn unix_now() -> u32 {
@@ -178,6 +168,15 @@ mod tests {
             rank: 2,
             age,
         }
+    }
+
+    /// `guid`'s record answered: the log's callbacks on it, the updates they fire.
+    fn land(log: &mut GuildEventLog, names: &NameCache, guid: u64) -> usize {
+        names
+            .take_waits(NameKey::Player(guid))
+            .into_iter()
+            .filter(|&w| w == NameWait::GuildEventLog && log.count_down())
+            .count()
     }
 
     fn net() -> (
@@ -225,13 +224,13 @@ mod tests {
         assert!(!log.apply(vec![row(1, 1, 2, 0), row(5, 1, 0, 0)], 0, &names, &commands));
         assert_eq!(log.pending, 3);
         assert!(rx.try_iter().count() >= 2, "each missed name asked");
-        assert_eq!(log.name_landed(2), 0, "Bob's one link: 2 left");
+        assert_eq!(land(&mut log, &names, 2), 0, "Bob's one link: 2 left");
         assert_eq!(
-            log.name_landed(1),
+            land(&mut log, &names, 1),
             1,
             "Alice's two links: the second reaches 0"
         );
-        assert_eq!(log.name_landed(1), 0, "nothing linked any more");
+        assert_eq!(land(&mut log, &names, 1), 0, "nothing linked any more");
     }
 
     #[test]
@@ -242,7 +241,11 @@ mod tests {
         assert!(!log.apply(vec![row(1, 1, 2, 0)], 0, &names, &commands));
         names.insert_player(3, "Cara".into(), None);
         assert!(log.apply(vec![row(2, 3, 0, 0)], 0, &names, &commands));
-        assert_eq!(log.name_landed(1), 0, "the old row's link went with it");
+        assert_eq!(
+            land(&mut log, &names, 1),
+            0,
+            "the old row's link went with it"
+        );
     }
 
     #[test]
@@ -251,6 +254,6 @@ mod tests {
         let names = NameCache::default();
         let mut log = GuildEventLog::default();
         assert!(!log.apply(vec![row(2, 0, 0, 0)], 0, &names, &commands));
-        assert_eq!((log.pending, log.waits.len()), (1, 0));
+        assert_eq!((log.pending, names.waiting().len()), (1, 0));
     }
 }

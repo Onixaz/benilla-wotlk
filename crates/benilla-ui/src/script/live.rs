@@ -1739,6 +1739,11 @@ pub trait LiveState {
         None
     }
 
+    /// Link the achievement tooltip `tooltip`'s callback on `guid`'s name record, at the tail of every module's, once per tooltip (`0x67d84a`-`0x67d876`); whether a view took it.
+    fn wait_achievement_name(&mut self, _guid: u64, _tooltip: crate::widget::FrameHandle) -> bool {
+        false
+    }
+
     /// `CMSG_QUERY_INSPECT_ACHIEVEMENTS` for `guid`, sent in the call (`0x5b1ab0`).
     fn query_inspect_achievements(&mut self, _guid: u64) {}
 

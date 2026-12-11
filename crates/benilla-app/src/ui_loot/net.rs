@@ -26,8 +26,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::FishNotHooked, on_fish_verdict)
         .net_handler(K::FishEscaped, on_fish_verdict)
         .net_handler(K::ItemPushResult, on_item_push_result)
-        .net_handler(K::PlayerName, on_name_answer)
-        .net_handler(K::PlayerNameMiss, on_name_answer)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -264,20 +262,11 @@ pub(super) fn on_item_push_result(In(ev): In<SessionEvent>, mut ui: ResMut<UiEve
     }
 }
 
-/// A player name answered: each `GetMasterLootCandidate` that missed it signals
-/// `UPDATE_MASTER_LOOT_LIST` on a found name (`0x588150`); a placeholder counts as found
-/// (`0x635894`).
-fn on_name_answer(In(ev): In<SessionEvent>, mut loot: ResMut<LootState>, mut ui: ResMut<UiEvents>) {
-    use benilla_protocol::messages::NameQueryMiss;
-    let (guid, found) = match ev {
-        SessionEvent::PlayerName { guid, .. } => (guid, true),
-        SessionEvent::PlayerNameMiss { guid, miss } => (guid, miss == NameQueryMiss::Placeholder),
-        _ => return,
-    };
-    for _ in 0..loot.take_name_waits(guid) {
-        if found {
-            ui.fire("UPDATE_MASTER_LOOT_LIST", Vec::new());
-        }
+/// A `GetMasterLootCandidate` miss's callback at its turn on the record: a found name signals
+/// `UPDATE_MASTER_LOOT_LIST` (`0x588150`); a placeholder counts as found (`0x635894`).
+pub(crate) fn candidate_name_callback(world: &mut World, found: bool) {
+    if let (true, Some(mut ui)) = (found, world.get_resource_mut::<UiEvents>()) {
+        ui.fire("UPDATE_MASTER_LOOT_LIST", Vec::new());
     }
 }
 
@@ -298,9 +287,13 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut loot: ResMut<LootState>,
     mut latch: ResMut<LootLatch>,
+    names: Option<Res<crate::names::NameCache>>,
 ) {
     loot.clear_session();
     latch.0 = None;
+    if let Some(names) = names {
+        names.cancel_waits(|w| w == crate::names::NameWait::MasterLoot);
+    }
 }
 
 /// The server-started `loot_type`s a cold latch admits (`0x6d53fb`-`0x6d541f`).
@@ -1698,9 +1691,7 @@ mod tests {
             "the name is asked"
         );
         let answer = |world: &mut World, ev: SessionEvent| {
-            world
-                .run_system_once_with(on_name_answer, ev)
-                .expect("the handler runs as a one-shot system");
+            crate::names::answer_now(world, &ev);
         };
         answer(
             &mut world,

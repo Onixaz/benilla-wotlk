@@ -3,8 +3,6 @@
 //! verbs make, the equipped items `equipped` matches, and the name records `GetPlayerInfoByGUID`
 //! reads and asks.
 
-use std::collections::HashSet;
-
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -20,18 +18,6 @@ const AURA_COMPREHEND_LANGUAGE: u32 = 0xf4;
 /// flags watch announces (`0x73c650`).
 pub(crate) const UNIT_FLAG2_COMPREHEND_LANG: u32 = 0x8;
 
-/// The guids `GetPlayerInfoByGUID` asked with its callback (`0x614032`), once each while pending,
-/// as the lookup adds a callback only once (`0x67d770` with unique set); the answer runs it
-/// (`0x608370`). The world entry's wipe drops the pending records and their callbacks.
-#[derive(Resource, Default)]
-pub(crate) struct PlayerInfoAsks(pub(crate) HashSet<u64>);
-
-impl crate::query_cache::AskOnce for PlayerInfoAsks {
-    fn clear_pending(&mut self) {
-        self.0.clear();
-    }
-}
-
 /// What the player-side verbs read at the call beside the live view's own inputs.
 #[derive(SystemParam)]
 pub(crate) struct PlayerStateLive<'w, 's> {
@@ -43,7 +29,6 @@ pub(crate) struct PlayerStateLive<'w, 's> {
     vehicle: super::SeatedVehicle<'w, 's>,
     classes: Option<Res<'w, crate::ui_items::ItemClasses>>,
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
-    info_asks: Option<ResMut<'w, PlayerInfoAsks>>,
 }
 
 /// Our player as the verbs find it, and the live view's other inputs a read takes.
@@ -199,13 +184,14 @@ impl PlayerStateLive<'_, '_> {
         names: Option<&crate::names::NameCache>,
         commands: Option<&crate::net::NetCommands>,
     ) {
-        let (Some(names), Some(commands), Some(asks)) =
-            (names, commands, self.info_asks.as_deref_mut())
-        else {
+        let (Some(names), Some(commands)) = (names, commands) else {
             return;
         };
         if names.full_name_record(guid, commands).is_none() {
-            asks.0.insert(guid);
+            names.wait_once(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::PlayerInfo,
+            );
         }
     }
 }
@@ -214,10 +200,7 @@ impl PlayerStateLive<'_, '_> {
 /// (`0x512b00`), which refreshes a held unit's tooltip (`0x512b2a`) and signals `UNIT_NAME_UPDATE`
 /// to every token naming the guid (`0x512b3f`); a failure drops it silently (`0x608377`).
 pub(crate) fn player_info_landed(world: &mut World, guid: u64, named: bool) {
-    let Some(mut asks) = world.get_resource_mut::<PlayerInfoAsks>() else {
-        return;
-    };
-    if !asks.0.remove(&guid) || !named {
+    if !named {
         return;
     }
     // The update's unit lookup (`0x512b1b`, type mask 8): only a held unit's tooltip refreshes.

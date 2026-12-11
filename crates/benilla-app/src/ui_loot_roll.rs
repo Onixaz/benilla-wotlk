@@ -92,8 +92,6 @@ pub(crate) struct LootRolls {
     shown: u32,
     lines: Vec<LineNode>,
     next_line: u32,
-    /// The lines waiting on a roller's name, by guid.
-    name_waits: Vec<(u64, u32)>,
 }
 
 impl LootRolls {
@@ -244,7 +242,6 @@ impl LootRolls {
         self.rolls.clear();
         self.shown = 0;
         self.lines.clear();
-        self.name_waits.clear();
     }
 }
 
@@ -290,8 +287,6 @@ mod net {
             .net_handler(K::LootRoll, on_line)
             .net_handler(K::LootRollWon, on_line)
             .net_handler(K::LootAllPassed, on_line)
-            .net_handler(K::PlayerName, on_name_answer)
-            .net_handler(K::PlayerNameMiss, on_name_answer)
             .net_handler(K::Disconnected, on_session_end);
     }
 
@@ -418,44 +413,13 @@ mod net {
         });
     }
 
-    /// A player name answered: each line waiting on it composes on a found name, a placeholder
-    /// counting as found (`0x635894`), and goes on a denied one (`0x6facd0`, `0x6fb9b0`); a retry
-    /// asks again and tells no callback (`0x6358b3`), so the lines keep waiting.
-    pub(super) fn on_name_answer(
-        In(ev): In<SessionEvent>,
+    fn on_session_end(
+        In(_): In<SessionEvent>,
         mut rolls: ResMut<LootRolls>,
-        mut ui: ResMut<UiEvents>,
+        names: Res<crate::names::NameCache>,
     ) {
-        use benilla_protocol::messages::NameQueryMiss;
-        let (guid, found) = match ev {
-            SessionEvent::PlayerName { guid, .. } => (guid, true),
-            SessionEvent::PlayerNameMiss {
-                miss: NameQueryMiss::Retry,
-                ..
-            } => return,
-            SessionEvent::PlayerNameMiss { guid, miss } => {
-                (guid, miss == NameQueryMiss::Placeholder)
-            }
-            _ => return,
-        };
-        let waiting: Vec<u32> = rolls
-            .name_waits
-            .iter()
-            .filter(|(g, _)| *g == guid)
-            .map(|(_, id)| *id)
-            .collect();
-        rolls.name_waits.retain(|(g, _)| *g != guid);
-        for id in waiting {
-            if found {
-                ui.world(move |world| super::finish_line(world, id));
-            } else {
-                rolls.drop_line(id);
-            }
-        }
-    }
-
-    fn on_session_end(In(_): In<SessionEvent>, mut rolls: ResMut<LootRolls>) {
         rolls.clear();
+        names.cancel_waits(|w| matches!(w, crate::names::NameWait::RollLine(_)));
     }
 }
 
@@ -478,6 +442,9 @@ pub(crate) fn close_all_rolls(world: &mut World) {
 pub(crate) fn shutdown(world: &mut World) {
     if let Some(mut rolls) = world.get_resource_mut::<LootRolls>() {
         rolls.clear();
+    }
+    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+        names.cancel_waits(|w| matches!(w, crate::names::NameWait::RollLine(_)));
     }
 }
 
@@ -646,7 +613,7 @@ pub(crate) fn advance_line(world: &mut World, line_id: u32) {
     let ready = bevy::ecs::system::RunSystemOnce::run_system_once_with(
         &mut *world,
         |In(line_id): In<u32>,
-         mut rolls: ResMut<LootRolls>,
+         rolls: Res<LootRolls>,
          items: Res<Items>,
          names: Res<NameCache>,
          mut waits: NonSendMut<RecordWaits>,
@@ -661,7 +628,10 @@ pub(crate) fn advance_line(world: &mut World, line_id: u32) {
             }
             if let Some(guid) = roller {
                 if names.full_name_record(guid, &net).is_none() {
-                    rolls.name_waits.push((guid, line_id));
+                    names.wait(
+                        crate::names::NameKey::Player(guid),
+                        crate::names::NameWait::RollLine(line_id),
+                    );
                     return false;
                 }
             }
@@ -671,6 +641,16 @@ pub(crate) fn advance_line(world: &mut World, line_id: u32) {
     );
     if ready.unwrap_or(false) {
         finish_line(world, line_id);
+    }
+}
+
+/// A line's name callback at its turn on the roller's record: found, the line composes, a
+/// placeholder counting as found (`0x635894`); denied, it goes (`0x6facd0`, `0x6fb9b0`).
+pub(crate) fn name_callback(world: &mut World, line_id: u32, found: bool) {
+    if found {
+        finish_line(world, line_id);
+    } else if let Some(mut rolls) = world.get_resource_mut::<LootRolls>() {
+        rolls.drop_line(line_id);
     }
 }
 
@@ -1221,8 +1201,11 @@ mod tests {
                 close_all_rolls(world);
                 Ok(())
             }
-            SessionEvent::PlayerName { .. } | SessionEvent::PlayerNameMiss { .. } => {
-                world.run_system_once_with(net::on_name_answer, ev)
+            SessionEvent::PlayerName { .. } => {
+                world.run_system_once_with(crate::names::net::on_player_name, ev)
+            }
+            SessionEvent::PlayerNameMiss { .. } => {
+                world.run_system_once_with(crate::names::net::on_player_name_miss, ev)
             }
             _ => world.run_system_once_with(net::on_line, ev),
         };

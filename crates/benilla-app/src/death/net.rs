@@ -27,8 +27,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::CorpseNotInInstance, on_corpse_not_in_instance)
         .net_handler(K::CorpseReclaimDelay, on_corpse_reclaim_delay)
         .net_handler(K::ResurrectRequest, on_resurrect_request)
-        .net_handler(K::PlayerName, on_resurrect_name)
-        .net_handler(K::PlayerNameMiss, on_resurrect_name)
         .net_handler(K::SpiritHealerConfirm, on_spirit_healer_confirm)
         .net_handler(K::DurabilityDamageDeath, on_durability_damage_death)
         .net_handler(K::MoveMode, on_move_mode)
@@ -175,6 +173,13 @@ fn on_resurrect_request(
         let unnamed = name.is_empty();
         // The cache by guid, asked once on a miss, whatever the packet names (`0x515950`).
         let offerer = names.resolve(caster, &net).map(str::to_owned);
+        // A miss links the offer's callback on the caster's record (`0x6dbc60`).
+        if offerer.is_none() {
+            names.wait_once(
+                crate::names::NameKey::Player(caster),
+                crate::names::NameWait::Resurrect,
+            );
+        }
         let ask = if unnamed {
             offerer.clone()
         } else {
@@ -194,24 +199,23 @@ fn on_resurrect_request(
     }
 }
 
-/// The name answer an unnamed offer waits on (`0x6dbc60`): a name asks while we are dead or a
-/// ghost; a miss clears the offer.
-fn on_resurrect_name(
-    In(ev): In<SessionEvent>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    mut globals: ResMut<DeathGlobals>,
-    mut ui: ResMut<UiEvents>,
-) {
-    use benilla_protocol::messages::NameQueryMiss;
-    let (guid, name) = match ev {
-        SessionEvent::PlayerName { guid, name, .. } => (guid, Some(name)),
-        // A retry asks again and keeps waiting; the placeholder lands as `"?"`.
-        SessionEvent::PlayerNameMiss { guid, miss } => match miss {
-            NameQueryMiss::Retry => return,
-            NameQueryMiss::Placeholder => (guid, Some("?".to_owned())),
-            NameQueryMiss::Deny => (guid, None),
-        },
-        _ => return,
+/// The offer's callback at its turn on the caster's record (`0x6dbc60`): a found record names the
+/// offerer and, for an unnamed offer, asks while we are dead or a ghost; a denial clears an unnamed
+/// offer.
+pub(crate) fn resurrect_name_callback(world: &mut World, guid: u64, found: bool) {
+    let name = found.then(|| {
+        world
+            .get_resource::<crate::names::NameCache>()
+            .and_then(|n| n.peek(guid))
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let dead_or_ghost = world
+        .query_filtered::<&ObjectStore, With<SelfPlayer>>()
+        .single(world)
+        .is_ok_and(|s| s.0.is_dead_or_ghost());
+    let Some(mut globals) = world.get_resource_mut::<DeathGlobals>() else {
+        return;
     };
     if let (Some(offer), Some(name)) = (
         globals.resurrect.as_mut().filter(|o| o.caster == guid),
@@ -231,9 +235,10 @@ fn on_resurrect_name(
         globals.resurrect = None;
         return;
     };
-    let dead_or_ghost = self_q.single().is_ok_and(|s| s.0.is_dead_or_ghost());
     if !name.is_empty() && dead_or_ghost {
-        ui.fire("RESURRECT_REQUEST", vec![ScriptValue::Str(name)]);
+        world
+            .resource_mut::<UiEvents>()
+            .fire("RESURRECT_REQUEST", vec![ScriptValue::Str(name)]);
     }
 }
 
@@ -655,31 +660,21 @@ mod tests {
         w.run_system_once_with(on_resurrect_request, offer(""))
             .unwrap();
         assert!(fired(&mut w).is_empty(), "the name query is out");
-        let name = SessionEvent::PlayerName {
-            guid: 0x77,
-            name: "Priest".into(),
-            realm: String::new(),
-            race: 1,
-            gender: 0,
-            class: 5,
-            declensions: None,
+        let land = |w: &mut World, name: &str| {
+            w.resource_mut::<crate::names::NameCache>()
+                .insert_player(0x77, name.into(), None);
+            crate::names::run_waits_now(w, crate::names::NameKey::Player(0x77));
         };
-        w.run_system_once_with(on_resurrect_name, name.clone())
-            .unwrap();
+        land(&mut w, "Priest");
         assert_eq!(fired(&mut w), ["RESURRECT_REQUEST"]);
-        w.run_system_once_with(on_resurrect_name, name).unwrap();
+        land(&mut w, "Priest");
         assert!(fired(&mut w).is_empty(), "once per offer");
 
+        w.resource_mut::<crate::names::NameCache>()
+            .invalidate_player(0x77);
         w.run_system_once_with(on_resurrect_request, offer(""))
             .unwrap();
-        w.run_system_once_with(
-            on_resurrect_name,
-            SessionEvent::PlayerNameMiss {
-                guid: 0x77,
-                miss: benilla_protocol::messages::NameQueryMiss::Deny,
-            },
-        )
-        .unwrap();
+        land(&mut w, "");
         assert!(fired(&mut w).is_empty());
         assert!(w.resource::<DeathGlobals>().resurrect.is_none());
     }

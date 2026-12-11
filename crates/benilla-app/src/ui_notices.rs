@@ -54,13 +54,10 @@ fn unix_now() -> i32 {
         .map_or(0, |d| d.as_secs() as i32)
 }
 
-/// The pending refer-a-friend granter (`0xbd08b8`), and the name records whose callbacks wait to
-/// fire `LEVEL_GRANT_PROPOSED` (`0x513f70`) or show a summon refusal's line (`0x523210`).
+/// The pending refer-a-friend granter (`0xbd08b8`).
 #[derive(Resource, Default)]
 pub(crate) struct LevelGrant {
     granter: Option<u64>,
-    proposed_waits: Vec<u64>,
-    refusal_waits: Vec<(u8, u64)>,
 }
 
 /// The message of the day (`0xbea7fc`), its lines joined by `\n`, as `SMSG_MOTD` writes it; `None`
@@ -307,7 +304,10 @@ fn on_propose_level_grant(
         return;
     }
     let Some(name) = names.resolve(granter, &net).map(str::to_string) else {
-        grant.proposed_waits.push(granter);
+        names.wait(
+            crate::names::NameKey::Player(granter),
+            crate::names::NameWait::LevelGrant,
+        );
         grant.granter = Some(granter);
         return;
     };
@@ -554,9 +554,16 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut clock: ResMut<UiClock>,
     mut grant: ResMut<LevelGrant>,
+    names: Res<NameCache>,
 ) {
     *clock = UiClock::default();
     *grant = LevelGrant::default();
+    names.cancel_waits(|w| {
+        matches!(
+            w,
+            crate::names::NameWait::LevelGrant | crate::names::NameWait::GrantRefusal(_)
+        )
+    });
 }
 
 /// The world-state UI's two timers in world (`0x5488f0`): `CMSG_WORLD_STATE_UI_TIMER_UPDATE` every
@@ -665,9 +672,10 @@ impl NoticesLive<'_> {
         if let Some(name) = names.resolve(guid, net) {
             return Some(name.to_string());
         }
-        if let Some(grant) = self.grant.as_mut() {
-            grant.refusal_waits.push((code, guid));
-        }
+        names.wait(
+            crate::names::NameKey::Player(guid),
+            crate::names::NameWait::GrantRefusal(code),
+        );
         None
     }
 
@@ -680,42 +688,35 @@ impl NoticesLive<'_> {
     }
 }
 
-/// A name record answered (`named`) or denied: its callbacks here, each once
-/// (`0x513f70`, `0x523210`).
-pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
-    let Some(mut grant) = world.get_resource_mut::<LevelGrant>() else {
-        return;
-    };
-    let proposed = grant.proposed_waits.iter().filter(|&&g| g == guid).count();
-    grant.proposed_waits.retain(|&g| g != guid);
-    let mut refusals = Vec::new();
-    grant.refusal_waits.retain(|&(code, g)| {
-        if g == guid {
-            refusals.push(code);
-        }
-        g != guid
-    });
-    if !named {
-        return;
+/// The level grant offer's callback at its turn on `guid`'s record: on a name it fires the event
+/// with it (`0x513f70`).
+pub(crate) fn grant_callback(world: &mut World, guid: u64, named: bool) {
+    if let Some(name) = named_record(world, guid, named) {
+        world
+            .resource_mut::<UiEvents>()
+            .fire("LEVEL_GRANT_PROPOSED", vec![ScriptValue::Str(name)]);
     }
-    let Some(name) = world
+}
+
+/// A summon refusal's callback at its turn on `guid`'s record: on a name it shows its line with
+/// it (`0x523251`).
+pub(crate) fn refusal_callback(world: &mut World, guid: u64, named: bool, code: u8) {
+    if let Some(line) = named_record(world, guid, named)
+        .and_then(|name| refer_a_friend_error(u32::from(code), &name))
+    {
+        world.resource_mut::<UiEvents>().line(line);
+    }
+}
+
+/// The record's name a callback reads, none on a denial.
+fn named_record(world: &World, guid: u64, named: bool) -> Option<String> {
+    if !named {
+        return None;
+    }
+    world
         .get_resource::<NameCache>()
         .and_then(|n| n.peek(guid))
         .map(str::to_string)
-    else {
-        return;
-    };
-    let mut ui = world.resource_mut::<UiEvents>();
-    // The offer's callback fires the event with the name (`0x513f70`).
-    for _ in 0..proposed {
-        ui.fire("LEVEL_GRANT_PROPOSED", vec![ScriptValue::Str(name.clone())]);
-    }
-    // The summon refusal's callback shows its line with the name (`0x523251`).
-    for code in refusals {
-        if let Some(line) = refer_a_friend_error(u32::from(code), &name) {
-            ui.line(line);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1050,7 +1051,7 @@ mod tests {
         ));
         w.resource_mut::<NameCache>()
             .insert_player(0x2A, "Brisca".into(), None);
-        name_landed(&mut w, 0x2A, true);
+        crate::names::run_waits_now(&mut w, crate::names::NameKey::Player(0x2A));
         assert_eq!(
             w.resource::<UiEvents>().lines(),
             ["LEVEL_GRANT_PROPOSED Brisca"]

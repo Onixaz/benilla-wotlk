@@ -945,7 +945,6 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
         .init_resource::<MouseoverTrack>()
-        .init_resource::<CorpseNameAsks>()
         .init_resource::<crate::target::MouseoverGuid>()
         .init_resource::<crate::ui_script::live::UiEvents>()
         .add_systems(Update, drive_mouseover_tooltip);
@@ -1771,11 +1770,16 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     hover(&mut app, on_corpse, HoveredObject::default());
     hover(&mut app, on_corpse, HoveredObject::default());
     assert_eq!(plates(&mut app), (Some(1), Some(0), Some(0)), "set once");
-    assert_eq!(app.world().resource::<CorpseNameAsks>().0, [OWNER]);
+    let corpse_waits = |app: &App| app.world().resource::<NameCache>().waiting();
+    let one_ask = [(
+        crate::names::NameKey::Player(OWNER),
+        crate::names::NameWait::Corpse,
+    )];
+    assert_eq!(corpse_waits(&app), one_ask);
     assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
     // A refused record tells the callback failure: no build, the ask gone.
-    corpse_name_landed(app.world_mut(), OWNER, false);
-    assert!(app.world().resource::<CorpseNameAsks>().0.is_empty());
+    crate::names::run_waits_now(app.world_mut(), crate::names::NameKey::Player(OWNER));
+    assert!(corpse_waits(&app).is_empty());
     assert_ne!(line(&mut app).0.as_deref(), Some("Corpse of Mort"));
     // Hovered again from elsewhere, twice before the record lands: the ask is unique
     // (`0x62246f`), so the pending record queues its callback once (`0x67d84a`-`0x67d876`).
@@ -1783,11 +1787,7 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     hover(&mut app, on_corpse, HoveredObject::default());
     hover(&mut app, Hovered::default(), HoveredObject::default());
     hover(&mut app, on_corpse, HoveredObject::default());
-    assert_eq!(
-        app.world().resource::<CorpseNameAsks>().0,
-        [OWNER],
-        "one ask"
-    );
+    assert_eq!(corpse_waits(&app), one_ask, "one ask");
     app.world_mut()
         .resource_mut::<NameCache>()
         .insert_player(OWNER, "Mort".to_string(), None);
@@ -1799,7 +1799,7 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     );
     // The build's clear finds the held plate empty (`0x61c887`), so only a second build, clearing
     // the line the first added, would run `OnTooltipCleared`.
-    corpse_name_landed(app.world_mut(), OWNER, true);
+    crate::names::run_waits_now(app.world_mut(), crate::names::NameKey::Player(OWNER));
     assert_eq!(eval(&mut app, "return Cleared"), Some(0), "one build");
     let (text, shown, green) = line(&mut app);
     assert_eq!(text.as_deref(), Some("Corpse of Mort"));
@@ -1807,7 +1807,7 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     assert_eq!(green, 1.0, "the text colour, white");
     assert_eq!(plates(&mut app), (Some(3), Some(0), Some(0)), "no anchor");
     // Its one ask is spent: another landing builds nothing more.
-    corpse_name_landed(app.world_mut(), OWNER, true);
+    crate::names::run_waits_now(app.world_mut(), crate::names::NameKey::Player(OWNER));
     assert_eq!(eval(&mut app, "return Cleared"), Some(0), "no second build");
 }
 

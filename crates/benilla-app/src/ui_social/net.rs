@@ -83,8 +83,9 @@ pub(super) fn complaint_added_line(world: &mut World, in_call: bool) {
 
 /// A second handler on the session end, after the bridge's own teardown: the game's friend list
 /// goes with it (`0x6b51b0`).
-fn on_session_end(In(_): In<SessionEvent>, mut social: ResMut<SocialState>) {
+fn on_session_end(In(_): In<SessionEvent>, mut social: ResMut<SocialState>, names: Res<NameCache>) {
     social.clear_session();
+    names.cancel_waits(|w| matches!(w, crate::names::NameWait::Social(_)));
 }
 
 /// The VM's string for `key` (`0x819d40`), `""` with none.
@@ -112,17 +113,16 @@ fn named_line(key: &'static str, name: &str) -> UiError {
 /// The name record's lookup with a callback (`0x67d770`): the cached full name, else the callback
 /// linked and the name asked.
 fn lookup(world: &mut World, guid: u64, wait: NameWait) -> Option<String> {
-    let name = {
-        let names = world.get_resource::<NameCache>()?;
-        match world.get_resource::<NetCommands>() {
-            Some(commands) => names.full_name_record(guid, commands),
-            None => names.peek_full_name(guid),
-        }
+    let names = world.get_resource::<NameCache>()?;
+    let name = match world.get_resource::<NetCommands>() {
+        Some(commands) => names.full_name_record(guid, commands),
+        None => names.peek_full_name(guid),
     };
     if name.is_none() {
-        if let Some(mut social) = world.get_resource_mut::<SocialState>() {
-            social.name_waits.push((guid, wait));
-        }
+        names.wait(
+            crate::names::NameKey::Player(guid),
+            crate::names::NameWait::Social(wait),
+        );
     }
     name
 }
@@ -458,75 +458,58 @@ fn listed_removed(world: &mut World, kind: ListKind, guid: u64) {
     );
 }
 
-/// The friend list's name callbacks on a landed answer, in the order they were linked: on a name,
-/// the friend slot named (`0x6b6760`), the count down, then the line; on a denial, the error line,
-/// the slot marked deleted and its remove sent, with the count down where each callback makes it:
-/// the friend's before the mark, the ignore's and the mute's after the send.
-pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
-    let Some(waits) = with_social(world, |s| {
-        let mut waits = Vec::new();
-        s.name_waits.retain(|&(g, w)| {
-            if g == guid {
-                waits.push(w);
-            }
-            g != guid
-        });
-        waits
-    }) else {
-        return;
-    };
-    if waits.is_empty() {
-        return;
-    }
+/// One of the friend list's callbacks at its turn on `guid`'s record: on a name, the friend slot
+/// named (`0x6b6760`), the count down, then the line; on a denial, the error line, the slot marked
+/// deleted and its remove sent, with the count down where each callback makes it: the friend's
+/// before the mark, the ignore's and the mute's after the send.
+pub(crate) fn name_callback(world: &mut World, guid: u64, named: bool, wait: NameWait) {
     let name = world
         .get_resource::<NameCache>()
         .and_then(|n| n.peek_full_name(guid))
         .filter(|n| named && !n.is_empty());
-    for wait in waits {
-        let shown = match wait {
-            NameWait::Friend(l) | NameWait::Ignore(l) | NameWait::Mute(l) => l,
-        };
-        match &name {
-            Some(name) => {
-                if let NameWait::Friend(_) = wait {
-                    with_social(world, |s| s.set_name(guid, name));
-                }
-                if with_social(world, |s| s.count_down(wait)) == Some(true) {
-                    sort_if_named(world, wait);
-                }
-                if let Some(key) = shown {
-                    line(world, named_line(key, name));
-                }
+    let shown = match wait {
+        NameWait::Friend(l) | NameWait::Ignore(l) | NameWait::Mute(l) => l,
+    };
+    match &name {
+        Some(name) => {
+            if let NameWait::Friend(_) = wait {
+                with_social(world, |s| s.set_name(guid, name));
             }
-            None => {
-                if shown.is_some() {
-                    line(world, UiError::key("ERR_FRIEND_ERROR"));
-                }
-                match wait {
-                    NameWait::Friend(_) => {
-                        if with_social(world, |s| s.count_down(wait)) == Some(true) {
-                            sort_if_named(world, wait);
-                        }
-                        with_social(world, |s| s.mark_friend_deleted(guid));
-                        send(world, ClientCommand::DelFriend { guid });
+            if with_social(world, |s| s.count_down(wait)) == Some(true) {
+                sort_if_named(world, wait);
+            }
+            if let Some(key) = shown {
+                line(world, named_line(key, name));
+            }
+        }
+        None => {
+            if shown.is_some() {
+                line(world, UiError::key("ERR_FRIEND_ERROR"));
+            }
+            match wait {
+                NameWait::Friend(_) => {
+                    if with_social(world, |s| s.count_down(wait)) == Some(true) {
+                        sort_if_named(world, wait);
                     }
-                    NameWait::Ignore(_) | NameWait::Mute(_) => {
-                        let kind = if matches!(wait, NameWait::Ignore(_)) {
-                            ListKind::Ignore
-                        } else {
-                            ListKind::Mute
-                        };
-                        with_social(world, |s| s.mark_listed_deleted(kind, guid));
-                        send(
-                            world,
-                            match kind {
-                                ListKind::Ignore => ClientCommand::DelIgnore { guid },
-                                ListKind::Mute => ClientCommand::DelMute { guid },
-                            },
-                        );
-                        if with_social(world, |s| s.count_down(wait)) == Some(true) {
-                            sort_if_named(world, wait);
-                        }
+                    with_social(world, |s| s.mark_friend_deleted(guid));
+                    send(world, ClientCommand::DelFriend { guid });
+                }
+                NameWait::Ignore(_) | NameWait::Mute(_) => {
+                    let kind = if matches!(wait, NameWait::Ignore(_)) {
+                        ListKind::Ignore
+                    } else {
+                        ListKind::Mute
+                    };
+                    with_social(world, |s| s.mark_listed_deleted(kind, guid));
+                    send(
+                        world,
+                        match kind {
+                            ListKind::Ignore => ClientCommand::DelIgnore { guid },
+                            ListKind::Mute => ClientCommand::DelMute { guid },
+                        },
+                    );
+                    if with_social(world, |s| s.count_down(wait)) == Some(true) {
+                        sort_if_named(world, wait);
                     }
                 }
             }

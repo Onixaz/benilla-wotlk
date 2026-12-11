@@ -180,8 +180,6 @@ mod net {
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;
         app.net_handler(K::PvpLogData, on_pvp_log_data)
-            .net_handler(K::PlayerName, on_name_answer)
-            .net_handler(K::PlayerNameMiss, on_name_answer)
             .net_handler(K::Disconnected, on_session_end);
     }
 
@@ -190,9 +188,11 @@ mod net {
         In(_): In<SessionEvent>,
         mut board: ResMut<BattlefieldScoreboard>,
         mut clock: ResMut<ScoreRequestClock>,
+        names: Res<NameCache>,
     ) {
         *board = BattlefieldScoreboard::default();
         clock.0 = None;
+        names.cancel_waits(|w| w == crate::names::NameWait::BattlefieldScore);
     }
 
     /// `MSG_PVP_LOG_DATA` (`0x54d280`): the log written, uncached names asked (`0x54d469`), then the rebuild with none pending (`0x54d495`).
@@ -207,13 +207,20 @@ mod net {
             return;
         };
         board.pending.clear();
+        names.cancel_waits(|w| w == crate::names::NameWait::BattlefieldScore);
         board.ended = data.ended;
         for row in &data.rows {
             if names.answered_unknown(row.guid) {
                 names.invalidate_player(row.guid);
             }
             if names.resolve(row.guid, &commands).is_none() {
-                board.pending.insert(row.guid);
+                // The board's callback on the record, once per pending name (`0x54ca30`).
+                if board.pending.insert(row.guid) {
+                    names.wait(
+                        crate::names::NameKey::Player(row.guid),
+                        crate::names::NameWait::BattlefieldScore,
+                    );
+                }
             }
         }
         let log = board_log(data);
@@ -222,29 +229,19 @@ mod net {
             ui.write(|s| s.rebuild_battlefield_scores());
         }
     }
+}
 
-    /// A name answer counts its rows down, and the last runs the rebuild (`0x54ca30`); a retry still waits (`0x67a360`).
-    fn on_name_answer(
-        In(ev): In<SessionEvent>,
-        mut board: ResMut<BattlefieldScoreboard>,
-        mut ui: ResMut<UiEvents>,
-    ) {
-        use benilla_protocol::messages::NameQueryMiss;
-        let guid = match ev {
-            SessionEvent::PlayerName { guid, .. } => guid,
-            SessionEvent::PlayerNameMiss {
-                miss: NameQueryMiss::Retry,
-                ..
-            } => return,
-            SessionEvent::PlayerNameMiss { guid, .. } => guid,
-            _ => return,
-        };
-        if !board.pending.remove(&guid) {
-            return;
-        }
-        if !board.names_pending() {
-            ui.write(|s| s.rebuild_battlefield_scores());
-        }
+/// The board's callback at its turn on a row's record, named or denied: the last pending runs the
+/// rebuild (`0x54ca30`).
+pub(crate) fn name_callback(world: &mut World, guid: u64) {
+    let Some(mut board) = world.get_resource_mut::<BattlefieldScoreboard>() else {
+        return;
+    };
+    if !board.pending.remove(&guid) || board.names_pending() {
+        return;
+    }
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.write(|s| s.rebuild_battlefield_scores());
     }
 }
 

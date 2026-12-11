@@ -23,6 +23,7 @@ mod live;
 mod net;
 
 pub(crate) use live::{ActContext, PetitionLive};
+pub(crate) use net::name_callback;
 
 /// The registrar (`0xc0e570`) and its charter row (`0xc0e558`), which outlives the close until the world entry (`0x599dd0`).
 #[derive(Resource, Default)]
@@ -338,6 +339,9 @@ pub(crate) fn enter_world(world: &mut World) {
         p.signers.clear();
         p.pending.clear();
         p.held = false;
+    }
+    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+        net::cancel_name_waits(names);
     }
     if let Some(mut v) = world.get_resource_mut::<PetitionVendorState>() {
         v.rows.clear();

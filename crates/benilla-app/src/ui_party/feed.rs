@@ -585,7 +585,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 &mut signals,
                 &req,
                 self_guid,
-                self_name.as_deref(),
+                (self_name.as_deref(), &names),
                 selection.guid,
             )
         {
@@ -878,7 +878,7 @@ fn test_apply_local(
     signals: &mut Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
     req: &PartyRequest,
     self_guid: Option<u64>,
-    self_name: Option<&str>,
+    (self_name, names): (Option<&str>, &NameCache),
     target_guid: Option<u64>,
 ) -> bool {
     let was_raid = group.group_type == GROUPTYPE_RAID;
@@ -894,9 +894,10 @@ fn test_apply_local(
             // (`0x57486b`); it waits on the name as the packet's does (`0x574edb`).
             let name = self_name.map(str::to_string);
             if name.is_none() && initiator != 0 {
-                group
-                    .name_waits
-                    .push((initiator, super::NameWait::ReadyCheck));
+                names.wait(
+                    crate::names::NameKey::Player(initiator),
+                    crate::names::NameWait::Party(super::NameWait::ReadyCheck),
+                );
             }
             ui.write(move |s| {
                 s.ready_check_armed(initiator);

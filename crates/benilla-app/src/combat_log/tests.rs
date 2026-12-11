@@ -891,10 +891,7 @@ fn a_waiting_name_holds_the_log_until_its_record_answers() {
                 ..Default::default()
             }),
         );
-    super::name_landed(
-        app.world_mut(),
-        super::Landed::Unit(crate::names::NameKey::Creature(0x601)),
-    );
+    crate::names::run_waits_now(app.world_mut(), crate::names::NameKey::Creature(0x601));
     let store = &app.world().resource::<super::CombatLog>().store;
     assert_eq!(store.pending(), None, "both sent");
     assert_eq!(

@@ -33,8 +33,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::AuctionBidderNotification, on_bidder_notification)
         .net_handler(K::AuctionOwnerNotification, on_owner_notification)
         .net_handler(K::AuctionRemovedNotification, on_removed_notification)
-        .net_handler(K::PlayerName, on_name_record)
-        .net_handler(K::PlayerNameMiss, on_name_record)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -687,37 +685,24 @@ fn on_removed_notification(In(ev): In<SessionEvent>, mut step: Step, mut mail: M
     }
 }
 
-/// A player's name answered: each list callback a row read left on it signals its list once found
+/// A list callback a row read left, at its turn on the record: a found record signals its list
 /// (`0x59a380`-`0x59a3c0`); a placeholder answer counts as found (`0x635894`).
-fn on_name_record(
-    In(ev): In<SessionEvent>,
-    mut auction: ResMut<AuctionOpen>,
-    ui: Option<ResMut<UiEvents>>,
-) {
-    use benilla_protocol::messages::NameQueryMiss;
-    let (guid, found) = match ev {
-        SessionEvent::PlayerName { guid, .. } => (guid, true),
-        SessionEvent::PlayerNameMiss { guid, miss } => (guid, miss == NameQueryMiss::Placeholder),
-        _ => return,
-    };
-    let mut lists = Vec::new();
-    auction.name_waits.retain(|&(g, list)| {
-        let hit = g == guid;
-        if hit {
-            lists.push(list);
-        }
-        !hit
-    });
-    if let (true, Some(mut ui)) = (found, ui) {
-        for list in lists {
-            ui.fire(list_event(list), Vec::new());
-        }
+pub(crate) fn name_callback(world: &mut World, list: usize, found: bool) {
+    if let (true, Some(mut ui)) = (found, world.get_resource_mut::<UiEvents>()) {
+        ui.fire(list_event(list), Vec::new());
     }
 }
 
 /// The house dies with the socket, the outbid ids with the game's shutdown (`0x59e090`).
-fn on_session_end(In(_): In<SessionEvent>, mut auction: ResMut<AuctionOpen>) {
+fn on_session_end(
+    In(_): In<SessionEvent>,
+    mut auction: ResMut<AuctionOpen>,
+    names: Option<Res<crate::names::NameCache>>,
+) {
     *auction = AuctionOpen::default();
+    if let Some(names) = names {
+        names.cancel_waits(|w| matches!(w, crate::names::NameWait::Auction(_)));
+    }
 }
 
 #[cfg(test)]

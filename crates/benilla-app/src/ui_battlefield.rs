@@ -331,13 +331,11 @@ impl WorldPvpQueue {
 #[derive(Resource, Default)]
 pub(crate) struct WorldPvp(WorldPvpQueue);
 
-/// The battlemaster session and the joins and leaves still waiting on a name.
+/// The battlemaster session.
 #[derive(Resource, Default)]
 pub(crate) struct Battlefield {
     /// The battlemaster the VM's session names, for the walk-away close.
     battlemaster: Option<u64>,
-    /// Joined (`true`) or left guids awaiting a name (`0x54a530`, `0x54a5c0`).
-    players: Vec<(u64, bool)>,
 }
 
 /// A world entry's status request, sent once its zero has run after `PLAYER_ENTERING_WORLD`.
@@ -691,6 +689,20 @@ fn player_line(joined: bool, name: &str) -> UiError {
     }
 }
 
+/// A join's or leave's callback at its turn on the record (`0x54a530`, `0x54a5c0`): its line with
+/// the name read now; an unnamed record shows none (`0x54a567`).
+pub(crate) fn player_name_callback(world: &mut World, guid: u64, joined: bool) {
+    let Some(name) = world
+        .get_resource::<NameCache>()
+        .and_then(|n| cached_full_name(n, guid))
+    else {
+        return;
+    };
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        crate::ui_action::show_in_turn(&mut ui, "ui_battlefield", player_line(joined, &name));
+    }
+}
+
 /// A cached player's name as the join and leave callbacks read it, never asking (`0x54a569`).
 fn cached_full_name(names: &NameCache, guid: u64) -> Option<String> {
     let name = names.peek(guid)?;
@@ -922,8 +934,8 @@ mod net {
     use bevy::prelude::*;
 
     use super::{
-        cached_full_name, player_line, reward, verdict_line, Battlefield, BattlefieldListPush,
-        BattlefieldQueue, BattlemasterTable, UiScript, WorldPvp,
+        player_line, reward, verdict_line, Battlefield, BattlefieldListPush, BattlefieldQueue,
+        BattlemasterTable, UiScript, WorldPvp,
     };
     use crate::names::NameCache;
     use crate::net::{NetCommands, NetHandlerApp, SelfPlayer};
@@ -936,8 +948,6 @@ mod net {
             .net_handler(K::BattlefieldList, on_list)
             .net_handler(K::GroupJoinedBattleground, on_verdict)
             .net_handler(K::BattlegroundPlayer, on_player)
-            .net_handler(K::PlayerName, on_name_answer)
-            .net_handler(K::PlayerNameMiss, on_name_answer)
             .net_handler(K::BattlefieldPortDenied, on_port_denied)
             .net_handler(K::BattlefieldMgr, on_mgr)
             .net_handler(K::Disconnected, on_session_end);
@@ -950,10 +960,12 @@ mod net {
         mut queue: ResMut<BattlefieldQueue>,
         mut state: ResMut<Battlefield>,
         mut world_pvp: ResMut<WorldPvp>,
+        names: Res<NameCache>,
     ) {
         *queue = BattlefieldQueue::default();
         *state = Battlefield::default();
         *world_pvp = WorldPvp::default();
+        names.cancel_waits(|w| matches!(w, crate::names::NameWait::BattlefieldPlayer { .. }));
     }
 
     /// `SMSG_BATTLEFIELD_STATUS` (`0x54ae40`): the slot, on status 3 the score rebuild (`0x54b0d6`), then `UPDATE_BATTLEFIELD_STATUS` (`0x54b1a9`).
@@ -1054,7 +1066,6 @@ mod net {
     /// A join or leave (`0x54b510`): the line now with the name cached (`0x54b5a9`), else from its name callback.
     pub(super) fn on_player(
         In(ev): In<SessionEvent>,
-        mut state: ResMut<Battlefield>,
         names: Res<NameCache>,
         commands: Res<NetCommands>,
         mut ui: ResMut<UiEvents>,
@@ -1064,40 +1075,12 @@ mod net {
         };
         match names.full_name(guid, &commands) {
             Some(name) => show_in_turn(&mut ui, "ui_battlefield", player_line(joined, &name)),
-            None => state.players.push((guid, joined)),
+            // The join's or leave's callback on the record (`0x54a530`, `0x54a5c0`).
+            None => names.wait(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::BattlefieldPlayer { joined },
+            ),
         }
-    }
-
-    /// A name answer runs the join and leave callbacks filed for it (`0x54a530`, `0x54a5c0`); an unnamed answer shows none (`0x54a567`).
-    pub(super) fn on_name_answer(
-        In(ev): In<SessionEvent>,
-        mut state: ResMut<Battlefield>,
-        names: Res<NameCache>,
-        mut ui: ResMut<UiEvents>,
-    ) {
-        use benilla_protocol::messages::NameQueryMiss;
-        let guid = match ev {
-            SessionEvent::PlayerName { guid, .. } => guid,
-            SessionEvent::PlayerNameMiss {
-                miss: NameQueryMiss::Retry,
-                ..
-            } => return,
-            SessionEvent::PlayerNameMiss { guid, .. } => guid,
-            _ => return,
-        };
-        if !state.players.iter().any(|&(g, _)| g == guid) {
-            return;
-        }
-        let name = cached_full_name(&names, guid);
-        state.players.retain(|&(g, joined)| {
-            if g != guid {
-                return true;
-            }
-            if let Some(name) = &name {
-                show_in_turn(&mut ui, "ui_battlefield", player_line(joined, name));
-            }
-            false
-        });
     }
 
     /// `SMSG_BATTLEFIELD_PORT_DENIED` (`0x54d4b0`): `ERR_PLAYER_DEAD`, with our player held.
@@ -1324,10 +1307,10 @@ mod tests {
         assert_eq!(rx.try_iter().count(), 0, "spent");
     }
 
-    /// A join waits on its name; the answer shows each line filed for it in its turn (`0x54a530`, `0x54a5c0`), a retry keeps them, a denial drops them silently (`0x54a567`).
+    /// A join waits on its name; the answer shows each line filed for it in its turn (`0x54a530`, `0x54a5c0`), a denial drops them silently (`0x54a567`).
     #[test]
     fn a_name_answer_runs_the_join_and_leave_callbacks_filed_for_it() {
-        use benilla_protocol::messages::NameQueryMiss;
+        use crate::names::{NameKey, NameWait};
         use benilla_protocol::SessionEvent;
         use bevy::ecs::system::RunSystemOnce;
         let (tx, _rx) = crossbeam_channel::unbounded();
@@ -1341,42 +1324,26 @@ mod tests {
             w.run_system_once_with(net::on_player, ev).unwrap();
         }
         assert!(w.resource::<UiEvents>().is_empty(), "no name: no line yet");
-        assert_eq!(w.resource::<Battlefield>().players.len(), 3);
-
-        let retry = SessionEvent::PlayerNameMiss {
-            guid: 0x10,
-            miss: NameQueryMiss::Retry,
-        };
-        w.run_system_once_with(net::on_name_answer, retry).unwrap();
-        assert_eq!(
-            w.resource::<Battlefield>().players.len(),
-            3,
-            "a retry keeps them"
-        );
+        assert_eq!(w.resource::<NameCache>().waiting().len(), 3);
 
         w.resource_mut::<NameCache>()
             .insert_player(0x10, "Brisca".into(), None);
-        let named = SessionEvent::PlayerName {
-            guid: 0x10,
-            name: "Brisca".into(),
-            realm: String::new(),
-            race: 1,
-            class: 1,
-            gender: 0,
-            declensions: None,
-        };
-        w.run_system_once_with(net::on_name_answer, named).unwrap();
+        crate::names::run_waits_now(&mut w, NameKey::Player(0x10));
         assert_eq!(w.resource::<UiEvents>().names(), ["<world>", "<world>"]);
-        assert_eq!(w.resource::<Battlefield>().players, [(0x11, true)]);
+        assert_eq!(
+            w.resource::<NameCache>().waiting(),
+            [(
+                NameKey::Player(0x11),
+                NameWait::BattlefieldPlayer { joined: true }
+            )]
+        );
 
         *w.resource_mut::<UiEvents>() = UiEvents::default();
-        let denied = SessionEvent::PlayerNameMiss {
-            guid: 0x11,
-            miss: NameQueryMiss::Deny,
-        };
-        w.run_system_once_with(net::on_name_answer, denied).unwrap();
+        w.resource_mut::<NameCache>()
+            .insert_player(0x11, String::new(), None);
+        crate::names::run_waits_now(&mut w, NameKey::Player(0x11));
         assert!(w.resource::<UiEvents>().is_empty(), "no record: no line");
-        assert!(w.resource::<Battlefield>().players.is_empty());
+        assert!(w.resource::<NameCache>().waiting().is_empty());
     }
 
     #[test]

@@ -44,6 +44,9 @@ pub(crate) fn reset(world: &mut World) {
     if let Some(mut waits) = world.get_non_send_resource_mut::<crate::items::RecordWaits>() {
         waits.cancel(|w| matches!(w, crate::items::RecordWait::CombatLog(_)));
     }
+    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+        names.cancel_waits(|w| matches!(w, crate::names::NameWait::CombatLog(_)));
+    }
 }
 
 /// `0x750400` then `0x74ff20` for `new` at its producer's step: the entry allocated, its flags
@@ -56,11 +59,12 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
         .map_or(i64::MAX, |s| s.combat_log_retention_secs() * 1000);
     let mut record_waits = world.remove_non_send_resource::<crate::items::RecordWaits>();
     // A free entry, else the oldest once past the retention time (`0x750400`), before the names.
+    let mut gone_waits = Vec::new();
     let stalled = world.get_resource_mut::<CombatLog>().map(|mut log| {
         let was = log.store.pending();
         let gone = log.store.allocate(now, retention_ms);
         if let Some(gone) = gone {
-            cancel_waits(&mut log, record_waits.as_mut(), &[gone]);
+            gone_waits = cancel_waits(&mut log, (record_waits.as_mut(), None), &[gone]);
         }
         // 12340 bug: recycling the pending entry moves the cursor on (`0x7503b0`) and sends nothing, a ready next entry stalls the log for good (`0x74ff39`); it sends here.
         gone.is_some()
@@ -73,6 +77,11 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
     if let Some(waits) = record_waits {
         world.insert_non_send_resource(waits);
     }
+    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+        names.cancel_waits(
+            |w| matches!(w, crate::names::NameWait::CombatLog(id) if gone_waits.contains(&id)),
+        );
+    }
     match stalled {
         None => return,
         Some(true) => send(world),
@@ -82,6 +91,7 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
         return;
     };
     let mut record_waits = world.remove_non_send_resource::<crate::items::RecordWaits>();
+    let mut name_waits = Vec::new();
     let send_now = world
         .get_resource_mut::<CombatLog>()
         .is_some_and(|mut log| {
@@ -97,14 +107,24 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
                     key,
                     guid,
                 });
-                if let (NameRef::Item(item), Some(waits)) = (key, record_waits.as_mut()) {
-                    waits.wait(item, crate::items::RecordWait::CombatLog(wait), false);
+                match (key, record_waits.as_mut()) {
+                    (NameRef::Item(item), Some(waits)) => {
+                        waits.wait(item, crate::items::RecordWait::CombatLog(wait), false);
+                    }
+                    // A unit's name joins its record's list, every module's in link order (`0x67d880`).
+                    (NameRef::Unit(key), _) => name_waits.push((key, wait)),
+                    _ => {}
                 }
             }
             head && waiting == 0
         });
     if let Some(waits) = record_waits {
         world.insert_non_send_resource(waits);
+    }
+    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+        for (key, wait) in name_waits {
+            names.wait(key, crate::names::NameWait::CombatLog(wait));
+        }
     }
     if send_now {
         send(world);
@@ -187,12 +207,16 @@ fn build(
     (entry, asks)
 }
 
-/// `0x750270` for the recycled entries: their name callbacks and item record waits go.
+/// `0x750270` for the recycled entries: their name callbacks and item record waits go; the waits
+/// cancelled, by id.
 pub(crate) fn cancel_waits(
     log: &mut CombatLog,
-    record_waits: Option<&mut crate::items::RecordWaits>,
+    (record_waits, names): (
+        Option<&mut crate::items::RecordWaits>,
+        Option<&crate::names::NameCache>,
+    ),
     gone: &[u64],
-) {
+) -> Vec<u32> {
     let ids: Vec<u32> = log
         .waits
         .iter()
@@ -202,7 +226,13 @@ pub(crate) fn cancel_waits(
     if let Some(waits) = record_waits {
         waits.cancel(|w| matches!(w, crate::items::RecordWait::CombatLog(id) if ids.contains(&id)));
     }
+    if let Some(names) = names {
+        names.cancel_waits(
+            |w| matches!(w, crate::names::NameWait::CombatLog(id) if ids.contains(&id)),
+        );
+    }
     log.waits.retain(|w| !gone.contains(&w.entry));
+    ids
 }
 
 /// `0x74d210` on both endpoints: a creature with template type flag `0x4000` shows no spawn
@@ -270,28 +300,16 @@ pub(crate) fn send(world: &mut World) {
     }
 }
 
-/// What a name answer names: a unit's record, a game object's template by entry, or an item's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Landed {
-    Unit(NameKey),
-    GameObject(u32),
-}
-
-/// A name record's answer runs each callback the log left on it, in ask order (`0x74fe90`).
-pub(crate) fn name_landed(world: &mut World, landed: Landed) {
+/// A game object template's answer runs each callback the log left on it, in ask order
+/// (`0x74fe90`); a unit's run from its name record's list.
+pub(crate) fn gameobject_landed(world: &mut World, entry: u32) {
     let Some(log) = world.get_resource::<CombatLog>() else {
         return;
     };
     let hits: Vec<u32> = log
         .waits
         .iter()
-        .filter(|w| match (landed, w.key) {
-            (Landed::Unit(k), NameRef::Unit(key)) => k == key,
-            (Landed::GameObject(entry), NameRef::GameObject) => {
-                ((w.guid >> 24) & 0xff_ffff) as u32 == entry
-            }
-            _ => false,
-        })
+        .filter(|w| w.key == NameRef::GameObject && ((w.guid >> 24) & 0xff_ffff) as u32 == entry)
         .map(|w| w.id)
         .collect();
     for wait in hits {
@@ -299,7 +317,7 @@ pub(crate) fn name_landed(world: &mut World, landed: Landed) {
     }
 }
 
-/// An item record's answer for the record wait `wait` (`0x74fe90` on mask 4).
+/// A unit's name record or an item record answered for the wait `wait` (`0x74fe90`).
 pub(crate) fn record_landed(world: &mut World, wait: u32) {
     callback(world, wait);
 }

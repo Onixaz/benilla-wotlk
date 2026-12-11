@@ -130,8 +130,6 @@ enum Wait {
     Page(u32),
     /// A copied letter's text in the item-text cache, by item guid.
     Letter(u64),
-    /// A creator's name in the name cache.
-    Name(u64),
 }
 
 impl ItemText {
@@ -300,6 +298,9 @@ mod net {
         super::set_item(world, 0, false);
         if let Some(mut text) = world.get_resource_mut::<ItemText>() {
             text.waits.clear();
+        }
+        if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+            names.cancel_waits(|w| matches!(w, crate::names::NameWait::ItemText(_)));
         }
     }
 }
@@ -749,12 +750,12 @@ pub(crate) fn item_record_callback(world: &mut World, guid: u64, landed: bool) {
     callback(world, guid, landed);
 }
 
-/// A name answered: the creator reads' callbacks on it (`0x58a4e1`).
-pub(crate) fn name_landed(world: &mut World, guid: u64) {
+/// A creator read's callback at its turn on `creator`'s record (`0x58a4e1` -> `0x58a450`), found when the record names.
+pub(crate) fn name_callback(world: &mut World, creator: u64, item: u64) {
     let landed = world
         .get_resource::<NameCache>()
-        .is_some_and(|n| n.peek(guid).is_some());
-    callbacks(world, Wait::Name(guid), landed);
+        .is_some_and(|n| n.peek(creator).is_some());
+    callback(world, item, landed);
 }
 
 /// A GameObject's record landed: the text type's post-init re-runs the read call for the held object (`0x70c880`).
@@ -807,8 +808,7 @@ impl ItemTextLive<'_, '_> {
 
     /// `ItemTextGetCreator` (`0x58a480`): the held item's creator name, a miss asked with the reader's callback on it.
     pub(crate) fn creator(&mut self) -> Option<String> {
-        let t = self.text.as_mut()?;
-        let item = t.guid;
+        let item = self.text.as_ref()?.guid;
         if !self.ctx.is_item(item) {
             return None;
         }
@@ -820,7 +820,12 @@ impl ItemTextLive<'_, '_> {
             .resolve(creator, self.ctx.commands.as_deref()?)
             .map(str::to_string);
         if name.is_none() {
-            t.wait(Wait::Name(creator), item);
+            if let Some(names) = self.ctx.names.as_deref() {
+                names.wait_once(
+                    crate::names::NameKey::Player(creator),
+                    crate::names::NameWait::ItemText(item),
+                );
+            }
         }
         name
     }

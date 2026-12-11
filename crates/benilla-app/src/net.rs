@@ -68,7 +68,6 @@ impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
         // The release-on-enter for the ask-once caches this plugin owns.
         crate::query_cache::register::<crate::names::NameCache>(app);
-        crate::query_cache::register::<crate::ui_unit::player::PlayerInfoAsks>(app);
         crate::query_cache::register::<crate::go_templates::GameObjectTemplates>(app);
         crate::query_cache::register::<crate::items::Items>(app);
         let handles = io::spawn_net(self.connect);

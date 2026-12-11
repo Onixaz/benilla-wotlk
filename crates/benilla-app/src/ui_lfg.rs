@@ -321,7 +321,13 @@ fn on_lfg(In(ev): In<SessionEvent>, world: &mut World) {
             world.get_resource::<NetCommands>(),
         ) {
             for guid in list.players.iter().map(|p| p.guid) {
-                let _ = names.resolve(guid, net);
+                // The list's callback joins the record's list once; it counts every seat the list waits on for the guid.
+                if names.resolve(guid, net).is_none() {
+                    names.wait_once(
+                        crate::names::NameKey::Player(guid),
+                        crate::names::NameWait::Lfg,
+                    );
+                }
             }
         }
     }

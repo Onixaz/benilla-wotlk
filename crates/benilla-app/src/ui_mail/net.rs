@@ -26,9 +26,6 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ReceivedMail, on_received_mail)
         .net_handler(K::NextMailTime, on_next_mail_time)
         .net_handler(K::ShowMailbox, on_show_mailbox)
-        .net_handler(K::PlayerName, on_name_record)
-        .net_handler(K::PlayerNameMiss, on_name_record)
-        .net_handler(K::CreatureName, on_name_record)
         .net_handler(K::GameObjectInfo, on_name_record)
         .net_handler(K::Disconnected, on_session_end);
 }
@@ -137,32 +134,36 @@ fn on_show_mailbox(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
     }
 }
 
-/// A name record answered: each callback a mail read left on it runs. Found, the sender name's
+/// One mail read's callback at its turn on its record, found or not. Found, the sender name's
 /// queues `MAIL_INBOX_UPDATE` with the frame's unique signals and signals `UPDATE_PENDING_MAIL`
 /// (`0x56d46e`, `0x56d47a`); the inbox's queues the unique signal alone (`0x56d4be`). A
 /// placeholder answer counts as found (`0x635894`).
+pub(crate) fn name_callback(world: &mut World, callback: NameCallback, found: bool) {
+    if !found {
+        return;
+    }
+    if let Some(mut signals) = world.get_non_send_resource_mut::<UniqueSignals>() {
+        signals.unique_signal("MAIL_INBOX_UPDATE");
+    }
+    if callback == NameCallback::UpdateAndPending {
+        if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+            ui.fire("UPDATE_PENDING_MAIL", Vec::new());
+        }
+    }
+}
+
+/// A game object's record answered: each callback a mail read left on it runs, as
+/// [`name_callback`] does; a player's or creature's runs from its record's list.
 fn on_name_record(
     In(ev): In<SessionEvent>,
     mut mail: ResMut<MailOpen>,
     mut ui: ResMut<UiEvents>,
     mut signals: Option<NonSendMut<UniqueSignals>>,
 ) {
-    use benilla_protocol::messages::NameQueryMiss;
-    let (record, found) = match ev {
-        SessionEvent::PlayerName { guid, .. } => (NameRecord::Player(guid), true),
-        SessionEvent::PlayerNameMiss { guid, miss } => {
-            (NameRecord::Player(guid), miss == NameQueryMiss::Placeholder)
-        }
-        SessionEvent::CreatureName { entry, name, .. } => {
-            (NameRecord::Creature(entry), name.is_some())
-        }
-        SessionEvent::GameObjectInfo { entry, .. } => (NameRecord::GameObject(entry), true),
-        _ => return,
+    let SessionEvent::GameObjectInfo { entry, .. } = ev else {
+        return;
     };
-    for callback in mail.take_name_waits(record) {
-        if !found {
-            continue;
-        }
+    for callback in mail.take_name_waits(NameRecord::GameObject(entry)) {
         if let Some(signals) = signals.as_deref_mut() {
             signals.unique_signal("MAIL_INBOX_UPDATE");
         }
@@ -177,8 +178,12 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut mail: ResMut<MailOpen>,
     mut pending: ResMut<MailPending>,
+    names: Option<Res<crate::names::NameCache>>,
 ) {
     mail.clear_session();
+    if let Some(names) = names {
+        names.cancel_waits(|w| matches!(w, crate::names::NameWait::Mail(_)));
+    }
     *pending = MailPending::default();
 }
 
