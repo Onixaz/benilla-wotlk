@@ -251,10 +251,14 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
             model.arena.set_shown(step.frame, true)
         };
         super::event::fire_visibility_changes(lua, shown);
-        Plate::step_flash(&mut crate::script::model_mut_of(lua), step.slot);
     }
     if let Some(was) = step.cast {
         Plate::drive_cast(lua, step.slot, was.as_ref(), state.cast.as_ref());
+    }
+    // The flash's first write is the per-frame step's (`0x98e9f0`), after the show and the cast
+    // feed, so the bind's cast-bar scripts still read the constructor's or last unit's flash.
+    if step.fresh {
+        Plate::step_flash(&mut crate::script::model_mut_of(lua), step.slot);
     }
 }
 
@@ -672,7 +676,8 @@ impl Plate {
 
         // Hides the constructor lacks. The skull and the raid mark are written by the initialise
         // ahead of the show, so no script sees this one; the cast bar and its art are first hidden
-        // by the cast feed after the show (`0x725755` -> `0x98e7e0`), so an `OnShow` reads them
+        // after the show, by the cast feed for the target (`0x725755`) or the per-frame step
+        // (`0x98e9f0`) for any other plate, both through `0x98e7e0`, so an `OnShow` reads them
         // hidden a step early.
         for rh in [skull, raid, cast_border, cast_shield, cast_icon] {
             model.region_data.entry(rh).or_default().hidden = true;

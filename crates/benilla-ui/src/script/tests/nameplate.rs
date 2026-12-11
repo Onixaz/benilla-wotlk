@@ -245,8 +245,7 @@ fn the_region_and_child_tuples_are_eleven_and_two() {
         coords.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
         "{coords:?}"
     );
-    // The highlight is the one region the constructor hides; the threat flash is the
-    // constructor's shown one, which a fresh plate's `OnShow` reads.
+    // The highlight is the one region the constructor hides.
     assert!(s
         .eval::<bool>(
             r#"
@@ -296,6 +295,30 @@ fn a_rebound_plates_onshow_reads_the_flash_it_last_held() {
     assert!(s
         .eval::<bool>("return WorldFrame:GetChildren():GetRegions():IsShown() == nil")
         .unwrap());
+}
+
+/// The elite icon is written by the initialise (`0x98f75e`) ahead of the show (`0x7256f9`): a
+/// rebound plate's `OnShow` reads the new unit's icon, shown for an elite after a normal unit.
+#[test]
+fn a_rebound_plates_onshow_reads_the_new_units_elite_icon() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    s.run(
+        r#"EliteAtShow = nil
+           local p = WorldFrame:GetChildren()
+           p:HookScript("OnShow", function(self)
+               EliteAtShow = select(11, self:GetRegions()):IsShown() == 1
+           end)"#,
+    )
+    .unwrap();
+    assert!(s
+        .eval::<bool>("return select(11, WorldFrame:GetChildren():GetRegions()):IsShown() == nil")
+        .unwrap());
+    drive(&mut s, &[]);
+    let mut bear = plate("Bear", 10.0, 90.0);
+    bear.elite = true;
+    drive(&mut s, &[bear]);
+    assert!(s.eval::<bool>("return EliteAtShow == true").unwrap());
 }
 
 /// The elite icon (`0x98e6e0`) shows for the bind's elite, and its CENTER sits on the level
