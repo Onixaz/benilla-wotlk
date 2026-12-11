@@ -821,12 +821,20 @@ fn map_sets(app: &mut App) {
             // ahead of the UI's batches; the append lane and the glue pane's scene where the
             // batches render; the instruments last.
             crate::area::ZoneEventsSet.in_set(RenderStep::Ahead),
+            // The scene's time advance (`0x81c9c0` at `0x79ac08`): the units' pre-animate ahead of
+            // it, its keys' walk, the units' key handlers inside it, then what reads the keys.
             (
-                WorldStage::Present,
-                water_fx::WaterFoamSet,
-                WorldWork::Scene,
-                WorldWork::Render,
+                crate::creature_anim::UnitPreAnimate,
+                crate::go_anim::AnimKeyFire,
+                crate::creature_anim::UnitKeyHandlers,
+                (
+                    WorldStage::Present,
+                    water_fx::WaterFoamSet,
+                    WorldWork::Scene,
+                    WorldWork::Render,
+                ),
             )
+                .chain()
                 .in_set(RenderStep::World),
             crate::vplates::VPlateSet.in_set(RenderStep::UiBatches),
             (

@@ -539,7 +539,7 @@ impl Plugin for QuestMarkersPlugin {
                     .in_set(crate::game_loop::WorldStep::Objects)
                     // On the unit's display as its walk left it: its body, rig and pose, the
                     // marker riding its attach joint as the unit's attached model (`0x745da0`).
-                    .after(crate::creature_anim::route_swing_impacts)
+                    .in_set(crate::entities::DisplayReadSet)
                     .after(crate::blob_shadow::BlobShadowSet),
             ),
         )

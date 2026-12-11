@@ -87,11 +87,15 @@ impl GoAnim {
 #[derive(Message)]
 pub(crate) struct GoStateDispatch(pub(crate) Entity);
 
-/// The scene's time advance (`0x81c9c0` at `0x79ac08`) firing the frame's GameObject and doodad
-/// keys in its animate list's order ([`crate::scene_keys`]); the render's readers of
+/// The scene's time advance (`0x81c9c0` at `0x79ac08`) firing the frame's unit, GameObject and
+/// doodad keys in its animate list's order ([`crate::scene_keys`]); the render's readers of
 /// [`AnimSoundEvent`] run behind it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AnimKeyFire;
+
+/// The model-loaded leg of a GameObject's display, in the objects' display update.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GoLoadedSet;
 
 /// Slot 14 sends a completed Spawn (145) or Custom0..3 (153..156) back through the dispatch; a
 /// motion advances and a rest pose re-arms without it.
@@ -875,7 +879,6 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(WorldStage::Net)
                     .in_set(GameLoop::Net),
                 // The model-loaded leg, where the model attaches in the objects' display.
-                // Ahead of the swing keys' raise, which reads the animate's keys that follow it.
                 // The model-loaded leg's state set (`0x714015`) sets a door's solid bit
                 // (`0x70d8ec`) ahead of the deferred one-shot (`0x71407a`).
                 (
@@ -886,7 +889,7 @@ pub(crate) fn plugin(app: &mut App) {
                 )
                     .chain()
                     .after(crate::entities::EntityVisualsSet)
-                    .before(crate::creature_anim::route_swing_impacts)
+                    .in_set(GoLoadedSet)
                     .in_set(WorldStep::Objects),
             ),
         );

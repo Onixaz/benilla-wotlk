@@ -1,9 +1,9 @@
-//! The frame's GameObject and placed-doodad animation keys, fired in one walk of the scene's
+//! The frame's unit, GameObject and placed-doodad animation keys, fired in one walk of the scene's
 //! animate list ([`benilla_world::scene_list`]): the scene's time advance (`0x81c9c0` at
-//! `0x79ac08`) walks it from the head, the last model set animating first. The two write one
-//! [`AnimSoundEvent`] stream, whose order is the order the router plays the one-shots, claims the
-//! ambient emitter pool's 32 entries and draws a kit's file from the one random stream. The units'
-//! keys fire ahead of it, in the objects' display update (#1805).
+//! `0x79ac08`) walks it from the head, the last model set animating first, after the world update
+//! whose room walk set this frame's views. The three write one [`AnimSoundEvent`] stream, whose
+//! order is the order the router plays the one-shots, claims the ambient emitter pool's 32 entries
+//! and draws a kit's file from the one random stream.
 //!
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
@@ -28,10 +28,10 @@ use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::{
     self, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
 };
-use benilla_world::schedule::WorldStage;
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
 
+use crate::creature_anim::events::{fire_unit_keys, more_audible, ScannedUnit, UnitTracks};
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::go_anim::{GoAnim, ScannedGo};
 use benilla_assets::ModelAnimations;
@@ -53,11 +53,13 @@ type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 enum Model {
     Doodad,
     Object,
+    Unit,
 }
 
-/// One frame's animate list, reused: each model's set step and entity.
+/// One frame's animate list, reused: each model's set step and entity; then the units outside it
+/// whose template keeps them audible.
 #[derive(Default)]
-struct AnimateList(Vec<(SetStep, Entity, Model)>);
+pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>, Vec<Entity>);
 
 /// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head), a
 /// lane's models tied on the entity, the reference's map link order having no counterpart here
@@ -66,30 +68,42 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
 
-/// Fires the keys each animating GameObject and placed doodad crossed this frame, in the animate
-/// list's order.
+/// Fires the keys each animating unit, GameObject and placed doodad crossed this frame, in the
+/// animate list's order.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-fn fire_scene_anim_keys(
+pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
     gos: Query<(ScannedGo, PlacedGo), With<GoAnim>>,
+    units: Query<ScannedUnit>,
     globals: Query<&GlobalTransform>,
-    mut list: Local<AnimateList>,
-    mut last: Local<TrackMemory>,
+    (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
     mut out: MessageWriter<AnimSoundEvent>,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    names: Res<crate::names::NameCache>,
 ) {
-    // No world camera, no world scene render and no animate list.
+    let catalog = anim_data.as_deref().map(|d| &d.0);
+    // No world camera, no world scene render and no animate list: a rig harness's units fire
+    // while their park lets them animate.
     let Ok((camera, projection)) = camera.single() else {
         last.clear();
+        for (entity, anims, player, drv, parked, store, world, pose, _) in &units {
+            if parked && !more_audible(store, &names) {
+                tracks.forget(entity);
+                continue;
+            }
+            let unit = (entity, anims, player, drv, world, pose);
+            fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
+        }
         return;
     };
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
     let cull = SceneCull::of_camera(camera, projection, distance.farclip);
-    let list = &mut list.0;
+    let AnimateList(list, audible) = &mut *list;
     list.clear();
     for (entity, host, ..) in &doodads {
         // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, written in
@@ -107,6 +121,18 @@ fn fire_scene_anim_keys(
         match scene_list::object_step(&view, &cull, &at, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Object)),
             None => _ = last.remove(&entity),
+        }
+    }
+    // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
+    // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
+    audible.clear();
+    for (entity, _, _, _, _, store, world, _, (bounds, room)) in &units {
+        let at = Placed::of(bounds, world);
+        match scene_list::object_step(&view, &cull, &at, room, &rooms) {
+            Some(step) => list.push((step, entity, Model::Unit)),
+            // Outside the list, a `MORE_AUDIBLE` template keeps its tracks scanned.
+            None if more_audible(store, &names) => audible.push(entity),
+            None => tracks.forget(entity),
         }
     }
     walk_order(list);
@@ -139,6 +165,19 @@ fn fire_scene_anim_keys(
                     );
                 }
             }
+            Model::Unit => {
+                if let Ok((entity, anims, player, drv, _, _, world, pose, _)) = units.get(entity) {
+                    let unit = (entity, anims, player, drv, world, pose);
+                    fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
+                }
+            }
+        }
+    }
+    // The `MORE_AUDIBLE` units outside the list, after it.
+    for &entity in audible.iter() {
+        if let Ok((entity, anims, player, drv, _, _, world, pose, _)) = units.get(entity) {
+            let unit = (entity, anims, player, drv, world, pose);
+            fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
         }
     }
     // Keep only the live, set-animating models' tracks: a resume re-arms rather than replaying
@@ -174,9 +213,7 @@ pub(crate) fn plugin(app: &mut App) {
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     app.add_systems(
         Update,
-        fire_scene_anim_keys
-            .in_set(crate::go_anim::AnimKeyFire)
-            .in_set(WorldStage::Present),
+        fire_scene_anim_keys.in_set(crate::go_anim::AnimKeyFire),
     );
 }
 

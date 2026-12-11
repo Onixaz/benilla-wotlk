@@ -15823,6 +15823,47 @@ fn each_missile_miss_fires_at_its_arrival() {
     );
 }
 
+/// The world update's missile lists log a miss (`0x703b00` at `0x4faa88`) before the world render
+/// (`0x4f8ea0` at `0x4fb03d`), whose time advance fires the units' keys (`0x81c9c0` at
+/// `0x79ac08`): a miss and a held round's impact key in one frame raise the miss's `UNIT_COMBAT`,
+/// then the round's.
+#[test]
+fn a_frames_missile_miss_logs_ahead_of_its_impact_keys_unit_combat() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    rig.packets(vec![swing_by(MOB, ME, 5)], 2);
+    rig.take();
+    let world = rig.app.world_mut();
+    let (me, mob) = {
+        let index = &world.resource::<crate::net::GuidIndex>().0;
+        (index[&ME], index[&MOB])
+    };
+    world.write_message(crate::creature_anim::AnimSoundEvent {
+        entity: mob,
+        ident: *b"$CAH",
+        data: 0,
+        anim_id: 0,
+        pos: None,
+    });
+    world.write_message(crate::entities::MissileMiss {
+        caster: me,
+        anchor: me,
+        spell_id: 133,
+        code: 1,
+    });
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), &["UNIT_COMBAT"], &[]),
+        vec![
+            "UNIT_COMBAT player MISS  0 1",
+            "UNIT_COMBAT player WOUND  5 1"
+        ]
+    );
+}
+
 /// Another unit's death logs `UNIT_DIED` in its death anim inside the update's handler, once per
 /// watch that ran it (health `0x73f3fa`, the dead bit `0x740623`), before the next packet's.
 #[test]

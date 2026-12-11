@@ -496,6 +496,12 @@ fn stamp_arrivals(
 #[component(storage = "SparseSet")]
 pub(crate) struct VisualAttached;
 
+/// The objects' display legs that read each object as its display left it this frame: after the
+/// units' display, the entity visuals and the GameObjects' model-loaded leg, as one walk of the
+/// objects' display (`0x4f6970`) visits each object's legs in turn.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct DisplayReadSet;
+
 /// The per-frame entity-visuals chain as one set; [`crate::creature_anim::VisualSheath`] must land
 /// before it, or a sheath change places the weapon twice in one frame.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -769,9 +775,14 @@ impl Plugin for EntitiesPlugin {
             Update,
             warn_unsettled_equipment
                 .in_set(crate::game_loop::WorldStep::Objects)
-                .after(resolve_equipment)
-                // An instrument with no 12340 counterpart, after the step's last exclusive work.
-                .after(crate::creature_anim::route_swing_impacts),
+                .in_set(DisplayReadSet),
+        )
+        .configure_sets(
+            Update,
+            DisplayReadSet
+                .after(crate::creature_anim::UnitDisplaySet)
+                .after(EntityVisualsSet)
+                .after(crate::go_anim::GoLoadedSet),
         )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
         // entities, or attach would meet an unresolved display and lock in a cube.

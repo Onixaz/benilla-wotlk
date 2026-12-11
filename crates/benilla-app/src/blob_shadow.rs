@@ -100,7 +100,7 @@ impl Plugin for BlobShadowPlugin {
                     // on each unit's display as its walk left it: the blob draws in the render
                     // (`0x7e4a17`).
                     .in_set(BlobShadowSet)
-                    .after(crate::creature_anim::route_swing_impacts)
+                    .in_set(crate::entities::DisplayReadSet)
                     .in_set(crate::game_loop::WorldStep::Objects),
             )
             // After the frame's stream clear, which the world update runs.

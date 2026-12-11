@@ -27,6 +27,7 @@ impl Plugin for UiSessionPlugin {
                 // The interact cues' sounds, in the render ahead of the sound stage.
                 deliver_interact_cues
                     .in_set(crate::game_loop::RenderStep::World)
+                    .after(crate::creature_anim::UnitKeyHandlers)
                     .before(benilla_world::schedule::WorldStage::Present),
             );
     }

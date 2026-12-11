@@ -361,7 +361,6 @@ const CENSUS: &[(&str, &str)] = &[
     // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
     ("benilla_app::go_difficulty::", "World/Objects"),
     ("benilla_app::quest_markers::", "World/Objects"),
-    ("benilla_app::ranged_flex::", "World/Objects"),
     ("benilla_app::ui_loot::resolve_loot_kneel", "World/Objects"),
     ("benilla_app::vehicle::", "World/Objects"),
     ("benilla_app::weapon_trail::", "World/Objects"),
@@ -441,6 +440,19 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::footprints::", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
     ("benilla_app::scene_keys::", "Render/World"),
+    // The units' keys' handlers inside the walk: the breath's pre-animate ahead of it (`0x71fa90`
+    // at `0x73dadc`), the nock latch, the ranged prop's flex, the breath's puff and the swing
+    // impacts behind it.
+    ("benilla_app::creature_anim::breath::", "Render/World"),
+    (
+        "benilla_app::creature_anim::drive_nock_latch",
+        "Render/World",
+    ),
+    (
+        "benilla_app::creature_anim::impact::route_swing_impacts",
+        "Render/World",
+    ),
+    ("benilla_app::ranged_flex::", "Render/World"),
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
     ("benilla_app::ui_title::", "Render/World"),
@@ -1353,15 +1365,55 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         return;
     }
     let order = [
-        // The missed arrivals log after every object's display and ahead of the world state UI
-        // timers (`0x4d4b30` at `0x4faa74`, `0x703b00` at `0x4faa88`, `0x5488f0` at `0x4fabbc`).
-        (
-            "::creature_anim::impact::route_swing_impacts",
-            "::combat_log::log_missile_misses",
-        ),
+        // The missed arrivals log in the world update's missile lists, ahead of its world state UI
+        // timers (`0x703b00` at `0x4faa88`, `0x5488f0` at `0x4fabbc`); the render's time advance
+        // fires the units' keys after both, and their impacts raise `UNIT_COMBAT` in it (`0x4f8ea0`
+        // at `0x4fb03d`, `0x81c9c0` at `0x79ac08`).
         (
             "::combat_log::log_missile_misses",
             "::ui_notices::world_state_ui_timers",
+        ),
+        (
+            "::ui_notices::world_state_ui_timers",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::impact::route_swing_impacts",
+        ),
+        // The pre-animate's breath (`0x71fa90` at `0x73dadc`) reads the area this frame's world
+        // update located (`0x795d40` at `0x783381`), ahead of the keys.
+        (
+            "::terrain_stream::queries::update_current_area",
+            "::creature_anim::breath::classify_breath",
+        ),
+        // A unit's keys fire on this frame's room walk (`0x793270` at `0x79a30b`), whose views the
+        // world update's locate set.
+        (
+            "::wmo_portal::compute_wmo_pvs",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::creature_anim::breath::classify_breath",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::drive_nock_latch",
+        ),
+        // The trajectory update (`0x6fe7e0` at `0x4fabb2`) sends on the release keys the last
+        // frame's render fired: it runs ahead of this frame's.
+        (
+            "::vehicle::shot::send_trajectory_casts",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::breath::fire_breath",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::ranged_flex::flex_ranged_props",
         ),
         (
             "::area_trigger::check_area_triggers",
@@ -1391,10 +1443,6 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         (
             "::aura_visual::apply_aura_alpha",
             "::doodad_anim::mat_anim::tick_anim_materials",
-        ),
-        (
-            "::creature_anim::breath::classify_breath",
-            "::creature_anim::events::fire_anim_events",
         ),
         (
             "::entities::live_display::refresh_live_display",
