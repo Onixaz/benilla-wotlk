@@ -1498,3 +1498,19 @@ fn an_idle_cast_bars_first_set_value_of_zero_fires_nothing() {
         .unwrap();
     assert_eq!(fired, 0);
 }
+
+/// The init resets the cast bar to 0..0 and 0, then its colour to (0.7, 0, 1, 1) (`0x98f648`, `0x98f661`, `0x98f689`).
+#[test]
+fn an_idle_bound_plates_cast_bar_holds_the_resets_range_value_and_colour() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    let got = s
+        .eval::<Vec<f32>>(
+            r#"local _, bar = WorldFrame:GetChildren():GetChildren()
+            local lo, hi = bar:GetMinMaxValues()
+            local r, g, b, a = bar:GetStatusBarColor()
+            return { lo, hi, bar:GetValue(), r, g, b, a }"#,
+        )
+        .unwrap();
+    assert_eq!(got, vec![0.0, 0.0, 0.0, 0.7, 0.0, 1.0, 1.0]);
+}

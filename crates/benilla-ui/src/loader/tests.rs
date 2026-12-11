@@ -1058,6 +1058,43 @@ mod loader_tests {
         );
     }
 
+    /// A node's `defaultValue` loads only with that node's own `minValue` and `maxValue`
+    /// (`0x961f13`-`0x961f42` jump past it): a bar it skipped has never held a value, so its first
+    /// `SetValue(0)` fires `OnValueChanged`, where one that loaded it holds 0 and fires nothing.
+    #[test]
+    fn statusbar_default_value_needs_its_own_nodes_range() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <StatusBar name="RangeTemplate" virtual="true" minValue="0" maxValue="1"/>
+                <StatusBar name="DefaultTemplate" virtual="true" defaultValue="0"/>
+                <StatusBar name="InheritedRangeBar" inherits="RangeTemplate" defaultValue="0"/>
+                <StatusBar name="InheritedDefaultBar" inherits="DefaultTemplate" minValue="0" maxValue="1"/>
+                <StatusBar name="OwnRangeBar" inherits="RangeTemplate" minValue="0" maxValue="1" defaultValue="0"/>
+                <StatusBar name="FullBar" minValue="0" maxValue="1" defaultValue="0"/>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        let fired = |bar: &str| {
+            s.eval::<i64>(&format!(
+                r#"local n = 0
+                {bar}:SetScript("OnValueChanged", function() n = n + 1 end)
+                {bar}:SetValue(0)
+                return n"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(fired("InheritedRangeBar"), 1, "the range is the template's");
+        assert_eq!(
+            fired("InheritedDefaultBar"),
+            1,
+            "the template's node had no range"
+        );
+        assert_eq!(fired("OwnRangeBar"), 0, "its own node carries the range");
+        assert_eq!(fired("FullBar"), 0, "both range attributes");
+    }
+
     /// An anchorless `<Texture>` gets `SetAllPoints` after its XML load, so its `<Size>` goes
     /// unread: `StackSplitFrame.xml:10` authors 256×32 and draws 172×96.
     #[test]

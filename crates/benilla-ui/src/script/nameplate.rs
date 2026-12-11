@@ -212,7 +212,10 @@ struct PlateStep {
     cast: Option<Option<PlateCast>>,
 }
 
-/// The rest of one unit's step, in the bind's order with no model borrow held across a script. A bind runs the plate's initialise (`0x7256ee` -> `0x98f390`) on a plate that holds its new guid (`0x98f3a2`, `0x98f3c4`) and a whitened name (`0x98f3ca`, [`bind_and_drive`]) over its previous look: the bar's load (`0x98f47f` -> `0x990280`, the value at `0x990300`), the cast bar's reset to 0..0 and 0 (`0x98f648`, `0x98f661`), and only then the unit's look, from the name's text (`0x98f746`) to the raid mark (`0x98f778`); the show follows (`0x7256f9`), then the cast bar's feed (`0x725755`), all ahead of the next unit's plate.
+/// The cast bar's colour after the initialise's reset: a=1, r=0.7, g=0, b=1 (`0x98f663`-`0x98f686`).
+const RESET_CAST_COLOUR: [f32; 4] = [0.7, 0.0, 1.0, 1.0];
+
+/// The rest of one unit's step, in the bind's order with no model borrow held across a script. A bind runs the plate's initialise (`0x7256ee` -> `0x98f390`) on a plate that holds its new guid (`0x98f3a2`, `0x98f3c4`) and a whitened name (`0x98f3ca`, [`bind_and_drive`]) over its previous look: the bar's load (`0x98f47f` -> `0x990280`, the value at `0x990300`), the cast bar's reset to 0..0 and 0 (`0x98f648`, `0x98f661`) and to [`RESET_CAST_COLOUR`], and only then the unit's look, from the name's text (`0x98f746`) to the raid mark (`0x98f778`); the show follows (`0x7256f9`), then the cast bar's feed (`0x725755`), all ahead of the next unit's plate.
 fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
     fire_effects(lua, step.effects);
     if step.health {
@@ -222,6 +225,9 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
         super::statusbar::engine_load(lua, step.cast_bar, 0.0, 0.0, 0.0);
         let shown = {
             let mut model = crate::script::model_mut_of(lua);
+            // The reset's fill colour through the bar's colour setter (`0x98f689`, `0x98f69c`).
+            let fill = model.nameplates.plates[step.slot].cast_fill;
+            model.region_data.entry(fill).or_default().vertex_color = Some(RESET_CAST_COLOUR);
             Plate::drive(&mut model, step.slot, state);
             model.arena.set_shown(step.frame, true)
         };
