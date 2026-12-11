@@ -1980,17 +1980,36 @@ fn a_spent_timer_leaves_an_addons_name_colour() {
     assert_eq!(name_colour(&s, 0), Some([0.0, 0.0, 1.0, 1.0]));
 }
 
-/// The initialise zeroes the timer (`0x98f730`): a plate released red and bound to the next unit
-/// takes the white name at its first step, the hit's 5 s not yet run.
+/// The step converts the frame's seconds to ms by truncation (`0x98ea31`-`0x98ea3a`, `0x88b9c0`):
+/// 4999.6 ms leaves 1 ms, and a 0.4 ms frame takes none of it.
+#[test]
+fn the_step_truncates_the_frames_ms() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    s.nameplate_damage_feedback(wolf.key);
+    drive_at(&mut s, 4.9996, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), RED);
+    drive_at(&mut s, 5.0, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), RED);
+    drive_at(&mut s, 5.002, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), WHITE);
+}
+
+/// The initialise zeroes the timer (`0x98f730`): a plate released red under the cursor keeps its
+/// glow, and bound to the next unit its first step writes the name yellow for that glow
+/// (`0x98ea5e`); a leftover timer would hold the bind's white (`0x98f3ca`).
 #[test]
 fn a_bind_clears_the_damage_timer() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
     drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
     s.nameplate_damage_feedback(wolf.key);
+    pick(&mut s, ON_PLATE);
+    assert_eq!(name_colour(&s, 0), RED);
     drive_at(&mut s, 1.0, &[]);
     drive_at(&mut s, 1.5, &[plate("Bear", 30.0, 40.0)]);
-    assert_eq!(name_colour(&s, 0), WHITE);
+    assert_eq!(name_colour(&s, 0), YELLOW);
 }
 
 /// A unit holding no plate writes nothing (`0x715d66`).
