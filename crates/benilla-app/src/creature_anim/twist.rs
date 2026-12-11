@@ -1,7 +1,8 @@
 //! The strafe counter-twist: a strafe turns the root toward the slide while the aim holds, and
 //! SpineLow (KeyBoneID 4) turns back half the gap and Head (KeyBoneID 6) the rest, each capped at
 //! 45°, so a pure strafe's head lands on the aim. [`crate::player`] and [`crate::net::motion`]
-//! write [`BodyTwist::yaw_gap`].
+//! write [`BodyTwist::yaw_gap`]. A vehicle whose record has flag `0x200` then pitches SpineLow by its
+//! own pitch instead (`0x73e277`).
 
 use bevy::prelude::*;
 
@@ -71,6 +72,37 @@ fn armed_shares(gap: f32, mounted: bool) -> (f32, f32) {
     (if mounted { 0.0 } else { spine }, head)
 }
 
+/// The pitch a vehicle pitches its SpineLow by, `None` but for a record with flag `0x200`
+/// (`0x73dd2d`): the mover's aim for the active mover, else the pitch its last move reported (both
+/// the movement pitch `0x6e6fc0` reads).
+fn key_bone_pitch(
+    unit: Entity,
+    vehicles: &Query<(
+        &crate::vehicle::Vehicle,
+        Has<crate::net::ActiveMover>,
+        Option<&crate::net::RemoteMotion>,
+    )>,
+    tables: Option<&crate::vehicle::VehicleTables>,
+    aim: Option<&crate::vehicle::VehicleAim>,
+) -> Option<f32> {
+    let (vehicle, mover, remote) = vehicles.get(unit).ok()?;
+    let rec = tables?.vehicle(vehicle.id)?;
+    if !crate::vehicle::facing::pitches_key_bone(rec) {
+        return None;
+    }
+    Some(if mover {
+        aim.map_or(0.0, |a| a.pitch)
+    } else {
+        remote.map_or(0.0, |r| r.pitch)
+    })
+}
+
+/// SpineLow's pitch, a rotation by minus the pitch about the model's left axis (WoW `+Y`), composed
+/// outside the animated rotation as every procedural bone transform is (`0x73e2bd`).
+fn pitch_bone(pitch: f32) -> Quat {
+    Quat::from_axis_angle(benilla_assets::coords::wow_to_bevy([0.0, 1.0, 0.0]), -pitch)
+}
+
 /// Compose the twist onto the bone locals in [`benilla_world::rig_anim::PosePost`]: each channel
 /// yaws its subtree about world up through the bone's pivot, `local' = local · Quat(g⁻¹·Y, θ)`
 /// with `g` the bone's rotation up to the unit. The head runs after the spine, so it turns relative
@@ -83,6 +115,13 @@ pub(super) fn apply_body_twist(
     parents: Query<&ChildOf>,
     locals: Query<&Transform>,
     stores: Query<&crate::net::ObjectStore>,
+    vehicles: Query<(
+        &crate::vehicle::Vehicle,
+        Has<crate::net::ActiveMover>,
+        Option<&crate::net::RemoteMotion>,
+    )>,
+    tables: Option<Res<crate::vehicle::VehicleTables>>,
+    aim: Option<Res<crate::vehicle::VehicleAim>>,
 ) {
     // `WOW_NO_TWIST=1` stands the pass down and logs the gap it would have closed.
     if twist_off() {
@@ -101,8 +140,12 @@ pub(super) fn apply_body_twist(
             .get(unit)
             .is_ok_and(|s| s.0.unit_mount_display_id() != 0);
         let (spine, head) = armed_shares(twist.yaw_gap, mounted);
+        let pitch = key_bone_pitch(unit, &vehicles, tables.as_deref(), aim.as_deref());
         let twist = &mut *twist;
-        for (channel, angle) in [(&mut twist.spine, spine), (&mut twist.head, head)] {
+        for (channel, angle, pitch) in [
+            (&mut twist.spine, spine, pitch),
+            (&mut twist.head, head, None),
+        ] {
             let Some(ch) = channel else { continue };
             let bone = ch.bone as usize;
             let Some((cur, base, out)) = ({
@@ -110,7 +153,10 @@ pub(super) fn apply_body_twist(
                 rig.and_then(|rig| {
                     let cur = rig.locals.get(bone)?.rotation;
                     let base = if cur == ch.last_out { ch.base } else { cur };
-                    let out = if angle == 0.0 {
+                    let out = if let Some(pitch) = pitch {
+                        // The pitch replaces SpineLow's twist transform (`0x73e2ca`).
+                        (pitch_bone(pitch) * base).normalize()
+                    } else if angle == 0.0 {
                         base
                     } else {
                         // The bone's rotation: its own ancestor chain…
@@ -191,7 +237,19 @@ fn twist_off() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{armed_shares, twist_shares};
+    use super::{armed_shares, pitch_bone, twist_shares};
+
+    /// A pitch up lifts the model's forward axis: the rotation of minus the pitch about WoW `+Y`
+    /// turns WoW `+X` toward `+Z`.
+    #[test]
+    fn a_pitch_up_lifts_the_key_bone_forward_axis() {
+        use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+        let fwd = bevy_to_wow(pitch_bone(0.5) * wow_to_bevy([1.0, 0.0, 0.0]));
+        assert!((fwd[0] - 0.5f32.cos()).abs() < 1e-6);
+        assert!(fwd[1].abs() < 1e-6);
+        assert!((fwd[2] - 0.5f32.sin()).abs() < 1e-6, "{fwd:?}");
+        assert_eq!(pitch_bone(0.0), bevy::prelude::Quat::IDENTITY);
+    }
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
     /// The mount gate disarms SpineLow alone; the head keeps its share, off the aim.
