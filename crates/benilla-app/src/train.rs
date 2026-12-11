@@ -298,6 +298,8 @@ pub(crate) fn key_by_name(name: &str) -> Option<KeyCode> {
         // Free-fly is the dev chord (`Ctrl`+`Shift`) + `F` (`player.rs`); a held `Ctrl` is its ×5
         // speed boost (`camera.rs`).
         "F" => KeyCode::KeyF,
+        // TOGGLERUN's default.
+        "NumpadDivide" => KeyCode::NumpadDivide,
         "Ctrl" => KeyCode::ControlLeft,
         "Shift" => KeyCode::ShiftLeft,
         // The cost pill's toggle, dev chord + `P` (`perf::hud::toggle_hud`); it starts hidden.
