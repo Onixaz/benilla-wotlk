@@ -756,6 +756,39 @@ pub(super) fn feed_vehicle_camera(
         .ok()
         .map_or(own_tf.translation, |(t, _)| t.translation);
     memory.centre_last = Some(centre.map_or(mover_at, |(_, at)| at));
+    // The `vcam` trace (`WOW_MOVE_TRACE_TAGS=vcam`): the chain's centre and facing, each frame one is held.
+    if centre.is_some() && benilla_assets::trace::enabled_for("vcam") {
+        let at = centre.map_or(mover_at, |(_, at)| at);
+        let w = benilla_assets::coords::bevy_to_wow(at);
+        let m = benilla_assets::coords::bevy_to_wow(mover_at);
+        let o = benilla_assets::coords::bevy_to_wow(own_tf.translation);
+        let mover_yaw = movers
+            .single()
+            .ok()
+            .map_or(yaw_of(own_tf), |(t, _)| yaw_of(t));
+        benilla_assets::trace::line(
+            "vcam",
+            &format!(
+                "st={} links={} centre=[{:.2},{:.2},{:.2}] facing={} chase={} mover=[{:.2},{:.2},{:.2}] \
+                 own=[{:.2},{:.2},{:.2}] off={:.3} focus={}",
+                state.unwrap_or(0),
+                memory.cams.len(),
+                w[0],
+                w[1],
+                w[2],
+                stepped.as_ref().map_or("-".into(), |(s, ..)| format!("{:.3}", s.facing)),
+                chase.map_or("-".into(), |c| format!("{:.3}", c.facing(mover_yaw))),
+                m[0],
+                m[1],
+                m[2],
+                o[0],
+                o[1],
+                o[2],
+                at.distance(mover_at),
+                at != mover_at,
+            ),
+        );
+    }
     focus.0 = centre
         .filter(|&(_, at)| at != mover_at)
         .and_then(|(entity, feet)| {

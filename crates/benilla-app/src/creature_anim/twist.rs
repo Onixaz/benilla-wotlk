@@ -141,6 +141,10 @@ pub(super) fn apply_body_twist(
             .is_ok_and(|s| s.0.unit_mount_display_id() != 0);
         let (spine, head) = armed_shares(twist.yaw_gap, mounted);
         let pitch = key_bone_pitch(unit, &vehicles, tables.as_deref(), aim.as_deref());
+        // The `vpitch` trace (`WOW_MOVE_TRACE_TAGS=vpitch`): the pitch a 0x200 vehicle's SpineLow takes.
+        if let Some(p) = pitch.filter(|_| benilla_assets::trace::enabled_for("vpitch")) {
+            benilla_assets::trace::line("vpitch", &format!("unit={unit} pitch={p:+.3}"));
+        }
         let twist = &mut *twist;
         for (channel, angle, pitch) in [
             (&mut twist.spine, spine, pitch),
