@@ -628,8 +628,7 @@ pub(crate) fn latch_and_dispatch(
     // command runs both halves; a plain one's up leg is a no-op in the command runner. A
     // trackpad's fractional lines carry to whole notches.
     let wheel = wheel_lines(p.scroll.unit, p.scroll.delta.y);
-    // Over chrome only (`PointerOverUiPanel`): the wheel still zooms with the cursor on a
-    // nameplate, a mouse-enabled widget but not a panel.
+    // Over chrome only (`PointerOverUiPanel`).
     if wheel != 0.0 && !sup && !p.over_ui.0 {
         let steps = locals.notches.feed(wheel);
         let key = if steps > 0 {

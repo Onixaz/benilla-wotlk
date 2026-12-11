@@ -150,8 +150,9 @@ pub(crate) fn plate_shown(mode: &VPlateMode, s: &PlateSubject) -> bool {
 #[derive(Resource, Default)]
 pub(crate) struct VPlates(pub(crate) EntityHashSet);
 
-/// The unit whose plate the pointer is inside, from last frame's layout: the plate's OnEnter
-/// publishing the mouseover, since the world pick stands down over UI.
+/// The unit whose plate the world frame's focus pick holds (`0x4fa0f6`-`0x4fa11a`), the layer
+/// update's kind-2 hit, which takes the place of the world pick: written by
+/// [`crate::target::hover::pick_focus_frame_unit`] against the plates' last layout.
 #[derive(Resource, Default)]
 pub(crate) struct PlateHover(pub(crate) Option<Entity>);
 
@@ -474,7 +475,6 @@ pub(crate) struct PlateCasts<'w, 's> {
 pub(crate) struct PlateDrive<'w, 's> {
     mode: Res<'w, VPlateMode>,
     plates: ResMut<'w, VPlates>,
-    plate_hover: ResMut<'w, PlateHover>,
     world: PlateWorld<'w, 's>,
     names: Res<'w, NameCache>,
     net_commands: Res<'w, NetCommands>,
@@ -511,7 +511,6 @@ enum PlateStep {
 pub(crate) fn drive_vplates(
     world: &mut World,
     state: &mut bevy::ecs::system::SystemState<PlateDrive>,
-    mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
     // The frame's plates in seat order and the walk's units in its own, the buffers kept across
     // frames.
     (mut states, mut walk): (Local<Vec<PlateState>>, Local<Vec<PlateVisit>>),
@@ -520,20 +519,11 @@ pub(crate) fn drive_vplates(
     let mut script = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .map(benilla_ui::script::UiScript::share);
-    let looking = world
-        .get_resource::<crate::player::CameraControl>()
-        .is_some_and(crate::player::CameraControl::is_looking);
-    // The pending ground-target cast, for the plate's hit-test veto.
-    let ground_cast = world
-        .get_resource::<crate::spell::SpellTargeting>()
-        .is_some_and(|t| t.wants(crate::spell::targeting::TargetingWants::Location));
     states.clear();
     walk.clear();
     let step = gate_plates(
         state.get_mut(world),
         script.as_mut(),
-        (looking, ground_cast),
-        &mut mouse_told,
         (&mut states, &mut walk),
     );
     let Some(script) = script.as_mut() else {
@@ -582,19 +572,15 @@ fn refuse_all(
 }
 
 /// [`drive_vplates`]'s read: the gate over every unit into `walk`, in the walk's order, and each
-/// shown plate's seat and state into `states`, in seat order. It writes the VM's plate flags and
-/// runs no Lua.
+/// shown plate's seat and state into `states`, in seat order. It runs no Lua.
 fn gate_plates(
     p: PlateDrive,
     script: Option<&mut benilla_ui::script::UiScript>,
-    (looking, ground_cast): (bool, bool),
-    mouse_told: &mut crate::ui_script::VmMemo<Option<bool>>,
     (states, walk): (&mut Vec<PlateState>, &mut Vec<PlateVisit>),
 ) -> PlateStep {
     let PlateDrive {
         mode,
         mut plates,
-        mut plate_hover,
         world,
         names,
         net_commands,
@@ -605,7 +591,6 @@ fn gate_plates(
         threat,
     } = p;
     plates.0.clear();
-    plate_hover.0 = None;
     bucket.clear();
     // Every early return retires the plates first, or the widgets stay on screen; the reference
     // hides each live plate and returns it to the pool.
@@ -639,16 +624,6 @@ fn gate_plates(
     let basis = plate_basis(viewport);
     let gx = |v: f32| gx_px(v, basis);
     let window = world.window.single().ok();
-    // Plates stop taking the mouse in freelook, written on the edge per VM.
-    if *mouse_told.get(script) != Some(looking) {
-        *mouse_told.get(script) = Some(looking);
-        script.set_nameplate_mouse(!looking);
-    }
-    // While a ground-targeted spell is armed (the spell cursor's `flag & 0x60`), plates refuse the
-    // hit test (the `+0x3c` override) without clearing the mouse-enabled bit, so `IsMouseEnabled()`
-    // is unchanged.
-    script.set_nameplate_hit_test_veto(ground_cast);
-    let hovered_key = script.hovered_nameplate();
     let my_level = self_store.and_then(|s| s.0.unit_level()).unwrap_or(1);
     let has_target = world.selection.target.is_some();
 
@@ -770,13 +745,18 @@ fn gate_plates(
             &anchor_q.3,
             &anchor_q.4,
         );
-        let Some(screen) =
-            crate::ui_pass::project_overlay(cam, &cam_tf, anchor + Vec3::Y * PLATE_LIFT, viewport)
-        else {
+        let head = anchor + Vec3::Y * PLATE_LIFT;
+        let Some(screen) = crate::ui_pass::project_overlay(cam, &cam_tf, head, viewport) else {
             continue;
         };
+        // The focus pick's key, the projected point's view-space z (`0x715720` -> `0x4f6dc9`),
+        // stored at the bind (`0x7256fe`-`0x72571c`). Deviation: re-stored every frame, where
+        // 12340 re-stores it only when the plate moved past `[0x9e418c]` or the resort bit is set
+        // (`0x7257dc`-`0x725827`).
+        let depth = (head - cam_pose.translation).dot(*cam_pose.forward());
         cands.push((
             screen.distance_squared(sort_pt),
+            depth,
             screen,
             anchor,
             rank,
@@ -788,7 +768,7 @@ fn gate_plates(
         ));
     }
     cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, screen, anchor, rank, is_player, entity, guid, store, visit) in cands {
+    for (_, depth, screen, anchor, rank, is_player, entity, guid, store, visit) in cands {
         plates.0.insert(entity);
         let targeted = world.selection.target == Some(entity);
         // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
@@ -857,10 +837,9 @@ fn gate_plates(
             );
         }
         bucket.claim(plate);
-        let hover = hovered_key == Some(guid.0);
-        // The mouseover or the target lights the bar; `hover` joins directly so the brighten does
-        // not lag the yellow name by the frame the mouseover takes to publish.
-        let lit = hover || world.hovered.target == Some(entity) || targeted;
+        // The mouseover, which a focused plate is this frame (`0x4fa0ff`), or the target lights
+        // the bar.
+        let lit = world.hovered.target == Some(entity) || targeted;
         if trace {
             eprintln!(
                 "vplate-trace: viewport={viewport:?} screen=({:.2},{:.2}) plate=({:.1},{:.1})..({:.1},{:.1}) lit={lit}",
@@ -885,9 +864,6 @@ fn gate_plates(
         let cast = bar.view();
         let x_units = (plate.min.x + plate.max.x) * 0.5 / seam;
         let y_units = (viewport.y - plate.min.y) / seam;
-        if hovered_key == Some(guid.0) {
-            plate_hover.0 = Some(entity);
-        }
         let record = store
             .and_then(|s| s.0.object_entry())
             .and_then(|e| names.creature_record(e));
@@ -918,7 +894,7 @@ fn gate_plates(
             alpha,
             lit,
             target: targeted,
-            hovered: hover,
+            depth,
             cast,
             // The active player's status on this unit's list (`0x98eb13`).
             threat: threat

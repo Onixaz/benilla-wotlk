@@ -1,6 +1,7 @@
-//! The nameplate widgets: the reference's nameplate frame (`0x98f790`), an anonymous frame
-//! parented to the `WorldFrame` at strata WORLD, stepped to level 20 for the target's plate and 10
-//! for any other (`0x98ea16`-`0x98ea22`). 3.3.5a plate addons find it in
+//! The nameplate widgets: the reference's nameplate frame (`0x98f790`), an anonymous plain frame
+//! with its mouse disabled, parented to the `WorldFrame` at strata WORLD, stepped to level 20 for
+//! the target's plate and 10 for any other (`0x98ea16`-`0x98ea22`). The pointer never lands on one:
+//! the world frame's layer update picks the plate under it ([`UiScript::pick_nameplate_focus`]). 3.3.5a plate addons find it in
 //! `WorldFrame:GetChildren()` and read it positionally: eleven regions in the constructor's
 //! creation order, then two children, the health bar and the cast bar. Addons take plates over, so
 //! static properties are written once, anchors when the window changes and state when it moves.
@@ -109,10 +110,12 @@ pub struct PlateState {
     pub alpha: f32,
     /// Mouseover or target: the bar brightens.
     pub lit: bool,
-    /// The unit is the player's target: its plate steps to the higher level (`0x98e9ff`).
+    /// The unit is the player's target: its plate steps to the higher level (`0x98e9ff`), and the
+    /// focus pick passes over it (`0x72720e`-`0x727227`).
     pub target: bool,
-    /// The pointer is on the plate: the name goes yellow and the glow region shows.
-    pub hovered: bool,
+    /// The plate's depth, the view-space z of its projected point (`0x715720` -> `0x4f6dc9`): the
+    /// focus pick's key, where the smaller wins an overlap (`[plate+0x2e8]`, `0x727258`).
+    pub depth: f32,
     /// The cast bar as last pushed; `None` is the stop's bar, hidden over 0..0 at 0 (`0x715b40`).
     pub cast: Option<PlateCast>,
     /// The player's status on the unit's threat list as `0x7374c0` answers it, 0 off the list:
@@ -215,9 +218,11 @@ pub(crate) struct NamePlates {
     assigned: std::collections::HashMap<u64, usize>,
     /// Frame to pool slot, never removed: plates are never destroyed.
     by_frame: std::collections::HashMap<FrameHandle, usize>,
-    /// The hit-test veto. Not the mouse-enabled bit: it leaves `IsMouseEnabled()` true, where
-    /// freelook clears the bit.
-    hit_test_vetoed: bool,
+    /// The live plates' slots in the last walk's seat order, the list the focus pick walks
+    /// (`[0xadaa88]` through `[plate+0x2a0]`).
+    seat_order: Vec<usize>,
+    /// The focused plate's slot, `[0xca1204]`: the plate the pointer picked, its glow up.
+    focus: Option<usize>,
     geometry: Option<PlateGeometry>,
     /// The walk's count, which stamps each plate its walk visits.
     walk: u32,
@@ -226,18 +231,6 @@ pub(crate) struct NamePlates {
     /// The levels flag, bit `0x2` of `[0xca1208]` (`0x7153a0`): set, the walk rewrites every held
     /// plate's level seat (`0x72576e` -> `0x725778`).
     levels_due: bool,
-}
-
-impl NamePlates {
-    /// Whether `frame` is one of the pool's plates.
-    pub(crate) fn holds(&self, frame: FrameHandle) -> bool {
-        self.by_frame.contains_key(&frame)
-    }
-
-    /// Whether the veto refuses `frame`: only a plate, only while the veto stands.
-    pub(crate) fn vetoes(&self, frame: FrameHandle) -> bool {
-        self.hit_test_vetoed && self.by_frame.contains_key(&frame)
-    }
 }
 
 /// What one model write fires once its borrow ends: `OnShow`/`OnHide` for frames whose visibility
@@ -328,12 +321,17 @@ impl UiScript {
         };
         walk_plates(lua, Some((world, geometry)), walk, states);
         let mut model = crate::script::model_mut_of(lua);
-        // The seat pass (`0x725890`): each live plate's point (`0x725916`), in the list's order.
+        // The seat pass (`0x725890`): each live plate's point (`0x725916`), in the list's order,
+        // the order the focus pick walks.
+        let mut order = std::mem::take(&mut model.nameplates.seat_order);
+        order.clear();
         for state in states {
             if let Some(&slot) = model.nameplates.assigned.get(&state.key) {
                 Plate::seat(&mut model, slot, world, state.top_centre);
+                order.push(slot);
             }
         }
+        model.nameplates.seat_order = order;
         // A geometry change reaches retired plates too: addons still read them in the child list.
         if relayout {
             for i in 0..model.nameplates.plates.len() {
@@ -352,48 +350,81 @@ impl UiScript {
             || model.nameplates.plates.iter().any(|p| p.last.is_some())
     }
 
-    /// The unit whose plate is the hovered frame, the mouseover its OnEnter publishes; an addon
-    /// frame on a plate takes the hover from it.
-    pub fn hovered_nameplate(&self) -> Option<u64> {
-        let lua = self.lua();
-        let model = lua
-            .app_data_ref::<crate::script::ModelCell>()
-            .expect("model app_data");
-        let frame = model.mouseover?;
-        let slot = *model.nameplates.by_frame.get(&frame)?;
+    /// The focus pick (`0x7271d0`), from the world frame's layer update while it holds the mouse
+    /// focus (`0x4fa0ee`). With `input_held` (`[input+4] & 0x6000003`, `0x7271db`) it returns at
+    /// once and the old focus stands. Else it walks the live plates in seat order, passes over the
+    /// target's (`0x72720e`-`0x727227`), tests `point` in each plate's rect (`0x72722d`) and keeps a
+    /// later candidate only when the best's depth is strictly greater (`0x727258`-`0x72727b`): the
+    /// nearer plate wins, an equal depth keeps the earlier. A change runs the old plate's lose step
+    /// (`0x727298` -> `0x98e980`) and the new one's gain step (`0x7272a9` -> `0x98e910`). Answers
+    /// the focused plate's unit, the world frame's kind-2 hit (`0x4fa0ff`-`0x4fa11a`). The rects are
+    /// those the last layout resolved.
+    pub fn pick_nameplate_focus(
+        &mut self,
+        point: (f32, f32),
+        target: Option<u64>,
+        input_held: bool,
+    ) -> Option<u64> {
+        if input_held {
+            return self.nameplate_focus();
+        }
+        let (old, picked) = {
+            let model = self.model_ref();
+            let plates = &model.nameplates;
+            let mut best: Option<(usize, f32)> = None;
+            for &slot in &plates.seat_order {
+                let plate = &plates.plates[slot];
+                let Some(state) = plate.last.as_ref() else {
+                    continue;
+                };
+                if Some(state.key) == target {
+                    continue;
+                }
+                let inside = model
+                    .resolved
+                    .get(&plate.frame)
+                    .is_some_and(|r| super::pointer::point_in_rect(*r, point.0, point.1));
+                if inside && best.is_none_or(|(_, depth)| depth > state.depth) {
+                    best = Some((slot, state.depth));
+                }
+            }
+            (plates.focus, best.map(|(slot, _)| slot))
+        };
+        if old != picked {
+            let mut model = crate::script::model_mut_of(self.lua());
+            if let Some(slot) = old {
+                Plate::focus_look(&mut model, slot, false);
+            }
+            model.nameplates.focus = picked;
+            if let Some(slot) = picked {
+                Plate::focus_look(&mut model, slot, true);
+            }
+        }
+        self.nameplate_focus()
+    }
+
+    /// The focus clear (`0x715c40`), the layer update's leg while a spell is targeting that takes
+    /// terrain and no unit (`0x4fa0c8`-`0x4fa0e3`): the focused plate's lose step, then no focus.
+    pub fn clear_nameplate_focus(&mut self) {
+        let Some(slot) = self.model_ref().nameplates.focus else {
+            return;
+        };
+        let mut model = crate::script::model_mut_of(self.lua());
+        Plate::focus_look(&mut model, slot, false);
+        model.nameplates.focus = None;
+    }
+
+    /// The focused plate's unit (`0x715c30`), `None` with no plate focused.
+    pub fn nameplate_focus(&self) -> Option<u64> {
+        let model = self.model_ref();
+        let slot = model.nameplates.focus?;
         model.nameplates.plates.get(slot)?.key()
     }
 
-    /// The freelook toggle: entering camera freelook disables mouse input on every plate and
-    /// leaving re-enables it.
-    pub fn set_nameplate_mouse(&mut self, enabled: bool) {
-        let lua = self.lua();
-        let mut model = crate::script::model_mut_of(lua);
-        let frames: Vec<FrameHandle> = model.nameplates.plates.iter().map(|p| p.frame).collect();
-        for frame in frames {
-            model.arena.set_mouse_enabled(frame, enabled);
-        }
-        if enabled {
-            // Returning to normal mouse mode arms a hover repick (`0x512dd8`).
-            model.hover_repick = true;
-        }
-    }
-
-    /// The plate hit-test veto: while a ground-targeted spell is armed, clicks fall through plates
-    /// to the `WorldFrame`. The caller supplies the first two terms of the reference's three-term
-    /// test, spell targeting on and `flag & 0x60`; the third, a negated test of the same word
-    /// against `0x878e` whose meaning is unsettled, is not applied.
-    pub fn set_nameplate_hit_test_veto(&mut self, vetoed: bool) {
-        if self.model_ref().nameplates.hit_test_vetoed == vetoed {
-            return;
-        }
-        let quiet = self.visual_epoch();
-        let lua = self.lua();
-        let mut model = crate::script::model_mut_of(lua);
-        model.nameplates.hit_test_vetoed = vetoed;
-        // Ground-target reticle arming/clearing arms a hover repick (`0x80d8e5`).
-        model.hover_repick = true;
-        model.set_epoch(quiet);
+    /// The pointer's position as the last move walked it, in root units, y-up: the point the
+    /// world frame's layer update tests the plates at.
+    pub fn cursor_position(&self) -> (f32, f32) {
+        self.model_ref().cursor_pos
     }
 
     /// The render's plate step with every gate refusing (the master toggles off, the game UI
@@ -640,9 +671,10 @@ impl Plate {
     /// stays blank.
     fn create(model: &mut Model, world: FrameHandle, effects: &mut SyncEffects) -> Plate {
         // Anonymous, as the reference's name is zeroed: plate addons reject a named `WorldFrame`
-        // child. A `Button` that takes the mouse here; 12340's is a plain frame with its mouse
-        // event disabled (`0x98f7ad`, `0x98ffb9`) (#1770).
-        let frame = model.arena.create(FrameKind::Button, None, Some(world));
+        // child. A plain frame (`0x98f7ad`) with its mouse event disabled (`0x98ffb5`, `0x98ffb9`):
+        // the pointer passes through to the world frame, which picks the plate itself.
+        let frame = model.arena.create(FrameKind::Frame, None, Some(world));
+        model.arena.set_mouse_enabled(frame, false);
         // The plate constructor (`0x98f790`) marks it explicitly protected, so `WorldFrame` is too.
         model.protected_frames.insert(frame);
         let strata = model
@@ -654,13 +686,6 @@ impl Plate {
         // The parent's level plus one, as the frame constructor's parent set gives (`0x491234`).
         let level = model.arena.frame(world).map_or(0, |f| f.level) + 1;
         model.arena.set_frame_level(frame, level, true);
-        // Mouse-enabled from birth by the button constructor, and registered for both buttons on
-        // the up edge (`RegisterForClicks(0x500)`); the arena's Button default is the left alone.
-        if let Some(KindState::Button(bs)) = model.arena.frame_mut(frame).map(|f| &mut f.kind_state)
-        {
-            bs.click_mask = crate::widget::click_mask_of("LeftButtonUp")
-                | crate::widget::click_mask_of("RightButtonUp");
-        }
 
         // 1. The threat flash, BACKGROUND, its BLEND set ahead of its art; the texcoords are the
         // atlas's left 0..0.555 and its 0.53..0.6 band.
@@ -975,7 +1000,7 @@ impl Plate {
     ) -> (bool, Option<Option<PlateCast>>) {
         let p = &model.nameplates.plates[i];
         let frame = p.frame;
-        let (glow, name, raid, fill) = (p.glow, p.name, p.raid, p.fill);
+        let (name, raid, fill) = (p.name, p.raid, p.fill);
         // The kept state leaves its slot for the write and goes back below: no copy of it.
         let mut last = model.nameplates.plates[i].last.take();
 
@@ -1002,16 +1027,6 @@ impl Plate {
             model.region_data.entry(name).or_default().text = Some(state.name.clone());
             model.touch_measure(name);
             model.touch_layout_region(name);
-        }
-        if last.as_ref().is_none_or(|l| l.hovered != state.hovered) {
-            let c = if state.hovered {
-                [1.0, 1.0, 0.0, 1.0]
-            } else {
-                [1.0, 1.0, 1.0, 1.0]
-            };
-            model.region_data.entry(name).or_default().vertex_color = Some(c);
-            // The glow really shows, as addons read mouseover from it; it only paints nothing.
-            model.region_data.entry(glow).or_default().hidden = !state.hovered;
         }
 
         // A bind's write or the flag's, whatever the seat held: an addon's text goes too.
@@ -1222,6 +1237,31 @@ impl Plate {
         }
     }
 
+    /// The focus steps: the gain (`0x98e910`) shows the glow, turns the name yellow and enables the
+    /// HIGHLIGHT layer; the lose (`0x98e980`) hides the glow, turns the name white and disables the
+    /// layer. The name is written only while the damage timer `[plate+0x2f0]` is not above 0
+    /// (`0x98e929`, `0x98e999`); benilla has no damage timer yet, so it always is.
+    fn focus_look(model: &mut Model, i: usize, focused: bool) {
+        let p = &model.nameplates.plates[i];
+        let (frame, glow, name) = (p.frame, p.glow, p.name);
+        // The glow really shows, as addons read mouseover from it; it only paints nothing.
+        model.region_data.entry(glow).or_default().hidden = !focused;
+        let colour = if focused {
+            [1.0, 1.0, 0.0, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        model.region_data.entry(name).or_default().vertex_color = Some(colour);
+        if let Some(f) = model.arena.frame_mut(frame) {
+            let bit = 1u8 << DrawLayer::Highlight.index();
+            if focused {
+                f.disabled_layers &= !bit;
+            } else {
+                f.disabled_layers |= bit;
+            }
+        }
+    }
+
     /// The cast icon, shown and given the spell's art after the bar's show (`0x98f316`, `0x98f347`).
     fn cast_icon(model: &mut Model, i: usize, cast: &PlateCast) {
         let icon = model.nameplates.plates[i].cast_icon;
@@ -1233,10 +1273,14 @@ impl Plate {
     }
 
     /// Retire a plate: hide it, never destroy it, so it keeps its child-list index and comes back
-    /// as the same Lua object addons key their per-plate state by.
+    /// as the same Lua object addons key their per-plate state by. A focused plate drops the focus
+    /// with no lose step (`0x72584d`-`0x725855`), so its glow and highlight layer stay as they were.
     fn retire(model: &mut Model, i: usize, effects: &mut SyncEffects) {
         if model.nameplates.plates[i].last.is_none() {
             return;
+        }
+        if model.nameplates.focus == Some(i) {
+            model.nameplates.focus = None;
         }
         let frame = model.nameplates.plates[i].frame;
         effects
@@ -1254,6 +1298,19 @@ pub(crate) fn name_colour(lua: &mlua::Lua, slot: usize) -> Option<[f32; 4]> {
     let model = crate::script::model_mut_of(lua);
     let name = model.nameplates.plates.get(slot)?.name;
     model.region_data.get(&name)?.vertex_color
+}
+
+/// Whether the plate in pool slot `slot` draws its HIGHLIGHT layer.
+#[cfg(test)]
+pub(crate) fn highlight_enabled(lua: &mlua::Lua, slot: usize) -> bool {
+    let model = crate::script::model_mut_of(lua);
+    let Some(frame) = model.nameplates.plates.get(slot).map(|p| p.frame) else {
+        return false;
+    };
+    model
+        .arena
+        .frame(frame)
+        .is_some_and(|f| f.disabled_layers & (1 << DrawLayer::Highlight.index()) == 0)
 }
 
 /// The cast bar and the cast icon on the cast border (`0x98f217`-`0x98f2fa`): the bar's

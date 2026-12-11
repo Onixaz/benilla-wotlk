@@ -121,13 +121,6 @@ pub(super) fn is_world_handle(model: &Model, h: FrameHandle) -> bool {
         .is_some_and(|f| f.kind == crate::widget::FrameKind::WorldFrame)
 }
 
-/// Whether the world frame holds the mouse focus with `h` under the pointer: itself, or one of its
-/// nameplates, which the reference picks while the world frame holds the focus (`0x4fa094`). The
-/// plate still takes the walk and its hover scripts here, where the reference runs none (#1762).
-fn holds_world_focus(model: &Model, h: FrameHandle) -> bool {
-    is_world_handle(model, h) || model.nameplates.holds(h)
-}
-
 /// Whether `(x, y)` falls inside one of this frame's hyperlink spans, the engine half of the
 /// reference's per-span hyperlink-button children.
 fn link_span_hit(model: &Model, fh: FrameHandle, x: f32, y: f32) -> bool {
@@ -159,12 +152,11 @@ impl UiScript {
     }
 
     /// The world frame's layer update, its focus test (`0x4fa091`, `0x4fa094`): whether the world
-    /// frame holds the mouse focus now, itself or through one of its nameplates (`0x98ffb9`).
+    /// frame holds the mouse focus now. A nameplate never takes it, its mouse disabled
+    /// (`0x98ffb9`): the world frame picks the plate under the pointer itself.
     pub fn world_holds_mouse_focus(&self) -> bool {
         let model = self.model_ref();
-        model
-            .mouseover
-            .is_some_and(|h| holds_world_focus(&model, h))
+        model.mouseover.is_some_and(|h| is_world_handle(&model, h))
     }
 
     /// The world frame's layer update, its frame leg (`0x4fa147`-`0x4fa21d`): with the mouse
@@ -295,10 +287,6 @@ impl UiScript {
             // child that routes its scripts to the parent, so a chat window hits only over a link
             // and drags by its tab, not its body.
             (model.arena.is_mouse_enabled(fh) || link_span_hit(&model, fh, x, y))
-                // The nameplate's `+0x3c` veto, not its mouse-enabled bit: while a ground-targeted
-                // spell is armed a plate refuses the hit before its rect is tested, so the reticle
-                // is placed through it.
-                && !model.nameplates.vetoes(fh)
                 && model
                     .resolved
                     .get(&fh)
@@ -508,9 +496,9 @@ impl UiScript {
                             .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
                     })
                     .and_then(|_| model.arena.lookup("GameTooltip"));
-                // The focus leaving the world frame for a frame that is not its own plate.
-                let world_exit = old_handle.is_some_and(|h| holds_world_focus(&model, h))
-                    && !new_handle.is_some_and(|h| holds_world_focus(&model, h));
+                // The focus leaving the world frame.
+                let world_exit = old_handle.is_some_and(|h| is_world_handle(&model, h))
+                    && !new_handle.is_some_and(|h| is_world_handle(&model, h));
                 model.mouseover = new_handle;
                 // Re-link any button leaving or entering hover to its state's font object
                 // (`0x96fd00`/`0x96fca0` → `0x96f4a0`).

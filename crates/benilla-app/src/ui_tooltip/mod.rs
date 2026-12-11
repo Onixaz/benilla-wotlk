@@ -144,8 +144,8 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {
-        // Off the world frame no nameplate is picked (`0x4fa094` -> `0x4fa147`): last frame's plate
-        // hover, which the plate driver resets only in the render step (#1685), names nobody.
+        // Off the world frame there is no kind-2 hit (`0x4fa094` -> `0x4fa147`): the plate hover
+        // the last pass's pick left names nobody.
         if let Some(mut plate) = world.get_resource_mut::<crate::vplates::PlateHover>() {
             plate.0 = None;
         }

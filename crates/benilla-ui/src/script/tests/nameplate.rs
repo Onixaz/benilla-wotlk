@@ -59,25 +59,10 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
         alpha: 1.0,
         lit: false,
         target: false,
-        hovered: false,
+        depth: 10.0,
         cast: None,
         threat: 0,
     }
-}
-
-/// The plate clicks a fixture recorded, as `(unit, right, pointer)`: with no host lent a click's call is recorded.
-fn plate_clicks(s: &mut UiScript) -> Vec<(u64, bool, bool)> {
-    s.take_script_calls()
-        .into_iter()
-        .map(|call| match call {
-            crate::script::ScriptCall::PlateClick {
-                key,
-                right,
-                pointer,
-            } => (key, right, pointer),
-            other => panic!("not a plate click: {other:?}"),
-        })
-        .collect()
 }
 
 /// A walk that visits exactly the shown units, in the states' order.
@@ -112,6 +97,29 @@ fn passed(state: &PlateState, i: u32) -> PlateVisit {
 fn drive(s: &mut UiScript, states: &[PlateState]) {
     s.sync_nameplates(geometry(), &walk_of(states), states);
     s.resolve();
+}
+
+/// The plate's middle: it hangs 32 units below its top centre (500, 400).
+const ON_PLATE: (f32, f32) = (500.0, 384.0);
+
+/// The world frame's focus pick at `point` with no target and no input held.
+fn pick(s: &mut UiScript, point: (f32, f32)) -> Option<u64> {
+    s.pick_nameplate_focus(point, None, false)
+}
+
+/// Pool slot `slot`'s focus look: the glow shown, the name yellow, the HIGHLIGHT layer on.
+fn focus_look(s: &UiScript, slot: usize) -> (bool, bool, bool) {
+    let lua = s.lua();
+    let glow = s
+        .eval::<bool>(&format!(
+            "local p = select({}, WorldFrame:GetChildren()) \
+             return (select(6, p:GetRegions())):IsShown() == 1",
+            slot + 1
+        ))
+        .unwrap();
+    let yellow = crate::script::nameplate::name_colour(lua, slot) == Some([1.0, 1.0, 0.0, 1.0]);
+    let layer = crate::script::nameplate::highlight_enabled(lua, slot);
+    (glow, yellow, layer)
 }
 
 /// pfUI and ShaguTweaks walk only the children past a count they never reset, so the list must not
@@ -970,8 +978,8 @@ fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
     let mut s = vm();
     let mut wolf = plate("Wolf", 20.0, 40.0);
     wolf.raid_icon = Some(7);
-    wolf.hovered = true;
     drive(&mut s, &[wolf]);
+    pick(&mut s, ON_PLATE);
     let name_colour = s
         .lua()
         .create_function(|lua, ()| {
@@ -1394,9 +1402,9 @@ fn a_hovered_plate_emits_no_glow_quad() {
     use crate::script::QuadContent;
     let mut s = vm();
     let mut p = plate("Wolf", 30.0, 40.0);
-    p.hovered = true;
     p.lit = true;
     drive(&mut s, &[p]);
+    pick(&mut s, ON_PLATE);
 
     assert!(s
         .eval::<bool>(
@@ -1485,9 +1493,8 @@ fn the_plates_texts_carry_the_world_seat_and_its_textures_do_not() {
 fn an_addon_that_retextures_the_glow_gets_its_art_painted() {
     use crate::script::QuadContent;
     let mut s = vm();
-    let mut p = plate("Wolf", 30.0, 40.0);
-    p.hovered = true;
-    drive(&mut s, &[p]);
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    pick(&mut s, ON_PLATE);
     s.run(
         r#"local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions()
            glow:SetTexture("Interface\\AddOns\\pfUI\\img\\glow")"#,
@@ -1516,9 +1523,7 @@ fn the_glow_region_is_the_mouseover_signal() {
             "local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions() return glow:IsShown() == nil"
         )
         .unwrap());
-    let mut hovered = plate("Wolf", 30.0, 40.0);
-    hovered.hovered = true;
-    drive(&mut s, &[hovered]);
+    pick(&mut s, ON_PLATE);
     assert!(s
         .eval::<bool>(
             "local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions() return glow:IsShown() == 1"
@@ -1712,156 +1717,168 @@ fn an_addon_frame_under_the_worldframe_is_not_a_plate() {
     );
 }
 
-/// A plate is a mouse-enabled `Button` (the button's constructor writes `[+0xcc] = 0x4`), so
-/// hovering it takes the mouse focus from the world; the widget layer then names the plate's unit,
-/// as the reference plate's `OnEnter` publishes it.
+/// 12340's plate is a plain frame (`0x98f7ad`) with its mouse event disabled (`0x98ffb5`,
+/// `0x98ffb9`): no Button methods, no click, no mouse.
 #[test]
-fn hovering_a_plate_names_its_unit() {
-    let mut s = vm();
-    let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
-    drive(&mut s, &[wolf]);
-
-    assert_eq!(s.hovered_nameplate(), None, "nothing hovered yet");
-    // The plate hangs 32 units below its top centre (500, 400), so this is its middle.
-    s.mouse_move(500.0, 384.0);
-    assert_eq!(s.hovered_nameplate(), Some(key));
-    // Off the plate the WorldFrame takes the focus again.
-    s.mouse_move(50.0, 50.0);
-    assert_eq!(s.hovered_nameplate(), None);
-}
-
-/// A click on a plate is its unit's left click, made on the up edge (`0x4f78be`, `0x4f78db`).
-#[test]
-fn a_completed_click_on_a_plate_reaches_the_app() {
-    let mut s = vm();
-    let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
-    drive(&mut s, &[wolf]);
-    s.mouse_move(500.0, 384.0);
-
-    s.mouse_button(500.0, 384.0, "LeftButton", true);
-    assert!(
-        plate_clicks(&mut s).is_empty(),
-        "a press is not a click: the plate fires on the UP edge only"
-    );
-    s.mouse_button(500.0, 384.0, "LeftButton", false);
-    assert_eq!(plate_clicks(&mut s), vec![(key, false, true)]);
-}
-
-/// The right button's up edge is the unit's right click (`0x4f78ea`): the left selects, the right
-/// selects and interacts.
-#[test]
-fn a_physical_right_click_on_a_plate_reaches_the_app() {
-    let mut s = vm();
-    let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
-    drive(&mut s, &[wolf]);
-    s.mouse_move(500.0, 384.0);
-
-    s.mouse_button(500.0, 384.0, "RightButton", true);
-    assert!(plate_clicks(&mut s).is_empty(), "the up edge only");
-    s.mouse_button(500.0, 384.0, "RightButton", false);
-    assert_eq!(plate_clicks(&mut s), vec![(key, true, true)]);
-}
-
-#[test]
-fn a_middle_click_on_a_plate_fires_nothing() {
+fn a_plate_is_a_plain_frame_with_its_mouse_off() {
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
-    s.mouse_move(500.0, 384.0);
-    s.mouse_button(500.0, 384.0, "MiddleButton", true);
-    s.mouse_button(500.0, 384.0, "MiddleButton", false);
-    assert!(
-        plate_clicks(&mut s).is_empty(),
-        "the left and the right button on the up edge and nothing else"
-    );
+    assert!(s
+        .eval::<bool>(
+            r#"local p = WorldFrame:GetChildren()
+               return p:GetObjectType() == "Frame" and not p:IsObjectType("Button")
+                  and p.Click == nil and not p:IsMouseEnabled()"#
+        )
+        .unwrap());
+    assert!(s
+        .eval::<bool>(
+            r#"local p = WorldFrame:GetChildren()
+               return not pcall(p.SetScript, p, "OnClick", function() end)"#
+        )
+        .unwrap());
 }
 
-/// A scripted `plate:Click` goes through the button's one click slot marked as not the pointer's,
-/// so the host keeps its right click inert. This pins benilla's interim plate, not 12340: its plate
-/// is a plain frame with no click of its own (`0x98f7ad`, `0x98ffb9`), and the only plate click is
-/// the world frame's button-up (`0x5fa68d` -> `0x4f7880`, `0x4f78be`) (#1770).
+/// The pointer passes through a plate to the world frame (`0x98ffb9`): crossing onto and off one
+/// runs no `OnEnter` or `OnLeave` and the focus stays the world frame; a pointer click over it is
+/// no plate click. Leaving it for another frame is the world frame's `OnLeave`.
 #[test]
-fn a_scripted_click_is_marked_as_not_the_pointers() {
+fn the_pointer_passes_through_a_plate_to_the_world_frame() {
     let mut s = vm();
-    let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
-    drive(&mut s, &[wolf]);
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
     s.run(
-        r#"local plate = WorldFrame:GetChildren()
-           plate:Click("RightButton")
-           plate:Click()"#,
+        r#"Seen = {}
+           WorldFrame:SetScript("OnEnter", function() Seen[#Seen + 1] = "enter" end)
+           WorldFrame:SetScript("OnLeave", function() Seen[#Seen + 1] = "leave" end)
+           local p = WorldFrame:GetChildren()
+           p:SetScript("OnEnter", function() Seen[#Seen + 1] = "plate enter" end)
+           p:SetScript("OnLeave", function() Seen[#Seen + 1] = "plate leave" end)
+           local f = CreateFrame("Button", "Chrome", UIParent)
+           f:SetWidth(20) f:SetHeight(20) f:SetPoint("BOTTOMLEFT", 0, 0)"#,
     )
     .unwrap();
+    s.resolve();
+    s.mouse_move(800.0, 600.0);
+    s.run("Seen = {}").unwrap();
+    s.mouse_move(ON_PLATE.0, ON_PLATE.1);
+    s.mouse_move(800.0, 600.0);
+    s.mouse_move(ON_PLATE.0, ON_PLATE.1);
     assert_eq!(
-        plate_clicks(&mut s),
-        vec![(key, true, false), (key, false, false)]
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        ""
+    );
+    assert!(s
+        .eval::<bool>("return GetMouseFocus() == WorldFrame")
+        .unwrap());
+    s.mouse_button(ON_PLATE.0, ON_PLATE.1, "LeftButton", true);
+    s.mouse_button(ON_PLATE.0, ON_PLATE.1, "LeftButton", false);
+    assert!(s.take_script_calls().is_empty(), "no plate click");
+    s.mouse_move(10.0, 10.0);
+    assert_eq!(
+        s.eval::<String>("return table.concat(Seen, ',')").unwrap(),
+        "leave"
     );
 }
 
-/// Entering mouselook turns the mouse off on every plate and leaving turns it back on, for a turn
-/// begun on the world that drags across a plate; a press on a plate never reaches mouselook.
+/// The pick (`0x7271d0`) focuses the plate under the point and answers its unit; off every plate
+/// the focus clears. The gain (`0x98e910`) shows the glow, turns the name yellow and enables the
+/// HIGHLIGHT layer; the lose (`0x98e980`) undoes all three.
 #[test]
-fn freelook_hands_the_mouse_back() {
+fn the_pick_focuses_the_plate_under_the_point() {
     let mut s = vm();
-    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
-    s.mouse_move(500.0, 384.0);
-    assert!(s.hovered_nameplate().is_some());
-
-    s.set_nameplate_mouse(false);
-    s.mouse_move(500.0, 384.1);
-    assert_eq!(
-        s.hovered_nameplate(),
-        None,
-        "a plate must not hold the pointer while the camera does"
-    );
-
-    s.set_nameplate_mouse(true);
-    s.mouse_move(500.0, 384.0);
-    assert!(
-        s.hovered_nameplate().is_some(),
-        "and it takes it back on leave"
-    );
+    let wolf = plate("Wolf", 30.0, 40.0);
+    let key = wolf.key;
+    drive(&mut s, &[wolf]);
+    assert_eq!(s.nameplate_focus(), None);
+    assert_eq!(pick(&mut s, ON_PLATE), Some(key));
+    assert_eq!(s.nameplate_focus(), Some(key));
+    assert_eq!(focus_look(&s, 0), (true, true, true));
+    assert_eq!(pick(&mut s, (50.0, 50.0)), None);
+    assert_eq!(s.nameplate_focus(), None);
+    assert_eq!(focus_look(&s, 0), (false, false, false));
 }
 
-/// The plate's `+0x3c` hit test refuses the point while a ground-targeted spell is armed, so it
-/// falls through to the `WorldFrame`. It never touches `[+0xcc]`: `IsMouseEnabled` stays true,
-/// unlike under mouselook.
+/// Any of `[input+4] & 0x6000003` returns at once (`0x7271db`): the old focus stands, on or off a
+/// plate.
 #[test]
-fn a_ground_target_veto_refuses_the_hit_without_disabling_the_mouse() {
+fn held_input_keeps_the_old_focus() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    let key = wolf.key;
+    drive(&mut s, &[wolf]);
+    assert_eq!(s.pick_nameplate_focus(ON_PLATE, None, true), None);
+    pick(&mut s, ON_PLATE);
+    assert_eq!(s.pick_nameplate_focus((50.0, 50.0), None, true), Some(key));
+    assert_eq!(focus_look(&s, 0), (true, true, true));
+}
+
+/// The pick passes over the target's plate (`0x72720e`-`0x727227`).
+#[test]
+fn the_targets_plate_is_never_picked() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    let key = wolf.key;
+    drive(&mut s, &[wolf]);
+    assert_eq!(s.pick_nameplate_focus(ON_PLATE, Some(key), false), None);
+    // Never gained: the constructor's hidden glow, the bind's white name, the layer still on.
+    assert_eq!(focus_look(&s, 0), (false, false, true));
+}
+
+/// Among overlapping plates the smaller depth wins, whatever the seat order: a candidate replaces
+/// the best only when the best's key is strictly greater (`0x727258`-`0x72727b`).
+#[test]
+fn the_nearer_of_overlapping_plates_wins() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    let mut bear = plate("Bear", 30.0, 40.0);
+    wolf.depth = 12.0;
+    bear.depth = 5.0;
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    assert_eq!(pick(&mut s, ON_PLATE), Some(bear.key));
+    (wolf.depth, bear.depth) = (5.0, 12.0);
+    drive(&mut s, &[bear.clone(), wolf.clone()]);
+    assert_eq!(pick(&mut s, ON_PLATE), Some(wolf.key));
+    // The change ran the lose on the old plate and the gain on the new.
+    assert_eq!(focus_look(&s, 1), (false, false, false));
+    assert_eq!(focus_look(&s, 0), (true, true, true));
+}
+
+/// An equal depth keeps the plate earlier in seat order (`test ah,0x41` at `0x727278`).
+#[test]
+fn an_equal_depth_keeps_the_earlier_plate() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    let bear = plate("Bear", 30.0, 40.0);
+    drive(&mut s, &[wolf.clone(), bear.clone()]);
+    assert_eq!(pick(&mut s, ON_PLATE), Some(wolf.key));
+    drive(&mut s, &[bear.clone(), wolf.clone()]);
+    pick(&mut s, (50.0, 50.0));
+    assert_eq!(pick(&mut s, ON_PLATE), Some(bear.key));
+}
+
+/// The terrain-only spell's clear (`0x715c40`) runs the focused plate's lose step.
+#[test]
+fn the_terrain_spell_clear_runs_the_lose_step() {
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
-    s.mouse_move(500.0, 384.0);
-    assert!(s.hovered_nameplate().is_some(), "the plate takes the mouse");
+    pick(&mut s, ON_PLATE);
+    s.clear_nameplate_focus();
+    assert_eq!(s.nameplate_focus(), None);
+    assert_eq!(focus_look(&s, 0), (false, false, false));
+}
 
-    s.set_nameplate_hit_test_veto(true);
-    s.mouse_move(500.0, 384.1);
-    assert_eq!(
-        s.hovered_nameplate(),
-        None,
-        "the reticle must be placeable through a plate"
-    );
-    // The press falls through too, so the WorldFrame takes the ground cast.
-    s.mouse_button(500.0, 384.1, "LeftButton", true);
-    s.mouse_button(500.0, 384.1, "LeftButton", false);
-    assert!(
-        plate_clicks(&mut s).is_empty(),
-        "a vetoed plate takes no click either"
-    );
-    assert_eq!(
-        s.eval::<i64>("local p = WorldFrame:GetChildren() return p:IsMouseEnabled()")
-            .unwrap(),
-        1,
-        "the veto refuses the hit test, it does not disable the mouse"
-    );
-
-    s.set_nameplate_hit_test_veto(false);
-    s.mouse_move(500.0, 384.0);
-    assert!(
-        s.hovered_nameplate().is_some(),
-        "and the plate takes it back when the cast is gone"
-    );
+/// A release zeroes the focus with no lose step (`0x72584d`-`0x725855`): the pooled plate keeps its
+/// glow, its HIGHLIGHT layer and its yellow name until the bind whitens the name (`0x98f3ca`).
+#[test]
+fn a_release_drops_the_focus_with_no_lose_step() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    pick(&mut s, ON_PLATE);
+    s.release_nameplate(wolf.key);
+    assert_eq!(s.nameplate_focus(), None);
+    assert_eq!(focus_look(&s, 0), (true, true, true));
+    drive(&mut s, &[plate("Bear", 30.0, 40.0)]);
+    assert_eq!(focus_look(&s, 0), (true, false, true));
 }
 
 /// The plate's init sets the cast bar's range and then its value 0 (`0x98f648`, `0x98f661`): a

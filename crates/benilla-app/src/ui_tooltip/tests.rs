@@ -1353,13 +1353,13 @@ fn world_plate_up(app: &mut App) -> bool {
         .expect("a VM")
 }
 
-/// A nameplate is picked while the world frame holds the mouse focus (`0x4fa094`, `0x4fa0ee`), so
-/// the pointer moving from the world onto a plate runs no exit, and from the plate onto a frame
-/// runs the world frame's (`0x494704` -> `0x4f5c4d`). Off the world frame no plate is picked
-/// (`0x4fa094` -> `0x4fa147`) and a frame naming no unit runs no track (`0x4fa270`): the plate's
-/// unit is not published again and `UPDATE_MOUSEOVER_UNIT` (`0x51f8c6`) does not fire. The layer
-/// update's focus test (`0x4fa091`, `0x4fa094`) reads the world frame as the focus on the plate,
-/// so the terrain track is reached there (`0x4fa283`), and not on the frame.
+/// A nameplate is picked while the world frame holds the mouse focus (`0x4fa094`, `0x4fa0ee`): the
+/// plate takes no mouse (`0x98ffb9`), so the pointer moving from the world onto a plate runs no
+/// exit, and from the plate onto a frame runs the world frame's (`0x494704` -> `0x4f5c4d`). Off
+/// the world frame no plate is picked (`0x4fa094` -> `0x4fa147`), so the plate focus
+/// (`[0xca1204]`) stands with no kind-2 hit, and a frame naming no unit runs no track
+/// (`0x4fa270`): the plate's unit is not published again and `UPDATE_MOUSEOVER_UNIT`
+/// (`0x51f8c6`) does not fire.
 #[test]
 fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
     use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
@@ -1418,17 +1418,18 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
                 alpha: 1.0,
                 lit: false,
                 target: false,
-                hovered: false,
+                depth: 10.0,
                 cast: None,
                 threat: 0,
             }],
         );
     })
     .expect("a VM");
-    let on_plate = |app: &mut App| {
-        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.hovered_nameplate())
+    let plate_focus = |app: &mut App| {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
             .expect("a VM")
     };
+    let plate_hover = |app: &mut App| app.world().resource::<crate::vplates::PlateHover>().0;
     walk_to(&mut app, 800.0, 600.0);
     assert!(world_focus(&mut app), "on the world");
     hover_unit(&mut app, pal, PAL);
@@ -1436,22 +1437,31 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
 
     // World -> plate: the world frame still holds the focus, so no exit's track runs.
     walk_to(&mut app, 500.0, 384.0);
-    assert_eq!(on_plate(&mut app), Some(PAL), "the pointer is on the plate");
     assert!(
         world_focus(&mut app),
-        "a plate is the world frame's (0x4fa094)"
+        "the plate takes no mouse: the world frame holds the focus (0x4fa094)"
+    );
+    assert_eq!(
+        plate_focus(&mut app),
+        Some(PAL),
+        "the pick focused the plate"
+    );
+    assert_eq!(
+        plate_hover(&mut app),
+        Some(pal),
+        "the kind-2 hit (0x4fa0ff)"
     );
     assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), Some(1));
     assert!(world_plate_up(&mut app), "no exit: the plate stands");
-    // The plate driver's hover, as its last layout left it.
-    app.world_mut()
-        .resource_mut::<crate::vplates::PlateHover>()
-        .0 = Some(pal);
 
     // Plate -> frame: the world frame's exit.
     walk_to(&mut app, 10.0, 10.0);
-    assert_eq!(on_plate(&mut app), None);
     assert!(!world_focus(&mut app), "the frame holds it (0x4fa147)");
+    assert_eq!(
+        plate_focus(&mut app),
+        Some(PAL),
+        "no pick runs off the world frame, so the plate focus stands"
+    );
     assert_eq!(
         eval(&mut app, "return Entered"),
         Some(0),
