@@ -225,7 +225,7 @@ impl BubbleQueue {
     }
 }
 
-/// One live bubble: the bubble frame and the unit's handle to it (unit `+0xe64`).
+/// One live bubble: the bubble frame and the unit's handle to it (`+0xc3c`, set at `0x7200fb`).
 struct Bubble {
     /// The [`sanitize`]d display text.
     text: String,
@@ -245,7 +245,8 @@ struct Bubble {
 #[derive(Resource, Default)]
 struct Bubbles(HashMap<u64, Bubble>);
 
-/// Units with a live bubble this frame, whose overhead name is suppressed (`+0xe64` ≠ 0).
+/// Units with a live bubble this frame, whose overhead name is suppressed (`+0xc3c` ≠ 0,
+/// `0x729d00`).
 #[derive(Resource, Default)]
 pub(crate) struct BubblesActive(pub(crate) EntityHashSet);
 
@@ -407,7 +408,7 @@ fn drive_bubbles(
                 (b.alpha - step).max(0.0)
             };
         }
-        // The name stays suppressed while the bubble exists, faded or not (`+0xe64` ≠ 0).
+        // The name stays suppressed while the bubble exists, faded or not (`+0xc3c` ≠ 0).
         active.0.insert(entity);
         if b.alpha <= 0.0 {
             continue;
