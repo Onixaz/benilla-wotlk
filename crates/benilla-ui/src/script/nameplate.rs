@@ -109,6 +109,9 @@ pub struct PlateState {
     pub hovered: bool,
     /// The cast bar as last pushed; `None` is the stop's bar, hidden over 0..0 at 0 (`0x715b40`).
     pub cast: Option<PlateCast>,
+    /// The player's status on the unit's threat list as `0x7374c0` answers it, 0 off the list:
+    /// past 1, with the threat warning on, the flash shows in its colour (`0x98e9f0`).
+    pub threat: u8,
 }
 
 /// The plate cast bar as the frame draws it this frame.
@@ -258,7 +261,11 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
     // The flash's first write is the per-frame step's (`0x98e9f0`), after the show and the cast
     // feed, so the bind's cast-bar scripts still read the constructor's or last unit's flash.
     if step.fresh {
-        Plate::step_flash(&mut crate::script::model_mut_of(lua), step.slot);
+        Plate::step_flash(
+            &mut crate::script::model_mut_of(lua),
+            step.slot,
+            state.threat,
+        );
     }
 }
 
@@ -558,7 +565,7 @@ fn bind_and_drive(
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
     } else {
         (step.health, step.cast) = Plate::drive(model, slot, state);
-        Plate::step_flash(model, slot);
+        Plate::step_flash(model, slot, state.threat);
     }
     step
 }
@@ -1103,11 +1110,18 @@ impl Plate {
         }
     }
 
-    /// The per-frame step's threat flash write (`0x98e9f0`) with no threat fed: hidden once the
-    /// plate is up, so a bind's `OnShow` reads the flash the plate last held.
-    fn step_flash(model: &mut Model, i: usize) {
+    /// The per-frame step's threat flash write (`0x98e9f0`), every step once the plate is up, so a
+    /// bind's `OnShow` reads the flash the plate last held: a status past 1 with the warning flag
+    /// (`[0xbd08c0]`) on sets the status's colour and shows (`0x98eb23`-`0x98eb44`), anything
+    /// else hides (`0x98eb58`).
+    fn step_flash(model: &mut Model, i: usize, status: u8) {
         let flash = model.nameplates.plates[i].flash;
-        model.region_data.entry(flash).or_default().hidden = true;
+        let shown = status > 1 && super::instance::threat_warning_enabled(model);
+        let data = model.region_data.entry(flash).or_default();
+        data.hidden = !shown;
+        if shown {
+            data.vertex_color = Some(super::threat::threat_status_color(status));
+        }
     }
 
     /// The cast icon, shown and given the spell's art after the bar's show (`0x98f316`, `0x98f347`).

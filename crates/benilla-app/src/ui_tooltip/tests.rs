@@ -1419,6 +1419,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
                 lit: false,
                 hovered: false,
                 cast: None,
+                threat: 0,
             }],
         );
     })

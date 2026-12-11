@@ -428,6 +428,8 @@ pub(crate) struct PlateDrive<'w, 's> {
     bucket: Local<'s, crate::smart_rect::SmartBucket>,
     group: Res<'w, crate::ui_party::GroupState>,
     casts: PlateCasts<'w, 's>,
+    // The held threat lists, for the flash; absent in a run without the threat plugin.
+    threat: Option<Res<'w, crate::ui_threat::Threat>>,
 }
 
 /// What the gate leaves the widget layer to do.
@@ -537,6 +539,7 @@ fn gate_plates(
         mut bucket,
         group,
         mut casts,
+        threat,
     } = p;
     plates.0.clear();
     plate_hover.0 = None;
@@ -861,6 +864,10 @@ fn gate_plates(
             lit,
             hovered: hover,
             cast,
+            // The active player's status on this unit's list (`0x98eb13`).
+            threat: threat
+                .as_deref()
+                .map_or(0, |t| t.status(guid.0, self_guid.0)),
         });
     }
     // A plate gone takes its cast bar with it, as the reference's plate does.

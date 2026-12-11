@@ -30,9 +30,8 @@ const SKILL_RAMP: [[f32; 4]; 5] = [
 ];
 /// `0xffffd200`, the unit name's colour until FrameXML recolours it by reaction.
 const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
-/// The threat line's mark and its tints by status (`0xad2d70`), as RGB.
+/// The threat line's mark, tinted by status.
 const THREAT_MARK: &str = "Interface\\RaidFrame\\UI-RaidFrame-Threat";
-const THREAT_STATUS_COLORS: [u32; 5] = [0xffffff, 0xb0b0b0, 0xffff77, 0xff9900, 0xff0000];
 
 /// A GameObject tooltip line's colour, as the tooltip's object setter (`0x626720`) picks it; the
 /// app picks the tint for each line.
@@ -236,14 +235,12 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
                 None,
                 false,
             )?;
-            let rgb = THREAT_STATUS_COLORS[usize::from(status)];
-            let channel = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
             add_texture(
                 lua,
                 this,
                 Some(THREAT_MARK.to_string()),
                 None,
-                [channel(16), channel(8), channel(0), 1.0],
+                super::threat::threat_status_color(status),
             )?;
         }
     }

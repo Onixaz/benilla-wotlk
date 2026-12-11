@@ -1790,6 +1790,7 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
             lit: false,
             hovered: false,
             cast: None,
+            threat: 0,
         };
         let walk = [PlateVisit {
             key: guid,

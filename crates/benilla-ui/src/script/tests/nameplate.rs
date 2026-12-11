@@ -60,6 +60,7 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
         lit: false,
         hovered: false,
         cast: None,
+        threat: 0,
     }
 }
 
@@ -295,6 +296,86 @@ fn a_rebound_plates_onshow_reads_the_flash_it_last_held() {
     assert!(s
         .eval::<bool>("return WorldFrame:GetChildren():GetRegions():IsShown() == nil")
         .unwrap());
+}
+
+/// The flash shown and its vertex colour as the first plate holds them.
+fn flash(s: &mut UiScript) -> (bool, [f64; 4]) {
+    let (shown, r, g, b, a) = s
+        .eval::<(bool, f64, f64, f64, f64)>(
+            "local f = WorldFrame:GetChildren():GetRegions()
+             local r, g, b, a = f:GetVertexColor()
+             return f:IsShown() == 1, r, g, b, a",
+        )
+        .unwrap();
+    (shown, [r, g, b, a])
+}
+
+/// The per-frame step's flash (`0x98e9f0`): a status past 1 with the warning flag on shows in the
+/// status's colour from `0xad2d70` (`0x98eb23`-`0x98eb44`), the colour `GetThreatStatusColor`
+/// gives one less; a status of 0 or 1, or the flag off, hides (`0x98eb58`).
+#[test]
+fn the_flash_shows_the_players_threat_status_while_the_warning_is_on() {
+    let mut s = vm();
+    s.register_cvars([("threatWarning", "3")]);
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    for status in [0, 1] {
+        wolf.threat = status;
+        drive(&mut s, std::slice::from_ref(&wolf));
+        assert!(!flash(&mut s).0, "status {status}");
+    }
+    for status in 2..=4u8 {
+        wolf.threat = status;
+        drive(&mut s, std::slice::from_ref(&wolf));
+        let (r, g, b) = s
+            .eval::<(f64, f64, f64)>(&format!("return GetThreatStatusColor({})", status - 1))
+            .unwrap();
+        let (shown, colour) = flash(&mut s);
+        assert!(shown, "status {status}");
+        for (got, want) in colour.into_iter().zip([r, g, b, 1.0]) {
+            assert!((got - want).abs() < 1e-3, "status {status}: {colour:?}");
+        }
+    }
+    // The flag off hides the flash whatever the status; an addon's show lasts until the next step.
+    s.set_cvar_host("threatWarning", "0");
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert!(!flash(&mut s).0);
+    s.run("WorldFrame:GetChildren():GetRegions():Show()")
+        .unwrap();
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert!(!flash(&mut s).0);
+}
+
+/// A rebound plate's `OnShow` reads the flash the last unit left, its colour too; the step after
+/// the show writes the new unit's (`0x7256f9` ahead of `0x98e9f0`).
+#[test]
+fn a_rebound_plate_keeps_the_last_units_threat_flash_through_onshow() {
+    let mut s = vm();
+    s.register_cvars([("threatWarning", "3")]);
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    wolf.threat = 4;
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.run(
+        r#"FlashAtShow = nil
+           local p = WorldFrame:GetChildren()
+           p:HookScript("OnShow", function(self)
+               local f = self:GetRegions()
+               local r, g, b = f:GetVertexColor()
+               FlashAtShow = { f:IsShown() == 1, r, g, b }
+           end)"#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    let mut bear = plate("Bear", 10.0, 90.0);
+    bear.threat = 3;
+    drive(&mut s, std::slice::from_ref(&bear));
+    let (shown, r, g, b) = s
+        .eval::<(bool, f64, f64, f64)>("return unpack(FlashAtShow)")
+        .unwrap();
+    assert!(shown);
+    assert!((r - 1.0).abs() < 1e-3 && g.abs() < 1e-3 && b.abs() < 1e-3);
+    let (shown, colour) = flash(&mut s);
+    assert!(shown);
+    assert!((colour[1] - 0.6).abs() < 1e-3 && colour[2].abs() < 1e-3);
 }
 
 /// The elite icon is written by the initialise (`0x98f75e`) ahead of the show (`0x7256f9`): a
