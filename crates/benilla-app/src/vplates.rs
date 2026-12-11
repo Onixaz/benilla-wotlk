@@ -164,8 +164,8 @@ const BAR_OFF_Y: f32 = 0.003125;
 const BAR_W: f32 = 0.0804;
 const BAR_H: f32 = 0.007025;
 /// The name's BOTTOM sits at the plate CENTER; the level's CENTER at plate BOTTOMRIGHT plus
-/// (-0.0092, +0.0071); the skull overlays the level. Deviation: `LEVEL_H` is 0.0086, one em under
-/// the reference's 0.009, because the level number read too large.
+/// (-0.0092, +0.0071); the skull's CENTER is the level's (`0x98f790`). Deviation: `LEVEL_H` is
+/// 0.0086, one em under the reference's 0.009, because the level number read too large.
 const NAME_H: f32 = 0.01;
 const LEVEL_H: f32 = 0.0086;
 const LEVEL_OFF_X: f32 = 0.0092;
@@ -176,6 +176,17 @@ const CAST_OFF: f32 = 0.003125;
 const CAST_ICON_SIZE: f32 = 0.01;
 /// The raid-target icon: its RIGHT on the border's LEFT, hanging off the plate's left edge.
 const RAID_ICON_SIZE: f32 = 0.02;
+/// The threat flash, 0.11 x 0.029, its TOP at the plate's TOP plus (-0.001, -0.0065) (`0x98f790`).
+const FLASH_W: f32 = 0.11;
+const FLASH_H: f32 = 0.029;
+const FLASH_OFF_X: f32 = -0.001;
+const FLASH_OFF_Y: f32 = -0.0065;
+/// The elite icon, 0.0294 x 0.0215, its CENTER at the level text's plus (0.003, -0.001)
+/// (`0x98f790`).
+const ELITE_W: f32 = 0.0294;
+const ELITE_H: f32 = 0.0215;
+const ELITE_OFF_X: f32 = 0.003;
+const ELITE_OFF_Y: f32 = -0.001;
 /// The plate's lift above the unit's head, in yards.
 const PLATE_LIFT: f32 = 2.0 / 3.0;
 /// 41 yd from the camera's unit (`[0xadaa7c]` = 1681, `0x72b331`).
@@ -794,7 +805,7 @@ fn gate_plates(
             plate_hover.0 = Some(entity);
         }
         states.push(PlateState {
-            // A plate stays bound to its unit for its life, as the reference's `[unit+0xe60]`;
+            // A plate stays bound to its unit for its life, as the reference's `[unit+0xc38]`;
             // addons cache per plate on it.
             key: guid.0,
             top_centre: (x_units, y_units),
@@ -829,6 +840,15 @@ fn gate_plates(
                     .map_or([1.0, 1.0, 1.0, 1.0], |level| con_color(my_level, level));
                 [c[0], c[1], c[2]]
             },
+            // The elite icon (`0x98e6e0`): the boss flag (`0x715d70`), or rank elite (1) or rare
+            // elite (2) through `gated_rank`, which reads 0 for a unit with a pet number (`0x718a00`).
+            elite: {
+                let record = store
+                    .and_then(|s| s.0.object_entry())
+                    .and_then(|e| names.creature_record(e));
+                record.is_some_and(|r| r.type_flags & crate::names::type_flags::BOSS_MOB != 0)
+                    || matches!(crate::names::gated_rank(record, store), 1 | 2)
+            },
             // 0-based for the atlas: `col = idx & 3`, `row = idx >> 2`.
             raid_icon: (mark >= 1).then(|| mark - 1),
             alpha,
@@ -856,6 +876,14 @@ fn gate_plates(
         level_off_y: gx(LEVEL_OFF_Y) / seam,
         skull_size: gx(SKULL_SIZE) / seam,
         raid_size: gx(RAID_ICON_SIZE) / seam,
+        flash_width: gx(FLASH_W) / seam,
+        flash_height: gx(FLASH_H) / seam,
+        flash_off_x: gx(FLASH_OFF_X) / seam,
+        flash_off_y: gx(FLASH_OFF_Y) / seam,
+        elite_width: gx(ELITE_W) / seam,
+        elite_height: gx(ELITE_H) / seam,
+        elite_off_x: gx(ELITE_OFF_X) / seam,
+        elite_off_y: gx(ELITE_OFF_Y) / seam,
         cast_off: gx(CAST_OFF) / seam,
         cast_icon_size: gx(CAST_ICON_SIZE) / seam,
         name_height: text_px(NAME_H, basis) / seam,

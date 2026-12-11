@@ -1,6 +1,5 @@
-//! The nameplate ABI as four vanilla addons read it, one idiom per test:
-//! `pfUI/modules/nameplates.lua`, `ShaguTweaks/libs/libnameplate.lua`,
-//! `CustomNameplates/CustomNameplates.lua` and `_Nameplates/_Nameplates.lua`.
+//! The nameplate ABI as plate addons read it, one idiom per test; the region positions are 12340's
+//! (`0x98f790`).
 
 use crate::script::{PlateCast, PlateGeometry, PlateState, PlateVisit, UiScript};
 
@@ -27,6 +26,14 @@ fn geometry() -> PlateGeometry {
         level_off_y: 9.1,
         skull_size: 12.8,
         raid_size: 25.6,
+        flash_width: 140.8,
+        flash_height: 37.1,
+        flash_off_x: -1.3,
+        flash_off_y: -8.3,
+        elite_width: 37.6,
+        elite_height: 27.5,
+        elite_off_x: 3.8,
+        elite_off_y: -1.3,
         cast_off: 4.0,
         cast_icon_size: 12.8,
         name_height: 12.8,
@@ -47,6 +54,7 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
         level: Some(12),
         skull: false,
         level_colour: [1.0, 1.0, 0.0],
+        elite: false,
         raid_icon: None,
         alpha: 1.0,
         lit: false,
@@ -147,74 +155,111 @@ fn the_worldframe_child_list_only_grows_and_keeps_its_order() {
     assert_eq!(s.nameplate_pool_len(), 2);
 }
 
-/// pfUI's `IsNamePlate` (`nameplates.lua:70`) and ShaguTweaks' (`libnameplate.lua:12`): a `Button`
-/// whose first region is a `Texture` reading `Interface\Tooltips\Nameplate-Border`.
+/// The 3.3.5a plate test: a `WorldFrame` child with no name whose first region is the threat
+/// flash's texture and whose second is the border's (`0x98f790`).
 #[test]
-fn a_plate_identifies_by_button_plus_the_border_texture() {
+fn a_plate_identifies_by_its_flash_and_border_textures() {
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
     assert!(s
         .eval::<bool>(
             r#"
             local plate = WorldFrame:GetChildren()
-            if plate:GetObjectType() ~= "Button" then return false end
-            local region = plate:GetRegions()
-            if not region or not region.GetTexture then return false end
-            if region:GetObjectType() ~= "Texture" then return false end
-            return region:GetTexture() == "Interface\\Tooltips\\Nameplate-Border"
+            if plate:GetName() then return false end
+            local flash, border = plate:GetRegions()
+            return flash:GetObjectType() == "Texture"
+               and flash:GetTexture() == "Interface\\TargetingFrame\\UI-TargetingFrame-Flash"
+               and border:GetTexture() == "Interface\\Tooltips\\Nameplate-Border"
         "#
         )
         .unwrap());
 }
 
-/// Six regions in `CustomNameplates.lua:212`'s order (`Border, Glow, Name, Level, Boss,
-/// RaidTargetIcon`), the cast bar's border, shield and icon after them, and two children, the
-/// health bar and the cast bar (`0x98f790`).
+/// Eleven regions in the constructor's creation order, each with its object type, draw layer, art
+/// and blend mode, then two children, the health bar and the cast bar (`0x98f790`).
 #[test]
-fn the_region_and_child_tuples_are_nine_and_two() {
+fn the_region_and_child_tuples_are_eleven_and_two() {
     let mut s = vm();
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
 
     assert_eq!(
         s.eval::<i64>("local p = WorldFrame:GetChildren() return p:GetNumRegions()")
             .unwrap(),
-        9
+        11
     );
     assert_eq!(
         s.eval::<i64>("local p = WorldFrame:GetChildren() return p:GetNumChildren()")
             .unwrap(),
         2
     );
+    let got: Vec<String> = s
+        .eval(
+            r#"
+            local out = {}
+            for _, r in ipairs({ WorldFrame:GetChildren():GetRegions() }) do
+                local kind = r:GetObjectType()
+                local art = kind == "Texture" and (r:GetTexture() or "-") or "-"
+                local blend = kind == "Texture" and r:GetBlendMode() or "-"
+                out[#out + 1] = table.concat({ kind, r:GetDrawLayer(), art, blend }, " ")
+            end
+            return out
+        "#,
+        )
+        .unwrap();
+    let want = [
+        r"Texture BACKGROUND Interface\TargetingFrame\UI-TargetingFrame-Flash BLEND",
+        r"Texture ARTWORK Interface\Tooltips\Nameplate-Border BLEND",
+        r"Texture ARTWORK Interface\Tooltips\Nameplate-Border BLEND",
+        r"Texture ARTWORK Interface\Tooltips\Nameplate-CastBar-Shield BLEND",
+        r"Texture OVERLAY - BLEND",
+        r"Texture HIGHLIGHT Interface\Tooltips\Nameplate-Glow ADD",
+        r"FontString OVERLAY - -",
+        r"FontString OVERLAY - -",
+        r"Texture OVERLAY Interface\TargetingFrame\UI-TargetingFrame-Skull BLEND",
+        r"Texture ARTWORK Interface\TargetingFrame\UI-RaidTargetingIcons BLEND",
+        r"Texture BORDER Interface\Tooltips\EliteNameplateIcon BLEND",
+    ];
+    assert_eq!(got, want);
+    // The flash's, the mirrored cast border's and the elite's texcoords, as `GetTexCoord` returns
+    // them: upper-left, lower-left, upper-right, lower-right.
+    let coords: Vec<f32> = s
+        .eval(
+            r#"
+            local flash, _, cbborder, _, _, _, _, _, _, _, elite = WorldFrame:GetChildren():GetRegions()
+            local out = {}
+            for _, r in ipairs({ flash, cbborder, elite }) do
+                for _, v in ipairs({ r:GetTexCoord() }) do out[#out + 1] = v end
+            end
+            return out
+        "#,
+        )
+        .unwrap();
+    #[rustfmt::skip]
+    let want = [
+        0.0, 0.53, 0.0, 0.6, 0.555, 0.53, 0.555, 0.6,
+        1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, 0.84375, 0.578125, 0.0, 0.578125, 0.84375,
+    ];
+    assert_eq!(coords.len(), want.len());
+    assert!(
+        coords.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+        "{coords:?}"
+    );
+    // The highlight is the one region the constructor hides; the threat flash is the
+    // constructor's shown one, which a fresh plate's `OnShow` reads.
     assert!(s
         .eval::<bool>(
             r#"
             local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, cbborder, cbshield, cbicon = p:GetRegions()
+            local _, _, _, _, _, glow = p:GetRegions()
             local _, castbar = p:GetChildren()
-            return cbborder:GetTexture() == "Interface\\Tooltips\\Nameplate-Border"
-               and cbshield:GetTexture() == "Interface\\Tooltips\\Nameplate-CastBar-Shield"
-               and cbicon:GetObjectType() == "Texture"
+            return glow:IsShown() == nil
                and castbar:GetObjectType() == "StatusBar"
                and castbar:IsShown() == nil
         "#
         )
         .unwrap());
-    assert!(s
-        .eval::<bool>(
-            r#"
-            local p = WorldFrame:GetChildren()
-            local border, glow, name, level, levelicon, raidicon = p:GetRegions()
-            return border:GetTexture()   == "Interface\\Tooltips\\Nameplate-Border"
-               and glow:GetTexture()     == "Interface\\Tooltips\\Nameplate-Glow"
-               and name:GetObjectType()  == "FontString"
-               and level:GetObjectType() == "FontString"
-               and levelicon:GetTexture() == "Interface\\TargetingFrame\\UI-TargetingFrame-Skull"
-               and raidicon:GetTexture() == "Interface\\TargetingFrame\\UI-RaidTargetingIcons"
-        "#
-        )
-        .unwrap());
-    // `libnameplate.lua:39` takes the one child as the health bar: a StatusBar whose only region
-    // is its fill.
+    // The first child is the health bar: a StatusBar whose only region is its fill.
     assert!(s
         .eval::<bool>(
             r#"
@@ -227,6 +272,78 @@ fn the_region_and_child_tuples_are_nine_and_two() {
         "#
         )
         .unwrap());
+}
+
+/// The threat flash is the per-frame step's alone (`0x98e9f0`): a rebound plate's `OnShow` reads
+/// the flash as the plate last held it, and the step writes it once the plate is up.
+#[test]
+fn a_rebound_plates_onshow_reads_the_flash_it_last_held() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    s.run(
+        r#"FlashAtShow = nil
+           local p = WorldFrame:GetChildren()
+           p:HookScript("OnShow", function(self)
+               FlashAtShow = self:GetRegions():IsShown() == 1
+           end)"#,
+    )
+    .unwrap();
+    drive(&mut s, &[]);
+    s.run("WorldFrame:GetChildren():GetRegions():Show()")
+        .unwrap();
+    drive(&mut s, &[plate("Bear", 10.0, 90.0)]);
+    assert!(s.eval::<bool>("return FlashAtShow == true").unwrap());
+    assert!(s
+        .eval::<bool>("return WorldFrame:GetChildren():GetRegions():IsShown() == nil")
+        .unwrap());
+}
+
+/// The elite icon (`0x98e6e0`) shows for the bind's elite, and its CENTER sits on the level
+/// text's CENTER at (+0.003, -0.001) gx; the skull's on the level's own CENTER (`0x98f790`).
+#[test]
+fn the_elite_icon_and_skull_seat_on_the_level_text() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    wolf.elite = true;
+    drive(&mut s, &[wolf]);
+    let got: Vec<f32> = s
+        .eval(
+            r#"
+            local _, _, _, _, _, _, _, level, skull, _, elite = WorldFrame:GetChildren():GetRegions()
+            local lx, ly = level:GetCenter()
+            local ex, ey = elite:GetCenter()
+            local sx, sy = skull:GetCenter()
+            return { elite:IsShown() or 0, ex - lx, ey - ly, sx - lx, sy - ly,
+                     elite:GetWidth(), elite:GetHeight() }
+        "#,
+        )
+        .unwrap();
+    let want = [1.0, 3.8, -1.3, 0.0, 0.0, 37.6, 27.5];
+    assert!(
+        got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+        "{got:?}"
+    );
+}
+
+/// The elite icon is the bind's alone (`0x98f75e` is the writer's only call): a unit that turns
+/// elite under a held plate keeps it hidden until the plate is bound afresh.
+#[test]
+fn the_elite_icon_is_written_by_a_bind_alone() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    let elite_shown = |s: &mut UiScript| {
+        s.eval::<bool>("return (select(11, WorldFrame:GetChildren():GetRegions())):IsShown() == 1")
+            .unwrap()
+    };
+    assert!(!elite_shown(&mut s));
+    let mut elite = wolf.clone();
+    elite.elite = true;
+    drive(&mut s, &[elite.clone()]);
+    assert!(!elite_shown(&mut s), "held plate keeps its bind's look");
+    drive(&mut s, &[]);
+    drive(&mut s, &[elite]);
+    assert!(elite_shown(&mut s), "a fresh bind writes it");
 }
 
 fn bolt(value: f32, shielded: bool) -> PlateCast {
@@ -263,7 +380,7 @@ fn the_cast_bar_shows_under_the_health_bar() {
         .eval(
             r#"
             local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+            local _, _, border, shield, icon = p:GetRegions()
             local _, bar = p:GetChildren()
             local lo, hi = bar:GetMinMaxValues()
             return border:IsShown() == 1 and shield:IsShown() == nil and icon:IsShown() == 1
@@ -286,7 +403,7 @@ fn the_cast_bar_shows_under_the_health_bar() {
         .eval::<Vec<f32>>(
             r#"
             local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border, _, icon = p:GetRegions()
+            local _, _, border, _, icon = p:GetRegions()
             local _, bar = p:GetChildren()
             local ix, iy = icon:GetCenter()
             return { p:GetTop(), p:GetBottom(), border:GetTop(), border:GetBottom(),
@@ -327,7 +444,7 @@ fn the_shield_moves_the_bar_and_icon_and_the_stop_hides_all() {
         .eval::<Vec<f32>>(
             r#"
             local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+            local _, _, border, shield, icon = p:GetRegions()
             local _, bar = p:GetChildren()
             local _, iy = icon:GetCenter()
             return { border:IsShown() or 0, shield:IsShown() or 0, bar:GetBottom(), iy,
@@ -342,7 +459,7 @@ fn the_shield_moves_the_bar_and_icon_and_the_stop_hides_all() {
         .eval::<bool>(
             r#"
             local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+            local _, _, border, shield, icon = p:GetRegions()
             local _, bar = p:GetChildren()
             return bar:IsShown() == nil and border:IsShown() == nil and shield:IsShown() == nil
                    and icon:IsShown() == nil
@@ -479,7 +596,7 @@ fn a_plate_belongs_to_its_unit_across_a_sort_order_swap() {
         r#"
         WolfPlate = nil
         for _, p in ipairs({ WorldFrame:GetChildren() }) do
-            local _, _, name = p:GetRegions()
+            local _, _, _, _, _, _, name = p:GetRegions()
             if name:GetText() == "Wolf" then WolfPlate = p end
         end
     "#,
@@ -495,7 +612,7 @@ fn a_plate_belongs_to_its_unit_across_a_sort_order_swap() {
     assert!(s
         .eval::<bool>(
             r#"
-            local _, _, name = WolfPlate:GetRegions()
+            local _, _, _, _, _, _, name = WolfPlate:GetRegions()
             return name:GetText() == "Wolf"
         "#
         )
@@ -702,7 +819,7 @@ fn a_rebinds_bar_scripts_read_the_plates_previous_look() {
         r#"
         Seen = {}
         local p = WorldFrame:GetChildren()
-        local _, _, name, level, _, raid = p:GetRegions()
+        local _, _, _, _, _, _, name, level, _, raid = p:GetRegions()
         local function look(what)
             Seen[#Seen + 1] = what .. " " .. name:GetText() .. "/" .. level:GetText() .. "/"
                 .. (raid:IsShown() and "marked" or "plain") .. "/"
@@ -743,7 +860,7 @@ fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
         r#"
         Seen = {}
         local p = WorldFrame:GetChildren()
-        local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+        local _, _, border, shield, icon = p:GetRegions()
         local _, bar = p:GetChildren()
         local function at() return bar:IsShown() and "shown" or "hidden" end
         bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
@@ -790,7 +907,7 @@ fn a_cast_bars_scripts_follow_its_setters_then_its_show() {
     assert_eq!(seen(&s), "range 0-0 at 1.5 shown,value 0 shown,hide 1nil1");
     let art: bool = s
         .eval(
-            r#"local _, _, _, _, _, _, border, shield, icon = WorldFrame:GetChildren():GetRegions()
+            r#"local _, _, border, shield, icon = WorldFrame:GetChildren():GetRegions()
             return not (border:IsShown() or shield:IsShown() or icon:IsShown())"#,
         )
         .unwrap();
@@ -824,7 +941,7 @@ fn a_cast_bars_bare_hide_keeps_its_range_and_a_hidden_bars_art() {
     let read = |s: &UiScript| {
         s.eval::<String>(
             r#"local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border, _, icon = p:GetRegions()
+            local _, _, border, _, icon = p:GetRegions()
             local _, bar = p:GetChildren()
             local lo, hi = bar:GetMinMaxValues()
             local t = table.concat(Seen, ',') Seen = {}
@@ -868,7 +985,7 @@ fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
         r#"
         Seen = {}
         local p = WorldFrame:GetChildren()
-        local _, _, _, _, _, _, border = p:GetRegions()
+        local _, _, border = p:GetRegions()
         local _, bar = p:GetChildren()
         bar:Hide()
         border:SetVertexColor(0.2, 0.4, 0.6)
@@ -882,7 +999,7 @@ fn a_cast_bar_a_script_hid_stays_hidden_until_the_next_push() {
     let read = |s: &UiScript| {
         s.eval::<String>(
             r#"local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border = p:GetRegions()
+            local _, _, border = p:GetRegions()
             local _, bar = p:GetChildren()
             local r, g, b, a = border:GetVertexColor()
             local t = table.concat(Seen, ',') Seen = {}
@@ -933,7 +1050,7 @@ fn a_shown_push_seats_the_cast_bar_whatever_the_plate_last_held() {
         .eval::<Vec<f32>>(
             r#"
             local p = WorldFrame:GetChildren()
-            local _, _, _, _, _, _, border, shield, icon = p:GetRegions()
+            local _, _, border, shield, icon = p:GetRegions()
             local _, bar = p:GetChildren()
             local _, iy = icon:GetCenter()
             return { border:IsShown() or 0, shield:IsShown() or 0, bar:IsShown() or 0,
@@ -962,7 +1079,7 @@ fn a_bind_resets_the_cast_bar_ahead_of_the_new_units_name() {
         r#"
         Seen = {}
         local p = WorldFrame:GetChildren()
-        local _, _, name = p:GetRegions()
+        local _, _, _, _, _, _, name = p:GetRegions()
         local health, bar = p:GetChildren()
         health:SetScript("OnValueChanged", function() Seen[#Seen + 1] = "health" end)
         bar:SetScript("OnMinMaxChanged", function(_, lo, hi)
@@ -1092,7 +1209,7 @@ fn the_driver_does_not_overwrite_an_addons_takeover() {
     assert!(s
         .eval::<bool>(
             r#"
-            local border = WorldFrame:GetChildren():GetRegions()
+            local _, border = WorldFrame:GetChildren():GetRegions()
             return border:GetTexture() == "" or border:GetTexture() == nil
         "#
         )
@@ -1113,7 +1230,7 @@ fn a_hovered_plate_emits_no_glow_quad() {
 
     assert!(s
         .eval::<bool>(
-            r#"local _, glow = WorldFrame:GetChildren():GetRegions()
+            r#"local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions()
                return glow:IsShown() == 1
                   and glow:GetTexture() == "Interface\\Tooltips\\Nameplate-Glow"
                   and glow:GetBlendMode() == "ADD""#
@@ -1202,7 +1319,7 @@ fn an_addon_that_retextures_the_glow_gets_its_art_painted() {
     p.hovered = true;
     drive(&mut s, &[p]);
     s.run(
-        r#"local _, glow = WorldFrame:GetChildren():GetRegions()
+        r#"local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions()
            glow:SetTexture("Interface\\AddOns\\pfUI\\img\\glow")"#,
     )
     .unwrap();
@@ -1226,7 +1343,7 @@ fn the_glow_region_is_the_mouseover_signal() {
     drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
     assert!(s
         .eval::<bool>(
-            "local _, glow = WorldFrame:GetChildren():GetRegions() return glow:IsShown() == nil"
+            "local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions() return glow:IsShown() == nil"
         )
         .unwrap());
     let mut hovered = plate("Wolf", 30.0, 40.0);
@@ -1234,7 +1351,7 @@ fn the_glow_region_is_the_mouseover_signal() {
     drive(&mut s, &[hovered]);
     assert!(s
         .eval::<bool>(
-            "local _, glow = WorldFrame:GetChildren():GetRegions() return glow:IsShown() == 1"
+            "local _, _, _, _, _, glow = WorldFrame:GetChildren():GetRegions() return glow:IsShown() == 1"
         )
         .unwrap());
 }
@@ -1250,7 +1367,7 @@ fn the_skull_replaces_the_level_number() {
     assert!(s
         .eval::<bool>(
             r#"
-            local _, _, _, level, levelicon = WorldFrame:GetChildren():GetRegions()
+            local _, _, _, _, _, _, _, level, levelicon = WorldFrame:GetChildren():GetRegions()
             return level:IsShown() == nil and levelicon:IsShown() == 1
                    and levelicon:IsVisible() == 1
         "#
@@ -1268,7 +1385,7 @@ fn a_unit_with_no_level_yet_wears_no_skull() {
     assert!(s
         .eval::<bool>(
             r#"
-            local _, _, _, level, levelicon = WorldFrame:GetChildren():GetRegions()
+            local _, _, _, _, _, _, _, level, levelicon = WorldFrame:GetChildren():GetRegions()
             return level:IsShown() == nil and levelicon:IsShown() == nil
         "#
         )
@@ -1292,7 +1409,7 @@ fn a_plate_created_after_the_first_frame_is_laid_out() {
     assert!(s
         .eval::<bool>(
             r#"local _, b = WorldFrame:GetChildren()
-               local border = b:GetRegions()
+               local _, border = b:GetRegions()
                return border:GetLeft() == b:GetLeft() and border:GetRight() == b:GetRight()"#
         )
         .unwrap());
@@ -1315,8 +1432,8 @@ fn an_addon_frame_under_the_worldframe_is_not_a_plate() {
             r#"
             local found = 0
             for _, frame in ipairs({ WorldFrame:GetChildren() }) do
-                local region = frame:GetRegions()
-                if frame:GetObjectType() == "Button" and region and region.GetTexture
+                local _, region = frame:GetRegions()
+                if not frame:GetName() and region and region.GetTexture
                    and region:GetTexture() == "Interface\\Tooltips\\Nameplate-Border" then
                     found = found + 1
                 end

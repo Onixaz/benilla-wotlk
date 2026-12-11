@@ -1,9 +1,8 @@
-//! The nameplate widgets: the reference's nameplate frame, an anonymous `Button` parented to the
-//! `WorldFrame` at strata WORLD, level 1. Plate addons (`_Nameplates`, `CustomNameplates`, pfUI,
-//! ShaguTweaks) find it in `WorldFrame:GetChildren()` and read it positionally: six regions in
-//! creation order, the cast bar's three after them, then two children, the health bar and the cast
-//! bar. Addons take plates over, so static properties are written once, anchors when the window
-//! changes and state when it moves.
+//! The nameplate widgets: the reference's nameplate frame (`0x98f790`), an anonymous frame
+//! parented to the `WorldFrame` at strata WORLD, level 1. 3.3.5a plate addons find it in
+//! `WorldFrame:GetChildren()` and read it positionally: eleven regions in the constructor's
+//! creation order, then two children, the health bar and the cast bar. Addons take plates over, so
+//! static properties are written once, anchors when the window changes and state when it moves.
 
 use crate::layout::{Anchor, Point};
 use crate::order::DrawLayer;
@@ -13,17 +12,21 @@ use super::model::Model;
 use super::UiScript;
 use super::{BlendMode, FontShadow, JustifyV, RegionData, TexCoords};
 
-/// Region 1's art, and the path plate addons identify a plate by.
+/// Region 1's art, the threat flash; addons identify a plate by it or by region 2's.
+pub const FLASH_TEXTURE: &str = "Interface\\TargetingFrame\\UI-TargetingFrame-Flash";
+/// Region 2's art, and region 3's mirrored.
 pub const BORDER_TEXTURE: &str = "Interface\\Tooltips\\Nameplate-Border";
-/// Region 2's art; pfUI reads mouseover from `glow:IsShown()` (`nameplates.lua:601`).
+/// Region 6's art, the highlight; addons read mouseover from its `IsShown()`.
 pub const GLOW_TEXTURE: &str = "Interface\\Tooltips\\Nameplate-Glow";
-/// Region 5's art, the boss and out-of-range skull.
+/// Region 9's art, the boss and out-of-range skull.
 pub const SKULL_TEXTURE: &str = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull";
-/// Region 6's art, a 4-column atlas.
+/// Region 10's art, a 4-column atlas.
 pub const RAID_ICON_TEXTURE: &str = "Interface\\TargetingFrame\\UI-RaidTargetingIcons";
+/// Region 11's art, the elite dragon beside the level.
+pub const ELITE_TEXTURE: &str = "Interface\\Tooltips\\EliteNameplateIcon";
 /// The health bar's fill, which `GetStatusBarTexture()` returns.
 pub const BAR_FILL_TEXTURE: &str = "Interface\\TargetingFrame\\UI-TargetingFrame-BarFill";
-/// The cast bar's art when the cast cannot be interrupted, in place of the border.
+/// Region 4's art, the cast bar's when the cast cannot be interrupted, in place of the border.
 pub const CAST_SHIELD_TEXTURE: &str = "Interface\\Tooltips\\Nameplate-CastBar-Shield";
 /// `NAMEPLATE_FONT`: Friz Quadrata.
 pub const PLATE_FONT: &str = "Fonts\\FRIZQT__.TTF";
@@ -44,11 +47,22 @@ pub struct PlateGeometry {
     pub bar_off_y: f32,
     pub bar_width: f32,
     pub bar_height: f32,
-    /// The level text and skull seat, from the plate's BOTTOMRIGHT (x is subtracted, y added).
+    /// The level text's CENTER, from the plate's BOTTOMRIGHT (x is subtracted, y added).
     pub level_off_x: f32,
     pub level_off_y: f32,
+    /// The skull's side; its CENTER is the level text's.
     pub skull_size: f32,
     pub raid_size: f32,
+    /// The threat flash's size and its TOP's offset from the plate's TOP.
+    pub flash_width: f32,
+    pub flash_height: f32,
+    pub flash_off_x: f32,
+    pub flash_off_y: f32,
+    /// The elite icon's size and its CENTER's offset from the level text's CENTER.
+    pub elite_width: f32,
+    pub elite_height: f32,
+    pub elite_off_x: f32,
+    pub elite_off_y: f32,
     /// The cast bar's inset from its border's BOTTOMRIGHT, 0.003125 gx (`[0xaa3528]`).
     pub cast_off: f32,
     /// The cast icon's side, 0.01 gx.
@@ -64,7 +78,7 @@ pub struct PlateGeometry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlateState {
     /// The unit's GUID and the plate's identity: a plate is bound to its unit for its life
-    /// (`[unit+0xe60]`), and addons cache per-plate state on the frame.
+    /// (`[unit+0xc38]`), and addons cache per-plate state on the frame.
     pub key: u64,
     /// Where the plate's top centre lands, in FrameXML units from the screen's bottom-left; the
     /// plate hangs below it.
@@ -81,6 +95,9 @@ pub struct PlateState {
     /// Show the skull in the level's seat instead of a number.
     pub skull: bool,
     pub level_colour: [f32; 3],
+    /// The elite icon shows (`0x98e6e0`): the boss flag, or an elite or rare-elite rank. Written
+    /// by a bind alone, as its only caller is the initialise (`0x98f390`).
+    pub elite: bool,
     /// The raid-target mark, 0-based, or `None`.
     pub raid_icon: Option<u8>,
     /// The plate's alpha: exactly 1.0 for the target, dimmed otherwise. Addons find the target
@@ -124,21 +141,23 @@ pub struct PlateVisit {
     pub state: Option<u32>,
 }
 
-/// One pooled plate's widgets, in the reference's creation order.
+/// One pooled plate's widgets: the regions in the constructor's creation order, then the bars.
 #[derive(Debug)]
 struct Plate {
     frame: FrameHandle,
+    flash: RegionHandle,
     border: RegionHandle,
+    cast_border: RegionHandle,
+    cast_shield: RegionHandle,
+    cast_icon: RegionHandle,
     glow: RegionHandle,
     name: RegionHandle,
     level: RegionHandle,
     skull: RegionHandle,
     raid: RegionHandle,
+    elite: RegionHandle,
     bar: FrameHandle,
     fill: RegionHandle,
-    cast_border: RegionHandle,
-    cast_shield: RegionHandle,
-    cast_icon: RegionHandle,
     cast_bar: FrameHandle,
     cast_fill: RegionHandle,
     /// Last frame's state, so [`Plate::drive`] writes only what moved; `None` while retired.
@@ -163,7 +182,7 @@ impl Plate {
 #[derive(Debug, Default)]
 pub(crate) struct NamePlates {
     plates: Vec<Plate>,
-    /// Each live unit's pool slot, by [`PlateState::key`]: the reference's `[unit+0xe60]`.
+    /// Each live unit's pool slot, by [`PlateState::key`]: the reference's `[unit+0xc38]`.
     assigned: std::collections::HashMap<u64, usize>,
     /// Frame to pool slot, never removed: plates are never destroyed.
     by_frame: std::collections::HashMap<FrameHandle, usize>,
@@ -232,6 +251,7 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
             model.arena.set_shown(step.frame, true)
         };
         super::event::fire_visibility_changes(lua, shown);
+        Plate::step_flash(&mut crate::script::model_mut_of(lua), step.slot);
     }
     if let Some(was) = step.cast {
         Plate::drive_cast(lua, step.slot, was.as_ref(), state.cast.as_ref());
@@ -534,14 +554,16 @@ fn bind_and_drive(
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
     } else {
         (step.health, step.cast) = Plate::drive(model, slot, state);
+        Plate::step_flash(model, slot);
     }
     step
 }
 
 impl Plate {
-    /// Build one plate: the Button, its six regions in the reference's order, and the health bar.
-    /// Written once, so a region an addon blanks stays blank.
-    /// The list is the 1.12 one: 12340's constructor creates eleven in another order (#1775).
+    /// Build one plate as the constructor (`0x98f790`) does: its eleven regions in its creation
+    /// order, with the health bar made after the border and the cast bar after the shield, so the
+    /// children are the health bar then the cast bar. Written once, so a region an addon blanks
+    /// stays blank.
     fn create(model: &mut Model, world: FrameHandle, effects: &mut SyncEffects) -> Plate {
         // Anonymous, as the reference's name is zeroed: plate addons reject a named `WorldFrame`
         // child. A `Button` that takes the mouse here; 12340's is a plain frame with its mouse
@@ -564,8 +586,18 @@ impl Plate {
                 | crate::widget::click_mask_of("RightButtonUp");
         }
 
-        // The ctor's blend modes, one call per texture: BLEND, but the glow is ADD, which
-        // [`is_unpainted_glow`] depends on.
+        // 1. The threat flash, BACKGROUND, its BLEND set ahead of its art; the texcoords are the
+        // atlas's left 0..0.555 and its 0.53..0.6 band.
+        let flash = texture(
+            model,
+            frame,
+            DrawLayer::Background,
+            FLASH_TEXTURE,
+            BlendMode::Blend,
+        );
+        model.region_data.entry(flash).or_default().tex_coords =
+            Some(TexCoords::Rect([0.0, 0.555, 0.53, 0.6]));
+        // 2. The border, ARTWORK; then the health bar.
         let border = texture(
             model,
             frame,
@@ -573,30 +605,8 @@ impl Plate {
             BORDER_TEXTURE,
             BlendMode::Blend,
         );
-        let glow = texture(
-            model,
-            frame,
-            DrawLayer::Highlight,
-            GLOW_TEXTURE,
-            BlendMode::Add,
-        );
-        let name = font_string(model, frame, JustifyV::Bottom);
-        let level = font_string(model, frame, JustifyV::Middle);
-        let skull = texture(
-            model,
-            frame,
-            DrawLayer::Overlay,
-            SKULL_TEXTURE,
-            BlendMode::Blend,
-        );
-        let raid = texture(
-            model,
-            frame,
-            DrawLayer::Artwork,
-            RAID_ICON_TEXTURE,
-            BlendMode::Blend,
-        );
-        // The cast bar's border is the plate border mirrored (`0x98f790`); its icon is OVERLAY.
+        let (bar, fill) = status_bar(model, frame, strata);
+        // 3. The cast bar's border, the plate border mirrored; 4. its shield; then the cast bar.
         let cast_border = texture(
             model,
             frame,
@@ -613,22 +623,58 @@ impl Plate {
             CAST_SHIELD_TEXTURE,
             BlendMode::Blend,
         );
-        let cast_icon = model
-            .arena
-            .create_region(frame, RegionKind::Texture, DrawLayer::Overlay, 0)
-            .expect("live plate");
-        // The order above is the ABI addons walk and, as 5875 has no sub-level, the draw order
-        // within a layer.
-
-        // The two children, the health bar then the cast bar, each a level under the plate so
-        // the borders draw over the fills.
-        let (bar, fill) = status_bar(model, frame, strata);
         let (cast_bar, cast_fill) = status_bar(model, frame, strata);
         effects
             .visibility
             .extend(model.arena.set_shown(cast_bar, false));
+        // 5. The spell icon, OVERLAY, no art until a cast.
+        let cast_icon = model
+            .arena
+            .create_region(frame, RegionKind::Texture, DrawLayer::Overlay, 0)
+            .expect("live plate");
+        // 6. The highlight, ADD, which [`is_unpainted_glow`] depends on: the one region the
+        // constructor hides.
+        let glow = texture(
+            model,
+            frame,
+            DrawLayer::Highlight,
+            GLOW_TEXTURE,
+            BlendMode::Add,
+        );
+        model.region_data.entry(glow).or_default().hidden = true;
+        // 7. The name and 8. the level, created ARTWORK and moved to OVERLAY in the same breath.
+        let name = font_string(model, frame, JustifyV::Bottom);
+        let level = font_string(model, frame, JustifyV::Middle);
+        // 9. The skull, OVERLAY; 10. the raid mark, ARTWORK.
+        let skull = texture(
+            model,
+            frame,
+            DrawLayer::Overlay,
+            SKULL_TEXTURE,
+            BlendMode::Blend,
+        );
+        let raid = texture(
+            model,
+            frame,
+            DrawLayer::Artwork,
+            RAID_ICON_TEXTURE,
+            BlendMode::Blend,
+        );
+        // 11. The elite icon, BORDER, with no blend call: the texture's own BLEND.
+        let elite = model
+            .arena
+            .create_region(frame, RegionKind::Texture, DrawLayer::Border, 0)
+            .expect("live plate");
+        let elite_data = model.region_data.entry(elite).or_default();
+        elite_data.texture = Some(ELITE_TEXTURE.to_string());
+        elite_data.tex_coords = Some(TexCoords::Rect([0.0, 0.578125, 0.0, 0.84375]));
+        // The order above is the ABI addons walk and the draw order within a layer.
 
-        for rh in [glow, skull, raid, cast_border, cast_shield, cast_icon] {
+        // Hides the constructor lacks. The skull and the raid mark are written by the initialise
+        // ahead of the show, so no script sees this one; the cast bar and its art are first hidden
+        // by the cast feed after the show (`0x725755` -> `0x98e7e0`), so an `OnShow` reads them
+        // hidden a step early.
+        for rh in [skull, raid, cast_border, cast_shield, cast_icon] {
             model.region_data.entry(rh).or_default().hidden = true;
         }
 
@@ -644,17 +690,19 @@ impl Plate {
 
         Plate {
             frame,
+            flash,
             border,
+            cast_border,
+            cast_shield,
+            cast_icon,
             glow,
             name,
             level,
             skull,
             raid,
+            elite,
             bar,
             fill,
-            cast_border,
-            cast_shield,
-            cast_icon,
             cast_bar,
             cast_fill,
             last: None,
@@ -669,14 +717,26 @@ impl Plate {
     fn lay_out(model: &mut Model, i: usize, g: PlateGeometry) {
         let p = &model.nameplates.plates[i];
         let (frame, bar) = (p.frame, p.bar);
-        let (border, glow, name, level, skull, raid) =
-            (p.border, p.glow, p.name, p.level, p.skull, p.raid);
+        let (flash, border, glow, name, level, skull, raid, elite) = (
+            p.flash, p.border, p.glow, p.name, p.level, p.skull, p.raid, p.elite,
+        );
         let plate_id = model.frame_id(frame);
 
         // The plate's size; its position is per-frame, in `seat`.
         let input = model.layout_inputs.entry(frame).or_default();
         input.width = g.width;
         input.height = g.height;
+
+        // The threat flash's TOP on the plate's TOP (`0x98f790`).
+        let flash_data = model.region_data.entry(flash).or_default();
+        flash_data.anchors = vec![Anchor::new(
+            Point::Top,
+            plate_id,
+            Point::Top,
+            g.flash_off_x,
+            g.flash_off_y,
+        )];
+        flash_data.size = Some((g.flash_width, g.flash_height));
 
         for rh in [border, glow] {
             model.region_data.entry(rh).or_default().anchors = vec![
@@ -726,18 +786,32 @@ impl Plate {
         level_data.font_explicit.height = true;
         model.touch_measure(level);
 
+        // The skull's and the elite icon's CENTERs on the level text's, the elite's offset; the
+        // raid mark's RIGHT on the border's LEFT (`0x98f790`).
+        let level_id = model.region_id(level);
+        let border_id = model.region_id(border);
         let skull_data = model.region_data.entry(skull).or_default();
         skull_data.anchors = vec![Anchor::new(
             Point::Center,
-            plate_id,
-            Point::BottomRight,
-            -g.level_off_x,
-            g.level_off_y,
+            level_id,
+            Point::Center,
+            0.0,
+            0.0,
         )];
         skull_data.size = Some((g.skull_size, g.skull_size));
 
+        let elite_data = model.region_data.entry(elite).or_default();
+        elite_data.anchors = vec![Anchor::new(
+            Point::Center,
+            level_id,
+            Point::Center,
+            g.elite_off_x,
+            g.elite_off_y,
+        )];
+        elite_data.size = Some((g.elite_width, g.elite_height));
+
         let raid_data = model.region_data.entry(raid).or_default();
-        raid_data.anchors = vec![Anchor::new(Point::Right, plate_id, Point::Left, 0.0, 0.0)];
+        raid_data.anchors = vec![Anchor::new(Point::Right, border_id, Point::Left, 0.0, 0.0)];
         raid_data.size = Some((g.raid_size, g.raid_size));
 
         // The cast border is the plate's size, its centre half a plate below the plate's; the
@@ -884,6 +958,13 @@ impl Plate {
             }
         }
 
+        // The elite icon, after the colour and the level and ahead of the raid mark (`0x98f75e`);
+        // written by a bind alone.
+        if last.is_none() {
+            let elite = model.nameplates.plates[i].elite;
+            model.region_data.entry(elite).or_default().hidden = !state.elite;
+        }
+
         if last.as_ref().is_none_or(|l| l.raid_icon != state.raid_icon) {
             match state.raid_icon {
                 Some(idx) => {
@@ -1015,6 +1096,13 @@ impl Plate {
         for rh in [p.cast_border, p.cast_shield, p.cast_icon] {
             model.region_data.entry(rh).or_default().hidden = true;
         }
+    }
+
+    /// The per-frame step's threat flash write (`0x98e9f0`) with no threat fed: hidden once the
+    /// plate is up, so a bind's `OnShow` reads the flash the plate last held.
+    fn step_flash(model: &mut Model, i: usize) {
+        let flash = model.nameplates.plates[i].flash;
+        model.region_data.entry(flash).or_default().hidden = true;
     }
 
     /// The cast icon, shown and given the spell's art after the bar's show (`0x98f316`, `0x98f347`).

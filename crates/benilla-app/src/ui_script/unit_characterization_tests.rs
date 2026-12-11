@@ -1760,6 +1760,14 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
             level_off_y: 9.1,
             skull_size: 12.8,
             raid_size: 25.6,
+            flash_width: 140.8,
+            flash_height: 37.1,
+            flash_off_x: -1.3,
+            flash_off_y: -8.3,
+            elite_width: 37.6,
+            elite_height: 27.5,
+            elite_off_x: 3.8,
+            elite_off_y: -1.3,
             cast_off: 4.0,
             cast_icon_size: 12.8,
             name_height: 12.8,
@@ -1776,6 +1784,7 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
             level: Some(12),
             skull: false,
             level_colour: [1.0, 1.0, 0.0],
+            elite: false,
             raid_icon: None,
             alpha: 1.0,
             lit: false,
@@ -1791,7 +1800,7 @@ fn bind_plate(rig: &mut Rig, guid: u64) {
         s.run(
             r#"PLATE = nil
                for _, p in ipairs({ WorldFrame:GetChildren() }) do
-                   local r = p:GetRegions()
+                   local r = select(2, p:GetRegions())
                    if p:IsShown() and r and r.GetTexture
                        and r:GetTexture() == [[Interface\Tooltips\Nameplate-Border]] then
                        PLATE = p
