@@ -561,7 +561,6 @@ impl LiveState for LiveView<'_, '_> {
 
     fn tooltip_owner_line(&self, guid: u64) -> Option<(i32, Option<String>)> {
         let names = self.names.as_deref()?;
-        let net = self.commands.as_deref()?;
         let store = |g: u64| {
             let &entity = self.index.as_ref()?.0.get(&g)?;
             self.stores.get(entity).ok().filter(|s| s.0.is_unit())
@@ -572,7 +571,7 @@ impl LiveState for LiveView<'_, '_> {
             self.spells.as_deref(),
             self.summons.as_deref(),
             names,
-            net,
+            self.commands.as_deref(),
         )?;
         Some((line.title, who.text_or_none()))
     }

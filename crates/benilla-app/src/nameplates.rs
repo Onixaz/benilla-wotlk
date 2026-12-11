@@ -26,7 +26,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use benilla_protocol::EntityKind;
+use benilla_protocol::{EntityKind, OwnerFallback};
 use benilla_ui::script::{JustifyH, JustifyV, Outline, TitleRow};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
@@ -181,8 +181,9 @@ pub(crate) fn resolve_unit_name<'a>(
 #[derive(Default)]
 pub(crate) struct ImageCasters(bevy::ecs::entity::EntityHashMap<((u64, bool), Vec<u64>)>);
 
-/// `SummonProperties` titles 1 (`"%s's Pet"`) and 3, the owner line's picks by creature type
-/// (`0x61e94a`) for a `-1` title, a missing row or a spell with no summon effect.
+/// Titles 1 and 3 (`UNITNAME_SUMMON_TITLE1` `"%s's Pet"`, `TITLE3` `"%s's Minion"`), the owner
+/// line's picks by creature type (`0x61e94a`) for a `-1` title, a missing row or a spell with no
+/// summon effect.
 const SUMMON_TITLE_BEAST: i32 = 1;
 const SUMMON_TITLE_OTHER: i32 = 3;
 /// `CreatureType` 1, Beast.
@@ -207,8 +208,7 @@ pub(crate) fn owner_line<'a>(
     summon_title: impl Fn(u32) -> Option<i32>,
     creature_type: impl FnOnce() -> u32,
 ) -> Option<OwnerLine> {
-    let controller =
-        |f: &benilla_protocol::ObjectFields| f.unit_charmed_by().or_else(|| f.unit_created_by());
+    let controller = |f: &benilla_protocol::ObjectFields| f.unit_owner(OwnerFallback::CreatedBy);
     let first = controller(fields)?;
     let owner = unit(first).and_then(controller).unwrap_or(first);
     let title = fields
@@ -228,14 +228,15 @@ pub(crate) fn owner_line<'a>(
 
 /// [`owner_line`] and its owner's name for `unit`, off the live resources: `held` maps a guid to
 /// the object in view, the spell rows give the `SUMMON` effect's row, `SummonProperties.dbc` its
-/// title. The overhead name and the unit tooltip (`0x621610`) both read it.
+/// title. The overhead name and the unit tooltip (`0x621610`) both read it. With no `net` the
+/// owner is not named, and the line reads `UNKNOWNOBJECT` as 12340 does for a name it lacks.
 pub(crate) fn unit_owner_line<'s, 'n>(
     unit: &'s ObjectStore,
     held: impl Fn(u64) -> Option<&'s ObjectStore>,
     spells: Option<&crate::ui_action::Spells>,
     summons: Option<&crate::spell::SummonSlots>,
     names: &'n NameCache,
-    net: &NetCommands,
+    net: Option<&NetCommands>,
 ) -> Option<(OwnerLine, OwnerName<'n>)> {
     let line = owner_line(
         &unit.0,
@@ -248,7 +249,13 @@ pub(crate) fn unit_owner_line<'s, 'n>(
         |row| summons.and_then(|s| s.0.title(row)),
         || crate::creature_type::CreatureTypeSources::of_resources(names, spells).of(unit),
     )?;
-    let who = OwnerName::of(line.owner, held(line.owner), names, net);
+    let who = match net {
+        Some(net) => OwnerName::of(line.owner, held(line.owner), names, net),
+        None => OwnerName {
+            name: None,
+            realm: None,
+        },
+    };
     Some((line, who))
 }
 
@@ -1037,7 +1044,7 @@ pub(crate) fn drive_nameplates(
                 spells.as_deref(),
                 summons.as_deref(),
                 &names,
-                &net_commands,
+                Some(&net_commands),
             ),
             _ => None,
         };
