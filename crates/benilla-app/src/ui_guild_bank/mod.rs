@@ -340,10 +340,9 @@ pub(crate) struct BankCatalogs<'w> {
 }
 
 impl BankCatalogs<'_> {
-    /// One item's icon, `None` while its template is in flight.
+    /// One item's icon off its `Item.dbc` row, no template read (`0x5a6000`); `None` with no row.
     pub(crate) fn texture(&self, item_id: u32) -> Option<String> {
-        let t = self.items.template_cached(item_id)?;
-        crate::ui_items::item_icon(self.icons.as_deref(), t.display_info_id)
+        self.icons.as_deref()?.dbc_icon(item_id)
     }
 
     /// One slot's view. The template asks once while in flight.
@@ -363,6 +362,7 @@ impl BankCatalogs<'_> {
         let Some(t) = self.items.template(s.item_id, 0, commands) else {
             return Some(GuildBankSlotView {
                 item_id: s.item_id,
+                texture: self.texture(s.item_id),
                 count: s.count,
                 flags: s.flags,
                 ..Default::default()
@@ -387,7 +387,7 @@ impl BankCatalogs<'_> {
         let name = rolls.name(&t.name, roll);
         Some(GuildBankSlotView {
             item_id: s.item_id,
-            texture: crate::ui_items::item_icon(self.icons.as_deref(), t.display_info_id),
+            texture: self.texture(s.item_id),
             count: s.count,
             link: Some(crate::ui_items::item_link_full(
                 s.item_id,

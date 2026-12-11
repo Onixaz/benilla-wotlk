@@ -255,14 +255,15 @@ impl InspectLive<'_, '_> {
             .and_then(|items| items.iter().find(|i| i.slot == slot0));
         let roll = worn.map_or(0, |w| i32::from(w.random_property));
         // By entry alone (guid 0), as the item cache asks: there is no item object.
-        let (name, quality, display) = match items.template(entry, 0, commands) {
+        let (name, quality, cached) = match items.template(entry, 0, commands) {
             Some(t) => (
                 Some(rolls.name(&t.name, roll as u32)),
                 t.quality,
-                t.display_info_id,
+                Some(t.display_info_id),
             ),
-            None => (None, 0, 0),
+            None => (None, 0, None),
         };
+        let icon = worn_icon(self.icons.as_deref(), cached, entry);
         let fields = match worn {
             Some(w) => benilla_ui::script::ItemLinkFields {
                 enchant: w.enchants[0] as i32,
@@ -302,7 +303,7 @@ impl InspectLive<'_, '_> {
             .and_then(|w| self.names.as_deref()?.peek_full_name(w.creator));
         Some(Some(InvSlotView {
             item_id: entry,
-            icon: crate::ui_items::item_icon(self.icons.as_deref(), display),
+            icon,
             count: 1,
             quality: quality as i32,
             name,
@@ -315,6 +316,16 @@ impl InspectLive<'_, '_> {
             ..Default::default()
         }))
     }
+}
+
+/// A worn slot's icon (`0x5e9bc0`): the cached record's display, else the `Item.dbc` row's
+/// (`0x758e50`), through the art lookup (`0x70a910`); display 0 paints no icon, never the question
+/// mark (`0x5e9d34`).
+fn worn_icon(icons: Option<&ItemDisplays>, cached: Option<u32>, entry: u32) -> Option<String> {
+    let display = icons.map_or(cached.unwrap_or(0), |i| i.visible_display(cached, entry));
+    (display != 0)
+        .then(|| crate::ui_items::item_icon(icons, display))
+        .flatten()
 }
 
 pub(crate) struct InspectUiPlugin;
@@ -412,6 +423,37 @@ impl InspectPane<'_> {
 #[cfg(test)]
 mod leave_tests {
     use super::*;
+
+    /// `0x758e50`: a slot with no record paints the `Item.dbc` row's art, the record's once it
+    /// lands, and with neither no icon (`0x5e9d34`).
+    #[test]
+    fn a_worn_slot_reads_the_record_then_the_item_dbc_row() {
+        use benilla_formats::{ItemDisplay, ItemDisplayCatalog};
+        let row = |icon: &str| ItemDisplay {
+            icon: Some(icon.into()),
+            ..Default::default()
+        };
+        let mut icons = ItemDisplays::icons_for_tests(ItemDisplayCatalog::from_displays(
+            std::collections::HashMap::from([(10, row("Ring_Dbc")), (20, row("Ring_Cache"))]),
+        ));
+        icons.item_dbc.insert(
+            500,
+            benilla_formats::ItemDbcRow {
+                display: 10,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            worn_icon(Some(&icons), None, 500).as_deref(),
+            Some("Ring_Dbc")
+        );
+        assert_eq!(
+            worn_icon(Some(&icons), Some(20), 500).as_deref(),
+            Some("Ring_Cache")
+        );
+        assert_eq!(worn_icon(Some(&icons), None, 501), None);
+        assert_eq!(worn_icon(Some(&icons), Some(0), 500), None);
+    }
 
     /// `0x5eafeb`: the leave clears a held target and its talent tabs; with none it does nothing.
     #[test]

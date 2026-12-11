@@ -442,6 +442,79 @@ pub(crate) fn count_of(
     total
 }
 
+/// `GetItemCount(item, includeBank, includeCharges)` (`0x51c2e0`) through our player's own slots
+/// (`0x754d00`): the stacks of `entry`, the bank with `bank`, broken items too with `charges`
+/// (mask `0x80`). With `charges` and a held count, an unstackable record whose first on-use block
+/// spends its charges (below 0, `0x706bf0`) answers the charges left on the carried copies
+/// (`0x754d50`), and a use spell with reagents answers how many casts the carried reagents make
+/// (`0x7ffa30`). `reagents` names a spell's reagent entries and counts. The use enchant's charges
+/// and spell are not built.
+pub(crate) fn item_count(
+    store: &ObjectFields,
+    objects: &(impl ObjectLookup + ?Sized),
+    record: Option<&ItemInfo>,
+    reagents: impl Fn(u32) -> Option<[(u32, u32); 8]>,
+    entry: u32,
+    bank: bool,
+    charges: bool,
+) -> u32 {
+    let scope = InventoryScope {
+        bank,
+        include_broken: charges,
+        ..InventoryScope::DEFAULT
+    };
+    let mut total = count_of(store, objects, entry, scope);
+    let Some(t) = record.filter(|t| total != 0 && charges && t.stackable <= 1) else {
+        return total;
+    };
+    let on_use = t.spells.iter().find(|s| s.trigger == 0);
+    if on_use.is_some_and(|s| s.charges < 0) {
+        total = charges_left(store, objects, entry, on_use.map_or(0, |s| s.index));
+    }
+    let uses = on_use
+        .and_then(|s| reagents(s.spell_id))
+        .map_or(0, |r| reagent_uses(store, objects, &r));
+    if uses != 0 {
+        total = uses;
+    }
+    total
+}
+
+/// The charges left on the carried copies of `entry` (`0x754d50`, mask 0): each copy's on-use
+/// block `slot`'s charges, a spent count read as its magnitude.
+fn charges_left(
+    store: &ObjectFields,
+    objects: &(impl ObjectLookup + ?Sized),
+    entry: u32,
+    slot: u8,
+) -> u32 {
+    let mut total = 0u32;
+    walk_inventory::<(), _>(store, objects, InventoryScope::DEFAULT, |_, _, guid| {
+        if let Some(f) = objects.object(guid).filter(|f| walk_takes(f)) {
+            if f.object_entry() == Some(entry) {
+                total += f.item_spell_charges(slot).unwrap_or(0).unsigned_abs();
+            }
+        }
+        None
+    });
+    total
+}
+
+/// How many casts the carried reagents make (`0x7ffa30`): the least of each reagent's carried
+/// count over its per-cast count, 0 for a spell with none.
+fn reagent_uses(
+    store: &ObjectFields,
+    objects: &(impl ObjectLookup + ?Sized),
+    reagents: &[(u32, u32)],
+) -> u32 {
+    reagents
+        .iter()
+        .filter(|&&(entry, count)| entry != 0 && count > 0)
+        .map(|&(entry, count)| count_of(store, objects, entry, InventoryScope::DEFAULT) / count)
+        .min()
+        .unwrap_or(0)
+}
+
 /// The object manager's lookup by guid, which the inventory walk reads each slot's item through.
 pub(crate) trait ObjectLookup {
     fn object(&self, guid: u64) -> Option<&ObjectFields>;
@@ -793,6 +866,53 @@ impl UseRefusal for benilla_ui::script::UiScript {
     }
 }
 
+/// Whether the item use, on an arena map, refuses `t` (`0x708e42`-`0x708e86`): unless its flags
+/// carry `0x200000`, a quest item (bonding 4), flag `0x4000000`, its first on-use block's charges
+/// below 0 (`0x706f40`), or that block's cooldown or category cooldown past 15 minutes
+/// (`0x707e90`), compared signed as `IsUsableItem`'s arena leg compares them. The use enchant's
+/// charges and cooldowns are not built.
+pub(crate) fn refused_in_arena(t: &ItemInfo) -> bool {
+    const ARENA_USABLE: u32 = 0x0020_0000;
+    const NOT_IN_ARENA: u32 = 0x0400_0000;
+    const BIND_QUEST: u32 = 4;
+    const COOLDOWN_CAP_MS: i32 = 900_000;
+    if t.flags & ARENA_USABLE != 0 {
+        return false;
+    }
+    let charges = t
+        .spells
+        .iter()
+        .find(|s| s.trigger == 0)
+        .map_or(0, |s| s.charges);
+    let (cooldown, category) = t
+        .use_spell
+        .map_or((0, 0), |u| (u.cooldown_ms, u.category_cooldown_ms));
+    t.bonding == BIND_QUEST
+        || t.flags & NOT_IN_ARENA != 0
+        || charges < 0
+        || cooldown > COOLDOWN_CAP_MS
+        || category > COOLDOWN_CAP_MS
+}
+
+/// The current map's `Map.dbc` instance type, which the item use's arena refusal reads
+/// (`[0xbd088c]`, `0x708e23`-`0x708e40`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ArenaMap<'w> {
+    map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+}
+
+impl ArenaMap<'_> {
+    /// Whether the current map's row exists with `InstanceType` 4, an arena.
+    pub(crate) fn in_arena(&self) -> bool {
+        const INSTANCE_TYPE_ARENA: u32 = 4;
+        let (Some(map), Some(maps)) = (self.map.as_deref(), self.maps.as_deref()) else {
+            return false;
+        };
+        maps.0.instance_type(map.0) == Some(INSTANCE_TYPE_ARENA)
+    }
+}
+
 /// The item use's requirement check (`0x6dc3f0` at `0x708eb9`): a refused item shows the check's
 /// message and sends nothing (`0x708ec2`-`0x708ef6`). Then the use enchant's skill, `enchant_skill`
 /// as [`crate::items::use_enchant_skill`] reads it: under its rank shows inventory result 2's line
@@ -900,6 +1020,21 @@ pub(crate) fn send_item_use(
         .guid
         .and_then(|guid| ladder.objects.object(guid))
         .and_then(|f| crate::items::use_enchant_skill(f, ladder.trade_window.1.as_deref()));
+    // The arena refusal runs after the quest-starter arm and before the requirement check
+    // (`0x708e23`-`0x708e88`); the record is read with no callback (`0x708c5e`).
+    if it.start_quest == 0
+        && ladder.arena.in_arena()
+        && ladder
+            .items
+            .template_cached(it.entry)
+            .is_some_and(refused_in_arena)
+    {
+        debug!("ui_items: item {} use refused in an arena", it.entry);
+        ladder
+            .press
+            .line(crate::ui_action::UiError::key("ERR_CANT_USE_ITEM_IN_ARENA"));
+        return false;
+    }
     if it.start_quest == 0
         && refuse_item_use(&ladder.use_reqs, it.entry, enchant_skill, &mut ladder.press)
     {
@@ -2237,6 +2372,60 @@ mod carry_tests {
             // The row's flags are not read (`0x754e93` compares the quantity alone).
             flags: 1,
         }])
+    }
+
+    /// The arena refusal's arms (`0x708e42`-`0x708e86`), each on an otherwise ordinary item.
+    #[test]
+    fn the_arena_refusal_reads_each_arm() {
+        use benilla_protocol::messages::{ItemInfo, ItemSpellEntry, ItemUseSpell};
+        let with_use = |charges: i32, cooldown: i32, category: i32| {
+            let mut t = crate::items::test_template("Trinket");
+            t.spells = vec![ItemSpellEntry {
+                index: 0,
+                spell_id: 100,
+                trigger: 0,
+                charges,
+                cooldown_ms: cooldown,
+                category: 0,
+                category_cooldown_ms: category,
+            }];
+            t.use_spell = Some(ItemUseSpell {
+                spell_id: 100,
+                cooldown_ms: cooldown,
+                category: 0,
+                category_cooldown_ms: category,
+            });
+            t
+        };
+        let plain = with_use(0, 120_000, 0);
+        assert!(!super::refused_in_arena(&plain));
+        assert!(!super::refused_in_arena(&crate::items::test_template(
+            "No use"
+        )));
+        let quest = ItemInfo {
+            bonding: 4,
+            ..plain.clone()
+        };
+        assert!(super::refused_in_arena(&quest));
+        let flagged = ItemInfo {
+            flags: 0x0400_0000,
+            ..plain.clone()
+        };
+        assert!(super::refused_in_arena(&flagged));
+        assert!(super::refused_in_arena(&with_use(-1, 0, 0)));
+        assert!(!super::refused_in_arena(&with_use(3, 0, 0)));
+        assert!(!super::refused_in_arena(&with_use(0, 900_000, 0)));
+        assert!(super::refused_in_arena(&with_use(0, 900_001, 0)));
+        assert!(!super::refused_in_arena(&with_use(0, 0, 900_000)));
+        assert!(super::refused_in_arena(&with_use(0, 0, 900_001)));
+        // The exempt flag passes every arm (`0x708e42`).
+        for t in [quest, flagged, with_use(-1, 900_001, 900_001)] {
+            let exempt = ItemInfo {
+                flags: t.flags | 0x0020_0000,
+                ..t
+            };
+            assert!(!super::refused_in_arena(&exempt));
+        }
     }
 
     fn unique() -> benilla_protocol::messages::ItemInfo {
