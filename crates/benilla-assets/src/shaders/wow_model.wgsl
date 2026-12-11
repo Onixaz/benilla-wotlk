@@ -699,9 +699,6 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         discard;
     }
 #endif
-    // The depth-prime twin (`M2UseZFill`) masks colour writes, so only the discards above shape its
-    // depth. No early return: naga's MSL backend miscompiles the dead tail ("redefinition of
-    // '_tmp'").
     let faded_alpha = select(base_color.a * obj_fade, base_color.a, alpha_has_fade);
     var base = base_color;
     if (m.alpha_params.x >= 0.0) {
@@ -710,6 +707,14 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         }
         base.a = 1.0;
     }
+    // The depth-prime twin (`M2UseZFill`) masks colour writes, so only the discards above shape its
+    // depth and its fragment ends here. A compile-time cut, not a runtime return: naga's MSL
+    // backend miscompiles a dead tail ("redefinition of '_tmp'").
+#ifdef WOW_ZFILL
+    var prime: WowFragOut;
+    prime.color = vec4<f32>(0.0);
+    return prime;
+#else
 
     // A unified TRANS batch's two passes (below), kept apart so each takes its own fog: the lit
     // pass and the MOHD-ambient pass, weighted by MOCV.a (`trans_w`) and 1 − MOCV.a.
@@ -1068,4 +1073,5 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // decodes once, in the FFXGlow combine.
     out.color = vec4<f32>(out_rgb, select(faded_alpha, 1.0, opaque_intent));
     return out;
+#endif // WOW_ZFILL
 }
