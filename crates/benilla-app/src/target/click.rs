@@ -1524,9 +1524,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                             Some(script) => script,
                             None => &mut unheld,
                         };
-                    dispatch
-                        .seam
-                        .start(guid, engaged || outcome.swung, false, sink);
+                    dispatch.seam.start(guid, engaged || outcome.swung, sink);
                 }
             }
         }
@@ -2177,7 +2175,7 @@ fn arrival_step(
         true,
         &mut signals,
     );
-    seam.start(ask.guid, swinging || outcome.swung, false, &mut signals);
+    seam.start(ask.guid, swinging || outcome.swung, &mut signals);
     signals.flush(&mut seam.ecs);
     true
 }
@@ -2897,6 +2895,7 @@ mod tests {
         world.init_resource::<crate::ui_trainer::TrainerAsked>();
         world.init_resource::<Messages<DeselectGuid>>();
         world.init_resource::<Messages<ArrivalAttack>>();
+        world.init_resource::<crate::creature_anim::SwingFlags>();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.spawn((SelfPlayer, Guid(ME)));
         let boar = world
@@ -3370,7 +3369,9 @@ mod tests {
         assert_eq!(world.resource::<Selection>().guid, Some(WOLF));
     }
 
-    /// Mid-combat on another target the select is the click's: stop, select, swing.
+    /// Mid-combat on another target the select is the click's: stop, select, then two swings, as
+    /// the clear's stop flag stands through the setter rest's enter (`0x524f98`) and the click's own
+    /// (`0x6e2780` returning to `0x6e27b5`).
     #[test]
     fn an_interaction_switching_targets_mid_combat_stops_selects_and_swings() {
         const OLD: u64 = 0xF130_0000_0000_0111;
@@ -3396,7 +3397,7 @@ mod tests {
                 _ => "other",
             })
             .collect();
-        assert_eq!(sent, ["stop", "select", "swing"]);
+        assert_eq!(sent, ["stop", "select", "swing", "swing"]);
         assert_eq!(world.resource::<Selection>().guid, Some(WOLF));
     }
 
@@ -3766,7 +3767,8 @@ mod tests {
         }
     }
 
-    /// The arrival's combat enter: a swing stopped in the walk goes out again (`0x71b1e0`).
+    /// The arrival's combat enter: a swing the server stopped in the walk, its echo clearing the
+    /// attack-sent guid (`0x75677c`), goes out again (`0x71b1e0`).
     #[test]
     fn a_melee_arrival_swings_again_unless_a_swing_is_on() {
         use crate::player::ApproachVerb;
@@ -3794,7 +3796,10 @@ mod tests {
             if engaged {
                 world.entity_mut(me).insert(Engaged(WOLF));
             } else {
-                world.entity_mut(me).remove::<Engaged>();
+                world
+                    .entity_mut(me)
+                    .remove::<(Engaged, crate::creature_anim::AttackSent)>();
+                *world.resource_mut::<crate::creature_anim::SwingFlags>() = Default::default();
             }
             rx.try_iter().count();
             world.resource_mut::<crate::player::Approach>().arrived =

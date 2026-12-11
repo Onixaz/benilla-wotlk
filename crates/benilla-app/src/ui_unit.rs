@@ -74,6 +74,10 @@ pub(crate) fn destroy_active_player(world: &mut World) {
     crate::ui_script::run_leave_world_sweep(world);
     // Then the auto-ranged mode's state (`0x6e5133`-`0x6e5147`).
     crate::auto_combat::at_destroy(world);
+    // Our next unit's constructor zeroes the swing-sent and stop flags (`0x73f876`, `0x73f87c`).
+    if let Some(mut swing) = world.get_resource_mut::<crate::creature_anim::SwingFlags>() {
+        *swing = crate::creature_anim::SwingFlags::default();
+    }
     // The unit's destructor idles an armed follow silently (`0x734c06`): no `AUTOFOLLOW_END`.
     crate::ui_follow::clear_at_destroy(world);
 }

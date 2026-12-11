@@ -1174,7 +1174,8 @@ mod tests {
     }
 
     /// The selection set's switch while swinging: the swing at the Tab target stops, and none opens
-    /// on the body.
+    /// on the body; its combat enter refuses the body and stops again, the attack-sent guid set
+    /// until the server's stop (`0x6e26a8`-`0x6e26c2`).
     #[test]
     fn looting_while_swinging_at_the_tab_target_stops_the_swing() {
         use crate::net::SelfPlayer;
@@ -1192,14 +1193,18 @@ mod tests {
         assert!(
             matches!(
                 sent[..],
-                [ClientCommand::AttackStop, ClientCommand::SetSelection { guid }] if guid == CORPSE
+                [
+                    ClientCommand::AttackStop,
+                    ClientCommand::SetSelection { guid },
+                    ClientCommand::AttackStop,
+                ] if guid == CORPSE
             ),
             "{sent:?}"
         );
     }
 
     /// `StartAttack`'s target gate: a body is no swing target even when hostile, so looting one
-    /// mid-swing stops and selects, and swings at nothing.
+    /// mid-swing stops and selects, and the combat enter's refusal stops again (`0x6e26c2`).
     #[test]
     fn looting_a_hostile_body_while_swinging_never_swings_at_it() {
         use crate::net::{ObjectStore, SelfPlayer};
@@ -1258,7 +1263,11 @@ mod tests {
         assert!(
             matches!(
                 sent[..],
-                [ClientCommand::AttackStop, ClientCommand::SetSelection { guid }] if guid == CORPSE
+                [
+                    ClientCommand::AttackStop,
+                    ClientCommand::SetSelection { guid },
+                    ClientCommand::AttackStop,
+                ] if guid == CORPSE
             ),
             "{sent:?}"
         );

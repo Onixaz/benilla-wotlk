@@ -470,6 +470,8 @@ pub(crate) struct SetterRest {
 pub(crate) struct SetterRestHold {
     pub(crate) held: bool,
     pub(crate) rest: Option<SetterRest>,
+    /// `AssistUnit`'s attack leg at this guid, run after the setter's event and rest (`0x525f25`).
+    pub(crate) assist: Option<u64>,
 }
 
 /// Run `step` with the setter's rest held for the caller's tail, then [`run_setter_rest`] (`0x524f38`-`0x524f98`).
@@ -511,8 +513,16 @@ pub(crate) fn setter_step<R>(world: &mut World, step: impl FnOnce(&mut World) ->
 /// (`0x524f38`-`0x524f54`; the targeted clear's `0x524316`-`0x524321`), then the setter's rest the
 /// step held (`0x524f59`-`0x524f98`).
 pub(crate) fn setter_tail(world: &mut World, rest: Option<SetterRest>) {
+    // Taken first: a listener's nested select runs a tail of its own.
+    let assist = world
+        .get_resource_mut::<SetterRestHold>()
+        .and_then(|mut h| h.assist.take());
     crate::ui_unit::target_set_tail(world);
     run_setter_rest(world, rest);
+    if let Some(guid) = assist {
+        let ran = world.run_system_cached_with(assist_attack_step, guid);
+        crate::script_calls::step_ran(ran);
+    }
 }
 
 /// [`setter_step`] around one run of a writer system; `true` when it ran and did one write's work.
@@ -532,6 +542,50 @@ type GateTables<'w> = (
     Option<Res<'w, crate::ui_party::GroupState>>,
 );
 
+/// The attack check (`0x729a70`) on `entity` at `guid`: never ourselves, the unit alive or
+/// feigning, attackable.
+fn attack_check(
+    guid: u64,
+    entity: Entity,
+    self_guid: Option<u64>,
+    stores: &Query<&ObjectStore>,
+    me: &Query<&ObjectStore, With<SelfPlayer>>,
+    (factions, reputations, group): &GateTables,
+) -> bool {
+    self_guid != Some(guid)
+        && attack_target_valid(
+            stores.get(entity).ok(),
+            factions.as_deref(),
+            reputations.as_deref().unwrap_or(&Reputations::default()),
+            super::party_of(group.as_deref()),
+            me.iter().next(),
+        )
+}
+
+/// `AssistUnit`'s attack leg after the setter (`0x525f2a`-`0x525f5d`): `assistAttack` read now,
+/// then the combat enter at the held object (`0x525f48`), which checks it itself.
+fn assist_attack_step(
+    In(guid): In<u64>,
+    assist_attack: Option<Res<super::AssistAttack>>,
+    index: Option<Res<GuidIndex>>,
+    self_guid: Option<Res<crate::net::SelfGuid>>,
+    stores: Query<&ObjectStore>,
+    me: Query<&ObjectStore, With<SelfPlayer>>,
+    tables: GateTables,
+    mut seam: crate::creature_anim::AttackSeam,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    if !assist_attack.is_some_and(|a| a.0) {
+        return;
+    }
+    let Some(entity) = index.and_then(|i| i.0.get(&guid).copied()) else {
+        return;
+    };
+    let self_guid = self_guid.and_then(|g| g.0);
+    let attackable = attack_check(guid, entity, self_guid, &stores, &me, &tables);
+    seam.enter(guid, attackable, false, &mut *ui);
+}
+
 /// [`run_setter_rest`]'s step.
 fn setter_rest_step(
     In(rest): In<SetterRest>,
@@ -539,26 +593,20 @@ fn setter_rest_step(
     self_guid: Option<Res<crate::net::SelfGuid>>,
     stores: Query<&ObjectStore>,
     me: Query<&ObjectStore, With<SelfPlayer>>,
-    (factions, reputations, group): GateTables,
+    tables: GateTables,
     mut seam: crate::creature_anim::AttackSeam,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
-    let no_reputations = Reputations::default();
     let self_guid = self_guid.and_then(|g| g.0);
-    // The combat enter's object at the selection now (`0x6e4982`): none swings at nothing; a refused one stops in 12340 (#1636).
-    let swing_at = selection.guid.filter(|&guid| {
-        self_guid != Some(guid)
-            && selection.target.is_some_and(|entity| {
-                attack_target_valid(
-                    stores.get(entity).ok(),
-                    factions.as_deref(),
-                    reputations.as_deref().unwrap_or(&no_reputations),
-                    super::party_of(group.as_deref()),
-                    me.iter().next(),
-                )
-            })
+    // The combat enter's object at the selection now (`0x6e4982`), none entering nothing, with its
+    // attack check (`0x6e26a8`).
+    let at = selection.guid.zip(selection.target).map(|(guid, entity)| {
+        (
+            guid,
+            attack_check(guid, entity, self_guid, &stores, &me, &tables),
+        )
     });
-    seam.run_setter_rest(rest, swing_at, &mut *ui);
+    seam.run_setter_rest(rest, at, false, &mut *ui);
 }
 
 /// What one [`commit`] did; `swung` means the setter swung at the new target at the commit, so a caller must not.
@@ -623,19 +671,19 @@ pub(super) fn commit_at(
     }
     selection.target = entity;
     selection.guid = Some(guid);
-    // The melee test (`0x524efc` -> `0x5140e0`), read ahead of the clear: the auto-ranged mode's bit,
-    // or `Engaged` standing in for its local attack bit (#1636).
-    let melee = engaged || seam.in_auto_mode();
+    // The melee test (`0x524efc` -> `0x5140e0`), read ahead of the clear (`0x524f2b`).
+    let melee = seam.in_melee(engaged);
     // The clear's combat-mode teardown needs a held target (`0x5241d4`, `0x5242b4`).
     if melee && had_old {
         // The real StopAttack, which also un-queues a next-swing strike.
         seam.stop(engaged, sink);
     }
     let _ = seam.net.0.send(ClientCommand::SetSelection { guid });
-    // Run at once, the rest sees this selection; the attack gate is the caller's `new_attackable`.
+    // Run at once, the rest sees this selection; the attack check is the caller's `new_attackable`,
+    // and an object the manager does not hold enters nothing (`0x6e498f`).
     // An unheld caller (world, plate, right click, arrivals) runs it before the feed's `PLAYER_TARGET_CHANGED` (#1289).
-    let swing_at = (new_attackable && self_guid != Some(guid)).then_some(guid);
-    let swung = seam.setter_rest(SetterRest { melee }, swing_at, sink);
+    let at = entity.map(|_| (guid, new_attackable && self_guid != Some(guid)));
+    let swung = seam.setter_rest(SetterRest { melee }, at, engaged, sink);
     CommitOutcome {
         changed: true,
         swung,
@@ -1096,8 +1144,87 @@ mod tests {
         world.init_resource::<Selection>();
         world.init_resource::<crate::ui_loot::LootState>();
         world.init_resource::<crate::ui_loot::LootLatch>();
+        world.init_resource::<crate::creature_anim::SwingFlags>();
         world.spawn(SelfPlayer);
         (world, rx)
+    }
+
+    /// The commit's packets, named.
+    fn wire(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<&'static str> {
+        rx.try_iter()
+            .map(|c| match c {
+                ClientCommand::SetSelection { .. } => "select",
+                ClientCommand::AttackStop => "stop",
+                ClientCommand::AttackSwing { .. } => "swing",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    /// The auto-ranged mode's bit (`0x6e4b3f`) is half the setter's melee test (`0x5140e0`): with
+    /// it and no attack start, a first select enters combat on the new unit; without it, nothing.
+    #[test]
+    fn the_auto_mode_bit_alone_enters_combat_at_a_select() {
+        let (mut world, rx) = commit_world();
+        assert!(!go(&mut world, 0xA, false, Some(1), true).swung);
+        assert_eq!(wire(&rx), ["select"]);
+        *world.resource_mut::<Selection>() = Selection::default();
+        world.insert_resource(crate::auto_combat::CombatModeFlags(
+            crate::auto_combat::MODE_AUTO,
+        ));
+        assert!(go(&mut world, 0xB, false, Some(1), true).swung);
+        assert_eq!(wire(&rx), ["select", "swing"]);
+        assert!(world.resource::<crate::creature_anim::SwingFlags>().sent);
+    }
+
+    /// The swing send's gate (`0x6e27b5`-`0x6e27d2`): attacking with no stop since the last
+    /// `SMSG_ATTACKSTOP`, a first select skips the duplicate swing; after a stop it goes.
+    #[test]
+    fn the_swing_resends_only_after_a_stop() {
+        let (mut world, rx) = commit_world();
+        assert!(go(&mut world, 0xA, true, Some(1), true).swung);
+        assert_eq!(wire(&rx), ["select"], "attacking, no stop: no second swing");
+        *world.resource_mut::<Selection>() = Selection::default();
+        world
+            .resource_mut::<crate::creature_anim::SwingFlags>()
+            .stop = true;
+        assert!(go(&mut world, 0xB, true, Some(1), true).swung);
+        assert_eq!(
+            wire(&rx),
+            ["select", "swing"],
+            "a stop in flight: the swing goes"
+        );
+    }
+
+    /// The melee enter's unattackable stop (`0x6e26a8`-`0x6e26c2`): in melee, a first select onto a
+    /// vendor or ourselves tears the attack down; out of melee it does nothing.
+    #[test]
+    fn an_unattackable_first_select_in_melee_stops() {
+        let (mut world, rx) = commit_world();
+        assert!(!go(&mut world, 0xD, true, Some(1), false).swung);
+        assert_eq!(wire(&rx), ["select", "stop"]);
+        assert!(world.resource::<crate::creature_anim::SwingFlags>().stop);
+        *world.resource_mut::<Selection>() = Selection::default();
+        assert!(!go(&mut world, 0x1, true, Some(1), true).swung);
+        assert_eq!(wire(&rx), ["select", "stop"], "ourselves");
+        *world.resource_mut::<Selection>() = Selection::default();
+        *world.resource_mut::<crate::creature_anim::SwingFlags>() = Default::default();
+        assert!(!go(&mut world, 0xE, false, Some(1), false).swung);
+        assert_eq!(wire(&rx), ["select"], "not in melee");
+    }
+
+    /// The teardown's stop gate (`0x6e167c`-`0x6e168c`): a swing sent but not yet answered by the
+    /// server's attack start counts, so a switch then stops and re-swings.
+    #[test]
+    fn a_swing_sent_before_its_attack_start_is_stopped() {
+        let (mut world, rx) = commit_world();
+        assert!(go(&mut world, 0xA, false, Some(1), true).changed);
+        world
+            .resource_mut::<crate::creature_anim::SwingFlags>()
+            .sent = true;
+        let _ = wire(&rx);
+        assert!(go(&mut world, 0xB, false, Some(1), true).swung);
+        assert_eq!(wire(&rx), ["stop", "select", "swing"]);
     }
 
     /// The teardown of the outgoing target closes a loot window on it, its release ahead of the new
@@ -1192,17 +1319,19 @@ mod tests {
         assert!(out.changed && out.swung);
         assert_eq!(drain(&rx), ["stop", "select", "swing"]);
 
-        // Engaged switch onto myself (`TargetUnit("player")` mid-combat): stop, no re-point.
+        // Engaged switch onto myself (`TargetUnit("player")` mid-combat): the clear's stop, then the
+        // enter's unattackable stop, the attack-sent guid still set until `SMSG_ATTACKSTOP`.
         let out = go(&mut world, 0x1, true, Some(1), true);
         assert!(out.changed && !out.swung);
-        assert_eq!(drain(&rx), ["stop", "select"]);
+        assert_eq!(drain(&rx), ["stop", "select", "stop"]);
 
-        // Engaged switch onto an unattackable unit (vendor/corpse): stop, no swing at it.
+        // Engaged switch onto an unattackable unit (vendor/corpse): the same two stops.
         let out = go(&mut world, 0xD, true, Some(1), false);
         assert!(out.changed && !out.swung);
-        assert_eq!(drain(&rx), ["stop", "select"]);
+        assert_eq!(drain(&rx), ["stop", "select", "stop"]);
 
-        // Engaged first select, no old target: no stop, the swing moves to it (`0x524f98`), sent with the stop flag unmodelled (#1636).
+        // Engaged first select, no old target: no stop, the swing moves to it (`0x524f98`), sent as
+        // the stops' flag stands until `SMSG_ATTACKSTOP` (`0x6e27b5`).
         *world.resource_mut::<Selection>() = Selection::default();
         let out = go(&mut world, 0xE, true, Some(1), true);
         assert!(out.changed && out.swung);

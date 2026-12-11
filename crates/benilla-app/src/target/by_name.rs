@@ -839,24 +839,23 @@ impl SelectCommit<'_, '_> {
             return self.target_if_valid(guid, sink);
         };
         info!("assist ({how}) -> the basis unit's target, guid {guid:#x}");
-        // `engaged` and attackability are read before the selection: the selection set may re-point
-        // a swing we already had, and the swing start then skips the send but still runs its tail,
-        // a sheath snap; not yet fighting, the second leg opens a fresh swing.
-        let me = self.me.single().ok();
-        let engaged = me.is_some_and(|(_, _, engaged)| engaged);
-        let attackable = super::relations::can_attack(
-            self.stores.get(entity).ok(),
-            self.factions.as_deref(),
-            &self.reputations,
-            super::party_of(self.group.as_deref()),
-            me.and_then(|(_, store, _)| store),
-        );
         self.commit(entity, guid, sink);
-        // The second leg. The swing start's attackability test is the caller's here, so a friendly
-        // target is selected, not swung at.
-        if self.assist_attack.0 && attackable {
-            info!("assist ({how}): assistAttack is on -> opening the swing");
-            self.seam.start(guid, engaged, false, sink);
+        // The attack leg runs after the whole setter, its event and rest (`0x525f25`): held for the
+        // step's tail, else now, `assistAttack` read then (`0x525f2a`).
+        if let Some(hold) = self.seam.setter_rest.as_deref_mut().filter(|h| h.held) {
+            hold.assist = Some(guid);
+        } else if self.assist_attack.0 {
+            info!("assist ({how}): assistAttack is on -> the combat enter");
+            let me = self.me.single().ok();
+            let engaged = me.is_some_and(|(_, _, engaged)| engaged);
+            let attackable = super::relations::can_attack(
+                self.stores.get(entity).ok(),
+                self.factions.as_deref(),
+                &self.reputations,
+                super::party_of(self.group.as_deref()),
+                me.and_then(|(_, store, _)| store),
+            ) && me.is_none_or(|(g, ..)| g.0 != guid);
+            self.seam.enter(guid, attackable, engaged, sink);
         }
         false
     }

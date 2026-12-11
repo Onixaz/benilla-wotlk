@@ -1531,12 +1531,14 @@ mod tests {
         assert_eq!(selected(&f), Some(ME), "and back again");
     }
 
-    /// `AttackTarget` swings at the selection as the calls before it left it.
+    /// `AttackTarget` swings at the selection as the calls before it left it; a select after it
+    /// finds the swing sent (`0x524efc`), stops it in its clear and swings at the new unit, which
+    /// this fixture's missing faction data leaves attackable (`0x524f98`).
     #[test]
     fn attack_target_swings_at_the_selection_in_call_order() {
         let mut f = frame(true);
         run(&mut f, r#"AttackTarget() TargetUnit("party1")"#);
-        assert_eq!(swings(&f), (vec![OLD], false));
+        assert_eq!(swings(&f), (vec![OLD, NEW], true));
         let mut f = frame(true);
         run(&mut f, r#"TargetUnit("party1") AttackTarget()"#);
         assert_eq!(swings(&f), (vec![NEW], false));
@@ -1787,7 +1789,8 @@ mod tests {
 
     /// The cast attempt's attack pick: a strike pressed with no target selects the nearest enemy
     /// before its bind, so the selection goes out ahead of the cast and its swing, and the call
-    /// after it reads the selection only once the cast is done.
+    /// after it reads the selection only once the cast is done, its rest moving the sent swing
+    /// (`0x524f98`).
     #[test]
     fn a_strike_with_no_target_selects_the_nearest_enemy_and_casts_at_it() {
         let mut f = frame(false);
@@ -1800,7 +1803,8 @@ mod tests {
                 ("select", MOB),
                 ("cast", MOB),
                 ("swing", MOB),
-                ("select", NEW)
+                ("select", NEW),
+                ("swing", NEW)
             ]
         );
     }

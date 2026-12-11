@@ -472,8 +472,11 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
         // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
         cx.ui.world(crate::ui_session::clear_held_interact_target);
     }
-    // Then the swing-sent target clears (`0x729241`).
+    // Then the swing-sent target and our swing-sent and stop flags clear (`0x729241`-`0x729253`).
     cx.ui.world(|world| {
+        if let Some(mut swing) = world.get_resource_mut::<crate::creature_anim::SwingFlags>() {
+            *swing = crate::creature_anim::SwingFlags::default();
+        }
         let mine = world
             .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
             .iter(world)

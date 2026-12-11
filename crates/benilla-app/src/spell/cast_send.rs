@@ -1814,7 +1814,7 @@ fn attempt_tail(
                         e,
                         guid,
                         engaged,
-                        false,
+                        None,
                         None,
                         false,
                         auto_repeat,
@@ -1833,7 +1833,7 @@ fn attempt_tail(
             if let Ok((e, engaged)) = self_player.single() {
                 ecs.entity(e).insert(crate::creature_anim::AutoRepeatArmed);
                 auto_repeat.set(spell_id, &mut *press);
-                crate::creature_anim::stop_attack_local(engaged, queued_melee, commands);
+                crate::creature_anim::stop_attack_local(engaged, None, ecs, queued_melee, commands);
             }
         }
         return;
@@ -3276,8 +3276,8 @@ mod tests {
         );
     }
 
-    /// The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, #1636): with no swing
-    /// running nothing is sent and the queued strike survives.
+    /// The melee leave's gate (`0x6d5f8c`-`0x6d5f9c`, the attack-target test or the swing-sent flag
+    /// `[+0xa28]`): with no swing running nothing is sent and the queued strike survives.
     #[test]
     fn an_auto_repeat_press_with_no_swing_running_stops_nothing() {
         let (mut world, rx) = combat_world(false);

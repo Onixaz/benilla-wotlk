@@ -2074,7 +2074,7 @@ fn spell_go(
                     me,
                     guid,
                     engaged,
-                    false,
+                    None,
                     None,
                     false,
                     auto_repeat,

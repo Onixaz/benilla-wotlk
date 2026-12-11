@@ -98,7 +98,8 @@ impl AttackPress<'_, '_> {
             return;
         };
         let engaged = pick.engaged();
-        let in_mode = engaged || seam.in_auto_mode();
+        let attacking = seam.attacking(engaged);
+        let in_mode = seam.in_melee(engaged);
         if let (false, Some(own)) = (in_mode, pick.player().0) {
             if crate::creature_anim::dismount_first(own, &seam.net) {
                 crate::entities::queue_drop_own_mount(&mut seam.ecs);
@@ -112,8 +113,9 @@ impl AttackPress<'_, '_> {
         crate::creature_anim::toggle_attack_local(
             e,
             guid,
-            engaged,
+            attacking,
             in_mode,
+            seam.swing.as_deref_mut(),
             modal,
             before != Some(guid),
             seam.queued_melee.as_mut(),
@@ -127,7 +129,7 @@ impl AttackPress<'_, '_> {
 
     /// The melee test (`0x5140e0`): the auto-ranged mode's bit, or attacking.
     fn in_melee(&self) -> bool {
-        self.pick.engaged() || self.seam.in_auto_mode()
+        self.seam.in_melee(self.pick.engaged())
     }
 
     /// Whether the actor checks pass and we are not already attacking, `StartAttack`'s named leg
@@ -185,11 +187,13 @@ impl AttackPress<'_, '_> {
             crate::entities::queue_drop_own_mount(&mut seam.ecs);
         }
         let modal = seam.modal.get();
+        let attacking = seam.attacking(false);
         crate::creature_anim::toggle_attack_local(
             e,
             guid,
+            attacking,
             false,
-            false,
+            seam.swing.as_deref_mut(),
             modal,
             false,
             seam.queued_melee.as_mut(),

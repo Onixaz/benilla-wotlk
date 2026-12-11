@@ -388,11 +388,12 @@ fn melee_enter(
     mut seam: crate::creature_anim::AttackSeam,
     mut ui: ResMut<UiEvents>,
 ) {
+    let swing = seam.swing.as_deref_mut();
     crate::creature_anim::start_attack_local(
         me,
         target,
         false,
-        false,
+        swing,
         None,
         false,
         seam.auto_repeat.as_mut(),
@@ -405,7 +406,13 @@ fn melee_enter(
 
 /// The melee leave (`0x6e2d62` -> `0x6d5f70`): attacking, so the stop goes out.
 fn melee_leave(mut seam: crate::creature_anim::AttackSeam) {
-    crate::creature_anim::stop_attack_local(true, seam.queued_melee.as_mut(), &seam.net);
+    crate::creature_anim::stop_attack_local(
+        true,
+        seam.swing.as_deref_mut(),
+        &mut seam.ecs,
+        seam.queued_melee.as_mut(),
+        &seam.net,
+    );
 }
 
 /// The ranged bit's clear in melee reach (`0x6e2c91`).
