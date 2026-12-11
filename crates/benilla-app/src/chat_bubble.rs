@@ -85,7 +85,8 @@ const Z_TAIL: u64 = 2;
 const Z_TEXT: u64 = 3;
 
 /// The z base for the bubble at `rank`, farthest first: the reference's per-frame
-/// `SetFrameLevel(2 + i)` walk, one level per bubble, under the V-plates' 10 while fewer than eight.
+/// `SetFrameLevel(2 + i)` walk, one level per bubble, under the V-plates' 10 while there are at
+/// most eight.
 fn level_z(rank: usize) -> u64 {
     let level = (rank as u64).min(overlay_z::BUBBLE_MAX_LEVEL);
     overlay_z::BUBBLE + level * overlay_z::BUBBLE_STRIDE

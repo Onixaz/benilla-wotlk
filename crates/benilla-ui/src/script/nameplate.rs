@@ -1,5 +1,6 @@
 //! The nameplate widgets: the reference's nameplate frame (`0x98f790`), an anonymous frame
-//! parented to the `WorldFrame` at strata WORLD, level 1. 3.3.5a plate addons find it in
+//! parented to the `WorldFrame` at strata WORLD, stepped to level 20 for the target's plate and 10
+//! for any other (`0x98ea16`-`0x98ea22`). 3.3.5a plate addons find it in
 //! `WorldFrame:GetChildren()` and read it positionally: eleven regions in the constructor's
 //! creation order, then two children, the health bar and the cast bar. Addons take plates over, so
 //! static properties are written once, anchors when the window changes and state when it moves.

@@ -727,10 +727,11 @@ fn gate_plates(
     cands.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (_, screen, anchor, rank, is_player, entity, guid, store, visit) in cands {
         plates.0.insert(entity);
+        let targeted = world.selection.target == Some(entity);
         // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
         walk[visit].state = Some(states.len() as u32);
 
-        let alpha = if !has_target || world.selection.target == Some(entity) {
+        let alpha = if !has_target || targeted {
             1.0
         } else {
             DIM_ALPHA
@@ -796,8 +797,7 @@ fn gate_plates(
         let hover = hovered_key == Some(guid.0);
         // The mouseover or the target lights the bar; `hover` joins directly so the brighten does
         // not lag the yellow name by the frame the mouseover takes to publish.
-        let lit =
-            hover || world.hovered.target == Some(entity) || world.selection.target == Some(entity);
+        let lit = hover || world.hovered.target == Some(entity) || targeted;
         if trace {
             eprintln!(
                 "vplate-trace: viewport={viewport:?} screen=({:.2},{:.2}) plate=({:.1},{:.1})..({:.1},{:.1}) lit={lit}",
@@ -809,7 +809,7 @@ fn gate_plates(
         // The raid-target index is 1-based here, 0-based for the atlas cell.
         let mark = group.raid_target_index(guid.0);
         // Only the target's plate is fed a cast (`0x720e50`); any other plate reads the stop.
-        let source = (world.selection.target == Some(entity))
+        let source = targeted
             .then(|| {
                 let schools = casts.schools.as_deref().copied().unwrap_or_default();
                 casts.units.as_deref()?.plate_source(guid.0, schools)
@@ -862,7 +862,7 @@ fn gate_plates(
             raid_icon: (mark >= 1).then(|| mark - 1),
             alpha,
             lit,
-            target: world.selection.target == Some(entity),
+            target: targeted,
             hovered: hover,
             cast,
             // The active player's status on this unit's list (`0x98eb13`).
