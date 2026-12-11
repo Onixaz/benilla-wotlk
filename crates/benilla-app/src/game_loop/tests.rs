@@ -514,12 +514,7 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::cursor::other::place_software_cursor",
         "Render/Layers",
     ),
-    // The macOS cursor's park and set, the frame's last word on the pointer.
-    #[cfg(target_os = "macos")]
-    (
-        "benilla_app::cursor::park_displayed_cursor",
-        "Render/Layers",
-    ),
+    // The macOS cursor's set, the frame's last word on the pointer.
     #[cfg(target_os = "macos")]
     ("benilla_app::cursor::macos::", "Render/Layers"),
     // The instruments that read the drawn frame ([`Probe::Read`]).
