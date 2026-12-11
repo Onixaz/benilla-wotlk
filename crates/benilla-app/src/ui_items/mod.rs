@@ -36,7 +36,7 @@ mod net;
 
 pub(crate) use drain::{auto_equip_gate, auto_equip_item, run_bag_request, swap_gate};
 // `UseContainerItem` and `UseInventoryItem`, applied in call order by `crate::script_calls`.
-pub(crate) use drain::ScriptItemUse;
+pub(crate) use drain::{worn_item_cursor, ScriptItemUse};
 use feed::build_item_tables;
 pub(crate) use feed::ItemRecordLive;
 pub(crate) use feed::ItemSetLive;

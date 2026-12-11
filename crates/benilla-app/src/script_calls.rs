@@ -326,6 +326,12 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
     }
+    // `UseInventoryItem`'s cursor legs inside the call (`0x5e8ab2`-`0x5e8ade`); a bind ends it.
+    if let ScriptCall::UseInventoryItem(id) = call {
+        if with_world(|world| crate::ui_items::worn_item_cursor(world, id)) == Some(true) {
+            return true;
+        }
+    }
     // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
     if let ScriptCall::DropItemOnUnit(token) = call {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))

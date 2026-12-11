@@ -200,6 +200,55 @@ fn auto_store_step(In(a): In<benilla_ui::script::BagAutoStore>, commands: Res<Ne
     }
 }
 
+/// `UseInventoryItem(id)`'s cursor legs inside its call (`0x5e8a60`), ahead of its use: with the
+/// slot holding an item (`0x5e8aac`), a targeting cursor that takes no item is stopped
+/// (`0x5e8ab2`-`0x5e8ac4`), and one still up binds the worn item (`0x5e8ac9` -> `0x5e8ade` ->
+/// `0x5210d0`) and the call ends there; `true` when it bound. `UseItemByName` reaches the use with
+/// neither (`0x51cd9d` -> `0x708c20`).
+pub(crate) fn worn_item_cursor(world: &mut World, id: u32) -> bool {
+    let slot = id.checked_sub(1).and_then(|s| u8::try_from(s).ok());
+    let held = slot.is_some_and(|slot| {
+        world
+            .run_system_cached_with(
+                |In(slot): In<u8>,
+                 self_q: Query<&ObjectStore, With<SelfPlayer>>,
+                 objects: Objects| {
+                    self_q
+                        .iter()
+                        .next()
+                        .and_then(|store| slot_guid(&store.0, EQUIPMENT_BAG, slot, &objects))
+                        .is_some()
+                },
+                slot,
+            )
+            .unwrap_or(false)
+    });
+    if !(1..=19).contains(&id) || !held {
+        return false;
+    }
+    // The targeting test (`0x7fd620`) and the item-wanted test (`0x7fd760`).
+    let targeting = |world: &World| {
+        world
+            .get_resource::<crate::spell::SpellTargeting>()
+            .filter(|t| t.active())
+            .map(|t| t.wants(crate::spell::TargetingWants::Item))
+    };
+    if targeting(world) == Some(false) {
+        crate::spell::targeting::stop_targeting_in_world(world);
+    }
+    if targeting(world).is_none() {
+        return false;
+    }
+    crate::spell::targeting::commit_item_pick(
+        world,
+        benilla_ui::script::ItemPick::Slot {
+            bag: EQUIPMENT_BAG,
+            slot: id,
+        },
+    );
+    true
+}
+
 /// What a `UseContainerItem` or `UseInventoryItem` call reads and writes.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ScriptItemUse<'w, 's> {
