@@ -225,6 +225,10 @@ pub(crate) struct PlayerControlSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraSeatSet;
 
+/// The post-snap hold's release, after the stream that lands the ground under it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PostSnapRelease;
+
 /// The player and camera: spawns the camera and avatar resources, and runs the controller.
 pub(crate) struct PlayerPlugin;
 
@@ -240,13 +244,15 @@ impl Plugin for PlayerPlugin {
         app.add_systems(
             Update,
             (world_focus::publish_viewer, world_focus::publish_view_focus)
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .chain()
+                .in_set(crate::game_loop::StreamStep::Interest)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
             Update,
             world_focus::release_post_snap_hold
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .in_set(PostSnapRelease)
+                .in_set(crate::game_loop::StreamStep::Interest)
                 .after(benilla_world::schedule::WorldStage::Stream),
         );
         app.add_observer(camera::on_cvar);

@@ -378,6 +378,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::vocal::", "World/Stream"),
     ("benilla_app::ui_script::record_frame_time", "World/Stream"),
     ("benilla_world::model_forms::", "World/Stream"),
+    // The art scope follows the focus the stream publishes, ahead of every cache it sweeps.
+    ("benilla_world::art_scope::", "World/Stream"),
     ("benilla_world::terrain_stream::", "World/Stream"),
     ("benilla_world::wmo_portal::", "World/Stream"),
     // Its day and night (`0x7816f0`).
@@ -398,7 +400,6 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::player::camera::apply_self_model_fade",
         "World/World",
     ),
-    ("benilla_world::art_scope::", "World/World"),
     ("benilla_world::assets::", "World/World"),
     ("benilla_world::card_store::", "World/World"),
     ("benilla_world::clutter::", "World/World"),
@@ -411,10 +412,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::model_fade::", "World/World"),
     ("benilla_world::model_render::", "World/World"),
     ("benilla_world::straddle::", "World/World"),
-    (
-        "benilla_world::terrain_stream::merge::log_blob_vis",
-        "World/World",
-    ),
     (
         "benilla_world::terrain_stream::rescatter_clutter",
         "World/World",
@@ -457,6 +454,24 @@ const CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     ("benilla_world::rig_palette::", "Render/World"),
+    // The scene render's animate (`0x821a20` at `0x79ac13`): the materials' animation, and the
+    // instruments that read the cull.
+    (
+        "benilla_world::doodad_anim::mat_anim::tick_anim_materials",
+        "Render/World",
+    ),
+    (
+        "benilla_world::doodad_anim::mat_anim::matanim_probe",
+        "Render/World",
+    ),
+    (
+        "benilla_world::model_render::visibility::trace_model_visibility",
+        "Render/World",
+    ),
+    (
+        "benilla_world::terrain_stream::merge::log_blob_vis",
+        "Render/World",
+    ),
     ("benilla_world::static_gx::", "Render/World"),
     ("benilla_world::water_fx::", "Render/World"),
     ("benilla_app::capture::pin_scene", "Render/World"),
@@ -967,6 +982,7 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_app::ui_script::record_frame_time",
             "benilla_world::terrain_stream::stream_terrain",
             "benilla_world::terrain_stream::queries::update_current_area",
+            "benilla_world::art_scope::track_art_scope",
             "benilla_world::wmo_portal::compute_wmo_pvs",
         ],
         &[
@@ -980,7 +996,6 @@ fn the_world_update_runs_in_its_call_order() {
         &[
             "benilla_app::area::follow_character_ambient",
             "benilla_world::model_render::visibility::apply_model_visibility",
-            "benilla_world::art_scope::track_art_scope",
             "benilla_app::entities::apply_unit_mat_alpha",
         ],
         &["benilla_app::vehicle::shot::send_trajectory_casts"],
@@ -1305,6 +1320,70 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
         "::sound::liquid_loop::drive_liquid_loop",
         "::sound::kit::pump_channels"
     ));
+}
+
+/// The world update's and the layer update's orders that 12340's calls set: the seat before the
+/// pose the projection reads (`0x607b00` at `0x4fa7bc`, `0x5fe880` at `0x4fa812`), the art scope
+/// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
+/// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
+/// the beams after the missiles (`0x703b00` at `0x4faa88`), the materials' animation after the
+/// alphas (`0x821a20` at `0x79ac13`), and the loot sounds after the drain that writes them.
+#[test]
+fn the_world_and_layer_updates_run_in_their_call_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::publish_camera_pose"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let order = [
+        ("::player::controller::seat", "::view::publish_camera_pose"),
+        (
+            "::ui_loot::drain_loot",
+            "::sound::ui::play_loot_pickup_sounds",
+        ),
+        (
+            "::art_scope::track_art_scope",
+            "::entities::scope_entity_art",
+        ),
+        (
+            "::wmo_portal::interior::track_current_interior",
+            "::wmo_portal::compute_wmo_pvs",
+        ),
+        (
+            "::model_render::visibility::apply_model_visibility",
+            "::entity_shade::update_ground_shade",
+        ),
+        (
+            "::aura_visual::apply_aura_alpha",
+            "::doodad_anim::mat_anim::tick_anim_materials",
+        ),
+        (
+            "::creature_anim::breath::classify_breath",
+            "::creature_anim::events::fire_anim_events",
+        ),
+        (
+            "::entities::live_display::refresh_live_display",
+            "::vehicle::ride::ride_seats",
+        ),
+        (
+            "::entities::missile::move_missiles",
+            "::entities::chain_beam::spawn_chain_beams",
+        ),
+        ("::go_anim::interaction_anim", "::go_anim::close_go_lid"),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&update, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the world update's order: {missing:#?}");
 }
 
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and

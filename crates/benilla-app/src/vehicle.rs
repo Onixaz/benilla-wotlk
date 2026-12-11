@@ -202,7 +202,10 @@ impl Plugin for VehiclePlugin {
                     )
                         .chain()
                         .in_set(crate::entities::EntityVisualsSet)
-                        .after(crate::entities::MountReseatSet),
+                        .after(crate::entities::MountReseatSet)
+                        // On the rig the frame's display swap rebuilt, which 12340 swapped in the
+                        // poll, ahead of its passengers' walk (`0x74b130` at `0x4fa7ae`).
+                        .after(crate::entities::DisplaySwapSet),
                 ),
             )
             // The aim preview's strip and decal, after the frame's stream clear.

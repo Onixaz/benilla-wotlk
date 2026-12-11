@@ -752,13 +752,17 @@ fn animate_skyboxes(
     mut rig_palettes: Option<ResMut<crate::rig_palette::RigPalettes>>,
     mut mat_anim: Option<ResMut<crate::mat_anim_table::MatAnimTable>>,
     mut mats: M2BatchMaterials,
-    mut parts: Query<(
-        Entity,
-        &mut SkyboxPart,
-        &mut Visibility,
-        Option<&mut MeshMaterial3d<WowModelMaterial>>,
-        &mut MeshTag,
-    )>,
+    // A sky model's batches, never a part the interior light writes.
+    mut parts: Query<
+        (
+            Entity,
+            &mut SkyboxPart,
+            &mut Visibility,
+            Option<&mut MeshMaterial3d<WowModelMaterial>>,
+            &mut MeshTag,
+        ),
+        Without<crate::interior::InteriorLit>,
+    >,
     mut commands: Commands,
 ) {
     // The sky render, and its scene clock, stop under liquid (`0x7f09b0`).

@@ -1012,7 +1012,8 @@ pub fn plugin(app: &mut App) {
         Update,
         visibility::apply_model_visibility
             .after(crate::wmo_portal::WmoPvsSet)
-            .in_set(ModelVisSet),
+            .in_set(ModelVisSet)
+            .before(crate::entity_shade::detect_shade_reclaims),
     );
     // `WOW_VIS_TRACE=<label>` traces one model's placements.
     if let Some(trace) = visibility::VisTrace::from_env() {
@@ -1021,15 +1022,16 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         visibility::trace_model_visibility
-            .after(ModelVisSet)
-            // An instrument with no 12340 counterpart, beside the cull it reads.
-            .in_set(crate::schedule::WorldWork::Update),
+            // An instrument with no 12340 counterpart, with the render that reads the cull.
+            .in_set(crate::schedule::WorldWork::Scene),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(
         Update,
-        // A cache's upkeep, no 12340 counterpart.
-        (scope_model_materials, evict_model_materials).in_set(crate::schedule::WorldWork::Update),
+        // A cache's upkeep, no 12340 counterpart: the whole-map drop, then the distance sweep.
+        (evict_model_materials, scope_model_materials)
+            .chain()
+            .in_set(crate::schedule::WorldWork::Update),
     );
     // A material becomes an asset the frame something visible binds it: before the store
     // publishes its queued `Added` event and before `VisibilityPropagate` clears what it reads.
@@ -1125,7 +1127,8 @@ pub struct ModelPart {
 #[component(storage = "SparseSet")]
 pub struct EntityPathWhy(pub &'static str);
 
-/// The model-`Visibility` authority's set; the first-person self hide runs after it and wins.
+/// The model-`Visibility` authority's set, and the ground shade that reads its verdict; the
+/// first-person self hide runs after it and wins.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelVisSet;
 

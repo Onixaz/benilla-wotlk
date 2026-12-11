@@ -1372,8 +1372,11 @@ impl Plugin for CreatureAnimPlugin {
         app.add_systems(
             Update,
             // The objects' display (`0x4d4b30` at `0x4faa74`): the unit's breath, off the area the
-            // last world update located (`0x7831a0` runs after it, at `0x4faadf`).
-            classify_breath.in_set(crate::game_loop::WorldStep::Objects),
+            // last world update located (`0x7831a0` runs after it, at `0x4faadf`), ahead of the keys
+            // its model fires, as the pre-animate classifies it (`0x71fa90` at `0x73dadc`).
+            classify_breath
+                .in_set(crate::game_loop::WorldStep::Objects)
+                .before(fire_anim_events),
         );
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
@@ -1498,7 +1501,9 @@ impl Plugin for CreatureAnimPlugin {
                 crate::aura_visual::apply_aura_anim_rate
                     .in_set(crate::game_loop::WorldStep::World)
                     .after(drive_animations)
-                    .after(crate::aura_visual::tick_body_procs),
+                    .after(crate::aura_visual::tick_body_procs)
+                    // Off the same node list as the alpha and tint, ahead of them.
+                    .before(crate::aura_visual::apply_aura_alpha),
             )
             .add_systems(
                 PostUpdate,

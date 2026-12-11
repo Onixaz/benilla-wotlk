@@ -231,6 +231,9 @@ impl Plugin for EntityShadePlugin {
             )
                 .chain()
                 .after(classify_entity_interior)
+                // In the visibility authority's set, after its verdict, which the shade's root
+                // election reads, so every alpha writer after the set writes after the shade too.
+                .in_set(crate::model_render::ModelVisSet)
                 // The objects' display (`0x4d4b30` at `0x4faa74`).
                 .in_set(crate::schedule::WorldWork::Update),
         );

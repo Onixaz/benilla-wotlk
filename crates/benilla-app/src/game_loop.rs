@@ -76,6 +76,32 @@ pub(crate) enum PaintStep {
     Present,
 }
 
+/// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each where the
+/// loop runs the work it stands in for (#1392 moves each into its call): the input pass's, the
+/// movement idle's, the walk's from the world frame's slot up, then the present's.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LayerDrain {
+    /// The world click's game object openers (`0x51fb00`, the input pass at `0x47f12d`).
+    Input,
+    /// The loot's close on a movement start (`0x72e653`, in the movement idle `0x6f1490`), then
+    /// the pickup sounds of its takes.
+    Idle,
+    /// The world frame's cursor, on its hit test's verdict (`0x4fa314`).
+    WorldFrame,
+    /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`).
+    Cvars,
+    /// The stable's model pane, on the pet the walk's calls picked.
+    Stable,
+    /// The world map's feed and the dev jump off its click.
+    Map,
+    /// The barber's close effects, ahead of the camera's seat that reads them.
+    Barber,
+    /// The playing movie's frame and its tick.
+    Movie,
+    /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`).
+    Present,
+}
+
 /// The world update's steps (`0x4fa5f0`), in its call order, inside [`PaintStep::WorldUpdate`].
 /// Day and night's own call (`0x4f8410` at `0x4fa820`) only hands it its inputs (the camera, the
 /// time of day, the last weather update's intensity); its resolve runs inside the world's update
@@ -113,6 +139,20 @@ pub(crate) enum WorldStep {
     Tail,
     /// The world state UI timers (`0x5488f0` at `0x4fabbc`), the update's last call.
     StateTimers,
+}
+
+/// The world's update's head inside [`WorldStep::Stream`] (`0x7831a0`), in its call order.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StreamStep {
+    /// The frame time it stores first (`0x7831bc`).
+    FrameTime,
+    /// The area of interest (`0x780860` at `0x783209`) and the map's prepare (`0x7b6b00` at
+    /// `0x783352`): the focus published, the terrain and art streamed around it, the colliders the
+    /// IO pool built taken onto the main thread at the stream's head.
+    Interest,
+    /// The viewer's locate (`0x795d40` at `0x783381`), on what the stream left resident: the
+    /// interior claims and the portal flood, then the area under the viewer.
+    Locate,
 }
 
 /// The render's steps inside [`PaintStep::Render`], in the paint's order (`0x4a8720`): its layers
@@ -694,9 +734,24 @@ fn map_sets(app: &mut App) {
                 UiDrain,
                 crate::target::TargetUpdate,
                 crate::cvars::CvarSync,
-                crate::ui_barber::BarberDrain,
             )
                 .in_set(PaintStep::LayerUpdate),
+            (
+                (
+                    LayerDrain::Input,
+                    LayerDrain::Idle,
+                    LayerDrain::WorldFrame,
+                    LayerDrain::Cvars,
+                    LayerDrain::Stable,
+                    LayerDrain::Map,
+                    LayerDrain::Barber,
+                    LayerDrain::Movie,
+                    LayerDrain::Present,
+                )
+                    .chain()
+                    .in_set(UiDrain),
+                crate::ui_barber::BarberDrain.in_set(LayerDrain::Barber),
+            ),
             // The world update, in `0x4fa5f0`'s call order ([`WorldStep`]).
             (
                 WorldStep::Passengers,
@@ -712,7 +767,11 @@ fn map_sets(app: &mut App) {
             )
                 .chain()
                 .in_set(PaintStep::WorldUpdate),
-            (crate::player::CameraSeatSet, view::CameraPoseSet).in_set(WorldStep::Camera),
+            // The camera's update (`0x607b00` at `0x4fa7bc`) seats it, then the world projection
+            // takes its pose (`0x5fe880` at `0x4fa812`).
+            (crate::player::CameraSeatSet, view::CameraPoseSet)
+                .chain()
+                .in_set(WorldStep::Camera),
             (
                 crate::entities::EntityVisualsSet,
                 crate::entities::DisplayBuildSet,
@@ -721,11 +780,19 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(WorldStep::Objects),
             (
-                WorldStage::Stream,
-                benilla_world::terrain_stream::AreaAuthoritySet,
-                benilla_world::wmo_portal::WmoPvsSet,
+                StreamStep::FrameTime,
+                StreamStep::Interest,
+                StreamStep::Locate,
             )
+                .chain()
                 .in_set(WorldStep::Stream),
+            WorldStage::Stream.in_set(StreamStep::Interest),
+            (
+                benilla_world::wmo_portal::WmoPvsSet,
+                benilla_world::terrain_stream::AreaAuthoritySet,
+            )
+                .chain()
+                .in_set(StreamStep::Locate),
             (
                 lighting::LightingResolveSet,
                 lighting::LightingConsumeSet,
@@ -750,6 +817,7 @@ fn map_sets(app: &mut App) {
             (
                 WorldStage::Present,
                 water_fx::WaterFoamSet,
+                WorldWork::Scene,
                 WorldWork::Render,
             )
                 .in_set(RenderStep::World),

@@ -11,7 +11,7 @@ use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands, SelfPlayer};
 use crate::ui_pet_stats::PetFamilyTables;
 use crate::ui_script::live::UiEvents;
-use crate::ui_script::UiDrain;
+
 use crate::ui_session::NpcSession;
 use crate::unit_auras::UnitAuras;
 
@@ -30,7 +30,7 @@ impl Plugin for UiStablePlugin {
             (
                 // After the VM ticks: the selection is written by a click in `UiPress` and by `PetStable_Update`'s re-pick (`PetStable.lua:48-63`) inside the handlers' events, so an earlier read shows the previous pet for a frame.
                 feed_stable_booth
-                    .in_set(UiDrain)
+                    .in_set(crate::game_loop::LayerDrain::Stable)
                     // Gated: the feed starts with a name lookup over every UI frame.
                     .run_if(
                         |open: Res<StableOpen>, booth: Res<crate::portrait::StableBooth>| {

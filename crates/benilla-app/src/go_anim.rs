@@ -863,10 +863,13 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(GameLoop::Net),
                 // The model-loaded leg, where the model attaches in the objects' display.
                 // Ahead of the swing keys' raise, which reads the animate's keys that follow it.
+                // The model-loaded leg's state set (`0x714015`) sets a door's solid bit
+                // (`0x70d8ec`) ahead of the deferred one-shot (`0x71407a`).
                 (
                     seed_go_state,
                     arm_spawn_anim,
-                    (arm_loaded_go, arm_loaded_collision),
+                    arm_loaded_collision,
+                    arm_loaded_go,
                 )
                     .chain()
                     .after(crate::entities::EntityVisualsSet)
@@ -874,7 +877,9 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(WorldStep::Objects),
                 // The UI callers, after the layer update's selection writers and drains, whose
                 // teardown can close the loot; 12340 sets the state inside their call (#1793).
-                ((close_go_lid, interaction_anim), arm_closed_go)
+                // The world frame's interact target (`0x4fa34a`) runs in its walk slot, under the
+                // loot window's calls that release the loot (`0x5896b0`).
+                (interaction_anim, close_go_lid, arm_closed_go)
                     .chain()
                     .after(crate::target::TargetUpdate)
                     .after(crate::ui_script::UiDrain)

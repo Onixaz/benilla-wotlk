@@ -10,7 +10,6 @@ use bevy::prelude::*;
 use benilla_formats::SpellCatalog;
 use benilla_protocol::messages::ActionButton;
 
-use crate::ui_script::UiDrain;
 use crate::ui_unit::UnitFeed;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
@@ -484,7 +483,7 @@ impl Plugin for UiActionPlugin {
                         .after(benilla_world::schedule::WorldStage::Net)
                         .before(crate::ui_script::UiFeed),
                     // The target chain queues the openers earlier in the frame.
-                    drain::drain_go_openers.in_set(UiDrain),
+                    drain::drain_go_openers.in_set(crate::game_loop::LayerDrain::Input),
                     // The latches must be current before the target chain's cursor reads them.
                     track_learned_abilities.in_set(UnitFeed),
                 ),

@@ -31,7 +31,7 @@ enum SunPart {
 }
 
 #[derive(Component)]
-struct SunSprite {
+pub(crate) struct SunSprite {
     part: SunPart,
 }
 
@@ -48,13 +48,16 @@ enum MoonPart {
 }
 
 #[derive(Component)]
-struct MoonSprite {
+pub(crate) struct MoonSprite {
     part: MoonPart,
 }
 
+/// Neither a sun, a moon nor a star sprite: a dome's gate filters them apart.
+pub(crate) type NotCelestial = (Without<SunSprite>, Without<MoonSprite>, Without<StarDome>);
+
 /// One `Stars.m2` patch or the fallback, faded by the star curve's model-global byte `[stars+0xb]`.
 #[derive(Component)]
-struct StarDome {
+pub(crate) struct StarDome {
     /// The patch's authored transparency weight (`Stars.m2` keys 1.0 to 0.25 over its seven
     /// batches, `A = colorAlpha × weight`), under the star-curve alpha; 1.0 for the fallback.
     weight: f32,

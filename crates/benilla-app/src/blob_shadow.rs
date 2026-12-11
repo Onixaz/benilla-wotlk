@@ -82,6 +82,10 @@ struct ShadowAssets {
     texture: Handle<Image>,
 }
 
+/// The blob shadows' sync and placement, which the quest markers follow.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct BlobShadowSet;
+
 pub(crate) struct BlobShadowPlugin;
 
 impl Plugin for BlobShadowPlugin {
@@ -92,7 +96,11 @@ impl Plugin for BlobShadowPlugin {
                 (sync_shadows, update_shadows)
                     .chain()
                     .run_if(blob_mode)
-                    // The objects' display (`0x4d4b30` at `0x4faa74`), after this frame's movement.
+                    // The objects' display (`0x4d4b30` at `0x4faa74`), after this frame's movement,
+                    // on each unit's display as its walk left it: the blob draws in the render
+                    // (`0x7e4a17`).
+                    .in_set(BlobShadowSet)
+                    .after(crate::creature_anim::route_swing_impacts)
                     .in_set(crate::game_loop::WorldStep::Objects),
             )
             // After the frame's stream clear, which the world update runs.

@@ -493,6 +493,11 @@ pub(crate) struct EntityVisualsSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MountReseatSet;
 
+/// A unit's display swap, scale ease and rig heal: the display field's change, which 12340 takes
+/// in its packet's handler, ahead of the passengers' walk that seats the rig (`0x74b130`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DisplaySwapSet;
+
 /// [`update_display_models`]' set: a creator of display-cache entries orders before it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DisplayBuildSet;
@@ -713,7 +718,9 @@ impl Plugin for EntitiesPlugin {
                 evict_display_caches.in_set(DisplayEvictSet),
                 // Art streaming, no 12340 counterpart: the skins the objects' display (`0x4d4b30`)
                 // reads, kept by distance with the stream around the camera.
-                scope_entity_art.in_set(crate::game_loop::WorldStep::Stream),
+                scope_entity_art
+                    .in_set(crate::game_loop::StreamStep::Interest)
+                    .after(WorldStage::Stream),
             ),
         )
         // An arrival is stamped the frame it streams in, before its visual is asked for: the
@@ -750,7 +757,9 @@ impl Plugin for EntitiesPlugin {
             Update,
             warn_unsettled_equipment
                 .in_set(crate::game_loop::WorldStep::Objects)
-                .after(resolve_equipment),
+                .after(resolve_equipment)
+                // After the step's last display work, whose result it reads.
+                .after(crate::creature_anim::route_swing_impacts),
         )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
         // entities, or attach would meet an unresolved display and lock in a cube.
@@ -769,12 +778,14 @@ impl Plugin for EntitiesPlugin {
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
-                // The dest-anchored lane's three independent producers also create entries.
+                // The dest-anchored lane's producers also create entries: a cast's dest one-shots,
+                // in the go's turn, ahead of the DynamicObject create that follows it on the wire.
                 (
-                    (record_spells_in_transit, arm_ground_effects).chain(),
                     spawn_ground_bursts,
+                    (record_spells_in_transit, arm_ground_effects).chain(),
                     tick_shard_emitters,
-                ),
+                )
+                    .chain(),
                 update_display_models.in_set(DisplayBuildSet),
                 // The glue screens' character, assembled from the display built just above.
                 build_glue_preview,
@@ -805,17 +816,22 @@ impl Plugin for EntitiesPlugin {
                 attach_held_items,
                 // Spell-kit effect models and held-item glows, after the item roots exist.
                 // A GameObject's art kit models, on its built body.
-                (attach_item_glows, attach_spell_fx, art_kit::apply_art_kits),
+                // A model's load seats it, then its effects' attachments (`0x7442f7`, then
+                // `0x6f8c50` at `0x744316`); the missiles' lists run ahead of the dest casts'
+                // (`0x703b00` at `0x4faa88`, `0x804d20` at `0x4faa93`).
+                (attach_item_glows, attach_spell_fx, art_kit::apply_art_kits).chain(),
                 (
                     attach_missile_models,
                     attach_ground_fx_models,
                     spell_fx::tend_world_plants,
-                ),
+                )
+                    .chain(),
                 // After attach, so a tint clone's first drawn frame is on its own clock.
                 spell_fx::tick_fx_tint,
                 // Event keyframes and completion callbacks, after attach so a just-spawned
                 // instance's first window `[0, cur]` fires this frame.
-                (spell_fx::fire_fx_anim_events, spell_fx::advance_fx_anim),
+                // The keys a tick crossed, then the completions drained at its end.
+                (spell_fx::fire_fx_anim_events, spell_fx::advance_fx_anim).chain(),
                 // A gear change re-dresses the standing visual in place, every attachment left
                 // alone as in the reference; a new corpse arms its Dead or Drowned pose.
                 (attach::redress_player_looks, corpse::pose_corpses),
@@ -837,15 +853,23 @@ impl Plugin for EntitiesPlugin {
                     tick_scale_ease,
                     live_display::heal_rig_starved,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(DisplaySwapSet),
             )
                 .chain()
                 .in_set(EntityVisualsSet),
         )
         .init_resource::<ChainLocations>()
         .init_resource::<ChainHopLists>()
-        // In the visuals set, after the cast router's beam plays and the net stage's hop arrays.
-        .add_systems(Update, spawn_chain_beams.in_set(EntityVisualsSet))
+        // In the visuals set, after the cast router's beam plays and the net stage's hop arrays, and
+        // after the missiles, whose arrival plays the beams it carries (`0x703b00` at `0x4faa88`).
+        .add_systems(
+            Update,
+            spawn_chain_beams
+                .in_set(EntityVisualsSet)
+                .after(mark_forced_missiles)
+                .after(move_missiles),
+        )
         // The beam's endpoints are attachment joints, sampled from the pose the billboard
         // palette and the rig finalizer just wrote. `.after(begin_effect_frame)` is load-bearing:
         // without it the shared effect stream's clear can run after the sim and wipe the beam.
@@ -889,11 +913,12 @@ impl Plugin for EntitiesPlugin {
                 // The kit plays' flash and fade, then this frame's flash colour and fade returns.
                 crate::aura_visual::play_body_procs,
                 crate::aura_visual::tick_body_procs,
-                // The tint publish needs only the drain ahead of it.
+                // The alpha's ramp, then the tint publish off the same node list.
                 (
                     crate::aura_visual::apply_aura_alpha,
                     crate::aura_visual::apply_aura_tint,
-                ),
+                )
+                    .chain(),
             )
                 .chain()
                 .in_set(crate::game_loop::WorldStep::World)

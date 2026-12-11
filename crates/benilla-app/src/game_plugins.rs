@@ -872,6 +872,12 @@ pub(crate) mod schedule_tests {
                 "EffectQuads",
                 TypeId::of::<benilla_world::particles::buffer::EffectQuads>,
             ),
+            // Each art cache's sweep writes only its own slot's counts, so any order leaves one
+            // table.
+            (
+                "ArtCensus",
+                TypeId::of::<benilla_world::art_scope::ArtCensus>,
+            ),
             // Exit requests append; the runner takes the first error, else success, in any order.
             (
                 "AppExit",
@@ -1174,6 +1180,23 @@ pub(crate) mod schedule_tests {
             Some(message) => eprintln!("warning (not enforced, #1333): {message}"),
             None => {}
         }
+    }
+
+    /// The world update's steps and the layer update leave no pair undeclared: every one is
+    /// ordered by 12340's calls, filtered apart, or classed.
+    #[test]
+    fn the_world_update_and_the_layer_update_have_no_undeclared_order() {
+        let mut app = headless_client();
+        let update = census(&mut app, Update, SyncPoints::Declared);
+        let left: Vec<String> = actionable_pairs("Update", &update)
+            .into_iter()
+            .filter(|(a, b, _)| {
+                let slots = pair_slots(&update, *a, *b);
+                slots.contains("World/") || slots.contains("Paint/LayerUpdate")
+            })
+            .map(|(a, b, _)| format!("{} <-> {}", update.name(a), update.name(b)))
+            .collect();
+        assert!(left.is_empty(), "undeclared: {left:#?}");
     }
 
     /// A schedule's pairs no class explains; prints the class census and the per-slot counts,

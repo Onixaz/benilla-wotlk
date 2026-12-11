@@ -64,11 +64,14 @@ impl Plugin for AreaTriggerPlugin {
         app.init_resource::<InsideTrigger>()
             .add_systems(Startup, load_area_triggers.after(AssetSet::Open))
             // After the movement idle has moved the avatar, so the position tested is the one the
-            // movement stream reports; 12340 runs it as a 100 ms client timer (`0x6dbe30`), #1736.
+            // movement stream reports; 12340 runs it as a 100 ms client timer (`0x6dbe30`), #1736,
+            // from the loop's head (`0x481100` at `0x47f113`), ahead of the world update's work.
             .add_systems(
                 Update,
                 check_area_triggers
-                    .in_set(WorldStage::Stream)
+                    .in_set(crate::game_loop::StreamStep::Interest)
+                    .after(WorldStage::Stream)
+                    .before(crate::player::PostSnapRelease)
                     .in_set(crate::char_select::InWorldGated),
             );
     }

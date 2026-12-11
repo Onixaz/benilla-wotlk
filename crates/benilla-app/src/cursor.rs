@@ -333,7 +333,7 @@ impl Plugin for CursorPlugin {
                     )
                         .chain()
                         // After the tick, whose calls and world frame wrote the cell this frame.
-                        .in_set(crate::ui_script::UiDrain),
+                        .in_set(crate::game_loop::LayerDrain::WorldFrame),
                     // After the controller's look grab and the loading cover: the frame's last
                     // word on where the pointer is and whether it shows.
                     other::place_software_cursor

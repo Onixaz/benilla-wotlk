@@ -496,8 +496,11 @@ impl Plugin for SoundPlugin {
         .add_systems(PreUpdate, feed_world_hold)
         .add_systems(
             Update,
-            // The sound's state at the listener (`0x4c5b20`, the world update's listener step).
-            feed_music_suppression.in_set(crate::game_loop::WorldStep::Listener),
+            // The sound's state at the listener (`0x4c5b20`, the world update's listener step): the
+            // flag the poll set (`0x528bd6`), copied ahead of the listener's own read of the config.
+            feed_music_suppression
+                .in_set(crate::game_loop::WorldStep::Listener)
+                .before(update_audio_listener),
         )
         .add_systems(
             Update,

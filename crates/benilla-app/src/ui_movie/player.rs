@@ -696,7 +696,10 @@ impl Plugin for MoviePlayerPlugin {
         })
         .init_non_send_resource::<Player>()
         .init_resource::<MovieUpload>()
-        .add_systems(Update, drive_movie.in_set(crate::ui_script::UiDrain));
+        .add_systems(
+            Update,
+            drive_movie.in_set(crate::game_loop::LayerDrain::Movie),
+        );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .init_resource::<MovieUploadRender>()
