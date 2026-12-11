@@ -1123,6 +1123,34 @@ mod tests {
         assert!(!plate_skull(false, 4, 70, 60), "a friendly ten up");
     }
 
+    /// The skull's boss leg is the record's type flag `0x4` (`0x715d70`), which has no pet-number
+    /// gate and ignores the rank: a rank-3 record without the flag shows its level.
+    #[test]
+    fn the_skull_boss_leg_is_the_type_flag_not_rank_three() {
+        use crate::names::{type_flags, CreatureRecord};
+        let rec = |rank: u32, type_flags: u32| CreatureRecord {
+            rank,
+            type_flags,
+            ..Default::default()
+        };
+        let unflagged_rank_three = rec(3, 0);
+        assert!(!plate_boss(Some(&unflagged_rank_three)));
+        assert!(!plate_skull(
+            plate_boss(Some(&unflagged_rank_three)),
+            4,
+            80,
+            80
+        ));
+        // The boss leg reads no unit fields, so a pet-numbered flagged unit still wears it.
+        assert!(plate_skull(
+            plate_boss(Some(&rec(0, type_flags::BOSS))),
+            4,
+            1,
+            80
+        ));
+        assert!(!plate_boss(None), "no record yet");
+    }
+
     /// The elite icon (`0x98e6e0`) shows for the boss flag (`0x715d70`, no pet gate) or a gated
     /// rank (`0x718a00`) of 1 or 2; normal (0), rank 3, rare (4) and a pet-numbered elite hide.
     #[test]

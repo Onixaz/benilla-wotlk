@@ -103,10 +103,11 @@ pub(crate) struct CreatureRecord {
     pub(crate) movement_id: u32,
 }
 
-/// The 1.12 client's creature-rank getter: 0 before the record is queried and 0 for any unit with a
-/// `UNIT_FIELD_PETNUMBER` (a charmed or enslaved unit), else the template rank.
-/// `UnitClassification`, the tooltip's ELITE/BOSS word and `UnitLevel`'s world-boss -1 all read
-/// through it, so every rank read here goes through this function. No store reads as not-a-pet.
+/// The creature-rank getter (`0x718a00`): 0 before the record is queried and 0 for any unit with a
+/// `UNIT_FIELD_PETNUMBER` (a charmed or enslaved unit), else the template rank (record `[+0x18]`).
+/// `UnitClassification` (`0x60d970`), the tooltip's rank word (`0x621070`) and the plate's elite
+/// icon (`0x98e6e0`) read it; the boss checks read the type flag `0x4` (`0x715d70`) instead.
+/// No store reads as not-a-pet.
 pub(crate) fn gated_rank(rec: Option<&CreatureRecord>, store: Option<&ObjectStore>) -> u32 {
     match rec {
         Some(rec) if !store.is_some_and(|s| s.0.unit_is_pet_or_charm()) => rec.rank,
