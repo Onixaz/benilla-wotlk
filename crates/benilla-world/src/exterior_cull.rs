@@ -78,8 +78,9 @@ impl Plugin for ExteriorCullPlugin {
             PostUpdate,
             apply_exterior_cull
                 .in_set(ExteriorCullSet)
-                // The world's cull at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update)
+                // The scene render's cull (`0x79a790` at `0x79aa56`); it follows the pose here,
+                // as it reads the propagated transforms, and shares no data with it.
+                .in_set(crate::schedule::WorldWork::Scene)
                 // The flood writes the windows in `Update`. Running before visibility propagation
                 // lets a root verdict reach `InheritedVisibility` the same frame.
                 .after(WmoPvsSet)

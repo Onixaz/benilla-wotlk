@@ -213,13 +213,15 @@ pub(crate) enum Probe {
 /// before its render (#1786).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PostPaint {
-    /// The objects' display and the world at the camera: each model's animation, fade and tilt,
-    /// the doodads, the shadow's aim, and Bevy's transform propagation after them.
+    /// The objects' display and the world at the camera: which models animate, their fade and
+    /// tilt, the doodads' sequences and the shadow's aim.
     WorldUpdate,
     /// The world render's scene (`0x4f8ea0` at `0x4fb03d`, its scene render `0x79a870` at
-    /// `0x77effe`): the cull, the joints, the cards and effects on them and the camera-anchored
-    /// sky, then the models' draw callbacks and the spell visuals' lines (`0x823cb0` at `0x4f911d`,
-    /// `0x7f9ec0` at `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
+    /// `0x77effe`): the time advance and the animate (`0x81c9c0` at `0x79ac08`, `0x821a20` at
+    /// `0x79ac13`) posing the bones, Bevy's transform propagation, the cull, the joints, the cards
+    /// and effects on them and the camera-anchored sky, then the models' draw callbacks and the
+    /// spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
+    /// [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
     /// The render's inputs: the effect streams, the plates and marks, the shadow, the lights, the
     /// static pass, the fading screen, and the instruments that read the frame.

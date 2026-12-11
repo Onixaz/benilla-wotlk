@@ -52,11 +52,12 @@ pub enum WorldWork {
     /// announced, the clip planes the new map validates.
     Net,
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
-    /// shades, and in `PostUpdate` each model's animation and tilt.
+    /// shades, and in `PostUpdate` which models animate and the doodads' sequences.
     Update,
     /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: the
     /// materials' animation on the alpha and visibility that update left, and the instruments that
-    /// read the cull; in `PostUpdate`, the scene's cull, joints, cards, effects, sky and draws
+    /// read the cull; in `PostUpdate`, the time advance (`0x81c9c0` at `0x79ac08`) and the bones,
+    /// then past the transform pass the scene's cull, joints, cards, effects, sky and draws
     /// ([`SceneStep`]).
     Scene,
     /// What reads the frame's drawn set: the sprites nothing showed, the camera the static pass

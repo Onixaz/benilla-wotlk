@@ -148,7 +148,8 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         apply_global_sequences
-            .in_set(crate::schedule::WorldWork::Update)
+            // The model animate's track sampling (`0x828680` at `0x82f82a`).
+            .in_set(crate::schedule::WorldWork::Scene)
             .in_set(bevy::app::AnimationSystems)
             .after(super::pose::evaluate_rig_poses)
             .before(bevy::transform::TransformSystems::Propagate),

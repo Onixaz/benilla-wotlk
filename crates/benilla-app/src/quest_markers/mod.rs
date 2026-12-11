@@ -545,10 +545,12 @@ impl Plugin for QuestMarkersPlugin {
         )
         .add_systems(
             PostUpdate,
-            // The objects' display (`0x4d4b30` at `0x4faa74`): the marker on its seat.
+            // The model animate's attachments (`0x82e550` at `0x830956`): the marker on its seat,
+            // ahead of the cards faced off it.
             re_seat_cards
-                .in_set(crate::game_loop::PostPaint::WorldUpdate)
-                .after(bevy::transform::TransformSystems::Propagate),
+                .in_set(crate::game_loop::PostPaint::Scene)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(benilla_world::schedule::SceneStep::Pose),
         );
     }
 }

@@ -1511,7 +1511,7 @@ impl Plugin for CreatureAnimPlugin {
                 (
                     // The scene's time advance (`0x81c9c0` at `0x79ac08`), held for a frozen rig.
                     crate::aura_visual::hold_frozen_clocks
-                        .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                        .in_set(crate::game_loop::PostPaint::Scene)
                         .in_set(bevy::app::AnimationSystems)
                         .after(bevy::animation::transition::advance_transitions)
                         .before(bevy::animation::advance_animations),

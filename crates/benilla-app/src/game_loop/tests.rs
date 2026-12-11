@@ -613,21 +613,26 @@ const CENSUS: &[(&str, &str)] = &[
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
 /// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
-    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation, fade and tilt; the
-    // world at the camera (`0x7831a0`): the doodads, the cull.
-    ("benilla_app::aura_visual::", "Post/WorldUpdate"),
-    ("benilla_app::creature_anim::", "Post/WorldUpdate"),
+    // The objects' display (`0x4d4b30` at `0x4faa74`): which models animate, their fade and tilt;
+    // the world at the camera (`0x7831a0`): the doodads' sequences.
+    (
+        "benilla_app::creature_anim::lod::gate_rig_animation",
+        "Post/WorldUpdate",
+    ),
     ("benilla_app::entities::", "Post/WorldUpdate"),
-    ("benilla_app::quest_markers::", "Post/WorldUpdate"),
     ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
-    ("benilla_world::exterior_cull::", "Post/WorldUpdate"),
-    ("benilla_world::liquid::", "Post/WorldUpdate"),
     ("benilla_world::model_fade::", "Post/WorldUpdate"),
     ("benilla_world::model_render::", "Post/WorldUpdate"),
-    ("benilla_world::rig_anim::", "Post/WorldUpdate"),
-    // The world render's scene (`0x79a870` at `0x77effe`): the joints, the cards and effects on
-    // them, the camera-anchored sky, then the models' draw callbacks and the visuals' lines
-    // (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    // The world render's scene (`0x79a870` at `0x77effe`): the time advance and the animate
+    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
+    // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
+    // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    ("benilla_app::aura_visual::", "Post/Scene"),
+    ("benilla_app::creature_anim::", "Post/Scene"),
+    ("benilla_app::quest_markers::", "Post/Scene"),
+    ("benilla_world::exterior_cull::", "Post/Scene"),
+    ("benilla_world::liquid::", "Post/Scene"),
+    ("benilla_world::rig_anim::", "Post/Scene"),
     ("benilla_app::bowstring::", "Post/Scene"),
     ("benilla_app::fishing_line::", "Post/Scene"),
     ("benilla_app::target::highlight::", "Post/Scene"),
@@ -1437,9 +1442,11 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
 /// (`0x7197d0` at `0x71fed0`, reached from `0x4faa74`), the doodads' gate on the camera's
 /// projection (`0x5fe880` at `0x4fa812`) and the shadow's aim off day and night (`0x7816f0` at
 /// `0x783394`) ahead of the scene's time advance (`0x81c9c0` at `0x79ac08`); the bones' tracks
-/// (`0x828680` at `0x82f82a`) before the procedural turns (`0x8272f0`); the frustum (`0x984240`
-/// at `0x79a8d4`) and the cull (`0x79a790` at `0x79aa56`) before the animate (`0x79ac13`), whose
-/// bones come before its emitters (`0x82d2f0` at `0x830943`); the sky (`0x7f09b0` at `0x79acbc`)
+/// (`0x828680` at `0x82f82a`) before the procedural turns (`0x8272f0`); the fade the objects'
+/// display leaves (`0x744030` at `0x73dc4e`) before the time advance; the frustum (`0x984240` at
+/// `0x79a8d4`) and the cull (`0x79a790` at `0x79aa56`) before the joints, the seated marker
+/// (`0x82e550` at `0x830956`) before the faced cards, the bones before the emitters (`0x82d2f0` at
+/// `0x830943`); the sky (`0x7f09b0` at `0x79acbc`)
 /// in its draw order after it; and the models' draw callbacks and the spell visuals' lines
 /// (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`) last.
 #[test]
@@ -1497,6 +1504,14 @@ fn the_scene_runs_in_its_render_order() {
         (
             "::exterior_cull::apply_exterior_cull",
             "::billboard::billboard_joint_palette",
+        ),
+        (
+            "::model_fade::publish_model_alpha",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::quest_markers::re_seat_cards",
+            "::billboard::face_billboards",
         ),
         (
             "::billboard::face_billboards",
