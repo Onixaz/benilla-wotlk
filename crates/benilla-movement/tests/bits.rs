@@ -1027,6 +1027,8 @@ fn at_986fb0() {
                 time_ms,
                 effect_start_ms,
                 vertical_acceleration: f32::from_bits(a),
+                fall_time_ms: 0,
+                position: Default::default(),
             },
         );
         same(drop_below_apex(&b), want);

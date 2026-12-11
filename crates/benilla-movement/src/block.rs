@@ -28,13 +28,15 @@ const LEFT_BY_A_FALL: u32 = 0x06e0_0000;
 const KEPT_BY_A_ROOT: u32 = 0xff20_3f00;
 /// The spline flag of a spline that falls: it holds the body to its own path unless the body
 /// swims or flies.
-const SPLINE_FALLS: u32 = 0x200;
+pub(crate) const SPLINE_FALLS: u32 = 0x200;
 /// The spline flag of a parabolic spline.
 const SPLINE_PARABOLIC: u32 = 0x800;
 /// The spline flag of a flying spline: the body moves in three dimensions and never jumps.
 pub(crate) const SPLINE_FLIES: u32 = 0x2000;
 /// The second-word bit (`+0x48`) that holds the body off gravity as [`DISABLE_GRAVITY`] does.
 const FLOATS: u16 = 0x4;
+/// A body this far from its spline, squared, is put on it (`0x9e2ff8`).
+pub(crate) const SNAP_DISTANCE_SQ: f32 = 9.0;
 /// `MOVEMENTFLAG2_NO_JUMPING` (`+0x48`).
 const NO_JUMPING: u16 = 0x2;
 /// The second-word bit (`+0x48`) with which a parabolic spline moves the body in three
@@ -56,6 +58,10 @@ pub struct SplineFall {
     pub effect_start_ms: u32,
     /// Its vertical acceleration (`spline+0x20c`).
     pub vertical_acceleration: f32,
+    /// The ms a falling spline has fallen (`spline+0x28`), which a snap to it carries over.
+    pub fall_time_ms: u32,
+    /// Where the spline puts the body now (`spline+0x1f8`).
+    pub position: Vec3,
 }
 
 /// The movement block.
@@ -134,6 +140,16 @@ pub struct MoveBlock {
     pub collision_height: f32,
     /// `+0xd0`: how high a step the unit climbs, for a unit the client controls.
     pub step_height: f32,
+    /// `+0xd4`: a blend's offset, the queued status's position less the body's when it was set.
+    pub blend_offset: Vec3,
+    /// `+0xe0`: the queued facing less the body's, in `[−π, π]`.
+    pub blend_facing: f32,
+    /// `+0xe4`: the queued pitch less the body's, in `[−π, π]`.
+    pub blend_pitch: f32,
+    /// `+0x130`: the ms a blend runs over.
+    pub blend_ms: u32,
+    /// `+0x134`: the ms a unit the client does not move has moved since its last status.
+    pub start_delay_ms: u32,
 }
 
 impl MoveBlock {
@@ -495,6 +511,44 @@ impl MoveBlock {
         }
         self.update_anchors(true);
         self.current_speed = store(self.move_speed(false));
+    }
+
+    /// Ends a fall as [`Self::stop_falling`] does but moves the anchors whether or not the body
+    /// fell (`0x9886e0`).
+    pub fn end_fall_here(&mut self) {
+        if self.flags & FALLING != 0 {
+            self.flags &= !(FALLING | FALLING_FAR);
+        }
+        if self.flags & PENDING_ROOT != 0 {
+            self.flags = (self.flags & KEPT_BY_A_ROOT) | ROOT;
+        }
+        self.update_anchors(true);
+        self.current_speed = store(self.move_speed(false));
+    }
+
+    /// Puts the body on its spline's point `at` when it lies 3 yd or more away, or a NaN
+    /// distance, or always with `force` (`0x6e9470`): a falling spline hands the body its fall
+    /// clock and moves the anchors, any other ends the fall. Whether it did.
+    pub fn put_on_spline(&mut self, at: Vec3, force: bool) -> bool {
+        let p = self.position;
+        let (dx, dy, dz) = (
+            f64::from(at.x) - f64::from(p.x),
+            f64::from(at.y) - f64::from(p.y),
+            f64::from(at.z) - f64::from(p.z),
+        );
+        // `0x6e94b0`: only an ordered distance under 3 yd stays.
+        if !force && (dx * dx + dy * dy) + dz * dz < f64::from(SNAP_DISTANCE_SQ) {
+            return false;
+        }
+        self.position = at;
+        match self.spline {
+            Some(s) if s.flags & SPLINE_FALLS != 0 => {
+                self.fall_time_ms = s.fall_time_ms;
+                self.update_anchors(false);
+            }
+            _ => self.end_fall_here(),
+        }
+        true
     }
 
     /// What a probe saves and puts back (`0x75b480`, `0x75b4f0`): the anchors, the fall clock, the

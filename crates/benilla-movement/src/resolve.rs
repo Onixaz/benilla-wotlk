@@ -1,6 +1,7 @@
 //! What one move resolves against: the block, the facet lists and the world that fills them, and
 //! the unit the block belongs to, which the layer calls out to for what is not movement.
 
+use crate::blend::Status;
 use crate::block::MoveBlock;
 use crate::contact::{sweep_body, Contact};
 use crate::frame::Frame;
@@ -47,6 +48,31 @@ pub trait Unit {
     /// client moves the move messages its flags now call for: a fall landing, a jump starting,
     /// a start or stop, leaving water.
     fn step_events(&mut self, b: &MoveBlock, e: &StepEvents);
+
+    /// Whether the unit was drawn since its last move (unit `+0xbc` bit `0x800000`, set by the
+    /// cull at `0x4f9f70` and cleared after the move at `0x6f0c11`): a spline's body collides
+    /// only then.
+    fn drawn(&self) -> bool {
+        true
+    }
+
+    /// Where the spline puts the body at the end of the piece of `ms` ending at `time`
+    /// (`0x98ca00`), its facing written to the block; `None` when the spline's plot ends the
+    /// move.
+    fn spline_point(&mut self, _b: &mut MoveBlock, _time: u32, _ms: u32) -> Option<Vec3> {
+        None
+    }
+
+    /// The status queued next for the unit (the head of `+0x140`), which a move is cut at and
+    /// blends toward.
+    fn queued(&self) -> Option<Status> {
+        None
+    }
+
+    /// Runs the commands queued up to `time` (`0x6ef860`); false ends the unit's update.
+    fn run_commands(&mut self, _b: &mut MoveBlock, _time: u32) -> bool {
+        true
+    }
 
     /// Whether [`Self::framed`] wants each frame's block before and after, for a trace.
     fn traces_frames(&self) -> bool {

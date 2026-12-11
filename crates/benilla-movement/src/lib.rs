@@ -6,6 +6,7 @@
 //! client's order. The numeric rules are in [`x87`].
 
 pub mod apply;
+pub mod blend;
 pub mod block;
 pub mod body;
 pub mod contact;

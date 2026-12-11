@@ -402,6 +402,8 @@ mod tests {
                 time_ms: 1500,
                 effect_start_ms: 500,
                 vertical_acceleration: 0.0,
+                fall_time_ms: 0,
+                position: Default::default(),
             }),
             ..MoveBlock::default()
         };
