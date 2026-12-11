@@ -74,9 +74,9 @@ pub(crate) fn load_chase_rates(
 /// name is ours, the tested bit is the reference's.
 const EMOTE_PERMITS_FACING: u32 = benilla_formats::EMOTE_FLAG_INTERACTION;
 
-/// A stationary unit's display-facing state, the client's unit `+0xc98` goal and
-/// `+0xc9c..+0xca8` delta ring; present only while [`drive_display_facing`] governs the unit.
-/// Sparse, as it comes and goes.
+/// A unit's display-facing state, the client's unit `+0xc98` goal and `+0xc9c..+0xca8` delta
+/// ring: [`drive_display_facing`] turns a standing unit by it, and runs it unshown beside a moving
+/// one so its turn's velocity carries on. Sparse, as it comes and goes.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub(crate) struct DisplayFacing {
@@ -84,10 +84,12 @@ pub(crate) struct DisplayFacing {
     wire: f32,
     /// A zero head means the next pump takes the ring-fill leg.
     hist: [f32; 4],
-    /// The damped turn's angular velocity (rad/s), which the box filter leaves alone. It starts
-    /// at rest each time the unit stops, as the state is dropped while it moves (row 1); the
-    /// reference keeps it across movement and zeroes it only for the active mover (`0x735f60`).
+    /// The damped turn's angular velocity (rad/s), which the box filter leaves alone. It is kept
+    /// across movement and zeroed only for the active mover (`0x735f60`), which has none.
     velocity: f32,
+    /// The unit moved since the pump last turned it: the pump re-seeds from the pose it stops at,
+    /// its velocity kept.
+    moving: bool,
     /// The yaw this pump last wrote, the pump's own `+0xc94` float: re-reading it off the
     /// quaternion adds ulps each frame, and the damped turn, which has no dead band, would then
     /// never settle bitwise.
@@ -184,10 +186,10 @@ pub(crate) struct WalkEndFacing(pub(crate) MonsterMoveFacing);
 pub(crate) fn apply_walk_end_facing(
     mut commands: Commands,
     index: Res<GuidIndex>,
-    ends: Query<(Entity, &WalkEndFacing)>,
+    ends: Query<(Entity, &WalkEndFacing, Option<&DisplayFacing>)>,
     transforms: Query<&Transform>,
 ) {
-    for (e, end) in &ends {
+    for (e, end, state) in &ends {
         commands.entity(e).try_remove::<WalkEndFacing>();
         let Ok(t) = transforms.get(e) else {
             continue;
@@ -200,10 +202,12 @@ pub(crate) fn apply_walk_end_facing(
                 .map(|t| bevy_to_wow(t.translation))
         };
         if let Some(wire) = resolve_facing(end.0, bevy_to_wow(t.translation), target) {
+            // The walk's turn velocity carries into the stop (`0x735f60`).
             commands.entity(e).try_insert(DisplayFacing {
                 wire: wire.rem_euclid(std::f32::consts::TAU),
                 hist: [0.0; 4],
-                velocity: 0.0,
+                velocity: state.map_or(0.0, |s| s.velocity),
+                moving: false,
                 shown: None,
                 deck: None,
             });
@@ -319,7 +323,7 @@ const SETTLE_BAND: f32 = 1.0e-6;
 /// | row | test | goal |
 /// |---|---|---|
 /// | 0 | the body we steer | excluded by [`ActiveMover`] |
-/// | 1 | moving | raw, excluded by [`Spline`] |
+/// | 1 | moving | the move's facing, turned toward unshown ([`Spline`], [`RemoteMotion`]) |
 /// | 2 | `standState != 0` | raw |
 /// | 3 | a state emote lacking [`EMOTE_PERMITS_FACING`] | raw |
 /// | 4 | [`UNIT_FLAG_STUNNED`] | raw |
@@ -374,8 +378,16 @@ pub(crate) fn drive_display_facing(
     mut facings: Query<&mut DisplayFacing>,
     // A remote player's latch belongs to the remote facing interp; sweeping it here would fight it.
     latched: Query<Entity, (With<FacingStep>, Without<RemoteMotion>)>,
-    // A unit that starts moving drops its state, so the next seed reads the pose it stops at.
-    ungoverned: Query<Entity, (With<DisplayFacing>, Or<(With<Spline>, With<RemoteMotion>)>)>,
+    // A moving unit: its facing is the move's, and the turn toward it runs unshown (row 1).
+    moving: Query<
+        (Entity, &ObjectStore, Option<&crate::creature_anim::Engaged>),
+        (
+            Or<(With<Spline>, With<RemoteMotion>)>,
+            Without<ActiveMover>,
+            Without<benilla_world::rig_anim::AnimParked>,
+            Without<benilla_world::model_fade::DespawnFade>,
+        ),
+    >,
     mut holds: Query<(Entity, &ObjectStore, &mut FacingHold)>,
 ) {
     for (e, store, mut hold) in &mut holds {
@@ -393,6 +405,14 @@ pub(crate) fn drive_display_facing(
         .and_then(|e| transforms.get(e).ok())
         .map(|t| bevy_to_wow(t.translation));
     let interact_npc = interact.and_then(|t| crate::ui_session::interact_entity(&t, &index));
+
+    let smoothing_of = |fields: &benilla_protocol::ObjectFields, engaged: bool| {
+        let template_rate = fields
+            .object_entry()
+            .and_then(|entry| names.as_ref()?.creature_record(entry))
+            .and_then(|rec| rates.as_ref()?.0.chase_rate(rec.movement_id));
+        smoothing(template_rate, fields.unit_flags(), engaged)
+    };
 
     // Collect goals first, then apply, so no transform is borrowed mutably while another is read.
     let mut goals: Vec<(Entity, Option<f32>, GoalSource, Riding, Smoothing)> = Vec::new();
@@ -420,11 +440,7 @@ pub(crate) fn drive_display_facing(
             },
         };
         let fields = &store.0;
-        let template_rate = fields
-            .object_entry()
-            .and_then(|entry| names.as_ref()?.creature_record(entry))
-            .and_then(|rec| rates.as_ref()?.0.chase_rate(rec.movement_id));
-        let smooth = smoothing(template_rate, fields.unit_flags(), engaged);
+        let smooth = smoothing_of(fields, engaged);
         // Rows 2-4.
         if fields.unit_stand_state() != 0
             || fields.unit_flags() & UNIT_FLAG_STUNNED != 0
@@ -485,11 +501,21 @@ pub(crate) fn drive_display_facing(
                 wire: yaw_of(tf.rotation).rem_euclid(TAU),
                 hist: [0.0; 4],
                 velocity: 0.0,
+                moving: false,
                 shown: None,
                 deck: deck.map(|d| d.wire),
             });
             continue;
         };
+        // The first frame standing after a move seeds from the pose it stopped at.
+        if state.moving {
+            state.wire = yaw_of(tf.rotation).rem_euclid(TAU);
+            state.hist = [0.0; 4];
+            state.moving = false;
+            state.shown = None;
+            state.deck = deck.map(|d| d.wire);
+            continue;
+        }
         // On a deck the pump runs in the deck's frame, from the wire's deck-local facing.
         let (cur, raw, frame) = match riding {
             Riding::Deck(d) => (state.deck.unwrap_or(d.wire), d.wire, d.yaw),
@@ -536,8 +562,31 @@ pub(crate) fn drive_display_facing(
             commands.entity(e).remove::<FacingStep>();
         }
     }
-    for e in &ungoverned {
-        commands.entity(e).remove::<DisplayFacing>();
+    // A moving unit's goal is its move's facing (row 1); the pump turns its own unshown facing
+    // toward it, so the velocity the wheels read is the turn's.
+    for (e, store, engaged) in &moving {
+        let Ok(tf) = transforms.get(e) else {
+            continue;
+        };
+        let goal = yaw_of(tf.rotation).rem_euclid(std::f32::consts::TAU);
+        let Ok(mut state) = facings.get_mut(e) else {
+            commands.entity(e).try_insert(DisplayFacing {
+                wire: goal,
+                hist: [0.0; 4],
+                velocity: 0.0,
+                moving: true,
+                shown: Some(goal),
+                deck: None,
+            });
+            continue;
+        };
+        let cur = state.shown.filter(|_| state.moving).unwrap_or(goal);
+        let new = match smoothing_of(&store.0, engaged.is_some_and(|g| g.0 != 0)) {
+            Smoothing::Damped(rate) => damped_step(cur, goal, rate, dt, &mut state.velocity),
+            Smoothing::Filter => filter_step(cur, goal, &mut state.hist),
+        };
+        state.shown = Some(new);
+        state.moving = true;
     }
 }
 
@@ -1167,5 +1216,74 @@ mod tests {
                 "a rider standing still on a turning deck latched a shuffle"
             );
         }
+    }
+
+    /// A moving unit keeps its turn's velocity: the pump runs toward the move's facing unshown
+    /// and drops the velocity for none but the active mover (`0x735f60`), so a driven vehicle's
+    /// wheels see its turn.
+    #[test]
+    fn a_moving_unit_keeps_its_turns_velocity() {
+        use benilla_protocol::field::FIELD_UNIT_FLAGS;
+        let mut app = App::new();
+        app.init_resource::<GuidIndex>()
+            .init_resource::<Time>()
+            .add_systems(Update, drive_display_facing);
+        let unit = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    FIELD_UNIT_FLAGS,
+                    UNIT_FLAG_PLAYER_CONTROLLED,
+                )])),
+                Transform::default(),
+                RemoteMotion::seeded(
+                    &super::super::relay::RelayMove {
+                        wire_ms: 0,
+                        position: [0.0; 3],
+                        orientation: 0.0,
+                        flags: Default::default(),
+                        pitch: 0.0,
+                        fall_time: 0,
+                        jump: None,
+                        transport: None,
+                        verb: Default::default(),
+                    },
+                    0.0,
+                ),
+            ))
+            .id();
+        let velocity = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<DisplayFacing>()
+                .map(DisplayFacing::velocity)
+        };
+        app.update();
+        assert_eq!(velocity(&app), Some(0.0), "the first frame seeds at rest");
+        for i in 1..=10 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(16));
+            app.world_mut()
+                .entity_mut(unit)
+                .get_mut::<Transform>()
+                .unwrap()
+                .rotation = Quat::from_rotation_y(0.05 * i as f32);
+            app.update();
+        }
+        let turning = velocity(&app).expect("kept while moving");
+        assert!(turning > 0.0, "a left turn's velocity: {turning}");
+        app.world_mut().entity_mut(unit).remove::<RemoteMotion>();
+        app.update();
+        assert_eq!(
+            velocity(&app),
+            Some(turning),
+            "the stop re-seeds and keeps it"
+        );
     }
 }
