@@ -512,6 +512,23 @@ pub const SELF_FADE_WINDOW: f32 = 1.8315;
 /// The distance above the near clip at or below which the body hides: first person.
 pub const SELF_FADE_HIDE: f32 = 0.00278;
 
+/// Deviation: below this alpha the player's own body (and a vehicle fading with it) hides instead
+/// of drawing. 12340 draws it down to its fade byte's last step (`0x606f90`, hidden only at byte 0,
+/// `0x6e0840`), but every faded part is a full-screen blended layer: a camera wedged in a gunship
+/// hull at α≈0.03 cost 33–35 ms a frame against 15 ms hidden, on an M1 at 4K with 4× MSAA. At 5%
+/// the ghost is barely visible, so hiding it is a cheap trade, and it reaches only the last ~0.26 yd
+/// of the fade window.
+pub const SELF_FADE_FLOOR: f32 = 0.05;
+
+/// [`SELF_FADE_FLOOR`] applied to a self or vehicle fade alpha.
+pub fn floor_self_fade(alpha: f32) -> f32 {
+    if alpha < SELF_FADE_FLOOR {
+        0.0
+    } else {
+        alpha
+    }
+}
+
 /// The player's own body alpha by camera distance: `(1 − cos(π·D/window)) / 2` for
 /// `D = dist − nearclip`, 0 at or below [`SELF_FADE_HIDE`]. Pass the live `nearclip`
 /// ([`crate::view::ViewDistance::nearclip`]): the fade is measured from the near plane.
@@ -1341,6 +1358,15 @@ mod tests {
             self_model_fade_alpha(nc + SELF_FADE_HIDE, nc, SELF_FADE_WINDOW),
             0.0
         );
+    }
+
+    #[test]
+    fn self_fade_floor_hides_the_last_ghost() {
+        assert_eq!(floor_self_fade(0.03), 0.0);
+        assert_eq!(floor_self_fade(0.049), 0.0);
+        assert_eq!(floor_self_fade(SELF_FADE_FLOOR), SELF_FADE_FLOOR);
+        assert_eq!(floor_self_fade(0.5), 0.5);
+        assert_eq!(floor_self_fade(1.0), 1.0);
     }
 
     #[test]
