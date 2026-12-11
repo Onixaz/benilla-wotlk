@@ -3,6 +3,7 @@
 
 use crate::block::MoveBlock;
 use crate::contact::{sweep_body, Contact};
+use crate::frame::Frame;
 use crate::gather::Gather;
 use crate::lists::{FacetLists, List};
 use crate::math::{Facet, Vec3};
@@ -46,6 +47,24 @@ pub trait Unit {
     /// client moves the move messages its flags now call for: a fall landing, a jump starting,
     /// a start or stop, leaving water.
     fn step_events(&mut self, b: &MoveBlock, e: &StepEvents);
+
+    /// Whether [`Self::framed`] wants each frame's block before and after, for a trace.
+    fn traces_frames(&self) -> bool {
+        false
+    }
+
+    /// A frame of the move ran (`0x762e00` as `0x6e9e20` calls it): the block before and after,
+    /// the frame's time, ms and delta, and what it did.
+    fn framed(
+        &mut self,
+        _before: &MoveBlock,
+        _time: u32,
+        _ms: u32,
+        _delta: Vec3,
+        _after: &MoveBlock,
+        _frame: &Frame,
+    ) {
+    }
 }
 
 /// What a step of a frame's move changed, for [`Unit::step_events`].

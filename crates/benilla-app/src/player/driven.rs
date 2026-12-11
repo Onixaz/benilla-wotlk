@@ -183,6 +183,22 @@ impl Unit for PlayerUnit<'_> {
         b.apply_pending().0 != 0
     }
 
+    fn traces_frames(&self) -> bool {
+        super::move_trace::frames_on()
+    }
+
+    fn framed(
+        &mut self,
+        before: &MoveBlock,
+        time: u32,
+        ms: u32,
+        delta: MVec3,
+        after: &MoveBlock,
+        f: &benilla_movement::frame::Frame,
+    ) {
+        super::move_trace::frame(before, time, ms, delta, after, f.used);
+    }
+
     /// `0x6eb0b0` for the unit the client moves with no spline: a fall's end, a transport change
     /// and a start of a fall are recorded for the stream and the animation.
     fn step_events(&mut self, b: &MoveBlock, e: &StepEvents) {

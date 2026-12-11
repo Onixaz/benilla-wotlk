@@ -2,6 +2,8 @@
 //! question a live run answers in numbers:
 //!
 //! - `blk`: the movement block into and out of each frame's update ([`block`]), bit exact.
+//! - `mvf`: each frame of the move inside the update ([`frame`]), its block before and after in
+//!   full, as JSON.
 //! - `swim`: a frame over liquid ([`swim`]): the depth against the two latch thresholds.
 //! - `liq`: the player's liquid claim when it changes ([`liquid_claim`]): which room's water answers.
 //! - `mvr`: a mover-claim packet ([`mover_claim`]), which decides whether the server accepts `snd`.
@@ -59,6 +61,98 @@ pub(super) fn block(dir: &str, now_ms: u32, b: &benilla_movement::block::MoveBlo
             b.position.z,
         ),
     );
+}
+
+/// Whether `mvf` lines are on.
+pub(super) fn frames_on() -> bool {
+    trace::enabled_for("mvf")
+}
+
+/// One `mvf` line per frame of the move (`0x762e00`): its time, ms and delta, and every field of
+/// the block before and after as bits, as one JSON object.
+pub(super) fn frame(
+    before: &benilla_movement::block::MoveBlock,
+    time: u32,
+    ms: u32,
+    delta: benilla_movement::math::Vec3,
+    after: &benilla_movement::block::MoveBlock,
+    used: u32,
+) {
+    trace::line(
+        "mvf",
+        &format!(
+            "{{\"t\":{time},\"ms\":{ms},\"d\":[{}],\"in\":{},\"out\":{},\"used\":{used}}}",
+            bits(&[delta.x, delta.y, delta.z]),
+            block_json(before),
+            block_json(after),
+        ),
+    );
+}
+
+fn bits(v: &[f32]) -> String {
+    v.iter()
+        .map(|x| format!("\"{:#010x}\"", x.to_bits()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn block_json(b: &benilla_movement::block::MoveBlock) -> String {
+    let v = |p: benilla_movement::math::Vec3| bits(&[p.x, p.y, p.z]);
+    let one = |x: f32| bits(&[x]);
+    let sp = b.spline.map_or(String::new(), |s| {
+        format!(
+            ",\"sp\":{{\"flags\":{},\"time\":{},\"len\":{},\"accel\":{},\"start\":{}}}",
+            s.flags,
+            s.time_ms,
+            one(b.spline_length),
+            one(s.vertical_acceleration),
+            s.effect_start_ms
+        )
+    });
+    format!(
+        "{{\"tr\":\"{:#018x}\",\"pos\":[{}],\"facing\":{},\"pitch\":{},\"fn\":[{}],\"flags\":{},\
+         \"flags2\":{},\"anchor\":[{}],\"afacing\":{},\"apitch\":{},\"elapsed\":{},\"dir\":[{}],\
+         \"dir2\":[{}],\"pcos\":{},\"psin\":{},\"fall\":{},\"fallz\":{},\"climbz\":{},\"speed\":{},\
+         \"speeds\":[{}],\"turn\":{},\"prate\":{},\"hover\":{},\"fallv\":{},\"spline\":{},\"r\":{},\
+         \"h\":{},\"step\":{},\"b4\":{}{sp}}}",
+        b.transport,
+        v(b.position),
+        one(b.facing),
+        one(b.pitch),
+        v(b.floor_normal),
+        b.flags,
+        b.flags2,
+        v(b.anchor_position),
+        one(b.anchor_facing),
+        one(b.anchor_pitch),
+        b.anchor_elapsed_ms,
+        v(b.move_dir),
+        bits(&[b.move_dir_2d.x, b.move_dir_2d.y]),
+        one(b.pitch_cos),
+        one(b.pitch_sin),
+        b.fall_time_ms,
+        one(b.fall_start_z),
+        one(b.climb_start_z),
+        one(b.current_speed),
+        bits(&[
+            b.walk_speed,
+            b.run_speed,
+            b.run_back_speed,
+            b.swim_speed,
+            b.swim_back_speed,
+            b.flight_speed,
+            b.flight_back_speed,
+        ]),
+        one(b.turn_rate),
+        one(b.pitch_rate),
+        one(b.hover_height),
+        one(b.fall_velocity),
+        u8::from(b.spline.is_some()),
+        one(b.collision_radius),
+        one(b.collision_height),
+        one(b.step_height),
+        u8::from(b.boarded),
+    )
 }
 
 /// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position.

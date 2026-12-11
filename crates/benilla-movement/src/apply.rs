@@ -139,7 +139,11 @@ impl Resolve<'_, '_> {
             store((f64::from(a.y) + f64::from(plot.y)) - f64::from(p.y)),
             store((f64::from(a.z) + f64::from(plot.z)) - f64::from(p.z)),
         );
+        let before = self.unit.traces_frames().then_some(*self.block);
         let f = self.frame(time, ms, delta);
+        if let Some(before) = before {
+            self.unit.framed(&before, time, ms, delta, self.block, &f);
+        }
         (f.used, f.landed)
     }
 }
