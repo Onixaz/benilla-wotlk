@@ -2322,7 +2322,12 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         field_watches(sc, guid, &merged, ..FIELD_UNIT_HEALTH);
     }
     // A field's type handlers are linked ahead of its object's own (`0x4d5661`, `0x4d567b`): health's
-    // death (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field.
+    // (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field. A fall reddens the unit's
+    // plate (`0x73f3bb`) ahead of the death.
+    if merged.health_fell {
+        sc.ui
+            .write(move |script| script.nameplate_damage_feedback(guid));
+    }
     for _ in 0..merged.deaths - u8::from(merged.flag_died) {
         death(sc);
     }
@@ -3470,6 +3475,8 @@ fn merge_fields(
                 merged.looting |= !e.old & e.new & 0x1 != 0;
                 merged.flag_died |= !e.old & e.new & 0x20 != 0;
             }
+            merged.health_fell |=
+                e.unit_field(FIELD_UNIT_HEALTH) && (e.new as i32) < (e.old as i32);
             // A unit's death: health crossing zero (`0x73f3fa`) or the dead bit set (`0x740623`).
             merged.deaths += u8::from(
                 (e.unit_field(FIELD_UNIT_HEALTH) && (e.old as i32) > 0 && (e.new as i32) < 1)
@@ -3677,6 +3684,8 @@ struct Merged {
     /// How many deaths the update ran (`0x729220`): one per watch that saw it, health and the dead
     /// bit each.
     deaths: u8,
+    /// The unit's health fell (`0x73f3ac`): its plate's damage feedback, ahead of the death.
+    health_fell: bool,
     /// A unit's `UNIT_DYNAMIC_FLAGS` bit 0 rose: the Looting tutorial (`0x7405af`).
     looting: bool,
     /// A unit's `UNIT_DYNAMIC_FLAGS` dead bit rose: the last of [`Merged::deaths`] (`0x740623`).

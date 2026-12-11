@@ -1869,7 +1869,9 @@ fn the_terrain_spell_clear_runs_the_lose_step() {
 }
 
 /// A release zeroes the focus with no lose step (`0x72584d`-`0x725855`): the pooled plate keeps its
-/// glow, its HIGHLIGHT layer and its yellow name until the bind whitens the name (`0x98f3ca`).
+/// glow, its HIGHLIGHT layer and its yellow name. The bind whitens the name (`0x98f3ca`) and zeroes
+/// the damage timer (`0x98f730`), so the first step writes it back yellow for the still-drawn glow
+/// (`0x98ea5e`).
 #[test]
 fn a_release_drops_the_focus_with_no_lose_step() {
     let mut s = vm();
@@ -1880,7 +1882,7 @@ fn a_release_drops_the_focus_with_no_lose_step() {
     assert_eq!(s.nameplate_focus(), None);
     assert_eq!(focus_look(&s, 0), (true, true, true));
     drive(&mut s, &[plate("Bear", 30.0, 40.0)]);
-    assert_eq!(focus_look(&s, 0), (true, false, true));
+    assert_eq!(focus_look(&s, 0), (true, true, true));
 }
 
 /// The plate's init sets the cast bar's range and then its value 0 (`0x98f648`, `0x98f661`): a
@@ -1915,4 +1917,92 @@ fn an_idle_bound_plates_cast_bar_holds_the_resets_range_value_and_colour() {
         )
         .unwrap();
     assert_eq!(got, vec![0.0, 0.0, 0.0, 0.7, 0.0, 1.0, 1.0]);
+}
+
+const RED: Option<[f32; 4]> = Some([1.0, 0.0, 0.0, 1.0]);
+const WHITE: Option<[f32; 4]> = Some([1.0, 1.0, 1.0, 1.0]);
+const YELLOW: Option<[f32; 4]> = Some([1.0, 1.0, 0.0, 1.0]);
+
+/// One frame `secs` after the clock's start: the UI clock set, then the plate walk.
+fn drive_at(s: &mut UiScript, secs: f64, states: &[PlateState]) {
+    s.set_now(secs);
+    drive(s, states);
+}
+
+/// A hit sets the timer to 5000 ms and the name red (`0x98e5c7`); the per-frame step runs it down
+/// by the frame's ms and at 0 or under writes the name white (`0x98ea31`-`0x98ea7e`).
+#[test]
+fn a_hit_reddens_the_name_for_five_seconds() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), WHITE);
+    s.nameplate_damage_feedback(wolf.key);
+    assert_eq!(name_colour(&s, 0), RED);
+    drive_at(&mut s, 2.0, std::slice::from_ref(&wolf));
+    drive_at(&mut s, 4.75, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), RED);
+    drive_at(&mut s, 5.0, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), WHITE);
+}
+
+/// The gain and lose skip the name while the timer is above 0 (`0x98e929`, `0x98e999`), and the
+/// step's restore takes yellow while the glow is drawn (`0x98ea5e`).
+#[test]
+fn a_hover_keeps_the_red_and_the_restore_turns_a_focused_name_yellow() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    s.nameplate_damage_feedback(wolf.key);
+    assert_eq!(pick(&mut s, ON_PLATE), Some(wolf.key));
+    assert_eq!(name_colour(&s, 0), RED);
+    pick(&mut s, (50.0, 50.0));
+    assert_eq!(name_colour(&s, 0), RED);
+    pick(&mut s, ON_PLATE);
+    drive_at(&mut s, 5.0, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), YELLOW);
+    // Past the restore the gain and lose write the name again.
+    pick(&mut s, (50.0, 50.0));
+    assert_eq!(name_colour(&s, 0), WHITE);
+}
+
+/// The step writes the name only while the timer is in [0, 1): once below 0 it stops, so an
+/// addon's colour holds (`0x98ea2d`).
+#[test]
+fn a_spent_timer_leaves_an_addons_name_colour() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    drive_at(&mut s, 0.1, std::slice::from_ref(&wolf));
+    s.run("(select(7, WorldFrame:GetChildren():GetRegions())):SetTextColor(0, 0, 1)")
+        .unwrap();
+    drive_at(&mut s, 0.2, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), Some([0.0, 0.0, 1.0, 1.0]));
+}
+
+/// The initialise zeroes the timer (`0x98f730`): a plate released red and bound to the next unit
+/// takes the white name at its first step, the hit's 5 s not yet run.
+#[test]
+fn a_bind_clears_the_damage_timer() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    s.nameplate_damage_feedback(wolf.key);
+    drive_at(&mut s, 1.0, &[]);
+    drive_at(&mut s, 1.5, &[plate("Bear", 30.0, 40.0)]);
+    assert_eq!(name_colour(&s, 0), WHITE);
+}
+
+/// A unit holding no plate writes nothing (`0x715d66`).
+#[test]
+fn a_hit_on_a_unit_with_no_plate_writes_nothing() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    s.nameplate_damage_feedback(plate("Bear", 1.0, 1.0).key);
+    assert_eq!(name_colour(&s, 0), WHITE);
+}
+
+fn name_colour(s: &UiScript, slot: usize) -> Option<[f32; 4]> {
+    crate::script::nameplate::name_colour(s.lua(), slot)
 }

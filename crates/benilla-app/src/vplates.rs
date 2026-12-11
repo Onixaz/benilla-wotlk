@@ -968,6 +968,82 @@ impl Plugin for VPlatesPlugin {
     }
 }
 
+/// A VM's one plate, bound to a unit, for the app's tests of what reaches a plate.
+#[cfg(test)]
+pub(crate) mod test_plate {
+    use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit, UiScript};
+
+    /// A `WorldFrame` and one plate on `key`'s unit, through the walk the app drives.
+    pub(crate) fn bind(script: &mut UiScript, key: u64) {
+        script.set_screen_size(1024.0, 768.0);
+        script
+            .run(
+                r#"WorldFrame = CreateFrame("WorldFrame", "WorldFrame") WorldFrame:SetAllPoints()"#,
+            )
+            .unwrap();
+        script.resolve();
+        let geometry = PlateGeometry {
+            width: 128.0,
+            height: 32.0,
+            bar_off_x: 4.0,
+            bar_off_y: 4.0,
+            bar_width: 103.0,
+            bar_height: 9.0,
+            level_off_x: 11.8,
+            level_off_y: 9.1,
+            skull_size: 12.8,
+            raid_size: 25.6,
+            flash_width: 140.8,
+            flash_height: 37.1,
+            flash_off_x: -1.3,
+            flash_off_y: -8.3,
+            elite_width: 37.6,
+            elite_height: 27.5,
+            elite_off_x: 3.8,
+            elite_off_y: -1.3,
+            cast_off: 4.0,
+            cast_icon_size: 12.8,
+            name_height: 12.8,
+            level_height: 11.0,
+            shadow_offset: 1.0,
+        };
+        let state = PlateState {
+            key,
+            top_centre: (500.0, 400.0),
+            health: 1.0,
+            max_health: 1.0,
+            bar_colour: [1.0, 0.0, 0.0],
+            name: "Unit".to_string(),
+            level: Some(12),
+            skull: false,
+            level_colour: [1.0, 1.0, 0.0],
+            elite: false,
+            raid_icon: None,
+            alpha: 1.0,
+            lit: false,
+            target: false,
+            depth: 10.0,
+            cast: None,
+            threat: 0,
+        };
+        let walk = [PlateVisit {
+            key,
+            state: Some(0),
+        }];
+        script.sync_nameplates(geometry, &walk, &[state]);
+    }
+
+    /// Whether the plate's name is red, the damage feedback's colour (`0x98e5b0`).
+    pub(crate) fn red(script: &UiScript) -> bool {
+        let (r, g, b, a) = script
+            .eval::<(f32, f32, f32, f32)>(
+                "return (select(7, WorldFrame:GetChildren():GetRegions())):GetTextColor()",
+            )
+            .unwrap();
+        (r, g, b, a) == (1.0, 0.0, 0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -292,6 +292,13 @@ impl Log<'_, '_> {
         }
     }
 
+    /// A hit's plate feedback (`0x715d60`): the unit's plate name red for 5 s, if it holds a plate.
+    fn plate_feedback(&mut self, guid: u64) {
+        self.out
+            .chat
+            .write(move |script| script.nameplate_damage_feedback(guid));
+    }
+
     /// The `UNIT_COMBAT` signal (`0x5132c0`), at this step.
     fn unit_combat(&mut self, guid: u64, action: &'static str, amount: i32, school: u32, f: u32) {
         crate::ui_unit::signal_unit_combat(&mut self.out.chat, guid, action, amount, school, f);
@@ -532,6 +539,10 @@ impl Log<'_, '_> {
         else {
             return;
         };
+        // A hit on a streamed unit reddens its plate ahead of the entry (`0x751c94`-`0x751cc2`).
+        if damage != 0 && self.ctx.unit(dest) {
+            self.plate_feedback(dest);
+        }
         if damage != 0 {
             let event = if periodic {
                 CombatLogEvent::SpellPeriodicDamage
@@ -780,6 +791,8 @@ impl Log<'_, '_> {
         if !self.ctx.unit(e.victim) || (e.damage == 0 && e.absorb == 0 && e.resist == 0) {
             return;
         }
+        // The victim's plate reddens ahead of the entry (`0x75118e`).
+        self.plate_feedback(e.victim);
         let school = 1 << shift;
         let (damage, absorbed, resisted) = (e.damage as i32, e.absorb as i32, e.resist as i32);
         self.queue(

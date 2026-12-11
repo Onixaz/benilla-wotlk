@@ -202,6 +202,9 @@ struct Plate {
     /// The geometry its anchors were written under, `None` before the first lay-out. Kept per
     /// plate, so a plate the pool grows later is laid out too.
     laid_out: Option<PlateGeometry>,
+    /// The damage timer in ms, `[plate+0x2f0]`: set to [`DAMAGE_FEEDBACK_MS`] by a hit, run down
+    /// by the per-frame step, which restores the name's colour once it reaches 0.
+    damage_ms: i32,
 }
 
 impl Plate {
@@ -232,6 +235,11 @@ pub(crate) struct NamePlates {
     /// The levels flag, bit `0x2` of `[0xca1208]` (`0x7153a0`): set, the walk rewrites every held
     /// plate's level seat (`0x72576e` -> `0x725778`).
     levels_due: bool,
+    /// The UI clock at the last sync, so each sync's per-frame step runs its plates' damage
+    /// timers down by the frame's elapsed time.
+    clock: Option<f64>,
+    /// This sync's elapsed ms, truncated as the step's conversion does (`0x98ea31`-`0x98ea3a`).
+    step_ms: i32,
 }
 
 /// What one model write fires once its borrow ends: `OnShow`/`OnHide` for frames whose visibility
@@ -256,6 +264,9 @@ struct PlateStep {
     /// The cast moved: the cast bar's write is owed, from the cast the plate last showed.
     cast: Option<Option<PlateCast>>,
 }
+
+/// The damage timer a hit sets, 5000 ms (`0x98e5c7`).
+const DAMAGE_FEEDBACK_MS: i32 = 5000;
 
 /// The cast bar's colour after the initialise's reset: a=1, r=0.7, g=0, b=1 (`0x98f663`-`0x98f686`).
 const RESET_CAST_COLOUR: [f32; 4] = [0.7, 0.0, 1.0, 1.0];
@@ -318,6 +329,13 @@ impl UiScript {
             };
             let relayout = model.nameplates.geometry != Some(geometry);
             model.nameplates.geometry = Some(geometry);
+            let now = model.now;
+            let elapsed = model
+                .nameplates
+                .clock
+                .map_or(0.0, |was| (now - was).max(0.0));
+            model.nameplates.clock = Some(now);
+            model.nameplates.step_ms = (elapsed * 1000.0) as i32;
             (world, relayout)
         };
         walk_plates(lua, Some((world, geometry)), walk, states);
@@ -493,6 +511,20 @@ impl UiScript {
         Plate::write_level(&mut model, i, view);
     }
 
+    /// A hit on `key`'s unit (`0x715d60` -> `0x98e5b0`): with a plate held, its name turns red and
+    /// its damage timer starts at 5000 ms; a unit with none writes nothing.
+    pub fn nameplate_damage_feedback(&mut self, key: u64) {
+        let lua = self.lua();
+        let mut model = crate::script::model_mut_of(lua);
+        let Some(&i) = model.nameplates.assigned.get(&key) else {
+            return;
+        };
+        let plate = &mut model.nameplates.plates[i];
+        plate.damage_ms = DAMAGE_FEEDBACK_MS;
+        let name = plate.name;
+        model.region_data.entry(name).or_default().vertex_color = Some([1.0, 0.0, 0.0, 1.0]);
+    }
+
     /// How many plate widgets the pool holds.
     pub fn nameplate_pool_len(&self) -> usize {
         let lua = self.lua();
@@ -653,8 +685,10 @@ fn bind_and_drive(
         cast: Some(None),
     };
     if step.fresh {
-        // The initialise whitens the name right after the guid (`0x98f3ca`), ahead of the bars' loads.
+        // The initialise whitens the name right after the guid (`0x98f3ca`), ahead of the bars'
+        // loads, and zeroes the damage timer (`0x98f730`), so the first step writes the name.
         let name = p.name;
+        model.nameplates.plates[slot].damage_ms = 0;
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
     } else {
         let levels = model.nameplates.levels_due;
@@ -815,6 +849,7 @@ impl Plate {
             seated: None,
             visited: 0,
             laid_out: None,
+            damage_ms: 0,
         }
     }
 
@@ -1215,16 +1250,18 @@ impl Plate {
         }
     }
 
-    /// The per-frame step's level and threat flash writes (`0x98e9f0`), every step once the plate
-    /// is up, so a bind's `OnShow` reads the level and flash the plate last held. The level comes
-    /// first: 20 for the target's plate, 10 for any other, its children shifted with it
-    /// (`0x98e9f9`-`0x98ea22`), so an addon's level holds only until the next step. Then a status
-    /// past 1 with the warning flag (`[0xbd08c0]`) on sets the status's colour and shows
-    /// (`0x98eb23`-`0x98eb44`), anything else hides (`0x98eb58`).
+    /// The per-frame step's level, damage timer and threat flash writes (`0x98e9f0`), every step
+    /// once the plate is up, so a bind's `OnShow` reads the level and flash the plate last held.
+    /// The level comes first: 20 for the target's plate, 10 for any other, its children shifted
+    /// with it (`0x98e9f9`-`0x98ea22`), so an addon's level holds only until the next step. Then a
+    /// timer not below 0 runs down by the frame's ms, and at 0 or under the name takes yellow while
+    /// the glow is drawn, else white (`0x98ea27`-`0x98ea7e`). Then a status past 1 with the warning
+    /// flag (`[0xbd08c0]`) on sets the status's colour and shows (`0x98eb23`-`0x98eb44`), anything
+    /// else hides (`0x98eb58`).
     fn step(model: &mut Model, i: usize, state: &PlateState) {
-        let (frame, flash) = {
+        let (frame, flash, glow, name, damage_ms) = {
             let p = &model.nameplates.plates[i];
-            (p.frame, p.flash)
+            (p.frame, p.flash, p.glow, p.name, p.damage_ms)
         };
         let level = if state.target {
             TARGET_PLATE_LEVEL
@@ -1232,6 +1269,17 @@ impl Plate {
             PLATE_LEVEL
         };
         model.arena.set_frame_level(frame, level, true);
+        if damage_ms >= 0 {
+            let left = damage_ms - model.nameplates.step_ms;
+            model.nameplates.plates[i].damage_ms = left;
+            if left <= 0 {
+                // The glow's drawn bit (`+0xcc & 0x20`): the glow shown on a visible plate.
+                let lit = model.arena.is_visible(frame)
+                    && model.region_data.get(&glow).is_some_and(|d| !d.hidden);
+                let b = if lit { 0.0 } else { 1.0 };
+                model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, b, 1.0]);
+            }
+        }
         let status = state.threat;
         let shown = status > 1 && super::instance::threat_warning_enabled(model);
         let data = model.region_data.entry(flash).or_default();
@@ -1244,18 +1292,20 @@ impl Plate {
     /// The focus steps: the gain (`0x98e910`) shows the glow, turns the name yellow and enables the
     /// HIGHLIGHT layer; the lose (`0x98e980`) hides the glow, turns the name white and disables the
     /// layer. The name is written only while the damage timer `[plate+0x2f0]` is not above 0
-    /// (`0x98e929`, `0x98e999`); benilla keeps no damage timer, so the name is always written.
+    /// (`0x98e929`, `0x98e999`), so a hit's red stands through a hover.
     fn focus_look(model: &mut Model, i: usize, focused: bool) {
         let p = &model.nameplates.plates[i];
-        let (frame, glow, name) = (p.frame, p.glow, p.name);
+        let (frame, glow, name, damage_ms) = (p.frame, p.glow, p.name, p.damage_ms);
         // The glow really shows, as addons read mouseover from it; it only paints nothing.
         model.region_data.entry(glow).or_default().hidden = !focused;
-        let colour = if focused {
-            [1.0, 1.0, 0.0, 1.0]
-        } else {
-            [1.0, 1.0, 1.0, 1.0]
-        };
-        model.region_data.entry(name).or_default().vertex_color = Some(colour);
+        if damage_ms <= 0 {
+            let colour = if focused {
+                [1.0, 1.0, 0.0, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            };
+            model.region_data.entry(name).or_default().vertex_color = Some(colour);
+        }
         if let Some(f) = model.arena.frame_mut(frame) {
             let bit = 1u8 << DrawLayer::Highlight.index();
             if focused {

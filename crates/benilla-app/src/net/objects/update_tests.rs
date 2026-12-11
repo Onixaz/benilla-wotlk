@@ -355,3 +355,28 @@ fn a_position_create_on_a_transport_rides_the_deck() {
         "the world pose until composed"
     );
 }
+
+/// The health type handler reddens the unit's plate when the new health is below the old, ahead
+/// of its death leg (`0x73f3ac`-`0x73f3bb`); a rise leaves it.
+#[test]
+fn a_health_fall_reddens_the_units_plate() {
+    let red_after = |health: u32| {
+        let mut app = world();
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        crate::vplates::test_plate::bind(&mut script, MOB);
+        let w = app.world_mut();
+        w.insert_non_send_resource(script);
+        dispatch(
+            w,
+            vec![SessionEvent::ObjectValues {
+                guid: MOB,
+                fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, health)]),
+            }],
+        );
+        crate::ui_script::live::fire_handler_events(w);
+        crate::vplates::test_plate::red(w.non_send_resource::<benilla_ui::script::UiScript>())
+    };
+    assert!(red_after(60));
+    assert!(red_after(0), "a killing blow too");
+    assert!(!red_after(120));
+}

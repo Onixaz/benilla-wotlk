@@ -4086,6 +4086,17 @@ impl UiEvents {
         out
     }
 
+    /// Every queued VM write applied to `script` in order, taken; the rest stays.
+    #[cfg(test)]
+    pub(crate) fn apply_writes(&mut self, script: &mut UiScript) {
+        for event in std::mem::take(&mut self.0) {
+            match event {
+                UiEvent::Write(write) => write(script),
+                other => self.0.push(other),
+            }
+        }
+    }
+
     /// The fired event names, in order.
     #[cfg(test)]
     pub(crate) fn names(&self) -> Vec<&'static str> {
