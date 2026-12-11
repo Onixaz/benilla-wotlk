@@ -155,6 +155,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) pet_list: Option<Res<'w, crate::ui_pet::PetList>>,
     /// The item use's requirement reads (`0x6dc3f0` at `0x708eb9`).
     pub(crate) use_reqs: crate::ui_items::feed::UseReqs<'w, 's>,
+    /// The current map's instance type, the item use's arena refusal (`0x708e23`).
+    pub(crate) arena: crate::ui_items::ArenaMap<'w>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).

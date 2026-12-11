@@ -109,6 +109,9 @@ impl SpellBook {
             }
         }
         crate::ui_cast::book_updated(schools, inputs.known, inputs.spells);
+        // Each spell the book names drops an item name it shares (`0x541df0` -> `0x709e20`).
+        let names: Vec<String> = self.live.book.named().map(|s| s.name.clone()).collect();
+        ui.world(move |world| crate::ui_macro::drop_spell_names(world, &names));
         if macros {
             ui.world(crate::ui_macro::book_rebind);
         }
