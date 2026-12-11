@@ -312,9 +312,9 @@ pub(crate) struct WireTail {
 /// One `MSG_MOVE_HEARTBEAT` now, off the stream's schedule, with this frame's live pose: the
 /// reference's area-trigger check sends one ahead of `CMSG_AREATRIGGER` (`0x6dbf8e`, `0xee` into
 /// `0x724e70`), so the server tests the claim against where we are. A possessed mover owns the
-/// wire, and our body then sends nothing.
+/// wire, and our body then sends nothing; nor does a mover not yet re-seated onto (`0x729010`).
 pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player, now: f32) {
-    if player.foreign_mover.is_some() {
+    if player.foreign_mover.is_some() || player.reseat {
         return;
     }
     let pos = bevy_to_wow(player.pos);

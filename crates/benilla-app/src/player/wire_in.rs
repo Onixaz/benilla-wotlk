@@ -122,7 +122,11 @@ pub(super) fn apply_server_moves(
             // not changed hands, and `CMSG_MOVE_NOT_ACTIVE_MOVER` would strand us.
             ControlVerdict::Revoked => {
                 player.control_lost = true;
-                movement_net::park_mover(&net_cmds.0, player);
+                // Mid hand-over the flags are the outgoing mover's: nothing streams until the
+                // re-seat (`0x729010`).
+                if !player.reseat {
+                    movement_net::park_mover(&net_cmds.0, player);
+                }
             }
             ControlVerdict::Restored => {
                 player.control_lost = false;
@@ -309,7 +313,12 @@ pub(super) fn apply_server_moves(
     // Take control when the server first reports our position, and again on a mover change; only
     // the login (`first`) settles, flags a stale world and seats the camera.
     let seizing = !player.active || player.reseat;
-    if seizing {
+    // A hand-over adopts only the new mover's own pose: the mover setter gives the new mover its
+    // own unit's state, never the last one's (`0x729010`), so a frame whose driven body is still
+    // the outgoing one re-seats nothing.
+    let new_mover = player.foreign_mover.or(self_guid);
+    let own_pose = !player.active || driven.map(|(g, _)| g) == new_mover;
+    if seizing && own_pose {
         if let Some((pos, yaw)) = self_pose {
             let first = !player.active;
             player.reseat = false;
@@ -1224,6 +1233,81 @@ mod handover_tests {
             [EYE],
             "the eye's forced speed goes to the stream's ack"
         );
+    }
+
+    /// The heartbeats on the wire as `(flags, pos)`.
+    fn heartbeats(rx: &Receiver<ClientCommand>) -> Vec<(MoveFlags, [f32; 3])> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Move {
+                    kind: crate::net::MoveKind::Heartbeat,
+                    flags,
+                    pos,
+                    ..
+                } => Some((flags, pos)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The area trigger's off-schedule heartbeat for the mover as it stands.
+    fn heartbeat(app: &mut App) {
+        let tx = app.world().resource::<NetCommands>().0.clone();
+        let mut player = app.world_mut().resource_mut::<Player>();
+        movement_net::heartbeat_now(&tx, &mut player, 0.0);
+    }
+
+    /// The mover setter gives the new mover its own unit's state (`0x729010`): a restore whose
+    /// body is still the eye's for a frame sends nothing in the gap, and the first packet after
+    /// it carries our body's own pose and modes, not the eye's can-fly bit.
+    #[test]
+    fn a_restore_streams_nothing_until_our_body_is_re_seated() {
+        let (mut app, me, eye, rx) = harness();
+        app.world_mut().write_message(ClientControlMessage {
+            mover: EYE,
+            allow_move: true,
+        });
+        app.update();
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        {
+            // The eye flies under its own grant.
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.modes.can_fly = true;
+            p.set_move_flags(move_flags::CAN_FLY | move_flags::FALLING_FAR);
+        }
+        rx.try_iter().count();
+
+        // The control update lands while the eye is still the driven body.
+        app.world_mut().write_message(ClientControlMessage {
+            mover: ME,
+            allow_move: true,
+        });
+        app.update();
+        heartbeat(&mut app);
+        assert!(
+            app.world().resource::<Player>().reseat,
+            "the eye's pose is not ours to re-seat onto"
+        );
+        assert!(
+            heartbeats(&rx).is_empty(),
+            "no heartbeat in the gap: it would carry the eye's pose under our guid"
+        );
+
+        // `maintain_embodiment` moves the body back and asks for the re-seat.
+        app.world_mut().entity_mut(eye).remove::<Embodied>();
+        app.world_mut().entity_mut(me).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        heartbeat(&mut app);
+        assert_eq!(
+            heartbeats(&rx),
+            [(MoveFlags::empty(), bevy_to_wow(Vec3::new(1.0, 2.0, 3.0)))],
+            "the first packet carries our body's own pose and modes"
+        );
+        assert!(!app.world().resource::<Player>().modes.can_fly);
     }
 
     /// The camera's yaw is relative to its target's facing (`0x6066e0`): on the hand-over it keeps
