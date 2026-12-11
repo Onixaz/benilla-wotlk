@@ -70,9 +70,9 @@ impl Plugin for AreaTriggerPlugin {
                 Update,
                 check_area_triggers
                     .in_set(crate::game_loop::StreamStep::Interest)
-                    .after(WorldStage::Stream)
-                    // The timers (`0x47f113`) run ahead of the world update (`0x4faadf`) whose
-                    // stream the snap hold's release waits on.
+                    // The timers (`0x481100` at `0x47f113`) run ahead of the world's update
+                    // (`0x7831a0` at `0x4faadf`) and its area of interest (`0x780860` at `0x783209`).
+                    .before(WorldStage::Stream)
                     .before(crate::player::PostSnapRelease)
                     .in_set(crate::char_select::InWorldGated),
             );
@@ -95,7 +95,7 @@ fn load_area_triggers(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
 const CHECK_INTERVAL: f32 = 0.1;
 
 /// The 100 ms check (`0x6dbe30`).
-fn check_area_triggers(
+pub(crate) fn check_area_triggers(
     triggers: Option<Res<AreaTriggers>>,
     map: Option<Res<CurrentMap>>,
     mut player: ResMut<Player>,

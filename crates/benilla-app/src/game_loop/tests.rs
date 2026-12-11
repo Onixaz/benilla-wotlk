@@ -1362,6 +1362,14 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         return;
     }
     let order = [
+        (
+            "::area_trigger::check_area_triggers",
+            "::world_focus::publish_viewer",
+        ),
+        (
+            "::area_trigger::check_area_triggers",
+            "::terrain_stream::stream_terrain",
+        ),
         ("::player::controller::seat", "::view::publish_camera_pose"),
         (
             "::ui_loot::drain_loot",

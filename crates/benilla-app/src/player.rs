@@ -250,6 +250,8 @@ impl Plugin for PlayerPlugin {
             (world_focus::publish_viewer, world_focus::publish_view_focus)
                 .chain()
                 .in_set(crate::game_loop::StreamStep::Interest)
+                // The timers (`0x481100` at `0x47f113`) ahead of the world's update (`0x4faadf`).
+                .after(crate::area_trigger::check_area_triggers)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
