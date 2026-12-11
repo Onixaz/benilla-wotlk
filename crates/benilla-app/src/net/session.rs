@@ -283,6 +283,7 @@ fn on_mover_edge(
     mut e: Edges,
     b: Bridge,
     movers: Query<&super::Guid, With<super::ActiveMover>>,
+    mut arrivals: ResMut<super::ForcedMoveArrivals>,
 ) {
     match ev {
         SessionEvent::Teleport {
@@ -310,6 +311,7 @@ fn on_mover_edge(
             launch,
             &b.self_guid,
             movers.single().ok().map(|g| g.0),
+            &mut arrivals,
             &mut e.knockbacks,
         ),
         SessionEvent::ClientControl { mover, allow_move } => {
@@ -766,6 +768,7 @@ fn knock_back(
     launch: JumpInfo,
     self_guid: &SelfGuid,
     active_mover: Option<u64>,
+    arrivals: &mut super::ForcedMoveArrivals,
     knockbacks: &mut MessageWriter<KnockBackMessage>,
 ) {
     if self_guid.0 == Some(guid) || active_mover == Some(guid) {
@@ -773,6 +776,7 @@ fn knock_back(
             guid,
             counter,
             launch,
+            arrival: arrivals.next(),
         });
     }
 }
@@ -1046,6 +1050,7 @@ mod knock_back_tests {
                     JumpInfo::default(),
                     &SelfGuid(Some(ME)),
                     active_mover,
+                    &mut Default::default(),
                     &mut out,
                 );
             })

@@ -749,6 +749,35 @@ fn control_body(
             p.driven.set_speeds(&speeds);
         }
         let before = p.driven.block.flags;
+        // The status ahead of a knockback's launch, which the acks the server sent before it carry.
+        let pre_launch = intent.knock.map(|_| {
+            use benilla_movement::flags as bf;
+            let b = &p.driven.block;
+            let transport = movement_net::wire_transport(p);
+            movement_net::AckStatus {
+                flags: movement_net::outbound_flags(
+                    b.flags,
+                    b.transport != 0 || p.seat_tail.is_some(),
+                ),
+                pose: movement_net::AckPose::of(
+                    p.pos,
+                    p.face_yaw,
+                    if b.flags & (bf::SWIMMING | bf::FLYING) != 0 {
+                        b.pitch
+                    } else {
+                        0.0
+                    },
+                    b.fall_time_ms,
+                    (b.flags & bf::FALLING != 0).then_some(benilla_protocol::JumpInfo {
+                        zspeed: b.fall_velocity,
+                        cos_angle: b.move_dir_2d.x,
+                        sin_angle: b.move_dir_2d.y,
+                        xy_speed: b.current_speed,
+                    }),
+                    transport,
+                ),
+            }
+        });
         let jumped = p.driven.verbs(&intent, &decks);
         let facing_set = intent.facing.is_some();
         let knocked = intent.knock.is_some();
@@ -978,6 +1007,13 @@ fn control_body(
             held: player.settling,
             mover: player.foreign_mover.or(self_guid),
         };
+        // Each launched knockback takes its place among the frame's acks in wire order
+        // (`0x6ed84e` drains one event at a time).
+        let mut owed = acks;
+        if knocked {
+            owed.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
+            owed.sort_by_key(movement_net::OwedAck::arrival);
+        }
         let sent = movement_net::stream_self_movement(
             &net.0 .0,
             &mut player,
@@ -998,9 +1034,8 @@ fn control_body(
                 facing_set,
             },
             now,
-            &acks,
-            // Each queued one, acked after its launch (`0x6ed17d`, `0x6f027e`).
-            if knocked { &knockbacks[..] } else { &[] },
+            &owed,
+            pre_launch,
             wire_transport,
             skip,
         );

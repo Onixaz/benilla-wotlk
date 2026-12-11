@@ -78,7 +78,7 @@ pub(super) fn stream_self_movement(
     arc: ArcEdges,
     now: f32,
     owed: &[OwedAck],
-    knock_acks: &[super::state::PendingKnockback],
+    pre_launch: Option<AckStatus>,
     transport: Option<TransportPose>,
     skip: SkipClock,
 ) -> bool {
@@ -117,29 +117,32 @@ pub(super) fn stream_self_movement(
         jump: wire_jump,
         transport,
     };
-    for (ack, flags) in owed.iter().zip(ack_flags(owed, wire_flags)) {
-        send_ack(sender, ack, flags, &pose);
-        // The ack relocates us server-side, so it is a position report too.
-        player.last_pos = wow_pos;
-    }
-
-    // The knockback acks go out on the take-off frame with the take-off pose, as the reference
-    // applies the launch and then sends (push `0xf0`), one per queued knockback in arrival order.
-    // `launch` is echoed bit for bit, as the reference copies its live fields: vmangos matches the
-    // four floats within 0.01 (`Unit.cpp:7097-7100`), and a re-derived quad has no direction at
-    // `xy_speed == 0`.
-    for k in knock_acks {
-        let _ = sender.send(ClientCommand::KnockBackAck {
-            guid: k.guid,
-            counter: k.counter,
-            launch: k.launch,
-            flags: wire_flags,
-            pos: wow_pos,
-            orientation: facing,
-            transport,
-        });
-        // A position report too, like a speed ack.
-        player.last_pos = wow_pos;
+    // A knockback is one event of the drain (`0x6ed0f0`): its launch (`0x6ed17d`) runs between the
+    // acks of the packets around it, so those ahead of it carry the pre-launch status and those
+    // after it, the knockback's own ack included, the launch. `launch` is echoed bit for bit:
+    // vmangos matches the four floats within 0.01 (`Unit.cpp:7097-7100`).
+    let launched_at = owed
+        .iter()
+        .position(|a| matches!(a, OwedAck::Knock(_)))
+        .filter(|_| pre_launch.is_some())
+        .unwrap_or(0);
+    let pre = pre_launch.as_ref().map(|p| p.flags);
+    for (i, (ack, flags)) in owed
+        .iter()
+        .zip(ack_flags(owed, wire_flags, pre))
+        .enumerate()
+    {
+        match &pre_launch {
+            Some(p) if i < launched_at => {
+                send_ack(sender, ack, flags, &p.pose);
+                player.last_pos = p.pose.pos;
+            }
+            _ => {
+                send_ack(sender, ack, flags, &pose);
+                // The ack relocates us server-side, so it is a position report too.
+                player.last_pos = wow_pos;
+            }
+        }
     }
     let prev = player.move_flags;
     let added = wire_flags & !prev;
@@ -421,6 +424,8 @@ pub(super) enum OwedAck {
         flipped: MoveFlags,
         before: MoveFlags,
     },
+    /// A knockback the frame launched, acked from the status the launch left (`0x6ed17d`).
+    Knock(super::state::PendingKnockback),
 }
 
 impl OwedAck {
@@ -429,17 +434,27 @@ impl OwedAck {
         match self {
             Self::Speed(s) => s.arrival,
             Self::Mode { msg, .. } => msg.arrival,
+            Self::Knock(k) => k.arrival,
         }
     }
 }
 
 /// Each ack's flags: the frame's final `flags` with the mode changes of every later packet taken
 /// back, as the reference's drain acks each event (`0x6ed70a`) before it takes the next
-/// (`0x6ed84e`).
-fn ack_flags(owed: &[OwedAck], flags: MoveFlags) -> Vec<MoveFlags> {
+/// (`0x6ed84e`). With a knockback in the frame and its `pre_launch` flags, the acks ahead of it
+/// count forward from those instead, each with its own mode change applied, as the launch has not
+/// run yet when they go out.
+fn ack_flags(owed: &[OwedAck], flags: MoveFlags, pre_launch: Option<MoveFlags>) -> Vec<MoveFlags> {
     let mut out = vec![MoveFlags::empty(); owed.len()];
+    let launched_at = pre_launch
+        .and(owed.iter().position(|a| matches!(a, OwedAck::Knock(_))))
+        .unwrap_or(0);
     let mut live = flags;
-    for (slot, ack) in out.iter_mut().zip(owed).rev() {
+    for (slot, ack) in out[launched_at..]
+        .iter_mut()
+        .zip(&owed[launched_at..])
+        .rev()
+    {
         *slot = live;
         if let OwedAck::Mode {
             flipped, before, ..
@@ -448,17 +463,63 @@ fn ack_flags(owed: &[OwedAck], flags: MoveFlags) -> Vec<MoveFlags> {
             live = live & !flipped | before & flipped;
         }
     }
+    let mut live = pre_launch.unwrap_or(flags);
+    for (slot, ack) in out[..launched_at].iter_mut().zip(&owed[..launched_at]) {
+        if let OwedAck::Mode {
+            flipped, before, ..
+        } = *ack
+        {
+            live = live & !flipped | !before & flipped;
+        }
+        *slot = live;
+    }
     out
 }
 
+/// The status an ack carries: the flags and the pose.
+pub(super) struct AckStatus {
+    pub(super) flags: MoveFlags,
+    pub(super) pose: AckPose,
+}
+
 /// The live status every ack of a frame shares but its flags.
-struct AckPose {
-    pos: [f32; 3],
-    orientation: f32,
-    pitch: f32,
-    fall_time: u32,
-    jump: Option<JumpInfo>,
-    transport: Option<TransportPose>,
+pub(super) struct AckPose {
+    pub(super) pos: [f32; 3],
+    pub(super) orientation: f32,
+    pub(super) pitch: f32,
+    pub(super) fall_time: u32,
+    pub(super) jump: Option<JumpInfo>,
+    pub(super) transport: Option<TransportPose>,
+}
+
+impl AckPose {
+    /// A world pose `pos` (Bevy) and `facing`, normalized as the wire takes them.
+    pub(super) fn of(
+        pos: bevy::prelude::Vec3,
+        facing: f32,
+        pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
+    ) -> Self {
+        Self {
+            pos: bevy_to_wow(pos),
+            orientation: facing.rem_euclid(std::f32::consts::TAU),
+            pitch,
+            fall_time,
+            jump,
+            transport,
+        }
+    }
+}
+
+/// The outbound flag word of the movement block's `bits`, as the stream sends it.
+pub(super) fn outbound_flags(bits: u32, on_transport: bool) -> MoveFlags {
+    let mut f = MoveFlags::from_bits(bits & !0x200);
+    if on_transport {
+        f |= move_flags::ON_TRANSPORT;
+    }
+    f & OUTBOUND_FLAG_MASK
 }
 
 fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pose: &AckPose) {
@@ -487,6 +548,15 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pos
             pitch: pose.pitch,
             fall_time: pose.fall_time,
             jump: pose.jump,
+            transport: pose.transport,
+        },
+        OwedAck::Knock(k) => ClientCommand::KnockBackAck {
+            guid: k.guid,
+            counter: k.counter,
+            launch: k.launch,
+            flags,
+            pos: pose.pos,
+            orientation: pose.orientation,
             transport: pose.transport,
         },
     });
@@ -523,7 +593,7 @@ pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &Player, owed
         jump: None,
         transport: transport.filter(|_| flags.intersects(move_flags::ON_TRANSPORT)),
     };
-    for (ack, flags) in owed.iter().zip(ack_flags(owed, flags)) {
+    for (ack, flags) in owed.iter().zip(ack_flags(owed, flags, None)) {
         send_ack(sender, ack, flags, &pose);
     }
 }
@@ -628,7 +698,7 @@ mod tests {
             arc(),
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -650,7 +720,7 @@ mod tests {
             arc(),
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -671,7 +741,7 @@ mod tests {
             arc(),
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -686,7 +756,7 @@ mod tests {
             arc(),
             0.1,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -718,7 +788,7 @@ mod tests {
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -757,7 +827,7 @@ mod tests {
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -799,7 +869,7 @@ mod tests {
             // 1.7 s of fall, past vmangos's 1229 ms fall-damage gate
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -840,7 +910,7 @@ mod tests {
             },
             0.2,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -866,7 +936,7 @@ mod tests {
             },
             0.8,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -908,7 +978,7 @@ mod tests {
                 },
                 now,
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -971,7 +1041,7 @@ mod tests {
             },
             0.3,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1012,7 +1082,7 @@ mod tests {
             },
             0.3,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1044,7 +1114,7 @@ mod tests {
             },
             0.2,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1078,7 +1148,7 @@ mod tests {
             },
             1.5,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1120,7 +1190,7 @@ mod tests {
             },
             0.05,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1156,7 +1226,7 @@ mod tests {
             },
             0.06,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1187,7 +1257,7 @@ mod tests {
                 },
                 0.05 * (i as f32 + 1.0),
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -1212,7 +1282,7 @@ mod tests {
             },
             0.2,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1250,7 +1320,7 @@ mod tests {
             },
             0.05,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1282,7 +1352,7 @@ mod tests {
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1491,7 +1561,7 @@ mod tests {
                 },
                 0.0,
                 &owed,
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -1549,12 +1619,13 @@ mod tests {
                 ..Default::default()
             },
             0.0,
-            &[],
-            &[super::super::state::PendingKnockback {
+            &[OwedAck::Knock(super::super::state::PendingKnockback {
                 guid: 0x1234,
                 counter: 7,
                 launch,
-            }],
+                arrival: 1,
+            })],
+            None,
             None,
             no_skip(),
         );
@@ -1605,6 +1676,7 @@ mod tests {
             guid: 0x405,
             counter,
             launch: launch(cos),
+            arrival: counter as u64,
         };
         let mut player = Player {
             jump_zspeed: 9.5,
@@ -1624,8 +1696,11 @@ mod tests {
                 ..Default::default()
             },
             0.0,
-            &[],
-            &[knock(107, 1.0), knock(108, -1.0)],
+            &[
+                OwedAck::Knock(knock(107, 1.0)),
+                OwedAck::Knock(knock(108, -1.0)),
+            ],
+            None,
             None,
             no_skip(),
         );
@@ -1642,6 +1717,156 @@ mod tests {
             acked,
             vec![(107, 1.0), (108, -1.0)],
             "each knockback owes its own ack, echoing its own counter and launch, in arrival order"
+        );
+    }
+
+    /// A frame's acks as `(kind, flags, x position)` in send order: `s` speed, `m` mode, `k`
+    /// knockback.
+    fn sent_with_pose(
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+    ) -> Vec<(char, MoveFlags, f32)> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ForceSpeedAck { flags, pos, .. } => Some(('s', flags, pos[0])),
+                ClientCommand::MoveModeAck { flags, pos, .. } => Some(('m', flags, pos[0])),
+                ClientCommand::KnockBackAck { flags, pos, .. } => Some(('k', flags, pos[0])),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One frame's knockback beside a speed change or a can-fly grant, in `knock_first` wire
+    /// order, streamed from a standing body at WoW x 10 that the launch leaves falling at x 12.
+    fn knock_frame(knock_first: bool, other: OwedAck) -> Vec<(char, MoveFlags, f32)> {
+        let (knock_at, other_at) = if knock_first { (1, 2) } else { (2, 1) };
+        let other = match other {
+            OwedAck::Speed(s) => OwedAck::Speed(crate::net::SpeedChangeMessage {
+                arrival: other_at,
+                ..s
+            }),
+            OwedAck::Mode {
+                msg,
+                flipped,
+                before,
+            } => OwedAck::Mode {
+                msg: crate::net::MoveModeMessage {
+                    arrival: other_at,
+                    ..msg
+                },
+                flipped,
+                before,
+            },
+            k => k,
+        };
+        let knock = OwedAck::Knock(super::super::state::PendingKnockback {
+            guid: 7,
+            counter: 9,
+            launch: benilla_protocol::JumpInfo {
+                zspeed: -8.0,
+                cos_angle: 1.0,
+                sin_angle: 0.0,
+                xy_speed: 10.0,
+            },
+            arrival: knock_at,
+        });
+        let mut owed = vec![other, knock];
+        owed.sort_by_key(OwedAck::arrival);
+        let mode_bits = match other {
+            OwedAck::Mode { flipped, .. } => flipped,
+            _ => MoveFlags::empty(),
+        };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player {
+            pos: benilla_assets::coords::wow_to_bevy([12.0, 0.0, 0.0]),
+            ..Default::default()
+        };
+        let pre = AckStatus {
+            flags: MoveFlags::empty(),
+            pose: AckPose::of(
+                benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]),
+                0.0,
+                0.0,
+                0,
+                None,
+                None,
+            ),
+        };
+        stream_self_movement(
+            &tx,
+            &mut player,
+            move_flags::FALLING | move_flags::FORWARD | mode_bits,
+            0.0,
+            ArcEdges {
+                jumped: true,
+                wire_launch: true,
+                ..Default::default()
+            },
+            0.0,
+            &owed,
+            Some(pre),
+            None,
+            no_skip(),
+        );
+        sent_with_pose(&rx)
+    }
+
+    /// `0x6ed0f0` handles one event at a time, the knockback's launch (`0x6ed17d`) among them, and
+    /// acks each (`0x6ed70a`) before the drain loop takes the next (`0x6ed832`-`0x6ed853`): a
+    /// speed change ahead of the knockback goes out first with the standing pose, one after it
+    /// follows the knockback's ack with the launch.
+    #[test]
+    fn a_knockback_acks_in_wire_order_beside_a_speed_change() {
+        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+            guid: 7,
+            kind: benilla_protocol::SpeedKind::Run,
+            counter: 1,
+            speed: 3.5,
+            arrival: 0,
+        });
+        let launched = move_flags::FALLING | move_flags::FORWARD;
+        assert_eq!(
+            knock_frame(false, speed),
+            vec![('s', MoveFlags::empty(), 10.0), ('k', launched, 12.0)],
+            "speed first: the speed ack is pre-launch"
+        );
+        assert_eq!(
+            knock_frame(true, speed),
+            vec![('k', launched, 12.0), ('s', launched, 12.0)],
+            "knockback first: the speed ack carries the launch"
+        );
+    }
+
+    /// The same with a can-fly grant: each ack carries the mode bits as of its own event, the
+    /// knockback's own ack without a grant the server sent after it.
+    #[test]
+    fn a_knockback_acks_in_wire_order_beside_a_mode_grant() {
+        let grant = OwedAck::Mode {
+            msg: crate::net::MoveModeMessage {
+                guid: 7,
+                counter: 2,
+                mode: benilla_protocol::MoveMode::CanFly,
+                apply: true,
+                arrival: 0,
+            },
+            flipped: move_flags::CAN_FLY,
+            before: MoveFlags::empty(),
+        };
+        let launched = move_flags::FALLING | move_flags::FORWARD;
+        assert_eq!(
+            knock_frame(false, grant),
+            vec![
+                ('m', move_flags::CAN_FLY, 10.0),
+                ('k', launched | move_flags::CAN_FLY, 12.0)
+            ],
+            "grant first: the grant's ack is pre-launch with its bit, the knockback's carries both"
+        );
+        assert_eq!(
+            knock_frame(true, grant),
+            vec![
+                ('k', launched, 12.0),
+                ('m', launched | move_flags::CAN_FLY, 12.0)
+            ],
+            "knockback first: its ack has no can-fly bit yet, the grant's ack carries the launch"
         );
     }
 
@@ -1668,7 +1893,7 @@ mod tests {
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1713,7 +1938,7 @@ mod tests {
                 },
                 now,
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -1761,7 +1986,7 @@ mod tests {
             },
             0.3,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1798,7 +2023,7 @@ mod tests {
                 },
                 now,
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );

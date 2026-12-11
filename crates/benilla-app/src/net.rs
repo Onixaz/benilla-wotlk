@@ -2974,6 +2974,8 @@ pub(crate) struct KnockBackMessage {
     pub(crate) counter: u32,
     /// The launch, in the jump tail's convention (`zspeed` down-positive).
     pub(crate) launch: JumpInfo,
+    /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
+    pub(crate) arrival: u64,
 }
 
 /// `SMSG_TRANSFER_PENDING` as it arrives. The loading screen raises on it, not on

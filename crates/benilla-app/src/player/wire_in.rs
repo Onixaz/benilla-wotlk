@@ -302,6 +302,7 @@ pub(super) fn apply_server_moves(
             guid: k.guid,
             counter: k.counter,
             launch: k.launch,
+            arrival: k.arrival,
         });
     }
 
@@ -1215,7 +1216,7 @@ mod handover_tests {
             .iter()
             .filter_map(|a| match a {
                 movement_net::OwedAck::Speed(s) => Some(s.guid),
-                movement_net::OwedAck::Mode { .. } => None,
+                _ => None,
             })
             .collect();
         assert_eq!(

@@ -536,6 +536,8 @@ pub(super) struct PendingKnockback {
     /// The launch: world-XY direction, horizontal speed and vertical speed, down-positive
     /// (negative is up).
     pub(super) launch: JumpInfo,
+    /// Its place in the wire order ([`crate::net::ForcedMoveArrivals`]).
+    pub(super) arrival: u64,
 }
 
 impl Player {
@@ -878,6 +880,7 @@ mod knockback_tests {
             guid: 0x405,
             counter,
             launch: benilla_protocol::JumpInfo::default(),
+            arrival: counter as u64,
         };
         let mut player = Player {
             settling: true,
