@@ -735,27 +735,27 @@ pub(super) fn autorun_cancelled(
     fwd_down || back_down || both_engaged || lost_mover
 }
 
-/// Whether the reference's stand-state setter refuses this change, returning before the packet is
-/// built. A body that reads dead is refused either way; otherwise standing up never is, and any
-/// other state is refused while translating or swimming (`0x20000f`), SLEEP also while turning
-/// (which falls through into that test). FALLING is in neither mask. It is the one setter, so the X
-/// key, the posture emotes and the AFK sit all go through it.
+/// Whether the reference's stand-state setter (`0x6dcb40`) refuses this change, returning before
+/// the packet is built. A state past 10 is refused, and a body that reads dead either way;
+/// otherwise standing up never is. A turning body may not sit or sleep (`0x6dcc3f`), and any
+/// other state is refused while it moves, swims, flies, rises, sinks or falls (`0x2e0100f`,
+/// `0x6dcc54`). It is the one setter, so the X key, the posture emotes and the AFK sit all go
+/// through it.
 pub(super) fn stand_state_refused(reads_dead: bool, move_flags: MoveFlags, new_state: u8) -> bool {
     use crate::creature_anim::move_flags as f;
+    // `0x6dcb49`: eleven states.
+    if new_state >= 11 {
+        return true;
+    }
     // Health <= 0 or `UNIT_DYNAMIC_FLAGS & 0x20`, a feigner, refuses in both directions, so it
     // comes before the stand-up exit.
     if reads_dead {
         return true;
     }
-    // Standing up skips the movement word.
-    if new_state == 0 {
-        return false;
-    }
-    // SLEEP's turn test falls through into the shared one.
-    if new_state == 3 && move_flags.intersects(f::LEFT | f::RIGHT) {
+    if move_flags.intersects(f::LEFT | f::RIGHT) && matches!(new_state, 1 | 3) {
         return true;
     }
-    move_flags.intersects(f::ANY_MOVE | f::SWIMMING)
+    new_state != 0 && move_flags.intersects(f::TURN_LATCH_VOID)
 }
 
 #[cfg(test)]
@@ -803,9 +803,9 @@ mod stand_state_tests {
         assert!(!stand_state_refused(false, f::ANY_MOVE | f::SWIMMING, 0));
     }
 
-    /// The turn bits are outside `0x20000f`.
+    /// The turn bits are outside `0x2e0100f`; turning refuses only SIT and SLEEP.
     #[test]
-    fn sitting_is_refused_while_translating_and_allowed_while_merely_turning() {
+    fn sitting_is_refused_while_translating_and_turning() {
         assert!(
             !stand_state_refused(false, MoveFlags::empty(), 1),
             "standing still: sit granted"
@@ -817,13 +817,17 @@ mod stand_state_tests {
             );
         }
         for bit in [f::LEFT, f::RIGHT] {
-            assert!(
-                !stand_state_refused(false, bit, 1),
-                "turning in place: sit granted"
-            );
+            assert!(stand_state_refused(false, bit, 1), "turning: sit refused");
+            assert!(stand_state_refused(false, bit, 3), "turning: sleep refused");
+            for state in [2u8, 8] {
+                assert!(
+                    !stand_state_refused(false, bit, state),
+                    "turning: state {state} granted"
+                );
+            }
         }
         // Mode bits are not movement.
-        for bit in [f::ROOT, f::WATERWALKING, f::FALLING, f::WALKING] {
+        for bit in [f::ROOT, f::WATERWALKING, f::WALKING] {
             assert!(
                 !stand_state_refused(false, bit, 1),
                 "mode bit {bit:#x} is not a move"
@@ -831,39 +835,25 @@ mod stand_state_tests {
         }
     }
 
-    /// SLEEP (3) adds the `0x30` turn test and falls through into `0x20000f`.
     #[test]
-    fn sleep_takes_both_tests_so_it_is_the_strictest_posture() {
-        // The turn test is SLEEP's alone.
-        assert!(
-            stand_state_refused(false, f::LEFT, 3),
-            "turning: /sleep refused"
-        );
-        assert!(stand_state_refused(false, f::RIGHT, 3));
-        assert!(
-            !stand_state_refused(false, f::LEFT, 1),
-            "turning blocks ONLY the sleep — a sit is granted"
-        );
-        // The shared test it falls into.
-        assert!(
-            stand_state_refused(false, f::SWIMMING, 3),
-            "swimming: /sleep refused"
-        );
-        assert!(
-            stand_state_refused(false, f::FORWARD, 3),
-            "walking: /sleep refused"
-        );
-        // Standing up from SLEEP is still ungated, by SLEEP's whole `0x20003f`.
+    fn falling_flying_rising_and_sinking_refuse_every_state_but_standing() {
+        for bit in [f::FALLING, f::FLYING, f::ASCENDING, f::DESCENDING] {
+            for state in [1u8, 2, 3, 8] {
+                assert!(stand_state_refused(false, bit, state), "{bit:#x} {state}");
+            }
+            assert!(!stand_state_refused(false, bit, 0));
+        }
         assert!(!stand_state_refused(
             false,
-            f::LEFT | f::RIGHT | f::ANY_MOVE | f::SWIMMING,
+            f::LEFT | f::RIGHT | f::ANY_MOVE | f::SWIMMING | f::FALLING,
             0
         ));
-        // FALLING is in neither mask.
-        assert!(
-            !stand_state_refused(false, f::FALLING, 3),
-            "falling: /sleep granted"
-        );
+    }
+
+    #[test]
+    fn a_state_past_ten_is_refused() {
+        assert!(!stand_state_refused(false, MoveFlags::empty(), 10));
+        assert!(stand_state_refused(false, MoveFlags::empty(), 11));
     }
 }
 
