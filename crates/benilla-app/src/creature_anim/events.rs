@@ -6,7 +6,7 @@ use benilla_world::scene_list::{self, Placed, SceneBounds, SceneCull, SceneRooms
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
 use bevy::animation::graph::AnimationNodeIndex;
-use bevy::camera::primitives::Frustum;
+use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use super::{resolved_id, AnimData, AnimDriver};
@@ -119,7 +119,7 @@ pub(super) fn fire_anim_events(
     )>,
     // The joint roots the composed poses hang off.
     globals: Query<&GlobalTransform>,
-    camera: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
+    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     mut last: Local<TrackMemory>,
@@ -131,16 +131,17 @@ pub(super) fn fire_anim_events(
     names: Res<crate::names::NameCache>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
-    let scene = camera.single().ok().map(|(camera, frustum)| {
+    let scene = camera.single().ok().map(|(camera, projection)| {
         (
             SortView::of_camera(camera),
-            SceneCull::new(camera, frustum, distance.farclip),
+            SceneCull::of_camera(camera, projection, distance.farclip),
         )
     });
     for (entity, anims, player, drv, parked, store, world, pose, (bounds, room)) in &units {
         // A unit's keys fire while the scene sets its model animating: the culls' sphere tests
         // (`0x793060`, `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`). A rig
-        // harness with no world camera keeps the park's verdict.
+        // harness with no world camera keeps the park's verdict. The room walk read is the frame
+        // before's: 12340 fires these keys in the render's walk, after this frame's (#1805).
         let animating = match &scene {
             Some((view, cull)) => {
                 let at = Placed::of(bounds, world);

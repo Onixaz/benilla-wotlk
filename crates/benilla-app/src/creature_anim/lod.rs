@@ -297,6 +297,13 @@ mod tests {
             WorldCamera,
             GlobalTransform::IDENTITY,
             Frustum::from_clip_from_world(&clip_from_world),
+            bevy::camera::Projection::Perspective(bevy::camera::PerspectiveProjection {
+                fov: 1.2,
+                aspect_ratio: 1.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
         ));
     }
 

@@ -3,7 +3,7 @@
 //! `0x79ac08`) walks it from the head, the last model set animating first. The two write one
 //! [`AnimSoundEvent`] stream, whose order is the order the router plays the one-shots, claims the
 //! ambient emitter pool's 32 entries and draws a kit's file from the one random stream. The units'
-//! keys fire in `PostUpdate` (#1786).
+//! keys fire ahead of it, in the objects' display update (#1805).
 //!
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
@@ -20,7 +20,7 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So a parked host's track memory is
 //! dropped and its resume is an arm frame.
 
-use bevy::camera::primitives::Frustum;
+use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use benilla_world::doodad_anim::DoodadAnimHost;
@@ -71,7 +71,7 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn fire_scene_anim_keys(
     time: Res<Time>,
-    camera: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
+    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
@@ -82,13 +82,13 @@ fn fire_scene_anim_keys(
     mut out: MessageWriter<AnimSoundEvent>,
 ) {
     // No world camera, no world scene render and no animate list.
-    let Ok((camera, frustum)) = camera.single() else {
+    let Ok((camera, projection)) = camera.single() else {
         last.clear();
         return;
     };
     let view = SortView::of_camera(camera);
-    // The culls' sphere tests, off the frustum `PostUpdate` last built.
-    let cull = SceneCull::new(camera, frustum, distance.farclip);
+    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
+    let cull = SceneCull::of_camera(camera, projection, distance.farclip);
     let list = &mut list.0;
     list.clear();
     for (entity, host, ..) in &doodads {

@@ -24,6 +24,7 @@
 //! benilla rebuilds it each frame from that frame's culls (#1799).
 
 use bevy::camera::primitives::Frustum;
+use bevy::camera::Projection;
 use bevy::ecs::system::SystemParam;
 use bevy::math::Vec3A;
 use bevy::prelude::*;
@@ -232,22 +233,34 @@ impl Placed {
 /// The scene's cull view: the camera frustum the sort table tests a sphere against (`0x79310e`),
 /// and the eye and facing the far clip is measured along.
 #[derive(Clone, Copy)]
-pub struct SceneCull<'a> {
-    frustum: &'a Frustum,
+pub struct SceneCull {
+    frustum: Frustum,
     farclip: f32,
     eye: Vec3,
     forward: Vec3,
 }
 
-impl<'a> SceneCull<'a> {
+impl SceneCull {
     /// The view of the world camera at `camera`, its frustum and the `farclip` distance.
-    pub fn new(camera: &GlobalTransform, frustum: &'a Frustum, farclip: f32) -> Self {
+    pub fn new(camera: &GlobalTransform, frustum: &Frustum, farclip: f32) -> Self {
         Self {
-            frustum,
+            frustum: *frustum,
             farclip,
             eye: camera.translation(),
             forward: camera.forward().into(),
         }
+    }
+
+    /// The view of the world camera at `camera` through `projection`: its frustum built from the
+    /// clip matrix the room walk floods with ([`crate::wmo_portal`]), so the frame's culls read
+    /// one camera, not the frustum `PostUpdate` built the frame before.
+    pub fn of_camera(camera: &GlobalTransform, projection: &Projection, farclip: f32) -> Self {
+        let clip_from_world = projection.get_clip_from_view() * camera.to_matrix().inverse();
+        Self::new(
+            camera,
+            &Frustum::from_clip_from_world(&clip_from_world),
+            farclip,
+        )
     }
 
     /// Whether `frustum` keeps a sphere: no plane has it wholly outside (`0x983d20`, the loop to
@@ -301,13 +314,13 @@ impl SceneRooms<'_, '_> {
     /// is tested against the camera's frustum.
     fn walk_keeps(&self, instance: Entity, group: u16, cull: &SceneCull, at: &Placed) -> bool {
         let Ok(p) = self.portals.get(instance) else {
-            return cull.keeps(cull.frustum, at.centre, at.radius);
+            return cull.keeps(&cull.frustum, at.centre, at.radius);
         };
         if !p.visible.get(group as usize).copied().unwrap_or(true) {
             return false;
         }
         if p.views.is_empty() {
-            return cull.keeps(cull.frustum, at.centre, at.radius);
+            return cull.keeps(&cull.frustum, at.centre, at.radius);
         }
         p.views
             .iter()
@@ -352,7 +365,7 @@ pub fn object_step(
     let (min, max) = at.world_box;
     let b = bucket(view.nearest(min, max))?;
     // The occlusion queries after the frustum (`0x79311c`, `0x793135`) are not modelled (#1803).
-    if cull.keeps(cull.frustum, at.centre, at.radius) {
+    if cull.keeps(&cull.frustum, at.centre, at.radius) {
         Some(SetStep::SortTable(b, SortLane::Object))
     } else {
         near.then_some(SetStep::LeftOut(LeftOut::Rejected, b))
@@ -492,6 +505,37 @@ mod tests {
             "a flat box places a point"
         );
         assert!(flat.radius > 0.0, "and keeps its sphere");
+    }
+
+    /// The cull's frustum is the camera's own clip, the one the room walk floods with: a camera
+    /// turned this frame culls by its new facing, whatever frustum the engine last built.
+    #[test]
+    fn the_cull_takes_its_frustum_from_the_cameras_clip() {
+        use bevy::camera::PerspectiveProjection;
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let cull = SceneCull::of_camera(&camera, &projection, 1000.0);
+        for (a, b) in cull.frustum.half_spaces[..5]
+            .iter()
+            .zip(&frustum.half_spaces)
+        {
+            assert_eq!(a.normal_d(), b.normal_d());
+        }
+        // The camera turned to face −x: the clip follows it.
+        let turned = GlobalTransform::from(
+            Transform::from_translation(wow_to_bevy([0.0, 0.0, 0.0]))
+                .looking_to(wow_to_bevy([-1.0, 0.0, 0.0]), Vec3::Y),
+        );
+        let cull = SceneCull::of_camera(&turned, &projection, 1000.0);
+        let keeps = |at: [f32; 3]| cull.keeps(&cull.frustum, wow_to_bevy(at), 1.0);
+        assert!(keeps([-40.0, 0.0, 1.0]), "ahead of the turned camera");
+        assert!(!keeps([40.0, 0.0, 1.0]), "behind it");
     }
 
     /// The sphere test (`0x983d20`): kept unless some plane has the whole sphere outside, and cut
