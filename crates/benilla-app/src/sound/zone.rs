@@ -34,7 +34,6 @@ use benilla_formats::{AreaSoundCatalog, Chain};
 use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::lighting::GameClock;
-use benilla_world::schedule::WorldStage;
 
 use super::kit::{play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory, SoundKits, Volume};
 use super::mixer::{self, StreamingSoundHandle};
@@ -258,7 +257,7 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 
 /// The per-frame scheduler: area and phase changes, the silence timer, the next track, and the
 /// stream volumes.
-fn zone_audio(
+pub(super) fn zone_audio(
     mut zone: NonSendMut<ZoneAudio>,
     mut out: NonSendMut<SoundOutput>,
     areas: Option<Res<AreaSounds>>,
@@ -1176,20 +1175,21 @@ pub(super) fn plugin(app: &mut App) {
     app.insert_non_send_resource(ZoneAudio::default())
         .add_systems(Startup, load_area_sounds.after(AssetSet::Open))
         .add_observer(on_enable_cvar)
+        // The zone sounds' idle (`0x4c9910`, registered at `0x4c9bd7` before the water sounds' at
+        // `0x4d2747`, which therefore runs first), at the render's head until the idle takes it
+        // (#1683); the Lua music's loop ahead of it, so a `PlayMusic` stream already holds the slot.
         .add_systems(
             Update,
-            (server_sounds, zone_audio)
+            (
+                lua_music,
+                (server_sounds, zone_audio)
+                    .chain()
+                    .run_if(super::world_audio_live),
+            )
                 .chain()
-                .run_if(super::world_audio_live)
-                .in_set(WorldStage::Present),
-        )
-        // Before the zone scheduler, so a `PlayMusic` stream's loop already holds the slot.
-        .add_systems(
-            Update,
-            lua_music
-                .before(server_sounds)
-                .in_set(WorldStage::Present)
-                .in_set(crate::ui_script::UiPaint),
+                .after(super::LiquidLoopSet)
+                .in_set(super::ZoneSoundsSet)
+                .in_set(crate::game_loop::RenderStep::Ahead),
         )
         // Unconditional, so the count falls to zero when the soundscape stops.
         .add_systems(

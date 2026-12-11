@@ -284,11 +284,13 @@ impl Plugin for PlayerPlugin {
                 .after(crate::cvars::CvarLoad),
         )
         // The world camera renders only in world or under the loading screen, whose covered
-        // render compiles the world's pipelines before the first visible frame: the render's camera
-        // (`0x4f8ea0`).
+        // render compiles the world's pipelines before the first visible frame: benilla's switch
+        // for the render that follows the frame, after the layers decided the cover.
         .add_systems(
             Update,
-            setup::gate_world_camera.in_set(crate::game_loop::PaintStep::Render),
+            setup::gate_world_camera
+                .in_set(crate::game_loop::RenderStep::Layers)
+                .after(crate::cinematic::FadeLayer),
         )
         // Off in capture mode, where the harness pins the camera, and in world only, so the glue
         // screens keep the cursor and send no movement.

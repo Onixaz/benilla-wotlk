@@ -28,8 +28,8 @@ pub(crate) use twist::{wrap_pi, BodyTwist};
 mod wheels;
 pub(crate) use wheels::Wheels;
 
-/// Parks an off-frustum rig's pose while its clocks run, as the reference does not tick one; a
-/// parked unit's events fire only for a `MORE_AUDIBLE` template.
+/// Parks an off-frustum rig's pose while its clocks run; the keys follow the scene's culls, not
+/// the park.
 mod lod;
 
 /// Wielded `(item class, subclass)` per hand as worn (the weapon getter's worn read, what the

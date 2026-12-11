@@ -62,6 +62,19 @@ pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 
+/// The water sounds' idle (`0x4d2390`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LiquidLoopSet;
+
+/// The zone sounds' idle (`0x4c9910`), with the Lua music's loop and the server's plays ahead of it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ZoneSoundsSet;
+
+/// The world render's one-shot plays and registrars, which share the voice budget: behind the
+/// frame's anim keys, ahead of the ambient emitters' pump.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SoundPlays;
+
 /// The sound CVars. Defaults are the reference's registrations: `MusicVolume` 0.4 and
 /// `AmbienceVolume` 0.6, every other volume 1.0.
 #[derive(Resource)]
@@ -500,6 +513,7 @@ impl Plugin for SoundPlugin {
                     .in_set(crate::game_loop::GameLoop::Net),
             ),
         );
+        app.configure_sets(Update, SoundPlays.after(crate::go_anim::AnimKeyFire));
         probe::plugin(app);
         kit::plugin(app);
         liquid_loop::plugin(app);

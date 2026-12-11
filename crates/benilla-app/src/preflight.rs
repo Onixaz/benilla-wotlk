@@ -91,7 +91,7 @@ impl Plugin for PreflightPlugin {
             // Instruments with no 12340 counterpart, read after the frame's packets, with the render.
             .add_systems(
                 Update,
-                (camera_2d_msaa_agrees, report_session).in_set(crate::game_loop::PaintStep::Render),
+                (camera_2d_msaa_agrees, report_session).in_set(crate::game_loop::RenderStep::Read),
             );
     }
 }

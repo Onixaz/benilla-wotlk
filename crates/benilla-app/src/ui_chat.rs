@@ -145,7 +145,10 @@ impl Plugin for UiChatPlugin {
                 Update,
                 // In the paint, after the drains: a `/N` resolves against the roster the script's
                 // `GetChannelName` read this frame.
-                channels::end_session_channels_on_disconnect.in_set(crate::ui_script::UiPaint),
+                channels::end_session_channels_on_disconnect
+                    .before(crate::area::ZoneEventsSet)
+                    .in_set(crate::ui_script::UiPaint)
+                    .in_set(crate::game_loop::RenderStep::Ahead),
             )
             // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
             // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).

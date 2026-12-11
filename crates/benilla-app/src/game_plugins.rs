@@ -127,7 +127,7 @@ impl PluginGroup for GamePlugins {
             .add(FootprintsPlugin)
             .add(crate::go_anim::plugin)
             .add(crate::go_difficulty::plugin)
-            .add(crate::doodad_events::plugin)
+            .add(crate::scene_keys::plugin)
             .add(PlayerPlugin)
             .add(crate::screen_fade::ScreenFadePlugin)
             // After PlayerPlugin, whose `control` it overrides in the same stage.
@@ -344,6 +344,8 @@ pub(crate) mod schedule_tests {
         pub name: String,
         pub sets: Vec<String>,
         pub conditions: Vec<String>,
+        /// Its loop slot (`game_loop`'s census name), if it sits in one.
+        pub slot: Option<&'static str>,
     }
 
     /// One schedule, read two ways: the graph before it builds (names, sets, conditions move
@@ -426,6 +428,15 @@ pub(crate) mod schedule_tests {
                     )
                 })
                 .collect();
+            let slot_of_set: HashMap<NodeId, &'static str> = crate::game_loop::tests::slots()
+                .into_iter()
+                .filter_map(|(name, set)| {
+                    graph
+                        .system_sets
+                        .get_key(set)
+                        .map(|k| (NodeId::Set(k), name))
+                })
+                .collect();
             let mut systems = HashMap::new();
             let mut holds_vm = HashSet::new();
             let mut exclusive = HashSet::new();
@@ -444,8 +455,12 @@ pub(crate) mod schedule_tests {
                     .iter()
                     .map(|c| c.condition.name().to_string())
                     .collect();
+                let mut slot = None;
                 let mut stack = vec![NodeId::System(key)];
                 while let Some(node) = stack.pop() {
+                    if let Some(s) = slot_of_set.get(&node) {
+                        slot = Some(*s);
+                    }
                     for parent in graph
                         .hierarchy()
                         .graph()
@@ -468,6 +483,7 @@ pub(crate) mod schedule_tests {
                         name: system.name().to_string(),
                         sets,
                         conditions,
+                        slot,
                     },
                 );
             }
@@ -538,6 +554,7 @@ pub(crate) mod schedule_tests {
                     name: system.name().to_string(),
                     sets: Vec::new(),
                     conditions: Vec::new(),
+                    slot: None,
                 });
             }
             let mut components = HashMap::new();
@@ -838,6 +855,9 @@ pub(crate) mod schedule_tests {
             ("WorldAssets", TypeId::of::<benilla_assets::WorldAssets>),
             ("Creatures", TypeId::of::<crate::entities::Creatures>),
             ("ItemDisplays", TypeId::of::<crate::entities::ItemDisplays>),
+            // Glyphs rasterize on first use and a reset waits for the frame boundary, so the
+            // order only places cells.
+            ("UiFontAtlas", TypeId::of::<crate::ui_text::UiFontAtlas>),
         ];
 
         const SINKS: &[ClassRow] = &[
@@ -846,6 +866,16 @@ pub(crate) mod schedule_tests {
             (
                 "TrajectoryCasts",
                 TypeId::of::<crate::vehicle::TrajectoryCasts>,
+            ),
+            // The effect families append draws; the queue sorts each by its anchor's view depth and rung.
+            (
+                "EffectQuads",
+                TypeId::of::<benilla_world::particles::buffer::EffectQuads>,
+            ),
+            // Exit requests append; the runner takes the first error, else success, in any order.
+            (
+                "AppExit",
+                TypeId::of::<bevy::ecs::message::Messages<bevy::app::AppExit>>,
             ),
         ];
         const STREAMS: &[ClassRow] = &[
@@ -933,8 +963,8 @@ pub(crate) mod schedule_tests {
         assert!(app.world().contains_resource::<Schedules>());
     }
 
-    /// `PostUpdate`'s undeclared-order pairs on the declared graph; `GlobalTransform` and the
-    /// particle `EffectQuads` are most of it. The exterior shadow maps (#563) add 7:
+    /// `PostUpdate`'s actionable pairs on the declared graph, classed as `Update`'s are;
+    /// `GlobalTransform` is most of it. The exterior shadow maps (#563) add 7:
     /// `place_cascades` reads the world camera's `GlobalTransform` after propagation against the
     /// nameplate, raid-mark and model-particle writers of other entities', and
     /// `mute_world_casters` reads new `Mesh3d`s against their writers, muting one a frame late.
@@ -1146,6 +1176,43 @@ pub(crate) mod schedule_tests {
         }
     }
 
+    /// A schedule's pairs no class explains; prints the class census and the per-slot counts,
+    /// and with `WOW_AMBIGUITY_DUMP` every such pair.
+    fn actionable_pairs<'c>(
+        label: &str,
+        c: &'c Census,
+    ) -> Vec<(SystemKey, SystemKey, &'c [ComponentId])> {
+        let mut explained: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut actionable = Vec::new();
+        for (a, b, what) in &c.conflicts {
+            let both_hold_vm = c.holds_vm.contains(a) && c.holds_vm.contains(b);
+            match c.classes.class_of(what, both_hold_vm) {
+                Some(class) => *explained.entry(class).or_default() += 1,
+                None => actionable.push((*a, *b, &what[..])),
+            }
+        }
+        eprintln!(
+            "{label}: {} systems, {} ambiguous pairs; {} explained ({}); {} actionable",
+            c.systems
+                .values()
+                .filter(|s| !is_sync_point(&s.name))
+                .count(),
+            c.conflicts.len(),
+            c.conflicts.len() - actionable.len(),
+            explained
+                .iter()
+                .map(|(class, n)| format!("{n} {class}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            actionable.len(),
+        );
+        print_slots(label, c, actionable.iter().map(|(a, b, _)| (*a, *b)));
+        if std::env::var_os("WOW_AMBIGUITY_DUMP").is_some() {
+            dump_pairs(c, actionable.iter().copied());
+        }
+        actionable
+    }
+
     /// The ratchet. Ids, not names, so it runs in the player build too; prints the class
     /// census beside the number it holds.
     #[test]
@@ -1154,57 +1221,7 @@ pub(crate) mod schedule_tests {
         // The declared graph: a barrier bevy placed is not a declared order (`SyncPoints`).
         let update = census(&mut app, Update, SyncPoints::Declared);
         let post = census(&mut app, PostUpdate, SyncPoints::Declared);
-        let mut explained: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut actionable = Vec::new();
-        for (a, b, what) in &update.conflicts {
-            let both_hold_vm = update.holds_vm.contains(a) && update.holds_vm.contains(b);
-            match update.classes.class_of(what, both_hold_vm) {
-                Some(class) => *explained.entry(class).or_default() += 1,
-                None => actionable.push((*a, *b, what)),
-            }
-        }
-        eprintln!(
-            "Update: {} systems, {} ambiguous pairs; {} explained ({}); {} actionable",
-            update
-                .systems
-                .values()
-                .filter(|s| !is_sync_point(&s.name))
-                .count(),
-            update.conflicts.len(),
-            update.conflicts.len() - actionable.len(),
-            explained
-                .iter()
-                .map(|(class, n)| format!("{n} {class}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            actionable.len(),
-        );
-        if std::env::var_os("WOW_AMBIGUITY_DUMP").is_some() {
-            let mut rows: Vec<String> = actionable
-                .iter()
-                .map(|(a, b, what)| {
-                    // Canonical order within the pair, so two dumps diff by text.
-                    let (x, y) = if update.name(*a) <= update.name(*b) {
-                        (*a, *b)
-                    } else {
-                        (*b, *a)
-                    };
-                    format!(
-                        "  {}  <->  {}\n      on {}",
-                        update.name(x),
-                        update.name(y),
-                        what.iter()
-                            .map(|id| update.component(*id))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                })
-                .collect();
-            rows.sort();
-            for r in rows {
-                eprintln!("{r}");
-            }
-        }
+        let actionable = actionable_pairs("Update", &update);
         ratchet(
             "Update (actionable)",
             actionable.len(),
@@ -1222,13 +1239,66 @@ pub(crate) mod schedule_tests {
             "IdleWork(Movement): {} ambiguous pairs",
             movement.conflicts.len()
         );
+        let post_actionable = actionable_pairs("PostUpdate", &post);
         ratchet(
-            "PostUpdate",
-            post.conflicts.len(),
+            "PostUpdate (actionable)",
+            post_actionable.len(),
             POST_UPDATE_CEILING,
             POST_UPDATE_SLACK,
             POST_UPDATE_RATCHET_ENFORCED,
         );
+    }
+
+    /// The loop slots of a pair: their one slot when both sit in it, `Engine` for none.
+    fn pair_slots(c: &Census, a: SystemKey, b: SystemKey) -> String {
+        let slot = |k: SystemKey| c.systems.get(&k).and_then(|s| s.slot).unwrap_or("Engine");
+        let (x, y) = (slot(a), slot(b));
+        match x.cmp(y) {
+            std::cmp::Ordering::Equal => x.to_string(),
+            std::cmp::Ordering::Less => format!("{x} x {y}"),
+            std::cmp::Ordering::Greater => format!("{y} x {x}"),
+        }
+    }
+
+    /// A schedule's pairs counted by the loop slots they sit in.
+    fn print_slots(what: &str, c: &Census, pairs: impl Iterator<Item = (SystemKey, SystemKey)>) {
+        let mut by_slot: BTreeMap<String, usize> = BTreeMap::new();
+        for (a, b) in pairs {
+            *by_slot.entry(pair_slots(c, a, b)).or_default() += 1;
+        }
+        for (slot, n) in by_slot {
+            eprintln!("{what} pairs in {slot}: {n}");
+        }
+    }
+
+    /// Every pair with its slots and what it shares, sorted so two dumps diff by text.
+    fn dump_pairs<'a>(
+        c: &Census,
+        pairs: impl Iterator<Item = (SystemKey, SystemKey, &'a [ComponentId])>,
+    ) {
+        let mut rows: Vec<String> = pairs
+            .map(|(a, b, what)| {
+                let (x, y) = if c.name(a) <= c.name(b) {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                format!(
+                    "  [{}] {}  <->  {}\n      on {}",
+                    pair_slots(c, a, b),
+                    c.name(x),
+                    c.name(y),
+                    what.iter()
+                        .map(|id| c.component(*id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect();
+        rows.sort();
+        for r in rows {
+            eprintln!("{r}");
+        }
     }
 
     /// The main-world schedules an in-world frame passes through.

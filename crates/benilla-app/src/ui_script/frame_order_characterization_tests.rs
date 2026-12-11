@@ -1190,12 +1190,17 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         ClientCommand::NextCinematicCamera => Some("next camera"),
         _ => None,
     };
+    // The rig streams no terrain, so its cover never finishes its load on its own: the load is in
+    // where the fading screen's paint reads it, as a live login's is by now.
+    rig.app.add_systems(
+        Update,
+        (|mut screen: ResMut<crate::loading_screen::LoadingScreen>| {
+            *screen = crate::loading_screen::LoadingScreen::test_loaded();
+        })
+        .after(crate::loading_screen::LoadingCoverLayer)
+        .before(crate::cinematic::FadeLayer),
+    );
     for _ in 0..600 {
-        // The rig streams no terrain, so its cover never finishes its load on its own: the load
-        // is in, as a live login's is by now.
-        rig.app
-            .world_mut()
-            .insert_resource(crate::loading_screen::LoadingScreen::test_loaded());
         rig.run(1);
         let sent: Vec<&str> = rx.try_iter().filter_map(watched).collect();
         let seen = rig.take();

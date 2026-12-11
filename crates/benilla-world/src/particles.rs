@@ -1083,6 +1083,7 @@ pub(crate) mod tests {
             world_from_local: bevy::math::Affine3A::IDENTITY,
             name_set: 0,
             liquid_visited: vec![false; 3],
+            views: Vec::new(),
             flooded: vec![None; 3],
             visible: vec![true, false, false],
             interior_fog: vec![false; 3],

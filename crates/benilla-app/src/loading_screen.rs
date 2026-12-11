@@ -25,7 +25,6 @@ use benilla_formats::{
 use benilla_assets::LockRecover;
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, WorldAssets};
-use benilla_world::schedule::WorldStage;
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::world_map::CurrentMap;
 
@@ -432,6 +431,10 @@ pub(crate) struct LoadingTip;
 
 pub(crate) struct LoadingScreenPlugin;
 
+/// The loading screen's paint, its layer over the UI's (z 9.0, `0x40aa83`).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LoadingCoverLayer;
+
 impl Plugin for LoadingScreenPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LoadingScreen>()
@@ -439,8 +442,9 @@ impl Plugin for LoadingScreenPlugin {
             // In `First`, ahead of every consumer in `PreUpdate` and `Update`.
             .add_systems(First, count_entry_cover)
             .add_systems(Startup, setup_loading_screen.after(AssetSet::Open))
-            // In `WorldStage::Present`, after Input and Stream: a teleport snaps in Input and the
-            // streamer refocuses in Stream, so the cover lands on the same frame, never a flash.
+            // The loading screen's layer (z 9.0, `0x40aa83`), after the UI's and before the fading
+            // screen's (z 10.0, `0x5ed53e`): a teleport snaps in the movement idle and the streamer
+            // refocuses in the world update, so the cover lands on the same frame, never a flash.
             .add_systems(
                 Update,
                 (
@@ -450,7 +454,7 @@ impl Plugin for LoadingScreenPlugin {
                     draw_ship_route,
                 )
                     .chain()
-                    .in_set(WorldStage::Present),
+                    .in_set(LoadingCoverLayer),
             );
         // The cover's input rule, registered here so the two cannot be registered apart.
         input::build(app);

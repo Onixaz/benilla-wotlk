@@ -19,11 +19,10 @@ use benilla_protocol::EntityKind;
 use crate::go_anim::GoStateDispatch;
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_world::schedule::WorldStage;
 
 use super::emitter_pool::AmbientEmitterPool;
 use super::kit::{kit_looping, play_kit, KitRef, SoundCategory, SoundKits};
-use super::{AudioListener, SoundConfig, SoundOutput};
+use super::{SoundConfig, SoundOutput};
 
 /// The display → sound-slots table, holding only displays with a non-zero slot.
 #[derive(Resource)]
@@ -54,60 +53,74 @@ fn go_event_slot(ident: &[u8; 4]) -> Option<usize> {
     }
 }
 
-/// Play the display-slot kits a GameObject's animation events name, and drop its ambient loop when
-/// the state machine dispatches.
-///
-/// Releases drain first so one always precedes the register it precedes in the reference: a
-/// dispatch lands the frame a new clip is armed, and that clip's `$GOn` cannot fire before the
-/// next frame (an arm frame fires nothing).
-pub(super) fn go_display_sounds(
-    mut dispatched: MessageReader<GoStateDispatch>,
-    newly_hidden: Query<Entity, Added<benilla_world::world_unit::ObjectHidden>>,
-    mut events: MessageReader<crate::creature_anim::AnimSoundEvent>,
+/// The GameObject dispatcher's display-slot arm, which handles a key inside the same per-key
+/// callback as its `$DS*`/`$SND` arms, so [`super::anim_events::route_anim_events`] runs it in the
+/// key's place in the stream; and the state dispatch's release of the object's loop.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct GoDisplayLane<'w, 's> {
+    dispatched: MessageReader<'w, 's, GoStateDispatch>,
+    newly_hidden: Query<'w, 's, Entity, Added<benilla_world::world_unit::ObjectHidden>>,
     // The world pose: the event position is the model's placement in the reference.
-    gos: Query<(
-        &NetEntity,
-        &GlobalTransform,
-        Has<benilla_world::world_unit::ObjectHidden>,
-    )>,
-    go_sounds: Option<Res<GoSounds>>,
-    kits: Option<ResMut<SoundKits>>,
-    assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
-    listener: Res<AudioListener>,
-    mut pool: ResMut<AmbientEmitterPool>,
+    gos: Query<
+        'w,
+        's,
+        (
+            &'static NetEntity,
+            &'static GlobalTransform,
+            Has<benilla_world::world_unit::ObjectHidden>,
+        ),
+    >,
+    animated: Query<'w, 's, (), With<crate::go_anim::GoAnim>>,
+    go_sounds: Option<Res<'w, GoSounds>>,
     // Kit ids already warned about: a `$GOn` on a looping rest clip re-fires every band pass
     // (0.334 s on the centaur teleporter), so an unresolvable id would warn several times a second.
-    mut complained: Local<std::collections::HashSet<u32>>,
-) {
-    // A hidden difficulty object's sound stops at once (`0x710ba8`).
-    for e in &newly_hidden {
-        super::emitter_pool::release(&mut pool, e);
+    complained: Local<'s, std::collections::HashSet<u32>>,
+}
+
+impl GoDisplayLane<'_, '_> {
+    /// Whether the key's entity is a family-A GameObject, which takes the GameObject dispatcher.
+    pub(super) fn animated(&self, entity: Entity) -> bool {
+        self.animated.contains(entity)
     }
-    // The reference first releases the loop, before it picks the new substate's animation; drained
-    // even when nothing else resolves.
-    for d in dispatched.read() {
-        super::emitter_pool::release(&mut pool, d.0);
+
+    /// Drop the loops the frame's dispatches and hides released. The reference releases the loop
+    /// first in the dispatch, before it picks the new substate's animation, and a hidden difficulty
+    /// object's sound stops at once (`0x710ba8`); an arm frame fires no key, so this always
+    /// precedes the register it precedes in the reference.
+    pub(super) fn release(&mut self, pool: &mut AmbientEmitterPool) {
+        for e in &self.newly_hidden {
+            super::emitter_pool::release(pool, e);
+        }
+        for d in self.dispatched.read() {
+            super::emitter_pool::release(pool, d.0);
+        }
     }
-    if events.is_empty() {
-        return;
-    }
-    let (Some(go_sounds), Some(mut kits), Some(assets)) = (go_sounds, kits, assets) else {
-        return;
-    };
-    let listener = listener.pos;
-    for ev in events.read() {
+
+    /// Play the display-slot kit a `$GOn`/`$GCn` key names; `false` for any other tag.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn play(
+        &mut self,
+        ev: &crate::creature_anim::AnimSoundEvent,
+        kits: &mut SoundKits,
+        assets: &WorldAssets,
+        out: &mut SoundOutput,
+        config: &SoundConfig,
+        listener: Vec3,
+        pool: &mut AmbientEmitterPool,
+    ) -> bool {
         let Some(slot) = go_event_slot(&ev.ident) else {
-            continue;
+            return false;
+        };
+        let Some(go_sounds) = self.go_sounds.as_deref() else {
+            return true;
         };
         // Only a GameObject has a display row in this table; a creature's `$GO*` tag is ignored.
-        let Ok((net, transform, hidden)) = gos.get(ev.entity) else {
-            continue;
+        let Ok((net, transform, hidden)) = self.gos.get(ev.entity) else {
+            return true;
         };
         // A hidden difficulty object is silent (`0x710ba8`).
         if net.kind != EntityKind::GameObject || hidden {
-            continue;
+            return true;
         }
         let kit = net
             .display_id
@@ -116,7 +129,7 @@ pub(super) fn go_display_sounds(
             .unwrap_or(0);
         // An unfilled column is silence: the kit lookup fails a null id and the handler returns.
         if kit == 0 {
-            continue;
+            return true;
         }
         // Where the key fired, not the object's origin: both lanes take the event's world position
         // (`[ebp+0x10]`) verbatim, the one-shot play as `(id, pos, -1, 1.0f)` and the emitter
@@ -124,35 +137,34 @@ pub(super) fn go_display_sounds(
         let pos = ev.pos.unwrap_or_else(|| transform.translation());
         // A looping kit registers in the shared emitter pool, not a channel of its own, so a row
         // of braziers is one hum and a re-fired marker is a no-op, not a restart.
-        if kit_looping(&kits, kit) {
-            super::emitter_pool::register(&mut pool, ev.entity, kit, pos, listener);
-            continue;
+        if kit_looping(kits, kit) {
+            super::emitter_pool::register(pool, ev.entity, kit, pos, listener);
+            return true;
         }
         if let Err(e) = play_kit(
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
+            kits,
+            assets,
+            out,
+            config,
             listener,
             KitRef::Id(kit),
             Some(pos),
             SoundCategory::Sfx,
         ) {
-            if complained.insert(kit) {
+            if self.complained.insert(kit) {
                 warn!(
                     "GO display sound (slot {slot}, kit {kit}): {e:#} (further reports for this \
-                     kit suppressed)"
+                         kit suppressed)"
                 );
             }
         }
+        true
     }
 }
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Startup, load_go_sounds.after(AssetSet::Open))
-        // In `Present`, with the GO scanner that feeds it and the state machine that dispatches.
-        .add_systems(Update, go_display_sounds.in_set(WorldStage::Present));
+    app.add_systems(Startup, load_go_sounds.after(AssetSet::Open));
 }
 
 #[cfg(test)]

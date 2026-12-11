@@ -119,8 +119,8 @@ fn drive_raid_marks(
     index: Res<GuidIndex>,
     vplates: Res<VPlates>,
     plates: Res<Nameplates>,
-    units: Query<&Transform>,
-    camera: Query<&Transform, With<WorldCamera>>,
+    units: Query<&Transform, crate::portrait::NotBooth>,
+    camera: Query<&Transform, (With<WorldCamera>, crate::portrait::NotBooth)>,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,
@@ -208,7 +208,10 @@ fn place_raid_marks(
     plates: Res<Nameplates>,
     camera: Query<&Transform, (With<WorldCamera>, Without<RaidMarkBillboard>)>,
     units: Query<&Transform, (Without<RaidMarkBillboard>, Without<WorldCamera>)>,
-    mut mark_tfs: Query<(&mut Transform, &mut GlobalTransform), With<RaidMarkBillboard>>,
+    mut mark_tfs: Query<
+        (&mut Transform, &mut GlobalTransform),
+        (With<RaidMarkBillboard>, crate::nameplates::NotViewOrLight),
+    >,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,
@@ -253,15 +256,18 @@ impl Plugin for RaidMarksPlugin {
                 Update,
                 // The render's overhead marks (`0x4f8ea0`), off the plates' verdicts.
                 drive_raid_marks
-                    .in_set(crate::game_loop::PaintStep::Render)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(crate::nameplates::drive_nameplates)
                     .after(crate::vplates::VPlateSet),
             )
             .add_systems(
                 PostUpdate,
-                // The render's overhead marks (`0x4f8ea0`).
+                // The overhead marks, off the seated names, ahead of the world render (`0x4f8ea0` at
+                // `0x4fb03d`).
                 place_raid_marks
                     .in_set(crate::game_loop::PostPaint::Render)
+                    .after(crate::nameplates::NameSeat)
+                    .before(benilla_world::schedule::WorldWork::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             );

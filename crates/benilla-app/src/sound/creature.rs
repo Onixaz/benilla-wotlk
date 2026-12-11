@@ -629,6 +629,7 @@ pub(super) fn plugin(app: &mut App) {
                 fall_landing_vocals,
                 creature_body_loops,
             )
+                .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         );
 }

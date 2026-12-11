@@ -109,7 +109,9 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_providers.after(AssetSet::Open))
         .add_systems(
             Update,
+            // Reads the interior the last render resolved, as the zone sounds do.
             zone_reverb
+                .before(super::interior::resolve_interior)
                 .run_if(super::world_audio_live)
                 .in_set(WorldStage::Present),
         )

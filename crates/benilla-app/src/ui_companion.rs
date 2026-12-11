@@ -25,7 +25,7 @@ impl Plugin for UiCompanionPlugin {
             .add_systems(
                 Update,
                 sync_companion_booth
-                    .in_set(crate::game_loop::PaintStep::Render)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
                     .run_if(crate::ui_script::ingame_ui_up),
             );
         net::register(app);

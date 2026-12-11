@@ -162,7 +162,12 @@ fn death_thud_sounds(
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_death_thuds.after(AssetSet::Open))
-        .add_systems(Update, death_thud_sounds.in_set(WorldStage::Present));
+        .add_systems(
+            Update,
+            death_thud_sounds
+                .in_set(super::SoundPlays)
+                .in_set(WorldStage::Present),
+        );
 }
 
 #[cfg(test)]

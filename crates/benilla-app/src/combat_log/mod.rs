@@ -45,9 +45,10 @@ impl Plugin for CombatLogPlugin {
                 Update,
                 log_missile_misses
                     .after(crate::area::ZoneEventsSet)
-                    .before(crate::vplates::VPlateSet)
-                    .before(crate::ui_script::extract::paint_script)
-                    .in_set(crate::ui_script::UiPaint),
+                    .after(crate::sound::LiquidLoopSet)
+                    .after(crate::sound::ZoneSoundsSet)
+                    .in_set(crate::ui_script::UiPaint)
+                    .in_set(crate::game_loop::RenderStep::Ahead),
             );
         app.net_handler(K::Connected, on_login)
             .net_handler(K::CombatLogBackdate, on_backdate)

@@ -67,7 +67,6 @@ mod debug_panel;
 /// The dev/player seam: the instrument groups and the boundary rule. Always compiled; what it holds
 /// is not.
 mod dev;
-mod doodad_events;
 mod entities;
 mod fishing_line;
 mod footprints;
@@ -107,6 +106,7 @@ mod ranged_flex;
 mod realm_select;
 mod realmlist;
 mod run_mode;
+mod scene_keys;
 mod screen_fade;
 mod screenshot;
 mod script_calls;

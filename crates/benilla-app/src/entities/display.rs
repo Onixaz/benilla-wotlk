@@ -181,6 +181,8 @@ pub(crate) struct DisplayModel {
     /// The header bounding box in Bevy model space before scale, `[min, max]`: the box a corpse
     /// gathers its ground faces under (`0x7066b0`).
     pub(super) bbox_local: [Vec3; 2],
+    /// The header bounding radius before scale, the scene sphere's (`0x4f5e80`).
+    pub(super) sphere_radius_local: f32,
     /// MD20 `GlobalModelFlags & 3`: `1` pitches to the slope, `3` pitches and rolls, anything else
     /// stays level.
     pub(super) terrain_tilt: u8,
@@ -297,6 +299,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         bake_center_local: Vec3::ZERO,
         link_center_local: Vec3::ZERO,
         bbox_local: [Vec3::ZERO; 2],
+        sphere_radius_local: 0.0,
         terrain_tilt: 0,
         sequence_tilt: std::sync::Arc::from([]),
         is_character_body: false,
@@ -353,6 +356,7 @@ pub(super) fn build_parts(
     let mut bake_center_local = Vec3::ZERO;
     let mut link_center_local = Vec3::ZERO;
     let mut bbox_local = [Vec3::ZERO; 2];
+    let mut sphere_radius_local = 0.0;
     let parts = match &dm.handle {
         ModelHandle::M2(h) => {
             let Some(model) = m2s.get(h) else {
@@ -405,6 +409,7 @@ pub(super) fn build_parts(
                 );
                 [a.min(c), a.max(c)]
             });
+            sphere_radius_local = model.bounds.map_or(0.0, |b| b.sphere_radius);
             bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
                 benilla_assets::coords::wow_to_bevy([
                     (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
@@ -573,6 +578,7 @@ pub(super) fn build_parts(
     dm.bake_center_local = bake_center_local;
     dm.link_center_local = link_center_local;
     dm.bbox_local = bbox_local;
+    dm.sphere_radius_local = sphere_radius_local;
     dm.terrain_tilt = terrain_tilt;
     dm.sequence_tilt = sequence_tilt;
 }
