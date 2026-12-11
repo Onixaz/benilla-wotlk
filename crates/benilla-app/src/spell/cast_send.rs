@@ -399,8 +399,9 @@ impl CastLadder<'_, '_> {
     /// The spell-cast entry (`0x80cce0`) with the pet as caster, for the pet's client-targeted and
     /// possessed presses (`0x5d445a`). The rungs that read the casting unit run on the pet's
     /// [`cast_target::CastContext`]: a passive never casts, the dead rung, the per-caster pending
-    /// bail (`0x80d34b`), the targeting abort, the target bind and its range, power, crowd control,
-    /// then the targeting cursor or the send. The player's own state (bags, combo points,
+    /// bail (`0x80d34b`), the targeting abort, the target bind and its range, the arena legs,
+    /// cooldown, power, crowd control, then [`inhibit_legs`] (mounted, seated, water, moving, form,
+    /// aura spells, area), then the targeting cursor or the send. The player's own state (bags, combo points,
     /// auto-repeat, the swing) is not the pet's and is not asked.
     pub(crate) fn send_pet(&mut self, spell_id: u32, ctx: &cast_target::CastContext, pet: u64) {
         self.send_pet_from(spell_id, ctx, pet, None);
@@ -498,6 +499,12 @@ impl CastLadder<'_, '_> {
                 return;
             }
         }
+        // The arena legs, the inhibit check's first (`0x739650`).
+        if let Some(reason) = validator::cast_arena_refusal(d, self.arena.in_arena()) {
+            debug!("ui_pet: pet cast {spell_id} refused locally — the arena legs ({reason:#x})");
+            self.press.push_local(spell_id, reason);
+            return;
+        }
         // The not-ready leg, ahead of the power leg (`0x739650`): a cast as another unit reads that
         // unit's cooldowns, the pet's history for the pet.
         if self
@@ -543,6 +550,23 @@ impl CastLadder<'_, '_> {
         ) {
             match mechanic {
                 Some(m) => self.press.push_local_arg(spell_id, reason, m),
+                None => self.press.push_local(spell_id, reason),
+            }
+            return;
+        }
+        // The legs after crowd control, on the pet, which no auto-stand, -dismount or -unshift
+        // spares (`0x71b090`, `0x71b0c0`, `0x71b130` answer for the active player alone).
+        if let Err((reason, arg)) = inhibit_legs(
+            spell_id,
+            Some(d),
+            ctx,
+            target,
+            self.spells.as_deref(),
+            &self.spell_mods,
+            &self.area_gate,
+        ) {
+            match arg {
+                Some(arg) => self.press.push_local_arg(spell_id, reason, arg),
                 None => self.press.push_local(spell_id, reason),
             }
             return;
@@ -740,7 +764,7 @@ impl CastLadder<'_, '_> {
             self.auto_repeat.as_mut(),
             self.ground.as_mut(),
             &mut self.held_for_pick,
-            &self.area_gate,
+            (&self.area_gate, self.arena.in_arena()),
             &mut self.press,
         );
     }
@@ -806,7 +830,8 @@ fn send_spell_cast(
     auto_repeat: &mut AutoRepeatActive,
     ground: &mut super::targeting::SpellTargeting,
     held_for_pick: &mut HeldForPick,
-    area_gate: &crate::area::CastAreaGate,
+    // The area gate and whether the current map is an arena.
+    (area_gate, in_arena): (&crate::area::CastAreaGate, bool),
     press: &mut crate::ui_cast::PressSignals,
 ) {
     let now = Instant::now();
@@ -1039,6 +1064,12 @@ fn send_spell_cast(
     // Not-ready: an item press queries (use-spell, entry) and refuses 0x28, a spell press queries
     // (spell, 0) and refuses 0x3c. The GCD rides the same query, matched on
     // `StartRecoveryCategory`. Local, because the server's NOT_READY fail clears the running GCD.
+    // The arena legs, the inhibit check's first (`0x739650`).
+    if let Some(reason) = def.and_then(|d| validator::cast_arena_refusal(d, in_arena)) {
+        debug!("ui_action: cast {spell_id} refused locally — the arena legs ({reason:#x})");
+        press.push_local(spell_id, reason);
+        return;
+    }
     let queried_item = match commit {
         CastCommit::Item { entry, .. } => entry,
         CastCommit::Spell | CastCommit::Pet { .. } => 0,
@@ -1131,126 +1162,16 @@ fn send_spell_cast(
         }
         return;
     }
-    // The mounted block (`0x739e8f`): unless `Attributes & 0x01000000`, a mounted caster the
-    // auto-dismount check refuses reads 0x39 "You are mounted"; any other dismounts at the send.
-    // The range gate runs first, so mounted and out of range reads "Out of range.".
-    let dismount = validator::cast_mounted_refusal(
-        ctx.rel
-            .self_store
-            .is_some_and(|s| s.0.unit_mount_display_id() > 0),
-        def,
-    );
-    if dismount && !ctx.auto_dismount {
-        debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
-        press.push_local(spell_id, 0x39);
-        return;
-    }
-    // The seated block (`0x739650`): unless `Attributes & 0x08000000`, a seated caster the
-    // auto-stand check refuses reads 0x3e "You have to be standing"; any other stands at the send.
-    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0)
-        && ctx
-            .rel
-            .self_store
-            .is_some_and(|s| s.0.unit_stand_state() != 0);
-    if stand && !ctx.auto_stand {
-        debug!("ui_action: cast {spell_id} refused locally — seated (0x3e)");
-        press.push_local(spell_id, 0x3e);
-        return;
-    }
-    // The water leg: 0x50 "Cannot use while swimming" for mounts, Travel Form and food, 0x58 "Can
-    // only use while swimming" for Aquatic Form. Local, because vmangos's CheckCast has no such arm
-    // and would grant Aquatic Form on land.
-    if let Some(reason) = validator::cast_water_refusal(ctx.self_move_flags, def) {
-        debug!("ui_action: cast {spell_id} refused locally — water side ({reason:#x})");
-        press.push_local(spell_id, reason);
-        return;
-    }
-    // The moving leg: a cast-time press while moving refuses 0x2e. Local, because vmangos accepts
-    // the cast and then interrupts it mid-bar.
-    if let Some(d) = def {
-        let caster_level = ctx
-            .rel
-            .self_store
-            .and_then(|s| s.0.unit_level())
-            .unwrap_or(0);
-        let cast_time_ms = spells.map_or(0, |s| s.cast_time_ms(d, caster_level, spell_mods));
-        if validator::cast_moving_refusal(ctx.self_move_flags, cast_time_ms, def) {
-            debug!("ui_action: cast {spell_id} refused locally — moving (0x2e)");
-            press.push_local(spell_id, 0x2e);
+    let prelude = match inhibit_legs(spell_id, def, ctx, target, spells, spell_mods, area_gate) {
+        Ok(prelude) => prelude,
+        Err((reason, arg)) => {
+            match arg {
+                Some(arg) => press.push_local_arg(spell_id, reason, arg),
+                None => press.push_local(spell_id, reason),
+            }
             return;
         }
-    }
-    // The form leg (`0x72bac0`): needs-a-form always refuses, "Can't do that while shapeshifted"
-    // only when the auto-unshift check does; otherwise the send leaves the form. A mount spell
-    // leaves a form that changes the model too, a stance-flagged one included (`0x721da0`,
-    // `0x726f30`).
-    let mut cancel_form = false;
-    let mut caster_form = 0;
-    if let Some(d) = def {
-        let form = ctx
-            .rel
-            .self_store
-            .map(|s| s.0.unit_shapeshift_form())
-            .unwrap_or(0);
-        let form_flags = spells
-            .and_then(|s| s.forms.get(&u32::from(form)))
-            .map_or(0, |f| f.flags);
-        caster_form = form;
-        if let Some(refusal) = d.form_refusal(form, form_flags) {
-            if matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift) || !ctx.auto_unshift
-            {
-                let reason = refusal.reason();
-                debug!("ui_action: cast {spell_id} refused locally — the form gate ({reason:#x})");
-                press.push_local(spell_id, reason);
-                return;
-            }
-            cancel_form = true;
-        }
-        if d.effect_apply_aura
-            .contains(&benilla_formats::SPELL_AURA_MOUNTED)
-            && (validator::is_shapeshifted(form, form_flags)
-                || (form != 0
-                    && ctx
-                        .rel
-                        .self_store
-                        .is_some_and(|s| s.0.unit_displayid() != s.0.unit_native_displayid())))
-            && ctx.auto_unshift
-        {
-            cancel_form = true;
-        }
-    }
-    let prelude = CastPrelude {
-        stand,
-        dismount,
-        cancel_form: match (cancel_form, ctx.self_auras, spells) {
-            (true, Some(auras), Some(spells)) => {
-                crate::ui_shapeshift::form_auras(caster_form, auras, &spells.catalog)
-            }
-            _ => Vec::new(),
-        },
     };
-    // The aura-spell legs: the caster's (`0x739650`), then a bound unit's (`0x803500`).
-    if let (Some(d), Some(sp)) = (def, spells) {
-        let target_auras = match target {
-            Some(guid) if ctx.self_guid == Some(guid) => ctx.self_auras,
-            Some(_) => ctx.target_auras,
-            None => None,
-        };
-        if let Some(reason) = validator::cast_aura_refusal(d, sp, ctx.self_auras, target_auras) {
-            debug!("ui_action: cast {spell_id} refused locally — an aura spell ({reason:#x})");
-            press.push_local(spell_id, reason);
-            return;
-        }
-    }
-    // The area leg (`0x739650`), after the form and aura-state legs.
-    if let Some((reason, area)) = def.and_then(|d| area_gate.refusal(d)) {
-        debug!("ui_action: cast {spell_id} refused locally — the area leg ({reason:#x})");
-        match area {
-            Some(area) => press.push_local_arg(spell_id, reason, area),
-            None => press.push_local(spell_id, reason),
-        }
-        return;
-    }
     // The place legs (`0x739650`), after the area leg.
     if let Some(reason) = def.and_then(|d| area_gate.place_refusal(d)) {
         debug!("ui_action: cast {spell_id} refused locally — the place leg ({reason:#x})");
@@ -1918,6 +1839,135 @@ pub(crate) fn start_pet_gcd(
 /// A caster's `UNIT_MOD_CAST_SPEED`, the GCD arm's haste factor (`0x805e09`); 1.0 before it streams.
 pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectFields>) -> f32 {
     caster.and_then(|f| f.unit_mod_cast_speed()).unwrap_or(1.0)
+}
+
+/// A local refusal: its reason and the word it names.
+type Refusal = (u8, Option<u32>);
+
+/// The cast attempt's legs after crowd control (`0x739650`), on `ctx`'s caster, ours or the pet's:
+/// mounted, seated, water, moving, form, the aura spells and the area, the first refusal ending
+/// it, else what the send does first.
+#[allow(clippy::too_many_arguments)] // the caster's facts and the tables the legs read
+fn inhibit_legs(
+    spell_id: u32,
+    def: Option<&benilla_formats::SpellDisplay>,
+    ctx: &cast_target::CastContext,
+    target: Option<u64>,
+    spells: Option<&Spells>,
+    spell_mods: &crate::spell::SpellModifiers,
+    area_gate: &crate::area::CastAreaGate,
+) -> Result<CastPrelude, Refusal> {
+    // The mounted block (`0x739e8f`): unless `Attributes & 0x01000000`, a mounted caster the
+    // auto-dismount check refuses reads 0x39 "You are mounted"; any other dismounts at the send.
+    // The range gate runs first, so mounted and out of range reads "Out of range.".
+    let dismount = validator::cast_mounted_refusal(
+        ctx.rel
+            .self_store
+            .is_some_and(|s| s.0.unit_mount_display_id() > 0),
+        def,
+    );
+    if dismount && !ctx.auto_dismount {
+        debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
+        return Err((0x39, None));
+    }
+    // The seated block (`0x739650`): unless `Attributes & 0x08000000`, a seated caster the
+    // auto-stand check refuses reads 0x3e "You have to be standing"; any other stands at the send.
+    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0)
+        && ctx
+            .rel
+            .self_store
+            .is_some_and(|s| s.0.unit_stand_state() != 0);
+    if stand && !ctx.auto_stand {
+        debug!("ui_action: cast {spell_id} refused locally — seated (0x3e)");
+        return Err((0x3e, None));
+    }
+    // The water leg: 0x50 "Cannot use while swimming" for mounts, Travel Form and food, 0x58 "Can
+    // only use while swimming" for Aquatic Form. Local, because vmangos's CheckCast has no such arm
+    // and would grant Aquatic Form on land.
+    if let Some(reason) = validator::cast_water_refusal(ctx.self_move_flags, def) {
+        debug!("ui_action: cast {spell_id} refused locally — water side ({reason:#x})");
+        return Err((reason, None));
+    }
+    // The moving leg: a cast-time press while moving refuses 0x2e. Local, because vmangos accepts
+    // the cast and then interrupts it mid-bar.
+    if let Some(d) = def {
+        let caster_level = ctx
+            .rel
+            .self_store
+            .and_then(|s| s.0.unit_level())
+            .unwrap_or(0);
+        let cast_time_ms = spells.map_or(0, |s| s.cast_time_ms(d, caster_level, spell_mods));
+        if validator::cast_moving_refusal(ctx.self_move_flags, cast_time_ms, def) {
+            debug!("ui_action: cast {spell_id} refused locally — moving (0x2e)");
+            return Err((0x2e, None));
+        }
+    }
+    // The form leg (`0x72bac0`): needs-a-form always refuses, "Can't do that while shapeshifted"
+    // only when the auto-unshift check does; otherwise the send leaves the form. A mount spell
+    // leaves a form that changes the model too, a stance-flagged one included (`0x721da0`,
+    // `0x726f30`).
+    let mut cancel_form = false;
+    let mut caster_form = 0;
+    if let Some(d) = def {
+        let form = ctx
+            .rel
+            .self_store
+            .map(|s| s.0.unit_shapeshift_form())
+            .unwrap_or(0);
+        let form_flags = spells
+            .and_then(|s| s.forms.get(&u32::from(form)))
+            .map_or(0, |f| f.flags);
+        caster_form = form;
+        if let Some(refusal) = d.form_refusal(form, form_flags) {
+            if matches!(refusal, benilla_formats::FormRefusal::OnlyShapeshift) || !ctx.auto_unshift
+            {
+                let reason = refusal.reason();
+                debug!("ui_action: cast {spell_id} refused locally — the form gate ({reason:#x})");
+                return Err((reason, None));
+            }
+            cancel_form = true;
+        }
+        if d.effect_apply_aura
+            .contains(&benilla_formats::SPELL_AURA_MOUNTED)
+            && (validator::is_shapeshifted(form, form_flags)
+                || (form != 0
+                    && ctx
+                        .rel
+                        .self_store
+                        .is_some_and(|s| s.0.unit_displayid() != s.0.unit_native_displayid())))
+            && ctx.auto_unshift
+        {
+            cancel_form = true;
+        }
+    }
+    let prelude = CastPrelude {
+        stand,
+        dismount,
+        cancel_form: match (cancel_form, ctx.self_auras, spells) {
+            (true, Some(auras), Some(spells)) => {
+                crate::ui_shapeshift::form_auras(caster_form, auras, &spells.catalog)
+            }
+            _ => Vec::new(),
+        },
+    };
+    // The aura-spell legs: the caster's (`0x739650`), then a bound unit's (`0x803500`).
+    if let (Some(d), Some(sp)) = (def, spells) {
+        let target_auras = match target {
+            Some(guid) if ctx.self_guid == Some(guid) => ctx.self_auras,
+            Some(_) => ctx.target_auras,
+            None => None,
+        };
+        if let Some(reason) = validator::cast_aura_refusal(d, sp, ctx.self_auras, target_auras) {
+            debug!("ui_action: cast {spell_id} refused locally — an aura spell ({reason:#x})");
+            return Err((reason, None));
+        }
+    }
+    // The area leg (`0x739650`), after the form and aura-state legs.
+    if let Some((reason, area)) = def.and_then(|d| area_gate.refusal(d)) {
+        debug!("ui_action: cast {spell_id} refused locally — the area leg ({reason:#x})");
+        return Err((reason, area));
+    }
+    Ok(prelude)
 }
 
 /// What the pending send does ahead of the cast (`0x80ac90`), in its order.
