@@ -331,9 +331,6 @@ pub(crate) struct Feedback<'w, 's> {
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
     /// The read call's queue, which runs it with the world once the click returns.
     queue: Commands<'w, 's>,
-    // The opener queue: this system cannot also hold `CastLadder` (a second `Items` and
-    // press borrow), so the lock verdict goes to `ui_action::drain::drain_go_openers`.
-    openers: ResMut<'w, crate::ui_action::GoOpenerCasts>,
     // The stone's refusals need the roster, so they run in `super::stone`.
     stone_uses: MessageWriter<'w, crate::target::stone::MeetingStoneUse>,
     /// The loot close's dead-unit deselect (`0x5237ae`).
@@ -934,27 +931,27 @@ impl Dispatch<'_, '_> {
                     let _ = self.seam.net.0.send(use_go);
                 }
             }
-            // Both opener arms queue for the one cast path, as the reference reaches its cast
-            // attempt from the use sender like a button press.
+            // Both opener arms cast in the click's turn, through the one cast path, as the
+            // reference reaches its cast attempt inside the click (`0x51fb00`) like a button press.
             GoAction::OpenLock(spell_id) => {
                 debug!("right-click gameobject open-lock: cast {spell_id} at {guid:#x}");
+                let opener = crate::ui_action::GoOpener::Spell {
+                    spell_id,
+                    go_guid: guid,
+                };
                 self.feedback
-                    .openers
-                    .0
-                    .push(crate::ui_action::GoOpener::Spell {
-                        spell_id,
-                        go_guid: guid,
-                    });
+                    .queue
+                    .queue(move |w: &mut World| crate::ui_action::cast_go_opener(w, opener));
             }
             GoAction::OpenByKey(it) => {
                 debug!(
                     "right-click gameobject open-by-key: use item ({},{}) at {guid:#x}",
                     it.bag_index, it.slot
                 );
+                let opener = crate::ui_action::GoOpener::Key(it);
                 self.feedback
-                    .openers
-                    .0
-                    .push(crate::ui_action::GoOpener::Key(it));
+                    .queue
+                    .queue(move |w: &mut World| crate::ui_action::cast_go_opener(w, opener));
             }
             GoAction::Refuse(err) => {
                 debug!("right-click gameobject {guid:#x}: locked, refused ({err:?})");
@@ -2869,7 +2866,6 @@ mod tests {
         world.init_resource::<crate::ui_mail::MailOpen>();
         world.init_non_send_resource::<crate::ui_guild_bank::GuildBankState>();
         world.init_resource::<crate::ui_item_text::ItemText>();
-        world.init_resource::<crate::ui_action::GoOpenerCasts>();
         world.init_resource::<Messages<crate::target::stone::MeetingStoneUse>>();
         world.init_resource::<crate::player::Approach>();
         world.init_resource::<crate::player::FollowState>();

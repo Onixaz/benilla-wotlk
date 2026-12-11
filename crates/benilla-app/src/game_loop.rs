@@ -77,28 +77,28 @@ pub(crate) enum PaintStep {
 }
 
 /// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each standing
-/// in for work 12340 runs in a call (#1392 moves each into it): the input pass's, the movement
-/// idle's, the world frame's, then the frames above it, then the present's.
+/// in for work 12340 runs in a call, each step with the open issue that moves it there: the
+/// movement idle's, the world frame's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
-    /// The world click's game object openers (`0x51fb00`, the input pass at `0x47f12d`).
-    Input,
     /// The loot's close on a move start, seen by the controller in the movement idle (`0x6f1490`
     /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
     /// takes' pickup sounds (`0x58907f` in `0x588f90`).
     Idle,
     /// The world frame's cursor, on its hit test's verdict (`0x4fa314` in the world frame's update
-    /// `0x4fa040`), the lowest slot of the walk these drains stand in for.
+    /// `0x4fa040`), the lowest slot of the walk these drains stand in for (#1817).
     WorldFrame,
-    /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`).
+    /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
+    /// #1707).
     Cvars,
     /// The world map's feed and the dev jump off its click, a `UIParent` panel whose verbs 12340
     /// reads live (#1808).
     Map,
     /// The barber's close effects, owed by the close's call (`0x52e9f0`) that runs them in 12340
-    /// (#1392, the stand request #1712); only the camera's seat after the walk reads them.
+    /// (the view's leave #1817, the stand request #1712); only the camera's seat after the
+    /// walk reads them.
     Barber,
-    /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`).
+    /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`, #1674).
     Present,
 }
 
@@ -747,7 +747,6 @@ fn map_sets(app: &mut App) {
                 .in_set(PaintStep::LayerUpdate),
             (
                 (
-                    LayerDrain::Input,
                     LayerDrain::Idle,
                     LayerDrain::WorldFrame,
                     LayerDrain::Cvars,

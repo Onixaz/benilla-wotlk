@@ -311,7 +311,10 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
     ("benilla_app::target::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
+    (
+        "benilla_app::ui_action::drain::attack_nearest_probe",
+        "Paint/LayerUpdate",
+    ),
     ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
     ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
