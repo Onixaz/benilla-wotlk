@@ -64,6 +64,41 @@ pub enum WorldWork {
     Render,
 }
 
+/// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`], in 12340's order:
+/// the scene render's animate (`0x821a20` at `0x79ac13`) poses each model's bones (`0x82f0f0` at
+/// `0x821b4e`) and then its emitters (`0x82d2f0` at `0x830943`), the sky draws at the eye
+/// (`0x7f09b0` at `0x79acbc`), and the models' draw callbacks and the spell visuals' lines run in
+/// the world's render after it (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SceneStep {
+    /// The joints and the faced cards.
+    Pose,
+    /// The particles, the ribbons and the ground effects off the posed joints.
+    Effects,
+    /// The camera-anchored sky ([`SkyDraw`]).
+    Sky,
+    /// The lines and strips drawn off a posed model: bowstrings, fishing lines (a model's draw
+    /// callback, `0x6f8f50` set at `0x6f9803`), weapon trails, chain beams.
+    Draw,
+}
+
+/// The sky's draws inside [`SceneStep::Sky`], in `0x7f09b0`'s order.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SkyDraw {
+    /// The stars (`0x9abd50` at `0x7f0b48`).
+    Stars,
+    /// The sun (`0x9ac660` at `0x7f0b52`).
+    Sun,
+    /// The two moons (`0x9ac660` at `0x7f0b5c` and `0x7f0b66`).
+    Moons,
+    /// The sky dome (`0x9acb00` at `0x7f0b70`).
+    Dome,
+    /// The clouds (`0x9acd40` at `0x7f0b7a`).
+    Clouds,
+    /// The sky models (`0x7f08c0` at `0x7f0c1a`).
+    Skybox,
+}
+
 /// Installs [`WorldLive`] and the boot-order fix below; add it after `DefaultPlugins`, whose
 /// `StatesPlugin` seeds the order the fix moves.
 pub(crate) struct SchedulePlugin;

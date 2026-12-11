@@ -209,7 +209,7 @@ pub(super) fn follow_cloud_dome(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     mut dome: Query<
         (&mut Transform, &mut GlobalTransform),
-        (With<CloudDome>, Without<WorldCamera>),
+        (With<CloudDome>, crate::view::SceneObject),
     >,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {

@@ -21,19 +21,23 @@ impl Plugin for TextReshapePlugin {
             // layout): with that layout, ahead of the transform pass in the world update's half.
             reshape_emptied_text_roots
                 .in_set(crate::game_loop::PostPaint::WorldUpdate)
-                .before(detect_text_needs_rerender::<Text>),
+                .before(detect_text_needs_rerender::<Text>)
+                // The 2D text's layout reads the same mark; this tree has none, but its pass runs.
+                .before(bevy::text::Text2dUpdateSystems),
         );
     }
 }
 
-/// Marks a `Text` root changed when it loses its `Children`.
+/// Marks a `Text` root for a re-shape when it loses its `Children`.
+/// The mark is the root's `TextLayout`, which the detector also watches: the accessibility labels
+/// read the `Text` beside it.
 fn reshape_emptied_text_roots(
     mut emptied: RemovedComponents<Children>,
-    mut roots: Query<&mut Text>,
+    mut roots: Query<&mut TextLayout, With<Text>>,
 ) {
     for entity in emptied.read() {
-        if let Ok(mut text) = roots.get_mut(entity) {
-            text.set_changed();
+        if let Ok(mut layout) = roots.get_mut(entity) {
+            layout.set_changed();
         }
     }
 }

@@ -493,6 +493,10 @@ struct DoodadGateCache {
     frustum_out: bevy::ecs::entity::EntityHashSet,
 }
 
+/// The doodads' variation re-roll and draw gate, which the scene's update stands for.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DoodadGateSet;
+
 /// The draw gate: stop a doodad's animation while it is not drawn, and on resume seek the player
 /// to the arm's shared-clock phase. Runs before [`AnimationSystems`], so the seek lands the same
 /// frame.
@@ -678,9 +682,12 @@ impl Plugin for DoodadAnimPlugin {
                 gate_doodad_anim,
             )
                 .chain()
-                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
+                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`), on the projection
+                // the camera's update left (`0x5fe880` at `0x4fa812`).
                 .in_set(crate::schedule::WorldWork::Update)
-                .before(AnimationSystems),
+                .after(bevy::camera::CameraUpdateSystems)
+                .before(AnimationSystems)
+                .in_set(DoodadGateSet),
         );
         app.add_systems(
             Update,

@@ -75,7 +75,11 @@ impl Plugin for SunPlugin {
             // ~1% of the glare's 12-unit distance, a visible swim.
             .add_systems(
                 PostUpdate,
-                (follow_sun, follow_moons, follow_stars).in_set(crate::billboard::BillboardPlace),
+                (
+                    follow_stars.in_set(crate::schedule::SkyDraw::Stars),
+                    follow_sun.in_set(crate::schedule::SkyDraw::Sun),
+                    follow_moons.in_set(crate::schedule::SkyDraw::Moons),
+                ),
             )
             // After the skybox resolve and off the last render's viewer liquid (`0x780620`), as the
             // sky's own gate reads them, so the bodies agree with the sky within a frame.

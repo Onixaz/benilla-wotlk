@@ -219,7 +219,7 @@ impl ComposedChunk {
 fn compose_worlds(
     rig: &RigPose,
     skin: Option<&RigSkin>,
-    globals: &Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+    globals: &Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
     ibps: &Assets<SkinnedMeshInverseBindposes>,
     cam_basis: Option<(Vec3, Vec3, Vec3)>,
     root_moved: bool,
@@ -278,7 +278,7 @@ pub fn finalize_rig_worlds(
     // The `Changed` filter conflicts with the mutable query; the refresh set is collected first.
     mut worlds_params: ParamSet<(
         Query<(), Changed<GlobalTransform>>,
-        Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+        Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
     )>,
     children: Query<&Children>,
     hosts: Query<&BillboardJointRig>,
@@ -357,7 +357,7 @@ pub fn finalize_rig_worlds(
          skin: Option<&RigSkin>,
          w: &RigWorlds,
          buf: &ComposedChunk,
-         globals: &mut Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+         globals: &mut Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
          cascade: &mut Vec<Entity>,
          root_moved: bool| {
             if let (Some(skin), Some(rows)) = (skin, &w.rows) {

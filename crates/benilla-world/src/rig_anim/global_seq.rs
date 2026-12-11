@@ -141,9 +141,18 @@ fn sample_into(tf: &mut Transform, bone: &GlobalBone, t: f64) {
     }
 }
 
-/// Register [`apply_global_sequences`] in the pose post-pass window (beside the body twist).
+/// Register [`apply_global_sequences`] with the evaluator: the bone update samples every track
+/// (`0x828680` at `0x82f82a`) before it multiplies in a bone's procedural turn, the twist's and the
+/// wheels' (`0x8272f0`), which [`super::PosePost`] writes after it.
 pub fn plugin(app: &mut App) {
-    app.add_systems(PostUpdate, apply_global_sequences.in_set(super::PosePost));
+    app.add_systems(
+        PostUpdate,
+        apply_global_sequences
+            .in_set(crate::schedule::WorldWork::Update)
+            .in_set(bevy::app::AnimationSystems)
+            .after(super::pose::evaluate_rig_poses)
+            .before(bevy::transform::TransformSystems::Propagate),
+    );
 }
 
 #[cfg(test)]

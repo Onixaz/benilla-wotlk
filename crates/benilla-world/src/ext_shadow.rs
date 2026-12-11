@@ -252,8 +252,12 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 // The shadow's light aimed along day and night's sun (`0x7816f0` at `0x783394`), in
-                // the world update ahead of the transform pass the render's cascades read.
+                // the world update ahead of the transform pass the render's cascades read: after the
+                // scene's update the doodads' gate stands for (`0x795400` at `0x7832ed`), before the
+                // scene render's animate (`0x821a20` at `0x79ac13`).
                 .in_set(crate::schedule::WorldWork::Update)
+                .after(crate::doodad_anim::DoodadGateSet)
+                .before(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(
@@ -357,7 +361,8 @@ fn sync_shadow_light(
 fn aim_shadow_light(
     lighting: Res<crate::lighting::WowLighting>,
     fresh: Query<(), Added<ShadowLight>>,
-    mut lights: Query<&mut Transform, With<ShadowLight>>,
+    // A light, which no unit's tilt node is.
+    mut lights: Query<&mut Transform, (With<ShadowLight>, With<DirectionalLight>)>,
 ) {
     if !lighting.is_changed() && fresh.is_empty() {
         return;

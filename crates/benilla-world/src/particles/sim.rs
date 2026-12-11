@@ -261,8 +261,7 @@ fn birth_age(is_burst: bool, dt: f32, rng: &mut u32) -> f32 {
 /// rides. Never an emitter or child-draw entity, so disjoint from the emitters' transform writes.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Owners<'w, 's> {
-    transforms:
-        Query<'w, 's, &'static GlobalTransform, (Without<ParticleEmitter>, Without<ChildDraw>)>,
+    transforms: Query<'w, 's, &'static GlobalTransform, crate::particles::NoEffect>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
     /// The transport the owner's model rides, if any: world-mode particles' stored frame.
     rides: crate::ride_frame::RideFrames<'w, 's>,
@@ -461,7 +460,7 @@ pub(super) fn simulate_particles(
         (
             With<ChildDraw>,
             Without<ParticleEmitter>,
-            Without<WorldCamera>,
+            crate::view::SceneObject,
         ),
     >,
     images: Res<Assets<Image>>,
@@ -481,7 +480,7 @@ pub(super) fn simulate_particles(
             Option<&EffectLightOverride>,
             Option<&crate::interior::EmitterLitBy>,
         ),
-        Without<WorldCamera>,
+        crate::view::SceneObject,
     >,
     // Booth cameras: a booth-layered emitter faces its own, matched by layer.
     booth_cams: Query<

@@ -280,6 +280,20 @@ struct ChildEmitter {
 #[derive(Component)]
 pub struct ChildDraw;
 
+/// An entity no effect sim writes: never an emitter, a child draw or a ribbon strip.
+pub(crate) type NoEffect = (
+    Without<ParticleEmitter>,
+    Without<ChildDraw>,
+    Without<crate::ribbons::RibbonTrail>,
+);
+
+/// A scene object the effect sims write, filtered off every other effect writer's entities.
+pub(crate) type EffectWrite = (
+    crate::view::SceneObject,
+    Without<ParticleEmitter>,
+    Without<ChildDraw>,
+);
+
 #[cfg(test)]
 impl ChildEmitter {
     fn bare(def: ParticleEmitterDef) -> Self {
@@ -820,7 +834,7 @@ impl Plugin for ParticlePlugin {
                     model::update_model_particles,
                 )
                     .chain()
-                    .in_set(crate::billboard::BillboardPlace)
+                    .in_set(crate::schedule::SceneStep::Effects)
                     .after(crate::billboard::billboard_joint_palette)
                     .after(crate::rig_anim::finalize_rig_worlds)
                     // And after card facing: an item's emitter can ride a meshless billboard card.

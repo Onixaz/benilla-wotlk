@@ -570,12 +570,12 @@ impl Plugin for TargetPlugin {
                     .in_set(crate::ui_script::UiPress)
                     .after(crate::bindings::BindingSet),
             )
-            // PostUpdate: the brighten sets MeshTag bit 31 after every Update writer that
-            // overwrites the whole tag.
-            // The objects' display (`0x4d4b30` at `0x4faa74`): the selection's highlight.
+            // PostUpdate: the brighten sets MeshTag bit 31 after every writer that overwrites the
+            // whole tag, the scene's animate's included (`0x79ac13`): the models' draw reads it
+            // (`0x823cb0` at `0x4f911d`).
             .add_systems(
                 PostUpdate,
-                highlight::apply_highlight.in_set(crate::game_loop::PostPaint::WorldUpdate),
+                highlight::apply_highlight.in_set(benilla_world::schedule::SceneStep::Draw),
             )
             // The ring's stream push, after the frame's stream clear.
             .add_systems(

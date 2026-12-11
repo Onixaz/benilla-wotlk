@@ -118,7 +118,7 @@ impl Plugin for SkyPlugin {
             // After propagation (`BillboardPlace`), from the camera's same-frame pose.
             .add_systems(
                 PostUpdate,
-                follow_camera.in_set(crate::billboard::BillboardPlace),
+                follow_camera.in_set(crate::schedule::SkyDraw::Dome),
             );
     }
 }
@@ -207,7 +207,7 @@ fn setup_sky(
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    mut dome: Query<(&mut Transform, &mut GlobalTransform), (With<Sky>, Without<WorldCamera>)>,
+    mut dome: Query<(&mut Transform, &mut GlobalTransform), (With<Sky>, crate::view::SceneObject)>,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {
         return;
