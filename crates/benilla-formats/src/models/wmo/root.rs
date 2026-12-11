@@ -372,6 +372,23 @@ pub fn wmo_root_bbox(root_bytes: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     Some(([f(0x24), f(0x28), f(0x2c)], [f(0x30), f(0x34), f(0x38)]))
 }
 
+/// The root's optional `MCVP` convex volume, read at 16 bytes a plane, `[nx, ny, nz, d]` in model
+/// space (`0x7d76db`): a point is outside when any plane gives `n·p + d > 0` (`0x7aea10`). The
+/// transport WMOs carry one (the Icecrown gunships, ships, zeppelins); empty for most roots.
+pub fn wmo_root_convex_volume(root_bytes: &[u8]) -> Vec<[f32; 4]> {
+    let Some(mcvp) = find_wmo_chunk(root_bytes, b"PVCM") else {
+        return Vec::new();
+    };
+    mcvp.as_chunks::<16>()
+        .0
+        .iter()
+        .map(|rec| {
+            let f = |i: usize| f32::from_le_bytes([rec[i], rec[i + 1], rec[i + 2], rec[i + 3]]);
+            [f(0), f(4), f(8), f(12)]
+        })
+        .collect()
+}
+
 /// Parse MODS (32 B: `name[20], start: u32, count: u32, pad`), MODN and MODD (40 B: `nameOff +
 /// flags: u32, pos: 3×f32, quat: 4×f32, scale: f32, color: 4×u8`) from the raw bytes: an MODD name
 /// is a byte offset into MODN, which `benilla-wmo`'s split `Vec<String>` loses.
@@ -461,6 +478,43 @@ mod tests {
             (p.refs[1].portal, p.refs[1].group, p.refs[1].side),
             (0, 7, -1)
         );
+    }
+
+    #[test]
+    fn parses_mcvp_planes() {
+        let mut mcvp = Vec::new();
+        for v in [1.0f32, 0.0, 0.0, -4.0, 0.0, -1.0, 0.0, 2.5] {
+            mcvp.extend_from_slice(&v.to_le_bytes());
+        }
+        let bytes = chunk(b"PVCM", &mcvp);
+        assert_eq!(
+            wmo_root_convex_volume(&bytes),
+            vec![[1.0, 0.0, 0.0, -4.0], [0.0, -1.0, 0.0, 2.5]]
+        );
+        assert!(wmo_root_convex_volume(&[]).is_empty());
+    }
+
+    /// The Skybreaker's hull: its deck and a lower deck are inside, a point far above is not.
+    #[test]
+    fn skybreaker_mcvp_holds_its_decks() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::Chain::open(&data).expect("open chain");
+        let bytes = chain
+            .read("World\\wmo\\Northrend\\Buildings\\Human\\ND_AllianceGunship_Icecrown.wmo")
+            .expect("read the Skybreaker root");
+        let planes = wmo_root_convex_volume(&bytes);
+        assert_eq!(planes.len(), 52);
+        let inside = |p: [f32; 3]| {
+            planes
+                .iter()
+                .all(|n| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3] <= 0.0)
+        };
+        // A player's `.gps` transport offset on the main deck, and a lower-deck floor a hovering
+        // probe settled on.
+        assert!(inside([-11.05, -22.71, 22.51]));
+        assert!(inside([-1.37, -0.64, 13.25]));
+        assert!(!inside([0.0, 0.0, 200.0]));
+        assert!(!inside([0.0, 120.0, 20.0]));
     }
 
     #[test]

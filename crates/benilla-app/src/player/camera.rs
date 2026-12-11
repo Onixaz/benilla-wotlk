@@ -16,7 +16,8 @@ use crate::target::WorldDropClick;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::interact::{WorldClick, WorldRightClick, WorldRightPress};
 use benilla_world::model_fade::{
-    self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade, SELF_FADE_WINDOW,
+    floor_self_fade, self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade,
+    SELF_FADE_WINDOW,
 };
 
 /// The reference's up-edge click predicate: a click is a release within 200 ms, or within 800 ms
@@ -1673,15 +1674,16 @@ pub(super) fn seat_camera(
     );
 
     // Fade by the realized camera-to-pivot distance from the seated eye, not the bobbed one, and
-    // the live `nearclip`: the fade finishes where the near plane starts cutting.
-    rig.self_fade_alpha = match rig.vehicle_fade {
+    // the live `nearclip`: the fade finishes where the near plane starts cutting. The floor hides
+    // the near-invisible last stretch (a deviation, `model_fade::SELF_FADE_FLOOR`).
+    rig.self_fade_alpha = floor_self_fade(match rig.vehicle_fade {
         Some(fade) => vehicle_fade_alpha(&fade, seated, dynamics.nearclip),
         None => self_model_fade_alpha(
             (seated - pivot).length(),
             dynamics.nearclip,
             SELF_FADE_WINDOW,
         ),
-    };
+    });
 }
 
 /// Apply the self-avatar fade ([`CameraControl::self_fade_alpha`]) to the body parts and every

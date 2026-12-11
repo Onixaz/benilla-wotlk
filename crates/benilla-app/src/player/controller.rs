@@ -816,7 +816,8 @@ fn control_body(
         // the fall stop), leaving the body hanging; `grounded` keeps true contact.
         let afloat = swimming || flying;
         let airborne = !afloat && !held && !player.modes.rooted && (!grounded || jumped);
-        // Airborne keeps the attachment, so a jump above a deck lands where it took off.
+        // Leaving the deck keeps the attachment inside the transport's hull, so a jump or a flight
+        // over a deck stays in its frame.
         ride::update_attachment(&mut player, transports, child_of, ground, grounded, afloat);
         // The live flag word, the take-off-frozen one the animation reads, and the fall clock.
         let flags::FrameFlags {

@@ -57,6 +57,7 @@ impl Plugin for TransportPlugin {
                 // collider's box current.
                 (
                     arm_transports,
+                    stamp_transport_hulls,
                     follow_lift_states,
                     reseek_ridden_transport_at_worldport,
                     tick_transports,
@@ -123,6 +124,66 @@ pub(crate) struct Transport {
     drive: Drive,
     /// Last frame's `moving`, for the dock and depart log lines.
     was_moving: bool,
+}
+
+/// A transport's hull volume, the root WMO's `MCVP` planes in WoW model axes, stamped once its
+/// visual lands: while a passenger's deck-local position is inside it, leaving the deck (a fall, a
+/// take-off, a swim) keeps them aboard (`0x6ec7b0` refuses the clear through `0x74b5e0`).
+/// `planes: None` is a transport whose hull is not read (an M2 car), which keeps the old rule.
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+pub(crate) struct TransportHull {
+    planes: Option<Arc<[[f32; 4]]>>,
+}
+
+impl TransportHull {
+    /// A hull of these planes, or an unread one (`None`), for the ride tests.
+    #[cfg(test)]
+    pub(crate) fn of(planes: Option<Vec<[f32; 4]>>) -> Self {
+        Self {
+            planes: planes.map(Arc::from),
+        }
+    }
+
+    /// Whether a deck-local point (Bevy model axes) is inside the hull: outside when any plane
+    /// gives `n·p + d > 0`, and a WMO with no planes holds everything, as `0x7aea10` reads.
+    /// `None` when the hull is unknown.
+    pub(crate) fn contains(&self, local: Vec3) -> Option<bool> {
+        let p = benilla_assets::coords::bevy_to_wow(local);
+        let planes = self.planes.as_ref()?;
+        Some(
+            planes
+                .iter()
+                .all(|n| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3] <= 0.0),
+        )
+    }
+}
+
+/// Stamp [`TransportHull`] on each armed transport whose visual has landed.
+#[allow(clippy::type_complexity)] // one visit-once filter
+fn stamp_transport_hulls(
+    mut commands: Commands,
+    gameobjects: Option<Res<crate::entities::GameObjects>>,
+    wmos: Res<Assets<benilla_assets::WmoModel>>,
+    pending: Query<
+        (Entity, &crate::net::NetEntity),
+        (
+            With<Transport>,
+            With<crate::entities::VisualAttached>,
+            Without<TransportHull>,
+        ),
+    >,
+) {
+    let Some(gameobjects) = gameobjects else {
+        return;
+    };
+    for (entity, net) in &pending {
+        let planes = net
+            .display_id
+            .and_then(|d| gameobjects.wmo(d, &wmos))
+            .map(|w| Arc::from(w.convex_volume.as_slice()));
+        commands.entity(entity).insert(TransportHull { planes });
+    }
 }
 
 /// The two cycle evaluators; consumers key on [`Transport`], never on the drive.
