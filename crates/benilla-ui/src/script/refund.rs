@@ -171,7 +171,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: ContainerItemPurchaseItem(bag, slot, itemIndex[, isEquipped])";
                 let (bag, slot) = args(lua, bag, slot, USAGE)?;
                 let index = number_arg(lua, index, USAGE)?;
-                let mut model = crate::script::model_mut_of(lua);
+                let model = crate::script::model_mut_of(lua);
                 let equipped = bool_or_default(Some(&equipped), false);
                 let cost = {
                     let Some(held) = held_at(&model, bag, slot, equipped) else {
@@ -188,13 +188,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some((id, count)) = cost else {
                     return Ok(MultiValue::new());
                 };
+                // The link's read passes no callback (`0x5d8f70`): a miss asks nothing.
                 let view = crate::script::item_stats::item_record(&model, id);
-                if view.is_none() {
-                    crate::script::item_stats::ask_item_record(&mut model, id);
-                }
                 drop(model);
+                // The art is the `Item.dbc` row's, nil with no row (`0x5d8f70`); without a live
+                // view, the cached template's.
+                let texture = crate::script::read_live(|l| l.item_dbc_icon(id))
+                    .flatten()
+                    .unwrap_or_else(|| view.as_ref().and_then(|v| v.icon.clone()));
                 Ok(MultiValue::from_vec(vec![
-                    match view.as_ref().and_then(|v| v.icon.as_deref()) {
+                    match texture.as_deref() {
                         Some(icon) => Value::String(lua.create_string(icon)?),
                         None => Value::Nil,
                     },

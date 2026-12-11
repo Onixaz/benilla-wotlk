@@ -7846,7 +7846,7 @@ fn the_walk_away_watchdog_closes_both_banks_with_their_events() {
     );
 }
 
-/// An item record is read from the item cache at each call (`0x67ca30`): a miss asks the cache once (`CMSG_ITEM_QUERY_SINGLE`) and answers nothing; the answer's handler stores it and runs the UI's callbacks on it, so a tooltip waiting on it repaints in the packet's frame, and the next `GetItemInfo` and `GetItemStats` read it with no feed between.
+/// An item record is read from the item cache at each call (`0x67ca30`): `GetItemInfo`'s miss passes no callback and asks nothing (`0x67ca5d`), a tooltip's leaves its callback and asks once (`CMSG_ITEM_QUERY_SINGLE`); the answer's handler stores it and runs the UI's callbacks on it, so a tooltip waiting on it repaints in the packet's frame, and the next `GetItemInfo` and `GetItemStats` read it with no feed between.
 #[test]
 fn an_item_record_reads_at_the_call_and_its_answer_repaints_from_the_handler() {
     use crate::net::ClientCommand;
@@ -7863,6 +7863,11 @@ fn an_item_record_reads_at_the_call_and_its_answer_repaints_from_the_handler() {
     };
     let info = r#"return tostring((GetItemInfo(2589)))"#;
     assert_eq!(eval(&mut rig, info), "nil", "a miss answers nothing");
+    assert!(
+        !rx.try_iter()
+            .any(|c| matches!(c, ClientCommand::ItemQuery { .. })),
+        "and asks nothing"
+    );
     eval(
         &mut rig,
         r#"GameTooltip:SetOwner(UIParent, "ANCHOR_NONE") GameTooltip:SetHyperlink("item:2589") return tostring(GameTooltipTextLeft1:GetText())"#,
