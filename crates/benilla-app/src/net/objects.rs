@@ -2322,8 +2322,8 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         field_watches(sc, guid, &merged, ..FIELD_UNIT_HEALTH);
     }
     // A field's type handlers are linked ahead of its object's own (`0x4d5661`, `0x4d567b`): health's
-    // (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field. A fall reddens the unit's
-    // plate (`0x73f3bb`) ahead of the death.
+    // type handler (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field. A fall
+    // reddens the unit's plate (`0x73f3bb`) ahead of its death leg.
     if merged.health_fell {
         sc.ui
             .write(move |script| script.nameplate_damage_feedback(guid));

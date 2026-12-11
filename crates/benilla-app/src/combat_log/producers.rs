@@ -783,16 +783,16 @@ impl Log<'_, '_> {
     /// The environmental entry (`0x751150`) behind `SMSG_ENVIRONMENTALDAMAGELOG` (`0x755270`): a
     /// streamed unit, some amount, a known type.
     pub(crate) fn environmental(&mut self, e: &benilla_protocol::messages::EnvironmentalDamageLog) {
+        if !self.ctx.unit(e.victim) || (e.damage == 0 && e.absorb == 0 && e.resist == 0) {
+            return;
+        }
+        // The victim's plate reddens for any type, ahead of the school read (`0x75118e`, `0x7511b2`).
+        self.plate_feedback(e.victim);
         // `0xa2d394`: fatigue, drowning and falling are physical, lava and fire fire, slime nature.
         const SCHOOLS: [u32; 6] = [0, 0, 0, 2, 3, 2];
         let Some(&shift) = SCHOOLS.get(usize::from(e.damage_type)) else {
             return;
         };
-        if !self.ctx.unit(e.victim) || (e.damage == 0 && e.absorb == 0 && e.resist == 0) {
-            return;
-        }
-        // The victim's plate reddens ahead of the entry (`0x75118e`).
-        self.plate_feedback(e.victim);
         let school = 1 << shift;
         let (damage, absorbed, resisted) = (e.damage as i32, e.absorb as i32, e.resist as i32);
         self.queue(

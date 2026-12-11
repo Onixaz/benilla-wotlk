@@ -978,6 +978,14 @@ fn a_hit_reddens_its_units_plate_through_its_entry() {
         absorb: 0,
         resist: 0,
     })));
+    // Any type: the feedback runs ahead of the school read (`0x75118e`, `0x7511b2`).
+    assert!(reddens(|log| log.environmental(&EnvironmentalDamageLog {
+        victim: MOB,
+        damage_type: 6,
+        damage: 12,
+        absorb: 0,
+        resist: 0,
+    })));
     assert!(reddens(|log| log.periodic_aura_log(&tick(false))));
     assert!(reddens(|log| log.spell_damage_log(&fireball_hit(0, 40))));
     assert!(!reddens(|log| log.spell_damage_log(&SpellDamageLog {
