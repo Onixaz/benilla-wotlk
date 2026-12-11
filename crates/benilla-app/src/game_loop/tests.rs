@@ -1838,9 +1838,12 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
 }
 
 /// The camera's update seats it (`0x607b00` at `0x4fa7bc`) before the world projection takes
-/// its pose (`0x5fe880` at `0x4fa812`): the pose reads this frame's seat, not the last.
+/// its pose (`0x5fe880` at `0x4fa812`): the pose reads this frame's seat. Unordered, the pose had
+/// sorted first and drawn last frame's seat, a frame behind; the fixture adds the pose first so
+/// only the steps' chain puts the seat ahead.
 #[test]
 fn the_pose_reads_this_frames_seat() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
     #[derive(Resource, Default)]
     struct Frame {
         seat: u32,
@@ -1856,8 +1859,8 @@ fn the_pose_reads_this_frames_seat() {
         app.init_resource::<Frame>().add_systems(
             Update,
             (
-                seat.in_set(crate::player::CameraSeatSet),
                 pose.in_set(benilla_world::view::CameraPoseSet),
+                seat.in_set(crate::player::CameraSeatSet),
             ),
         );
     });
@@ -1866,10 +1869,27 @@ fn the_pose_reads_this_frames_seat() {
         let f = app.world().resource::<Frame>();
         assert_eq!((f.seat, f.posed), (frame, frame), "the pose lags the seat");
     }
+    // The client's own seat and pose, in that order.
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::publish_camera_pose"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(declared_before(
+        &update,
+        "::player::controller::seat",
+        "::view::publish_camera_pose"
+    ));
 }
 
 /// The loot drain's takes (`0x588f90`) play their pickup sounds (`0x58907f`) inside it: the
-/// sounds' reader runs after the drain in its frame.
+/// sounds' reader runs after the drain in its frame. Unordered, the reader had sorted ahead and
+/// played a take's sound a frame after the take.
 #[test]
 fn the_takes_sound_in_the_drains_frame() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
