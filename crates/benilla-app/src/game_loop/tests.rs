@@ -21,6 +21,7 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("World/Camera", WorldStep::Camera.intern()),
         ("World/Listener", WorldStep::Listener.intern()),
         ("World/Objects", WorldStep::Objects.intern()),
+        ("World/Lists", WorldStep::Lists.intern()),
         ("World/Stream", WorldStep::Stream.intern()),
         ("World/DayNight", WorldStep::DayNight.intern()),
         ("World/Weather", WorldStep::Weather.intern()),
@@ -363,6 +364,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_loot::resolve_loot_kneel", "World/Objects"),
     ("benilla_app::vehicle::", "World/Objects"),
     ("benilla_app::weapon_trail::", "World/Objects"),
+    // The effect and missile lists (`0x6fa450`, `0x703b00`): the missed arrivals' log.
+    ("benilla_app::combat_log::", "World/Lists"),
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
     ("benilla_app::area_trigger::", "World/Stream"),
@@ -420,9 +423,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::vehicle::targeting::", "World/Tail"),
     ("benilla_app::ui_notices::", "World/StateTimers"),
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
-    // #1795, #1796), and the font engine's build.
+    // #1796), and the font engine's build.
     ("benilla_app::area::feed_zone_events", "Render/Ahead"),
-    ("benilla_app::combat_log::", "Render/Ahead"),
     ("benilla_app::ui_chat::channels::", "Render/Ahead"),
     ("benilla_app::ui_text::", "Render/Ahead"),
     ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
@@ -1318,7 +1320,9 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
     ));
 }
 
-/// The world update's and the layer update's orders that 12340's calls set: the seat before the
+/// The world update's and the layer update's orders that 12340's calls set: the missed arrivals'
+/// log after the objects' display and ahead of the world state UI timers (`0x703b00` at
+/// `0x4faa88`, `0x5488f0` at `0x4fabbc`), the seat before the
 /// pose the projection reads (`0x607b00` at `0x4fa7bc`, `0x5fe880` at `0x4fa812`), the art scope
 /// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
 /// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
@@ -1345,6 +1349,16 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         return;
     }
     let order = [
+        // The missed arrivals log after every object's display and ahead of the world state UI
+        // timers (`0x4d4b30` at `0x4faa74`, `0x703b00` at `0x4faa88`, `0x5488f0` at `0x4fabbc`).
+        (
+            "::creature_anim::impact::route_swing_impacts",
+            "::combat_log::log_missile_misses",
+        ),
+        (
+            "::combat_log::log_missile_misses",
+            "::ui_notices::world_state_ui_timers",
+        ),
         (
             "::area_trigger::check_area_triggers",
             "::world_focus::publish_viewer",
@@ -1603,10 +1617,6 @@ fn the_render_runs_in_its_sub_order() {
         (
             "::area::feed_zone_events",
             "::sound::liquid_loop::drive_liquid_loop",
-        ),
-        (
-            "::sound::liquid_loop::drive_liquid_loop",
-            "::combat_log::log_missile_misses",
         ),
         (
             "::scene_keys::fire_scene_anim_keys",

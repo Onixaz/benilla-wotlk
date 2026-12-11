@@ -124,9 +124,13 @@ pub(crate) enum WorldStep {
     Camera,
     /// The sound listener at the camera (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`).
     Listener,
-    /// Every visible object's display (`0x4d4b30` at `0x4faa74`), then the effect and missile
-    /// lists and the spells in transit (`0x6fa450` at `0x4faa83` to `0x804c10` at `0x4faa9b`).
+    /// Every visible object's display (`0x4d4b30` at `0x4faa74`), with the missiles' flights and
+    /// the spells in transit benilla moves beside it (`0x703b00` at `0x4faa88`, `0x804c10` at
+    /// `0x4faa9b`).
     Objects,
+    /// The effect and missile lists after every object's display (`0x6fa450` at `0x4faa83`,
+    /// `0x703b00` at `0x4faa88`): each missed arrival's log, ahead of the world at the camera.
+    Lists,
     /// The world's update at the camera (`0x7831a0` at `0x4faadf`), its head: the frame time
     /// (`0x7831bc`), the area of interest (`0x780860` at `0x783209`), the map's prepare (`0x7b6b00`
     /// at `0x783352`) and the viewer's locate (`0x795d40` at `0x783381`): the terrain and art
@@ -170,9 +174,8 @@ pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at the render's head, so it
     /// keeps 12340's order against every render step: the zone update's events (`0x6d7bb0` in the
     /// client idle, #1683), then the water sounds' idle (`0x4d2390`) and the zone sounds'
-    /// (`0x4c9910`, #1683), the missile arrivals' log (`0x703b00` at `0x4faa88`, in the world
-    /// update, #1795), a dead socket's channel teardown (the poll at `0x47f149`, #1796), and the
-    /// font engine's build, which 12340 has up before any text draws.
+    /// (`0x4c9910`, #1683), a dead socket's channel teardown (the poll at `0x47f149`, #1796), and
+    /// the font engine's build, which 12340 has up before any text draws.
     Ahead,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
     /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene time advance fires the
@@ -770,6 +773,7 @@ fn map_sets(app: &mut App) {
                 WorldStep::Camera,
                 WorldStep::Listener,
                 WorldStep::Objects,
+                WorldStep::Lists,
                 WorldStep::Stream,
                 WorldStep::DayNight,
                 WorldStep::Weather,
