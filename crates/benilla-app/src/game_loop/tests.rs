@@ -499,8 +499,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::raid_marks::", "Render/UiRender"),
     ("benilla_app::ui_char::", "Render/UiRender"),
     ("benilla_app::ui_companion::", "Render/UiRender"),
-    // The movie frame's render callback in the batches (`0x95f340` -> `0x95f2e0`).
-    ("benilla_app::ui_movie::", "Render/UiRender"),
     ("benilla_app::ui_dressup::", "Render/UiRender"),
     ("benilla_app::ui_gamma::", "Render/UiRender"),
     ("benilla_app::ui_models::", "Render/UiRender"),
@@ -515,6 +513,8 @@ const CENSUS: &[(&str, &str)] = &[
     // The layers over the UI's: the loading screen's (z 9.0) and its tip, the fading screen's
     // (z 10.0) with the cinematic's begin and edges (`0x5ed429`), then the camera's switch and the
     // cursor.
+    // The movie frame's render callback, the batches' last (`0x95f340` -> `0x95f2e0`).
+    ("benilla_app::ui_movie::", "Render/Layers"),
     ("benilla_app::loading_screen::", "Render/Layers"),
     ("benilla_app::game_tip::", "Render/Layers"),
     ("benilla_app::cinematic::feed_ui", "Render/Layers"),
