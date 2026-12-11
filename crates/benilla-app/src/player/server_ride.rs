@@ -25,10 +25,9 @@ fn ride_ground(world: &benilla_world::collision::WorldCollision, pos: Vec3) -> O
 }
 
 /// The Z the ride stands at: the ground under the spline's XZ, not its vertical. The reference
-/// treats every mover alike: its spline step hands the displacement to a filter that zeroes the
-/// vertical for the swept resolve. The filter keeps the vertical for a flying spline (`MI.flags &
-/// 0x200`) and a swimmer (`[movement+0x44] & 0x200000`); the other bit it tests, `0x800`, has no
-/// counterpart, as a knockback is not a spline here. Hover and water walking come from our
+/// treats every mover alike: the frame keeps the vertical only for a body free of the ground
+/// (`0x75eda0`): on a flying spline (`0x2000`), or floating, with gravity off, swimming or flying
+/// ([`benilla_movement::block::MoveBlock::moves_free`]). Hover and water walking come from our
 /// [`super::state::MoveModes`], not the wire's mode word.
 fn ride_z(
     player: &Player,
@@ -37,7 +36,7 @@ fn ride_z(
     pos: Vec3,
     floor: Option<f32>,
 ) -> f32 {
-    if !grounded || player.swimming {
+    if !grounded || player.swimming || player.driven.block.moves_free() {
         return pos.y;
     }
     let wow = bevy_to_wow(pos);
