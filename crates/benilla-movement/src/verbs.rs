@@ -455,6 +455,27 @@ impl MoveBlock {
         self.anchor_elapsed_ms = 0;
     }
 
+    /// A knockback's launch (`0x6e9ff0`) off a transport: swimming or flight ends, a root waits
+    /// as pending, the flight grant goes, the fall starts at `vz` (downward positive) along the
+    /// ground direction `dir` at `xy_speed`, and the flags plant a forward move with a pending
+    /// stop, so the landing stops it. The transport-frame turn of `dir` is the caller's.
+    pub fn launch(&mut self, dir: crate::math::Vec2, xy_speed: f32, vz: f32) {
+        if self.flags & SWIMMING != 0 {
+            self.stop_swim();
+        } else if self.flags & FLYING != 0 {
+            self.stop_flying();
+        }
+        if self.flags & ROOT != 0 {
+            self.flags = (self.flags & !ROOT) | PENDING_ROOT;
+        }
+        self.flags &= !CAN_FLY;
+        self.start_falling(vz);
+        self.move_dir_2d = dir;
+        self.move_dir = crate::math::Vec3::new(dir.x, dir.y, 0.0);
+        self.current_speed = xy_speed;
+        self.flags = (self.flags & !BACKWARD) | FORWARD | PENDING_STOP;
+    }
+
     /// A teleport (`0x98ba90`): the body to `position` facing `facing`, the pitch to zero, the
     /// fall ended (`0x98baba`), the flags masked with `0xf9003f00` (`0x98bac8`), which drops
     /// flight, swimming, the climb bits, the moves, turns and pitches and the pending bits, and
@@ -493,6 +514,25 @@ mod tests {
             flight_back_speed: 4.5,
             ..MoveBlock::default()
         }
+    }
+
+    #[test]
+    fn a_launch_ends_the_swim_defers_the_root_and_plants_a_forward_that_stops_on_landing() {
+        let mut b = standing();
+        b.flags = SWIMMING | ROOT | CAN_FLY | BACKWARD;
+        let dir = crate::math::Vec2::new(0.6, 0.8);
+        b.launch(dir, 12.0, -5.0);
+        assert_eq!(b.flags & (SWIMMING | ROOT | CAN_FLY | BACKWARD), 0);
+        assert_eq!(
+            b.flags & (FALLING | PENDING_ROOT | FORWARD | PENDING_STOP),
+            FALLING | PENDING_ROOT | FORWARD | PENDING_STOP
+        );
+        assert_eq!((b.fall_velocity, b.current_speed), (-5.0, 12.0));
+        assert_eq!(b.move_dir_2d, dir);
+        assert_eq!(b.move_dir, Vec3::new(0.6, 0.8, 0.0));
+        // The landing roots the pending root, which takes the move with it.
+        b.stop_falling();
+        assert_eq!(b.flags & (ROOT | FORWARD | FALLING), ROOT);
     }
 
     #[test]
