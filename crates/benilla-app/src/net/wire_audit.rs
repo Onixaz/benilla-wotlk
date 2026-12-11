@@ -21,21 +21,20 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use benilla_protocol::messages::{
-    MoveMode, CLASSIC_CAN_FLY, CLASSIC_DISABLE_GRAVITY, CLASSIC_FLYING,
-};
+use benilla_protocol::messages::move_flags::{self as mf, MoveFlags};
+use benilla_protocol::messages::MoveMode;
 use benilla_protocol::SessionEvent;
 
 use super::{ClientCommand, VehicleCommand};
 
 /// The movement-flag bits only the server grants: root, water walk, feather fall, hover, can-fly
 /// and gravity off.
-const MODE_BITS: u32 = 0x0000_1000
-    | 0x1000_0000
-    | 0x2000_0000
-    | 0x4000_0000
-    | CLASSIC_CAN_FLY
-    | CLASSIC_DISABLE_GRAVITY;
+const MODE_BITS: MoveFlags = mf::ROOT
+    .union(mf::WATERWALKING)
+    .union(mf::FALLING_SLOW)
+    .union(mf::HOVER)
+    .union(mf::CAN_FLY)
+    .union(mf::DISABLE_GRAVITY);
 
 /// How long a counted change may wait for its ack. vmangos and AzerothCore act on a missing ack
 /// within seconds (anticheat, a held change).
@@ -71,7 +70,7 @@ enum AckKind {
 #[derive(Default)]
 pub(crate) struct Audit {
     /// Each unit's server-held mode bits.
-    modes: HashMap<u64, u32>,
+    modes: HashMap<u64, MoveFlags>,
     /// Each unit's last pose, as sent by us or written by the server.
     poses: HashMap<u64, [f32; 3]>,
     /// The last pose we sent for each unit; only a sent pose can turn up under another guid.
@@ -200,7 +199,7 @@ impl Audit {
     }
 
     /// A pose and flags word the server wrote for `guid`: its modes and where it is.
-    fn server_pose(&mut self, guid: u64, position: [f32; 3], flags: u32) {
+    fn server_pose(&mut self, guid: u64, position: [f32; 3], flags: MoveFlags) {
         *self.modes.entry(guid).or_default() |= flags & MODE_BITS;
         self.poses.insert(guid, position);
         self.sent.remove(&guid);
@@ -283,16 +282,16 @@ impl Audit {
     }
 
     /// One packet claiming `guid` stands at `pos` with `flags`.
-    fn pose_packet(&mut self, guid: u64, flags: u32, pos: [f32; 3]) {
-        let held = self.modes.get(&guid).copied().unwrap_or(0);
+    fn pose_packet(&mut self, guid: u64, flags: MoveFlags, pos: [f32; 3]) {
+        let held = self.modes.get(&guid).copied().unwrap_or_default();
         let ungranted = flags & MODE_BITS & !held;
-        if ungranted != 0 {
+        if !ungranted.is_empty() {
             self.broke(
                 Rule::UngrantedMode,
                 format!("{guid:#x} sent mode bits {ungranted:#x} the server never granted (flags {flags:#x})"),
             );
         }
-        if flags & CLASSIC_FLYING != 0 && held & CLASSIC_CAN_FLY == 0 {
+        if flags.intersects(mf::FLYING) && !held.intersects(mf::CAN_FLY) {
             self.broke(
                 Rule::FlyingWithoutCanFly,
                 format!("{guid:#x} sent FLYING without can-fly (flags {flags:#x})"),
@@ -390,7 +389,7 @@ mod tests {
         }
     }
 
-    fn mv(flags: u32, pos: [f32; 3]) -> ClientCommand {
+    fn mv(flags: MoveFlags, pos: [f32; 3]) -> ClientCommand {
         ClientCommand::Move {
             kind: MoveKind::Heartbeat,
             flags,
@@ -412,7 +411,13 @@ mod tests {
         }
     }
 
-    fn ack(guid: u64, counter: u32, mode: MoveMode, apply: bool, flags: u32) -> ClientCommand {
+    fn ack(
+        guid: u64,
+        counter: u32,
+        mode: MoveMode,
+        apply: bool,
+        flags: MoveFlags,
+    ) -> ClientCommand {
         ClientCommand::MoveModeAck {
             guid,
             counter,
@@ -435,17 +440,13 @@ mod tests {
         let mut a = audit();
         a.inbound(&grant(EYE, 1, MoveMode::CanFly, true), now);
         a.outbound(&ClientCommand::SetActiveMover { guid: EYE }, ME, now);
-        a.outbound(
-            &ack(EYE, 1, MoveMode::CanFly, true, CLASSIC_CAN_FLY),
-            EYE,
-            now,
-        );
-        a.outbound(&mv(CLASSIC_CAN_FLY | CLASSIC_FLYING, [0.0; 3]), EYE, now);
+        a.outbound(&ack(EYE, 1, MoveMode::CanFly, true, mf::CAN_FLY), EYE, now);
+        a.outbound(&mv(mf::CAN_FLY | mf::FLYING, [0.0; 3]), EYE, now);
         assert_eq!(a.total, 0, "the eye holds can-fly");
         a.outbound(&ClientCommand::SetActiveMover { guid: ME }, EYE, now);
-        a.outbound(&mv(CLASSIC_FLYING, [0.0; 3]), ME, now);
+        a.outbound(&mv(mf::FLYING, [0.0; 3]), ME, now);
         assert_eq!(a.counts.get(&Rule::FlyingWithoutCanFly), Some(&1));
-        a.outbound(&mv(CLASSIC_CAN_FLY, [0.0; 3]), ME, now);
+        a.outbound(&mv(mf::CAN_FLY, [0.0; 3]), ME, now);
         assert_eq!(a.counts.get(&Rule::UngrantedMode), Some(&1));
     }
 
@@ -455,12 +456,16 @@ mod tests {
         let now = Instant::now();
         let mut a = audit();
         a.inbound(&grant(ME, 1, MoveMode::Hover, true), now);
-        a.outbound(&ack(ME, 1, MoveMode::Hover, true, 0x4000_0000), ME, now);
+        a.outbound(&ack(ME, 1, MoveMode::Hover, true, mf::HOVER), ME, now);
         a.inbound(&grant(ME, 2, MoveMode::Hover, false), now);
-        a.outbound(&mv(0x4000_0000, [0.0; 3]), ME, now);
+        a.outbound(&mv(mf::HOVER, [0.0; 3]), ME, now);
         assert_eq!(a.total, 0, "the revoke is not ours until acked");
-        a.outbound(&ack(ME, 2, MoveMode::Hover, false, 0), ME, now);
-        a.outbound(&mv(0x4000_0000, [0.0; 3]), ME, now);
+        a.outbound(
+            &ack(ME, 2, MoveMode::Hover, false, MoveFlags::empty()),
+            ME,
+            now,
+        );
+        a.outbound(&mv(mf::HOVER, [0.0; 3]), ME, now);
         assert_eq!(a.counts.get(&Rule::UngrantedMode), Some(&1));
     }
 
@@ -477,7 +482,7 @@ mod tests {
             },
             now,
         );
-        a.outbound(&mv(0x1000, [0.0; 3]), EYE, now);
+        a.outbound(&mv(mf::ROOT, [0.0; 3]), EYE, now);
         assert_eq!(a.total, 0);
     }
 
@@ -486,12 +491,12 @@ mod tests {
     fn a_packet_carrying_another_body_s_pose_breaks_the_rule() {
         let now = Instant::now();
         let mut a = audit();
-        a.outbound(&mv(0, [2323.2, -5662.4, 426.05]), ME, now);
-        a.outbound(&mv(0, [1758.0, -5876.8, 166.9]), EYE, now);
-        a.outbound(&mv(0, [1758.0, -5876.8, 166.9]), ME, now);
+        a.outbound(&mv(MoveFlags::empty(), [2323.2, -5662.4, 426.05]), ME, now);
+        a.outbound(&mv(MoveFlags::empty(), [1758.0, -5876.8, 166.9]), EYE, now);
+        a.outbound(&mv(MoveFlags::empty(), [1758.0, -5876.8, 166.9]), ME, now);
         assert_eq!(a.counts.get(&Rule::OtherBodysPose), Some(&1));
         // Walking up to where another unit stood is our own pose.
-        a.outbound(&mv(0, [1758.5, -5876.8, 166.9]), ME, now);
+        a.outbound(&mv(MoveFlags::empty(), [1758.5, -5876.8, 166.9]), ME, now);
         assert_eq!(a.total, 1);
     }
 
@@ -504,7 +509,7 @@ mod tests {
         a.inbound(&grant(ME, 4, MoveMode::Root, true), t0);
         a.inbound(&grant(EYE, 5, MoveMode::Root, true), t0);
         let later = t0 + ACK_DEADLINE + Duration::from_secs(1);
-        a.outbound(&mv(0, [0.0; 3]), ME, later);
+        a.outbound(&mv(MoveFlags::empty(), [0.0; 3]), ME, later);
         assert_eq!(a.counts.get(&Rule::MissingAck), Some(&1));
         assert!(a.owed.is_empty());
     }
@@ -514,7 +519,11 @@ mod tests {
     fn an_ack_nobody_asked_for_breaks_the_rule() {
         let now = Instant::now();
         let mut a = audit();
-        a.outbound(&ack(EYE, 9, MoveMode::Root, false, 0), ME, now);
+        a.outbound(
+            &ack(EYE, 9, MoveMode::Root, false, MoveFlags::empty()),
+            ME,
+            now,
+        );
         assert_eq!(a.counts.get(&Rule::UnaskedAck), Some(&1));
     }
 }

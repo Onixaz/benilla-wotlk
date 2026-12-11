@@ -4,6 +4,7 @@
 //! posture commit before the pose, the ack after the launch).
 
 use super::*;
+use crate::creature_anim::move_flags::MoveFlags;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly.
@@ -312,7 +313,7 @@ fn control_body(
             .11
             .single()
             .ok()
-            .map(|(g, m)| (g.0, m.map_or(0, |m| m.0))),
+            .map(|(g, m)| (g.0, m.map_or(MoveFlags::empty(), |m| m.0))),
     );
 
     // A teleport ends the auto-move and closes the loot (`0x72d2d0` calls `0x72aec0(1, 0)`).
@@ -368,7 +369,9 @@ fn control_body(
                             pivot,
                             net,
                             height,
-                            player.move_flags() & crate::creature_anim::move_flags::SWIMMING != 0,
+                            player
+                                .move_flags()
+                                .intersects(crate::creature_anim::move_flags::SWIMMING),
                         )
                     }),
                 face_yaw: player.face_yaw,
@@ -526,9 +529,9 @@ fn control_body(
             } else {
                 move_flags::FORWARD
             } | if player.walking {
-                move_flags::WALK_MODE
+                move_flags::WALKING
             } else {
-                0
+                MoveFlags::empty()
             },
         );
         // `JumpOrAscendStart`'s ground arm, refused to a mover swimming or flying at the call
@@ -929,9 +932,8 @@ fn control_body(
         // character.
         if steering_ourselves
             && (move_flags_now
-                & (move_flags::ANY_MOVE | move_flags::TURN_LEFT | move_flags::TURN_RIGHT)
-                & !player.move_flags
-                != 0
+                .difference(player.move_flags)
+                .intersects(move_flags::ANY_MOVE | move_flags::LEFT | move_flags::RIGHT)
                 || jumped)
         {
             net.12 .0 = true;

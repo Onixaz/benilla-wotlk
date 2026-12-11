@@ -435,6 +435,11 @@ pub(crate) struct GameObjects {
 }
 
 impl GameObjects {
+    /// A display's `GameObjectDisplayInfo` `ModelName`.
+    pub(crate) fn model_path(&self, display_id: u32) -> Option<&str> {
+        self.catalog.model_path(display_id)
+    }
+
     /// A display's `GameObjectDisplayInfo` `GeoBoxMin` and `GeoBoxMax`, in WoW model axes.
     pub(crate) fn geo_box(&self, display_id: u32) -> Option<[[f32; 3]; 2]> {
         self.catalog.geo_boxes().get(&display_id).copied()

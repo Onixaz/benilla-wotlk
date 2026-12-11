@@ -68,6 +68,7 @@ mod debug_panel;
 /// is not.
 mod dev;
 mod entities;
+mod facet_objects;
 mod fishing_line;
 mod footprints;
 mod fps_limit;

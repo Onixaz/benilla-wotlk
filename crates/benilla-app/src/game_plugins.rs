@@ -157,6 +157,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::area_poi::AreaPoiPlugin)
             .add(crate::world_state_ui::WorldStateUiPlugin)
             .add(crate::area_trigger::AreaTriggerPlugin)
+            .add(crate::facet_objects::FacetObjectsPlugin)
             .add(crate::ui_world_map::WorldMapUiPlugin)
             .add(crate::poi_marker::PoiMarkerPlugin)
             .add(UiTextPlugin)

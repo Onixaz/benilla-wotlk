@@ -1,6 +1,7 @@
 //! Tests for the motion kernels: the spline sampler, dead-reckoning, jump ballistics, the relay
 //! chain, facing and gameobject placement.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::time::{Duration, Instant};
 
 use benilla_protocol::{JumpInfo, MonsterMoveFacing, MoveSpeeds};
@@ -47,7 +48,7 @@ fn remote_fall_arc_reports_height_only_on_the_landing_edge() {
     assert_eq!(fall_arc_step(false, false, None, 70.0), (None, None));
 }
 
-fn motion(flags: u32, orientation: f32) -> RemoteMotion {
+fn motion(flags: MoveFlags, orientation: f32) -> RemoteMotion {
     RemoteMotion {
         wow_pos: [0.0, 0.0, 0.0],
         pending: std::collections::VecDeque::new(),
@@ -73,12 +74,12 @@ fn a_relayed_swimmer_renders_pitched_and_the_gates_render_level() {
     use crate::creature_anim::swim_body_rotation;
 
     // (yaw, pitch, roll).
-    let decompose = |flags: u32, pitch: f32, yaw: f32| {
+    let decompose = |flags: MoveFlags, pitch: f32, yaw: f32| {
         swim_body_rotation(yaw, flags, pitch).to_euler(EulerRot::YXZ)
     };
 
     // A swimmer nose-down 0.6 rad on a 1.2 rad heading.
-    let mut rm = motion(0, 0.0);
+    let mut rm = motion(MoveFlags::empty(), 0.0);
     let mv = super::relay::RelayMove {
         wire_ms: 0,
         position: [0.0; 3],
@@ -98,7 +99,7 @@ fn a_relayed_swimmer_renders_pitched_and_the_gates_render_level() {
         .run_system_once(
             move |mut commands: bevy::prelude::Commands,
                   mut landings: bevy::prelude::MessageWriter<crate::creature_anim::HardLanding>| {
-                let mut rm = motion(0, 0.0);
+                let mut rm = motion(MoveFlags::empty(), 0.0);
                 super::remote::apply_move(e, &mv, &mut rm, 0.0, &mut commands, &mut landings);
                 rm
             },
@@ -250,7 +251,7 @@ fn remote_motion_backpedal_uses_run_back_speed() {
 fn a_walking_remote_backpedals_at_walk_speed_not_run_back() {
     let s = speeds();
     let (pos, _o, _vz, speed) =
-        motion(move_flags::FORWARD | move_flags::WALK_MODE, 0.0).advance(s, 1.0);
+        motion(move_flags::FORWARD | move_flags::WALKING, 0.0).advance(s, 1.0);
     assert!(
         (pos[0] - 2.5).abs() < 1e-3,
         "a walk advances +X by 2.5: {pos:?}"
@@ -258,7 +259,7 @@ fn a_walking_remote_backpedals_at_walk_speed_not_run_back() {
     assert_eq!(speed, 2.5);
 
     let (pos, _o, _vz, speed) =
-        motion(move_flags::BACKWARD | move_flags::WALK_MODE, 0.0).advance(s, 1.0);
+        motion(move_flags::BACKWARD | move_flags::WALKING, 0.0).advance(s, 1.0);
     assert!(
         (pos[0] + 2.5).abs() < 1e-3,
         "…and a WALKING backpedal is still 2.5, not run_back's 4.5: {pos:?}"
@@ -269,7 +270,7 @@ fn a_walking_remote_backpedals_at_walk_speed_not_run_back() {
     assert_eq!(speed, 4.5);
     // Swimming pre-empts the walk bit.
     let (_pos, _o, _vz, speed) = motion(
-        move_flags::FORWARD | move_flags::SWIMMING | move_flags::WALK_MODE,
+        move_flags::FORWARD | move_flags::SWIMMING | move_flags::WALKING,
         0.0,
     )
     .advance(s, 1.0);
@@ -311,7 +312,7 @@ fn remote_motion_strafe_left_moves_90deg_left() {
 
 #[test]
 fn remote_motion_turn_in_place_rotates_facing_only() {
-    let (pos, o, _vz, speed) = motion(move_flags::TURN_LEFT, 0.0).advance(speeds(), 0.5);
+    let (pos, o, _vz, speed) = motion(move_flags::LEFT, 0.0).advance(speeds(), 0.5);
     assert!(
         (o - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
         "turn-left raises facing by turn_rate·dt: {o}"
@@ -326,7 +327,7 @@ fn remote_motion_turn_in_place_rotates_facing_only() {
 
 #[test]
 fn remote_motion_stationary_when_no_move_flags() {
-    let (pos, o, _vz, speed) = motion(0, 1.0).advance(speeds(), 1.0);
+    let (pos, o, _vz, speed) = motion(MoveFlags::empty(), 1.0).advance(speeds(), 1.0);
     assert_eq!(pos, [0.0, 0.0, 0.0]);
     assert_eq!(o, 1.0);
     assert_eq!(speed, 0.0);
@@ -715,7 +716,7 @@ fn monster_move_carries_every_waypoint() {
 #[test]
 fn a_reported_skip_keeps_the_relay_chain_level_with_the_sender() {
     let step = |chain: &mut RelayChain, wire_ms: u32, now_ms: f64| {
-        chain.schedule(wire_ms, now_ms, 0, true)
+        chain.schedule(wire_ms, now_ms, MoveFlags::empty(), true)
     };
     // Two chains, one told about the sender's 300 ms skip.
     let (mut told, mut untold) = (RelayChain::default(), RelayChain::default());
@@ -745,8 +746,8 @@ fn a_skip_before_the_first_packet_changes_nothing() {
     let mut cold = RelayChain::default();
     cold.skip_time(5_000);
     assert_eq!(
-        seeded.schedule(10_000, 0.0, 0, true),
-        cold.schedule(10_000, 0.0, 0, true),
+        seeded.schedule(10_000, 0.0, MoveFlags::empty(), true),
+        cold.schedule(10_000, 0.0, MoveFlags::empty(), true),
         "an unseeded chain has no clock to move"
     );
 }
@@ -841,7 +842,7 @@ fn monster_move_without_a_travelable_path_clears_the_spline() {
 }
 
 /// Any `0x20ff` bit makes the chain treat a mover as mid-motion.
-const MOVING: u32 = move_flags::FORWARD;
+const MOVING: MoveFlags = move_flags::FORWARD;
 
 /// Stamps 500 ms apart arriving late and in a burst still fire 500 ms apart.
 #[test]
@@ -894,15 +895,18 @@ fn relay_chain_seeds_holds_stale_stamps_and_survives_the_clock_wrap() {
 fn the_chain_paces_a_server_authored_self_move_and_would_hold_an_early_one() {
     let mut chain = RelayChain::default();
     assert_eq!(
-        chain.schedule(1_000, 0.0, 0, true),
+        chain.schedule(1_000, 0.0, MoveFlags::empty(), true),
         0.0,
         "the first server-authored move seeds the chain and fires at arrival"
     );
     // 30 s later, 140 ms late: fires at arrival.
-    assert_eq!(chain.schedule(31_000, 30_140.0, 0, true), 30_140.0);
+    assert_eq!(
+        chain.schedule(31_000, 30_140.0, MoveFlags::empty(), true),
+        30_140.0
+    );
     // 30 s later again, 90 ms early: held 90 ms.
     assert_eq!(
-        chain.schedule(61_000, 60_050.0, 0, true),
+        chain.schedule(61_000, 60_050.0, MoveFlags::empty(), true),
         60_140.0,
         "an early arrival is held to the sender's cadence — the pacing benilla's self arm skips"
     );
@@ -924,18 +928,18 @@ fn relay_chain_rebases_the_buffer_only_when_idle_and_unqueued() {
     );
     let mut idle = chain.clone();
     assert_eq!(
-        idle.schedule(1000, 1000.0, 0, true),
+        idle.schedule(1000, 1000.0, MoveFlags::empty(), true),
         1200.0,
         "idle + empty: re-based by the window max (200 ms late)"
     );
     assert_eq!(
-        idle.schedule(1500, 1500.0, 0, true),
+        idle.schedule(1500, 1500.0, MoveFlags::empty(), true),
         1700.0,
         "the absorbed spike is not re-charged: still 200 ms of lead"
     );
     let mut queued = chain.clone();
     assert_eq!(
-        queued.schedule(1000, 1000.0, 0, false),
+        queued.schedule(1000, 1000.0, MoveFlags::empty(), false),
         1000.0,
         "a non-empty queue defers the re-base"
     );
@@ -990,7 +994,12 @@ fn relay_chain_stays_monotone_and_bounded_under_scripted_jitter() {
     let mut chain = RelayChain::default();
     let mut prev_fire = f64::NEG_INFINITY;
     for (wire, now, moving) in script {
-        let fire = chain.schedule(wire, now, if moving { MOVING } else { 0 }, true);
+        let fire = chain.schedule(
+            wire,
+            now,
+            if moving { MOVING } else { MoveFlags::empty() },
+            true,
+        );
         assert!(
             fire >= prev_fire,
             "fire-times must never reorder: {fire} after {prev_fire}"
@@ -1061,7 +1070,7 @@ fn facing_lerp_turns_the_short_way_and_lands_at_fire_time() {
 
 /// The frame loop as [`crate::net`] chains it, arrival before drain on one clock; returns the
 /// applied order by `fall_time` and the final flags.
-fn replay_frames(script: &[(u32, f64, u32)]) -> (Vec<u32>, u32) {
+fn replay_frames(script: &[(u32, f64, MoveFlags)]) -> (Vec<u32>, MoveFlags) {
     use super::relay::{PendingMove, RelayMove};
     let mut rm = motion(MOVING, 0.0);
     let mut applied = Vec::new();
@@ -1101,12 +1110,12 @@ fn replay_frames(script: &[(u32, f64, u32)]) -> (Vec<u32>, u32) {
 fn a_due_arrival_never_jumps_the_queue() {
     // A 60 Hz burst builds a one-deep queue, then the Stop lands at 96 ms with its fire-time (64)
     // already past while the FORWARD packet 3 is still queued.
-    let script: [(u32, f64, u32); 5] = [
-        (1000, 0.0, MOVING),  // 0: seeds, fires at arrival
-        (1016, 0.0, MOVING),  // 1: fire 16, queued
-        (1032, 16.0, MOVING), // 2: fire 32, queued; the drain releases 1
-        (1048, 32.0, MOVING), // 3: fire 48, queued; the drain releases 2
-        (1064, 96.0, 0),      // 4: the Stop, fire 64, due; 3 still queued
+    let script: [(u32, f64, MoveFlags); 5] = [
+        (1000, 0.0, MOVING),              // 0: seeds, fires at arrival
+        (1016, 0.0, MOVING),              // 1: fire 16, queued
+        (1032, 16.0, MOVING),             // 2: fire 32, queued; the drain releases 1
+        (1048, 32.0, MOVING),             // 3: fire 48, queued; the drain releases 2
+        (1064, 96.0, MoveFlags::empty()), // 4: the Stop, fire 64, due; 3 still queued
     ];
     let (order, flags) = replay_frames(&script);
     assert_eq!(
@@ -1115,7 +1124,8 @@ fn a_due_arrival_never_jumps_the_queue() {
         "relayed moves apply in arrival order — a due arrival waits behind the queue it belongs after"
     );
     assert_eq!(
-        flags, 0,
+        flags,
+        MoveFlags::empty(),
         "the mover ends STOPPED: the Stop is the last write, not the FORWARD packet queued in front \
          of it — a still player then sends nothing, so a stale FORWARD here runs off forever"
     );
@@ -1302,13 +1312,13 @@ fn a_flag_still_remote_is_left_where_the_wire_put_it() {
         .world_mut()
         .spawn((
             Transform::default(),
-            motion(0, 0.0),
+            motion(MoveFlags::empty(), 0.0),
             // Real speeds, so the FORWARD leg below translates.
             crate::net::UnitSpeeds(speeds()),
         ))
         .id();
     // Standing where no collider exists: an unattached building floor, or a tile still streaming.
-    let mut over_nothing = motion(0, 0.0);
+    let mut over_nothing = motion(MoveFlags::empty(), 0.0);
     over_nothing.wow_pos = [50.0, 50.0, 10.0];
     let stranded = app
         .world_mut()
@@ -1354,7 +1364,7 @@ fn a_flag_still_remote_is_left_where_the_wire_put_it() {
 
 /// The `RelayMove` the six observer opcodes decode to: the server's flags word, which carries
 /// apply and unapply for five of them, plus the verb.
-fn observed(flags: u32, position: [f32; 3], verb: RelayVerb) -> super::relay::RelayMove {
+fn observed(flags: MoveFlags, position: [f32; 3], verb: RelayVerb) -> super::relay::RelayMove {
     super::relay::RelayMove {
         wire_ms: 1000,
         position,
@@ -1387,14 +1397,13 @@ fn apply_observed(before: RemoteMotion, mv: &super::relay::RelayMove) -> RemoteM
         .expect("the one-shot apply runs")
 }
 
-/// The rooted client wipes its direction bits (`& 0xffe07f00`) and acks the wiped word, which
+/// The rooted client wipes its direction bits (`& 0xff303f00`) and acks the wiped word, which
 /// vmangos stores (`MovementHandler.cpp:1067`) and relays as `MSG_MOVE_ROOT`.
 #[test]
 fn an_observed_root_lands_the_wiped_word_and_stops_the_dead_reckon() {
     let walking = motion(move_flags::FORWARD, 0.0);
-    assert_ne!(
-        walking.flags & move_flags::INTEGRATED,
-        0,
+    assert!(
+        walking.flags.intersects(move_flags::INTEGRATED),
         "precondition: this mover is being stepped"
     );
 
@@ -1406,12 +1415,11 @@ fn an_observed_root_lands_the_wiped_word_and_stops_the_dead_reckon() {
 
     assert_eq!(
         rooted.flags & move_flags::INTEGRATED,
-        0,
+        MoveFlags::empty(),
         "nothing the integration gate tests survives the root — this is what stops the slide"
     );
-    assert_ne!(
-        rooted.flags & move_flags::ROOT,
-        0,
+    assert!(
+        rooted.flags.intersects(move_flags::ROOT),
         "and the bit itself lands"
     );
 }
@@ -1420,16 +1428,25 @@ fn an_observed_root_lands_the_wiped_word_and_stops_the_dead_reckon() {
 /// carrying the whole flags word, so the last to arrive holds all three bits.
 #[test]
 fn an_observed_levitate_lands_all_three_granted_bits() {
-    let trio = move_flags::HOVER | move_flags::SAFE_FALL | move_flags::WATER_WALKING;
-    let floating = apply_observed(motion(0, 0.0), &observed(trio, [0.0; 3], RelayVerb::Pose));
+    let trio = move_flags::HOVER | move_flags::FALLING_SLOW | move_flags::WATERWALKING;
+    let floating = apply_observed(
+        motion(MoveFlags::empty(), 0.0),
+        &observed(trio, [0.0; 3], RelayVerb::Pose),
+    );
     assert_eq!(
         floating.flags, trio,
         "hover + feather fall + water walk, from one broadcast word"
     );
 
     // The unapply is the same word without the bits.
-    let landed = apply_observed(floating, &observed(0, [0.0; 3], RelayVerb::Pose));
-    assert_eq!(landed.flags, 0, "the revoke is the absence of the bits");
+    let landed = apply_observed(
+        floating,
+        &observed(MoveFlags::empty(), [0.0; 3], RelayVerb::Pose),
+    );
+    assert!(
+        landed.flags.is_empty(),
+        "the revoke is the absence of the bits"
+    );
 }
 
 /// Tag `0x26`, which both pre-fire reconciles skip, is the teleport's: the reference pushes it only
@@ -1547,7 +1564,7 @@ fn a_flyer_takes_the_flight_speed_along_its_pitch() {
 #[test]
 fn a_relayed_ascent_lands_integrates_and_a_root_ends_it() {
     let swimmer = motion(move_flags::SWIMMING, 0.0);
-    assert_eq!(swimmer.flags & move_flags::INTEGRATED, 0);
+    assert!(!swimmer.flags.intersects(move_flags::INTEGRATED));
     let rising = apply_observed(
         swimmer,
         &observed(
@@ -1556,8 +1573,14 @@ fn a_relayed_ascent_lands_integrates_and_a_root_ends_it() {
             RelayVerb::Pose,
         ),
     );
-    assert_ne!(rising.flags & move_flags::ASCENDING, 0, "the bit lands");
-    assert_ne!(rising.flags & move_flags::INTEGRATED, 0, "and is stepped");
+    assert!(
+        rising.flags.intersects(move_flags::ASCENDING),
+        "the bit lands"
+    );
+    assert!(
+        rising.flags.intersects(move_flags::INTEGRATED),
+        "and is stepped"
+    );
     let rooted = apply_observed(
         rising,
         &observed(
@@ -1568,7 +1591,7 @@ fn a_relayed_ascent_lands_integrates_and_a_root_ends_it() {
     );
     assert_eq!(
         rooted.flags & (move_flags::ASCENDING | move_flags::DESCENDING),
-        0
+        MoveFlags::empty()
     );
 }
 
@@ -1580,14 +1603,20 @@ fn the_root_opcode_wins_over_a_word_that_disagrees_with_it() {
     // The opcode says root, the word says running forward.
     let liar = observed(move_flags::FORWARD, [0.0; 3], RelayVerb::Root(true));
     let rooted = apply_observed(motion(move_flags::FORWARD, 0.0), &liar);
-    assert_ne!(rooted.flags & move_flags::ROOT, 0, "the opcode set the bit");
+    assert!(
+        rooted.flags.intersects(move_flags::ROOT),
+        "the opcode set the bit"
+    );
     assert_eq!(
         rooted.flags & move_flags::INTEGRATED,
-        0,
+        MoveFlags::empty(),
         "and the one-shot wipe took the direction bits with it — this is what stops the slide"
     );
 
     // The unroot is `and ~0x1000`.
-    let freed = apply_observed(rooted, &observed(0, [0.0; 3], RelayVerb::Root(false)));
-    assert_eq!(freed.flags, 0, "cleared, and still not moving");
+    let freed = apply_observed(
+        rooted,
+        &observed(MoveFlags::empty(), [0.0; 3], RelayVerb::Root(false)),
+    );
+    assert!(freed.flags.is_empty(), "cleared, and still not moving");
 }

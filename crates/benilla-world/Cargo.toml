@@ -21,6 +21,8 @@ obvhs = "0.3"
 benilla-assets = { path = "../benilla-assets", default-features = false }
 benilla-formats = { path = "../benilla-formats", default-features = false }
 # No `benilla-protocol`: the engine renders a world and does not speak the protocol.
+# The map's facet query, which the streamed world answers.
+benilla-movement = { path = "../benilla-movement" }
 # For the portal audit, which re-parses a WMO group to check its decode against the file.
 benilla-wmo = { path = "../benilla-wmo" }
 bevy.workspace = true
@@ -44,3 +46,7 @@ objc2-app-kit = { version = "0.2", features = [
 objc2-foundation = "0.2"
 # `sel!`, for the two selectors `mac_quit` swaps; the objc2 that objc2-app-kit 0.2 builds against.
 objc2 = "0.5"
+
+[dev-dependencies]
+# The facet test reads the ADTs by their own parser, beside the app's.
+benilla-adt = { path = "../benilla-adt" }

@@ -485,7 +485,9 @@ mod tests {
         w.init_resource::<DeathNet>();
         w.init_resource::<Messages<MoveModeMessage>>();
         w.init_resource::<crate::net::ForcedMoveArrivals>();
-        let eye = w.spawn(UnitMoveModes(0x1000)).id();
+        let eye = w
+            .spawn(UnitMoveModes(crate::creature_anim::move_flags::ROOT))
+            .id();
         let mut index = GuidIndex::default();
         index.0.insert(EYE, eye);
         w.insert_resource(index);
@@ -561,8 +563,11 @@ mod tests {
         send(&mut w, EYE, MoveMode::Root, false);
         send(&mut w, EYE, MoveMode::CanFly, true);
         let word = w.entity(eye).get::<UnitMoveModes>().unwrap().0;
-        assert_eq!(word & 0x1000, 0, "unrooted, so its launch path is taken");
-        assert_ne!(word & MoveMode::CanFly.flag(), 0);
+        assert!(
+            !word.intersects(crate::creature_anim::move_flags::ROOT),
+            "unrooted, so its launch path is taken"
+        );
+        assert!(word.intersects(MoveMode::CanFly.flag()));
         let forwarded = w.resource::<Messages<MoveModeMessage>>().len();
         assert_eq!(
             forwarded, 2,

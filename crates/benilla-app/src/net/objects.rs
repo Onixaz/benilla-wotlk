@@ -2,6 +2,7 @@
 //! speeds and modes, GameObject templates and anims, and items. Each packet is one handler over
 //! [`Scene`] whose commands apply before the next packet's, so a create's store and speeds are
 //! live components by the time the next packet reads them.
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::{
     guid, EntityKind, MonsterMoveFacing, MoveSpeeds, ObjectFields, SpeedKind, SplineMode,
@@ -491,7 +492,8 @@ fn mover_placement(orientation: f32, mover: Option<MoverState>) -> Quat {
 /// A later tier write does not touch the bit (`0x7167c0` only stores the tier).
 fn seed_unit_word(e: Entity, mover: MoverState, init_tier: Option<u8>, commands: &mut Commands) {
     use crate::creature_anim::move_flags::{merge_server_authored, HOVER};
-    let mut word = crate::net::motion::standing_bits(merge_server_authored(0, mover.flags));
+    let mut word =
+        crate::net::motion::standing_bits(merge_server_authored(MoveFlags::empty(), mover.flags));
     match init_tier {
         Some(2) => word |= HOVER,
         Some(_) => word &= !HOVER,
@@ -1264,7 +1266,7 @@ fn object_create(
             parent: fields.gameobject_parent_rotation(),
         });
     // A GameObject is placed by its quaternion. A mover's create block also seeds its flags (merge
-    // mask `0x75a07dff`) and pitch before the model is built, so a swimmer that streams in
+    // mask `0x77e03dff`) and pitch before the model is built, so a swimmer that streams in
     // nose-down is drawn nose-down from the first frame.
     let placement = match kind {
         EntityKind::GameObject => gameobject_rotation(go_quat, orientation),
@@ -1351,6 +1353,10 @@ fn object_create(
     }
     if let Some(d) = deck {
         entity.insert(d);
+    }
+    // The create position, where the facet query places a static GameObject (`0x70cbe0`).
+    if kind == EntityKind::GameObject {
+        entity.insert(crate::facet_objects::WirePosition::next(position));
     }
     if let Some(s) = walk {
         entity.insert(s);
@@ -1482,7 +1488,7 @@ fn unit_move(
             let mut rm = RemoteMotion {
                 wow_pos: mv.position,
                 orientation: mv.orientation,
-                flags: 0,
+                flags: MoveFlags::empty(),
                 pitch: 0.0,
                 speed: 0.0,
                 vertical_velocity: 0.0,
@@ -1493,7 +1499,9 @@ fn unit_move(
                 last_apply_ms: now_ms,
                 last_apply_pos: mv.position,
             };
-            let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, 0, true);
+            let fire_ms = rm
+                .relay
+                .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
             debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
             trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
             apply_move(e, &mv, &mut rm, now_ms, commands, landings);
@@ -1765,11 +1773,6 @@ fn modes_of(guid: u64, index: &GuidIndex, modes: &Query<&mut UnitMoveModes>) -> 
         .unwrap_or_default()
 }
 
-/// `MOVEFLAG_PITCH_UP | PITCH_DOWN`, which the flight stop clears with the flight bits.
-const PITCH_BITS: u32 = 0xc0;
-/// `MOVEFLAG_SPLINE_ELEVATION`, which the flight start clears.
-const SPLINE_ELEVATION: u32 = 0x400_0000;
-
 /// `SMSG_SPLINE_MOVE_*`: a mode on a unit we do not control, with no ack. An unknown guid is
 /// dropped, as the reference's handler does; our own guid is not special-cased, as vmangos never
 /// sends it for a player's mover.
@@ -1792,14 +1795,14 @@ fn spline_move_mode(
         if let Ok(mut rm) = remote.get_mut(e) {
             use crate::creature_anim::move_flags as f;
             let granted = modes_of(guid, index, modes).0;
-            if apply && (rm.flags | granted) & f::CAN_FLY != 0 {
-                rm.flags &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | SPLINE_ELEVATION);
+            if apply && (rm.flags | granted).intersects(f::CAN_FLY) {
+                rm.flags &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | f::SPLINE_ELEVATION);
                 rm.flags |= f::FLYING;
                 rm.vertical_velocity = 0.0;
                 rm.fall_start_z = None;
             } else if !apply {
                 // The flight stop (`0x98c240`): the pitch and the flight bits go.
-                rm.flags &= !(PITCH_BITS | f::ASCENDING | f::DESCENDING | f::FLYING);
+                rm.flags &= !(f::PITCHES | f::ASCENDING | f::DESCENDING | f::FLYING);
             }
             return;
         }
@@ -1808,11 +1811,11 @@ fn spline_move_mode(
     if mode == SplineMode::Flying {
         // With no relay state the kept word is the unit's whole word.
         use crate::creature_anim::move_flags as f;
-        if apply && word.0 & f::CAN_FLY != 0 {
-            word.0 &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | SPLINE_ELEVATION);
+        if apply && word.0.intersects(f::CAN_FLY) {
+            word.0 &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | f::SPLINE_ELEVATION);
             word.0 |= f::FLYING;
         } else if !apply {
-            word.0 &= !(PITCH_BITS | f::ASCENDING | f::DESCENDING | f::FLYING);
+            word.0 &= !(f::PITCHES | f::ASCENDING | f::DESCENDING | f::FLYING);
         }
     } else {
         word.set(mode, apply);
@@ -1838,7 +1841,7 @@ fn spline_move_mode(
         }
     }
 
-    // The root apply's one-shot wipe: it clears `0xffe07f00`'s complement and stops the fall, so
+    // The root apply's one-shot wipe: it clears `0xff303f00`'s complement and stops the fall, so
     // the unit fails the integration gate and a relayed player stops dead. A creature has no
     // direction bits; `monster_move` refuses its path instead.
     if mode == SplineMode::Root && apply {
@@ -4200,7 +4203,7 @@ mod tests {
             let (mut w, e) = world_with_unit(Some(falling.clone()));
             grant(&mut w, SplineMode::Flying, true);
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(rm.flags & f::FLYING, 0, "no CAN_FLY, no flight");
+            assert!(!rm.flags.intersects(f::FLYING), "no CAN_FLY, no flight");
 
             let (mut w, e) = world_with_unit(Some(RemoteMotion {
                 flags: falling.flags | f::CAN_FLY,
@@ -4214,20 +4217,23 @@ mod tests {
                 "flying, not falling"
             );
             assert_eq!(rm.vertical_velocity, 0.0);
-            w.entity_mut(e).get_mut::<RemoteMotion>().unwrap().flags |= 0x40 | f::ASCENDING;
+            w.entity_mut(e).get_mut::<RemoteMotion>().unwrap().flags |= f::PITCH_UP | f::ASCENDING;
             grant(&mut w, SplineMode::Flying, false);
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(rm.flags & (f::FLYING | f::ASCENDING | 0x40), 0);
-            assert_ne!(rm.flags & f::CAN_FLY, 0, "it may still fly");
+            assert!(!rm.flags.intersects(f::FLYING | f::ASCENDING | f::PITCH_UP));
+            assert!(rm.flags.intersects(f::CAN_FLY), "it may still fly");
 
             let (mut w, e) = world_with_unit(Some(falling));
             grant(&mut w, SplineMode::DisableGravity, true);
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(rm.flags & f::FALLING, 0, "the fall stops");
+            assert!(!rm.flags.intersects(f::FALLING), "the fall stops");
             assert_eq!(rm.vertical_velocity, 0.0);
-            assert_ne!(
-                w.entity(e).get::<UnitMoveModes>().unwrap().0 & f::LEVITATING,
-                0,
+            assert!(
+                w.entity(e)
+                    .get::<UnitMoveModes>()
+                    .unwrap()
+                    .0
+                    .intersects(f::DISABLE_GRAVITY),
                 "and the unit keeps gravity off"
             );
         }
@@ -4239,7 +4245,7 @@ mod tests {
             let (mut w, e) = world_with_unit(None);
             grant(&mut w, SplineMode::Flying, true);
             let word = w.entity(e).get::<UnitMoveModes>().unwrap().0;
-            assert_eq!(word & f::FLYING, 0, "no CAN_FLY, no flight");
+            assert!(!word.intersects(f::FLYING), "no CAN_FLY, no flight");
 
             w.entity_mut(e)
                 .insert(UnitMoveModes(f::CAN_FLY | f::FALLING));
@@ -4260,7 +4266,7 @@ mod tests {
                 ..remote_walking_forward()
             };
             let (mut w, e) = world_with_unit(Some(hovering));
-            w.entity_mut(e).insert(UnitMoveModes(f::WATER_WALKING));
+            w.entity_mut(e).insert(UnitMoveModes(f::WATERWALKING));
             w.run_system_once(
                 move |mut commands: Commands,
                       remote: Query<&mut RemoteMotion>,
@@ -4271,7 +4277,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                f::WATER_WALKING | f::FLYING | f::CAN_FLY,
+                f::WATERWALKING | f::FLYING | f::CAN_FLY,
                 "the flight outlives the path; the motion does not"
             );
 
@@ -4287,14 +4293,14 @@ mod tests {
             take(&mut w);
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                f::WATER_WALKING | f::FLYING | f::CAN_FLY,
+                f::WATERWALKING | f::FLYING | f::CAN_FLY,
                 "a unit still dead-reckoning is not re-seeded"
             );
             w.entity_mut(e).remove::<RemoteMotion>();
             take(&mut w);
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                0,
+                MoveFlags::empty(),
                 "the seeding relay's word is the whole word"
             );
         }
@@ -4331,7 +4337,7 @@ mod tests {
         fn a_gravity_off_creature_block_reaches_the_selector() {
             use crate::creature_anim::move_flags as f;
             let mover = MoverState {
-                flags: f::LEVITATING | f::CAN_FLY | f::FORWARD,
+                flags: f::DISABLE_GRAVITY | f::CAN_FLY | f::FORWARD,
                 pitch: 0.0,
                 flags2: 0,
             };
@@ -4343,7 +4349,7 @@ mod tests {
             .unwrap();
             let modes = w.entity(mob).get::<UnitMoveModes>().copied();
             let mv = crate::creature_anim::select::unify(None, None, None, false, modes.as_ref());
-            assert_eq!(mv.flags, f::LEVITATING | f::CAN_FLY);
+            assert_eq!(mv.flags, f::DISABLE_GRAVITY | f::CAN_FLY);
         }
 
         /// A create's anim tier decides `HOVER` (`0x73fcc0`): tier 2 sets it, any other tier
@@ -4351,7 +4357,7 @@ mod tests {
         #[test]
         fn a_creates_hover_tier_sets_the_hover_bit() {
             use crate::creature_anim::move_flags as f;
-            let word = |flags: u32, tier: Option<u8>| {
+            let word = |flags: f::MoveFlags, tier: Option<u8>| {
                 let mover = MoverState {
                     flags,
                     pitch: 0.0,
@@ -4365,7 +4371,10 @@ mod tests {
                 .unwrap();
                 w.entity(mob).get::<UnitMoveModes>().copied().unwrap()
             };
-            assert!(word(0, Some(2)).hovering(), "tier 2 hovers");
+            assert!(
+                word(f::MoveFlags::empty(), Some(2)).hovering(),
+                "tier 2 hovers"
+            );
             assert!(
                 !word(f::HOVER, Some(0)).hovering(),
                 "tier 0 clears the block's bit"
@@ -4378,7 +4387,7 @@ mod tests {
                 word(f::HOVER, None).hovering(),
                 "a movement block keeps its bit"
             );
-            assert!(!word(0, None).hovering());
+            assert!(!word(f::MoveFlags::empty(), None).hovering());
         }
 
         /// Every one of the twelve 1.12.1-shaped opcodes sets or clears one bit.
@@ -4395,7 +4404,7 @@ mod tests {
                 .expect("first grant inserts");
             assert_eq!(
                 m.0,
-                move_flags::HOVER | move_flags::WATER_WALKING,
+                move_flags::HOVER | move_flags::WATERWALKING,
                 "two grants accumulate in one word — the reference has one flags word"
             );
 
@@ -4403,7 +4412,7 @@ mod tests {
             let m = *w.entity(e).get::<UnitMoveModes>().unwrap();
             assert_eq!(
                 m.0,
-                move_flags::WATER_WALKING,
+                move_flags::WATERWALKING,
                 "UNSET_HOVER takes back hover and nothing else"
             );
 
@@ -4427,14 +4436,14 @@ mod tests {
             grant(&mut w, SplineMode::WalkMode, true); // SMSG_SPLINE_MOVE_SET_WALK_MODE
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                move_flags::WALK_MODE
+                move_flags::WALKING
             );
             grant(&mut w, SplineMode::WalkMode, false); // SMSG_SPLINE_MOVE_SET_RUN_MODE
-            assert_eq!(w.entity(e).get::<UnitMoveModes>().unwrap().0, 0);
+            assert!(w.entity(e).get::<UnitMoveModes>().unwrap().0.is_empty());
         }
 
         /// The root apply wipes the direction bits, so the unit fails the integration gate
-        /// (`test [esi+0x40], 0x20ff`) and is not stepped.
+        /// (`0xc010ff`) and is not stepped.
         #[test]
         fn a_root_wipes_the_direction_bits_the_dead_reckon_runs_on() {
             use crate::creature_anim::move_flags;
@@ -4445,7 +4454,7 @@ mod tests {
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
             assert_eq!(
                 rm.flags & move_flags::INTEGRATED,
-                0,
+                MoveFlags::empty(),
                 "nothing the integration gate tests may survive the root — this is what stops it"
             );
             assert_eq!(rm.speed, 0.0, "and it is not still travelling at run speed");
@@ -4461,7 +4470,7 @@ mod tests {
             assert!(!w.entity(e).get::<UnitMoveModes>().unwrap().rooted());
             assert_eq!(
                 w.entity(e).get::<RemoteMotion>().unwrap().flags,
-                0,
+                MoveFlags::empty(),
                 "still no direction bits — the wipe is one-shot and the unroot does not undo it"
             );
         }

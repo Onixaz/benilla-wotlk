@@ -1,6 +1,7 @@
 //! The bar's per-slot verbs read at the call and its usable caches, through the stock verbs with
 //! the world lent.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::time::Instant;
 
 use bevy::prelude::*;
@@ -318,7 +319,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
             .insert_resource(crate::player::Player::with_move_flags(if caster_runs {
                 crate::creature_anim::move_flags::FORWARD
             } else {
-                0
+                MoveFlags::empty()
             }))
             .insert_resource(NetCommands(tx));
         let speeds = crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {

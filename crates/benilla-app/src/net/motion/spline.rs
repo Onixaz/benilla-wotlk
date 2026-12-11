@@ -30,7 +30,7 @@ pub(crate) struct Spline {
     /// terrain, so [`ground_clamp_creatures`] re-grounds this unit. Flying keeps its Z.
     pub(crate) grounded: bool,
     /// `SPLINEFLAG_RUNMODE`: the 1.12 client's commit passes it to the run-mode setter, so a
-    /// spline without it sets `MOVEFLAG_WALK_MODE`. Only the body we drive reads it
+    /// spline without it sets `MOVEFLAG_WALKING`. Only the body we drive reads it
     /// ([`crate::player::server_ride`]); a creature's gait comes from [`Spline::speed`].
     pub(crate) run_mode: bool,
     /// The transport of a deck path (`SMSG_MONSTER_MOVE_TRANSPORT`), whose points are deck-local:
@@ -855,7 +855,7 @@ impl ClampStats {
 /// owner last wrote), never from the clamp's last answer, so a late floor takes the unit back.
 /// Skipped: flying and deck paths, and a swimming unit, whose wire Z is its depth (vmangos paths it
 /// in 3D without the flying flag, `MoveSplineInit.cpp:191`; the reference keeps Δz under SWIMMING,
-/// `[mover+0x40] & 0x200000`).
+/// `[mover+0x44] & 0x200000`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(in crate::net) fn ground_clamp_creatures(
     world: benilla_world::collision::WorldCollision,
@@ -1012,8 +1012,8 @@ fn clamp_gate(row: &ClampRow, epoch: u64, legacy: bool) -> ClampGate {
     // A kept word with FLYING, SWIMMING or gravity off holds its Z: the fall test skips it
     // (`0x6eaba0`, `0x400` at `0x6eabd8`), and the collide step takes the fly move, never the
     // hover climb (`0x762fb0` -> `0x75ee00`, `0x75edd8`).
-    use crate::creature_anim::move_flags::{FLYING, LEVITATING, SWIMMING};
-    let afloat = modes.is_some_and(|m| m.0 & (SWIMMING | FLYING | LEVITATING) != 0);
+    use crate::creature_anim::move_flags::{DISABLE_GRAVITY, FLYING, SWIMMING};
+    let afloat = modes.is_some_and(|m| m.0.intersects(SWIMMING | FLYING | DISABLE_GRAVITY));
     // A flown path's end holds its Z until the next path ([`FlightRest`]).
     if spline.is_some_and(|s| {
         !s.grounded || s.deck.is_some() || s.airborne(now).is_some() || s.falling_in_air(now)
@@ -1858,11 +1858,11 @@ mod under_floor {
     /// she stays on the floor; with gravity back the climb returns.
     #[test]
     fn a_gravity_disabled_hoverer_keeps_the_servers_z() {
-        use crate::creature_anim::move_flags::{HOVER, LEVITATING};
+        use crate::creature_anim::move_flags::{DISABLE_GRAVITY, HOVER};
         let (mut app, npc) = half_arrived_world();
         let height = 6.0_f32;
         app.world_mut().entity_mut(npc).insert((
-            crate::net::UnitMoveModes(HOVER | LEVITATING),
+            crate::net::UnitMoveModes(HOVER | DISABLE_GRAVITY),
             crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_HOVERHEIGHT,
                 height.to_bits(),
@@ -1921,7 +1921,9 @@ mod under_floor {
         // Clearing HOVER from 7 yd up still reaches the floor and grounds the unit.
         app.world_mut()
             .entity_mut(npc)
-            .insert(crate::net::UnitMoveModes(0));
+            .insert(crate::net::UnitMoveModes(
+                crate::creature_anim::move_flags::MoveFlags::empty(),
+            ));
         clamp(&mut app);
         assert_eq!(y_of(&app, npc), TERRAIN_Y);
     }
@@ -1955,7 +1957,7 @@ mod under_floor {
         app.world_mut()
             .entity_mut(npc)
             .insert(crate::net::UnitMoveModes(
-                crate::creature_anim::move_flags::WATER_WALKING,
+                crate::creature_anim::move_flags::WATERWALKING,
             ));
         clamp(&mut app);
         assert_eq!(

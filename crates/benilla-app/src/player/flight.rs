@@ -213,10 +213,10 @@ mod tests {
             ..Default::default()
         };
         p.vertical.resync(true, false, true, true);
-        assert_ne!(p.vertical.flags(), 0);
+        assert!(!p.vertical.flags().is_empty());
         land(&mut p);
         assert!(!p.flying);
-        assert_eq!(p.vertical.flags(), 0);
+        assert!(p.vertical.flags().is_empty());
         assert_eq!(p.mover_pitch, 0.0);
     }
 }

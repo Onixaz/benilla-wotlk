@@ -566,7 +566,7 @@ fn creature_anim_vocals(
 /// `SMSG_ENVIRONMENTALDAMAGELOG` plays nothing. The dust in `creature_anim::env_damage` shares
 /// [`crate::creature_anim::HARD_LANDING_DESCENT`].
 ///
-/// This gates on fall height alone. The reference also sends a mover with SAFE_FALL, SWIMMING or
+/// This gates on fall height alone. The reference also sends a mover with FALLING_SLOW, SWIMMING or
 /// FIXED_Z to the soft landing at every height, and a dead or ghost unit in the 13-70 yd band.
 fn fall_landing_vocals(
     mut landings: MessageReader<crate::creature_anim::HardLanding>,

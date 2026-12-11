@@ -3,6 +3,7 @@
 //! descriptor each frame; `PLAYER_ALIVE` fires on release and on a pre-release res,
 //! `PLAYER_UNGHOST` on ghost to alive.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -294,9 +295,9 @@ const PLAYER_FLAGS_OUT_OF_BOUNDS: u32 = 0x4000;
 const AURA_PREVENT_RESURRECTION: u32 = 314;
 
 /// `IsFalling`'s test (`0x61245b`): falling and not rooted.
-fn is_falling(move_flags: u32) -> bool {
+fn is_falling(move_flags: MoveFlags) -> bool {
     use crate::creature_anim::move_flags::{FALLING, ROOT};
-    move_flags & FALLING != 0 && move_flags & ROOT == 0
+    move_flags.intersects(FALLING) && !move_flags.intersects(ROOT)
 }
 
 /// Whether a live effect of the unit's auras is [`AURA_PREVENT_RESURRECTION`]: each aura's effect

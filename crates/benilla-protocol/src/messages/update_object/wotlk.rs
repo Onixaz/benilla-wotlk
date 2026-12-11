@@ -3,6 +3,7 @@
 //! The update types and the field mask are 1.12.1's; the block count has no has-transport byte
 //! after it, the movement block is its own, and the fields are stored at their 3.3.5a indices.
 
+use crate::messages::move_flags as mf;
 use std::io::{self, Read};
 
 use crate::messages::movement::read_movement_info_wotlk;
@@ -180,7 +181,7 @@ fn read_mover_update(r: &mut impl Read) -> io::Result<MovementBlock> {
     for slot in &mut speeds {
         *slot = read_f32_le(r)?;
     }
-    let spline = if info.flags & crate::messages::movement::MOVEMENT_FLAG_SPLINE_ENABLED != 0 {
+    let spline = if info.flags.contains(mf::SPLINE_ENABLED) {
         read_create_spline(r)?
     } else {
         None
@@ -255,14 +256,22 @@ fn read_create_spline(r: &mut impl Read) -> io::Result<Option<CreateSpline>> {
     }))
 }
 
-/// `GameObject::UpdatePackedRotation`'s inverse: `x` in the top 22 bits over `2^21`, `y` and `z`
-/// in 21 bits each over `2^20`, all signed and negated with `w`, so `w` is the non-negative root.
+/// A packed GameObject rotation as `0x982340` unpacks it: `x` from the top 22 bits over `2^21`,
+/// `y` and `z` from 21 bits each over `2^20`, each stored; `w` is `√(1 − n)` of their squared sum
+/// `n` (with `z` unstored), left 0 within `2^-20` of 1.
 fn unpack_rotation(packed: i64) -> [f32; 4] {
-    let x = (packed >> 42) as f32 / (1 << 21) as f32;
-    let y = ((packed << 22) >> 43) as f32 / (1 << 20) as f32;
-    let z = ((packed << 43) >> 43) as f32 / (1 << 20) as f32;
-    let w = (1.0 - (x * x + y * y + z * z)).max(0.0).sqrt();
-    [x, y, z, w]
+    let x_unit = f64::from(f32::from_bits(0x3500_0000));
+    let yz_unit = f64::from(f32::from_bits(0x3580_0000));
+    let x = (f64::from((packed >> 42) as i32) * x_unit) as f32;
+    let y = (f64::from(((packed << 22) >> 43) as i32) * yz_unit) as f32;
+    let z_wide = f64::from(((packed << 43) >> 43) as i32) * yz_unit;
+    let n = (f64::from(x) * f64::from(x) + f64::from(y) * f64::from(y)) + z_wide * z_wide;
+    let w = if (n - 1.0).abs() < yz_unit {
+        0.0
+    } else {
+        (1.0 - n).sqrt() as f32
+    };
+    [x, y, z_wide as f32, w]
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ pub mod column_grid;
 pub mod coords;
 pub mod materials;
 pub mod minimap_grid;
+pub mod movement;
 mod spatial_cache;
 pub mod trace;
 

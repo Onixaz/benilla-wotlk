@@ -265,7 +265,7 @@ pub enum ServerPacket {
     PlayerMove {
         guid: u64,
         opcode: u16,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         /// The second flags word, raw.
         flags2: u16,
         position: Vector3d,
@@ -1683,7 +1683,7 @@ pub enum ServerPacket {
     MoveSetSpeed {
         guid: u64,
         kind: SpeedKind,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         position: Vector3d,
         orientation: f32,
         /// Swim pitch (radians, +up), `0.0` unless swimming.
@@ -1699,7 +1699,7 @@ pub enum ServerPacket {
     /// `MSG_MOVE_SET_COLLISION_HGT`: another unit's collision height, with the speed relays' pose.
     MoveCollisionHeight {
         guid: u64,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         position: Vector3d,
         orientation: f32,
         pitch: f32,

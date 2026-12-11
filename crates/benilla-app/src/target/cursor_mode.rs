@@ -1111,6 +1111,7 @@ pub(super) fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::creature_anim::move_flags::MoveFlags;
     use benilla_protocol::messages::dialog_status;
 
     /// The skinning spell lookup (`0x53bce0`) and the click's player refusal (`0x7313c5`), for a
@@ -1394,9 +1395,9 @@ mod tests {
         let legs = |mount, lost, flags, cvars: AutoDismount| {
             player_attack_legs(&own(mount), lost, MountedGate::player(flags, Some(&cvars)))
         };
-        assert!(legs(0, false, 0, defaults));
+        assert!(legs(0, false, MoveFlags::empty(), defaults));
         assert!(
-            legs(27655, false, 0, defaults),
+            legs(27655, false, MoveFlags::empty(), defaults),
             "a grounded flyer auto-dismounts, so the sword stays"
         );
         assert!(
@@ -1415,13 +1416,13 @@ mod tests {
         assert!(!legs(
             27655,
             false,
-            0,
+            MoveFlags::empty(),
             AutoDismount {
                 ground: false,
                 flying: false
             }
         ));
-        assert!(!legs(0, true, 0, defaults));
+        assert!(!legs(0, true, MoveFlags::empty(), defaults));
     }
 
     #[test]

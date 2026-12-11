@@ -1,6 +1,7 @@
 //! Tests for the pure animation selection in [`super`].
 
 use super::*;
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::animation::graph::AnimationNodeIndex;
 
 fn moving_forward(speed: f32) -> MovementState {
@@ -48,7 +49,7 @@ fn walk_run_boundary_is_twice_walk_speed() {
     assert_eq!(gait_candidates(&moving_forward(5.1), 2.5, None, None)[0], 5);
 }
 
-/// The selector reads the speed, never `MOVEFLAG_WALK_MODE`: walk mode's speed, `min(walk, run)`,
+/// The selector reads the speed, never `MOVEFLAG_WALKING`: walk mode's speed, `min(walk, run)`,
 /// lands under the `2 × walkSpeed` Run boundary at any 1.12 speed set, so the speed cascade feeds
 /// the gait cascade here with no number in between.
 #[test]
@@ -63,7 +64,7 @@ fn the_walk_bit_reaches_the_clip_through_the_speed_and_nothing_else() {
         turn_rate: std::f32::consts::PI,
         ..Default::default()
     };
-    let gait = |flags: u32| {
+    let gait = |flags: MoveFlags| {
         let mv = MovementState {
             speed: crate::net::current_speed(&speeds, flags),
             flags,
@@ -72,10 +73,10 @@ fn the_walk_bit_reaches_the_clip_through_the_speed_and_nothing_else() {
         gait_candidates(&mv, speeds.walk, None, None)[0]
     };
     assert_eq!(gait(f::FORWARD), 5, "no walk bit: Run");
-    assert_eq!(gait(f::FORWARD | f::WALK_MODE), 4, "walk bit: Walk");
+    assert_eq!(gait(f::FORWARD | f::WALKING), 4, "walk bit: Walk");
     // Backward is WalkBackwards (13) either way: the walk bit changes only its speed and rate.
     assert_eq!(gait(f::BACKWARD), 13);
-    assert_eq!(gait(f::BACKWARD | f::WALK_MODE), 13);
+    assert_eq!(gait(f::BACKWARD | f::WALKING), 13);
     let mounted = benilla_protocol::MoveSpeeds {
         run: 11.2,
         ..speeds
@@ -167,12 +168,12 @@ fn swimming_back_forward_strafe_and_idle() {
     assert_eq!(gait_candidates(&fwd_back, 2.5, None, None), &[45, 41, 0]);
     let turn_moving = MovementState {
         speed: 4.0,
-        flags: move_flags::SWIMMING | move_flags::FORWARD | move_flags::TURN_LEFT,
+        flags: move_flags::SWIMMING | move_flags::FORWARD | move_flags::LEFT,
         ..Default::default()
     };
     assert_eq!(gait_candidates(&turn_moving, 2.5, None, None), &[41, 0]);
     let turn = MovementState {
-        flags: move_flags::SWIMMING | move_flags::TURN_LEFT,
+        flags: move_flags::SWIMMING | move_flags::LEFT,
         ..Default::default()
     };
     assert_eq!(gait_candidates(&turn, 2.5, None, None), &[41, 0]);
@@ -185,7 +186,7 @@ fn swimming_back_forward_strafe_and_idle() {
 
 #[test]
 fn airborne_splits_jump_fall_and_gait_freeze() {
-    // A jump arc plays the 37/38 bracket, a FALLINGFAR latch the Fall (40) loop, and a step-off
+    // A jump arc plays the 37/38 bracket, a FALLING_FAR latch the Fall (40) loop, and a step-off
     // fall before the latch no special: the gait holds through it.
     let s = MovementState {
         flags: move_flags::FORWARD | move_flags::FALLING,
@@ -229,13 +230,13 @@ fn jump_land_pick_is_the_0x602c60_rule() {
     // Stopped JumpEnd 39, forward or strafing JumpLandRun 187; backpedaling, walking or swimming no
     // clip, the gait taking over at touchdown.
     use move_flags::*;
-    assert_eq!(jump_land_pick(0), Some(39));
+    assert_eq!(jump_land_pick(MoveFlags::empty()), Some(39));
     assert_eq!(jump_land_pick(FORWARD), Some(187));
     assert_eq!(jump_land_pick(STRAFE_LEFT), Some(187));
     assert_eq!(jump_land_pick(FORWARD | STRAFE_RIGHT), Some(187));
     assert_eq!(jump_land_pick(BACKWARD), None);
     assert_eq!(jump_land_pick(BACKWARD | STRAFE_LEFT), None);
-    assert_eq!(jump_land_pick(FORWARD | WALK_MODE), None);
+    assert_eq!(jump_land_pick(FORWARD | WALKING), None);
     assert_eq!(jump_land_pick(SWIMMING), None);
     assert_eq!(jump_land_pick(FORWARD | SWIMMING), None);
     // Rooted, no clip: a root caught mid-air ends the fall there, and the reference sends no land
@@ -279,19 +280,19 @@ fn standstate_is_a_pose_special_only_while_still() {
 fn turn_in_place_shuffles_but_moving_turn_runs() {
     // Turning in place plays the shuffle (11, 12).
     let left = MovementState {
-        flags: move_flags::TURN_LEFT,
+        flags: move_flags::LEFT,
         ..Default::default()
     };
     assert_eq!(gait_candidates(&left, 2.5, None, None), &[11, 0]);
     let right = MovementState {
-        flags: move_flags::TURN_RIGHT,
+        flags: move_flags::RIGHT,
         ..Default::default()
     };
     assert_eq!(gait_candidates(&right, 2.5, None, None), &[12, 0]);
     // Turning while moving plays the gait.
     let move_turn = MovementState {
         speed: 3.0,
-        flags: move_flags::FORWARD | move_flags::TURN_LEFT,
+        flags: move_flags::FORWARD | move_flags::LEFT,
         ..Default::default()
     };
     assert_eq!(gait_candidates(&move_turn, 2.5, None, None), &[4, 0]);
@@ -549,7 +550,7 @@ fn a_set_state_outranks_the_idle_fallbacks_and_nothing_before_them() {
     // The turn shuffle, the Ready idle (a swimmer's is the swim idle), the ranged idle and the
     // chair loops all come first.
     let turning = MovementState {
-        flags: move_flags::TURN_LEFT,
+        flags: move_flags::LEFT,
         ..Default::default()
     };
     assert_eq!(claimed(&turning, None, None, Some(234)), [11, 0]);
@@ -565,7 +566,7 @@ fn a_set_state_outranks_the_idle_fallbacks_and_nothing_before_them() {
     assert_eq!(claimed(&chair, None, None, Some(234)), [102, 0]);
     // A turning swimmer is no shuffle (the fidget gate refuses `SWIMMING`) and no mover: the state.
     let swim_turning = MovementState {
-        flags: move_flags::SWIMMING | move_flags::TURN_LEFT,
+        flags: move_flags::SWIMMING | move_flags::LEFT,
         ..Default::default()
     };
     assert_eq!(claimed(&swim_turning, None, None, Some(234)), [234, STAND]);
@@ -597,8 +598,8 @@ fn the_state_resolver_claims_a_row_even_when_its_anim_is_stand() {
 use OneShotRoute::{FullBody, Masked};
 
 /// [`route_oneshot`] for an id that is its own BehaviorID, on a unit doing nothing else.
-fn route(id: u16, flags: u32, stand_state: u8) -> OneShotRoute {
-    let falling = flags & move_flags::FALLING != 0;
+fn route(id: u16, flags: MoveFlags, stand_state: u8) -> OneShotRoute {
+    let falling = flags.intersects(move_flags::FALLING);
     let state = SplitState {
         flags,
         stand_state,
@@ -610,7 +611,7 @@ fn route(id: u16, flags: u32, stand_state: u8) -> OneShotRoute {
 
 #[test]
 fn route_row1_standing_swing_is_full_body() {
-    assert_eq!(route(17, 0, 0), FullBody);
+    assert_eq!(route(17, MoveFlags::empty(), 0), FullBody);
 }
 
 #[test]
@@ -621,8 +622,8 @@ fn route_row2_running_swing_is_masked() {
     for f in [
         move_flags::BACKWARD,
         move_flags::STRAFE_LEFT,
-        move_flags::TURN_LEFT,
-        move_flags::TURN_RIGHT,
+        move_flags::LEFT,
+        move_flags::RIGHT,
         move_flags::SWIMMING,
     ] {
         assert_eq!(route(17, f, 0), Masked, "flag {f:#x}");
@@ -645,33 +646,33 @@ fn route_row3_midair_swing_is_masked() {
 
 #[test]
 fn route_row4_seated_emote_is_masked() {
-    assert_eq!(route(80, 0, 1), Masked);
-    assert_eq!(route(70, 0, 1), Masked); // EmoteLaugh family
+    assert_eq!(route(80, MoveFlags::empty(), 1), Masked);
+    assert_eq!(route(70, MoveFlags::empty(), 1), Masked); // EmoteLaugh family
 }
 
 #[test]
 fn route_row5_standing_clap_and_bow_are_full_body() {
     // 66 and 80 are not COMBAT: `esi` 0, bone 0; their waist-up look is authored, not routed.
-    assert_eq!(route(80, 0, 0), FullBody);
-    assert_eq!(route(66, 0, 0), FullBody);
+    assert_eq!(route(80, MoveFlags::empty(), 0), FullBody);
+    assert_eq!(route(66, MoveFlags::empty(), 0), FullBody);
 }
 
 #[test]
 fn route_row6_standing_cheer_is_full_body() {
     // Routed as row 5; cheer's legs are authored large.
-    assert_eq!(route(68, 0, 0), FullBody);
+    assert_eq!(route(68, MoveFlags::empty(), 0), FullBody);
 }
 
 #[test]
 fn route_row7_seated_cheer_is_masked() {
     // Row 6's clip seated: `esi` 1, and the overlay never reaches the legs, which stay seated.
-    assert_eq!(route(68, 0, 1), Masked);
+    assert_eq!(route(68, MoveFlags::empty(), 1), Masked);
 }
 
 #[test]
 fn route_land_row8_picks_land_clip_from_touchdown_input() {
     // Row 8 is `drive_animations`'s `Mode::Land`; its ids are the pick.
-    assert_eq!(jump_land_pick(0), Some(39));
+    assert_eq!(jump_land_pick(MoveFlags::empty()), Some(39));
     assert_eq!(jump_land_pick(move_flags::FORWARD), Some(187));
     assert_eq!(jump_land_pick(move_flags::BACKWARD), None);
     // `Mode::Land` re-picks on any flag change.
@@ -721,7 +722,11 @@ fn route_classifier_memberships_are_the_decoded_bytes() {
     }
     // Forced-full-body carve-outs never mask, even seated.
     for id in [1, 6, 131, 132, 466, 467, 468, 472, 57, 58, 118] {
-        assert_eq!(route(id, 0, 1), FullBody, "forced full-body {id}");
+        assert_eq!(
+            route(id, MoveFlags::empty(), 1),
+            FullBody,
+            "forced full-body {id}"
+        );
     }
 }
 
@@ -774,7 +779,7 @@ fn a_tier_variant_routes_as_its_base_id() {
 fn the_split_test_follows_each_arm() {
     let swing = |state: SplitState| route_oneshot(17, 17, &state);
     let turning = SplitState {
-        flags: move_flags::TURN_LEFT,
+        flags: move_flags::LEFT,
         ..default()
     };
     assert_eq!(swing(turning), Masked, "turning idle: the upper arm");
@@ -793,13 +798,13 @@ fn the_split_test_follows_each_arm() {
             ..turning
         },
         SplitState {
-            flags: 0,
+            flags: MoveFlags::empty(),
             turn_latch: true,
             attacking: true,
             ..default()
         },
         SplitState {
-            flags: move_flags::FORWARD | move_flags::TURN_LEFT,
+            flags: move_flags::FORWARD | move_flags::LEFT,
             attacking: true,
             ..default()
         },
@@ -807,7 +812,7 @@ fn the_split_test_follows_each_arm() {
         assert_eq!(swing(state), FullBody);
     }
     let strafing = SplitState {
-        flags: move_flags::TURN_LEFT | move_flags::STRAFE_LEFT,
+        flags: move_flags::LEFT | move_flags::STRAFE_LEFT,
         attacking: true,
         ..default()
     };
@@ -834,8 +839,8 @@ fn the_split_test_follows_each_arm() {
     assert_eq!(route_oneshot(126, 126, &moving_channel), FullBody);
     // A landing never splits, and fishing only standing or seated.
     assert_eq!(route_oneshot(39, 39, &moving_cast), FullBody);
-    assert_eq!(route(133, 0, 1), Masked);
-    assert_eq!(route(133, 0, 8), FullBody);
+    assert_eq!(route(133, MoveFlags::empty(), 1), Masked);
+    assert_eq!(route(133, MoveFlags::empty(), 8), FullBody);
 }
 
 /// The ids the old sets lacked: a split CustomSpell plays on the key bone.
@@ -843,7 +848,7 @@ fn the_split_test_follows_each_arm() {
 fn the_custom_spell_rows_split_on_a_moving_unit() {
     for id in (153..=156).chain(213..=222).chain([225]) {
         assert_eq!(route(id, move_flags::FORWARD, 0), Masked, "{id}");
-        assert_eq!(route(id, 0, 0), FullBody, "{id}, standing");
+        assert_eq!(route(id, MoveFlags::empty(), 0), FullBody, "{id}, standing");
         assert!(route_mounted(id).rider_upper, "{id}");
     }
 }
@@ -853,7 +858,7 @@ fn the_custom_spell_rows_split_on_a_moving_unit() {
 fn emote_work_takes_the_key_bone_afloat() {
     assert_eq!(route(62, move_flags::SWIMMING, 0), Masked);
     assert_eq!(route(62, move_flags::FLYING, 0), Masked);
-    assert_eq!(route(62, 0, 0), FullBody);
+    assert_eq!(route(62, MoveFlags::empty(), 0), FullBody);
 }
 
 #[test]
@@ -874,16 +879,16 @@ fn mounted_routing_sends_each_id_where_the_bytes_do() {
 
 #[test]
 fn standing_eat_is_masked_whatever_the_state() {
-    assert_eq!(route(61, 0, 0), Masked);
+    assert_eq!(route(61, MoveFlags::empty(), 0), Masked);
     assert_eq!(route(61, move_flags::FORWARD, 0), Masked);
-    assert_eq!(route(61, 0, 1), Masked);
+    assert_eq!(route(61, MoveFlags::empty(), 1), Masked);
 }
 
 #[test]
 fn whirlwind_and_birth_play_full_body_while_moving() {
     for id in [126, 127] {
         assert_eq!(route(id, move_flags::FORWARD, 0), FullBody, "{id}");
-        assert_eq!(route(id, 0, 1), FullBody, "{id}");
+        assert_eq!(route(id, MoveFlags::empty(), 1), FullBody, "{id}");
     }
 }
 
@@ -921,7 +926,7 @@ fn strafe_body_offset_matches_the_client_sign_fold() {
     assert_eq!(strafe_body_offset(STRAFE_RIGHT | BACKWARD), FRAC_PI_4);
     // Not strafing (or both strafe keys cancelling): no offset.
     assert_eq!(strafe_body_offset(FORWARD), 0.0);
-    assert_eq!(strafe_body_offset(0), 0.0);
+    assert_eq!(strafe_body_offset(MoveFlags::empty()), 0.0);
     assert_eq!(strafe_body_offset(STRAFE_LEFT | STRAFE_RIGHT), 0.0);
 }
 
@@ -951,7 +956,7 @@ fn strafe_flip_always_swings_around_the_front() {
 #[test]
 fn the_active_movers_swim_pitch_takes_the_climb_law() {
     use std::f32::consts::FRAC_PI_4;
-    let settle = |flags: u32, pitch: f32| {
+    let settle = |flags: MoveFlags, pitch: f32| {
         (0..240).fold(0.0, |p, _| ease_swim_pitch(p, flags, pitch, 1.0 / 60.0))
     };
     let fly = move_flags::FLYING;
@@ -986,7 +991,7 @@ fn the_active_movers_swim_pitch_eases_on_the_reference_clock() {
     );
     // Stopped it eases level; out of swim and flight it is level at once.
     assert!(ease_swim_pitch(0.5, move_flags::FLYING, 0.0, 0.016) > 0.0);
-    assert_eq!(ease_swim_pitch(0.5, 0, 0.0, 0.016), 0.0);
+    assert_eq!(ease_swim_pitch(0.5, MoveFlags::empty(), 0.0, 0.016), 0.0);
 }
 
 #[test]
@@ -995,7 +1000,7 @@ fn the_active_movers_fly_roll_eases_from_turn_rate() {
     let fly = move_flags::FLYING;
     let forward = fly | move_flags::FORWARD;
     let dt = 1.0 / 60.0;
-    let step = |flags: u32, delta: f32| ease_swim_roll(0.0, flags, delta, dt, false);
+    let step = |flags: MoveFlags, delta: f32| ease_swim_roll(0.0, flags, delta, dt, false);
     let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-5, "{a} vs {b}");
     // facingDelta / elapsed * −0.15, then * elapsed * π/2.
     let target = 0.1 / dt * -0.15;
@@ -1005,7 +1010,7 @@ fn the_active_movers_fly_roll_eases_from_turn_rate() {
         step(forward | move_flags::SWIMMING, 0.1),
     );
     assert_eq!(step(move_flags::SWIMMING | move_flags::FORWARD, 0.1), 0.0);
-    assert_eq!(ease_swim_roll(0.4, 0, 0.1, dt, false), 0.0);
+    assert_eq!(ease_swim_roll(0.4, MoveFlags::empty(), 0.1, dt, false), 0.0);
     // With forward released, a bank still out eases at ×4.
     close(
         ease_swim_roll(0.3, fly, 0.1, dt, false),
@@ -1103,21 +1108,21 @@ fn wound_route_full_body_on_ready_stance_or_stationary_standwound() {
     use move_flags::*;
     // Any id over a ready stance (25-29), whatever the move flags: the client tests bone 0's
     // armed record alone.
-    assert!(wound_full_body(9, 26, 0, false));
+    assert!(wound_full_body(9, 26, MoveFlags::empty(), false));
     assert!(wound_full_body(10, 29, FORWARD, false));
     // StandWound stationary: the client's mask has no turn bits, so turning in place still routes
     // full-body.
-    assert!(wound_full_body(8, 0, 0, false));
-    assert!(wound_full_body(8, 0, TURN_LEFT, false));
+    assert!(wound_full_body(8, 0, MoveFlags::empty(), false));
+    assert!(wound_full_body(8, 0, LEFT, false));
     assert!(!wound_full_body(8, 0, FORWARD, false));
     assert!(!wound_full_body(8, 0, FALLING, false));
     assert!(!wound_full_body(8, 0, SWIMMING, false));
     // Masked otherwise: mid-swing (the base is the swing), moving, or over a non-ready base.
-    assert!(!wound_full_body(9, 17, 0, false));
+    assert!(!wound_full_body(9, 17, MoveFlags::empty(), false));
     assert!(!wound_full_body(9, 5, FORWARD, false));
-    assert!(!wound_full_body(9, 0, 0, false));
+    assert!(!wound_full_body(9, 0, MoveFlags::empty(), false));
     // Mounted masks StandWound (the `[unit+0xdc] == 0` clause): a flinch never replaces the seat.
-    assert!(!wound_full_body(8, 0, 0, true));
+    assert!(!wound_full_body(8, 0, MoveFlags::empty(), true));
 }
 
 #[test]
@@ -1180,7 +1185,7 @@ fn a_flyer_strokes_and_idles_as_a_swimmer() {
         BaseCands::Fixed(&[41, 0])
     ));
     let turning = MovementState {
-        flags: move_flags::FLYING | move_flags::TURN_LEFT,
+        flags: move_flags::FLYING | move_flags::LEFT,
         ..hovering
     };
     assert!(matches!(
@@ -1276,7 +1281,7 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
     assert!(!unify(Some(&m), None, None, false, None).flying);
     // Spline leg (a remote taxi): flying, FORWARD and a speed.
     let v = unify(None, None, Some(&spline(false)), false, None);
-    assert!(v.flying && v.flags & move_flags::FORWARD != 0 && v.speed > 0.0);
+    assert!(v.flying && v.flags.intersects(move_flags::FORWARD) && v.speed > 0.0);
 }
 
 /// A parabolic spline in flight falls: a knockback (fixed facing) in Fall, a jump launching up;
@@ -1310,7 +1315,7 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
     assert!(v.vertical_speed > 0.0);
     assert_eq!(current_special(&v, true), Some(Special::Jump));
     let v = unify(None, None, Some(&arc(1.5, true)), false, None);
-    assert_eq!(v.flags, 0);
+    assert!(v.flags.is_empty());
     assert_eq!(jump_land_pick(v.flags), Some(39));
 }
 
@@ -1335,9 +1340,9 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
         run_mode: true,
         cycle: None,
     };
-    let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALK_MODE);
+    let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALKING);
     let v = unify(None, None, Some(&fall(0.5)), false, Some(&word));
-    assert_eq!(v.flags, move_flags::FALLING | move_flags::WALK_MODE);
+    assert_eq!(v.flags, move_flags::FALLING | move_flags::WALKING);
     assert!(v.vertical_speed < -9.0, "{}", v.vertical_speed);
     assert_eq!(
         choose_death_pose(v.flags, None, true, None),
@@ -1345,7 +1350,7 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
     );
     // 1.5 s in it has fallen 21.7 yd: on the floor, still and no longer falling.
     let v = unify(None, None, Some(&fall(1.5)), false, None);
-    assert_eq!(v.flags, 0);
+    assert!(v.flags.is_empty());
     assert_eq!(v.vertical_speed, 0.0);
     assert_eq!(choose_death_pose(v.flags, None, true, None), Some(472));
 }
@@ -1371,7 +1376,7 @@ fn special_attacks_follow_the_held_weapon() {
     assert_eq!(special_anim(16, None, None), 16, "only 57 and 58 remap");
 }
 
-/// Server-granted modes are bits of the movement block's `+0x40` word the selector tests, and the
+/// Server-granted modes are bits of the movement block's `+0x44` word the selector tests, and the
 /// reference re-selects when a grant lands. Our own mover is exempt: its modes are the ack'd
 /// family's, already in its `MovementState`.
 #[test]
@@ -1380,7 +1385,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
     use std::time::{Duration, Instant};
 
     let rooted = UnitMoveModes(move_flags::ROOT);
-    let walking = UnitMoveModes(move_flags::WALK_MODE);
+    let walking = UnitMoveModes(move_flags::WALKING);
 
     // Creature leg: a standing NPC the server rooted.
     let v = unify(None, None, None, false, Some(&rooted));
@@ -1405,7 +1410,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
     let v = unify(None, None, Some(&spline), false, Some(&walking));
     assert_eq!(
         v.flags,
-        move_flags::WALK_MODE | move_flags::FORWARD,
+        move_flags::WALKING | move_flags::FORWARD,
         "the walk grant does not displace the spline's own travel bit"
     );
 
@@ -1425,7 +1430,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         last_apply_pos: [0.0; 3],
     };
     let v = unify(None, Some(&rm), None, false, Some(&walking));
-    assert_eq!(v.flags, move_flags::FORWARD | move_flags::WALK_MODE);
+    assert_eq!(v.flags, move_flags::FORWARD | move_flags::WALKING);
 
     // Self leg: untouched.
     let m = moving_forward(32.0);
@@ -1470,7 +1475,7 @@ fn the_prowl_creeps_at_every_speed() {
 /// Swim, fly and backward precede the stealth branch in the cascade, so each wins while stealthed.
 #[test]
 fn swim_fly_and_backpedal_all_outrank_the_prowl() {
-    let stealthed = |flags: u32, flying: bool| MovementState {
+    let stealthed = |flags: MoveFlags, flying: bool| MovementState {
         speed: 5.0,
         flags,
         stealthed: true,
@@ -1520,7 +1525,7 @@ fn the_prowl_idle_is_the_lowest_priority_stand() {
     };
     assert_eq!(gait_candidates(&chair, 2.5, None, None), &[102, 0]);
     let turning = MovementState {
-        flags: move_flags::TURN_LEFT,
+        flags: move_flags::LEFT,
         ..idle
     };
     assert_eq!(gait_candidates(&turning, 2.5, None, None), &[11, 0]);
@@ -1554,12 +1559,12 @@ fn a_hovering_body_idles_in_hover() {
             .to_vec()
     };
     assert_eq!(
-        idle(st(move_flags::LEVITATING, false, false)),
+        idle(st(move_flags::DISABLE_GRAVITY, false, false)),
         [HOVER, STAND]
     );
     assert_eq!(idle(st(move_flags::HOVER, false, false)), [HOVER, STAND]);
     // A flying spline claims the base ahead of the idles; its hover test reads the bit alone.
-    assert!(!hovering(&st(move_flags::LEVITATING, true, false)));
+    assert!(!hovering(&st(move_flags::DISABLE_GRAVITY, true, false)));
     assert!(hovering(&st(move_flags::HOVER, true, false)));
     assert_eq!(
         idle(st(move_flags::HOVER, false, true)),
@@ -1569,7 +1574,7 @@ fn a_hovering_body_idles_in_hover() {
         idle(st(move_flags::HOVER | move_flags::SWIMMING, false, false)),
         [41, 0]
     );
-    assert_eq!(idle(st(0, false, false)), [STAND]);
+    assert_eq!(idle(st(MoveFlags::empty(), false, false)), [STAND]);
 }
 
 /// `0x71dcc0`: the cast and ranged-attack behaviors hold missiles; a fly-tier row counts by its
@@ -1668,8 +1673,14 @@ fn the_dead_pose_follows_the_model_and_the_movement() {
     let fall = move_flags::FALLING;
     let far = fall | move_flags::FALLING_FAR;
     assert_eq!(choose_death_pose(fall, None, true, cat), Some(DEATH_START));
-    assert_eq!(choose_death_pose(0, Some(1), true, cat), Some(472));
-    assert_eq!(choose_death_pose(0, None, false, cat), Some(6));
+    assert_eq!(
+        choose_death_pose(MoveFlags::empty(), Some(1), true, cat),
+        Some(472)
+    );
+    assert_eq!(
+        choose_death_pose(MoveFlags::empty(), None, false, cat),
+        Some(6)
+    );
     assert_eq!(
         choose_death_pose(move_flags::SWIMMING, Some(6), false, cat),
         Some(132)
@@ -1677,7 +1688,7 @@ fn the_dead_pose_follows_the_model_and_the_movement() {
     assert_eq!(choose_death_pose(far, None, false, cat), None, "a far fall");
     assert_eq!(choose_death_pose(fall, None, false, cat), Some(6));
     assert_eq!(
-        choose_death_pose(0, Some(131), false, cat),
+        choose_death_pose(MoveFlags::empty(), Some(131), false, cat),
         None,
         "Drown plays"
     );
@@ -1696,7 +1707,7 @@ fn a_seated_passengers_swing_stays_on_the_torso() {
     };
     assert_eq!(route_oneshot(17, 17, &seated), Masked, "a standing swing");
     let fighting_turn = SplitState {
-        flags: move_flags::TURN_LEFT,
+        flags: move_flags::LEFT,
         attacking: true,
         ..seated
     };

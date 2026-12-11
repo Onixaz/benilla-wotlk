@@ -373,6 +373,7 @@ const CENSUS: &[(&str, &str)] = &[
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
     ("benilla_app::area_trigger::", "World/Stream"),
+    ("benilla_app::facet_objects::", "World/Stream"),
     ("benilla_app::entities::scope_entity_art", "World/Stream"),
     ("benilla_app::player::world_focus::", "World/Stream"),
     ("benilla_app::sound::vocal::", "World/Stream"),

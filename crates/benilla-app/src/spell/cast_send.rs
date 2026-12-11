@@ -2081,7 +2081,7 @@ mod tests {
             main_hand_item: None,
             self_auras: None,
             target_auras: None,
-            self_move_flags: 0,
+            self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
             auto_dismount: true,
             auto_stand: true,
             auto_unshift: true,

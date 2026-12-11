@@ -119,7 +119,7 @@ fn footstep_sounds(
         let Ok((store, movement)) = root_state.get(root) else {
             continue;
         };
-        if movement.is_some_and(|m| m.flags & move_flags::HOVER != 0) {
+        if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
             continue;
         }
         if store.is_some_and(|s| s.0.unit_is_stealthed() || s.0.player_is_ghost()) {

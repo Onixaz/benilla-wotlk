@@ -2600,7 +2600,7 @@ fn a_feed_fired_event_reads_the_world_through_the_lent_view() {
 /// (`0x6d1fc0`, both positions) and `ResurrectHasTimer`'s arena test (`0x515a00`, `[0xbea570]`).
 #[test]
 fn the_death_verbs_read_the_world_between_frames() {
-    use crate::creature_anim::move_flags::{FALLING, ROOT};
+    use crate::creature_anim::move_flags::{MoveFlags, FALLING, ROOT};
     use benilla_protocol::messages::{BattlefieldActive, BattlefieldStatus};
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
@@ -2614,7 +2614,7 @@ fn the_death_verbs_read_the_world_between_frames() {
     };
     let read = |rig: &mut Rig, verb: &str| rig.live_now().verbs[verb].clone();
 
-    let fall = |rig: &mut Rig, flags: u32| {
+    let fall = |rig: &mut Rig, flags: MoveFlags| {
         rig.app
             .world_mut()
             .resource_mut::<crate::player::Player>()
@@ -2624,7 +2624,7 @@ fn the_death_verbs_read_the_world_between_frames() {
     assert_eq!(read(&mut rig, "falling"), "1", "the fall reads at once");
     fall(&mut rig, FALLING | ROOT);
     assert_eq!(read(&mut rig, "falling"), "nil", "a rooted fall is no fall");
-    fall(&mut rig, 0);
+    fall(&mut rig, MoveFlags::empty());
 
     assert_eq!(read(&mut rig, "soulstone"), "nil");
     let entity = me(&mut rig);

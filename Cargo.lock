@@ -512,6 +512,7 @@ dependencies = [
  "benilla-assets",
  "benilla-cinematics",
  "benilla-formats",
+ "benilla-movement",
  "benilla-protocol",
  "benilla-srp",
  "benilla-ui",
@@ -559,6 +560,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "benilla-formats",
+ "benilla-movement",
+ "benilla-wmo",
  "bevy",
  "image",
  "serde",
@@ -618,6 +621,10 @@ version = "0.1.0"
 dependencies = [
  "benilla-bytes",
 ]
+
+[[package]]
+name = "benilla-movement"
+version = "0.1.0"
 
 [[package]]
 name = "benilla-mpq"
@@ -694,8 +701,10 @@ name = "benilla-world"
 version = "0.1.0"
 dependencies = [
  "avian3d",
+ "benilla-adt",
  "benilla-assets",
  "benilla-formats",
+ "benilla-movement",
  "benilla-wmo",
  "bevy",
  "bytemuck",

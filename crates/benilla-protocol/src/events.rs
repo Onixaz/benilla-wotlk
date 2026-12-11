@@ -281,7 +281,7 @@ pub enum SessionEvent {
         guid: u64,
         position: [f32; 3],
         orientation: f32,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         /// Swim pitch in radians, up positive, `0.0` unless `MOVEFLAG_SWIMMING`; the reference's
         /// swim velocity basis includes it.
         pitch: f32,

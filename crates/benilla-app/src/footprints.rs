@@ -177,7 +177,7 @@ fn spawn_footprints(
             Ok(r) => r,
             Err(_) => continue,
         };
-        if movement.is_some_and(|m| m.flags & move_flags::HOVER != 0) {
+        if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
             continue;
         }
         if let Some(store) = store {

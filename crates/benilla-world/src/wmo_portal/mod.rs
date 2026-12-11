@@ -206,6 +206,11 @@ impl WmoPortalInstance {
     }
 }
 
+/// A WMO placement's MODF unique id, on its [`WmoPortalInstance`] entity: the key the facet map
+/// holds the placement by.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WmoPlacementId(pub u32);
+
 /// One WMO room: a placement's instance entity and an absolute group index in it, the client's
 /// containing placed map object for the camera, with the group its containing-group set carries. It
 /// is also the liquid query's scope key: a liquid footprint has no floor, so an unowned pool would
@@ -1674,6 +1679,8 @@ mod tests {
             group_footprint_grids: Vec::new(),
             group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
+            group_doodad_refs: Vec::new(),
+            movement: None,
             doodad_base: Default::default(),
             doodad_owner: Default::default(),
             doodad_groups: Default::default(),

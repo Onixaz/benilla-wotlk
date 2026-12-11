@@ -80,6 +80,8 @@ pub struct GlobalWmo {
     pub doodad_set: u16,
     /// MODF name-set index, the placement's `WMOAreaTable.NameSetID` variant.
     pub name_set: u16,
+    /// MODF flags.
+    pub flags: u16,
 }
 
 /// A parsed WDT: the 64×64 tile-existence grid, plus the global WMO on a WMO-only map.
@@ -222,6 +224,7 @@ impl<R: Read + Seek> WdtReader<R> {
                 rotation: [f32_at(&e, 20), f32_at(&e, 24), f32_at(&e, 28)],
                 // 0x20..0x38 is the bounding box. `uniqueId` at +4 is unread: the reference
                 // overwrites it from its own counter.
+                flags: u16_at(&e, 56),
                 doodad_set: u16_at(&e, 58),
                 name_set: u16_at(&e, 60),
             }),

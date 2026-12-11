@@ -201,7 +201,7 @@ pub(super) fn step(
         player.vel_y = 0.0;
     } else if !player.airborne_prev {
         // A step-off: the zero-speed fall start launches at exactly 0, which the wire tail sends
-        // and the FALLINGFAR legs split on; the nibble seeds from the keys.
+        // and the FALLING_FAR legs split on; the nibble seeds from the keys.
         player.launch_vz = 0.0;
         player.arc_dirs_set = moving;
     }

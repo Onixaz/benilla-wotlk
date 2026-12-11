@@ -12,6 +12,7 @@
 //! verb's request is sent inside its call ([`run_request`]); the mover's events fire from the
 //! mover setter (`control`), a seat's from the passenger's frame update (`passenger`).
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -772,7 +773,7 @@ fn request_step(
                     let rec = v.and_then(|v| tables.vehicle(v.id));
                     let unit_pose = aim::MoverPose {
                         guid: unit,
-                        flags: motion.as_deref().map_or(0, |m| m.flags),
+                        flags: motion.as_deref().map_or(MoveFlags::empty(), |m| m.flags),
                         flags2: f.map_or(0, |f| f.0),
                         pos: benilla_assets::coords::bevy_to_wow(tf.translation),
                         orientation: tf

@@ -355,7 +355,7 @@ pub(super) fn holds_own_clip(
 }
 
 /// Enters Special `sp`, returning the mode to adopt. Fall has no enter: the client loops Fall(40)
-/// from the tick FALLINGFAR latches.
+/// from the tick FALLING_FAR latches.
 pub(super) fn enter_special(
     lock: &mut BaseAnimLock,
     sp: Special,
@@ -408,7 +408,7 @@ pub(super) fn leave_special(
     special: Option<Special>,
     moving: bool,
     relaxed: bool,
-    flags: u32,
+    flags: select::move_flags::MoveFlags,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     anims: &ModelAnimations,

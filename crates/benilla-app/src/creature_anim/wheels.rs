@@ -3,6 +3,7 @@
 //! frame by the distance driven plus, for a wheel off the centre line, its share of the turn, over
 //! the wheel's height.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use super::select::unify;
@@ -67,23 +68,23 @@ fn elapsed_secs(now_ms: u64, last_ms: u64) -> f32 {
 /// them back, at the current speed; a turn key adds the turn rate (left negative), and the smoothed
 /// facing's velocity (positive turning left) is taken off.
 fn drive_inputs(
-    flags: u32,
+    flags: MoveFlags,
     speed: f32,
     turn_rate: f32,
     facing_velocity: f32,
     elapsed: f32,
 ) -> (f32, f32) {
     use move_flags as f;
-    let distance = if flags & (f::FORWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0 {
+    let distance = if flags.intersects(f::FORWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT) {
         speed * elapsed
-    } else if flags & f::BACKWARD != 0 {
+    } else if flags.intersects(f::BACKWARD) {
         -(speed * elapsed)
     } else {
         0.0
     };
-    let turn = if flags & f::TURN_LEFT != 0 {
+    let turn = if flags.intersects(f::LEFT) {
         (-turn_rate - facing_velocity) * elapsed
-    } else if flags & f::TURN_RIGHT != 0 {
+    } else if flags.intersects(f::RIGHT) {
         (turn_rate - facing_velocity) * elapsed
     } else {
         -(elapsed * facing_velocity)
@@ -93,8 +94,8 @@ fn drive_inputs(
 
 /// Whether the spin holds its angle this step: on a flying spline, or swimming or flying (the
 /// reference's `0x2200000`).
-fn holds(flags: u32, flying_spline: bool) -> bool {
-    flying_spline || flags & (move_flags::SWIMMING | move_flags::FLYING) != 0
+fn holds(flags: MoveFlags, flying_spline: bool) -> bool {
+    flying_spline || flags.intersects(move_flags::SWIMMING | move_flags::FLYING)
 }
 
 /// A wheel's angle after one step, `angle + (left · turn + distance) / up` with the pivot at the
@@ -249,7 +250,7 @@ mod tests {
             assert_eq!(drive_inputs(flags, 8.0, PI, 0.0, 0.5).0, 4.0, "{flags:#x}");
         }
         assert_eq!(drive_inputs(f::BACKWARD, 4.5, PI, 0.0, 0.5).0, -2.25);
-        assert_eq!(drive_inputs(0, 8.0, PI, 0.0, 0.5).0, 0.0);
+        assert_eq!(drive_inputs(MoveFlags::empty(), 8.0, PI, 0.0, 0.5).0, 0.0);
     }
 
     /// A left turn is negative and a right one positive, each less the facing velocity; with no
@@ -257,11 +258,11 @@ mod tests {
     #[test]
     fn a_left_turn_is_negative_and_the_facing_velocity_is_taken_off() {
         use move_flags as f;
-        assert_eq!(drive_inputs(f::TURN_LEFT, 0.0, 2.0, 0.0, 0.5).1, -1.0);
-        assert_eq!(drive_inputs(f::TURN_RIGHT, 0.0, 2.0, 0.0, 0.5).1, 1.0);
-        assert_eq!(drive_inputs(f::TURN_LEFT, 0.0, 2.0, 1.0, 0.5).1, -1.5);
-        assert_eq!(drive_inputs(f::TURN_RIGHT, 0.0, 2.0, 1.0, 0.5).1, 0.5);
-        assert_eq!(drive_inputs(0, 0.0, 2.0, 1.0, 0.5).1, -0.5);
+        assert_eq!(drive_inputs(f::LEFT, 0.0, 2.0, 0.0, 0.5).1, -1.0);
+        assert_eq!(drive_inputs(f::RIGHT, 0.0, 2.0, 0.0, 0.5).1, 1.0);
+        assert_eq!(drive_inputs(f::LEFT, 0.0, 2.0, 1.0, 0.5).1, -1.5);
+        assert_eq!(drive_inputs(f::RIGHT, 0.0, 2.0, 1.0, 0.5).1, 0.5);
+        assert_eq!(drive_inputs(MoveFlags::empty(), 0.0, 2.0, 1.0, 0.5).1, -0.5);
     }
 
     /// The angle steps by `(left · turn + distance) / up` at the world scale: the Demolisher's front
@@ -303,7 +304,7 @@ mod tests {
     #[test]
     fn a_flying_spline_or_the_swim_and_fly_flags_hold_the_angle() {
         use move_flags as f;
-        assert!(holds(0, true));
+        assert!(holds(MoveFlags::empty(), true));
         assert!(holds(f::SWIMMING, false));
         assert!(holds(f::FLYING | f::FORWARD, false));
         assert!(!holds(f::FORWARD | f::CAN_FLY, false));

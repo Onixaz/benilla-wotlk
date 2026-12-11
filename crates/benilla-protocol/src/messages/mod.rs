@@ -38,6 +38,7 @@ mod loot;
 mod mail;
 mod mirror_timer;
 mod monster_move;
+pub mod move_flags;
 mod movement;
 mod notices;
 pub mod opcode;
@@ -257,10 +258,10 @@ pub use mirror_timer::{
     read_pause_mirror_timer, read_start_mirror_timer, read_stop_mirror_timer, MirrorTimerKind,
     MirrorTimerStart,
 };
+pub use move_flags::MoveFlags;
 pub use movement::{
     JumpInfo, MoveMode, MovementInfo, RelayVerb, SpeedKind, SplineMode, TransportPose,
-    CLASSIC_ASCENDING, CLASSIC_CAN_FLY, CLASSIC_DESCENDING, CLASSIC_DISABLE_GRAVITY,
-    CLASSIC_FLYING, CLASSIC_PENDING_ROOT, FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY,
+    FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY,
 };
 pub use notices::{
     accept_level_grant, realm_split, DanceRecord, InebriationThreshold, OverrideLight, RWhois,

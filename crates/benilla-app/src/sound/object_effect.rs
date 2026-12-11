@@ -29,6 +29,7 @@
 //!
 //! GameObject packages (a transport's states 2-5, a door's 71-74) are not built.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
@@ -190,13 +191,18 @@ struct UnitEffects {
     /// The state each animation slot last entered (mount, base, overlay).
     slot_states: [u32; 3],
     /// The movement flags and animation ids last fed, so a feed runs on a change.
-    fed_flags: u32,
+    fed_flags: MoveFlags,
     fed_anims: [Option<u16>; 3],
 }
 
 impl UnitEffects {
     /// Start on `package` in states 1 and 38, then take the movement flags (`0x6f7420`, `0x725df0`).
-    fn start(cat: &ObjectEffectCatalog, package: u32, flags: u32, cues: &mut Vec<Cue>) -> Self {
+    fn start(
+        cat: &ObjectEffectCatalog,
+        package: u32,
+        flags: MoveFlags,
+        cues: &mut Vec<Cue>,
+    ) -> Self {
         let mut m = Self {
             package,
             states: 0,
@@ -296,16 +302,16 @@ impl UnitEffects {
 
     /// The movement feed (`0x721300`): the moving, climbing, turning and flying states from the
     /// flags, then the exits of those they no longer hold.
-    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: u32, cues: &mut Vec<Cue>) {
+    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: MoveFlags, cues: &mut Vec<Cue>) {
         use move_flags as f;
-        let moving = flags & (f::FORWARD | f::BACKWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
-        let turning = flags & (f::TURN_LEFT | f::TURN_RIGHT) != 0;
-        let flying = flags & f::FLYING != 0;
-        let strafing = flags & (f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
+        let moving = flags.intersects(f::FORWARD | f::BACKWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT);
+        let turning = flags.intersects(f::LEFT | f::RIGHT);
+        let flying = flags.intersects(f::FLYING);
+        let strafing = flags.intersects(f::STRAFE_LEFT | f::STRAFE_RIGHT);
         self.enter(cat, if moving { state::MOVING } else { state::STILL }, cues);
-        if flags & f::ASCENDING != 0 {
+        if flags.intersects(f::ASCENDING) {
             self.enter(cat, state::ASCENDING, cues);
-        } else if flags & f::DESCENDING != 0 {
+        } else if flags.intersects(f::DESCENDING) {
             self.enter(cat, state::DESCENDING, cues);
         }
         self.enter(
@@ -319,26 +325,26 @@ impl UnitEffects {
         );
         if flying {
             self.enter(cat, state::FLYING, cues);
-            if flags & f::FORWARD != 0 {
+            if flags.intersects(f::FORWARD) {
                 self.enter(cat, state::FLY_FORWARD, cues);
             }
-            if flags & f::BACKWARD != 0 {
+            if flags.intersects(f::BACKWARD) {
                 self.enter(cat, state::FLY_BACK, cues);
             }
             if strafing {
                 self.enter(cat, state::FLY_STRAFE, cues);
-                if flags & f::STRAFE_LEFT != 0 {
+                if flags.intersects(f::STRAFE_LEFT) {
                     self.enter(cat, state::FLY_LEFT, cues);
                 }
-                if flags & f::STRAFE_RIGHT != 0 {
+                if flags.intersects(f::STRAFE_RIGHT) {
                     self.enter(cat, state::FLY_RIGHT, cues);
                 }
             }
         }
         // The reference's walk and run exits are left out with their enters (49-60).
         let ahead = [state::FLYING, state::FLY_FORWARD, state::FLY_BACK];
-        if flags & (f::FORWARD | f::BACKWARD) != 0 && flying {
-            let other = if flags & f::FORWARD != 0 {
+        if flags.intersects(f::FORWARD | f::BACKWARD) && flying {
+            let other = if flags.intersects(f::FORWARD) {
                 state::FLY_BACK
             } else {
                 state::FLY_FORWARD
@@ -349,7 +355,7 @@ impl UnitEffects {
         }
         let side = [state::FLY_LEFT, state::FLY_RIGHT, state::FLY_STRAFE];
         if strafing && flying {
-            let other = if flags & f::STRAFE_LEFT != 0 {
+            let other = if flags.intersects(f::STRAFE_LEFT) {
                 state::FLY_RIGHT
             } else {
                 state::FLY_LEFT
@@ -374,10 +380,10 @@ impl UnitEffects {
             true,
             cues,
         );
-        if flags & f::ASCENDING == 0 {
+        if !flags.intersects(f::ASCENDING) {
             self.exit(cat, state::ASCENDING, true, cues);
         }
-        if flags & f::DESCENDING == 0 {
+        if !flags.intersects(f::DESCENDING) {
             self.exit(cat, state::DESCENDING, true, cues);
         }
     }

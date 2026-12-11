@@ -227,6 +227,10 @@ pub struct McnkHeader {
     /// `AreaTable.dbc` id of the chunk's zone or subzone (`+0x34`).
     pub area_id: u32,
     pub holes_low_res: u16,
+    /// How many of MCRF's entries are MDDF indices (`+0x10`); the rest are MODF indices.
+    pub doodad_refs: u32,
+    /// How many MODF indices follow them in MCRF (`+0x38`).
+    pub map_object_refs: u32,
     pub pred_tex: [u8; 8],
     pub no_effect_doodad: [u8; 8],
     pub unknown_8bytes: [u8; 8],
@@ -252,6 +256,9 @@ pub struct McnkChunk {
     pub vertex_colors: Option<MccvChunk>,
     /// The MCLQ liquid blocks in disk order: none on a dry chunk, two at a river mouth.
     pub liquids: Vec<MclqChunk>,
+    /// MCRF in disk order: [`McnkHeader::doodad_refs`] MDDF indices, then
+    /// [`McnkHeader::map_object_refs`] MODF indices; the chunks a placement reaches into.
+    pub refs: Vec<u32>,
 }
 
 /// MDDF: a placed M2 doodad (36 bytes).
@@ -272,6 +279,8 @@ pub struct WmoPlacement {
     pub unique_id: u32,
     pub position: [f32; 3],
     pub rotation: [f32; 3],
+    /// The placement's box as the file stores it, min then max, y up (`0x20..0x38`).
+    pub extents: [[f32; 3]; 2],
     pub flags: u16,
     pub doodad_set: u16,
     /// `WMOAreaTable.NameSetID`: which name and audio variant of the WMO this placement is
@@ -290,6 +299,9 @@ pub struct RootAdt {
     pub mcnk_chunks: Vec<McnkChunk>,
     /// MH2O's instances per chunk, indexed `x + 16·y` like MCIN (`0x8a3070`); empty without MH2O.
     pub mh2o: Vec<Vec<Mh2oInstance>>,
+    /// MFBO, the flight bounds: nine heights of the ceiling, then nine of the floor, on a 3×3
+    /// grid over the tile; `None` without the chunk.
+    pub flight_bounds: Option<[[i16; 9]; 2]>,
 }
 
 impl RootAdt {
@@ -348,6 +360,7 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
     let mut wmo_placements = Vec::new();
     let mut mcnk_chunks = Vec::new();
     let mut mh2o = Vec::new();
+    let mut flight_bounds = None;
 
     for (magic, data) in chunks(b) {
         match &magic {
@@ -360,6 +373,7 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
             b"FDOM" => wmo_placements = read_modf(data)?,    // MODF
             b"KNCM" => mcnk_chunks.push(read_mcnk(data)?),   // MCNK
             b"O2HM" => mh2o = read_mh2o(data),               // MH2O
+            b"OBFM" => flight_bounds = read_mfbo(data),      // MFBO
             _ => {}
         }
     }
@@ -382,7 +396,19 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
         wmo_placements,
         mcnk_chunks,
         mh2o,
+        flight_bounds,
     })))
+}
+
+/// MFBO: two planes of nine `i16`, the ceiling then the floor; `None` for a short payload.
+fn read_mfbo(data: &[u8]) -> Option<[[i16; 9]; 2]> {
+    let mut out = [[0i16; 9]; 2];
+    for (p, plane) in out.iter_mut().enumerate() {
+        for (i, h) in plane.iter_mut().enumerate() {
+            *h = data.u16_at(18 * p + 2 * i)? as i16;
+        }
+    }
+    Some(out)
 }
 
 /// MH2O's 256 chunk headers (`SMLiquidChunkDesc`, 12 bytes: instance offset, layer count,
@@ -495,7 +521,7 @@ fn read_modf(data: &[u8]) -> Result<Vec<WmoPlacement>> {
                 r.f32_at(24).ok_or(Error::Truncated("MODF"))?,
                 r.f32_at(28).ok_or(Error::Truncated("MODF"))?,
             ],
-            // 0x20..0x38: the bounding box (6 f32), unread.
+            extents: [0x20, 0x2c].map(|o| [0, 4, 8].map(|k| r.f32_at(o + k).unwrap_or(0.0))),
             flags: r.u16_at(56).ok_or(Error::Truncated("MODF"))?,
             doodad_set: r.u16_at(58).ok_or(Error::Truncated("MODF"))?,
             name_set: r.u16_at(60).ok_or(Error::Truncated("MODF"))?,
@@ -517,6 +543,8 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         index_y: h.u32_at(0x08).ok_or(Error::Truncated("MCNK header"))?,
         area_id: h.u32_at(0x34).ok_or(Error::Truncated("MCNK header"))?,
         holes_low_res: h.u16_at(0x3C).ok_or(Error::Truncated("MCNK header"))?,
+        doodad_refs: h.u32_at(0x10).ok_or(Error::Truncated("MCNK header"))?,
+        map_object_refs: h.u32_at(0x38).ok_or(Error::Truncated("MCNK header"))?,
         pred_tex: h
             .bytes_at(0x40, 8)
             .ok_or(Error::Truncated("MCNK header"))?
@@ -548,6 +576,7 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
         shadow: None,
         vertex_colors: None,
         liquids: Vec::new(),
+        refs: Vec::new(),
     };
 
     // Sub-chunks sit at the header's offsets, not in sequence (AhnQiraj's are not contiguous).
@@ -581,6 +610,20 @@ fn read_mcnk(data: &[u8]) -> Result<McnkChunk> {
             heights.push(sub.f32_at(i * 4).ok_or(Error::Truncated("MCVT"))?);
         }
         chunk.heights = Some(McvtChunk { heights });
+    }
+    if let Some((p, n)) = locate(
+        h.u32_at(0x20).ok_or(Error::Truncated("MCNK header"))?,
+        b"FRCM",
+    ) {
+        let sub = slice(p, n);
+        let count = (chunk.header.doodad_refs as usize)
+            .saturating_add(chunk.header.map_object_refs as usize)
+            .min(sub.len() / 4);
+        for i in 0..count {
+            chunk
+                .refs
+                .push(sub.u32_at(i * 4).ok_or(Error::Truncated("MCRF"))?);
+        }
     }
     if let Some((p, n)) = locate(
         h.u32_at(0x18).ok_or(Error::Truncated("MCNK header"))?,
@@ -764,6 +807,26 @@ mod tests {
         assert!(root.mcnk_chunks[0].vertex_colors.is_none());
     }
 
+    /// MCRF at the header's `0x20`: the header's doodad count of MDDF indices, then its map
+    /// object count of MODF indices; a trailing extra entry is not read.
+    #[test]
+    fn mcrf_parses_the_header_counts_of_doodad_then_map_object_refs() {
+        let mut data = mcnk_with_mcvt();
+        data[0x10..0x14].copy_from_slice(&2u32.to_le_bytes());
+        data[0x38..0x3c].copy_from_slice(&1u32.to_le_bytes());
+        let at = data.len() as u32;
+        data[0x20..0x24].copy_from_slice(&at.to_le_bytes());
+        let refs: Vec<u8> = [5u32, 3, 9, 99]
+            .iter()
+            .flat_map(|r| r.to_le_bytes())
+            .collect();
+        data.extend(chunk(b"FRCM", &refs));
+        let ParsedAdt::Root(root) = parse(&chunk(b"KNCM", &data)).expect("parses");
+        let c = &root.mcnk_chunks[0];
+        assert_eq!((c.header.doodad_refs, c.header.map_object_refs), (2, 1));
+        assert_eq!(c.refs, [5, 3, 9]);
+    }
+
     #[test]
     fn root_parses_a_minimal_well_formed_chunk_walk() {
         let mtex = b"tex1.blp\0tex2.blp\0";
@@ -777,6 +840,11 @@ mod tests {
 
         let mut modf = vec![0u8; 64];
         modf[58..60].copy_from_slice(&3u16.to_le_bytes()); // doodad_set
+        modf[0x20..0x24].copy_from_slice(&(-4.5f32).to_le_bytes()); // extents min x
+        modf[0x34..0x38].copy_from_slice(&6.25f32.to_le_bytes()); // extents max z
+        let mut mfbo = vec![0u8; 36];
+        mfbo[0..2].copy_from_slice(&300i16.to_le_bytes()); // ceiling 0
+        mfbo[34..36].copy_from_slice(&(-20i16).to_le_bytes()); // floor 8
 
         let mut b = chunk(b"XETM", mtex);
         b.extend(chunk(b"XDMM", mmdx));
@@ -785,9 +853,14 @@ mod tests {
         b.extend(chunk(b"DIWM", &mwid));
         b.extend(chunk(b"FDDM", &mddf));
         b.extend(chunk(b"FDOM", &modf));
+        b.extend(chunk(b"OBFM", &mfbo));
         b.extend(chunk(b"KNCM", &mcnk_with_mcvt()));
 
         let ParsedAdt::Root(root) = parse(&b).expect("parses");
+        assert_eq!(root.wmo_placements[0].extents[0][0], -4.5);
+        assert_eq!(root.wmo_placements[0].extents[1][2], 6.25);
+        let fb = root.flight_bounds.expect("MFBO parsed");
+        assert_eq!((fb[0][0], fb[1][8]), (300, -20));
         assert_eq!(root.textures, vec!["tex1.blp", "tex2.blp"]);
         assert_eq!(root.models, vec!["model.m2"]);
         assert_eq!(root.wmos, vec!["world.wmo"]);

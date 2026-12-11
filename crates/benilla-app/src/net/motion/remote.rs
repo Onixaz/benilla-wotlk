@@ -1,6 +1,7 @@
 //! Remote-player dead-reckoning from relayed `MSG_MOVE_*`: flag-driven locomotion between the
 //! 500 ms heartbeats, and a jump played locally as a ballistic arc.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_protocol::{JumpInfo, MoveSpeeds};
 use bevy::prelude::*;
@@ -21,7 +22,7 @@ pub(crate) struct RemoteMotion {
     pub(crate) wow_pos: [f32; 3],
     pub(crate) orientation: f32,
     /// The movement object's `moveFlags` the mover last reported.
-    pub(crate) flags: u32,
+    pub(crate) flags: MoveFlags,
     /// The reported swim pitch, radians up, `0.0` unless `SWIMMING`.
     pub(crate) pitch: f32,
     /// The horizontal speed being applied, yd/s, which picks and rate-scales the gait.
@@ -281,11 +282,14 @@ pub(in crate::net) fn apply_move(
                 .remove::<crate::transport::TransportRider>();
         }
     }
-    let (vertical_velocity, jump_xy_vel) =
-        jump_seed(ev.jump, ev.fall_time, ev.flags & move_flags::SAFE_FALL != 0);
-    let now_falling = ev.flags & FALLING != 0;
+    let (vertical_velocity, jump_xy_vel) = jump_seed(
+        ev.jump,
+        ev.fall_time,
+        ev.flags.intersects(move_flags::FALLING_SLOW),
+    );
+    let now_falling = ev.flags.intersects(FALLING);
     // The `FALLING` to grounded edge is a landing; its fall height gates the grunt and dust puff.
-    let was_falling = rm.flags & FALLING != 0;
+    let was_falling = rm.flags.intersects(FALLING);
     let (new_start, descent) =
         fall_arc_step(was_falling, now_falling, rm.fall_start_z, ev.position[2]);
     rm.fall_start_z = new_start;
@@ -294,11 +298,11 @@ pub(in crate::net) fn apply_move(
     }
     rm.wow_pos = ev.position;
     rm.orientation = ev.orientation;
-    // A merge through `0x75a07dff`: client-owned bits such as `ON_TRANSPORT` survive a relayed
+    // A merge through `0x77e03dff`: client-owned bits such as `ON_TRANSPORT` survive a relayed
     // word.
     rm.flags = move_flags::merge_server_authored(rm.flags, ev.flags);
-    // The root verb outranks the word, after the merge: rooting sets `0x1000` and wipes the motion
-    // bits (`& 0xffe07f00`); unrooting only clears the bit.
+    // The root verb outranks the word, after the merge: rooting sets `0x800` and wipes the motion
+    // bits (`& 0xff303f00`); unrooting only clears the bit.
     match ev.verb {
         benilla_protocol::RelayVerb::Root(true) => {
             rm.flags = (rm.flags | move_flags::ROOT) & super::modes::ROOT_APPLY_WIPE;
@@ -369,7 +373,7 @@ pub(in crate::net) fn extrapolate_remote_units(
             // Trace-only: joins a `rem` line to its `rly` lines.
             Option<&crate::net::Guid>,
             // Modes from `SMSG_SPLINE_MOVE_*`, which vmangos sends only for a unit it drives; a
-            // player's ride the pose, so the union is the reference's one movement `+0x40` word.
+            // player's ride the pose, so the union is the reference's one movement `+0x44` word.
             Option<&crate::net::UnitMoveModes>,
         ),
         (Without<Spline>, Without<ActiveMover>),
@@ -382,7 +386,7 @@ pub(in crate::net) fn extrapolate_remote_units(
     for (e, mut t, mut rm, speeds, twist, latched, riding, guid, granted) in &mut q {
         if benilla_assets::trace::enabled() {
             let silent = now_ms - rm.last_apply_ms;
-            let moving = rm.flags & move_flags::ANY_MOVE != 0;
+            let moving = rm.flags.intersects(move_flags::ANY_MOVE);
             if moving && rm.pending.is_empty() && silent > RUNAWAY_SILENCE_MS {
                 let silent_s = (silent / 1000.0) as u32;
                 if warned.insert(e, silent_s) != Some(silent_s) {
@@ -400,15 +404,17 @@ pub(in crate::net) fn extrapolate_remote_units(
         // The step meets the world: grounded, the swept capsule and step election; airborne, walls
         // only, since the arc owns its Z. A swimmer or flyer (the stroke owns its Z) and a
         // transport rider (a transport-local pose) are not resolved.
-        let airborne = rm.flags & move_flags::FALLING != 0;
-        let afloat = rm.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
+        let airborne = rm.flags.intersects(move_flags::FALLING);
+        let afloat = rm
+            .flags
+            .intersects(move_flags::SWIMMING | move_flags::FLYING);
         // A flag-still mover is not integrated: the movement update's substep loop and the
         // per-mover tick both bail on `0x20ff`, so its pose is the last packet's. This also keeps a
         // standing mover from sinking where a WMO floor collider has not attached yet. `modes` is
         // the whole flags word and feeds `Support`; the gate reads only the pose's bits.
         // `0x6eac40`: a mover steps only while a direction, turn, pitch or fall bit is set.
-        let modes = rm.flags | granted.map_or(0, |m| m.0);
-        let integrating = rm.flags & move_flags::INTEGRATED != 0 || idle_gate_disabled();
+        let modes = rm.flags | granted.map_or(MoveFlags::empty(), |m| m.0);
+        let integrating = rm.flags.intersects(move_flags::INTEGRATED) || idle_gate_disabled();
         if integrating && !afloat && !riding && !flat_extrapolation() {
             let half_h = Vec3::Y * (crate::player::CAPSULE_HEIGHT * 0.5);
             let from = wow_to_bevy(rm.wow_pos) + half_h;
@@ -421,18 +427,18 @@ pub(in crate::net) fn extrapolate_remote_units(
             let resolved_center = if airborne {
                 crate::player::mover::airborne_step(&world, &capsule.0, from, vel, step_time)
             } else {
-                // The mover's granted modes: `HOVER` raises it a yard, and `WATER_WALKING` makes
+                // The mover's granted modes: `HOVER` raises it a yard, and `WATERWALKING` makes
                 // the liquid plane floor unless swimming. The local mover's aim-pitch gate has no
                 // meaning here. No steep-support bit is carried between packets; the next packet's
                 // Z corrects that.
-                let water = (modes & move_flags::WATER_WALKING != 0
-                    && modes & move_flags::SWIMMING == 0)
-                    .then(|| {
-                        points
-                            .liquid_at(benilla_world::world_point::Subject::Unit(e), pos)
-                            .map(|hit| wow_to_bevy(pos).y + (hit.surface_z - pos[2]))
-                    })
-                    .flatten();
+                let water = (modes.intersects(move_flags::WATERWALKING)
+                    && !modes.intersects(move_flags::SWIMMING))
+                .then(|| {
+                    points
+                        .liquid_at(benilla_world::world_point::Subject::Unit(e), pos)
+                        .map(|hit| wow_to_bevy(pos).y + (hit.surface_z - pos[2]))
+                })
+                .flatten();
                 let g = crate::player::mover::grounded_step(
                     &world,
                     &capsule.0,
@@ -443,7 +449,7 @@ pub(in crate::net) fn extrapolate_remote_units(
                         // The reference's step-height predicate is true for an uncharmed player, so
                         // the step height is 1.0.
                         rise: crate::player::STEP_UP_HEIGHT,
-                        offset: if modes & move_flags::HOVER != 0 {
+                        offset: if modes.intersects(move_flags::HOVER) {
                             crate::player::HOVER_HEIGHT
                         } else {
                             0.0
@@ -472,20 +478,20 @@ pub(in crate::net) fn extrapolate_remote_units(
                 orientation = facing_lerp(orientation, ev.mv.orientation, dt, remaining_s);
                 // Predicted from the pre-frame state to the fire-time.
                 let (predicted, ..) = rm.advance(s, dt + remaining_s);
-                let swimming = ev.mv.flags & move_flags::SWIMMING != 0;
+                let swimming = ev.mv.flags.intersects(move_flags::SWIMMING);
                 pos = reconcile_lerp(pos, predicted, ev.mv.position, swimming, dt, remaining_s);
             }
         }
         // A mouse-turning mover sends no turn flag, only facing packets, so a standing, grounded
         // mover's applied yaw latches the shuffle (the reference's display-facing latch, which sets
         // `+0xd58` `0x800`/`0x1000`, anims 11 and 12).
-        let grounded_still = rm.flags
-            & (move_flags::ANY_MOVE
-                | move_flags::TURN_LEFT
-                | move_flags::TURN_RIGHT
+        let grounded_still = !rm.flags.intersects(
+            move_flags::ANY_MOVE
+                | move_flags::LEFT
+                | move_flags::RIGHT
                 | move_flags::FALLING
-                | move_flags::SWIMMING)
-            == 0;
+                | move_flags::SWIMMING,
+        );
         let step = if grounded_still {
             wrap_pi(orientation - rm.orientation)
         } else {
@@ -549,7 +555,7 @@ pub(in crate::net) fn extrapolate_remote_units(
 /// A jump packet's ballistic seed: the vertical speed now (+Z up) and the frozen horizontal. The
 /// wire `zspeed` is down-positive (the 1.12 client sends -7.955547 rising; vmangos sets 7.958 up at
 /// `MovementHandler.cpp:322`), so the speed is `-zspeed - g * t`. `feather` picks 7.0 over 60.148
-/// (on the mover's `SAFE_FALL`).
+/// (on the mover's `FALLING_SLOW`).
 pub(crate) fn jump_seed(jump: Option<JumpInfo>, fall_time: u32, feather: bool) -> (f32, [f32; 2]) {
     let terminal = if feather {
         crate::player::FEATHER_TERMINAL_VELOCITY
@@ -597,13 +603,13 @@ impl RemoteMotion {
     /// One frame of dead-reckoning: `(position, facing, vertical speed, horizontal speed)`.
     pub(super) fn advance(&self, speeds: MoveSpeeds, dt: f32) -> ([f32; 3], f32, f32, f32) {
         // Airborne, the direction and turn flags are ignored.
-        if self.flags & move_flags::FALLING != 0 {
+        if self.flags.intersects(move_flags::FALLING) {
             let mut pos = self.wow_pos;
             pos[0] += self.jump_xy_vel[0] * dt;
             pos[1] += self.jump_xy_vel[1] * dt;
-            // The local mover's own fall step. `SAFE_FALL` is inside the server-authored merge
+            // The local mover's own fall step. `FALLING_SLOW` is inside the server-authored merge
             // mask, so this word is the one the fall step tests.
-            let terminal = if self.flags & move_flags::SAFE_FALL != 0 {
+            let terminal = if self.flags.intersects(move_flags::FALLING_SLOW) {
                 crate::player::FEATHER_TERMINAL_VELOCITY
             } else {
                 TERMINAL_VELOCITY
@@ -617,17 +623,19 @@ impl RemoteMotion {
 
         // `TURN_LEFT` raises the facing.
         let mut turn = 0.0f32;
-        if self.flags & move_flags::TURN_LEFT != 0 {
+        if self.flags.intersects(move_flags::LEFT) {
             turn += 1.0;
         }
-        if self.flags & move_flags::TURN_RIGHT != 0 {
+        if self.flags.intersects(move_flags::RIGHT) {
             turn -= 1.0;
         }
         let orientation = self.orientation + turn * speeds.turn_rate * dt;
 
         // Swimming or flying, the forward axis is pitched: the reference writes
         // `(cosY cosP, sinY cosP, sinP)`; the strafe axis stays level (`0x987e30`, `0x987ef0`).
-        let afloat = self.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
+        let afloat = self
+            .flags
+            .intersects(move_flags::SWIMMING | move_flags::FLYING);
         let (hp, vp) = if afloat {
             (self.pitch.cos(), self.pitch.sin())
         } else {
@@ -638,24 +646,24 @@ impl RemoteMotion {
             [-orientation.sin(), orientation.cos()],
         );
         let mut fwd_amt = 0.0f32;
-        if self.flags & move_flags::FORWARD != 0 {
+        if self.flags.intersects(move_flags::FORWARD) {
             fwd_amt += 1.0;
         }
-        if self.flags & move_flags::BACKWARD != 0 {
+        if self.flags.intersects(move_flags::BACKWARD) {
             fwd_amt -= 1.0;
         }
         let mut left_amt = 0.0f32;
-        if self.flags & move_flags::STRAFE_LEFT != 0 {
+        if self.flags.intersects(move_flags::STRAFE_LEFT) {
             left_amt += 1.0;
         }
-        if self.flags & move_flags::STRAFE_RIGHT != 0 {
+        if self.flags.intersects(move_flags::STRAFE_RIGHT) {
             left_amt -= 1.0;
         }
         // The vertical channel (`0x987b50` cases 0x10-0x17): alone straight up or down, else 45°
         // along the level heading whatever the pitch (`0x987700`); ascending wins over descending.
-        let rise = if self.flags & move_flags::ASCENDING != 0 {
+        let rise = if self.flags.intersects(move_flags::ASCENDING) {
             1.0
-        } else if self.flags & move_flags::DESCENDING != 0 {
+        } else if self.flags.intersects(move_flags::DESCENDING) {
             -1.0
         } else {
             0.0
@@ -709,6 +717,7 @@ mod under_floor {
 
     use super::{extrapolate_remote_units, RelayChain, RemoteMotion};
     use crate::creature_anim::move_flags;
+    use crate::creature_anim::move_flags::MoveFlags;
     use crate::player::{PlayerCapsule, CAPSULE_HEIGHT, CAPSULE_RADIUS};
     use benilla_world::collision::ColliderEpoch;
 
@@ -736,7 +745,7 @@ mod under_floor {
             .id()
     }
 
-    fn mover(flags: u32, wow_z: f32) -> RemoteMotion {
+    fn mover(flags: MoveFlags, wow_z: f32) -> RemoteMotion {
         RemoteMotion {
             wow_pos: [0.0, 0.0, wow_z],
             orientation: 0.0,
@@ -754,7 +763,7 @@ mod under_floor {
     }
 
     /// The terrain in, the building's floor not yet, and one mover at the wire's Z.
-    fn half_arrived_world(flags: u32) -> (App, Entity) {
+    fn half_arrived_world(flags: MoveFlags) -> (App, Entity) {
         let mut app = App::new();
         // `WorldCollision` needs the trace exclusions the world plugins would initialise.
         app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
@@ -801,7 +810,7 @@ mod under_floor {
 
     #[test]
     fn a_standing_mover_never_leaves_the_z_the_wire_gave_it() {
-        let (mut app, e) = half_arrived_world(0);
+        let (mut app, e) = half_arrived_world(MoveFlags::empty());
 
         // Four seconds before the floor arrives.
         frames(&mut app, 240);
@@ -880,7 +889,7 @@ mod under_floor {
         if !super::idle_gate_disabled() {
             return; // WOW_REMOTE_IDLE_GATE=off cargo test -p benilla-app the_lever_reproduces
         }
-        let (mut app, e) = half_arrived_world(0);
+        let (mut app, e) = half_arrived_world(MoveFlags::empty());
         frames(&mut app, 240);
         // `-- --nocapture` prints the depth.
         println!(
