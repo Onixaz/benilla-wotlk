@@ -896,9 +896,9 @@ fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, word: u32,
                 t.end_stopped();
             }
         });
-        // The finish's next-spell chain (`0x80551e`-`0x80559a`) is not ported here (#1609); its count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
+        // The finish for the caster its gate takes: the next-spell chain, then the selection update (`0x8054f0`); the count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
         if selects {
-            crate::ui_action::signals::selection(&mut ui);
+            ui.world(move |world| crate::spell::net::finish_stopped_cursor(world, spell_id));
         }
     }
     ui.world(crate::ui_tradeskill::stop_recast);
