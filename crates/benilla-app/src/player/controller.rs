@@ -368,10 +368,13 @@ fn control_body(
         if p.driven.wrote.is_none_or(|(pos, _)| pos != p.pos) {
             p.driven.relocate(p.pos, p.face_yaw, transport, &decks);
             if teleported {
-                // The teleport, then a fall from rest unless free (`0x6ed038`, `0x6ed06c`).
+                // The teleport, then a fall from rest unless free (`0x6ed038`, `0x6ed06c`); under the
+                // settle hold the fall waits for its end ([`Player::end_settle`]), so no ack carries it.
                 let b = &mut p.driven.block;
                 b.teleport(b.position, b.facing);
-                b.start_falling_unless_free();
+                if !p.settling {
+                    b.start_falling_unless_free();
+                }
                 // The teleport's mask ends flight, the climb and the pitch (`0x98bac8`, `0x98bab0`).
                 p.flying = false;
                 p.mover_pitch = 0.0;

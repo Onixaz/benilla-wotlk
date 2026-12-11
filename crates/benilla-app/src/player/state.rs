@@ -616,6 +616,8 @@ impl Player {
     /// [`SETTLE_TIMEOUT`] fired first, which the `sett` trace records.
     pub(crate) fn end_settle(&mut self, resident: bool, now: f32) {
         self.settling = false;
+        // The teleport's fall from rest the hold deferred (`0x6ed06c`).
+        self.driven.block.start_falling_unless_free();
         let waited = now - self.settle_since;
         super::move_trace::settle(resident, waited, self.pos);
     }
@@ -864,6 +866,21 @@ mod knockback_tests {
         let taken: Vec<u32> = player.take_knockbacks().iter().map(|k| k.counter).collect();
         assert_eq!(taken, vec![8, 9]);
         assert!(player.knockback.is_empty());
+    }
+
+    /// The teleport's fall from rest waits out the settle hold, so no ack sent during it carries
+    /// FALLING, and starts at its end (`0x6ed06c`).
+    #[test]
+    fn the_settle_hold_ends_with_the_teleport_s_fall() {
+        use benilla_movement::flags as mf;
+        let mut player = Player {
+            settling: true,
+            ..Default::default()
+        };
+        assert_eq!(player.driven.block.flags & mf::FALLING, 0);
+        player.end_settle(true, 1.0);
+        assert!(!player.settling);
+        assert_ne!(player.driven.block.flags & mf::FALLING, 0);
     }
 }
 
