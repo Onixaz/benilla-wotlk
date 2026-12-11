@@ -193,6 +193,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             own_flags_watch(&mut sc, guid, merged);
             return;
         }
+        // Our player's construction zeroes the far-sight bit's word (`0x6e6b97`).
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui.world(crate::far_sight::at_construct);
+        }
         // Our own player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`) before the active player's init (`0x6e8378`).
         if sc.self_guid.0 == Some(guid) && kind == EntityKind::Player {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
@@ -229,6 +233,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if sc.self_guid.0 == Some(guid) {
             sc.ui
                 .world(move |world| crate::vehicle::init_active_mover(world, guid));
+        }
+        // The far-sight toggle on a possessed charm, ahead of the world entry (`0x6e8181`).
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui.world(crate::far_sight::at_active_player_init);
         }
         // The UI's world entry runs inside our create (`0x6e8186`).
         if sc.self_guid.0 == Some(guid) {
@@ -2806,7 +2814,7 @@ fn possess_lookup(sc: &mut Scene, guid: u64) {
     );
 }
 
-/// Our far-sight watch's possess half: a subject held as an object looks the spell up (`0x6e5034`), any other clears it (`0x6e5042`).
+/// Our far-sight watch: a subject held as an object takes the toggle and looks the spell up (`0x6e502f`, `0x6e5034`), any other the immediate clear and clears it (`0x6e503b`, `0x6e5042`).
 fn farsight_possess(sc: &mut Scene, guid: u64) {
     let subject = sc
         .index
@@ -2814,9 +2822,16 @@ fn farsight_possess(sc: &mut Scene, guid: u64) {
         .get(&guid)
         .and_then(|&e| sc.stores.get(e).ok())
         .and_then(|s| s.0.player_farsight());
+    debug!("far-sight: PLAYER_FARSIGHT now {subject:?}");
     if subject.is_some_and(|g| sc.index.0.contains_key(&g)) {
+        // The toggle with the object (`0x6e502f`).
+        sc.ui.world(|world| {
+            crate::far_sight::switch_view(world, true);
+        });
         possess_lookup(sc, guid);
     } else {
+        // The immediate clear (`0x6e503b`).
+        sc.ui.world(crate::far_sight::release_if_engaged);
         crate::ui_pet::possess::set_possess_spell(&mut sc.possess.0, 0, &mut sc.ui);
     }
 }

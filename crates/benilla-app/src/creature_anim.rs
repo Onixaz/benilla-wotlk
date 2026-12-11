@@ -455,6 +455,13 @@ impl AttackSeam<'_, '_> {
         );
     }
 
+    /// The setter's targeting-cursor leg (`0x524ce9`): the cursor's click on the held unit, run as the held step returns ([`crate::target::hold_setter_rest`]); with no step held there is no cursor to click.
+    pub(crate) fn cursor_click(&mut self, entity: Entity, guid: u64) {
+        if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
+            hold.cursor_click = Some((entity, guid));
+        }
+    }
+
     /// The setter's rest: held for the step's tail ([`crate::target::hold_setter_rest`]), else run now at `swing_at`; true when it swung.
     pub(crate) fn setter_rest(
         &mut self,

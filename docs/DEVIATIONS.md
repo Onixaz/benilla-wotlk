@@ -453,6 +453,19 @@ means and records the difference here.
 - **benilla:** clears the word at the stop all the same, firing no `UNIT_SPELLCAST_FAILED_QUIET`
   and no selection update; the repeat stop still runs (`0x806375`).
 
+### Targeting cursor: a stop inside a stop's end
+
+- **12340:** A targeting stop's cancel (`0x806200`) ends the cursor's cast (`0x806358` ->
+  `0x7fecc0`), which signals `UNIT_SPELLCAST_FAILED_QUIET` (`0x7fee2c`) before it clears
+  `[0xd3f4e4]` (`0x7fee85`). A listener's stop finds the same record there, `SpellStopTargeting`
+  (`0x809e41`, `0x809e5b`) or `UseInventoryItem` with a cursor that takes no item (`0x5e8ab2` ->
+  `0x5e8ac4` -> `0x809a60`), and cancels it again (`0x806200`), whose end signals again: a
+  listener that stops on every `UNIT_SPELLCAST_FAILED_QUIET` recurses without bound.
+- **benilla:** runs the nested stop of the record whose end is signalling without its signal: the
+  word is cleared, the item release, the finish's chain and selection update and the repeat stop
+  run as in 12340's nested stop (`0x806258`, `0x806366`, `0x806375`), and `SpellStopTargeting`
+  still answers 1 (`0x809e7c`). A stop of a record a listener armed is signalled as any other.
+
 ### Screenshots: the outcome and a second capture in one second
 
 - **12340:** The capture (`0x4a8570`) answers success when it read the frame's pixels

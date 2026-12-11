@@ -64,7 +64,32 @@ pub(crate) fn preempt_form_cancel(world: &mut World, spell_id: u32) {
 /// Our aura cancel (`0x802f80`) at a step with the `World` lent: the early form drop, whose listeners run before `CMSG_CANCEL_AURA` (`0x80324d`, `0x803458`).
 pub(crate) fn cancel_aura_step(world: &mut World, spell_id: u32) {
     preempt_form_cancel(world, spell_id);
-    send_after_raises(world, ClientCommand::CancelAura { spell_id });
+    if !takes_far_sight_leg(world, spell_id) {
+        send_after_raises(world, ClientCommand::CancelAura { spell_id });
+        return;
+    }
+    // The far-sight leg after the drop's listeners: a toggle that engaged or released returns
+    // without the send (`0x803270`-`0x80327b`).
+    let leg = move |w: &mut World| {
+        if !crate::far_sight::switch_view(w, false) {
+            if let Some(net) = w.get_resource::<crate::net::NetCommands>() {
+                let _ = net.0.send(ClientCommand::CancelAura { spell_id });
+            }
+        }
+    };
+    match world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        Some(mut ui) => ui.world(leg),
+        None => leg(world),
+    }
+}
+
+/// The aura cancel's far-sight test on our player (`0x803255`-`0x80326e`): `AttributesEx & 0x2000`
+/// without `AttributesEx & 0x4`.
+fn takes_far_sight_leg(world: &World, spell_id: u32) -> bool {
+    world
+        .get_resource::<crate::ui_action::Spells>()
+        .and_then(|s| s.catalog.get(spell_id))
+        .is_some_and(|d| d.attributes_ex & 0x2000 != 0 && d.attributes_ex & 0x4 == 0)
 }
 
 /// Send `cmd` once the raises queued before it have reached their listeners; at once with no queue.

@@ -12,7 +12,7 @@
 use bevy::prelude::*;
 
 use super::{head_height, CameraPivot};
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
+use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 /// Where the camera rig sits this frame when it is not our body; `None` is the body. It carries a
 /// resolved pose because the controller, holding our own `Transform`, cannot query another's.
@@ -49,8 +49,8 @@ impl RemoteView {
     }
 }
 
-/// `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e2b00`): far sight ends at once, sending
-/// `CMSG_FAR_SIGHT` 0 (`0x6e2a92`), though the field still names the subject. The field's value at
+/// `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e2b00`): far sight ends at once through the toggle's
+/// release ([`crate::far_sight::release_if_engaged`]), though the field still names the subject. The field's value at
 /// the clear stays ignored until the field moves, whose watcher then finds far sight already off.
 /// Only handlers write it, so every reader sees it in wire order.
 #[derive(Resource, Default)]
@@ -79,12 +79,17 @@ pub(crate) fn on_clear_far_sight(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut clear: ResMut<FarSightClear>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
+    ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
 ) {
     if let benilla_protocol::SessionEvent::ClearFarSight = ev {
         clear.held = self_store
             .iter()
             .next()
             .and_then(|store| store.0.player_farsight());
+        // The handler's leg: our player held, the immediate clear (`0x6e38d4`-`0x6e38e3`).
+        if let Some(mut ui) = ui {
+            ui.world(crate::far_sight::release_if_engaged);
+        }
     }
 }
 
@@ -125,10 +130,8 @@ pub(super) fn publish_view_subject(
         Option<&CameraPivot>,
         Option<&crate::net::NetEntity>,
     )>,
-    net: Res<NetCommands>,
     vehicle: Option<Res<VehicleFocus>>,
     clear: Res<FarSightClear>,
-    mut engaged: Local<Option<u64>>,
 ) {
     let field = self_store
         .iter()
@@ -145,18 +148,6 @@ pub(super) fn publish_view_subject(
             facing: t.rotation.to_euler(EulerRot::YXZ).0,
         })
         .or_else(|| vehicle.as_deref().and_then(|v| v.0));
-
-    // `CMSG_FAR_SIGHT` on the field's edge: 1 as the view attaches and 0 as it releases, the
-    // reference's two sites. It follows the field, not the resolve: a release sent while the
-    // subject streams in would tear down the server's stream around it.
-    if *engaged != anchor {
-        if anchor.is_some() {
-            let _ = net.0.send(ClientCommand::FarSight { engage: true });
-        } else {
-            let _ = net.0.send(ClientCommand::FarSight { engage: false });
-        }
-        *engaged = anchor;
-    }
 }
 
 #[cfg(test)]
@@ -165,26 +156,14 @@ mod tests {
 
     #[test]
     fn an_unset_or_unstreamed_far_sight_both_resolve_to_the_body() {
-        let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         const ME: u64 = 0x7;
         app.init_resource::<ViewSubject>()
             .init_resource::<FarSightClear>()
             .init_resource::<GuidIndex>()
             .insert_resource(crate::net::SelfGuid(Some(ME)))
-            .insert_resource(NetCommands(tx))
             .add_systems(Update, publish_view_subject);
         register(&mut app);
-        // The `CMSG_FAR_SIGHT` votes, as engage booleans.
-        let votes = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<bool> {
-            rx.try_iter()
-                .filter_map(|c| match c {
-                    ClientCommand::FarSight { engage } => Some(engage),
-                    _ => None,
-                })
-                .collect()
-        };
-
         // A subject standing 100 yards away, at scale 1.
         let subject = app
             .world_mut()
@@ -211,7 +190,6 @@ mod tests {
             app.world().resource::<ViewSubject>().remote.is_none(),
             "no far sight set → the camera stays on the body"
         );
-        assert!(votes(&rx).is_empty(), "no field, no vote");
 
         // Far sight set, the object not streamed: still the body, not the origin. The store takes
         // the field as the values handler merges it, and the update reaches the field's watcher.
@@ -230,17 +208,6 @@ mod tests {
         assert!(
             app.world().resource::<ViewSubject>().remote.is_none(),
             "far sight naming an unstreamed object → the body, never the world origin"
-        );
-        assert_eq!(
-            votes(&rx),
-            [true],
-            "the vote is keyed off the FIELD, not off resolving the object — voting 'released' \
-             here would tear down the server's stream around the object we are waiting for"
-        );
-        app.update();
-        assert!(
-            votes(&rx).is_empty(),
-            "and it fires on the edge, not per frame"
         );
 
         // Streamed: the subject's feet, and its pivot as the sweep origin's height.
@@ -269,40 +236,32 @@ mod tests {
             app.world().resource::<ViewSubject>().remote.is_none(),
             "a zeroed field comes home"
         );
-        assert_eq!(votes(&rx), [false], "and the release votes 0, once");
 
         // `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` while the field still names the subject: home at once,
-        // one vote, and the stale field stays ignored until it moves.
+        // and the stale field stays ignored until it moves.
         set(&mut app, 0x1234);
         app.update();
-        assert_eq!(votes(&rx), [true]);
         crate::net::handlers::dispatch(
             app.world_mut(),
             vec![benilla_protocol::SessionEvent::ClearFarSight],
         );
         app.update();
         assert!(app.world().resource::<ViewSubject>().remote.is_none());
-        assert_eq!(votes(&rx), [false], "the clear sends the release itself");
         app.update();
         assert!(app.world().resource::<ViewSubject>().remote.is_none());
         set(&mut app, 0x1234);
         app.update();
         assert!(
-            app.world().resource::<ViewSubject>().remote.is_none() && votes(&rx).is_empty(),
+            app.world().resource::<ViewSubject>().remote.is_none(),
             "a resend of the held value keeps the clear"
         );
         set(&mut app, 0);
         app.update();
-        assert!(
-            votes(&rx).is_empty(),
-            "the field's later zero sends nothing more"
-        );
         set(&mut app, 0x1234);
         app.update();
         assert!(
             app.world().resource::<ViewSubject>().remote.is_some(),
             "a fresh set looks again"
         );
-        assert_eq!(votes(&rx), [true]);
     }
 }

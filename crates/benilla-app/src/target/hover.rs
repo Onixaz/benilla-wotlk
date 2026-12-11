@@ -209,6 +209,8 @@ pub(super) struct TargetHoverState<'w, 's> {
     /// For the selectable test's `UNIT_FIELD_CREATEDBY` clause and the pick filter's possession
     /// clause.
     self_guid: Res<'w, crate::net::SelfGuid>,
+    /// The pet list, for the selectable test's pet clause.
+    pets: Option<Res<'w, crate::ui_pet::PetList>>,
     /// The reference's pick flag `0x20`, as the frame began.
     picks_self: Res<'w, crate::spell::PicksSelf>,
     /// The corpse leg's word, as the frame began.
@@ -226,6 +228,14 @@ impl TargetHoverState<'_, '_> {
     /// outside targeting they always run): the active player, and a unit they possess, an Eye of
     /// Kilrogg or a Mind Controlled target ([`super::is_possessed_by`]), so the cursor and the
     /// click pass through it to what lies behind.
+    /// The selectable test's two identities: the active player and the pet list's head.
+    fn selector(&self) -> (Option<u64>, Option<u64>) {
+        (
+            self.self_guid.0,
+            self.pets.as_deref().and_then(crate::ui_pet::PetList::head),
+        )
+    }
+
     fn excludes(&self, is_self: bool, store: Option<&ObjectStore>) -> bool {
         !self.picks_self.0 && (is_self || super::is_possessed_by(store, self.self_guid.0))
     }
@@ -500,17 +510,17 @@ impl HitUnits<'_, '_> {
         best
     }
 
-    /// The hover grader's selectable test: the reference calls vtable slot 21 (the predicate the
-    /// selection set runs), and a refusal jumps to the mouseover clear and `ResetCursor`, past the
+    /// The hover grader's selectable test: the reference calls the highlight test (`0x71a390`, the
+    /// predicate the selection set runs), and a refusal jumps to the mouseover clear and `ResetCursor`, past the
     /// publisher: no tooltip, cursor, brighten or click.
     ///
     /// It grades the winner and filters no candidate: a refused unit in front of a chest still
     /// takes the pick ([`Hovered::refused`]). A corpse's slot 21 is the corpse object's, so only
     /// the unit arms run this. A plate hover skips the grader, but the plate gate already refuses
     /// the same units. Graded at the publish, so [`Hovered`] is never readable ungraded.
-    fn selectable(&self, entity: Entity, self_guid: Option<u64>) -> bool {
+    fn selectable(&self, entity: Entity, (me, pet): (Option<u64>, Option<u64>)) -> bool {
         let store = self.roots.get(entity).ok().and_then(|r| r.6);
-        super::relations::is_selectable(store, self_guid)
+        super::relations::is_selectable(store, me, pet)
     }
 }
 
@@ -752,7 +762,7 @@ pub(super) fn update_hover(
             let object = hit.and_then(|guid| {
                 let entity = *units.index.as_deref()?.0.get(&guid)?;
                 (units.kinds.contains(entity)
-                    && (targeting || units.selectable(entity, target_state.self_guid.0)))
+                    && (targeting || units.selectable(entity, target_state.selector())))
                 .then_some((entity, guid))
             });
             if let Some((entity, guid)) = object {
@@ -989,7 +999,7 @@ pub(super) fn update_hover(
             if kind.is_some_and(|(_, net)| net.kind == EntityKind::Corpse) {
                 hovered.corpse = Some(entity);
                 hovered.corpse_guid = kind.map(|(guid, _)| guid.0);
-            } else if units.selectable(entity, target_state.self_guid.0) {
+            } else if units.selectable(entity, target_state.selector()) {
                 hovered.target = Some(entity);
                 hovered.guid = kind.map(|(guid, _)| guid.0);
             } else {

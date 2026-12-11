@@ -107,6 +107,15 @@ fn free_seat_mask(seat_ids: &[u32], riders: impl Iterator<Item = u8>) -> u8 {
 }
 
 impl VehicleTables {
+    /// Tables holding `catalog` alone, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn of_catalog(catalog: VehicleCatalog) -> Self {
+        Self {
+            catalog: Arc::new(catalog),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn vehicle(&self, id: u32) -> Option<&VehicleRec> {
         self.catalog.vehicle(id)
     }
@@ -170,7 +179,10 @@ impl Plugin for VehiclePlugin {
                         .after(benilla_world::schedule::WorldStage::Net),
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
-                    passenger::advance_transits.in_set(crate::game_loop::WorldStep::Passengers),
+                    // Behind the far sight's leg (`0x4fa76c`).
+                    passenger::advance_transits
+                        .in_set(crate::game_loop::WorldStep::Passengers)
+                        .after(crate::far_sight::world_update_leg),
                     // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
                     // here in the unit feed: #1685).
                     drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),

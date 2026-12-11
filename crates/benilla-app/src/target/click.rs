@@ -178,6 +178,7 @@ fn plate_click_step(
     self_q: Query<(&Guid, Has<Engaged>), With<SelfPlayer>>,
     mut greeting: MessageWriter<crate::sound::NpcGreetingRequest>,
     units: Query<(&Guid, Option<&ObjectStore>)>,
+    setter: scan::SetterInputs,
     mut signals: crate::ui_action::signals::QueuedSignals,
 ) {
     let (self_guid, engaged) = self_q
@@ -196,7 +197,7 @@ fn plate_click_step(
         guid.0,
         store,
         engaged,
-        self_guid,
+        setter.head(self_guid),
         attack,
         &mut signals,
     );
@@ -246,6 +247,7 @@ fn world_click_step(
     click_cfg: Res<ClickConfig>,
     // Read at the commit, where the reference resolves it for its selectable gate.
     stores: Query<&ObjectStore>,
+    setter: scan::SetterInputs,
     mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> bool {
     let (hovered, occlusion) = (press.hovered, press.occlusion);
@@ -274,7 +276,7 @@ fn world_click_step(
                 guid,
                 stores.get(entity).ok(),
                 engaged,
-                self_guid,
+                setter.head(self_guid),
                 press.attack(),
                 &mut signals,
             );
@@ -409,6 +411,7 @@ pub(crate) struct Dispatch<'w, 's> {
     self_auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras, With<SelfPlayer>>,
     // `SpellShapeshiftForm.dbc`'s flags, the barber chair's shapeshift test.
     sheet: Option<Res<'w, crate::ui_char::SheetTables>>,
+    setter: scan::SetterInputs<'w, 's>,
 }
 
 /// What the skin legs read: the learned slots, the assist check's inputs and the range lookup.
@@ -1427,6 +1430,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         );
     }
     let me = dispatch.me();
+    let head = dispatch.setter.head(me.map(|(_, g, _)| g));
     // A mid-combat click on a vendor or corpse switches and stops, never swings; the sword, not the
     // fork, as the re-swing also needs the player's own legs. Deref'd only where it commits: a leg
     // that does not select leaves the change tick alone.
@@ -1442,7 +1446,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
             guid,
             target,
             me.is_some_and(|(_, _, e)| e),
-            me.map(|(_, g, _)| g),
+            head,
             press.attack(),
             sink,
         )
@@ -2145,6 +2149,7 @@ fn arrival_step(
     mut arrivals: MessageReader<ArrivalAttack>,
     enemies: Query<&ObjectStore>,
     me: Query<&Guid, With<SelfPlayer>>,
+    setter: scan::SetterInputs,
     mut signals: crate::ui_action::signals::QueuedSignals,
 ) -> bool {
     let Some(ask) = arrivals.read().next().copied() else {
@@ -2158,7 +2163,7 @@ fn arrival_step(
         ask.guid,
         enemies.get(ask.entity).ok(),
         swinging,
-        me.single().ok().map(|g| g.0),
+        setter.head(me.single().ok().map(|g| g.0)),
         true,
         &mut signals,
     );

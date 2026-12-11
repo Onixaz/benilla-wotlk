@@ -742,8 +742,35 @@ fn chain_of(
     cast_count: u8,
 ) -> Option<u32> {
     pending.find(spell_id, cast_count)?;
+    next_of(spells, auto_repeat, spell_id)
+}
+
+/// The chain test on a held record of `spell_id` (`0x80551e`-`0x805536`): its column 38, unless zero or the running repeat.
+fn next_of(spells: Option<&Spells>, auto_repeat: &AutoRepeatActive, spell_id: u32) -> Option<u32> {
     let next = spells?.catalog.get(spell_id)?.modal_next_spell;
     (next != 0 && Some(next) != auto_repeat.0).then_some(next)
+}
+
+/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559a`) on the cursor's record, held to the stop, then the selection update (`0x8055b5`).
+pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
+    use crate::net::handlers::step;
+    if let Some(next) = step(world, cursor_chain, spell_id).flatten() {
+        step(world, send_chained, next);
+    }
+    step(world, select_now, ());
+}
+
+fn cursor_chain(
+    In(spell_id): In<u32>,
+    spells: Option<Res<Spells>>,
+    auto_repeat: Option<Res<AutoRepeatActive>>,
+) -> Option<u32> {
+    let none = AutoRepeatActive::default();
+    next_of(
+        spells.as_deref(),
+        auto_repeat.as_deref().unwrap_or(&none),
+        spell_id,
+    )
 }
 
 /// The finish's selection update (`0x8055b5`).
