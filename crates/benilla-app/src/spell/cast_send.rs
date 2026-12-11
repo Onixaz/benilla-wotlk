@@ -1942,6 +1942,7 @@ impl CastPrelude {
         if self.dismount {
             debug!("ui_action: the cast dismounts first (CMSG_CANCEL_MOUNT_AURA)");
             let _ = net.0.send(ClientCommand::CancelMountAura);
+            crate::entities::queue_drop_own_mount(ecs);
         }
         let at_step = press.raises_at_step();
         for &spell_id in &self.cancel_form {

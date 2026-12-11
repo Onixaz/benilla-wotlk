@@ -550,7 +550,9 @@ impl Dispatch<'_, '_> {
             }
             return false;
         }
-        crate::creature_anim::dismount_first(own, &self.seam.net);
+        if crate::creature_anim::dismount_first(own, &self.seam.net) {
+            crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+        }
         true
     }
 
@@ -687,7 +689,9 @@ impl Dispatch<'_, '_> {
                 .line(crate::ui_action::UiError::key("ERR_NOT_WHILE_MOUNTED"));
             return false;
         }
-        crate::creature_anim::dismount_first(own, &self.seam.net);
+        if crate::creature_anim::dismount_first(own, &self.seam.net) {
+            crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+        }
         true
     }
 
@@ -929,8 +933,11 @@ impl Dispatch<'_, '_> {
                     );
                 }
                 // The use's dismount (`0x71190c`) leads the send.
-                if let Some(own) = self_store.filter(|_| !usable_mounted) {
-                    crate::creature_anim::dismount_first(own, &self.seam.net);
+                if self_store
+                    .filter(|_| !usable_mounted)
+                    .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
+                {
+                    crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
                 }
                 let use_go = ClientCommand::GameObjUse { guid };
                 if leaves_form {
@@ -1078,8 +1085,11 @@ impl Dispatch<'_, '_> {
                 .talk
                 .queue(crate::ui_script::live::fire_handler_events);
         } else {
-            if let Some(own) = own.filter(|_| needs_foot) {
-                crate::creature_anim::dismount_first(own, &self.seam.net);
+            if own
+                .filter(|_| needs_foot)
+                .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
+            {
+                crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
             }
             debug!("right-click skin: {guid:#x} (spell {spell_id})");
             let _ = self.seam.net.0.send(ClientCommand::CastSpell {
@@ -3950,9 +3960,20 @@ mod tests {
     /// The walk's arrival is a combat enter too (`0x71b234`): the dismount, then the owed swing.
     #[test]
     fn a_mounted_arrival_dismounts_and_owes_the_swing() {
+        const F_MOUNT: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         let (mut world, _, wolf) = mounted_click(3.0, true);
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
+        // The click's dismount dropped the copy (`0x741398`); one still mounted at the walk's end.
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (F_MOUNT, 14_337),
+        ]));
         world.resource_mut::<crate::player::Approach>().arrived =
             Some((crate::player::ApproachVerb::Attack, WOLF));
         world.run_system_once(act_on_arrival).unwrap();

@@ -172,10 +172,9 @@ fn leave_for_the_flight(world: &mut World) {
         .get_resource::<crate::player::Player>()
         .map_or(echoed, |p| p.committed_stand_state(echoed))
         == 0;
-    if let Some(net) = world.get_resource::<NetCommands>() {
-        if mounted {
-            let _ = net.0.send(ClientCommand::CancelMountAura);
-        }
+    // The setup's dismount, the local one with its copy dropped in the call (`0x7412e0`).
+    if mounted {
+        crate::entities::local_dismount(world);
     }
     // Each aura cancel: its early form drop, then its send after the drop's listeners (`0x80324d`, `0x803458`).
     for spell_id in form_auras {

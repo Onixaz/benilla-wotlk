@@ -331,6 +331,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
             .is_some();
     }
+    // `Dismount()`'s send and the copy's drop or hold inside the call (`0x51d170` -> `0x7412e0`).
+    if let ScriptCall::Dismount = call {
+        return with_world(crate::ui_shapeshift::dismount).is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -674,7 +678,6 @@ fn apply_one(
                 }
             }
             ScriptCall::StopAttack => appliers.p7().stop_attack(ui),
-            ScriptCall::Dismount => crate::ui_shapeshift::dismount(&mut appliers.p3()),
             ScriptCall::CancelShapeshiftForm => {
                 crate::ui_shapeshift::cancel_form(&mut appliers.p3());
             }
@@ -743,6 +746,7 @@ fn apply_one(
             }
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::Press(_)
+            | ScriptCall::Dismount
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
             | ScriptCall::ItemPick(_)

@@ -55,7 +55,7 @@ mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.
 pub(crate) mod mount;
 use mount::reseat_mounts;
-pub(crate) use mount::MountDropped;
+pub(crate) use mount::{local_dismount, queue_drop_own_mount, MountDropped};
 
 /// The corpse object, drawn as the dressed body or, once it turns to bones, a skeleton prop.
 pub(crate) mod corpse;

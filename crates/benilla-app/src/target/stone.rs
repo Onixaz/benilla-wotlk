@@ -101,7 +101,9 @@ fn drain_meeting_stone_uses_body(
                 // Past its own gates the stone's use is the shared one, dismount first (`0x71190c`).
                 let mut cancels = Vec::new();
                 if let Ok(own) = self_q.single() {
-                    crate::creature_anim::dismount_first(own, &commands);
+                    if crate::creature_anim::dismount_first(own, &commands) {
+                        crate::entities::queue_drop_own_mount(&mut ecs);
+                    }
                     let form = own.0.unit_shapeshift_form();
                     if let (Some(spells), Ok(auras)) = (spells.as_deref(), auras.single()) {
                         let flags = spells.forms.get(&u32::from(form)).map_or(0, |f| f.flags);

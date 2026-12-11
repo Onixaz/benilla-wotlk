@@ -226,12 +226,17 @@ pub(crate) fn end_ranged_mode(entity: Entity, commands: &mut Commands) {
         .try_remove::<(AutoRepeatArmed, NockedAmmo, NockLatch)>();
 }
 
-/// The dismount ahead of a mounted swing, loot or use (`0x51a230`, `0x7412e0`): nothing on foot, held for passengers or on a taxi.
-pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::NetCommands) {
+/// The dismount ahead of a mounted swing, loot or use (`0x51a230`, `0x7412e0`): nothing on foot,
+/// held for passengers or on a taxi. Whether it sent; the sender then queues the copy's drop
+/// ([`crate::entities::queue_drop_own_mount`]), the local dismount's tail.
+#[must_use]
+pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::NetCommands) -> bool {
     if own.0.unit_is_mounted() && own.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0 {
         debug!("dismounts first (CMSG_CANCEL_MOUNT_AURA)");
         let _ = net.0.send(crate::net::ClientCommand::CancelMountAura);
+        return true;
     }
+    false
 }
 
 /// Our player's swing-sent target, `[unit+0xa20]`: written at the melee enter's swing send

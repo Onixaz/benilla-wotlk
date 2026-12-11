@@ -100,7 +100,9 @@ impl AttackPress<'_, '_> {
         let engaged = pick.engaged();
         let in_mode = engaged || seam.in_auto_mode();
         if let (false, Some(own)) = (in_mode, pick.player().0) {
-            crate::creature_anim::dismount_first(own, &seam.net);
+            if crate::creature_anim::dismount_first(own, &seam.net) {
+                crate::entities::queue_drop_own_mount(&mut seam.ecs);
+            }
         }
         debug!(
             "attack {} at {guid:#x}",
@@ -175,8 +177,12 @@ impl AttackPress<'_, '_> {
         let Ok(e) = seam.me.single() else {
             return;
         };
-        if let Some(own) = pick.player().0 {
-            crate::creature_anim::dismount_first(own, &seam.net);
+        if pick
+            .player()
+            .0
+            .is_some_and(|own| crate::creature_anim::dismount_first(own, &seam.net))
+        {
+            crate::entities::queue_drop_own_mount(&mut seam.ecs);
         }
         let modal = seam.modal.get();
         crate::creature_anim::toggle_attack_local(
