@@ -1,10 +1,11 @@
 //! The animation-LOD gate: a rig off the frustum, or in a room the portal PVS does not reach, parks
 //! its pose evaluation ([`AnimParked`]) while its clocks run on; every [`RigPose`] is covered,
-//! GameObject rigs included. The reference elects every scene object each frame: a pass-2 unit is
-//! neither drawn, animated nor event-ticked, except a `MORE_AUDIBLE` creature, re-linked for the
-//! tick. So a parked unit fires no event keys unless flagged, and wakes to the pose its absolute
-//! clock dictates (samples the world clock); a GameObject's keys follow the scene's culls
-//! ([`crate::scene_keys`]). Unlike the doodad gate
+//! GameObject rigs included. A rig within 33.3 yd of the camera never parks, as the reference sets
+//! its model animating (`0x793450`). A parked rig wakes to the pose its absolute clock dictates (samples
+//! the world clock). The park does not decide the keys: the reference fires a model's keys while
+//! its scene sets it animating, by the culls' sphere tests or within 33.3 yd of the camera
+//! (`0x793450`), so a unit's follow [`super::events`]' scene test and a GameObject's
+//! [`crate::scene_keys`]. Unlike the doodad gate
 //! ([`benilla_world::doodad_anim`]) this never stops the [`AnimationPlayer`], whose clock the
 //! driver and the event scan still use.
 //!
@@ -26,6 +27,7 @@ use benilla_world::view::WorldCamera;
 use benilla_world::wmo_portal::{room_pvs_visible, UnitWmoRoom, WmoPortalInstance};
 
 use benilla_world::rig_anim::{AnimParked, RigPose};
+use benilla_world::scene_list::{self, Placed, SceneBounds};
 
 use crate::portrait::StageRig;
 
@@ -46,7 +48,7 @@ const FALLBACK_RADIUS: f32 = 6.0;
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn gate_rig_animation(
     time: Res<Time>,
-    cam: Query<&Frustum, With<WorldCamera>>,
+    cam: Query<(&Frustum, Option<&GlobalTransform>), With<WorldCamera>>,
     rigs: Query<
         (
             Entity,
@@ -56,6 +58,7 @@ pub(super) fn gate_rig_animation(
             Has<Embodied>,
             Option<&MountBody>,
             Option<&UnitWmoRoom>,
+            Option<&SceneBounds>,
         ),
         // Every rig, driver or not: a GameObject rig's looping player is its whole animation.
         // Doodads and booth stages are left out: their own gates own their `AnimParked`, and two
@@ -84,13 +87,20 @@ pub(super) fn gate_rig_animation(
     // the PVS rejects, even under `WOW_NO_ROOM_LOD`.
     let cost_on = benilla_world::rig_palette::rig_cost_enabled();
     let (mut n_rigs, mut n_parked, mut room_out) = (0u32, 0u32, 0u32);
-    let Ok(frustum) = cam.single() else {
+    let Ok((frustum, eye)) = cam.single() else {
         return;
     };
+    let eye = eye.map(GlobalTransform::translation);
     let now = time.elapsed_secs();
-    for (entity, tf, radius, parked, is_self, mount, room) in &rigs {
-        let exempt =
-            disabled || is_self || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
+    for (entity, tf, radius, parked, is_self, mount, room, bounds) in &rigs {
+        // A model within 33.3 yd of the camera is set animating whatever the culls say
+        // (`0x793450`, `0x793510`), so its rig never parks.
+        let near =
+            eye.is_some_and(|eye| scene_list::within_reach(eye, Placed::of(bounds, tf).centre));
+        let exempt = disabled
+            || near
+            || is_self
+            || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
         let visible = exempt
             || !park_all && {
                 let scale = tf.to_scale_rotation_translation().0.max_element();
@@ -280,6 +290,16 @@ mod tests {
             .spawn((WorldCamera, Frustum::from_clip_from_world(&clip_from_world)));
     }
 
+    /// [`spawn_camera`] placed in the world, so the key scan runs the scene's culls.
+    fn spawn_placed_camera(app: &mut App) {
+        let clip_from_world = Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0);
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Frustum::from_clip_from_world(&clip_from_world),
+        ));
+    }
+
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins((
@@ -288,6 +308,7 @@ mod tests {
             bevy::animation::AnimationPlugin,
         ));
         app.init_asset::<WmoModel>();
+        app.init_resource::<benilla_world::view::ViewDistance>();
         app.add_message::<AnimSoundEvent>();
         // Empty: every parked rig reads unflagged.
         app.init_resource::<crate::names::NameCache>();
@@ -396,6 +417,43 @@ mod tests {
             bone(&app, twin_joint),
             "the woken pose equals the never-parked twin's — the absolute-clock snap"
         );
+    }
+
+    /// Behind the camera, a unit within 33.3 yd stays live and keeps firing its keys, as the
+    /// sorted-models pass sets it animating (`0x793510`, `0x793551`); one farther off parks and
+    /// falls silent.
+    #[test]
+    fn a_unit_within_a_third_of_a_hundred_yards_behind_the_camera_keeps_firing() {
+        let mut app = app();
+        spawn_placed_camera(&mut app);
+        let (near, _) = spawn_rig(&mut app, Vec3::Z * 20.0);
+        let (far, _) = spawn_rig(&mut app, Vec3::Z * 50.0);
+        app.update();
+        advance(&mut app, PARK_AFTER_SECS + 0.2, 4);
+        assert!(
+            !app.world().entity(near).contains::<AnimParked>(),
+            "20 yd behind ⇒ live"
+        );
+        assert!(
+            app.world().entity(far).contains::<AnimParked>(),
+            "50 yd behind ⇒ parked"
+        );
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let (mut fired_near, mut fired_far) = (0usize, 0usize);
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_secs_f32(DUR * 0.3));
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            for ev in cursor.read(messages).filter(|ev| &ev.ident == b"$TST") {
+                fired_near += usize::from(ev.entity == near);
+                fired_far += usize::from(ev.entity == far);
+            }
+        }
+        assert!(fired_near > 0, "20 yd behind: set animating, its keys fire");
+        assert_eq!(fired_far, 0, "50 yd behind: nothing sets it");
     }
 
     /// A parked creature whose template carries `MORE_AUDIBLE` (`0x20`) keeps firing: the
@@ -526,6 +584,7 @@ mod tests {
                 visible: vec![false, false],
                 interior_fog: vec![false, false],
                 liquid_visited: vec![false, false],
+                views: Vec::new(),
                 flooded: vec![None, None],
             })
             .id();

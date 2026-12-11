@@ -2,7 +2,11 @@
 //! clip crossed this frame as [`AnimSoundEvent`]s.
 
 use benilla_assets::{AnimClip, ModelAnimations};
+use benilla_world::scene_list::{self, Placed, SceneBounds, SceneCull, SceneRooms, SortView};
+use benilla_world::view::{ViewDistance, WorldCamera};
+use benilla_world::wmo_portal::UnitWmoRoom;
 use bevy::animation::graph::AnimationNodeIndex;
+use bevy::camera::primitives::Frustum;
 use bevy::prelude::*;
 
 use super::{resolved_id, AnimData, AnimDriver};
@@ -111,9 +115,13 @@ pub(super) fn fire_anim_events(
         Option<&crate::net::ObjectStore>,
         &GlobalTransform,
         Option<&benilla_world::rig_anim::RigPose>,
+        (Option<&SceneBounds>, Option<&UnitWmoRoom>),
     )>,
     // The joint roots the composed poses hang off.
     globals: Query<&GlobalTransform>,
+    camera: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
+    distance: Res<ViewDistance>,
+    rooms: SceneRooms,
     mut last: Local<TrackMemory>,
     // The masked overlay's own memory: a swing or emote there plays beside the base, so its keys
     // are scanned on their own node.
@@ -123,11 +131,27 @@ pub(super) fn fire_anim_events(
     names: Res<crate::names::NameCache>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, anims, player, drv, parked, store, world, pose) in &units {
-        // A parked unit's tracks are not scanned, as the reference's second walk never ticks it,
-        // unless its template carries `MORE_AUDIBLE`; a missing template reads not audible.
-        // Dropping the memories makes a waking track re-arm rather than scan the whole parked gap.
-        if parked
+    let scene = camera.single().ok().map(|(camera, frustum)| {
+        (
+            SortView::of_camera(camera),
+            SceneCull::new(camera, frustum, distance.farclip),
+        )
+    });
+    for (entity, anims, player, drv, parked, store, world, pose, (bounds, room)) in &units {
+        // A unit's keys fire while the scene sets its model animating: the culls' sphere tests
+        // (`0x793060`, `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`). A rig
+        // harness with no world camera keeps the park's verdict.
+        let animating = match &scene {
+            Some((view, cull)) => {
+                let at = Placed::of(bounds, world);
+                scene_list::object_step(view, cull, &at, room, &rooms).is_some()
+            }
+            None => !parked,
+        };
+        // A unit not animating has its tracks unscanned, unless its template carries
+        // `MORE_AUDIBLE`; a missing template reads not audible. Dropping the memories makes a
+        // waking track re-arm rather than scan the whole gap.
+        if !animating
             && !store
                 .and_then(|s| s.0.object_entry())
                 .and_then(|entry| names.creature_record(entry))
