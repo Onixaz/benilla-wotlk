@@ -145,9 +145,15 @@ pub(crate) struct ActiveChannel {
     gain: f32,
     /// The channel's own fade ([`ChannelFade`]), `None` for a sound that starts and stops whole.
     pub(super) fade: Option<ChannelFade>,
-    /// The object effect this channel loops, which with `source` names it to its manager
-    /// ([`super::object_effect`]).
+    /// The object effect this channel plays, which with `source` names it to its manager
+    /// ([`super::object_effect`]); its manager places it, so it is never `tracked`.
     pub(super) effect: Option<u32>,
+    /// The playback rate the channel opened at, its kit's pitch variation; the pitch an object
+    /// effect's modifier sets multiplies it, as the set scales the channel's first frequency
+    /// (`0x878760`).
+    rate: f64,
+    /// The pitch last set on top of `rate`, 1 until one is.
+    pitch: f32,
     category: SoundCategory,
     /// The voice bus this channel occupies, for the concurrency cap.
     bus: Bus,
@@ -572,10 +578,12 @@ pub(super) fn play_kit_ext(
     // A faded channel opens at its fade's level, but competes for a voice at its full one.
     let opening = amp * fade.map_or(1.0, |f| f.level());
     let mut data = data.volume(mixer::amp_to_db(opening));
+    let mut rate = 1.0;
     if flags & sound_kit_flags::VARY_PITCH != 0 {
         let draw = math::variation_draw(kits.rng.next());
         let freq = math::variation_pitch_freq(draw);
-        data = data.playback_rate(freq as f64 / data.sample_rate as f64);
+        rate = freq as f64 / data.sample_rate as f64;
+        data = data.playback_rate(rate);
     }
     let looping = force_loop || flags & sound_kit_flags::LOOPING != 0;
     if looping {
@@ -631,7 +639,7 @@ pub(super) fn play_kit_ext(
     out.channels.push(ActiveChannel {
         kit: id,
         source,
-        tracked: looping && source.is_some(),
+        tracked: looping && source.is_some() && effect.is_none(),
         handle,
         track,
         pos,
@@ -641,6 +649,8 @@ pub(super) fn play_kit_ext(
         gain: 1.0,
         fade,
         effect,
+        rate,
+        pitch: 1.0,
         category,
         looping,
         amp: opening,
@@ -748,6 +758,39 @@ impl ActiveChannel {
     /// The entity this channel belongs to, if any.
     pub(super) fn source(&self) -> Option<Entity> {
         self.source
+    }
+
+    /// Whether the channel loops.
+    pub(super) fn looping(&self) -> bool {
+        self.looping
+    }
+
+    /// Move a positional channel to `p`; a 2D one stays 2D.
+    pub(super) fn place(&mut self, p: Vec3) {
+        if self.pos.is_none_or(|old| old == p) {
+            return;
+        }
+        self.pos = Some(p);
+        if let Some(track) = self.track.as_mut() {
+            mixer::set_track_position(track, p);
+        }
+    }
+
+    /// Set the pitch over the opening rate (`0x4cfb50` -> `0x878760`); `true` when it changed.
+    pub(super) fn set_pitch(&mut self, pitch: f32) -> bool {
+        if pitch == self.pitch {
+            return false;
+        }
+        self.pitch = pitch;
+        self.handle
+            .set_playback_rate(self.rate * f64::from(pitch), mixer::snap());
+        true
+    }
+
+    /// The pitch last set over the opening rate.
+    #[cfg(test)]
+    pub(super) fn pitch(&self) -> f32 {
+        self.pitch
     }
 
     /// Cut the channel loose from its source and effect: the despawn reaper and the tracked follow
@@ -865,6 +908,8 @@ pub(crate) fn play_file(
         gain: 1.0,
         fade: None,
         effect: None,
+        rate: 1.0,
+        pitch: 1.0,
         category,
         looping: false,
         amp,
@@ -895,7 +940,7 @@ pub(super) fn silent_loop(
     ActiveChannel {
         kit,
         source: Some(source),
-        tracked: true,
+        tracked: false,
         handle: manager.play(data.loop_region(..)).expect("play"),
         track: None,
         pos: None,
@@ -905,6 +950,8 @@ pub(super) fn silent_loop(
         gain: 1.0,
         fade: Some(fade),
         effect: Some(effect),
+        rate: 1.0,
+        pitch: 1.0,
         category: SoundCategory::Sfx,
         looping: true,
         amp: 0.0,

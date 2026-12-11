@@ -17,7 +17,8 @@ pub(crate) struct LiveView<'w, 's> {
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     control: Option<Res<'w, crate::net::ControlFlag>>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
-    far_sight_clear: Option<Res<'w, crate::player::view_subject::FarSightClear>>,
+    /// The far-sight bit's word (`[player+0x1858]`).
+    combat_mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
     sound_out: Option<NonSend<'w, crate::sound::SoundOutput>>,
     sound_drivers: Option<Res<'w, crate::sound::engine::OutputDrivers>>,
     death: crate::death::DeathView<'w, 's>,
@@ -854,24 +855,16 @@ impl LiveState for LiveView<'_, '_> {
         Some(self.sound_drivers.as_ref()?.0.clone())
     }
 
-    /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
-    /// no immediate clear ending it (`0x6e2b00`).
+    /// The far-sight bit (`0x611622`), with our player held (`0x611616`).
     fn far_sight(&self) -> bool {
-        let Some(index) = self.index.as_ref() else {
-            return false;
-        };
-        let field = self
+        let held = self
             .active_player()
-            .and_then(|me| index.0.get(&me))
-            .and_then(|&e| self.stores.get(e).ok())
-            .and_then(|store| store.0.player_farsight());
-        field.is_some_and(|subject| {
-            index.0.contains_key(&subject)
-                && self
-                    .far_sight_clear
-                    .as_ref()
-                    .is_none_or(|c| !c.cuts(subject))
-        })
+            .zip(self.index.as_ref())
+            .is_some_and(|(me, index)| index.0.contains_key(&me));
+        held && self
+            .combat_mode
+            .as_deref()
+            .is_some_and(|f| f.0 & crate::auto_combat::MODE_FAR_SIGHT != 0)
     }
 
     fn release_time_left_ms(&self) -> Option<u32> {

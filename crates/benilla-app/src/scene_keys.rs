@@ -5,6 +5,10 @@
 //! order is the order the router plays the one-shots, claims the ambient emitter pool's 32 entries
 //! and draws a kit's file from the one random stream.
 //!
+//! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
+//! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
+//! take ([`crate::sound::object_effect`]).
+//!
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
 //! the frame's animate list, which the scene's culls refill each frame: frustum, horizon occlusion,
@@ -34,6 +38,7 @@ use benilla_world::wmo_portal::UnitWmoRoom;
 use crate::creature_anim::events::{fire_unit_keys, more_audible, ScannedUnit, UnitTracks};
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::go_anim::{GoAnim, ScannedGo};
+use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
 
 /// Per doodad host: its clock and the frame its fired keys resolve in.
@@ -47,6 +52,8 @@ type ScannedDoodad = (
 
 /// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
+/// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
+type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 
 /// Which model one animate-list link is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -77,7 +84,7 @@ pub(crate) fn fire_scene_anim_keys(
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
-    gos: Query<(ScannedGo, PlacedGo), With<GoAnim>>,
+    gos: Query<(ScannedGo, PlacedGo), KeyedGo>,
     units: Query<ScannedUnit>,
     globals: Query<&GlobalTransform>,
     (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),

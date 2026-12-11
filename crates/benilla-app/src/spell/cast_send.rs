@@ -1921,7 +1921,7 @@ pub(crate) fn cast_speed(caster: Option<&benilla_protocol::messages::ObjectField
 }
 
 /// What the pending send does ahead of the cast (`0x80ac90`), in its order.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CastPrelude {
     pub(crate) stand: bool,
     pub(crate) dismount: bool,

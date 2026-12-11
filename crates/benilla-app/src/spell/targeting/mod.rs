@@ -248,11 +248,15 @@ fn unit_in_reach(checks: &BindChecks, spell_id: u32, word: u32, entity: Entity) 
 }
 
 /// The targeting mode, `Some` while the flag_word is nonzero. Entered by the cast-send path
-/// ([`super::cast_target::CastWireTarget::Targeting`]), cleared by a commit or a cancel.
+/// ([`super::cast_target::CastWireTarget::Targeting`]), cleared by a commit or a cancel. The third
+/// field is a stopped cursor's record while its end signals (`0x7fee2c` before `0x7fee85`), the
+/// fourth whether the first is that record standing again for a verb called inside the end.
 #[derive(Resource, Default)]
-pub(crate) struct SpellTargeting(Option<Targeting>, u32, Option<(u32, u32)>);
+pub(crate) struct SpellTargeting(Option<CursorRecord>, u32, Option<CursorRecord>, bool);
 
-struct Targeting {
+/// The cursor's pending cast record, `[0xd3f4e4]`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CursorRecord {
     spell_id: u32,
     /// The whole pending cast survives the cursor, the cast item's guid included, so the reference
     /// still sends `CMSG_USE_ITEM` for a grenade, a poison bottle or a key.
@@ -263,6 +267,16 @@ struct Targeting {
     prelude: super::cast_send::CastPrelude,
     /// The pending record's `castCount`, which the click's commit sends (`0x80cda4`).
     count: u8,
+}
+
+impl CursorRecord {
+    pub(crate) fn spell_id(&self) -> u32 {
+        self.spell_id
+    }
+
+    pub(crate) fn count(&self) -> u8 {
+        self.count
+    }
 }
 
 impl SpellTargeting {
@@ -284,7 +298,10 @@ impl SpellTargeting {
 
     /// The spell and word the VM's reads of `0xd3f4e4` answer from: the standing cursor's, else a stopped one's while its end signals (`0x7fee2c` before `0x7fee85`).
     fn script_word(&self) -> Option<(u32, u32)> {
-        self.0.as_ref().map(|t| (t.spell_id, t.word)).or(self.2)
+        self.0
+            .as_ref()
+            .or(self.2.as_ref())
+            .map(|t| (t.spell_id, t.word))
     }
 
     /// `SpellIsTargeting`'s test (`0x7fd620`), a stopped cursor's word still standing at its end's signal.
@@ -304,14 +321,32 @@ impl SpellTargeting {
             .is_some_and(|(spell_id, word)| unit_in_reach(checks, spell_id, word, entity))
     }
 
-    /// Hold a stopped cursor's spell and word for its end's signal (`0x7fee2c`), the word not yet cleared (`0x7fee85`).
-    pub(crate) fn hold_while_ending(&mut self, spell_id: u32, word: u32) {
-        self.2 = Some((spell_id, word));
+    /// Hold a stopped cursor's record for its end's signal (`0x7fee2c`), the word not yet cleared (`0x7fee85`).
+    pub(crate) fn hold_while_ending(&mut self, record: CursorRecord) {
+        self.2 = Some(record);
     }
 
     /// The end clears the stopped cursor's word (`0x7fee7c`-`0x7fee85`).
     pub(crate) fn end_stopped(&mut self) {
         self.2 = None;
+    }
+
+    /// A verb that acts on `[0xd3f4e4]` called inside a stopped cursor's end finds the record still there (`0x80dc43`, `0x8007f5`, `0x5e8ac9`): it stands again for the call; the arm count to hand [`Self::park_ending`].
+    pub(crate) fn resume_ending(&mut self) -> Option<u32> {
+        if self.0.is_some() {
+            return None;
+        }
+        self.0 = Some(self.2.take()?);
+        self.3 = true;
+        Some(self.1)
+    }
+
+    /// After that call: a record still standing is held for the end again; one the call sent or cleared is gone, as is one a new arm replaced, so the end leaves the word alone (`0x7fee74`).
+    pub(crate) fn park_ending(&mut self, arms: u32) {
+        if self.3 && self.1 == arms {
+            self.2 = self.0.take();
+        }
+        self.3 = false;
     }
 
     /// `SpellCanTargetUnit`'s predicate, its unit leg, with the range flag both callers pass (the
@@ -357,7 +392,10 @@ impl SpellTargeting {
 
     pub(crate) fn enter(&mut self, spell_id: u32, commit: super::cast_send::CastCommit, word: u32) {
         self.1 = self.1.wrapping_add(1);
-        self.0 = Some(Targeting {
+        // The arm writes `[0xd3f4e4]` (`0x80d7f1`) over a stopped record its end still held.
+        self.2 = None;
+        self.3 = false;
+        self.0 = Some(CursorRecord {
             spell_id,
             commit,
             word,
@@ -418,15 +456,27 @@ impl SpellTargeting {
 
     pub(crate) fn clear(&mut self) {
         self.0 = None;
+        self.3 = false;
     }
 
     /// The targeting stop (`0x809a60` -> `0x806200`, reason `0x1b`), the word cleared: its edges in order, none for an idle cursor.
     pub(crate) fn stop(&mut self) -> Vec<crate::ui_cast::CastBarEdge> {
         use crate::ui_cast::CastBarEdge;
-        let item = self.cast_item().filter(|&g| g != 0);
-        let Some(t) = self.0.take() else {
-            return Vec::new();
+        // A stop called inside a stopped cursor's end finds that record still in `[0xd3f4e4]` (`0x809e41`, `0x809a60`) and cancels it again (`0x809e5b`, `0x5e8ac4` -> `0x806200`).
+        let (t, signal) = match (self.0.take(), self.3) {
+            (Some(t), resumed) => (t, !resumed),
+            (None, _) => match self.2.take() {
+                Some(t) => (t, false),
+                None => return Vec::new(),
+            },
         };
+        self.3 = false;
+        // The guid of the item whose use raised the cursor, which the cancel hands on (`0x809a70` -> `0x80624d`).
+        let item = match t.commit {
+            super::cast_send::CastCommit::Item { item_guid, .. } => Some(item_guid),
+            _ => None,
+        }
+        .filter(|&g| g != 0);
         let caster = match t.commit {
             super::cast_send::CastCommit::Pet { caster } => Some(caster),
             _ => None,
@@ -436,19 +486,10 @@ impl SpellTargeting {
             .into_iter()
             .chain([CastBarEdge::CursorStop {
                 caster,
-                spell_id: t.spell_id,
-                word: t.word,
-                cast_count: t.count,
+                record: t,
+                signal,
             }])
             .collect()
-    }
-
-    /// The guid of the item whose use raised the cursor, which the cursor's cancel hands on (`0x809a70` -> `0x80624d`).
-    pub(crate) fn cast_item(&self) -> Option<u64> {
-        match self.0.as_ref()?.commit {
-            super::cast_send::CastCommit::Item { item_guid, .. } => Some(item_guid),
-            _ => None,
-        }
     }
 }
 
@@ -501,6 +542,21 @@ pub(crate) fn stop_targeting_in_world(world: &mut World) {
     crate::ui_script::live::fire_handler_events(world);
 }
 
+/// Run `call`, a verb that acts on `[0xd3f4e4]`, on a stopped cursor's record when it is made inside that cursor's end, as 12340's record is still set there (`0x7fee2c` before `0x7fee85`): `SpellTargetUnit` (`0x80dc43`), `SpellTargetItem` (`0x8007f5`) and `UseInventoryItem` (`0x5e8ab2`, `0x5e8ac9`).
+pub(crate) fn on_held_record<R>(world: &mut World, call: impl FnOnce(&mut World) -> R) -> R {
+    let ending = world
+        .get_resource::<SpellTargeting>()
+        .is_some_and(|t| t.0.is_none() && t.2.is_some());
+    let arms = ending
+        .then(|| world.resource_mut::<SpellTargeting>().resume_ending())
+        .flatten();
+    let out = call(world);
+    if let Some(arms) = arms {
+        world.resource_mut::<SpellTargeting>().park_ending(arms);
+    }
+    out
+}
+
 /// The cast cancel by our caster (`0x809ac0` -> `0x806390`) over the cursor's record: it matches the record's caster, the item for an item's use and the unit for a spell (`0x80cdc1`-`0x80cdd1`), so only our own spell's cursor ends, as a stop does (`0x8063c1`-`0x8063c8`); the list links new records at its head (`0x8050ac`), so it ends ahead of any older cast.
 pub(crate) fn stop_own_spell_cursor_in_world(world: &mut World) {
     let own = world
@@ -528,6 +584,25 @@ pub(crate) fn publish_picks_self(
     if picks.0 != now {
         picks.0 = now;
     }
+}
+
+/// The cursor's click on a unit (`0x80bc80` with the unit, 0) as the selection setter makes it in
+/// place of its write (`0x524ce9`): the target bind's unit arm, its edges fired at its step.
+pub(crate) fn click_unit_in_world(world: &mut World, entity: Entity, guid: u64) {
+    crate::script_calls::press_step(world, click_unit_step, (entity, guid));
+}
+
+fn click_unit_step(
+    In((entity, guid)): In<(Entity, u64)>,
+    checks: BindChecks,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ladder: crate::spell::CastLadder,
+) {
+    if !ladder.ground.active() {
+        return;
+    }
+    bind_target_unit(&mut ladder, &checks, entity, guid);
+    ladder.press.defer(&mut ui);
 }
 
 /// The target bind's unit arm, for the world click and `SpellTargetUnit`: a unit the gates or the
@@ -682,6 +757,49 @@ mod tests {
     use std::collections::HashMap;
 
     const HEAL: u32 = 2050;
+
+    /// The stop's signal flag on each record it can find (docs/DEVIATIONS.md): a standing cursor's
+    /// end is signalled; the record whose end is signalling, held or standing again for a verb, is
+    /// stopped unsignalled and its word cleared; a record armed inside the end is signalled.
+    #[test]
+    fn a_stop_signals_every_record_but_the_one_whose_end_signals() {
+        let signal = |edges: Vec<crate::ui_cast::CastBarEdge>| match edges.as_slice() {
+            [crate::ui_cast::CastBarEdge::CursorStop { signal, .. }] => Some(*signal),
+            [] => None,
+            other => panic!("{other:?}"),
+        };
+        let spell = super::super::cast_send::CastCommit::Spell;
+        let mut t = SpellTargeting::default();
+        assert_eq!(signal(t.stop()), None, "idle");
+        t.enter(HEAL, spell, 0x2);
+        let Some(crate::ui_cast::CastBarEdge::CursorStop {
+            record,
+            signal: true,
+            ..
+        }) = t.stop().pop()
+        else {
+            panic!("a standing cursor's stop is signalled");
+        };
+        t.hold_while_ending(record.clone());
+        assert!(t.script_active(), "the end's signal reads the word");
+        assert_eq!(signal(t.stop()), Some(false), "the held record");
+        assert!(!t.script_active(), "the nested stop clears the word");
+        t.hold_while_ending(record.clone());
+        let arms = t
+            .resume_ending()
+            .expect("the held record stands for the verb");
+        assert_eq!(signal(t.stop()), Some(false), "the record standing again");
+        t.park_ending(arms);
+        assert!(!t.script_active());
+        t.hold_while_ending(record);
+        t.enter(BANDED, spell, 0x2);
+        assert_eq!(
+            signal(t.stop()),
+            Some(true),
+            "a record armed inside the end"
+        );
+        assert!(!t.script_active(), "the arm replaced the held record");
+    }
     /// A spell that excludes its caster (`AttributesEx & 0x80000`).
     const NOT_SELF: u32 = 2051;
     /// A spell on row 114, 8 to 35 yd, which the reaches pad to 11 to 38.

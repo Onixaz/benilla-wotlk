@@ -36,6 +36,9 @@ fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut cvar: ResMut<AutoRangedCombat>
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CombatModeFlags(pub(crate) u32);
 
+/// Far sight engaged: set by the toggle's engage (`0x6e29b5`), cleared by its release (`0x6e2a65`) and
+/// the player's construction (`0x6e6b97`), and kept by the teardown's mask (`0x6e16ea`).
+pub(crate) const MODE_FAR_SIGHT: u32 = 0x1;
 /// In the auto-ranged combat mode (`0x6e4b3f`); the melee test `0x5140e0` reads it.
 pub(crate) const MODE_AUTO: u32 = 0x2;
 /// Ranged: entered beyond melee reach (`0x6e4b66`) or the spell taken up (`0x6e2d7f`).
@@ -347,6 +350,17 @@ fn refuse_locked_out(mut ui: ResMut<UiEvents>) {
     );
 }
 
+/// The combat-mode teardown (`0x6e1660`) on our own look, as the far sight's engage runs it
+/// (`0x6e29c9`): its stop gated on our engaged or swing-sent state (`0x6e167c`-`0x6e168c`).
+pub(crate) fn teardown_ours(world: &mut World) {
+    let attacking = world
+        .query_filtered::<(Has<Engaged>, Has<AttackSent>), With<SelfPlayer>>()
+        .iter(world)
+        .next()
+        .is_some_and(|(engaged, sent)| engaged || sent);
+    step(world, teardown, attacking);
+}
+
 /// The combat-mode teardown (`0x6e1660`), its stop gated on `attacking`.
 fn teardown(
     In(attacking): In<bool>,
@@ -496,15 +510,23 @@ pub(crate) fn idle(world: &mut World) {
     }
 }
 
-/// The CVar, the mode's bits and the handler's work in its idle slot.
+/// The CVar, the mode's bits and the handler's work in its idle slot, and the far-sight bit's world leg.
 pub(crate) struct AutoCombatPlugin;
 
 impl Plugin for AutoCombatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AutoRangedCombat>()
             .init_resource::<CombatModeFlags>()
+            .init_resource::<crate::far_sight::FarSightCamera>()
             .add_observer(on_cvar)
-            .add_systems(crate::game_loop::IdleWork(IdleHandler::AutoCombat), idle);
+            .add_systems(crate::game_loop::IdleWork(IdleHandler::AutoCombat), idle)
+            // The world update's far-sight leg, ahead of the passengers' walk (`0x4fa76c`, `0x4fa7ae`).
+            .add_systems(
+                Update,
+                crate::far_sight::world_update_leg
+                    .run_if(crate::far_sight::camera_on_subject)
+                    .in_set(crate::game_loop::WorldStep::Passengers),
+            );
     }
 }
 

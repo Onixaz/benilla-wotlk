@@ -66,19 +66,26 @@ pub(crate) fn can_interact(
 /// refusal and one of the attack check's.
 const UNIT_FLAG_NOT_SELECTABLE: u32 = 1 << 25;
 
-/// The selectable test, the unit object's vtable slot 21: `UNIT_FLAG_NOT_SELECTABLE` clear, or the
-/// unit's `UNIT_FIELD_CREATEDBY` is the active player, so your own flagged totems and traps stay
-/// selectable. Every vtable but the unit object's and the player object's has the `xor eax,eax`
-/// stub there, so a GameObject, item or corpse never becomes the selection.
+/// The selectable test, the unit's highlight test (`0x71a390`) that the setter's test (`0x6e6ec0`,
+/// vtable `+0xa8`) forwards to and the world frame's object track asks (`0x4f8274`, vtable `+0xa4`):
+/// `UNIT_FLAG_NOT_SELECTABLE` clear (`0x71a3a5`), or the unit's `UNIT_FIELD_CREATEDBY` is the active
+/// player (`0x71a3b1`, `0x71a3b8`) and its guid is the pet list's head (`0x71a3c4` -> `0x5d3390`,
+/// `0x71a3ce`, `0x71a3d2`), so only our own flagged pet stays selectable. Every vtable but the unit
+/// object's and the player object's has the `xor eax,eax` stub there, so a GameObject, item or
+/// corpse never becomes the selection.
 ///
 /// `None` passes: the selection set makes the call only on an object the manager resolved, which
 /// keeps an out-of-range party member selectable. A store whose `OBJECT_FIELD_TYPE` has not
 /// streamed passes the same way.
-pub(crate) fn is_selectable(store: Option<&ObjectStore>, self_guid: Option<u64>) -> bool {
+pub(crate) fn is_selectable(
+    store: Option<&ObjectStore>,
+    self_guid: Option<u64>,
+    pet: Option<u64>,
+) -> bool {
     let Some(store) = store else {
         return true; // no resolved object: the reference skips the call
     };
-    // Only the unit object and the player object override slot 21.
+    // Only the unit object and the player object override the test.
     if !matches!(
         store.0.object_type(),
         None | Some(ObjectType::Unit) | Some(ObjectType::Player)
@@ -86,7 +93,10 @@ pub(crate) fn is_selectable(store: Option<&ObjectStore>, self_guid: Option<u64>)
         return false;
     }
     store.0.unit_flags() & UNIT_FLAG_NOT_SELECTABLE == 0
-        || (self_guid.is_some() && store.0.unit_created_by() == self_guid)
+        || (self_guid.is_some()
+            && store.0.unit_created_by() == self_guid
+            && pet.is_some()
+            && store.0.object_guid() == pet)
 }
 
 /// `UNIT_FLAG_POSSESSED`, `UNIT_FIELD_FLAGS` bit 24 (vmangos `UnitDefines.h:569`), which the
@@ -348,9 +358,10 @@ fn attack_matrix(
 /// the attack check (`0x729740`) both ways: it can attack us and we it, red; it us only, blue; we
 /// it only, yellow (`0x521e45`-`0x521e9e`). Else a PvP-flagged unit, neither side in a sanctuary,
 /// takes its reaction's entry, and any other blue; inside an arena (`arena`, `0x521ec2`) none is
-/// flagged. `self_store` is the player's own descriptor; passing it as `store` reads the player's
-/// own colour, whose reaction toward itself is 4 (`0x7251c0`). Not applied: the viewer being the
-/// possessed unit or the vehicle (`0x6dd060`, `0x5140a0`).
+/// flagged. `self_store` is the viewer's descriptor ([`crate::far_sight::Viewer::colour_store`]:
+/// the possessed unit, else the player, or the vehicle a flagged seat names, `0x6dd060`,
+/// `0x5140a0`); passing it as `store` reads the viewer's own colour, whose reaction toward itself
+/// is 4 (`0x7251c0`).
 pub(crate) fn selection_color(
     store: &ObjectStore,
     factions: Option<&Factions>,
@@ -398,8 +409,8 @@ pub(crate) fn selection_color_unheld(pvp: bool) -> u32 {
 /// - else one on our friend list takes the friend colour (`0xbd0c80`);
 /// - the blue entry is the second of `0xbd0c8c`, a soft blue.
 ///
-/// The combat flash, which `0x718ac0` checks before the resolver, is the callers'. Not applied, as
-/// in [`selection_color`]: the viewer being the possessed unit or the vehicle.
+/// The combat flash, which `0x718ac0` checks before the resolver, is the callers'. `self_store` is
+/// the viewer's descriptor, as in [`selection_color`].
 pub(crate) fn highlight_variant(
     store: &ObjectStore,
     factions: Option<&Factions>,
@@ -1230,6 +1241,46 @@ mod tests {
             assert!(!gate(race), "Horde race {race}");
         }
         assert!(!gate(0) && !gate(10), "a race with no row");
+    }
+
+    /// The highlight test (`0x71a390`), a branch each: the flag clear passes (`0x71a3a5`); set, it
+    /// passes only our own creation (`0x71a3b1`, `0x71a3b8`) that is the pet list's head
+    /// (`0x71a3ce`, `0x71a3d2`).
+    #[test]
+    fn a_flagged_unit_is_selectable_only_as_our_own_pet() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_GUID, FIELD_OBJECT_TYPE, FIELD_UNIT_CREATEDBY, FIELD_UNIT_FLAGS,
+        };
+        const ME: u32 = 0x77;
+        const PET: u32 = 0x50;
+        let unit = |guid: u32, flags: u32, created_by: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_GUID, guid),
+                (FIELD_OBJECT_GUID + 1, 0),
+                (FIELD_OBJECT_TYPE, 0x8),
+                (FIELD_UNIT_FLAGS, flags),
+                (FIELD_UNIT_CREATEDBY, created_by),
+                (FIELD_UNIT_CREATEDBY + 1, 0),
+            ]))
+        };
+        let me = Some(u64::from(ME));
+        let pet = Some(u64::from(PET));
+        let test = |store: &ObjectStore| is_selectable(Some(store), me, pet);
+        assert!(test(&unit(0x51, 0, 0x99)), "the flag clear");
+        let flag = UNIT_FLAG_NOT_SELECTABLE;
+        assert!(test(&unit(PET, flag, ME)), "our flagged pet");
+        assert!(
+            !test(&unit(0x52, flag, ME)),
+            "a flagged unit we created that is not our pet"
+        );
+        assert!(
+            !test(&unit(PET, flag, 0x99)),
+            "the pet's guid created by another"
+        );
+        assert!(
+            !is_selectable(Some(&unit(PET, flag, ME)), me, None),
+            "no pet list"
+        );
     }
 
     /// The flag, then the charmer if there is one, else the creator; an unset owner or an unknown

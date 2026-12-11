@@ -221,6 +221,8 @@ pub(crate) struct TargetScan<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
     /// The party slots and raid roster modes 3 and 4 test; `Option` for the same harnesses.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
+    /// The setter's head, which the pick's commit reads.
+    pub(super) setter: SetterInputs<'w, 's>,
 }
 
 impl TargetScan<'_, '_> {
@@ -469,6 +471,8 @@ pub(crate) struct SetterRest {
 pub(crate) struct SetterRestHold {
     pub(crate) held: bool,
     pub(crate) rest: Option<SetterRest>,
+    /// The targeting cursor's click a held step's setter made in place of its write (`0x524ce9`).
+    pub(crate) cursor_click: Option<(Entity, u64)>,
 }
 
 /// Run `step` with the setter's rest held for the caller's tail, then [`run_setter_rest`] (`0x524f38`-`0x524f98`).
@@ -480,12 +484,17 @@ pub(crate) fn hold_setter_rest<R>(
         .get_resource_mut::<SetterRestHold>()
         .map(|mut h| std::mem::replace(&mut h.held, true));
     let out = step(world);
-    let rest = world
+    let (rest, click) = world
         .get_resource_mut::<SetterRestHold>()
-        .and_then(|mut h| {
+        .map(|mut h| {
             h.held = was.unwrap_or(false);
-            h.rest.take()
-        });
+            (h.rest.take(), h.cursor_click.take())
+        })
+        .unwrap_or_default();
+    // The cursor's click on the unit, the setter's last act (`0x524ce9` -> `0x80bc80`).
+    if let Some((entity, guid)) = click {
+        crate::spell::targeting::click_unit_in_world(world, entity, guid);
+    }
     (out, rest)
 }
 
@@ -560,6 +569,61 @@ fn setter_rest_step(
     seam.run_setter_rest(rest, swing_at, &mut *ui);
 }
 
+/// What the setter's head reads before its write (`0x524bf0`), taken by every [`commit`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SetterHead {
+    /// The active player, the highlight test's `UNIT_FIELD_CREATEDBY` compare (`0x71a3a7`).
+    pub(crate) me: Option<u64>,
+    /// The pet list's head (`0x5d3390` with 0), the highlight test's pet compare (`0x71a3c4`).
+    pub(crate) pet: Option<u64>,
+    /// The reload byte (`[0xbd0790]`, `0x524c62`): set, the setter returns.
+    pub(crate) reloading: bool,
+    /// Our `UNIT_FIELD_CHARM` nonzero (`0x524cb5`-`0x524cbb`): set, the setter returns.
+    pub(crate) charming: bool,
+    /// A targeting cursor up (`0x524cdd` -> `0x7fd620`): a held unit becomes its click.
+    pub(crate) targeting: bool,
+}
+
+impl SetterHead {
+    /// A head for `me` with no pet.
+    #[cfg(test)]
+    pub(crate) fn of(me: Option<u64>) -> Self {
+        Self {
+            me,
+            ..Self::default()
+        }
+    }
+}
+
+/// What a selection writer reads for [`SetterHead`], each read as its commit runs.
+#[derive(SystemParam)]
+pub(crate) struct SetterInputs<'w, 's> {
+    pets: Option<Res<'w, crate::ui_pet::PetList>>,
+    reload: Option<Res<'w, crate::ui_script::ReloadEntry>>,
+    own: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    targeting: Option<Res<'w, crate::spell::SpellTargeting>>,
+}
+
+impl SetterInputs<'_, '_> {
+    /// The head for the active player `me`.
+    pub(crate) fn head(&self, me: Option<u64>) -> SetterHead {
+        SetterHead {
+            me,
+            pet: self.pets.as_deref().and_then(crate::ui_pet::PetList::head),
+            reloading: self.reload.as_deref().is_some_and(|r| r.0),
+            charming: self
+                .own
+                .iter()
+                .next()
+                .is_some_and(|s| s.0.unit_charm().is_some()),
+            targeting: self
+                .targeting
+                .as_deref()
+                .is_some_and(crate::spell::SpellTargeting::script_active),
+        }
+    }
+}
+
 /// What one [`commit`] did; `swung` means the setter swung at the new target at the commit, so a caller must not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct CommitOutcome {
@@ -575,7 +639,7 @@ pub(super) fn commit(
     guid: u64,
     target_store: Option<&ObjectStore>,
     engaged: bool,
-    self_guid: Option<u64>,
+    head: SetterHead,
     new_attackable: bool,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> CommitOutcome {
@@ -586,7 +650,7 @@ pub(super) fn commit(
         guid,
         target_store,
         engaged,
-        self_guid,
+        head,
         new_attackable,
         sink,
     )
@@ -601,13 +665,25 @@ pub(super) fn commit_at(
     guid: u64,
     target_store: Option<&ObjectStore>,
     engaged: bool,
-    self_guid: Option<u64>,
+    head: SetterHead,
     new_attackable: bool,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> CommitOutcome {
-    // The selectable test, before the dedup: a non-selectable unit is a complete no-op that keeps
-    // the current target, for every selection writer.
-    if !super::relations::is_selectable(target_store, self_guid) {
+    let self_guid = head.me;
+    // The reload byte's return (`0x524c62`-`0x524c69`) and the charm's (`0x524c8a`-`0x524cbb`): no
+    // select, no send, no event. The taint return between them is #1227's.
+    if head.reloading || head.charming {
+        return CommitOutcome::default();
+    }
+    // A held unit under a targeting cursor becomes the cursor's click on it and the selection stays
+    // (`0x524cdd`-`0x524ce9` -> `0x80bc80`), run as the setter's step returns.
+    if let (Some(entity), true) = (entity, head.targeting) {
+        seam.cursor_click(entity, guid);
+        return CommitOutcome::default();
+    }
+    // The selectable test (`0x524cf8` -> `0x6e6ec0`), before the dedup: a non-selectable unit is a
+    // complete no-op that keeps the current target, for every selection writer.
+    if !super::relations::is_selectable(target_store, self_guid, head.pet) {
         return CommitOutcome::default();
     }
     if selection.guid == Some(guid) {
@@ -712,8 +788,7 @@ pub(super) fn cycle(
         guid,
         scan.store_at(entity),
         engaged,
-        // The selectable test's `CREATEDBY` clause reads it.
-        scan.self_guid(),
+        scan.setter.head(scan.self_guid()),
         // `Attack`'s validation, which a mode-2 pick fails (reaction >= 4 against the attack
         // check's < 4). A duelling friendly passes the attack check's duel arm, which reads no
         // reaction, so the reference's `Attack` would re-swing at it; here it gets none.
@@ -994,6 +1069,7 @@ fn select_round_attacker_step(
     mut seam: crate::creature_anim::AttackSeam,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
+    setter: SetterInputs,
     (factions, reputations, group): (
         Option<Res<Factions>>,
         Res<Reputations>,
@@ -1027,7 +1103,7 @@ fn select_round_attacker_step(
         guid,
         stores.get(attacker).ok(),
         !engaged.is_empty(),
-        self_guid.0,
+        setter.head(self_guid.0),
         attackable,
         &mut *ui,
     )
@@ -1060,6 +1136,25 @@ mod tests {
         self_guid: Option<u64>,
         attackable: bool,
     ) -> CommitOutcome {
+        go_head(
+            world,
+            guid,
+            store,
+            engaged,
+            SetterHead::of(self_guid),
+            attackable,
+        )
+    }
+
+    /// `go_with` under a whole setter head.
+    fn go_head(
+        world: &mut World,
+        guid: u64,
+        store: Option<ObjectStore>,
+        engaged: bool,
+        head: SetterHead,
+        attackable: bool,
+    ) -> CommitOutcome {
         use bevy::ecs::system::RunSystemOnce;
         world
             .run_system_once(
@@ -1072,7 +1167,7 @@ mod tests {
                         guid,
                         store.as_ref(),
                         engaged,
-                        self_guid,
+                        head,
                         attackable,
                         &mut Vec::new(),
                     )
@@ -1260,6 +1355,58 @@ mod tests {
     /// The selectable test refuses the whole commit before the dedup: nothing is sent and the held
     /// target survives. vmangos flags the pre-event Baron Rivendare this way
     /// (`instance_stratholme.cpp:224`).
+    /// The setter's three returns ahead of the selectable test (`0x524bf0`): the reload byte
+    /// (`0x524c62`), our charm (`0x524cbb`) and, for a held unit, a targeting cursor up, which takes
+    /// the unit as its click (`0x524ce9`); each sends nothing and keeps the target.
+    #[test]
+    fn the_reload_the_charm_and_a_cursor_return_before_the_write() {
+        let (mut world, rx) = commit_world();
+        world.init_resource::<SetterRestHold>();
+        let sent = |rx: &crossbeam_channel::Receiver<ClientCommand>| rx.try_iter().count();
+        assert!(go_with(&mut world, 0xA, None, false, Some(1), true).changed);
+        assert_eq!(sent(&rx), 1);
+        for (what, head) in [
+            (
+                "reloading",
+                SetterHead {
+                    reloading: true,
+                    ..SetterHead::of(Some(1))
+                },
+            ),
+            (
+                "charming",
+                SetterHead {
+                    charming: true,
+                    ..SetterHead::of(Some(1))
+                },
+            ),
+            (
+                "targeting",
+                SetterHead {
+                    targeting: true,
+                    ..SetterHead::of(Some(1))
+                },
+            ),
+        ] {
+            let out = go_head(&mut world, 0xB, None, false, head, true);
+            assert!(!out.changed && !out.swung, "{what}");
+            assert_eq!(sent(&rx), 0, "{what}: no CMSG_SET_SELECTION");
+            assert_eq!(world.resource::<Selection>().guid, Some(0xA), "{what}");
+        }
+        // Held by a step, the cursor's click is kept for the step's return; with none held, dropped.
+        assert_eq!(world.resource::<SetterRestHold>().cursor_click, None);
+        world.resource_mut::<SetterRestHold>().held = true;
+        let head = SetterHead {
+            targeting: true,
+            ..SetterHead::of(Some(1))
+        };
+        go_head(&mut world, 0xB, None, false, head, true);
+        assert_eq!(
+            world.resource::<SetterRestHold>().cursor_click,
+            Some((Entity::PLACEHOLDER, 0xB))
+        );
+    }
+
     #[test]
     fn not_selectable_refuses_the_commit_and_keeps_the_old_target() {
         use benilla_protocol::ObjectFields;
@@ -1292,10 +1439,31 @@ mod tests {
             "the target already in hand survives the refused click"
         );
 
-        // The `CREATEDBY` clause: the same flag on a unit I created still selects (my totem).
-        let mine = unit(&[(FLAGS, NOT_SELECTABLE), (CREATEDBY, 1), (CREATEDBY + 1, 0)]);
-        assert!(go_with(&mut world, 0xC, Some(mine), false, Some(1), true).changed);
+        // The pet clause (`0x71a3b1`-`0x71a3d2`): the same flag on our pet, which we created,
+        // still selects; on a unit we created that is not the pet list's head, it refuses.
+        const GUID: u16 = benilla_protocol::field::FIELD_OBJECT_GUID;
+        let mine = |guid: u32| {
+            unit(&[
+                (GUID, guid),
+                (GUID + 1, 0),
+                (FLAGS, NOT_SELECTABLE),
+                (CREATEDBY, 1),
+                (CREATEDBY + 1, 0),
+            ])
+        };
+        let pet_head = SetterHead {
+            pet: Some(0xC),
+            ..SetterHead::of(Some(1))
+        };
+        assert!(go_head(&mut world, 0xC, Some(mine(0xC)), false, pet_head, true).changed);
         assert_eq!(sent(&rx), 1);
+        let totem = mine(0x10);
+        assert!(!go_head(&mut world, 0x10, Some(totem), false, pet_head, true).changed);
+        assert_eq!(
+            sent(&rx),
+            0,
+            "a flagged unit we created that is not our pet"
+        );
 
         // Somebody else's flagged creation is not mine to click.
         let theirs = unit(&[(FLAGS, NOT_SELECTABLE), (CREATEDBY, 9), (CREATEDBY + 1, 0)]);

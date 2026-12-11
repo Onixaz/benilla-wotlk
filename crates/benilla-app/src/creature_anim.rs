@@ -455,6 +455,13 @@ impl AttackSeam<'_, '_> {
         );
     }
 
+    /// The setter's targeting-cursor leg (`0x524ce9`): the cursor's click on the held unit, run as the held step returns ([`crate::target::hold_setter_rest`]); with no step held there is no cursor to click.
+    pub(crate) fn cursor_click(&mut self, entity: Entity, guid: u64) {
+        if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
+            hold.cursor_click = Some((entity, guid));
+        }
+    }
+
     /// The setter's rest: held for the step's tail ([`crate::target::hold_setter_rest`]), else run now at `swing_at`; true when it swung.
     pub(crate) fn setter_rest(
         &mut self,
@@ -1198,6 +1205,12 @@ impl AnimDriver {
             Mode::Swing { id, .. } => Some(id),
         };
         (base, self.overlay.map(|o| o.id))
+    }
+
+    /// The overlay's armed node, which the key bone plays over the base; the object effects'
+    /// animation feed reads the sequence it plays.
+    pub(crate) fn overlay_node(&self) -> Option<bevy::animation::graph::AnimationNodeIndex> {
+        self.overlay.map(|o| o.node)
     }
 
     /// The base slot's playback rate, for the inspector.

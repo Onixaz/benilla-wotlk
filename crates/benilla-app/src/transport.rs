@@ -31,10 +31,13 @@ use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
 use crate::net::{Guid, ObjectStore};
+
+mod car_sequence;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_world::ride_frame::RideFrame;
 use benilla_world::vis_chain::VisChainOnly;
 use benilla_world::world_map::CurrentMap;
+pub(crate) use car_sequence::CarSequence;
 
 pub(crate) struct TransportPlugin;
 
@@ -62,6 +65,7 @@ impl Plugin for TransportPlugin {
                     reseek_ridden_transport_at_worldport,
                     tick_transports,
                     drive_ship_props,
+                    car_sequence::drive_car_sequences,
                     watch_ridden_transport_map,
                     refit_changed_collider_aabbs::<With<Transport>>,
                     compose_riders,
@@ -345,12 +349,21 @@ impl Transport {
 
     /// The ship state a boat hands its props this frame (`0x7134a0`), `None` for a lift or a boat
     /// on another map's leg, where the reference returns before setting it.
-    fn ship_sequence(&self, anchor: &TransportAnchor, here: u32) -> Option<u16> {
+    pub(crate) fn ship_sequence(&self, anchor: &TransportAnchor, here: u32) -> Option<u16> {
         let Drive::Taxi(t, _) = &self.drive else {
             return None;
         };
         let sample = t.sample(self.cycle_ms(anchor));
         (sample.map == here).then_some(sample.sequence)
+    }
+
+    /// The sequence a type-11 car's model plays at the cycle's span (`0x70daa0`), `None` for a
+    /// boat or a path of one keyframe.
+    pub(crate) fn car_sequence(&self, anchor: &TransportAnchor) -> Option<u16> {
+        let Drive::Lift(lift) = &self.drive else {
+            return None;
+        };
+        benilla_formats::elevator_sequence(&lift.frames, self.cycle_ms(anchor))
     }
 
     /// The reference's ship-path leg the cycle is on, for a type 15 (`0x7f82b0`); a lift has none.
@@ -1467,10 +1480,12 @@ mod tests {
             ElevatorKeyframe {
                 time_ms: 0,
                 pos: [0.0; 3],
+                sequence: 0,
             },
             ElevatorKeyframe {
                 time_ms: 1000,
                 pos: [0.0, -100.0, 0.0],
+                sequence: 0,
             },
         ]);
         lift.parent = half_turn;
@@ -1519,10 +1534,12 @@ mod tests {
                 ElevatorKeyframe {
                     time_ms: 0,
                     pos: [0.0; 3],
+                    sequence: 0,
                 },
                 ElevatorKeyframe {
                     time_ms: 1000,
                     pos: [0.0; 3],
+                    sequence: 0,
                 },
             ]),
             rotations: Arc::new(Vec::new()),
@@ -1542,6 +1559,7 @@ mod tests {
         let frame = |time_ms, z| ElevatorKeyframe {
             time_ms,
             pos: [0.0, 0.0, z],
+            sequence: 0,
         };
         Lift {
             frames: Arc::new(vec![frame(0, 0.0), frame(20_000, 20.0), frame(40_000, 0.0)]),

@@ -170,8 +170,12 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     // The item seam's pick or a confirm's answer, its press inside the call (`0x5210d0`, `0x522f7f`, `0x5167c8`, `0x80c5f0`).
     if let ScriptCall::ItemPick(pick) = call {
-        return with_world(|world| crate::spell::targeting::commit_item_pick(world, pick))
-            .is_some();
+        return with_world(|world| {
+            crate::spell::targeting::on_held_record(world, |w| {
+                crate::spell::targeting::commit_item_pick(w, pick);
+            });
+        })
+        .is_some();
     }
     // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`); the stand
     // toggle's setter runs there too (`0x51b223`, `0x51b22f`).
@@ -326,6 +330,17 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
     }
+    // `UseInventoryItem`'s cursor legs inside the call (`0x5e8ab2`-`0x5e8ade`); a bind ends it.
+    if let ScriptCall::UseInventoryItem(id) = call {
+        let bound = with_world(|world| {
+            crate::spell::targeting::on_held_record(world, |w| {
+                crate::ui_items::worn_item_cursor(w, id)
+            })
+        });
+        if bound == Some(true) {
+            return true;
+        }
+    }
     // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
     if let ScriptCall::DropItemOnUnit(token) = call {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
@@ -335,32 +350,13 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
     }
+    let on_record = matches!(call, ScriptCall::SpellTargetUnit(_));
     let applied = with_world(|world| {
-        // The setter's tail at the selection write (`0x524f38`-`0x524f54`), then its rest
-        // (`0x524f59`-`0x524f98`), ahead of what the call raises after it: the cast's attack pick
-        // selects before the send (`0x80d661`, `0x80b556`).
-        step_then_fire(
-            world,
-            |world| {
-                crate::target::hold_setter_rest(world, |world| {
-                    match world.run_system_cached_with(apply_one, call) {
-                        Ok(applied) => Some(applied),
-                        // The client's world (its loop and the selection) holds every applier's
-                        // state: a call that cannot apply there fails a debug build rather than
-                        // vanish; a test rig lending part of a world leaves it to the fixture's record.
-                        Err(e)
-                            if world.contains_resource::<crate::game_loop::IdleList>()
-                                && world.contains_resource::<crate::target::Selection>() =>
-                        {
-                            step_ran::<Applied, _>(Err(e))
-                        }
-                        Err(_) => None,
-                    }
-                })
-            },
-            |world, &(_, rest)| crate::target::setter_tail(world, rest),
-        )
-        .0
+        if on_record {
+            crate::spell::targeting::on_held_record(world, |w| apply_generic(w, call))
+        } else {
+            apply_generic(world, call)
+        }
     })
     .flatten();
     match applied {
@@ -375,6 +371,35 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             true
         }
     }
+}
+
+/// A call through [`apply_one`], with the selection setter's tail and rest around it.
+fn apply_generic(world: &mut World, call: ScriptCall) -> Option<Applied> {
+    // The setter's tail at the selection write (`0x524f38`-`0x524f54`), then its rest
+    // (`0x524f59`-`0x524f98`), ahead of what the call raises after it: the cast's attack pick
+    // selects before the send (`0x80d661`, `0x80b556`).
+    step_then_fire(
+        world,
+        |world| {
+            crate::target::hold_setter_rest(world, |world| {
+                match world.run_system_cached_with(apply_one, call) {
+                    Ok(applied) => Some(applied),
+                    // The client's world (its loop and the selection) holds every applier's
+                    // state: a call that cannot apply there fails a debug build rather than
+                    // vanish; a test rig lending part of a world leaves it to the fixture's record.
+                    Err(e)
+                        if world.contains_resource::<crate::game_loop::IdleList>()
+                            && world.contains_resource::<crate::target::Selection>() =>
+                    {
+                        step_ran::<Applied, _>(Err(e))
+                    }
+                    Err(_) => None,
+                }
+            })
+        },
+        |world, &(_, rest)| crate::target::setter_tail(world, rest),
+    )
+    .0
 }
 
 /// Run `step`, a host step that holds the lent `World`, inside the Lua call that reached it: it

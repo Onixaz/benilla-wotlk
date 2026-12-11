@@ -320,6 +320,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
     ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
     // The world update (`0x4fa5f0`), by its steps ([`WorldStep`]).
+    // The far sight's leg (`0x4fa70d`-`0x4fa76c`), ahead of the passengers' walk.
+    (
+        "benilla_app::far_sight::world_update_leg",
+        "World/Passengers",
+    ),
     // The passengers' walk (`0x74b130`).
     (
         "benilla_app::vehicle::passenger::advance_transits",

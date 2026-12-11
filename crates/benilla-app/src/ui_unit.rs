@@ -850,6 +850,8 @@ pub(crate) struct TargetSetTail<'w, 's> {
     instance: crate::ui_arena::ArenaInstance<'w>,
     reread: Option<crate::ui_cast::TargetReread<'w, 's>>,
     usable: Option<crate::ui_action::usable_cache::UsableRun<'w, 's>>,
+    /// The selection colour's viewer.
+    viewer: crate::far_sight::Viewer<'w, 's>,
 }
 
 /// The tail's writes for the selection as it stands, with no borrow left for its raises; `None`
@@ -871,6 +873,7 @@ fn target_tail_writes(
         reputations: &tail.reputations,
         group: &tail.group,
         self_store,
+        viewer: tail.viewer.colour_store(),
         classes: tail.tables.classes(),
         types: tail.tables.types(&tail.names),
         loot_lists: tail.tables.loot_lists(),
