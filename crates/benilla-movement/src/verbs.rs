@@ -8,8 +8,9 @@ use crate::block::MoveBlock;
 use crate::flags::{
     ASCENDING, BACKWARD, CAN_FLY, DESCENDING, DISABLE_GRAVITY, FALLING, FLYING, FORWARD, LEFT,
     PENDING_BACKWARD, PENDING_FORWARD, PENDING_ROOT, PENDING_STOP, PENDING_STRAFE_LEFT,
-    PENDING_STRAFE_RIGHT, PENDING_STRAFE_STOP, PITCH_DOWN, PITCH_UP, RIGHT, ROOT, SPLINE_ELEVATION,
-    STRAFE_LEFT, STRAFE_RIGHT, SWIMMING, WALKING, WATER_WALKING, WATER_WALK_AT_ANY_PITCH,
+    PENDING_STRAFE_RIGHT, PENDING_STRAFE_STOP, PITCH_DOWN, PITCH_UP, RIGHT, ROOT, SAFE_FALL,
+    SPLINE_ELEVATION, STRAFE_LEFT, STRAFE_RIGHT, SWIMMING, WALKING, WATER_WALKING,
+    WATER_WALK_AT_ANY_PITCH,
 };
 use crate::x87::store;
 
@@ -476,6 +477,22 @@ impl MoveBlock {
         self.flags = (self.flags & !BACKWARD) | FORWARD | PENDING_STOP;
     }
 
+    /// Grants or revokes feather fall (`0x987440`), then rebases a fall in progress on it
+    /// (`0x987410`): the vertical speed now under the new cap, the fall time zero and the fall's
+    /// start at the body.
+    pub fn feather_fall(&mut self, on: bool) {
+        if on {
+            self.flags |= SAFE_FALL;
+        } else {
+            self.flags &= !SAFE_FALL;
+        }
+        if self.flags & FALLING != 0 {
+            self.fall_velocity = store(crate::fall::fall_speed(self));
+            self.fall_time_ms = 0;
+            self.fall_start_z = self.position.z;
+        }
+    }
+
     /// A teleport (`0x98ba90`): the body to `position` facing `facing`, the pitch to zero, the
     /// fall ended (`0x98baba`), the flags masked with `0xf9003f00` (`0x98bac8`), which drops
     /// flight, swimming, the climb bits, the moves, turns and pitches and the pending bits, and
@@ -648,5 +665,26 @@ mod tests {
         assert_eq!(b.flags & (FLYING | FORWARD), 0);
         assert_ne!(b.flags & CAN_FLY, 0);
         assert_eq!(b.anchor_position, Vec3::new(5.0, 6.0, 7.0));
+    }
+
+    #[test]
+    fn a_feather_fall_mid_fall_restarts_the_fall_at_the_capped_speed_from_the_body() {
+        let mut b = MoveBlock {
+            position: Vec3::new(0.0, 0.0, 50.0),
+            ..Default::default()
+        };
+        b.start_falling(0.0);
+        b.fall_time_ms = 2000;
+        b.feather_fall(true);
+        assert_ne!(b.flags & SAFE_FALL, 0);
+        assert_eq!(b.fall_velocity, crate::fall::SAFE_FALL_TERMINAL_VELOCITY);
+        assert_eq!((b.fall_time_ms, b.fall_start_z), (0, 50.0));
+        let mut g = MoveBlock::default();
+        g.feather_fall(true);
+        g.feather_fall(false);
+        assert_eq!(
+            (g.flags & SAFE_FALL, g.fall_velocity, g.fall_time_ms),
+            (0, 0.0, 0)
+        );
     }
 }
