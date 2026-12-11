@@ -287,7 +287,9 @@ fn ring_step(
                         &targets.2,
                         targets.5.colour_store(),
                         targets.4.active(),
+                        targets.5.player_store(),
                         |g| targets.3.is_friend(g),
+                        |g| roster.held(g),
                     )
                 });
                 let is_player = net.is_some_and(|n| n.kind == EntityKind::Player);

@@ -1063,7 +1063,9 @@ pub(crate) fn drive_nameplates(
                     &group,
                     anchor_q.5.colour_store(),
                     in_arena,
+                    anchor_q.5.player_store(),
                     |g| social.is_friend(g),
+                    held,
                 )
             }))
         };

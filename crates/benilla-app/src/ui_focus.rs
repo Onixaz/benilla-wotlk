@@ -42,16 +42,9 @@ impl GroupGate<'_, '_> {
         let own_pet = me
             .and_then(|g| self.store(g))
             .and_then(|s| s.0.unit_pet_guid());
-        if me == Some(guid) || own_pet == Some(guid) {
-            return true;
-        }
         let group = &*self.group;
         let live = |m: u64| self.store(m).map(|s| &s.0);
-        let party = group
-            .party_slots()
-            .map(|m| m.guid)
-            .any(|m| m == guid || group.party_pet_guid(m, live(m)) == Some(guid));
-        party
+        group.party_names_member_or_pet(guid, me, own_pet, live)
             || crate::ui_party::raid_row_guids(group, me)
                 .into_iter()
                 .any(|m| m == guid || group.raid_pet_guid(m, live(m)) == Some(guid))
