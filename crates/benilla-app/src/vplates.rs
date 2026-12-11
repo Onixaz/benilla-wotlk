@@ -219,6 +219,12 @@ const PLATE_CLASS: [[u8; 3]; 12] = [
     [0xff, 0x7c, 0x0a],
 ];
 
+/// The level seat's skull (`0x98ef10`): the boss type flag (`0x715d70`), whatever the rank, or a
+/// hostile (reaction 1 or less) 10 or more levels up that is not grey.
+fn plate_skull(boss: bool, reaction: u8, level: u32, my_level: u32) -> bool {
+    boss || (reaction <= 1 && level >= my_level + 10 && !unit_is_grey(my_level, level))
+}
+
 /// The plate colour's test order (`0x98ee30`): a hostile player in its class colour while
 /// `ShowClassColorInNameplate` is on, then reaction 1 or less red, else a player blue, else 4 or
 /// more green, else (2 and 3) yellow.
@@ -804,6 +810,11 @@ fn gate_plates(
         if hovered_key == Some(guid.0) {
             plate_hover.0 = Some(entity);
         }
+        let record = store
+            .and_then(|s| s.0.object_entry())
+            .and_then(|e| names.creature_record(e));
+        // The boss type flag (`0x715d70`), with no pet-number gate: the skull's and the elite's.
+        let boss = record.is_some_and(|r| r.type_flags & crate::names::type_flags::BOSS_MOB != 0);
         states.push(PlateState {
             // A plate stays bound to its unit for its life, as the reference's `[unit+0xc38]`;
             // addons cache per plate on it.
@@ -821,19 +832,11 @@ fn gate_plates(
                 .resolve_unit(guid.0, store, &net_commands)
                 .map(str::to_owned)
                 .unwrap_or_default(),
-            // The skull: rank 3 through `gated_rank` (so a charmed boss shows its level), or a
-            // hostile 10 or more levels up that is not grey (vacuous there but transcribed). A unit
-            // with no level yet shows neither.
+            // A unit with no level yet shows neither the level nor the skull.
             level: store.and_then(|s| s.0.unit_level()),
-            skull: store.and_then(|s| s.0.unit_level()).is_some_and(|level| {
-                crate::names::gated_rank(
-                    store
-                        .and_then(|s| s.0.object_entry())
-                        .and_then(|e| names.creature_record(e)),
-                    store,
-                ) == 3
-                    || (rank <= 1 && level >= my_level + 10 && !unit_is_grey(my_level, level))
-            }),
+            skull: store
+                .and_then(|s| s.0.unit_level())
+                .is_some_and(|level| plate_skull(boss, rank, level, my_level)),
             level_colour: {
                 let c = store
                     .and_then(|s| s.0.unit_level())
@@ -842,13 +845,7 @@ fn gate_plates(
             },
             // The elite icon (`0x98e6e0`): the boss flag (`0x715d70`), or rank elite (1) or rare
             // elite (2) through `gated_rank`, which reads 0 for a unit with a pet number (`0x718a00`).
-            elite: {
-                let record = store
-                    .and_then(|s| s.0.object_entry())
-                    .and_then(|e| names.creature_record(e));
-                record.is_some_and(|r| r.type_flags & crate::names::type_flags::BOSS_MOB != 0)
-                    || matches!(crate::names::gated_rank(record, store), 1 | 2)
-            },
+            elite: boss || matches!(crate::names::gated_rank(record, store), 1 | 2),
             // 0-based for the atlas: `col = idx & 3`, `row = idx >> 2`.
             raid_icon: (mark >= 1).then(|| mark - 1),
             alpha,
@@ -1105,6 +1102,16 @@ mod tests {
             (false, true),
             "Shift-V with both on turns enemies off"
         );
+    }
+
+    /// The skull is the boss flag's (`0x98ef10` -> `0x715d70`), not a rank's: the flag shows it on
+    /// a friendly or low unit; without it only a hostile ten levels up wears it.
+    #[test]
+    fn the_skull_reads_the_boss_flag_or_a_hostile_ten_levels_up() {
+        assert!(plate_skull(true, 4, 1, 80), "a friendly flagged boss");
+        assert!(!plate_skull(false, 1, 80, 80), "an even-level hostile");
+        assert!(plate_skull(false, 1, 70, 60), "a hostile ten up");
+        assert!(!plate_skull(false, 4, 70, 60), "a friendly ten up");
     }
 
     #[test]
