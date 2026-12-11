@@ -57,10 +57,10 @@ pub(crate) enum CastBarEdge {
     /// The targeting cursor's cast cancelled (`0x809a60` -> `0x806200`, reason `0x1b`), its caster `None` for the active player: the end and the finish when the caster resolves (`0x806345`), then the repeat stop (`0x806375`).
     CursorStop {
         caster: Option<u64>,
-        spell_id: u32,
-        /// The stopped word, which the VM's reads still answer from at the end's signal (`0x7fee2c`).
-        word: u32,
-        cast_count: u8,
+        /// The stopped record, which the VM's reads and verbs still find at the end's signal (`0x7fee2c`).
+        record: crate::spell::targeting::CursorRecord,
+        /// `false` for a stop of the record whose end is signalling, whose nested end is not signalled again (docs/DEVIATIONS.md).
+        signal: bool,
     },
     /// `SMSG_SPELL_DELAYED`: pushback moves the running cast's start and end out by `delay_ms`.
     Delayed { caster: u64, delay_ms: u32 },
@@ -766,12 +766,11 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     }
     if let CastBarEdge::CursorStop {
         caster,
-        spell_id,
-        word,
-        cast_count,
+        record,
+        signal,
     } = edge
     {
-        cursor_stop(world, caster, spell_id, word, cast_count);
+        cursor_stop(world, caster, record, signal);
         return;
     }
     if let CastBarEdge::RecastStop = edge {
@@ -847,7 +846,13 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
 }
 
 /// The targeting cursor's cancel past its send (`0x806327`-`0x806375`): with its caster held, the end's `UNIT_SPELLCAST_FAILED_QUIET` to the caster's tokens with the word still up (`0x806358` -> `0x7fee2c`), the word's clear (`0x7fee85`) and the finish's selection update for our player or our pet (`0x806366` -> `0x8055b5`); then the repeat stop (`0x806375` -> `0x5d9ff0`).
-fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, word: u32, cast_count: u8) {
+fn cursor_stop(
+    world: &mut World,
+    caster: Option<u64>,
+    record: crate::spell::targeting::CursorRecord,
+    signal: bool,
+) {
+    let (spell_id, cast_count) = (record.spell_id(), record.count());
     // Our object, and its pet: `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON` (`0x7fe8f2`-`0x7fe91e`).
     let me = world
         .query_filtered::<(&crate::net::Guid, Option<&crate::net::ObjectStore>), With<crate::net::SelfPlayer>>()
@@ -874,9 +879,11 @@ fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, word: u32,
                 .is_some_and(|p| p != 0 && p == g)
     });
     let args = spell_args(world.get_resource::<Spells>(), spell_id, cast_count);
-    if resolved.is_some() {
+    // Deviation: a stop of the record whose end is signalling runs its nested end unsignalled; 12340 signals it again (`0x7fee2c`), whose listener's stop recurses without bound (docs/DEVIATIONS.md).
+    let signal = signal && resolved.is_some();
+    if signal {
         if let Some(mut t) = world.get_resource_mut::<crate::spell::SpellTargeting>() {
-            t.hold_while_ending(spell_id, word);
+            t.hold_while_ending(record);
         }
     }
     let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
@@ -886,16 +893,18 @@ fn cursor_stop(world: &mut World, caster: Option<u64>, spell_id: u32, word: u32,
         return;
     };
     // Deviation: with no caster 12340 skips the end (`0x806345` -> `0x80636e`), leaving the word up until a pick's send clears it (`0x80ad1f`-`0x80ad27`) or a press re-arms it (`0x80d7f1`); ours is gone at the stop (docs/DEVIATIONS.md).
-    if let Some(guid) = resolved {
+    if resolved.is_some() {
         // The end's `STOP` needs the unit's running cast (`0x7fee38`), which a cursor's cast never is.
-        ui.write(move |script| {
-            script.fire_unit_event(guid, "UNIT_SPELLCAST_FAILED_QUIET", args);
-        });
-        ui.world(|world| {
-            if let Some(mut t) = world.get_resource_mut::<crate::spell::SpellTargeting>() {
-                t.end_stopped();
-            }
-        });
+        if let Some(guid) = resolved.filter(|_| signal) {
+            ui.write(move |script| {
+                script.fire_unit_event(guid, "UNIT_SPELLCAST_FAILED_QUIET", args);
+            });
+            ui.world(|world| {
+                if let Some(mut t) = world.get_resource_mut::<crate::spell::SpellTargeting>() {
+                    t.end_stopped();
+                }
+            });
+        }
         // The finish for the caster its gate takes: the next-spell chain, then the selection update (`0x8054f0`); the count gate (`0x8055ab`) passes, a record's count never 0 (`0x80cda8`).
         if selects {
             ui.world(move |world| crate::spell::net::finish_stopped_cursor(world, spell_id));

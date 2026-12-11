@@ -2131,6 +2131,208 @@ fn a_worn_items_use_stops_a_spell_cursor() {
     assert!(up, "UseItemByName keeps the cursor");
 }
 
+/// A cursor at `word` raised, the world set up by `setup`, then the cursor stopped by
+/// `SpellStopTargeting()` with a `UNIT_SPELLCAST_FAILED_QUIET` listener that runs `verb` (its
+/// first three signals): the events in order, as [`cursor_run`] records them and `verb` appends,
+/// whether the cursor is still up, and the sends.
+fn verb_in_the_end(
+    word: u32,
+    setup: impl FnOnce(&mut World),
+    verb: &str,
+) -> Option<(Vec<String>, bool, Vec<ClientCommand>)> {
+    cursor_run(BOLT, crate::spell::CastCommit::Spell, setup, |rig| {
+        let world = rig.app.world_mut();
+        let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+        targeting.enter(BOLT, crate::spell::CastCommit::Spell, word);
+        targeting.count_at_commit(5);
+        rig.lua(&format!(
+            r#"local quiet = 0
+            local g = CreateFrame("Frame")
+            g:RegisterEvent("UNIT_SPELLCAST_FAILED_QUIET")
+            g:SetScript("OnEvent", function()
+                quiet = quiet + 1
+                if quiet > 3 then return end
+                {verb}
+            end)
+            TICK_DO = function() SpellStopTargeting() TICK_DO = nil end"#
+        ));
+        rig.frame();
+    })
+}
+
+/// How many times the cursor's end signalled.
+fn quiet_count(order: &[String]) -> usize {
+    order
+        .iter()
+        .filter(|e| e.starts_with("UNIT_SPELLCAST_FAILED_QUIET"))
+        .count()
+}
+
+/// The guard on a stop inside a stopped cursor's end: 12340's stop finds the same record still
+/// set (`0x809e41`) and cancels it again (`0x809e5b` -> `0x806200`), whose end signals again
+/// (`0x7fee2c`) and recurses without bound; benilla runs that nested stop unsignalled
+/// (docs/DEVIATIONS.md). The end signals once, the nested call still answers 1 (`0x809e7c`), the
+/// nested stop clears the word (`0x7fee85`) and runs its finish and repeat stop
+/// (`0x806366`, `0x806375`).
+#[test]
+fn a_stop_inside_a_stops_end_is_not_signalled_again() {
+    let verb = r#"local r = SpellStopTargeting()
+        ORDER[#ORDER + 1] = "stop=" .. tostring(r) .. "@" .. tostring(SpellIsTargeting())"#;
+    let Some((order, up, _)) = verb_in_the_end(0x40, |_| {}, verb) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert_eq!(
+        order[..4],
+        STOPPED,
+        "the nested stop's finish and repeat stop, inside the call"
+    );
+    assert_eq!(
+        order[4..],
+        [
+            "stop=1@nil",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+        ],
+        "then the outer finish, its repeat stop finding none: {order:?}"
+    );
+    assert!(!up, "the cursor is down");
+}
+
+/// `UseInventoryItem` on a worn item inside a stopped cursor's end with a cursor that takes no
+/// item stops the record still set (`0x5e8ab2`-`0x5e8ac4` -> `0x809a60`): the same guard, one
+/// signal, the word cleared before the item's use (`0x5e8ac9`).
+#[test]
+fn a_worn_items_use_inside_a_stops_end_is_not_signalled_again() {
+    let verb = r#"UseInventoryItem(1)
+        ORDER[#ORDER + 1] = "use@" .. tostring(SpellIsTargeting())"#;
+    let Some((order, up, _)) = verb_in_the_end(0x40, worn_head, verb) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert_eq!(
+        order[..4],
+        STOPPED,
+        "the nested stop's finish and repeat stop, inside the call"
+    );
+    assert_eq!(
+        order[4..],
+        [
+            "use@nil",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+        ],
+        "then the outer finish, its repeat stop finding none: {order:?}"
+    );
+    assert!(!up);
+}
+
+/// `SpellTargetUnit` inside a stopped cursor's end acts on the record still set (`0x80dc43`): the
+/// unit binds and the cast goes out at it (`0x80dc84` -> `0x80bc80`), its `UNIT_SPELLCAST_SENT`
+/// inside the listener; the end then finds the record gone and leaves the word alone (`0x7fee74`).
+#[test]
+fn a_unit_pick_inside_a_stops_end_casts_the_held_record() {
+    let Some((order, up, sent)) = verb_in_the_end(0x2, |_| {}, r#"SpellTargetUnit("party1")"#)
+    else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: BOLT, .. })),
+        "the held record's cast went out: {sent:?} {order:?}"
+    );
+    assert!(
+        order.iter().any(|e| e.starts_with("UNIT_SPELLCAST_SENT")),
+        "{order:?}"
+    );
+    assert!(!up);
+}
+
+/// `SpellTargetItem` inside a stopped cursor's end acts on the record still set (`0x8007f5`): the
+/// item is bound and the cast goes out at it (`0x8008a5` -> `0x5210d0`).
+#[test]
+fn an_item_pick_inside_a_stops_end_casts_the_held_record() {
+    let verb = format!("SpellTargetItem({WATER})");
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+            targeting.count_at_commit(5);
+            rig.lua(&format!(
+                r#"local g = CreateFrame("Frame")
+            g:RegisterEvent("UNIT_SPELLCAST_FAILED_QUIET")
+            g:SetScript("OnEvent", function() {verb} end)
+            TICK_DO = function() SpellStopTargeting() TICK_DO = nil end"#
+            ));
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the held record's cast went out at the water: {sent:?} {order:?}"
+    );
+    assert!(!up);
+}
+
+/// `UseInventoryItem` on a worn item inside a stopped cursor's end, the cursor taking an item,
+/// binds the worn item to the record still set (`0x5e8ac9` -> `0x5e8ade` -> `0x5210d0`).
+#[test]
+fn a_worn_items_use_inside_a_stops_end_casts_the_held_record_at_it() {
+    let Some((order, up, sent)) = verb_in_the_end(0x10, worn_head, "UseInventoryItem(1)") else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the held record's cast went out at the worn item: {sent:?} {order:?}"
+    );
+    assert!(!up);
+}
+
 /// A cursor's stop runs the finish's `modalNextSpell` chain for the caster its gate takes (`0x806366` -> `0x80551e`-`0x80559a`): the chained cast's `UNIT_SPELLCAST_SENT` after the stop's `UNIT_SPELLCAST_FAILED_QUIET` and ahead of the selection update (`0x8055b5`); a spell with no next spell chains nothing.
 #[test]
 fn a_cursors_stop_chains_its_next_spell_before_the_selection_update() {
