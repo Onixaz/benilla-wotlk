@@ -70,6 +70,18 @@ pub fn skill_rung_suffix(rung: u8) -> &'static str {
         .unwrap_or("")
 }
 
+/// The owner line's text (`0x61e830`): `UNITNAME_SUMMON_TITLE<title>` as a format with the owner's
+/// name in its `%s` (`0x61e9e3`); `None` where the VM defines no such string, as an empty
+/// `GetText` prints no line.
+pub fn summon_title_line(
+    title: i32,
+    owner: &str,
+    global: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let template = global(&format!("UNITNAME_SUMMON_TITLE{title}"))?;
+    Some(fill(&template, &[Arg::S(owner)])).filter(|line| !line.is_empty())
+}
+
 /// The rank word's GlobalString key, from the builder's table: ranks 1 and 2 (elite, rare elite)
 /// are `ELITE`, 3 is `BOSS`, and 0 and 4 (rare) are the empty string.
 fn rank_key(rank: u32) -> Option<&'static str> {
