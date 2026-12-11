@@ -115,6 +115,10 @@ pub struct MoveBlock {
     pub flight_speed: f32,
     /// `+0xa8`: the flight speed backward.
     pub flight_back_speed: f32,
+    /// `+0xac`: the turn rate, radians a second.
+    pub turn_rate: f32,
+    /// `+0xb0`: the pitch rate, radians a second.
+    pub pitch_rate: f32,
     /// `+0xb4`: the height a hovering body is held over the ground.
     pub hover_height: f32,
     /// `+0xb8`: the vertical speed at the fall's start, downward positive (a jump's is negative).

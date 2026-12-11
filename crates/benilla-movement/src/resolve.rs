@@ -17,8 +17,21 @@ pub trait Unit {
     fn set_transport(&mut self, b: &mut MoveBlock, id: u64) -> bool;
 
     /// Gives up `ms` the move could not use (`0x6e9b20`): for the unit the client moves, it tells
-    /// the server the time was skipped.
+    /// the server the time was skipped and pushes the heartbeat's deadline by `ms`.
     fn skip_time(&mut self, b: &MoveBlock, ms: u32);
+
+    /// When the next heartbeat is due, ms: every movement message sets it 500 ms past its own
+    /// time (`0x71f1d7` → `0x6e9b70`).
+    fn heartbeat_deadline(&self) -> u32 {
+        u32::MAX
+    }
+
+    /// Pushes the heartbeat's deadline by `ms` (`0x6f0ae0`).
+    fn delay_heartbeat(&mut self, _ms: u32) {}
+
+    /// Sends the heartbeat at `time` (`0x6f0b4d`, `MSG_MOVE_HEARTBEAT`), which sets the next
+    /// deadline.
+    fn heartbeat(&mut self, _b: &MoveBlock, _time: u32) {}
 
     /// A fall ended on the ground at `time` (`0x6e9270`), which resets the unit's fall state.
     fn fall_reset(&mut self, b: &MoveBlock, time: u32);

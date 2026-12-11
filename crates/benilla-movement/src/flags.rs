@@ -11,6 +11,14 @@ pub const STRAFE_LEFT: u32 = 0x4;
 pub const STRAFE_RIGHT: u32 = 0x8;
 /// The four bits that move the unit along the ground.
 pub const MOVING: u32 = FORWARD | BACKWARD | STRAFE_LEFT | STRAFE_RIGHT;
+/// `MOVEMENTFLAG_LEFT`: turning left.
+pub const LEFT: u32 = 0x10;
+/// `MOVEMENTFLAG_RIGHT`: turning right.
+pub const RIGHT: u32 = 0x20;
+/// `MOVEMENTFLAG_PITCH_UP`.
+pub const PITCH_UP: u32 = 0x40;
+/// `MOVEMENTFLAG_PITCH_DOWN`.
+pub const PITCH_DOWN: u32 = 0x80;
 /// `MOVEMENTFLAG_WALKING`: walk mode.
 pub const WALKING: u32 = 0x100;
 /// `MOVEMENTFLAG_ONTRANSPORT`.
@@ -19,6 +27,20 @@ pub const ON_TRANSPORT: u32 = 0x200;
 pub const DISABLE_GRAVITY: u32 = 0x400;
 /// `MOVEMENTFLAG_ROOT`.
 pub const ROOT: u32 = 0x800;
+/// `MOVEMENTFLAG_PENDING_STOP`: a move stop waits for the fall to end.
+pub const PENDING_STOP: u32 = 0x4000;
+/// `MOVEMENTFLAG_PENDING_STRAFE_STOP`.
+pub const PENDING_STRAFE_STOP: u32 = 0x8000;
+/// `MOVEMENTFLAG_PENDING_FORWARD`: a forward start waits for the fall to end.
+pub const PENDING_FORWARD: u32 = 0x1_0000;
+/// `MOVEMENTFLAG_PENDING_BACKWARD`.
+pub const PENDING_BACKWARD: u32 = 0x2_0000;
+/// `MOVEMENTFLAG_PENDING_STRAFE_LEFT`.
+pub const PENDING_STRAFE_LEFT: u32 = 0x4_0000;
+/// `MOVEMENTFLAG_PENDING_STRAFE_RIGHT`.
+pub const PENDING_STRAFE_RIGHT: u32 = 0x8_0000;
+/// `MOVEMENTFLAG_CAN_FLY`.
+pub const CAN_FLY: u32 = 0x100_0000;
 /// `MOVEMENTFLAG_PENDING_ROOT`: a root waits for the fall to end.
 pub const PENDING_ROOT: u32 = 0x10_0000;
 /// `MOVEMENTFLAG_FALLING`: airborne, the fall clock (`+0x80`) running.

@@ -5,6 +5,7 @@
 //! The crate depends on nothing, so every float operation is the one written here, in the
 //! client's order. The numeric rules are in [`x87`].
 
+pub mod apply;
 pub mod block;
 pub mod body;
 pub mod contact;
@@ -23,6 +24,7 @@ pub mod map;
 pub mod math;
 pub mod matrix;
 pub mod object;
+pub mod plot;
 pub mod push;
 pub mod query;
 pub mod resolve;
@@ -31,6 +33,7 @@ pub mod step;
 pub mod sweep;
 pub mod terrain;
 pub mod trace;
+pub mod verbs;
 pub mod visited;
 pub mod walkable;
 pub mod wmo;
