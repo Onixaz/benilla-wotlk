@@ -10197,6 +10197,90 @@ fn the_faction_list_answers_at_the_logout_events() {
     );
 }
 
+/// The loot's object set lets go of a looted chest inside the close's call: its display state
+/// is ready (`0x5896b0` -> `0x70f7d0` at `0x58971c`) before `LOOT_CLOSED` (`0x5897bb`), so the
+/// close's own listener and the code after `CloseLoot()` in the same chunk read the chest shut.
+#[test]
+fn a_loot_close_sets_its_chest_ready_inside_the_call() {
+    const CHEST: u64 = 0xF110_0000_0300_0031;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let chest = SessionEvent::ObjectCreate {
+        guid: CHEST,
+        kind: EntityKind::GameObject,
+        display_id: None,
+        position: [-8949.0, -130.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        // `OBJECT_FIELD_TYPE`: OBJECT | GAMEOBJECT; `GAMEOBJECT_BYTES_1`: a chest (3), open.
+        fields: ObjectFields::from_pairs(&[
+            (2, 0x21),
+            (3, 0x300),
+            (
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                3 << 8 | crate::go_anim::GO_STATE_ACTIVE,
+            ),
+        ])
+        .into_created(ObjectType::GameObject),
+    };
+    rig.packets(vec![chest], 2);
+    let e = rig.app.world().resource::<crate::net::GuidIndex>().0[&CHEST];
+    rig.app
+        .world_mut()
+        .entity_mut(e)
+        .insert(crate::go_anim::GoAnim::seen_in(
+            crate::go_anim::GO_STATE_ACTIVE,
+        ));
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_loot::LootLatch>()
+        .0 = Some(CHEST);
+    rig.packets(
+        vec![SessionEvent::LootResponse {
+            guid: CHEST,
+            loot_type: 1,
+            gold: 120,
+            items: vec![],
+        }],
+        3,
+    );
+    let state = super::live::with_live_world(rig.app.world_mut(), |s| {
+        let read = s
+            .lua()
+            .create_function(move |_, ()| {
+                Ok(crate::ui_script::safe_world::with_world(|w| {
+                    let go = w.entity(e);
+                    crate::go_anim::go_state(
+                        go.get::<crate::go_anim::GoAnim>(),
+                        go.get::<crate::net::ObjectStore>().expect("a store"),
+                    )
+                }))
+            })
+            .expect("the reader");
+        s.lua().globals().set("CHARZ_GOSTATE", read).expect("set");
+        s.eval::<Vec<String>>(
+            "local log = {} local f = CreateFrame('Frame') f:RegisterEvent('LOOT_CLOSED') \
+             f:SetScript('OnEvent', function() log[#log + 1] = 'LOOT_CLOSED ' .. CHARZ_GOSTATE() end) \
+             log[#log + 1] = 'before ' .. CHARZ_GOSTATE() CloseLoot() \
+             log[#log + 1] = 'after ' .. CHARZ_GOSTATE() f:UnregisterAllEvents() return log",
+        )
+        .expect("the chunk runs")
+    })
+    .expect("a VM");
+    assert_eq!(state, ["before 0", "LOOT_CLOSED 1", "after 1"]);
+}
+
 /// Two group loot rolls from start to their end: one whose record is cached, one whose record lands
 /// late, our own Need announced, the first won by us and the second passed by all, each event with
 /// the roll verbs' answers at it. The roll list is the client's (`0xada7b8`), moved by each handler

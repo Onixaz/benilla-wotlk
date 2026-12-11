@@ -91,6 +91,8 @@ pub(crate) enum CastBarEdge {
     Event(&'static str, Vec<benilla_ui::script::ScriptValue>),
     /// A held item unlocked inside the press (`0x513770`).
     ItemUnlocked(u64),
+    /// A looted game object set ready inside the press (`0x70f7d0` at `0x58971c`).
+    GameObjectReady(u64),
     /// A cancelled cast's item, which the trade's enchanting item is released against, ahead of the cancel's send and end (`0x806258`).
     CastItemCancelled(u64),
     /// A refusal's line, shown where it is raised (`0x808200`).
@@ -155,6 +157,12 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
     fn unlock_item(&mut self, guid: u64) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::ItemUnlocked(guid));
+        }
+    }
+
+    fn ready_game_object(&mut self, guid: u64) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::GameObjectReady(guid));
         }
     }
 
@@ -760,6 +768,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         crate::ui_loot::unlock_item_now(world, guid);
         return;
     }
+    if let CastBarEdge::GameObjectReady(guid) = edge {
+        crate::go_anim::ready_looted_go(world, guid);
+        return;
+    }
     if let CastBarEdge::TradeSkillOpen(spell_id) = edge {
         crate::ui_tradeskill::set_trade_skill(world, spell_id);
         return;
@@ -974,6 +986,7 @@ fn edge_system(
         | CastBarEdge::AuraCancel(_)
         | CastBarEdge::ItemUseRest(_)
         | CastBarEdge::ItemUnlocked(_)
+        | CastBarEdge::GameObjectReady(_)
         | CastBarEdge::TradeSkillOpen(_)
         | CastBarEdge::CursorStop { .. }
         | CastBarEdge::RecastStop

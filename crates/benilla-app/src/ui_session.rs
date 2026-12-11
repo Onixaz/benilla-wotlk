@@ -149,15 +149,13 @@ fn interact_watch_step(
     clear.then_some(guid)
 }
 
-/// What the interact target's set and clear do to the object they name, past the window walk: the NPC sound, the base re-pick and the GameObject's own interaction legs.
+/// What the interact target's set and clear do to the unit they name: the NPC sound and the base re-pick.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InteractCue {
     /// The NPC sound's hello on a set to a new unit (`0x51fda4`) or goodbye on a clear with no new target (`0x518da5`).
     Sound { guid: u64, hello: bool },
     /// The base animation's re-pick (`0x51fdaf`, `0x518db0`).
     RePick(u64),
-    /// The GameObject's interaction start (`0x51fdc2` -> `0x70bab0`) or close (`0x5130c4` -> `0x70bac0`).
-    GameObject { guid: u64, start: bool },
 }
 
 /// The interact target (`0xbd07a8`): every NPC window's open sets it (`0x51fce0`) and the interaction close zeroes it first (`0x512e89`); the `"npc"` token, the portrait, the face-me and the animation read it. Field 1 holds the cues a set or clear made inside a Lua call, played once the call returns.
@@ -171,7 +169,7 @@ impl InteractTarget {
         Self(Some(guid), Vec::new())
     }
 
-    /// The clear's own legs on a held `guid` (`0x518d50`): a non-player unit plays the goodbye unless a new target follows (`0x518d9b`-`0x518da5`) and re-picks its base (`0x518db0`); then the zero (`0x512e89`) and, past the walk, a GameObject's close (`0x5130c4`). Whether `guid` was held.
+    /// The clear's own legs on a held `guid` (`0x518d50`): a non-player unit plays the goodbye unless a new target follows (`0x518d9b`-`0x518da5`) and re-picks its base (`0x518db0`); then the zero (`0x512e89`); a GameObject's close follows the walk ([`crate::go_anim::interact_go`], `0x5130c4`). Whether `guid` was held.
     fn clear_held(&mut self, guid: u64, replaced: bool) -> bool {
         if self.0 != Some(guid) {
             return false;
@@ -183,15 +181,7 @@ impl InteractTarget {
             self.1.push(InteractCue::RePick(guid));
         }
         self.0 = None;
-        self.close_cue(guid);
         true
-    }
-
-    /// The interaction close's GameObject leg (`0x5130b5`-`0x5130c4`).
-    fn close_cue(&mut self, guid: u64) {
-        if benilla_protocol::guid::is_gameobject(guid) {
-            self.1.push(InteractCue::GameObject { guid, start: false });
-        }
     }
 
     /// The clear inside a Lua call (`0x518d50` with 0): the held `guid`'s legs and zero, the window's own leg left to the caller; whether it was held.
@@ -199,11 +189,9 @@ impl InteractTarget {
         self.clear_held(guid, false)
     }
 
-    /// The interaction close run straight, with no clear ahead of it (the world leave's `0x528dce`): the zero and the GameObject leg; the old target.
+    /// The interaction close run straight, with no clear ahead of it (the world leave's `0x528dce`): the zero (`0x512e89`); the old target, whose GameObject leg follows the walk.
     pub(crate) fn close_interaction(&mut self) -> Option<u64> {
-        let old = self.0.take()?;
-        self.close_cue(old);
-        Some(old)
+        self.0.take()
     }
 }
 
@@ -247,10 +235,10 @@ pub(crate) fn set_interact_target(world: &mut World, guid: u64) {
             if benilla_protocol::guid::is_creature_or_pet(guid) && !same {
                 t.1.push(InteractCue::Sound { guid, hello: true });
                 t.1.push(InteractCue::RePick(guid));
-            } else if benilla_protocol::guid::is_gameobject(guid) {
-                t.1.push(InteractCue::GameObject { guid, start: true });
             }
         }
+        // A GameObject starts its interaction inside the set (`0x51fdc2` -> `0x70bab0`).
+        crate::go_anim::interact_go(w, guid, true);
         flush_cues(w);
         let reach = w
             .get_resource::<GuidIndex>()
@@ -275,6 +263,8 @@ fn clear_with(world: &mut World, guid: u64, replaced: bool) {
         .is_some_and(|mut t| t.clear_held(guid, replaced));
     if cleared {
         close_window_on(world, guid);
+        // The close's GameObject leg, past the walk (`0x5130b5`-`0x5130c4` -> `0x70bac0`).
+        crate::go_anim::interact_go(world, guid, false);
         flush_cues(world);
     }
 }

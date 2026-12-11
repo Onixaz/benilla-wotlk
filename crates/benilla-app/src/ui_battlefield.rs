@@ -870,8 +870,11 @@ pub(crate) fn leave_world(world: &mut World) {
     if held.is_some() && bank_banker(world) == held {
         crate::ui_bank::bank_leg(world);
     }
-    // Its tabard leg (`0x51300e`).
+    // Its tabard leg (`0x51300e`), then its GameObject leg (`0x5130c4` -> `0x70bac0`).
     crate::ui_tabard::leave_world(world);
+    if let Some(held) = held {
+        crate::go_anim::interact_go(world, held, false);
+    }
     // The registrar's part (`0x528d2d`) and the vendor's (`0x528d6e`).
     crate::ui_petition::close_registrar(world);
     crate::ui_petition::close_vendor(world);

@@ -473,9 +473,16 @@ impl LootState {
         held && !self.is_empty()
     }
 
-    /// The table cleared by the set with no object (`0x5897b0`-`0x5897bb`): `LOOT_CLOSED`.
+    /// The table cleared by the set with no object (`0x5897b0`-`0x5897bb`): an outgoing game
+    /// object set ready (`0x58971c`), then `LOOT_CLOSED`.
     fn close_table(&mut self, sink: &mut dyn SignalSink) {
-        self.source = None;
+        if let Some(old) = self
+            .source
+            .take()
+            .filter(|&g| benilla_protocol::guid::is_gameobject(g))
+        {
+            sink.ready_game_object(old);
+        }
         self.gold = 0;
         self.coin_slot = false;
         self.items.clear();
@@ -1590,6 +1597,10 @@ mod tests {
 
         fn unlock_item(&mut self, guid: u64) {
             self.0.push(format!("<unlock {guid:#x}>"));
+        }
+
+        fn ready_game_object(&mut self, guid: u64) {
+            self.0.push(format!("<ready {guid:#x}>"));
         }
     }
 

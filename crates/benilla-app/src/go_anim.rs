@@ -29,9 +29,9 @@ use benilla_protocol::field::gameobject_state_of;
 use benilla_world::schedule::WorldStage;
 
 /// `GO_STATE_ACTIVE` (vmangos `GOState`): open, and passable.
-const GO_STATE_ACTIVE: u32 = 0;
+pub(crate) const GO_STATE_ACTIVE: u32 = 0;
 /// `GO_STATE_READY` (vmangos `GOState`): closed, the one state in which a door or button blocks.
-const GO_STATE_READY: u32 = 1;
+pub(crate) const GO_STATE_READY: u32 = 1;
 
 /// `AnimationData.dbc` 157 Despawn, the one-shot channel's code 6: the object plays it once, then
 /// goes.
@@ -68,6 +68,17 @@ pub(crate) struct GoAnim {
     /// The requested id currently armed (`[block0+0xf8]`, read back with a `-1` argument), which
     /// the already-playing skip compares.
     armed_id: Option<u16>,
+}
+
+impl GoAnim {
+    /// An object whose model-loaded leg left it in `state`.
+    #[cfg(test)]
+    pub(crate) fn seen_in(state: u32) -> Self {
+        Self {
+            state: Some(state),
+            ..Default::default()
+        }
+    }
 }
 
 /// The dispatch ran on this entity; its first act releases the display-sound loop
@@ -350,37 +361,67 @@ const GO_TYPE_MAILBOX: i32 = 19;
 /// `GAMEOBJECT_TYPE_GUILD_BANK`.
 const GO_TYPE_GUILD_BANK: i32 = 34;
 
-/// The interact target's GameObject legs, per type: the start (`0x51fdc2` -> `0x70bab0`) opens a text object (`0x70b560`) and a quest giver, whose template's custom anim plays in its place (`0x70fe10`), and plays a mailbox's or guild vault's first custom one-shot (`0x70c9f0`); the close (`0x5130c4` -> `0x70bac0`) shuts a text object (`0x70b570`) and an open quest giver with no custom anim (`0x70ff20`).
-fn interaction_anim(
-    mut cues: MessageReader<crate::ui_session::InteractCue>,
+/// The interact target's GameObject legs, per type, inside the set's or the close's call: the start (`0x51fdc2` -> `0x70bab0`) opens a text object (`0x70b560`) and a quest giver, whose template's custom anim plays in its place (`0x70fe10`), and plays a mailbox's or guild vault's first custom one-shot (`0x70c9f0`); the close (`0x5130c4` -> `0x70bac0`) shuts a text object (`0x70b570`) and an open quest giver with no custom anim (`0x70ff20`). The sequence arms in the same call (`0x70d690` -> `0x70d510`).
+pub(crate) fn interact_go(world: &mut World, guid: u64, start: bool) {
+    if !benilla_protocol::guid::is_gameobject(guid) {
+        return;
+    }
+    let changed = world
+        .run_system_cached_with(interact_go_state, (guid, start))
+        .unwrap_or(false);
+    if changed {
+        arm_go_sequences(world);
+    }
+}
+
+/// [`interact_go`]'s state write; whether it wrote one.
+fn interact_go_state(
+    In((guid, start)): In<(u64, bool)>,
     index: Res<GuidIndex>,
     templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
     mut gos: Query<(&ObjectStore, &mut GoAnim)>,
-) {
-    for cue in cues.read() {
-        let crate::ui_session::InteractCue::GameObject { guid, start } = *cue else {
-            continue;
-        };
-        let Some((store, mut anim)) = index.0.get(&guid).and_then(|&e| gos.get_mut(e).ok()) else {
-            continue;
-        };
-        let custom = templates
-            .as_deref()
-            .and_then(|t| t.get(guid))
-            .map_or(0, |t| t.interact_anim);
-        match (store.0.gameobject_type_id(), start) {
-            (GO_TYPE_TEXT, true) => anim.state = Some(GO_STATE_ACTIVE),
-            (GO_TYPE_TEXT, false) => anim.state = Some(GO_STATE_READY),
-            (GO_TYPE_QUESTGIVER, true) if custom != 0 => {
-                anim.one_shot = custom_anim_id(custom - 1);
-            }
-            (GO_TYPE_QUESTGIVER, true) => anim.state = Some(GO_STATE_ACTIVE),
-            (GO_TYPE_QUESTGIVER, false) if custom == 0 && anim.state == Some(GO_STATE_ACTIVE) => {
-                anim.state = Some(GO_STATE_READY);
-            }
-            (GO_TYPE_MAILBOX | GO_TYPE_GUILD_BANK, true) => anim.one_shot = custom_anim_id(0),
-            _ => {}
+) -> bool {
+    let Some((store, mut anim)) = index.0.get(&guid).and_then(|&e| gos.get_mut(e).ok()) else {
+        return false;
+    };
+    let custom = templates
+        .as_deref()
+        .and_then(|t| t.get(guid))
+        .map_or(0, |t| t.interact_anim);
+    match (store.0.gameobject_type_id(), start) {
+        (GO_TYPE_TEXT, true) => anim.state = Some(GO_STATE_ACTIVE),
+        (GO_TYPE_TEXT, false) => anim.state = Some(GO_STATE_READY),
+        (GO_TYPE_QUESTGIVER, true) if custom != 0 => {
+            anim.one_shot = custom_anim_id(custom - 1);
         }
+        (GO_TYPE_QUESTGIVER, true) => anim.state = Some(GO_STATE_ACTIVE),
+        (GO_TYPE_QUESTGIVER, false) if custom == 0 && anim.state == Some(GO_STATE_ACTIVE) => {
+            anim.state = Some(GO_STATE_READY);
+        }
+        (GO_TYPE_MAILBOX | GO_TYPE_GUILD_BANK, true) => anim.one_shot = custom_anim_id(0),
+        _ => return false,
+    }
+    true
+}
+
+/// The loot's object set letting go of a game object (`0x5896b0`): its display state set to ready
+/// (`0x70f7d0` at `0x58971c`), the type's state change and its sequence (`0x70f804`, `0x70d690`)
+/// inside the call, ahead of `LOOT_CLOSED` (`0x5897bb`).
+pub(crate) fn ready_looted_go(world: &mut World, guid: u64) {
+    let set = world
+        .run_system_cached_with(
+            |In(guid): In<u64>, index: Res<GuidIndex>, mut gos: Query<&mut GoAnim>| {
+                let Some(mut anim) = index.0.get(&guid).and_then(|&e| gos.get_mut(e).ok()) else {
+                    return false;
+                };
+                anim.state = Some(GO_STATE_READY);
+                true
+            },
+            guid,
+        )
+        .unwrap_or(false);
+    if set {
+        arm_go_sequences(world);
     }
 }
 
@@ -468,28 +509,6 @@ fn release_despawn_pin(
             .try_remove::<PendingDestroy>()
             .queue_silenced(crate::net::tear_down);
     }
-}
-
-/// Caller 3, the loot release: the client drops the state to READY as it sends
-/// `CMSG_LOOT_RELEASE`, with no server round-trip, on any close of the loot source.
-fn close_go_lid(
-    loot: Res<crate::ui_loot::LootState>,
-    index: Res<GuidIndex>,
-    mut gos: Query<&mut GoAnim>,
-    mut last_source: Local<Option<u64>>,
-) {
-    let current = loot.source();
-    if *last_source == current {
-        return;
-    }
-    if let Some(closed) = *last_source {
-        if let Some(&e) = index.0.get(&closed) {
-            if let Ok(mut anim) = gos.get_mut(e) {
-                anim.state = Some(GO_STATE_READY);
-            }
-        }
-    }
-    *last_source = current;
 }
 
 /// The substate advance. The completion callback registered at model attach (`[M2+0x70]`) fires
@@ -822,16 +841,10 @@ fn arm_loaded_go(world: &mut World) {
     arm_go_sequences(world);
 }
 
-/// The UI callers' arm: the loot's object set (`0x5896b0`, the display state at `0x58971c`) and the
-/// interact target's GameObject legs (`0x51fdc2`, `0x5130c4`) change the state inside their call.
-fn arm_closed_go(world: &mut World) {
-    arm_go_sequences(world);
-}
-
 /// Each state caller writes [`GoAnim::state`] in the slot of its 12340 call and the sequence arms
 /// there; the event scanner reads what the arms settled in the render.
 pub(crate) fn plugin(app: &mut App) {
-    use crate::game_loop::{GameLoop, PaintStep, WorldStep};
+    use crate::game_loop::{GameLoop, WorldStep};
     app.add_message::<GoLidOpen>()
         .add_message::<GoCustomAnim>()
         .add_message::<GoResetState>()
@@ -875,17 +888,6 @@ pub(crate) fn plugin(app: &mut App) {
                     .after(crate::entities::EntityVisualsSet)
                     .before(crate::creature_anim::route_swing_impacts)
                     .in_set(WorldStep::Objects),
-                // The UI callers, after the layer update's selection writers and drains, whose
-                // teardown can close the loot; 12340 sets the state inside their call (#1793).
-                // The world frame's interact target (`0x4fa34a`) runs in its walk slot, under the
-                // loot window's calls that release the loot (`0x5896b0`).
-                (interaction_anim, close_go_lid, arm_closed_go)
-                    .chain()
-                    .after(crate::target::TargetUpdate)
-                    .after(crate::ui_script::UiDrain)
-                    .after(crate::ui_script::UiInput)
-                    .after(crate::ui_barber::BarberDrain)
-                    .in_set(PaintStep::LayerUpdate),
             ),
         );
     // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the

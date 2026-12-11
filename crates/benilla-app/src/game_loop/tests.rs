@@ -304,14 +304,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
     ("benilla_app::debug_panel::inspect::", "Paint/LayerUpdate"),
-    // A loot close (`0x5896b0`, the lid at `0x58971c`) and the interact target's GameObject legs
-    // (`0x51fdc2`, `0x5130c4`) set a game object's state inside their call (#1793).
-    ("benilla_app::go_anim::arm_closed_go", "Paint/LayerUpdate"),
-    ("benilla_app::go_anim::close_go_lid", "Paint/LayerUpdate"),
-    (
-        "benilla_app::go_anim::interaction_anim",
-        "Paint/LayerUpdate",
-    ),
     (
         "benilla_app::screenshot::ask_for_captures",
         "Paint/LayerUpdate",
@@ -1394,7 +1386,6 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::entities::missile::move_missiles",
             "::entities::chain_beam::spawn_chain_beams",
         ),
-        ("::go_anim::interaction_anim", "::go_anim::close_go_lid"),
         (
             "::aura_visual::apply_aura_anim_rate",
             "::aura_visual::apply_aura_tint",

@@ -72,25 +72,56 @@ fn the_set_and_the_clear_call_the_npc_sound_and_the_re_pick_directly() {
     assert_eq!(world.resource::<InteractTarget>().0, None);
 }
 
-/// A player target (a trade partner) plays nothing and re-picks nothing (`0x518d99`, `0x51fd6f`); a GameObject starts its interaction on every set, the same one included (`0x51fdc2`), and closes it on the clear (`0x5130c4`).
+/// A player target (a trade partner) plays nothing and re-picks nothing (`0x518d99`, `0x51fd6f`); a GameObject starts its interaction inside every set, the same one included (`0x51fdc2` -> `0x70bab0`), and closes it inside the clear (`0x5130c4` -> `0x70bac0`): a text object reads open as the set returns, and ready as the clear returns.
 #[test]
-fn a_player_is_silent_and_a_gameobject_starts_and_closes() {
+fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
     let mut world = world();
     set_interact_target(&mut world, PARTNER);
     clear_interact_target(&mut world, PARTNER);
     assert!(cues(&mut world).is_empty());
+    let store = crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+        // `GAMEOBJECT_TYPE_TEXT` in byte 1, the state READY in byte 0.
+        (9 << 8) | crate::go_anim::GO_STATE_READY,
+    )]));
+    let sign = world
+        .spawn((
+            store,
+            crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+        ))
+        .id();
+    let mut index = GuidIndex::default();
+    index.0.insert(SIGN, sign);
+    world.insert_resource(index);
+    let state = |world: &World| {
+        let e = world.entity(sign);
+        crate::go_anim::go_state(
+            e.get::<crate::go_anim::GoAnim>(),
+            e.get::<crate::net::ObjectStore>().unwrap(),
+        )
+    };
     set_interact_target(&mut world, SIGN);
+    assert_eq!(
+        state(&world),
+        crate::go_anim::GO_STATE_ACTIVE,
+        "open as the set returns"
+    );
     set_interact_target(&mut world, SIGN);
+    assert_eq!(
+        state(&world),
+        crate::go_anim::GO_STATE_ACTIVE,
+        "the re-set closes and opens"
+    );
     clear_held_interact_target(&mut world);
-    let start = InteractCue::GameObject {
-        guid: SIGN,
-        start: true,
-    };
-    let close = InteractCue::GameObject {
-        guid: SIGN,
-        start: false,
-    };
-    assert_eq!(cues(&mut world), [start, close, start, close]);
+    assert_eq!(
+        state(&world),
+        crate::go_anim::GO_STATE_READY,
+        "ready as the clear returns"
+    );
+    assert!(
+        cues(&mut world).is_empty(),
+        "a GameObject plays no unit cue"
+    );
 }
 
 /// A clear inside a Lua call records its cues on the target, which the delivery hands on after the call.
