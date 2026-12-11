@@ -372,6 +372,10 @@ fn control_body(
                 let b = &mut p.driven.block;
                 b.teleport(b.position, b.facing);
                 b.start_falling_unless_free();
+                // The teleport's mask ends flight, the climb and the pitch (`0x98bac8`, `0x98bab0`).
+                p.flying = false;
+                p.mover_pitch = 0.0;
+                p.vertical.end();
             } else if p.airborne_since.is_none() {
                 p.driven.block.stop_falling();
             }
