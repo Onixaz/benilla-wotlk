@@ -1107,7 +1107,7 @@ fn drive_unit(
 
     // The loot kneel: self reads `LootKneel`, the open-session latch folded with the target-class
     // filter (which refuses a fishing bobber); a remote reads `UNIT_FLAG_LOOTING` (0x400) set with
-    // `0x10000000` clear. Never mounted (`[+0xdc]==0`); any direction bit (`[9e8]&0xf`) outranks
+    // `0x10000000` clear. Never mounted (`[+0xdc]==0`); any direction bit (`[+0x7cc]&0xf`) outranks
     // it, so a stationary swimmer kneels mid-tread.
     let looting = !mounted
         && !mv.flags.intersects(move_flags::ANY_MOVE)
@@ -1808,13 +1808,14 @@ fn drive_unit(
         }
     }
 
-    // ── The moving cast hold: a caster that translates or swims (`[9e8] & 0x20000f`) loops the
+    // ── The moving cast hold: a caster that translates, swims, flies or rises (`0x2e0000f`,
+    // `0x723fe0`) loops the
     // hold clip on its torso; a merely turning one stays pinned in the gait slot. A masked one-shot
     // wins while it plays. A jump does not cancel it: the reference's transplant sends locomotion
     // to bone 0 while the key bone is armed.
     let mut hold_played: Option<u16> = None;
     let masked_hold = kit_hold
-        .filter(|_| mv.flags.intersects(move_flags::CAST_PIN_MOVE) && !casting_over_movement)
+        .filter(|_| mv.flags.intersects(move_flags::SPLIT_CAST_MOVE) && !casting_over_movement)
         .and_then(|h| {
             let id = h.play.special(h.anim_id, wielded);
             let dir = resolved(anims, id, catalog);

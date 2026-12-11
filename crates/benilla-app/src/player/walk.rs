@@ -39,8 +39,8 @@ pub(super) fn update(
         .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
         .unwrap_or(false);
     let (rooted, on_spline) = (player.modes.rooted, player.server_riding);
-    // A flip of the current bit, as the reference's toggle reads `[unit+0x9e8] & 0x100` for the
-    // move event's kind; 1.12 has no walk-on or walk-off command.
+    // A flip of the current bit: the toggle hands `[unit+0x7cc] & 0x100` to the run-mode change
+    // (`0x71ae53`).
     let want = !player.walking;
     if toggle_refused(dead, rooted, on_spline) {
         // Silent, as in the reference; the trace tag ([`super::move_trace::gait`]) records it.

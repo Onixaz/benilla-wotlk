@@ -1015,7 +1015,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
     );
 }
 
-/// The cast pin tests `[9e8] & 0x20000f`, never the turn bits.
+/// The cast pin's split test is `0x2e0000f` (`0x723fe0`), never the turn bits.
 #[test]
 fn turning_in_place_never_unpins_the_stationary_cast_hold() {
     let mut app = app();

@@ -361,12 +361,12 @@ pub(super) fn run(
                 let base = base_candidates(&mv, walk, ready, ranged_load, state_anim);
                 let cands = base.as_slice();
                 // The stationary cast/channel pin (`[unit+0xb4]`), full-body over the Ready and
-                // state-emote idles; stationary is `[9e8] & 0x20000f`, never the turn bits, so a
-                // turning caster keeps it and a moving one gets the masked hold instead.
+                // state-emote idles; a held cast splits onto the torso on `0x2e0000f`
+                // (`0x723fe0`), never the turn bits, so a turning caster keeps the pin.
                 let hold_cands;
                 let cands: &[u16] = match cast_hold {
                     Some(h)
-                        if !mv.flags.intersects(move_flags::CAST_PIN_MOVE)
+                        if !mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)
                             || casting_over_movement =>
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.

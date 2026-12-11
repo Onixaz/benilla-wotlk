@@ -616,7 +616,7 @@ fn route_row1_standing_swing_is_full_body() {
 
 #[test]
 fn route_row2_running_swing_is_masked() {
-    // Moving (`[9e8] & 0x20003f`): `esi` 1, the SpineLow overlay over the run.
+    // Moving (`0x2e000ff`, `0x723f44`): the SpineLow overlay over the run.
     assert_eq!(route(17, move_flags::FORWARD, 0), Masked);
     // Every direction bit commits the legs, the keyboard turn keys in `0x3f` included.
     for f in [

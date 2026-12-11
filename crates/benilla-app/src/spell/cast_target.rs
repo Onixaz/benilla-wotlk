@@ -182,7 +182,7 @@ pub(crate) struct CastContext<'a> {
     /// The main hand's item guid off the player descriptor (`PLAYER_FIELD_INV_SLOT_HEAD + 2*15`);
     /// the send path checks that it names a streamed item.
     pub(crate) main_hand_item: Option<u64>,
-    /// The caster's movement flags (the client's `[unit+0x9e8]`), read by the requirement
+    /// The caster's movement flags (the client's `[unit+0x7cc]`), read by the requirement
     /// validator's moving gate.
     pub(crate) self_move_flags: MoveFlags,
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of

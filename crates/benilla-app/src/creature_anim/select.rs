@@ -76,7 +76,8 @@ pub(crate) const FLY_TO_GROUND: u16 = 463;
 
 use move_flags::MoveFlags;
 
-/// The client's `MOVEMENTFLAGS` bits (cached at `unit+0x9e8`), tested as the binary tests them.
+/// The client's `MOVEMENTFLAGS` bits (the block's word at `unit+0x7cc`), tested as the binary
+/// tests them.
 pub(crate) mod move_flags {
     pub use benilla_protocol::messages::move_flags::*;
 
@@ -94,7 +95,7 @@ pub(crate) mod move_flags {
             .union(MoveFlags::from_bits(wire.bits() & SERVER_AUTHORED.bits()))
     }
 
-    /// Any horizontal direction bit: the client's `[9e8] & 0xf` gate.
+    /// Any horizontal direction bit: the client's `[unit+0x7cc] & 0xf` gate (`0x73d36d`).
     pub const ANY_MOVE: MoveFlags = DIRECTIONS;
 
     /// The low byte: forward, back, strafe, turn and pitch, the loot response's test.
@@ -121,10 +122,6 @@ pub(crate) mod move_flags {
 
     /// The bits that keep the turn latch off, `0x2e0100f`.
     pub const TURN_LATCH_VOID: MoveFlags = SPLIT_CAST_MOVE.union(FALLING);
-
-    /// The stationary-cast pin's moving test: no turn bits, so a caster turning in place keeps the
-    /// pin.
-    pub const CAST_PIN_MOVE: MoveFlags = ANY_MOVE.union(SWIMMING);
 
     #[cfg(test)]
     mod tests {
@@ -461,7 +458,7 @@ fn hovering(state: &MovementState) -> bool {
 }
 
 /// The resolvers ahead of the state-emote resolver, `None` where none claims the base. The
-/// locomotion resolver runs on `[9e8] & 0xf` alone, so a stationary swimmer is not its: it falls
+/// locomotion resolver runs on `[unit+0x7cc] & 0xf` alone, so a stationary swimmer is not its: it falls
 /// through the standing resolvers to the swim idle in [`idle_fallback`].
 fn claimed_candidates(
     state: &MovementState,
@@ -492,7 +489,7 @@ fn claimed_candidates(
     if state.flying {
         return Some(&[135, 0]);
     }
-    // Backward dominates strafe (`[9e8] & 2` → WalkBackwards 13).
+    // Backward dominates strafe (`[unit+0x7cc] & 2` → WalkBackwards 13).
     if f.intersects(BACKWARD) {
         return Some(&[13, 4, 0]);
     }
