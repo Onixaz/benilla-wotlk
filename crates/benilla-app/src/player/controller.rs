@@ -97,6 +97,19 @@ fn control_body(
         TransportQuery,
         benilla_world::terrain_stream::WorldFacets,
         Query<&crate::entities::CollisionRadius, With<Embodied>>,
+        // Our own body while another unit is the mover, for the acks of its own mode changes.
+        Query<
+            (
+                &Transform,
+                Option<&crate::transport::TransportRider>,
+                Option<&crate::vehicle::Passenger>,
+            ),
+            (
+                With<crate::net::SelfPlayer>,
+                Without<Embodied>,
+                Without<Camera>,
+            ),
+        >,
     ),
 ) {
     let (world, transports, facets) = (&world_q.0, &world_q.1, &world_q.2);
@@ -309,6 +322,27 @@ fn control_body(
             .single()
             .ok()
             .map(|(g, m)| (g.0, m.map_or(MoveFlags::empty(), |m| m.0))),
+        world_q
+            .4
+            .single()
+            .ok()
+            .map(|(t, rider, seat)| wire_in::OwnBody {
+                pos: t.translation,
+                yaw: server_ride::yaw_of(t.rotation),
+                // Its seat's tail, as the vehicle follow writes a seated driven body's.
+                tail: rider
+                    .filter(|_| seat.is_some_and(|p| p.state == crate::vehicle::SEATED))
+                    .map(|r| benilla_protocol::TransportPose {
+                        guid: r.transport_guid,
+                        pos: benilla_protocol::wire::Vector3d {
+                            x: r.local_pos[0],
+                            y: r.local_pos[1],
+                            z: r.local_pos[2],
+                        },
+                        orientation: r.local_orientation,
+                        seat: r.seat,
+                    }),
+            }),
     );
 
     // A teleport ends the auto-move and closes the loot (`0x72d2d0` calls `0x72aec0(1, 0)`).

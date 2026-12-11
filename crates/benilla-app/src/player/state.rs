@@ -332,6 +332,9 @@ pub(crate) struct Player {
     pub(crate) reseat: bool,
     /// Our own body's flight while we drive another unit, given back with the reins.
     pub(super) own_flying: Option<bool>,
+    /// Our own body's granted modes while we drive another unit, given back with the reins: each
+    /// unit keeps its own movement state, which its own mode changes land in (`0x6eeff0`).
+    pub(super) own_modes: Option<MoveModes>,
     /// Mode grants and forced speeds for the mover, held until the driven body is that unit: their
     /// acks carry its pose, which is still the last body's across a hand-over.
     pub(super) held_modes: Vec<crate::net::MoveModeMessage>,

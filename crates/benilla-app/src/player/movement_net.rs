@@ -562,6 +562,28 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pos
     });
 }
 
+/// Acks changes to a body other than the mover, our own while a vehicle or a possessed unit
+/// moves, from that body's own status (`0x71eff7`): its `modes` word, its world pose and facing,
+/// and its passenger tail while seated. An ack skips the may-send gate (`0x71efc9`-`0x71efd4`).
+pub(super) fn ack_body(
+    sender: &Sender<ClientCommand>,
+    owed: &[OwedAck],
+    modes: MoveFlags,
+    pos: bevy::prelude::Vec3,
+    yaw: f32,
+    tail: Option<TransportPose>,
+) {
+    let flags = if tail.is_some() {
+        modes | move_flags::ON_TRANSPORT
+    } else {
+        modes
+    };
+    let pose = AckPose::of(pos, yaw, 0.0, 0, None, tail);
+    for (ack, flags) in owed.iter().zip(ack_flags(owed, flags, None)) {
+        send_ack(sender, ack, flags, &pose);
+    }
+}
+
 /// Acks forced speed changes and mode grants on a frame the controller does not drive (a server
 /// spline, a fear, a mover hand-off), as the reference's per-mover drain acks whoever drives.
 /// Unacked, vmangos enforces a speed change after 4 s, counts the miss for anticheat and holds the

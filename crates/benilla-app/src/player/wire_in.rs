@@ -72,6 +72,15 @@ fn hand_back_control(player: &mut Player) {
     }
 }
 
+/// Our own body as it stands while another unit is the mover: its world pose and facing, and its
+/// passenger tail while seated.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OwnBody {
+    pub(super) pos: Vec3,
+    pub(super) yaw: f32,
+    pub(super) tail: Option<benilla_protocol::TransportPose>,
+}
+
 /// `self_guid` is `None` before login names us, when no update can be about our body.
 fn control_verdict(mover: u64, allow_move: bool, self_guid: Option<u64>) -> ControlVerdict {
     match (self_guid == Some(mover), allow_move) {
@@ -107,6 +116,7 @@ pub(super) fn apply_server_moves(
     transports: &super::TransportQuery,
     self_pose: Option<(Vec3, f32)>,
     driven: Option<(u64, MoveFlags)>,
+    own_body: Option<OwnBody>,
 ) -> Vec<movement_net::OwedAck> {
     // World entry hands control back before this frame's control packets, so a later revoke wins;
     // AzerothCore never lifts a battleground's end freeze by packet.
@@ -336,8 +346,18 @@ pub(super) fn apply_server_moves(
                 player.ride = None;
                 // The modes are the unit's own: a possessed unit keeps the root it took while we
                 // only watched it (the Eye of Acherus is rooted before it is handed over).
-                player.modes =
+                let unit =
                     super::state::MoveModes::of_unit(driven.map_or(MoveFlags::empty(), |(_, w)| w));
+                // Our body keeps its own modes while another unit moves, and takes them back.
+                match player.foreign_mover {
+                    Some(_) => {
+                        if player.own_modes.is_none() {
+                            player.own_modes = Some(player.modes);
+                        }
+                        player.modes = unit;
+                    }
+                    None => player.modes = player.own_modes.take().unwrap_or(unit),
+                }
                 // Flight is the body's own movement state: the reference keeps one per unit and the
                 // mover setter (`0x6ee870`) leaves it, so our body lands back in its own, not in the
                 // possessed unit's, and a taken unit starts from none.
@@ -406,6 +426,14 @@ pub(super) fn apply_server_moves(
         Default::default()
     };
     let ours = |guid: u64| mover.is_none() || Some(guid) == mover;
+    // Our own body while another unit is the mover: its changes land in its own state and are
+    // acked under its guid with its own status (`0x732450` takes any known unit, `0x6eeff0` queues
+    // on that unit's block, `0x71eff7` writes its own status); unstreamed, they drop (`0x732482`).
+    let body = player
+        .foreign_mover
+        .and(self_guid)
+        .filter(|_| own_body.is_some());
+    let mut body_owed: Vec<movement_net::OwedAck> = Vec::new();
 
     // The acked modes: apply to our state now, ack with the live status the frame ends on, as the
     // reference's drain applies an event and acks from the status it left (`0x6ed17d`). vmangos kicks a root apply-ack without `MOVEFLAG_ROOT`, or defers the root to
@@ -415,7 +443,30 @@ pub(super) fn apply_server_moves(
     // clears the direction bits and stops the fall (`0x98c517`); moving bits beside ROOT freeze
     // the reference and raise vmangos's `CHEAT_TYPE_ROOT_MOVE`. Turn bits are not moving bits.
     let mut owed: Vec<movement_net::OwedAck> = Vec::with_capacity(modes.len() + speeds.len());
-    for m in modes.into_iter().filter(|m| ours(m.guid)) {
+    for m in modes {
+        if Some(m.guid) == body {
+            // A root applies (`0x6ed5a0`) and an unroot clears (`0x6ed5e8`) on the body's own
+            // state; a seated body is not falling, so no root waits for a landing.
+            let own = player.own_modes.get_or_insert_with(Default::default);
+            let before = own.wire_flags();
+            own.set(m.mode, m.apply);
+            let after = own.wire_flags();
+            info!(
+                "body mode {:?} {} on {:#x} (acked)",
+                m.mode,
+                if m.apply { "granted" } else { "revoked" },
+                m.guid
+            );
+            body_owed.push(movement_net::OwedAck::Mode {
+                msg: m,
+                flipped: before ^ after,
+                before,
+            });
+            continue;
+        }
+        if !ours(m.guid) {
+            continue;
+        }
         let before = player.modes.wire_flags();
         // A root taken while falling off a spline is held off to the landing (`0x98c4f0`: FALLING
         // and no spline set only the pending bit); an already rooted body takes nothing.
@@ -473,13 +524,28 @@ pub(super) fn apply_server_moves(
     // Forced speed changes: the bridge applied the speed; the ack carries our wire state, which the
     // server relocates us to. Controlled, the movement stream acks; otherwise our state is the
     // parked pose, so ack here. Either way the acks go out in wire order.
-    owed.extend(
-        speeds
-            .into_iter()
-            .filter(|s| ours(s.guid))
-            .map(movement_net::OwedAck::Speed),
-    );
+    for s in speeds {
+        if Some(s.guid) == body {
+            body_owed.push(movement_net::OwedAck::Speed(s));
+        } else if ours(s.guid) {
+            owed.push(movement_net::OwedAck::Speed(s));
+        }
+    }
     owed.sort_by_key(movement_net::OwedAck::arrival);
+    // Our body's acks go out from its own status, in wire order among its own changes, as its
+    // block drains its own queue (`0x6ed5bd`, `0x6ed605`).
+    if let (Some(b), false) = (own_body, body_owed.is_empty()) {
+        body_owed.sort_by_key(movement_net::OwedAck::arrival);
+        let own = player.own_modes.unwrap_or_default();
+        movement_net::ack_body(
+            &net_cmds.0,
+            &body_owed,
+            own.wire_flags(),
+            b.pos,
+            b.yaw,
+            b.tail,
+        );
+    }
     if !player.active || player.detached {
         movement_net::ack_undriven(&net_cmds.0, player, &owed);
         return Vec::new();
@@ -1067,6 +1133,7 @@ mod handover_tests {
         ),
         transports: crate::player::TransportQuery,
         body: Query<(&Transform, &Guid, Option<&UnitMoveModes>), With<Embodied>>,
+        own: Query<(&Transform, &Guid), Without<Embodied>>,
         mut out: ResMut<Returned>,
         mut cam: ResMut<TestCam>,
     ) {
@@ -1090,6 +1157,11 @@ mod handover_tests {
             &transports,
             driven.map(|(t, ..)| (t.translation, t.rotation.to_euler(EulerRot::YXZ).0)),
             driven.map(|(_, g, m)| (g.0, m.map_or(MoveFlags::empty(), |m| m.0))),
+            own.iter().find(|(_, g)| g.0 == ME).map(|(t, _)| OwnBody {
+                pos: t.translation,
+                yaw: t.rotation.to_euler(EulerRot::YXZ).0,
+                tail: None,
+            }),
         );
         // The mode acks as the stream sends them, from this frame's status: here the parked one.
         let modes: Vec<_> = acks
@@ -1375,19 +1447,157 @@ mod handover_tests {
             "the Eye of Acherus is rooted before the hand-over and must hang where it is"
         );
 
-        // A grant for our own body while we drive the eye is not the eye's.
+        // A change for our own body while we drive the eye is our body's, not the eye's.
         app.world_mut().write_message(MoveModeMessage {
             guid: ME,
             ..root(false)
         });
         app.update();
-        assert!(mode_acks(&rx).is_empty());
+        let acks = mode_acks(&rx);
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0].0, ME, "acked under our own guid");
         assert!(app.world().resource::<Player>().modes.rooted);
 
         app.world_mut().write_message(root(false));
         app.update();
         assert_eq!(mode_acks(&rx).len(), 1);
         assert!(!app.world().resource::<Player>().modes.rooted);
+    }
+
+    /// `0x732450` hands a mode change to whichever known unit it names, and `0x6eeff0` queues it on
+    /// that unit's own block: a root for our body while a vehicle is the mover lands in our body's
+    /// modes and is acked under our guid and counter from our body's own status (`0x6ed5bd`,
+    /// `0x71eff7`); the unroot clears it (`0x6ed605`); the mover's own modes stay as they were, and
+    /// our body comes back rooted while the root stands.
+    #[test]
+    fn a_root_for_our_body_while_another_unit_moves_is_our_body_s() {
+        let (mut app, me, eye, rx) = harness();
+        app.world_mut().write_message(ClientControlMessage {
+            mover: EYE,
+            allow_move: true,
+        });
+        // The boarding batch roots the passenger beside the hand-over.
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 2,
+            ..root(true)
+        });
+        app.update();
+        assert!(
+            mode_acks(&rx).is_empty(),
+            "held until the mover is re-seated"
+        );
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+
+        let acks = mode_acks(&rx);
+        assert_eq!(acks.len(), 1);
+        let (guid, mode, apply, flags, pos) = acks[0];
+        assert_eq!((guid, mode, apply), (ME, MoveMode::Root, true));
+        assert_eq!(
+            pos,
+            bevy_to_wow(Vec3::new(1.0, 2.0, 3.0)),
+            "our body's own pose"
+        );
+        assert_eq!(flags, move_flags::ROOT, "our body's own word, rooted");
+        let player = app.world().resource::<Player>();
+        assert!(player.own_modes.is_some_and(|m| m.rooted));
+        assert_eq!(
+            player.modes,
+            super::super::state::MoveModes::of_unit(move_flags::ROOT),
+            "the mover keeps its own modes"
+        );
+
+        let counter = |rx: &Receiver<ClientCommand>| {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::MoveModeAck { guid, counter, .. } => Some((guid, counter)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // The eye unrooted first, so its modes differ from our body's.
+        app.world_mut().write_message(root(false));
+        app.update();
+        rx.try_iter().count();
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 3,
+            ..root(false)
+        });
+        app.update();
+        assert_eq!(counter(&rx), [(ME, 3)], "our guid and the unroot's counter");
+        let player = app.world().resource::<Player>();
+        assert!(
+            player.own_modes.is_some_and(|m| !m.rooted),
+            "the unroot clears it"
+        );
+        assert!(
+            !player.modes.rooted,
+            "the eye's own unroot, untouched by ours"
+        );
+
+        // Rooted again, then home: our body comes back with its own root.
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 4,
+            ..root(true)
+        });
+        app.update();
+        app.world_mut().write_message(SpeedChangeMessage {
+            guid: ME,
+            kind: SpeedKind::Run,
+            counter: 5,
+            speed: 3.5,
+            arrival: 0,
+        });
+        app.update();
+        let speed_acks: Vec<_> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ForceSpeedAck {
+                    guid,
+                    counter,
+                    flags,
+                    pos,
+                    ..
+                } => Some((guid, counter, flags, pos)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            speed_acks,
+            [(
+                ME,
+                5,
+                move_flags::ROOT,
+                bevy_to_wow(Vec3::new(1.0, 2.0, 3.0))
+            )],
+            "a forced speed for our body is acked from its own status too"
+        );
+        assert!(
+            !app.world()
+                .resource::<Returned>()
+                .0
+                .iter()
+                .any(|a| matches!(a, movement_net::OwedAck::Speed(_))),
+            "and is not the mover's to ack"
+        );
+        app.world_mut().write_message(ClientControlMessage {
+            mover: ME,
+            allow_move: true,
+        });
+        app.update();
+        app.world_mut().entity_mut(eye).remove::<Embodied>();
+        app.world_mut().entity_mut(me).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!(player.foreign_mover.is_none());
+        assert!(player.modes.rooted, "our body takes back its own root");
+        assert!(player.own_modes.is_none());
     }
 
     /// A root taken mid-fall off a spline is held off as a pending root (`0x98c4f0`), and its ack
