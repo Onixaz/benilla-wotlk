@@ -1578,6 +1578,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     // The disable destroys the totem slot the unit holds (`0x73574a`).
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
         ent.world_scope(|world| crate::ui_totem::unit_disabled(world, guid));
+        // The disable removes the unit's chat bubble (`0x7350e3`).
+        ent.world_scope(|world| crate::chat_bubble::unit_disabled(world, guid));
         // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
         ent.world_scope(|world| crate::vehicle::mover_disabled(world, guid));
     }
