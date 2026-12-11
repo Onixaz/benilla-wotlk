@@ -1362,7 +1362,6 @@ fn world_plate_up(app: &mut App) -> bool {
 /// (`0x51f8c6`) does not fire.
 #[test]
 fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
-    use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
     let (mut app, pal) = crossing_app();
     app.init_resource::<crate::vplates::PlateHover>()
         .init_resource::<crate::target::WorldFrameFocus>();
@@ -1371,60 +1370,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
         crate::target::hover::pick_focus_frame_unit(app.world_mut());
         app.world().resource::<crate::target::WorldFrameFocus>().0
     };
-    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
-        s.set_screen_size(1024.0, 768.0);
-        s.sync_nameplates(
-            PlateGeometry {
-                width: 128.0,
-                height: 32.0,
-                bar_off_x: 4.0,
-                bar_off_y: 4.0,
-                bar_width: 103.0,
-                bar_height: 9.0,
-                level_off_x: 11.8,
-                level_off_y: 9.1,
-                skull_size: 12.8,
-                raid_size: 25.6,
-                flash_width: 140.8,
-                flash_height: 37.1,
-                flash_off_x: -1.3,
-                flash_off_y: -8.3,
-                elite_width: 37.6,
-                elite_height: 27.5,
-                elite_off_x: 3.8,
-                elite_off_y: -1.3,
-                cast_off: 4.0,
-                cast_icon_size: 12.8,
-                name_height: 12.8,
-                level_height: 11.0,
-                shadow_offset: 1.0,
-            },
-            &[PlateVisit {
-                key: PAL,
-                state: Some(0),
-            }],
-            &[PlateState {
-                key: PAL,
-                top_centre: (500.0, 400.0),
-                health: 1.0,
-                max_health: 1.0,
-                bar_colour: [1.0, 0.0, 0.0],
-                name: "Pal".to_string(),
-                level: Some(12),
-                skull: false,
-                level_colour: [1.0, 1.0, 0.0],
-                elite: false,
-                raid_icon: None,
-                alpha: 1.0,
-                lit: false,
-                target: false,
-                depth: 10.0,
-                cast: None,
-                threat: 0,
-            }],
-        );
-    })
-    .expect("a VM");
+    sync_pal_plate(&mut app);
     let plate_focus = |app: &mut App| {
         crate::ui_script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
             .expect("a VM")
@@ -1484,6 +1430,122 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
         "no second plate, no second event"
     );
     assert_eq!(eval(&mut app, r#"return UnitExists("mouseover")"#), None);
+}
+
+/// Pal's plate, its top centre at (500, 400) on a 1024x768 screen: the pointer at (500, 384) is on
+/// it.
+fn sync_pal_plate(app: &mut App) {
+    use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.set_screen_size(1024.0, 768.0);
+        s.sync_nameplates(
+            PlateGeometry {
+                width: 128.0,
+                height: 32.0,
+                bar_off_x: 4.0,
+                bar_off_y: 4.0,
+                bar_width: 103.0,
+                bar_height: 9.0,
+                level_off_x: 11.8,
+                level_off_y: 9.1,
+                skull_size: 12.8,
+                raid_size: 25.6,
+                flash_width: 140.8,
+                flash_height: 37.1,
+                flash_off_x: -1.3,
+                flash_off_y: -8.3,
+                elite_width: 37.6,
+                elite_height: 27.5,
+                elite_off_x: 3.8,
+                elite_off_y: -1.3,
+                cast_off: 4.0,
+                cast_icon_size: 12.8,
+                name_height: 12.8,
+                level_height: 11.0,
+                shadow_offset: 1.0,
+            },
+            &[PlateVisit {
+                key: PAL,
+                state: Some(0),
+            }],
+            &[PlateState {
+                key: PAL,
+                top_centre: (500.0, 400.0),
+                health: 1.0,
+                max_health: 1.0,
+                bar_colour: [1.0, 0.0, 0.0],
+                name: "Pal".to_string(),
+                level: Some(12),
+                skull: false,
+                level_colour: [1.0, 1.0, 0.0],
+                elite: false,
+                raid_icon: None,
+                alpha: 1.0,
+                lit: false,
+                target: false,
+                depth: 10.0,
+                cast: None,
+                threat: 0,
+            }],
+        );
+    })
+    .expect("a VM");
+}
+
+/// The app's gate inputs reach the pick (`0x4fa0c8`-`0x4fa0ee`): the target's plate is passed over
+/// (`[0xbd07b0]`, `0x72720e`), and a targeting spell that takes terrain and no unit clears the
+/// focus with the lose step (`0x715c40` -> `0x98e980`).
+#[test]
+fn the_app_gates_reach_the_plate_pick() {
+    let (mut app, pal) = crossing_app();
+    app.init_resource::<crate::vplates::PlateHover>()
+        .init_resource::<crate::target::WorldFrameFocus>()
+        .init_resource::<crate::target::Selection>()
+        .init_resource::<crate::spell::SpellTargeting>();
+    sync_pal_plate(&mut app);
+    let pick = |app: &mut App| {
+        crate::target::hover::pick_focus_frame_unit(app.world_mut());
+        let focus =
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
+                .expect("a VM");
+        (
+            focus,
+            app.world().resource::<crate::vplates::PlateHover>().0,
+        )
+    };
+    let glow = |app: &mut App| {
+        eval(
+            app,
+            "local p = WorldFrame:GetChildren() \
+             return (select(6, p:GetRegions())):IsShown()",
+        )
+    };
+    walk_to(&mut app, 500.0, 384.0);
+
+    // The target's plate is never picked.
+    app.world_mut()
+        .resource_mut::<crate::target::Selection>()
+        .guid = Some(PAL);
+    assert_eq!(
+        pick(&mut app),
+        (None, None),
+        "the target's plate is skipped"
+    );
+    assert_eq!(glow(&mut app), None, "never gained");
+
+    // Off the target, the plate is picked and gained.
+    app.world_mut()
+        .resource_mut::<crate::target::Selection>()
+        .guid = None;
+    assert_eq!(pick(&mut app), (Some(PAL), Some(pal)));
+    assert_eq!(glow(&mut app), Some(1), "the gain shows the glow");
+
+    // A terrain-only targeting spell clears the focus with the lose step.
+    app.world_mut()
+        .resource_mut::<crate::spell::SpellTargeting>()
+        .enter(2120, crate::spell::CastCommit::Spell, 0x40);
+    assert_eq!(pick(&mut app), (None, None), "the terrain leg clears it");
+    assert_eq!(glow(&mut app), None, "the lose step hides the glow");
 }
 
 /// The mouse focus leaving the mouse index runs its exit at once (`0x4959ba`-`0x4959e0`): hiding

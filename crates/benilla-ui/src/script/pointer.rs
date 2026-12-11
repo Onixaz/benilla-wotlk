@@ -388,7 +388,7 @@ impl UiScript {
         self.mouse_walk(x, y, false)
     }
 
-    /// Arm the layer update's repick walk at the saved pointer position (`0x512dd8`, `0x80d8e5`),
+    /// Arm the layer update's repick walk at the saved pointer position (`0x512dd8`),
     /// without bumping the visual epoch unless the repick itself changes hover state.
     pub fn request_hover_repick(&mut self) {
         if self.model_ref().hover_repick {

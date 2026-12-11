@@ -751,8 +751,8 @@ fn gate_plates(
         };
         // The focus pick's key, the projected point's view-space z (`0x715720` -> `0x4f6dc9`),
         // stored at the bind (`0x7256fe`-`0x72571c`). Deviation: re-stored every frame, where
-        // 12340 re-stores it only when the plate moved past `[0x9e418c]` or the resort bit is set
-        // (`0x7257dc`-`0x725827`).
+        // 12340 re-stores it only when its screen x/y changed or the resort bit is set
+        // (`0x7257dc`-`0x7257fc`).
         let depth = (head - cam_pose.translation).dot(*cam_pose.forward());
         cands.push((
             screen.distance_squared(sort_pt),
