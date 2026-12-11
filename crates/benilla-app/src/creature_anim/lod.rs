@@ -13,7 +13,6 @@
 //! are outside the PVS: a body pokes out of its room only through a portal. The PVS is built in
 //! `Update`, before this gate, so a reveal wakes the same frame; every lookup seam fails open.
 
-use bevy::app::AnimationSystems;
 use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -41,7 +40,7 @@ const RADIUS_SCALE: f32 = 2.0;
 const RADIUS_PAD: f32 = 4.0;
 const FALLBACK_RADIUS: f32 = 6.0;
 
-/// Park or wake each rig by its padded frustum sphere and its room, before [`AnimationSystems`] so
+/// Park or wake each rig by its padded frustum sphere and its room, before [`bevy::app::AnimationSystems`] so
 /// a wake samples the same frame. The body we drive and its mount never park: the camera rides its
 /// attachment 17 and it animates faded out in first person. `WOW_NO_ANIM_LOD=1` never parks and
 /// `WOW_NO_ROOM_LOD=1` drops the room leg.
@@ -148,12 +147,10 @@ pub(super) fn gate_rig_animation(
 
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
-    // The objects' display (`0x4d4b30` at `0x4faa74`): which models animate this frame.
+    // The sorted models' update (`0x823f10` at `0x793551`): which models animate this frame.
     app.add_systems(
         PostUpdate,
-        gate_rig_animation
-            .in_set(crate::game_loop::PostPaint::WorldUpdate)
-            .before(AnimationSystems),
+        gate_rig_animation.in_set(benilla_world::schedule::SceneModels),
     );
 }
 
@@ -320,9 +317,15 @@ mod tests {
         // Empty: every parked rig reads unflagged.
         app.init_resource::<crate::names::NameCache>();
         // The live order: the gate, the pose evaluation, then the event scan.
-        app.add_systems(PostUpdate, gate_rig_animation.before(AnimationSystems));
+        app.add_systems(
+            PostUpdate,
+            gate_rig_animation.before(bevy::app::AnimationSystems),
+        );
         benilla_world::rig_anim::plugin(&mut app);
-        app.add_systems(PostUpdate, fire_anim_events.after(AnimationSystems));
+        app.add_systems(
+            PostUpdate,
+            fire_anim_events.after(bevy::app::AnimationSystems),
+        );
         app
     }
 

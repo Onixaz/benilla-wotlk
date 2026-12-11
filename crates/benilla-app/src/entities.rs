@@ -899,12 +899,9 @@ impl Plugin for EntitiesPlugin {
         // Terrain conform, before propagation so the globals carry this frame's tilt.
         .add_systems(
             PostUpdate,
-            // The objects' update (`0x4d4b30` at `0x4faa74`): each unit's tilt, its world matrix set
-            // in its animate (`0x7197d0` at `0x71fed0`), ahead of the scene render's (`0x79ac13`).
-            conform::conform_units
-                .in_set(crate::game_loop::PostPaint::WorldUpdate)
-                .before(bevy::app::AnimationSystems)
-                .before(bevy::transform::TransformSystems::Propagate),
+            // Each unit's tilt, its world matrix set in its animate (`0x7197d0` at `0x71fed0`) from
+            // the sorted models' update, ahead of the scene's animate (`0x79ac13`).
+            conform::conform_units.in_set(benilla_world::schedule::SceneModels),
         )
         // After every steady-state writer of the render-alpha field, before the self-avatar
         // feather that overrides it. The model visibility it follows is the world's step, so the

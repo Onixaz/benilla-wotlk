@@ -206,18 +206,17 @@ pub(crate) enum Probe {
 
 /// The paint's engine half, `PostUpdate`, which Bevy runs after every `Update` step and before the
 /// render sub-app draws: the world update's work on what Bevy propagates there, then the render's
-/// scene and inputs that read it. Its own chain keeps 12340's order inside it, the objects' display
-/// (`0x4d4b30` at `0x4faa74`) and the world at the camera (`0x7831a0` at `0x4faadf`) ahead of the
-/// render (`0x4f8ea0`). Deviation: `Update`'s render step runs ahead of this half, so a value it reads
+/// scene and inputs that read it. Its own chain keeps 12340's order inside it, the world at the
+/// camera (`0x7831a0` at `0x4faadf`) ahead of the render (`0x4f8ea0` at `0x4fb03d`). Deviation: `Update`'s render step runs ahead of this half, so a value it reads
 /// from here (a pose, a propagated transform) is a frame old; 12340's world update runs whole
 /// before its render (#1786).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PostPaint {
-    /// The objects' display and the world at the camera: which models animate, their fade and
-    /// tilt, the doodads' sequences and the shadow's aim.
+    /// The world at the camera: the doodads' sequences and the shadow's aim.
     WorldUpdate,
     /// The world render's scene (`0x4f8ea0` at `0x4fb03d`, its scene render `0x79a870` at
-    /// `0x77effe`): the time advance and the animate (`0x81c9c0` at `0x79ac08`, `0x821a20` at
+    /// `0x77effe`): the sorted models' update (`0x793450` at `0x79ab2f`), which models animate,
+    /// their fade and tilt, then the time advance and the animate (`0x81c9c0` at `0x79ac08`, `0x821a20` at
     /// `0x79ac13`) posing the bones, Bevy's transform propagation, the cull, the joints, the cards
     /// and effects on them and the camera-anchored sky, then the models' draw callbacks and the
     /// spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);

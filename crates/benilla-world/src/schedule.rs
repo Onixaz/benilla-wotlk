@@ -52,11 +52,12 @@ pub enum WorldWork {
     /// announced, the clip planes the new map validates.
     Net,
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
-    /// shades, and in `PostUpdate` which models animate and the doodads' sequences.
+    /// shades, and in `PostUpdate` the doodads' sequences and the shadow's aim.
     Update,
     /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: the
     /// materials' animation on the alpha and visibility that update left, and the instruments that
-    /// read the cull; in `PostUpdate`, the time advance (`0x81c9c0` at `0x79ac08`) and the bones,
+    /// read the cull; in `PostUpdate`, the sorted models ([`SceneModels`]), the time advance
+    /// (`0x81c9c0` at `0x79ac08`) and the bones,
     /// then past the transform pass the scene's cull, joints, cards, effects, sky and draws
     /// ([`SceneStep`]).
     Scene,
@@ -65,6 +66,14 @@ pub enum WorldWork {
     /// lights and the static pass.
     Render,
 }
+
+/// The scene's sorted models (`0x793450` at `0x79ab2f`), at the head of [`WorldWork::Scene`] in
+/// `PostUpdate`, ahead of the time advance (`0x81c9c0` at `0x79ac08`): which
+/// models animate (`0x823f10` at `0x793551`), then each object's callback (`0x4f9f70`, its update
+/// `0x4f8d10` at `0x4f9fdb`): the pre-animate's fade (`0x744030` at `0x73dc4e`) and the animate's
+/// world matrix (`0x7197d0` at `0x71fed0`).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SceneModels;
 
 /// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`] and
 /// [`WorldWork::Scene`], in 12340's order:
@@ -109,6 +118,14 @@ pub(crate) struct SchedulePlugin;
 impl Plugin for SchedulePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorldLive>();
+        // The sorted models' update (`0x793450` at `0x79ab2f`) before the scene's animate.
+        app.configure_sets(
+            PostUpdate,
+            SceneModels
+                .in_set(WorldWork::Scene)
+                .before(bevy::app::AnimationSystems)
+                .before(bevy::transform::TransformSystems::Propagate),
+        );
         move_initial_state_transition_after_startup(app);
     }
 }

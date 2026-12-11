@@ -613,20 +613,16 @@ const CENSUS: &[(&str, &str)] = &[
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
 /// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
-    // The objects' display (`0x4d4b30` at `0x4faa74`): which models animate, their fade and tilt;
-    // the world at the camera (`0x7831a0`): the doodads' sequences.
-    (
-        "benilla_app::creature_anim::lod::gate_rig_animation",
-        "Post/WorldUpdate",
-    ),
-    ("benilla_app::entities::", "Post/WorldUpdate"),
+    // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
     ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
-    ("benilla_world::model_fade::", "Post/WorldUpdate"),
     ("benilla_world::model_render::", "Post/WorldUpdate"),
-    // The world render's scene (`0x79a870` at `0x77effe`): the time advance and the animate
+    // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
+    // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
     // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
     // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
     // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    ("benilla_app::entities::", "Post/Scene"),
+    ("benilla_world::model_fade::", "Post/Scene"),
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
     ("benilla_app::quest_markers::", "Post/Scene"),
@@ -1446,12 +1442,13 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
     assert!(missing.is_empty(), "the world update's order: {missing:#?}");
 }
 
-/// `PostUpdate`'s world update and the render's scene run in 12340's order: the unit's tilt in the objects' update
-/// (`0x7197d0` at `0x71fed0`, reached from `0x4faa74`), the doodads' gate on the camera's
-/// projection (`0x5fe880` at `0x4fa812`) and the shadow's aim off day and night (`0x7816f0` at
-/// `0x783394`) ahead of the scene's time advance (`0x81c9c0` at `0x79ac08`); the bones' tracks
-/// (`0x828680` at `0x82f82a`) before the procedural turns (`0x8272f0`); the fade the objects'
-/// display leaves (`0x744030` at `0x73dc4e`) before the time advance; the frustum (`0x984240` at
+/// `PostUpdate`'s world update and the render's scene run in 12340's order: the doodads' gate on
+/// the camera's projection (`0x5fe880` at `0x4fa812`) and the shadow's aim off day and night
+/// (`0x7816f0` at `0x783394`) in the world update, ahead of the scene render (`0x79a870`); there,
+/// the sorted models' update (`0x793450` at `0x79ab2f`), which models animate (`0x823f10` at
+/// `0x793551`), each object's fade (`0x744030` at `0x73dc4e`) and its unit's tilt (`0x7197d0` at
+/// `0x71fed0`), ahead of the time advance (`0x81c9c0` at `0x79ac08`); the bones' tracks
+/// (`0x828680` at `0x82f82a`) before the procedural turns (`0x8272f0`); the frustum (`0x984240` at
 /// `0x79a8d4`) and the cull (`0x79a790` at `0x79aa56`) before the joints, the seated marker
 /// (`0x82e550` at `0x830956`) before the faced cards, the bones before the emitters (`0x82d2f0` at
 /// `0x830943`); the sky (`0x7f09b0` at `0x79acbc`)
@@ -1473,6 +1470,22 @@ fn the_scene_runs_in_its_render_order() {
         return;
     }
     let order = [
+        (
+            "::ext_shadow::aim_shadow_light",
+            "::creature_anim::lod::gate_rig_animation",
+        ),
+        (
+            "::doodad_anim::gate_doodad_anim",
+            "::model_fade::publish_model_alpha",
+        ),
+        (
+            "::ext_shadow::aim_shadow_light",
+            "::entities::conform::conform_units",
+        ),
+        (
+            "::creature_anim::lod::gate_rig_animation",
+            "bevy_animation::advance_animations",
+        ),
         (
             "::entities::conform::conform_units",
             "bevy_animation::advance_animations",
