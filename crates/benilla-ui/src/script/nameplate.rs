@@ -630,10 +630,10 @@ pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str, pointer: bool) 
     );
 }
 
-/// The walk both plate steps share; `true` when a plate was released or bound. A plate whose unit
-/// the walk does not name is released at the head, in pool order: its unit left the world, and the
-/// unit's destruction releases its plate (`0x734bd0`) ahead of the render. The walk's own order is
-/// the caller's, not yet the object list's (#1769).
+/// The walk both plate steps share; `true` when a plate was released or bound. The unit's disable
+/// and destruction release its plate at the packet (`0x7350a3`, `0x734bd0`); a plate whose unit
+/// the walk still does not name, one that left by another route, is released at the head, in pool
+/// order. The walk's own order is the caller's, not yet the object list's (#1769).
 fn walk_plates(
     lua: &mlua::Lua,
     bind: Option<(FrameHandle, PlateGeometry)>,

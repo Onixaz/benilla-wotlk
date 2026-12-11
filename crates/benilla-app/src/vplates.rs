@@ -976,6 +976,11 @@ pub(crate) mod test_plate {
             )
             .unwrap();
         script.resolve();
+        walk(script, keys);
+    }
+
+    /// The plate walk over `keys`' units, in pool order, none the target's.
+    pub(crate) fn walk(script: &mut UiScript, keys: &[u64]) {
         let geometry = PlateGeometry {
             width: 128.0,
             height: 32.0,

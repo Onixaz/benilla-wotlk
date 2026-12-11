@@ -380,3 +380,93 @@ fn a_health_fall_reddens_the_units_plate() {
     assert!(red_after(0), "a killing blow too");
     assert!(!red_after(120));
 }
+
+/// `MOB`'s plate bound and focused, with its `OnShow` and `OnHide` counted in `Shown` and `Hid`.
+fn focused_plate() -> benilla_ui::script::UiScript {
+    let mut script = benilla_ui::script::UiScript::new().unwrap();
+    crate::vplates::test_plate::bind(&mut script, MOB);
+    script
+        .run(
+            r#"Shown, Hid = 0, 0
+            local p = WorldFrame:GetChildren()
+            p:SetScript("OnShow", function() Shown = Shown + 1 end)
+            p:SetScript("OnHide", function() Hid = Hid + 1 end)"#,
+        )
+        .unwrap();
+    script.resolve();
+    assert_eq!(
+        script.pick_nameplate_focus((500.0, 384.0), None, false),
+        Some(MOB),
+        "control: the plate is focused"
+    );
+    script
+}
+
+/// `(Shown, Hid)` and the plate name's colour.
+fn plate_seen(script: &benilla_ui::script::UiScript) -> (i64, i64, (f32, f32, f32, f32)) {
+    let (shown, hid) = script.eval::<(i64, i64)>("return Shown, Hid").unwrap();
+    let colour = script
+        .eval::<(f32, f32, f32, f32)>(
+            "return (select(7, WorldFrame:GetChildren():GetRegions())):GetTextColor()",
+        )
+        .unwrap();
+    (shown, hid, colour)
+}
+
+/// DESTROY and OUT_OF_RANGE release the unit's plate inside the handler, no frame between, at the
+/// disable's step after the threat list (`0x7350a3`-`0x7350e1`): its `OnHide` runs and the focus
+/// drops with no lose step, so the name keeps the gain step's yellow (`0x7350ad`-`0x7350b5`).
+#[test]
+fn the_units_disable_releases_its_plate_at_the_packet() {
+    for gone in [
+        SessionEvent::ObjectDestroyed(MOB),
+        SessionEvent::ObjectsRemoved(vec![MOB]),
+    ] {
+        let mut app = world();
+        let w = app.world_mut();
+        w.insert_non_send_resource(focused_plate());
+        dispatch(w, vec![gone]);
+        let script = w.non_send_resource::<benilla_ui::script::UiScript>();
+        assert_eq!(plate_seen(script), (0, 1, (1.0, 1.0, 0.0, 1.0)));
+        assert_eq!(script.nameplate_focus(), None);
+    }
+}
+
+/// A held unit's name answer releases its plate (`0x728cd1`), as does the creature record's answer
+/// on a unit of its entry (`0x72ce36`); the next walk binds it afresh.
+#[test]
+fn the_name_and_creature_answers_release_the_plate() {
+    let mut app = world();
+    let w = app.world_mut();
+    w.insert_non_send_resource(focused_plate());
+    // `OBJECT_FIELD_TYPE` object and unit: a held unit.
+    let mob = w.resource::<GuidIndex>().0[&MOB];
+    w.get_mut::<ObjectStore>(mob)
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(2, 0x9)]));
+    crate::ui_tooltip::unit_name_landed(w, MOB);
+    crate::ui_script::live::fire_handler_events(w);
+    let seen = |w: &World| plate_seen(w.non_send_resource::<benilla_ui::script::UiScript>()).1;
+    assert_eq!(seen(w), 1, "the name answer");
+    crate::vplates::test_plate::walk(
+        &mut w.non_send_resource_mut::<benilla_ui::script::UiScript>(),
+        &[MOB],
+    );
+    assert_eq!(
+        plate_seen(w.non_send_resource::<benilla_ui::script::UiScript>()).0,
+        1,
+        "the next walk binds it"
+    );
+    // `OBJECT_FIELD_ENTRY` 7.
+    w.get_mut::<ObjectStore>(mob)
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(3, 7)]));
+    crate::ui_tooltip::creature_landed(w, 8);
+    crate::ui_script::live::fire_handler_events(w);
+    assert_eq!(seen(w), 1, "another entry's answer");
+    crate::ui_tooltip::creature_landed(w, 7);
+    crate::ui_script::live::fire_handler_events(w);
+    assert_eq!(seen(w), 2, "the creature answer");
+}
