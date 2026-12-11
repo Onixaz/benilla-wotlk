@@ -19,8 +19,10 @@ use super::{slot_guid, slot_guid_count, wire_pos, INVTYPE_AMMO};
 
 /// A carried item's auto-equip (`0x6dfee0`): the item goes up on the cursor (`0x520770`), then
 /// [`send_auto_equip`] runs as the held item's auto-equip, whose send clears the cursor with the
-/// item left locked (`0x6dfebd`) and whose bind question leaves it held (`0x6dfe31`). The cursor
-/// writes go through the lent view, so they run on `ui` in the caller's turn. Answers whether it sent.
+/// item left locked (`0x6dfebd`) and whose bind question leaves it held (`0x6dfe31`). An item in our
+/// trade offer is refused first with `ERR_EQUIP_TRADE_ITEM`, nothing held or sent (`0x6dff3b` ->
+/// `0x5864d0`, `0x6dff47`). The cursor writes go through the lent view, so they run on `ui` in the
+/// caller's turn. Answers whether it sent.
 pub(crate) fn auto_equip_item(
     ui: &mut UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
@@ -32,6 +34,14 @@ pub(crate) fn auto_equip_item(
     guid: Option<u64>,
     suppress: bool,
 ) -> bool {
+    if guid.is_some_and(|g| gate.offered(g)) {
+        crate::ui_action::show_in_turn(
+            ui,
+            "ui_items",
+            crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"),
+        );
+        return false;
+    }
     let held = guid.and(super::carried_lua_pos(bag_index, slot));
     if let Some((bag, lua_slot)) = held {
         ui.write(move |s| s.hold_bag_item(bag, lua_slot));
@@ -2846,6 +2856,81 @@ mod bind_confirm_tests {
                 slot: 23
             })
         ));
+    }
+
+    /// A right-click on an equippable bracer with a trade in `trade`'s state: whether the axe is
+    /// offered, whether the partner stands. Answers the app, its sends and the lines shown.
+    fn right_click_with_a_trade(
+        offered: bool,
+        partner: bool,
+    ) -> (
+        App,
+        crossbeam_channel::Receiver<ClientCommand>,
+        Vec<crate::ui_action::UiError>,
+    ) {
+        let template = ItemInfo {
+            inventory_type: 9, // INVTYPE_WRISTS
+            ..crate::items::test_template("Plain Bracers")
+        };
+        let (mut app, rx) = bag_click_world(template, 80);
+        let mut trade = crate::ui_trade::TradeSession::default();
+        // The offered test needs a partner (`0x5864d3`).
+        trade.begin(0x7);
+        trade.open_window(0);
+        if offered {
+            trade.offer_item_for_test(AXE_GUID);
+        }
+        if !partner {
+            // A close zeroes the partner alone: the offered guid stands (`0x587102`).
+            trade.close_window();
+        }
+        app.insert_resource(trade);
+        let mut script = UiScript::new().unwrap();
+        script.set_container(0, Some(bag_with_the_axe(2)));
+        script.run("UseContainerItem(0, 1)").unwrap();
+        app.insert_non_send_resource(script);
+        let _ = crate::ui_action::take_lines_in_turn();
+        run_container_clicks(app.world_mut());
+        let lines = crate::ui_action::take_lines_in_turn();
+        (app, rx, lines)
+    }
+
+    /// An item in our trade offer is refused before it goes up on the cursor (`0x6dff3b` ->
+    /// `0x5864d0`): `ERR_EQUIP_TRADE_ITEM` (`0x6dff47`), no cursor, no lock, nothing sent.
+    #[test]
+    fn a_right_clicked_item_in_our_trade_offer_is_refused() {
+        let (app, rx, lines) = right_click_with_a_trade(true, true);
+        assert_eq!(
+            lines,
+            [crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM")]
+        );
+        assert!(rx.try_iter().next().is_none(), "nothing is sent");
+        assert!(app
+            .world()
+            .non_send_resource::<UiScript>()
+            .cursor_item()
+            .is_none());
+        assert!(!app.world().resource::<PendingItemOps>().is_locked(AXE_GUID));
+    }
+
+    /// With no partner the offered test answers no (`0x5864d3`-`0x5864de`), and an item not in the
+    /// offer passes the walk (`0x5864f0`-`0x58650a`): both equip.
+    #[test]
+    fn a_closed_trade_or_an_item_not_offered_equips() {
+        for (offered, partner) in [(true, false), (false, true)] {
+            let (_app, rx, lines) = right_click_with_a_trade(offered, partner);
+            assert!(lines.is_empty(), "{offered} {partner}: {lines:?}");
+            assert!(
+                matches!(
+                    rx.try_iter().next(),
+                    Some(ClientCommand::AutoEquipItem {
+                        bag_index: 255,
+                        slot: 23
+                    })
+                ),
+                "{offered} {partner}"
+            );
+        }
     }
 
     /// The conjunct's can-use leg off the player's fields: a level-79 bracer on a level-10 player
