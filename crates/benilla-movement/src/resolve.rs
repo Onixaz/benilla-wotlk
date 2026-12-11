@@ -63,6 +63,13 @@ pub trait Unit {
         None
     }
 
+    /// A parabolic spline's jump left the ground at `time`: the unit's own jump event
+    /// (`0x6e9cfb`, `MSG_MOVE_JUMP` through `0x7413f0`).
+    fn spline_jumped(&mut self, _b: &MoveBlock, _time: u32) {}
+
+    /// An animation spline's tier started: the unit takes tier `anim` (`0x6e9d35` → `0x73af00`).
+    fn spline_animation(&mut self, _anim: u8) {}
+
     /// The status queued next for the unit (the head of `+0x140`), which a move is cut at and
     /// blends toward.
     fn queued(&self) -> Option<Status> {

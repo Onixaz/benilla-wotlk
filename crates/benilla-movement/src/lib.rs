@@ -29,6 +29,7 @@ pub mod plot;
 pub mod push;
 pub mod query;
 pub mod resolve;
+pub mod spline;
 pub mod sse;
 pub mod step;
 pub mod sweep;

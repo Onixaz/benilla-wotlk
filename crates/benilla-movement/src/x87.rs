@@ -95,6 +95,40 @@ pub fn fsincos(angle: f32) -> (f32, f32) {
     }
 }
 
+/// `fpatan` on two `f32` loads, `atan2(y, x)`, stored by `fstp dword`. Like `fsincos` it works
+/// in the 64-bit significand whatever the precision control.
+///
+/// Deviation: a target without the x87 takes `f64` `atan2` rounded to `f32`, which can differ in
+/// the last bit.
+#[inline]
+pub fn fpatan(y: f32, x: f32) -> f32 {
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        let mut r = 0f32;
+        // SAFETY: the block loads two values, `fpatan` leaves one and the store pops it, so the
+        // register stack is empty again at its end.
+        unsafe {
+            core::arch::asm!(
+                "fld dword ptr [{y}]",
+                "fld dword ptr [{x}]",
+                "fpatan",
+                "fstp dword ptr [{r}]",
+                y = in(reg) &y,
+                x = in(reg) &x,
+                r = in(reg) &mut r,
+                out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _,
+                out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _,
+                options(nostack),
+            );
+        }
+        r
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        f64::from(y).atan2(f64::from(x)) as f32
+    }
+}
+
 /// `0.001`, the ms-to-seconds factor (`0x9e1134`).
 pub const MS_TO_S: f32 = f32::from_bits(0x3a83_126f);
 

@@ -4,13 +4,14 @@
 //! against the world ([`Resolve::frame`]).
 
 use crate::blend::BLENDS;
-use crate::block::{SNAP_DISTANCE_SQ, SPLINE_DONE, SPLINE_FALLS, SPLINE_FLIES};
+use crate::block::{MoveBlock, SNAP_DISTANCE_SQ, SPLINE_DONE, SPLINE_FALLS, SPLINE_FLIES};
 use crate::fall::start_height_for;
 use crate::flags::FALLING;
 use crate::frame::in_world;
 use crate::math::Vec3;
 use crate::plot::PLOTTED;
 use crate::resolve::Resolve;
+use crate::spline::{ANIMATING, ANIMATION, JUMPED, PARABOLIC};
 use crate::x87::{fild_u32, store, MS_TO_S};
 
 /// The longest span a frame moves the unit; the rest is skipped (`0x6f0a12`, `0xfa`).
@@ -201,13 +202,22 @@ impl Resolve<'_, '_> {
     }
 
     /// A pass of a spline's move (`0x6e9c30`): where the spline puts the body after `ms` ending
-    /// at `time`. A body a plotted flag moves faster than 60 yd/s on the ground toward it, or 3
+    /// at `time`; a parabolic spline's jump leaving the ground and an animation spline's tier
+    /// starting are told to the unit (`0x6e9cfb`, `0x6e9d35`). A body a plotted flag moves faster than 60 yd/s on the ground toward it, or 3
     /// yd or more from it, is put there with no collision, a fall carrying the spline's clock
     /// or restarting from the new height, and the move ends (`None`).
     fn spline_piece(&mut self, time: u32, ms: u32) -> Option<Vec3> {
+        let live = |b: &MoveBlock, flag: u32| b.live_spline().is_some_and(|f| f & flag != 0);
+        let jumped = |b: &MoveBlock| b.flags2 & JUMPED != 0 && live(b, PARABOLIC);
+        let animating = |b: &MoveBlock| b.flags2 & ANIMATING != 0 && live(b, ANIMATION);
+        let (was_jumping, was_animating) = (jumped(self.block), animating(self.block));
         let out = self.unit.spline_point(self.block, time, ms)?;
-        if let Some(s) = self.block.spline.as_mut() {
-            s.position = out;
+        if !was_jumping && jumped(self.block) {
+            self.unit.spline_jumped(self.block, time);
+        }
+        if !was_animating && animating(self.block) {
+            let anim = self.block.live_spline().unwrap_or(0) as u8;
+            self.unit.spline_animation(anim);
         }
         let b = &mut *self.block;
         if b.flags & PLOTTED == 0 {
@@ -432,6 +442,9 @@ mod tests {
         point: Vec3,
         queue: Vec<crate::blend::Status>,
         ran: Vec<u32>,
+        lift: u16,
+        jumps: Vec<u32>,
+        anims: Vec<u8>,
     }
 
     impl Unit for Watched {
@@ -447,8 +460,15 @@ mod tests {
         fn drawn(&self) -> bool {
             self.drawn
         }
-        fn spline_point(&mut self, _: &mut MoveBlock, _: u32, _: u32) -> Option<Vec3> {
+        fn spline_point(&mut self, b: &mut MoveBlock, _: u32, _: u32) -> Option<Vec3> {
+            b.flags2 |= self.lift;
             Some(self.point)
+        }
+        fn spline_jumped(&mut self, _: &MoveBlock, time: u32) {
+            self.jumps.push(time);
+        }
+        fn spline_animation(&mut self, anim: u8) {
+            self.anims.push(anim);
         }
         fn queued(&self) -> Option<crate::blend::Status> {
             self.queue.first().copied()
@@ -508,6 +528,26 @@ mod tests {
         };
         assert_eq!(watch(&mut b, &mut unit, 1016, 1000), 0);
         assert_eq!(b.position, Vec3::new(0.1, 0.0, 3.0));
+    }
+
+    #[test]
+    fn a_spline_tells_the_unit_once_when_its_jump_or_tier_starts() {
+        for (flags, lift) in [(PARABOLIC, JUMPED), (ANIMATION | 4, ANIMATING)] {
+            let mut b = on_spline(Vec3::new(0.0, 0.0, 3.0));
+            b.spline.as_mut().unwrap().flags = flags;
+            let mut unit = Watched {
+                point: Vec3::new(0.1, 0.0, 3.0),
+                lift,
+                ..Watched::default()
+            };
+            watch(&mut b, &mut unit, 1016, 1000);
+            watch(&mut b, &mut unit, 1032, 1016);
+            if lift == JUMPED {
+                assert_eq!((unit.jumps, unit.anims), (vec![1016], vec![]));
+            } else {
+                assert_eq!((unit.jumps, unit.anims), (vec![], vec![4]));
+            }
+        }
     }
 
     #[test]
