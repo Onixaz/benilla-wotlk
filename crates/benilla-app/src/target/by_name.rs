@@ -167,6 +167,8 @@ pub(crate) struct ByNameScan<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// The form table behind a unit's creature type, for `StartAttack`'s totem skip.
     spells: Option<Res<'w, crate::ui_action::Spells>>,
+    /// The possessed unit, the search record's unit while we possess one (`0x5201c8`).
+    viewer: crate::far_sight::Viewer<'w, 's>,
 }
 
 /// The per-candidate filter, the mode argument the reference hands its filter.
@@ -181,8 +183,12 @@ enum Filter {
 }
 
 impl ByNameScan<'_, '_> {
-    /// The distance origin, the active player's position; without one the reference resolves
-    /// nothing.
+    /// The active player's guid: the group legs' self and the follow's refusal.
+    fn me(&self) -> Option<u64> {
+        self.self_q.single().ok().map(|(_, g, _, _)| g.0)
+    }
+
+    /// The active player's position, the follow gate's leash origin.
     fn origin(&self) -> Option<Vec3> {
         self.self_q
             .single()
@@ -190,17 +196,37 @@ impl ByNameScan<'_, '_> {
             .map(|(_, _, tf, _)| tf.translation)
     }
 
-    /// The active player's guid.
-    fn me(&self) -> Option<u64> {
-        self.self_q.single().ok().map(|(_, g, _, _)| g.0)
+    /// The search record's unit (`[record+0x14]`): the possessed unit (`0x5201c8`), else the
+    /// active player (`0x5201cd`-`0x5201d3`).
+    fn record_unit(&self) -> Option<(Entity, u64)> {
+        self.viewer
+            .charm_in_view()
+            .or_else(|| self.self_q.single().ok().map(|(e, g, _, _)| (e, g.0)))
     }
 
-    /// The mode-3 arm: alive, and the assist check as a friendly reaction (4+).
+    /// The walk's distance origin, the record unit's position (`0x52004c`-`0x520050`); without one
+    /// the reference resolves nothing.
+    fn record_origin(&self) -> Option<Vec3> {
+        let (entity, _) = self.record_unit()?;
+        self.units
+            .get(entity)
+            .ok()
+            .map(|(_, _, tf, _)| tf.translation)
+    }
+
+    /// The record unit's descriptor, the actor of the per-candidate filter (`0x52002d`-`0x520032`).
+    fn record_store(&self) -> Option<&ObjectStore> {
+        let (entity, _) = self.record_unit()?;
+        self.units.get(entity).ok().and_then(|(_, _, _, s)| s)
+    }
+
+    /// The mode-3 arm: alive, and the assist check as a friendly reaction (4+), the record unit
+    /// acting.
     fn assistable_alive(&self, store: Option<&ObjectStore>) -> bool {
         if store.is_some_and(|s| s.0.unit_is_dead()) {
             return false;
         }
-        let self_store = self.self_q.single().ok().and_then(|(_, _, _, s)| s);
+        let self_store = self.record_store();
         super::ring_reaction(
             self.factions.as_deref(),
             &self.reputations,
@@ -210,12 +236,12 @@ impl ByNameScan<'_, '_> {
         ) >= 4
     }
 
-    /// The mode-1 arm: the reads-dead triple, then the attack check.
+    /// The mode-1 arm: the reads-dead triple, then the attack check, the record unit acting.
     fn attackable_alive(&self, store: Option<&ObjectStore>) -> bool {
         if store.is_some_and(|s| s.0.unit_reads_dead()) {
             return false;
         }
-        let self_store = self.self_q.single().ok().and_then(|(_, _, _, s)| s);
+        let self_store = self.record_store();
         super::can_attack(
             store,
             self.factions.as_deref(),
@@ -226,7 +252,8 @@ impl ByNameScan<'_, '_> {
     }
 
     /// `StartAttack`'s totem skip, its last resolver argument (`0x5230f8`): a totem (creature type
-    /// 11) not friendly to us, reaction under 4 (`0x52008a`-`0x5200a2`, `0x514050`).
+    /// 11) not friendly to us, reaction under 4 (`0x52008a`-`0x5200a2`, `0x514050`), asked of the
+    /// active player itself whoever the record unit is (`0x52007f`).
     fn hostile_totem(&self, store: Option<&ObjectStore>) -> bool {
         let Some(store) = store else {
             return false;
@@ -300,8 +327,8 @@ impl ByNameScan<'_, '_> {
             self.units
                 .iter()
                 .map(|(e, g, tf, store)| (e, g.0, tf.translation, store)),
-            self.origin(),
-            self.me(),
+            self.record_origin(),
+            self.record_unit().map(|(_, g)| g),
             &self.names,
             query,
             search,
@@ -346,8 +373,9 @@ type UnitQuery<'w, 's> = Query<
 
 /// The resolver's walk: a name to a unit, logging one `by-name:` line per call, ungated since it
 /// runs per command: the candidates counted, the winner and on what. `keep` is the per-candidate
-/// filter mode; `origin` is the active player's position, without which the reference resolves
-/// nothing. The active player `me` ranks at the group's distance, behind every other living unit.
+/// filter mode; `origin` is the search record unit's position, without which the reference resolves
+/// nothing. The record unit `me` ranks at the group's distance, behind every other living unit
+/// (`0x520058`-`0x52006a`).
 #[allow(clippy::too_many_arguments)] // the resolver's own argument list
 fn scan_units<'a>(
     units: impl Iterator<Item = (Entity, u64, Vec3, Option<&'a ObjectStore>)>,
@@ -808,6 +836,8 @@ pub(crate) struct SelectCommit<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// `assistAttack`, the assist tail's second leg.
     assist_attack: Res<'w, super::AssistAttack>,
+    /// The setter's head.
+    setter: scan::SetterInputs<'w, 's>,
 }
 
 impl SelectCommit<'_, '_> {
@@ -918,7 +948,7 @@ impl SelectCommit<'_, '_> {
             guid,
             None,
             me.is_some_and(|(_, _, engaged)| engaged),
-            me.map(|(g, _, _)| g.0),
+            self.setter.head(me.map(|(g, _, _)| g.0)),
             false,
             sink,
         )
@@ -949,7 +979,7 @@ impl SelectCommit<'_, '_> {
             guid,
             self.stores.get(entity).ok(),
             me.is_some_and(|(_, _, engaged)| engaged),
-            me.map(|(g, _, _)| g.0),
+            self.setter.head(me.map(|(g, _, _)| g.0)),
             attackable,
             sink,
         );
@@ -1133,6 +1163,104 @@ mod tests {
             unheld_group_match(names, &roster, |_| true, "Brisca", Match::ExactOnly),
             None,
             "a held member is the visible scan's"
+        );
+    }
+
+    /// While we possess a unit the search record's unit is that unit (`0x5201c8`): the walk measures
+    /// from it (`0x52004c`), it ranks at the group's distance (`0x520058`-`0x52006a`) and our body
+    /// at its real one. The bit clear (`0x6dd06a`) or another charmer keeps the player.
+    #[test]
+    fn a_charm_in_view_is_the_searchs_origin() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FLAGS,
+        };
+        use bevy::ecs::system::RunSystemOnce;
+
+        const ME: u64 = 1;
+        const MC: u64 = 2;
+        let run = |engaged: bool, charmer: u64, query: &'static str| {
+            let mut world = World::new();
+            world.init_resource::<NameCache>();
+            world.init_resource::<crate::net::Reputations>();
+            let fields = |pairs: &[(u16, u32)]| {
+                Some(ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                    pairs,
+                )))
+            };
+            let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
+            let me = world
+                .spawn((
+                    SelfPlayer,
+                    Guid(ME),
+                    at(0.0),
+                    fields(&[
+                        (FIELD_OBJECT_TYPE, 0x19),
+                        (FIELD_PLAYER_FARSIGHT, MC as u32),
+                        (FIELD_PLAYER_FARSIGHT + 1, 0),
+                    ])
+                    .unwrap(),
+                ))
+                .id();
+            let mc = world
+                .spawn((
+                    Guid(MC),
+                    at(100.0),
+                    fields(&[
+                        (FIELD_OBJECT_TYPE, 0x9),
+                        (FIELD_UNIT_FLAGS, super::super::UNIT_FLAG_POSSESSED),
+                        (FIELD_UNIT_CHARMEDBY, charmer as u32),
+                        (FIELD_UNIT_CHARMEDBY + 1, 0),
+                    ])
+                    .unwrap(),
+                ))
+                .id();
+            let mut index = crate::net::GuidIndex::default();
+            index.0.insert(ME, me);
+            index.0.insert(MC, mc);
+            for (guid, name, x) in [
+                (ME, "Mira", 0.0),
+                (MC, "Mirage", 100.0),
+                (3, "Bobby", 5.0),
+                (4, "Bob", 90.0),
+                (5, "Mirabel", 250.0),
+            ] {
+                if guid > MC {
+                    let e = world.spawn((Guid(guid), at(x))).id();
+                    index.0.insert(guid, e);
+                }
+                world
+                    .resource_mut::<NameCache>()
+                    .insert_player(guid, name.into(), None);
+            }
+            world.insert_resource(index);
+            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            world.insert_resource(crate::auto_combat::CombatModeFlags(
+                u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
+            ));
+            world
+                .run_system_once(move |scan: ByNameScan| {
+                    scan.resolve(
+                        query,
+                        NameSearch::PlayerOnly,
+                        Filter::AcceptAll,
+                        Match::PrefixOk,
+                    )
+                    .map(|(_, g, _)| g)
+                })
+                .expect("the resolve runs as a one-shot system")
+        };
+        assert_eq!(run(false, ME, "bob"), Some(3), "from our body");
+        assert_eq!(run(true, ME, "bob"), Some(4), "from the possessed unit");
+        assert_eq!(run(true, 9, "bob"), Some(3), "another charmer");
+        assert_eq!(
+            run(false, ME, "mira"),
+            Some(2),
+            "our body at the group's distance"
+        );
+        assert_eq!(
+            run(true, ME, "mira"),
+            Some(1),
+            "our body at its real distance, the possessed unit at the group's"
         );
     }
 

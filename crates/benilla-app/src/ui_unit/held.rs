@@ -26,6 +26,9 @@ pub(super) struct HeldUnits<'a> {
     pub(super) group: &'a crate::ui_party::GroupState,
     /// Our own descriptor, which reaction, attackability and the faction line read.
     pub(super) self_store: Option<&'a ObjectStore>,
+    /// The selection colour's viewer (`0x521ded`-`0x521e23`): the possessed unit, else us, or the
+    /// vehicle a flagged seat names.
+    pub(super) viewer: Option<&'a ObjectStore>,
     pub(super) classes: Option<&'a ChrClasses>,
     pub(super) types: CreatureTypeSources<'a>,
     /// The corpses' looters, the dead unit's tooltip lines.
@@ -88,7 +91,7 @@ impl HeldUnits<'_> {
             self.factions,
             self.reputations,
             self.group,
-            Some(store),
+            self.viewer,
             self.arena,
         );
         s.group_roles = self.group.own_roles;
@@ -124,7 +127,7 @@ impl HeldUnits<'_> {
             self.factions,
             self.reputations,
             self.group,
-            self.self_store,
+            self.viewer,
             self.arena,
         );
         s.faction_group = faction_group(store, self.factions);
@@ -180,6 +183,8 @@ pub(crate) struct UnitLive<'w, 's> {
     transforms: Query<'w, 's, &'static Transform>,
     /// The active mover `[0xca1238]`, a ridden vehicle while seated.
     movers: Query<'w, 's, &'static Transform, With<crate::net::ActiveMover>>,
+    /// The selection colour's viewer.
+    viewer: crate::far_sight::Viewer<'w, 's>,
 }
 
 impl UnitLive<'_, '_> {
@@ -264,6 +269,7 @@ impl UnitLive<'_, '_> {
             reputations: self.reputations.as_deref().unwrap_or(&no_reps),
             group,
             self_store,
+            viewer: self.viewer.colour_store(),
             classes: self.tables.classes(),
             types: self.tables.types(names),
             loot_lists: self.tables.loot_lists(),

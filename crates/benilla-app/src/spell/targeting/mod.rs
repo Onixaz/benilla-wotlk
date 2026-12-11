@@ -530,6 +530,25 @@ pub(crate) fn publish_picks_self(
     }
 }
 
+/// The cursor's click on a unit (`0x80bc80` with the unit, 0) as the selection setter makes it in
+/// place of its write (`0x524ce9`): the target bind's unit arm, its edges fired at its step.
+pub(crate) fn click_unit_in_world(world: &mut World, entity: Entity, guid: u64) {
+    crate::script_calls::press_step(world, click_unit_step, (entity, guid));
+}
+
+fn click_unit_step(
+    In((entity, guid)): In<(Entity, u64)>,
+    checks: BindChecks,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ladder: crate::spell::CastLadder,
+) {
+    if !ladder.ground.active() {
+        return;
+    }
+    bind_target_unit(&mut ladder, &checks, entity, guid);
+    ladder.press.defer(&mut ui);
+}
+
 /// The target bind's unit arm, for the world click and `SpellTargetUnit`: a unit the gates or the
 /// relation checks refuse binds nothing and the cursor stays up; otherwise the merge. The player's
 /// selection never moves.

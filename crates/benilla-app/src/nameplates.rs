@@ -586,6 +586,8 @@ pub(crate) fn drive_nameplates(
         Query<&OverheadFallback>,
         Query<&GlobalTransform>,
         Query<(), With<crate::entities::mount::MountChild>>,
+        // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
+        crate::far_sight::Viewer,
     ),
 ) {
     let (
@@ -817,7 +819,7 @@ pub(crate) fn drive_nameplates(
                     factions.as_deref(),
                     &reputations,
                     &group,
-                    own_store,
+                    anchor_q.5.colour_store(),
                     in_arena,
                     |g| social.is_friend(g),
                 )
