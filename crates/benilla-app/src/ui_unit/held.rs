@@ -880,6 +880,47 @@ mod tests {
         );
     }
 
+    /// The unit tooltip carries the owner line the overhead name builds (`0x621610` ->
+    /// `0x61e830`): our pet, created by us with no summon effect and of no beast type, reads
+    /// title 3 with our name, under the name and before the level line (`0x621638`).
+    #[test]
+    fn set_unit_adds_the_owner_line() {
+        use benilla_protocol::field::{FIELD_UNIT_CREATEDBY, FIELD_UNIT_CREATED_BY_SPELL};
+        let mut app = app();
+        let pet = app.world().resource::<GuidIndex>().0[&MY_PET];
+        app.world_mut()
+            .entity_mut(pet)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[
+                (OBJECT_TYPE, 0x09),
+                (HEALTH, 300),
+                (MAXHEALTH, 5000),
+                (LEVEL, 60),
+                (FIELD_UNIT_CREATEDBY, ME as u32),
+                (FIELD_UNIT_CREATEDBY + 1, (ME >> 32) as u32),
+                (FIELD_UNIT_CREATED_BY_SPELL, 883),
+            ])));
+        app.update();
+        let lines: String = eval(
+            &mut app,
+            r#"UNITNAME_SUMMON_TITLE1 = "[T1 %s]"
+               UNITNAME_SUMMON_TITLE3 = "[T3 %s]"
+               local t = CreateFrame("GameTooltip", "TT")
+               t:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
+               t:SetUnit("pet")
+               return TTTextLeft1:GetText() .. "|" .. TTTextLeft2:GetText() .. "|" .. tostring(TTTextLeft3 and TTTextLeft3:GetText())"#,
+        );
+        let lines: Vec<&str> = lines.split('|').collect();
+        // Line 1 is the pet's own name, which its pet guid alone does not name.
+        assert_eq!(lines[1], "[T3 Meg]");
+        assert_ne!(lines[2], "[T3 Meg]");
+        // A unit with no owner has no such line.
+        let second: Option<String> = eval(
+            &mut app,
+            r#"TT:SetUnit("target") return TTTextLeft2 and TTTextLeft2:GetText()"#,
+        );
+        assert_ne!(second.as_deref().map(|s| s.starts_with("[T")), Some(true));
+    }
+
     /// A getter reads with no side effect: `UnitHealth` (`0x60eb60`) resolves, looks the object up
     /// and reads, so a player whose name and guild no cache holds puts nothing on the wire.
     /// `UnitName` asks the name cache (`0x60e824`) and `GetGuildInfo` the guild cache

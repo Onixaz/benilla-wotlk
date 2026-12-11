@@ -19,7 +19,7 @@
 //!   it for a set `PLAYER_BYTES_3` byte 2; never a creature's.
 //!
 //! - A unit with a pet number shows no subname (`0x72d85d`); under it, the owner line
-//!   (`0x61e830`, [`owner_line`]). Another realm's player has
+//!   (`0x61e830`, [`owner_line`]), which the unit tooltip shares. Another realm's player has
 //!   `FOREIGN_SERVER_LABEL` at the block's end (`0x72d7f6`), after the guild line.
 
 use std::collections::HashMap;
@@ -251,11 +251,16 @@ impl<'a> OwnerName<'a> {
 
     /// The text, with `unknown` (`UNKNOWNOBJECT`) for no name.
     pub(crate) fn text(self, unknown: impl FnOnce() -> String) -> String {
-        match (self.name, self.realm) {
-            (Some(name), Some(realm)) => format!("{name}-{realm}"),
-            (Some(name), None) => name.to_owned(),
-            (None, _) => unknown(),
-        }
+        self.text_or_none().unwrap_or_else(unknown)
+    }
+
+    /// The text, `None` for no name.
+    pub(crate) fn text_or_none(self) -> Option<String> {
+        let name = self.name?;
+        Some(match self.realm {
+            Some(realm) => format!("{name}-{realm}"),
+            None => name.to_owned(),
+        })
     }
 }
 

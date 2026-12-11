@@ -1,5 +1,6 @@
 //! The engine unit tooltip, in the reference builder's line order: the name (gold, decorated as
-//! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle, the level line,
+//! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle,
+//! the owner line, the level line,
 //! the faction name, then "PvP", "Skinnable", "Civilian" and "Leader", with health on the
 //! `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
@@ -203,6 +204,19 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     }
     if let Some(sub) = &u.subtitle {
         append_line(lua, this, (sub.clone(), WHITE), None, false)?;
+    }
+    // The owner line under the subtitle, in its colour (`0x621610`-`0x621638`).
+    if let Some((title, owner)) =
+        crate::script::read_live(|l| l.tooltip_owner_line(u.guid)).flatten()
+    {
+        let owner = match owner {
+            Some(owner) => owner,
+            None => unknownobject(lua)?.to_str()?.to_string(),
+        };
+        let get = |key: &str| crate::strings::global(lua, key);
+        if let Some(line) = summon_title_line(title, &owner, &get) {
+            append_line(lua, this, (line, WHITE), None, false)?;
+        }
     }
     if let Some(level) = level_line(lua, &u, player_level) {
         append_line(lua, this, (level, WHITE), None, false)?;

@@ -559,6 +559,30 @@ impl LiveState for LiveView<'_, '_> {
         self.guild.tooltip_guild(guild_id, tooltip)
     }
 
+    fn tooltip_owner_line(&self, guid: u64) -> Option<(i32, Option<String>)> {
+        let names = self.names.as_deref()?;
+        let net = self.commands.as_deref()?;
+        let store = |g: u64| {
+            let &entity = self.index.as_ref()?.0.get(&g)?;
+            self.stores.get(entity).ok().filter(|s| s.0.is_unit())
+        };
+        let unit = store(guid)?;
+        let spells = self.spells.as_deref();
+        let line = crate::nameplates::owner_line(
+            &unit.0,
+            |g| store(g).map(|s| &s.0),
+            |spell| {
+                spells
+                    .and_then(|s| s.catalog.get(spell))
+                    .and_then(|d| d.summon_properties_row())
+            },
+            |row| self.summons.as_deref().and_then(|s| s.0.title(row)),
+            || crate::creature_type::CreatureTypeSources::of_resources(names, spells).of(unit),
+        )?;
+        let who = crate::nameplates::OwnerName::of(line.owner, store(line.owner), names, net);
+        Some((line.title, who.text_or_none()))
+    }
+
     fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
         self.unit_live.reach(guid)
     }
