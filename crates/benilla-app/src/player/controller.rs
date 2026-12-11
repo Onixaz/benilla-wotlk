@@ -924,7 +924,18 @@ fn control_body(
                 (hb.facing + deck).rem_euclid(std::f32::consts::TAU),
             )
         });
-        let landed = asked.landed.is_some();
+        // The landing predictor runs for the unit the client controls (`0x73d3e7`).
+        let hard_landing_at = asked.landing.and_then(|(drop, soft)| {
+            let flags = body
+                .single()
+                .ok()
+                .and_then(|q| q.5)
+                .map_or(0, |s| s.0.player_flags());
+            // A ghost reads by `PLAYER_FLAGS` `0x10`.
+            let dead_or_ghost = dead || flags & 0x10 != 0;
+            crate::creature_anim::lands_hard(drop, soft, dead_or_ghost)
+                .then_some((drop as f32, !dead && flags & 0x4000 == 0))
+        });
         let afloat = p.swimming || p.flying;
         let airborne = falling;
         let swim_pitch = if afloat { b.pitch } else { 0.0 };
@@ -973,7 +984,7 @@ fn control_body(
             afloat,
             move_flags_now,
             anim_flags,
-            landed,
+            hard_landing_at,
             stand_now,
         );
 

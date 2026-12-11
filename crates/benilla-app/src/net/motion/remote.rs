@@ -293,8 +293,12 @@ pub(in crate::net) fn apply_move(
     let (new_start, descent) =
         fall_arc_step(was_falling, now_falling, rm.fall_start_z, ev.position[2]);
     rm.fall_start_z = new_start;
-    if let Some(descent) = descent {
-        landings.write(crate::creature_anim::HardLanding { entity: e, descent });
+    if let Some(descent) = descent.filter(|&d| d > crate::creature_anim::HARD_LANDING_DESCENT) {
+        landings.write(crate::creature_anim::HardLanding {
+            entity: e,
+            descent,
+            voiced: true,
+        });
     }
     rm.wow_pos = ev.position;
     rm.orientation = ev.orientation;

@@ -564,10 +564,7 @@ fn creature_anim_vocals(
 /// The hard-landing grunt: the reference's landing predictor voices a landing past the hard
 /// threshold with the class-2 wound vocal (column `+0xc`, `injury[0]`), predicted client-side;
 /// `SMSG_ENVIRONMENTALDAMAGELOG` plays nothing. The dust in `creature_anim::env_damage` shares
-/// [`crate::creature_anim::HARD_LANDING_DESCENT`].
-///
-/// This gates on fall height alone. The reference also sends a mover with FALLING_SLOW, SWIMMING or
-/// FIXED_Z to the soft landing at every height, and a dead or ghost unit in the 13-70 yd band.
+/// [`crate::creature_anim::HardLanding`], which the landing decides ([`crate::creature_anim::lands_hard`]).
 fn fall_landing_vocals(
     mut landings: MessageReader<crate::creature_anim::HardLanding>,
     units: Query<(&NetEntity, &Transform)>,
@@ -586,7 +583,7 @@ fn fall_landing_vocals(
     };
     let listener = listener.pos;
     for l in landings.read() {
-        if l.descent <= crate::creature_anim::HARD_LANDING_DESCENT {
+        if !l.voiced {
             continue;
         }
         let Ok((net, transform)) = units.get(l.entity) else {

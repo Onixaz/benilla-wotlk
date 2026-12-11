@@ -1128,7 +1128,7 @@ pub(crate) mod net;
 pub(crate) mod spell_visual;
 use blood::{blood_spurts, load_blood_tables};
 use env_damage::{hard_landing_dust, load_env_damage_table};
-pub(crate) use env_damage::{EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
+pub(crate) use env_damage::{lands_hard, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
 pub(crate) use spell_visual::area_kit_models;
 use spell_visual::{
     arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch, arm_mount_poof_fx,

@@ -3,7 +3,7 @@
 
 use crate::flags::{
     BACKWARD, DISABLE_GRAVITY, FALLING, FALLING_FAR, FLYING, HOVER, ON_TRANSPORT, PENDING_ROOT,
-    ROOT, SPLINE_ELEVATION, STRAFE_LEFT, SWIMMING, WALKING,
+    ROOT, SAFE_FALL, SPLINE_ELEVATION, STRAFE_LEFT, SWIMMING, WALKING,
 };
 use crate::math::{Matrix, Vec2, Vec3};
 use crate::matrix::transform;
@@ -198,6 +198,20 @@ impl MoveBlock {
         self.flags2 & FLOATS != 0
             || self.flags & DISABLE_GRAVITY != 0
             || self.flags & (SWIMMING | FLYING) != 0
+    }
+
+    /// Whether a landing is a soft one, with no grunt, dust or fall damage (`0x71c660`): on a live
+    /// flying spline, floating, with gravity off, swimming or under feather fall; a live falling
+    /// spline leaves only swimming and feather fall.
+    pub fn lands_soft(&self) -> bool {
+        let swims_or_floats = self.flags & (SWIMMING | SAFE_FALL) != 0;
+        match self.live_spline() {
+            // `0x71c675`: a falling spline skips to the last test.
+            Some(f) if f & SPLINE_FALLS != 0 => swims_or_floats,
+            // `0x71c68b`.
+            Some(f) if f & SPLINE_FLIES != 0 => true,
+            _ => self.flags2 & FLOATS != 0 || self.flags & DISABLE_GRAVITY != 0 || swims_or_floats,
+        }
     }
 
     /// Whether the body moves in three dimensions (`0x75ee00`): free of the ground
@@ -560,5 +574,38 @@ mod tests {
         assert!((b.position.z - 85.0).abs() < 1e-4);
         assert!((b.fall_start_z - 90.0).abs() < 1e-4);
         assert!((b.position.x - 12.0).abs() < 1e-4 && (b.position.y + 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_landing_is_soft_on_a_flying_spline_afloat_or_under_feather_fall() {
+        let spline = |flags| SplineFall {
+            flags,
+            ..Default::default()
+        };
+        let soft = |flags, flags2, sp: Option<SplineFall>| {
+            MoveBlock {
+                flags,
+                flags2,
+                spline: sp,
+                ..Default::default()
+            }
+            .lands_soft()
+        };
+        assert!(!soft(FALLING, 0, None), "a plain fall lands hard");
+        assert!(!soft(0x800, 0, None), "ROOT is no soft landing");
+        for f in [SWIMMING, SAFE_FALL, DISABLE_GRAVITY] {
+            assert!(soft(f, 0, None), "{f:#x}");
+        }
+        assert!(soft(0, FLOATS, None));
+        assert!(soft(0, 0, Some(spline(SPLINE_FLIES))));
+        assert!(
+            !soft(0, 0, Some(spline(SPLINE_FLIES | SPLINE_DONE))),
+            "a finished spline counts for nothing"
+        );
+        assert!(
+            !soft(DISABLE_GRAVITY, FLOATS, Some(spline(SPLINE_FALLS))),
+            "a falling spline keeps only swimming and feather fall"
+        );
+        assert!(soft(SAFE_FALL, 0, Some(spline(SPLINE_FALLS))));
     }
 }

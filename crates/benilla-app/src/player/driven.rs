@@ -101,8 +101,8 @@ pub(super) struct Asked {
     pub(super) fall_reset: bool,
     /// The transport changed, to this guid (zero for none).
     pub(super) transport: Option<u64>,
-    /// The step that ended a fall, with the flags before it.
-    pub(super) landed: Option<StepEvents>,
+    /// The landing's drop from the fall's highest point and whether it is soft.
+    pub(super) landing: Option<(f64, bool)>,
     /// The landing goes out as `MSG_MOVE_FALL_LAND` in place of the step's move message.
     pub(super) fall_land: bool,
     /// A step started a fall or its far latch (`0x6eb311`).
@@ -203,7 +203,8 @@ impl Unit for PlayerUnit<'_> {
     /// and a start of a fall are recorded for the stream and the animation.
     fn step_events(&mut self, b: &MoveBlock, e: &StepEvents) {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
-            self.asked.landed = Some(*e);
+            // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
+            self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
             self.asked.fall_land = benilla_movement::fall::landing_reported(b);
         }
         if (b.flags & mf::FALLING != 0 && e.flags & mf::FALLING == 0)

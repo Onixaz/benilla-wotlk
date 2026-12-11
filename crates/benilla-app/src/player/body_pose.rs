@@ -15,7 +15,7 @@ pub(super) fn drive(
     swimming: bool,
     move_flags_now: MoveFlags,
     anim_flags: MoveFlags,
-    landed: bool,
+    hard_landing_at: Option<(f32, bool)>,
     stand_now: u8,
 ) -> Option<f32> {
     // Scale is left alone: the renderer bakes the display scale in.
@@ -32,11 +32,11 @@ pub(super) fn drive(
         );
         // The landing predictor plays a hard landing's grunt and dust this frame; the server's
         // `SMSG_ENVIRONMENTALDAMAGELOG` dust follows a round trip later, as in the reference.
-        // `fall_start_y` still holds this arc's launch height.
-        if landed {
+        if let Some((descent, voiced)) = hard_landing_at {
             hard_landing.write(crate::creature_anim::HardLanding {
                 entity,
-                descent: player.fall_start_y - player.pos.y,
+                descent,
+                voiced,
             });
         }
         // The reference picks the swim pivot preset off the camera target's own SWIMMING bit, read
