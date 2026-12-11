@@ -49,6 +49,10 @@ pub struct WmoModel {
     pub wmo_id: u32,
     /// The root `MOHD` bounding box `(min, max)` in model space: the whole-WMO minimap's grid.
     pub root_bbox: Option<([f32; 3], [f32; 3])>,
+    /// The root's `MCVP` convex volume in model space, `[nx, ny, nz, d]` with outside at
+    /// `n·p + d > 0`: a transport's hull, inside which a passenger who leaves the deck stays aboard
+    /// ([`benilla_formats::wmo_root_convex_volume`]). Empty for most roots.
+    pub convex_volume: Vec<[f32; 4]>,
     pub submeshes: Vec<ModelSubmesh>,
     /// The group of each entry in [`Self::submeshes`], so the portal cull can hide a whole group.
     pub submesh_group: Vec<u16>,
@@ -780,6 +784,7 @@ impl AssetLoader for WmoModelLoader {
         Ok(WmoModel {
             wmo_id: benilla_formats::wmo_root_id(&bytes),
             root_bbox: benilla_formats::wmo_root_bbox(&bytes),
+            convex_volume: benilla_formats::wmo_root_convex_volume(&bytes),
             submeshes,
             submesh_group,
             portal_vertices: portals.vertices.clone(),
