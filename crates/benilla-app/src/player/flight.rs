@@ -2,13 +2,12 @@
 //! (`JumpOrAscendStart` `0x5fbf80` → the local flight handler `0x718860`); a fall with
 //! [`CLEARANCE`] under it takes flight by itself, and a flight past [`LANDING_HOLD`] ends inside it
 //! (the flight status check, `0x73a890`). Each edge sends `CMSG_MOVE_SET_FLY` and then resyncs the
-//! vertical channel (`0x7413f0`), so a held jump key climbs at once. A flyer strokes as a swimmer
-//! does with no surface over it (`0x987b50`), at the flight speeds.
+//! vertical channel (`0x7413f0`), so a held jump key climbs at once. The flight itself is the
+//! movement block's ([`super::driven`]): the start and stop (`0x989890`, `0x98c240`) and the
+//! frame's resolve.
 
-use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use super::mover::Outcome;
 use super::Player;
 
 /// The clearance (yd) between flight and the ground, `[0xa41b18]`.
@@ -19,12 +18,6 @@ const LANDING_HOLD: f32 = 2.0;
 /// The ground probe's reach either side of the feet (yd), the height-above-ground probe's
 /// (`0x714b60`).
 const PROBE_REACH: f32 = 1.0;
-
-/// Flight speed (yd/s), AzerothCore's `baseMoveSpeed[MOVE_FLIGHT]`: the fallback until the
-/// server's speeds stream in, as [`super::swim::SWIM_SPEED`] is for swimming.
-const FLIGHT_SPEED: f32 = 7.0;
-/// Backward flight speed (yd/s), `baseMoveSpeed[MOVE_FLIGHT_BACK]`.
-const FLIGHT_BACK_SPEED: f32 = 4.5;
 
 /// A flight edge the status check finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,43 +84,6 @@ pub(super) fn land(player: &mut Player) {
     player.vertical.end();
     player.mover_pitch = 0.0;
     player.vel_y = 0.0;
-}
-
-/// One flying frame: the swim stroke ([`super::swim::stroke_direction`]) at the flight speeds,
-/// with no surface to cap it (`0x987b50`); backward takes `min(flightBack, flight)` (`0x987570`).
-/// `basis`, `amounts` and `vertical` are as [`super::swim::drive_step`] takes them.
-pub(super) fn drive_step(
-    player: &mut Player,
-    time: &Time,
-    collide: &benilla_world::collision::WorldCollision<'_, '_>,
-    capsule: &Collider,
-    basis: (Vec3, Vec3),
-    amounts: (f32, f32),
-    vertical: f32,
-    speeds: Option<benilla_protocol::MoveSpeeds>,
-    move_speed: &super::MoveSpeed,
-) -> Outcome {
-    let dir = super::swim::stroke_direction(player.mover_pitch, basis, amounts, vertical);
-    let (flight, back) = match speeds {
-        Some(s) if !move_speed.env_override => (s.flight, s.flight_back),
-        _ => (FLIGHT_SPEED, FLIGHT_BACK_SPEED),
-    };
-    let speed = if amounts.0 < 0.0 {
-        back.min(flight)
-    } else {
-        flight
-    };
-    // The stroke clip's rate numerator, as for a swimmer.
-    player.swim_stroke_speed = if dir == Vec3::ZERO { 0.0 } else { speed };
-    let out = super::swim::swim_step(player, time, collide, capsule, dir * speed, None, |_| None);
-    Outcome {
-        held: false,
-        grounded: out.grounded,
-        jumped: false,
-        knocked: false,
-        air_nudged: false,
-        ground: None,
-    }
 }
 
 #[cfg(test)]

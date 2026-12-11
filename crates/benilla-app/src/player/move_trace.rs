@@ -1,8 +1,7 @@
 //! The mover's side of the `WOW_MOVE_TRACE` debug trace ([`benilla_assets::trace`]), one tag per
 //! question a live run answers in numbers:
 //!
-//! - `move`: an interesting frame of the player mover ([`frame`]): a step-down snap, a grounded
-//!   flip, an airborne frame or a sizeable vertical delta. The walk arm alone emits it.
+//! - `blk`: the movement block into and out of each frame's update ([`block`]), bit exact.
 //! - `swim`: a frame over liquid ([`swim`]): the depth against the two latch thresholds.
 //! - `liq`: the player's liquid claim when it changes ([`liquid_claim`]): which room's water answers.
 //! - `mvr`: a mover-claim packet ([`mover_claim`]), which decides whether the server accepts `snd`.
@@ -20,31 +19,46 @@
 //! [`super::ride`] writes the transport carry's `ride`.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use benilla_assets::trace;
 
-/// What the mover did this frame, filled at the end of the physics step in [`super`].
-pub(super) struct Frame {
-    /// Feet height entering the step (yd).
-    pub y_in: f32,
-    /// Feet height leaving the step (yd), after the slide and the step-down snap.
-    pub y_out: f32,
-    /// Horizontal distance this frame (yd). With the drop it is the descent slope, which the
-    /// reference bounds at [`super::STEP_SLOPE_RATIO`] per unit of travel.
-    pub dx: f32,
-    pub grounded: bool,
-    pub on_walkable: bool,
-    /// The keys asked for horizontal motion; travel without it is the resolve moving the body.
-    pub moving: bool,
-    pub vel_y: f32,
-    /// The step-down snap when it ran: `(probe reach, Some((hit distance, hit normal.y)))`, a steep
-    /// hit included.
-    pub snap: Option<(f32, Option<(f32, f32)>)>,
-    /// The atomic step-up's committed height gain this frame (yd), when the maneuver ran.
-    pub climb: Option<f32>,
-    /// The root's anchor ran (no gravity, slide or snap), telling a rooted hang from a stuck mover.
-    pub anchored: bool,
+/// One `blk` line: the block's position, facing, pitch, flags, second flags, fall clock and
+/// speeds as their bits, and its transport, with the frame's clock and whether it goes `in` or
+/// `out` of the update.
+pub(super) fn block(dir: &str, now_ms: u32, b: &benilla_movement::block::MoveBlock) {
+    if !trace::enabled_for("blk") {
+        return;
+    }
+    let x = |v: f32| v.to_bits();
+    trace::line(
+        "blk",
+        &format!(
+            "{dir} t={now_ms} pos=[{:08x},{:08x},{:08x}] o={:08x} p={:08x} flags={:#010x} \
+             flags2={:#06x} fall={} fallv={:08x} speed={:08x} speeds=[{:08x},{:08x},{:08x},\
+             {:08x},{:08x},{:08x},{:08x}] tr={:#x} ({:.3},{:.3},{:.3})",
+            x(b.position.x),
+            x(b.position.y),
+            x(b.position.z),
+            x(b.facing),
+            x(b.pitch),
+            b.flags,
+            b.flags2,
+            b.fall_time_ms,
+            x(b.fall_velocity),
+            x(b.current_speed),
+            x(b.walk_speed),
+            x(b.run_speed),
+            x(b.run_back_speed),
+            x(b.swim_speed),
+            x(b.swim_back_speed),
+            x(b.flight_speed),
+            x(b.flight_back_speed),
+            b.transport,
+            b.position.x,
+            b.position.y,
+            b.position.z,
+        ),
+    );
 }
 
 /// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position.
@@ -314,90 +328,6 @@ pub(super) fn ride(
                 ),
                 None => "ground=miss".to_string(),
             },
-        ),
-    );
-}
-
-static PREV_GROUNDED: AtomicBool = AtomicBool::new(true);
-
-pub(super) fn frame(f: Frame) {
-    if !trace::enabled() {
-        return;
-    }
-    let dy = f.y_out - f.y_in;
-    let snap_dist = f
-        .snap
-        .and_then(|(_, hit)| hit)
-        .map_or(0.0, |(dist, _)| dist);
-    let flipped = f.grounded != PREV_GROUNDED.swap(f.grounded, Ordering::Relaxed);
-    // Travel with no input, the resolve moving the body; a chair push-out runs 1–2 mm a frame.
-    let creep = !f.moving && f.dx > 1.0e-4;
-    if !(flipped
-        || !f.grounded
-        || dy.abs() > 0.05
-        || snap_dist > 0.05
-        || f.climb.is_some()
-        || creep)
-    {
-        return;
-    }
-    let snap = match f.snap {
-        None => "snap -".to_string(),
-        Some((reach, None)) => format!("snap miss (reach {reach:.2})"),
-        Some((reach, Some((dist, ny)))) => format!(
-            "snap d={dist:.3} ny={ny:.3} (reach {reach:.2}){}",
-            if ny >= super::GROUND_COS {
-                ""
-            } else {
-                " STEEP"
-            }
-        ),
-    };
-    // While descending and moving, `>cone` marks a frame steeper than the foot cone allows.
-    let slope = if dy < -1.0e-4 && f.dx > 1.0e-4 {
-        let s = -dy / f.dx;
-        format!(
-            " dx={:.3} slope={s:.2}{}",
-            f.dx,
-            if s > super::STEP_SLOPE_RATIO {
-                " >cone"
-            } else {
-                ""
-            }
-        )
-    } else {
-        format!(" dx={:.3}", f.dx)
-    };
-    // A body leaving the surface travels forward with `dy ≈ 0` over a steep face below it; the
-    // arc that follows starts shallow (slope 0.05), so `>cone` misses the takeoff.
-    let left = f
-        .snap
-        .and_then(|(_, hit)| hit)
-        // The steep hit must be at a distance: `d = 0` is the body sliding flush along a bank.
-        .is_some_and(|(dist, ny)| ny < super::GROUND_COS && dist > 1.0e-3)
-        // Flat, not merely not descending: a window around zero keeps out step-ups and hill climbs.
-        && dy.abs() < 1.0e-3
-        && f.dx > 1.0e-4;
-    let left = if left { " LEFT-SURFACE" } else { "" };
-    let climb = f.climb.map_or(String::new(), |t| format!(" climb={t:+.3}"));
-    let anchored = if f.anchored { " ROOTED" } else { "" };
-    let creep = if creep { " CREEP" } else { "" };
-    trace::line(
-        "move",
-        &format!(
-            "y {:9.3} -> {:9.3} dy={:+.3}{} grounded={} walk={} vy={:+7.2} {}{}{}{}{}",
-            f.y_in,
-            f.y_out,
-            dy,
-            slope,
-            f.grounded as u8,
-            f.on_walkable as u8,
-            f.vel_y,
-            snap,
-            left,
-            climb,
-            anchored,
-            creep
         ),
     );
 }

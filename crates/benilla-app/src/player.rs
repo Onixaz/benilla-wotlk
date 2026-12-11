@@ -23,7 +23,6 @@ use benilla_assets::AssetSet;
 use benilla_world::schedule::WorldStage;
 
 mod approach;
-mod arc;
 mod net;
 // Writes the frame onto the body we drive: pose, `MovementState`, the counter-twist gap.
 mod body_pose;
@@ -38,10 +37,10 @@ mod camera_saved;
 mod camera_water;
 // The five named camera views, inside `player/` to write the rig's `pub(super)` fields.
 pub(crate) mod camera_view;
+mod driven;
 mod drunk;
 mod embody;
 mod facet_probe;
-mod flags;
 mod flight;
 mod follow;
 
@@ -61,7 +60,6 @@ mod ride;
 mod server_ride;
 mod setup;
 mod state;
-pub(crate) mod step_probe;
 mod swim;
 mod vertical;
 pub(crate) mod view_subject;
@@ -98,16 +96,14 @@ pub(crate) use approach::{
     RANGE_STOP_FRACTION,
 };
 use state::{
-    MoveSpeed, PlayerRide, AIR_NUDGE_SPEED, FALL_FAR_DROP, FALL_FAR_TIME, FOOT_CONE_HEIGHT,
-    GROUND_COS, GROUND_PROBE, JUMP_SPEED, LAND_PROBE, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO,
+    MoveSpeed, PlayerRide, FOOT_CONE_HEIGHT, GROUND_COS, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO,
     SKIN_WIDTH, STATIONARY_CHASE_RATE, STEP_SLOPE_RATIO, STEP_SNAP_SLACK, STEP_UP_ADVANCE_PER_YARD,
-    TURN_RATE, TURN_RATE_MOVING, WALK_RATIO, WATER_WALK_PITCH_FLOOR, WEDGE_MIN_FALL,
-    WEDGE_STALL_RATIO, WEDGE_STILL_FRAMES,
+    TURN_RATE, WALK_RATIO, WATER_WALK_PITCH_FLOOR,
 };
 pub(crate) use state::{
     Player, PlayerCapsule, CAPSULE_HEIGHT, CAPSULE_RADIUS, CREATURE_STEP_UP_HEIGHT,
-    DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY, HOVER_CLIMB_RATE, HOVER_HEIGHT,
-    SETTLE_TIMEOUT, STEP_UP_HEIGHT, TERMINAL_VELOCITY,
+    DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY, HOVER_HEIGHT, SETTLE_TIMEOUT,
+    STEP_UP_HEIGHT, TERMINAL_VELOCITY,
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
@@ -208,6 +204,7 @@ pub(super) type TransportQuery<'w, 's> = Query<
         &'static Transform,
         &'static crate::net::Guid,
         Option<&'static avian3d::prelude::ColliderAabb>,
+        Entity,
     ),
     (
         With<crate::transport::Transport>,

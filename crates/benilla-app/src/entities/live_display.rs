@@ -171,6 +171,14 @@ pub(super) fn refresh_live_display(
         // it would drag the depth lines through two seconds of depths.
         let prism = super::collision_height::prism_display_id(Some(store), net.display_id);
         let h = collision_height_for(creatures.as_deref(), prism, net.scale, model);
+        commands
+            .entity(entity)
+            .insert(super::collision_height::collision_radius_for(
+                creatures.as_deref(),
+                prism,
+                net.scale,
+                model,
+            ));
         if height != Some(&h) {
             debug!(
                 "collision height restamp: guid {:016x} {:?} -> {:.3} (native display {:?}, \

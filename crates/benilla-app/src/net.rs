@@ -51,7 +51,6 @@ pub(crate) use motion::{
 };
 // Only the ground-census probe reads this, so a build without the instruments leaves it unused.
 pub(crate) use motion::GroundClamped;
-pub(crate) use motion::ROOT_APPLY_WIPE;
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
 pub(crate) struct NetPlugin {
@@ -958,6 +957,10 @@ pub(crate) enum MoveKind {
     SetRunMode,
     SetFacing,
     Heartbeat,
+    /// A fall's clock restarted on the ground (`0x6e9270`).
+    FallReset,
+    /// The transport changed under the mover (`0x6eb0b0`).
+    ChangeTransport,
 }
 
 impl MoveKind {
@@ -985,6 +988,8 @@ impl MoveKind {
             MoveKind::SetRunMode => op::MSG_MOVE_SET_RUN_MODE,
             MoveKind::SetFacing => op::MSG_MOVE_SET_FACING,
             MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
+            MoveKind::FallReset => op::CMSG_MOVE_FALL_RESET,
+            MoveKind::ChangeTransport => op::CMSG_MOVE_CHNG_TRANSPORT,
         }
     }
 }

@@ -24,8 +24,6 @@ pub(super) const MOUSELOOK_PITCH_CLAMP: f32 = 1.553_343;
 /// Water walking sees the water only while the mover pitch is strictly above −37°; aiming lower
 /// sinks a water-walker in.
 pub(super) const WATER_WALK_PITCH_FLOOR: f32 = -0.645_771_8;
-/// Turn-rate scale while translating or falling (`flags & 0x200f`).
-pub(super) const TURN_RATE_MOVING: f32 = 0.75;
 
 /// Once steering stops, the rendered body closes on the aim at `turnRate × 8` rad/s, clamped to the
 /// gap; while steering, only the 90° ceiling moves it.
@@ -47,8 +45,6 @@ pub(crate) const DEFAULT_COLLISION_HEIGHT: f32 = 2.027_777_7;
 /// Gravity (yd/s²), the reference's and vmangos's `Movement::gravity`; also avian's `Gravity`, and
 /// [`crate::net`] replays relayed jump arcs under it so an observer's arc matches the mover's.
 pub(crate) const GRAVITY: f32 = 19.291_105;
-/// Jump take-off speed (yd/s), the reference's.
-pub(super) const JUMP_SPEED: f32 = 7.955_547;
 /// Terminal fall speed (yd/s), and vmangos's `terminalVelocity`; [`crate::net`]'s arc replay caps
 /// at it too.
 pub(crate) const TERMINAL_VELOCITY: f32 = 60.148_003;
@@ -59,13 +55,8 @@ pub(crate) const FEATHER_TERMINAL_VELOCITY: f32 = 7.0;
 /// Hover's clearance (yd), the whole of Hover: the walk resolver probes further down and writes the
 /// body's z a yard clear of the floor.
 pub(crate) const HOVER_HEIGHT: f32 = 1.0;
-/// Hover's rise rate (yd/s): the snap only lowers the body, so the rise is a separate rate-limited
-/// pass's, the feather-fall 7.0.
-pub(crate) const HOVER_CLIMB_RATE: f32 = 7.0;
 /// Walkable iff the surface normal is within 50° of up, the reference's limit; steeper slides back.
 pub(super) const GROUND_COS: f32 = 0.642_788;
-/// Downward probe distance (yd) to decide whether we're standing on ground.
-pub(super) const GROUND_PROBE: f32 = 0.2;
 /// The snap's slope ratio (atan ≈ 61.6°): the reference's step-vs-fall election probes `travel ·
 /// ratio + slack` below the moved body, plus the rise budget `H` only on a steep support
 /// (`0x4000000`). The foot cone's waist shares it.
@@ -90,26 +81,6 @@ pub(super) const STEP_UP_ADVANCE_PER_YARD: f32 = STEP_UP_ADVANCE / STEP_UP_HEIGH
 /// above meets the box and takes the step-up. With the placeholder [`CAPSULE_RADIUS`] ours is 0.616
 /// yd; a live human male's is 0.565, female's 0.385.
 pub(super) const FOOT_CONE_HEIGHT: f32 = CAPSULE_RADIUS * STEP_SLOPE_RATIO;
-/// The landing probe (yd): airborne, walk mode resumes only this close to the floor, so the arc
-/// ends where the slide contacts rather than [`GROUND_PROBE`] early.
-pub(super) const LAND_PROBE: f32 = 0.05;
-/// Stalled airborne frames (see [`WEDGE_STALL_RATIO`]) that count as resting wedged between two
-/// steep faces: the fall ends there, and nothing becomes walkable by it.
-pub(super) const WEDGE_STILL_FRAMES: u8 = 3;
-/// A frame stalls when its descent is under this fraction of gravity's intended `vel_y·dt` while
-/// falling faster than [`WEDGE_MIN_FALL`]: free fall achieves ~100%, a steep slide at least 75%.
-pub(super) const WEDGE_STALL_RATIO: f32 = 0.15;
-/// Fall speed (yd/s) before stalled frames count: a jump apex never qualifies, a wedge soon does.
-pub(super) const WEDGE_MIN_FALL: f32 = 1.0;
-/// The one-shot air nudge (yd/s) a standstill jump may steer by. The reference's is the live
-/// `min(walk, run)`; this is the default walk speed, not the live one.
-pub(super) const AIR_NUDGE_SPEED: f32 = 2.5;
-/// The FALLING_FAR distance leg (yd): a jump arc (launch vz ≠ 0) latches it once this far below its
-/// launch height, and the anim swaps to Fall(40); a flat jump never does.
-pub(super) const FALL_FAR_DROP: f32 = 0.111_11;
-/// The FALLING_FAR timer leg (s): a step-off fall (launch vz = 0) latches it after 500 ms airborne
-/// (`0x1f4`), about 2.41 yd of free fall from rest.
-pub(super) const FALL_FAR_TIME: f32 = 0.5;
 /// Skin width (yd) kept between the capsule and geometry on casts.
 pub(super) const SKIN_WIDTH: f32 = 0.02;
 
@@ -317,26 +288,6 @@ impl MoverInput {
     }
 }
 
-/// Strip from a freshly built flag word what a gated mover cannot hold: the direction bits while
-/// translation is gated (the allow-list drops the move commands and the root masks `0xff303f00`, so
-/// the anim resolver sees no motion) and the turn bits while turning is gated. The reference's
-/// emitters refuse at the source; ours rebuilds the word each frame. Modes and SWIMMING ride on.
-pub(crate) fn incapacitated_flags(
-    flags: MoveFlags,
-    translate_gated: bool,
-    turn_gated: bool,
-) -> MoveFlags {
-    use crate::creature_anim::move_flags as f;
-    let mut out = flags;
-    if translate_gated {
-        out &= !f::ANY_MOVE;
-    }
-    if turn_gated {
-        out &= !(f::LEFT | f::RIGHT);
-    }
-    out
-}
-
 /// Our avatar: until `active` the camera free-flies, then we drive the body the server placed.
 /// `PartialEq` serves the test that the session end resets the whole of it to `Player::default()`.
 #[derive(Resource, Default, PartialEq)]
@@ -390,7 +341,7 @@ pub(crate) struct Player {
     /// Vertical velocity (yd/s, Bevy +Y up), zeroed while grounded.
     pub(super) vel_y: f32,
     /// Horizontal velocity (yd/s): from input while grounded, the frozen take-off momentum while
-    /// airborne, bar one [`AIR_NUDGE_SPEED`] steer after a standstill jump.
+    /// airborne, bar one the air nudge speed steer after a standstill jump.
     pub(super) horiz_vel: Vec3,
     /// The movement flags we last streamed; this frame's are diffed against them to emit a
     /// `MSG_MOVE_*` per axis transition.
@@ -438,6 +389,8 @@ pub(crate) struct Player {
     /// The movement tail this frame's stream built, sent or not, which an off-schedule heartbeat
     /// carries ([`super::movement_net::heartbeat_now`]).
     pub(super) wire_tail: super::movement_net::WireTail,
+    /// The body's movement block and its frame state ([`super::driven`]).
+    pub(super) driven: super::driven::Driven,
     /// Milliseconds of movement the settle hold skipped, sent as `CMSG_MOVE_TIME_SKIPPED` on the
     /// release edge; fractional because it accrues a frame `dt` at a time.
     pub(super) skipped_ms: f32,
@@ -447,7 +400,7 @@ pub(crate) struct Player {
     /// At rest wedged between steep faces: standing while a close down-probe still finds support,
     /// until real ground, a jump or walking off into open air.
     pub(super) wedged: bool,
-    /// Consecutive stalled airborne frames (see [`WEDGE_STALL_RATIO`]).
+    /// Consecutive stalled airborne frames (see the stall ratio).
     pub(super) wedge_still: u8,
     /// On a certified steep contact rather than a walkable floor, the reference's `0x4000000`:
     /// riding a low edge's foot cone up, or following a surface down off a ledge. Counts as
@@ -468,7 +421,7 @@ pub(crate) struct Player {
     /// taken at the take-off site with the jump and the hover launch.
     pub(super) knockback: Vec<PendingKnockback>,
     /// The arc's take-off vertical speed (yd/s, WoW +Z up), the client's fall-start argument
-    /// (`+0xb8`) and the jump tail's `zspeed`: [`JUMP_SPEED`] for a jump, exactly 0 for a step-off.
+    /// (`+0xb8`) and the jump tail's `zspeed`: the jump speed for a jump, exactly 0 for a step-off.
     pub(super) jump_zspeed: f32,
     /// The launch vertical speed, recorded before this frame's gravity: [`Self::jump_zspeed`] is
     /// seeded from this, since `vel_y` is already a step down the arc when [`super::arc`] runs.
@@ -489,7 +442,7 @@ pub(crate) struct Player {
     /// Launch height (Bevy Y), the client's fall-start z snapshot (`+0x84`): the FALLING_FAR
     /// distance leg measures descent below it.
     pub(super) fall_start_y: f32,
-    /// `MOVEFLAG_FALLING_FAR` latched for this arc ([`FALL_FAR_DROP`], [`FALL_FAR_TIME`]); only
+    /// `MOVEFLAG_FALLING_FAR` latched for this arc ; only
     /// landing clears it, as the client's fall stop does.
     pub(super) fall_far: bool,
     /// The facing (Bevy yaw, radians): the aim sent as orientation and the basis WASD move in.
@@ -1017,8 +970,8 @@ mod autorun_tests {
 #[cfg(test)]
 mod move_mode_tests {
     use super::{
-        incapacitated_flags, view_is_out, MoveModes, MoverInput, Player, FEATHER_TERMINAL_VELOCITY,
-        GRAVITY, HOVER_CLIMB_RATE, HOVER_HEIGHT, TERMINAL_VELOCITY,
+        view_is_out, MoveModes, MoverInput, Player, FEATHER_TERMINAL_VELOCITY, GRAVITY,
+        HOVER_HEIGHT, TERMINAL_VELOCITY,
     };
     use crate::creature_anim::move_flags as f;
     use benilla_protocol::MoveMode;
@@ -1151,26 +1104,6 @@ mod move_mode_tests {
         let mut modes = MoveModes::default();
         modes.set(MoveMode::Root, true);
         assert_eq!(modes.wire_flags(), crate::creature_anim::move_flags::ROOT);
-    }
-
-    #[test]
-    fn hover_climbs_to_its_clearance_rather_than_popping() {
-        assert_eq!(HOVER_CLIMB_RATE, 7.0); //,
-        let dt = 1.0 / 60.0;
-        let mut clearance = 0.0_f32;
-        let mut frames = 0;
-        while clearance < HOVER_HEIGHT {
-            clearance = (clearance + HOVER_CLIMB_RATE * dt).min(HOVER_HEIGHT);
-            frames += 1;
-        }
-        assert!(
-            frames > 1,
-            "a snap would arrive in one frame; this must not"
-        );
-        assert!(
-            (frames as f32 * dt - HOVER_HEIGHT / HOVER_CLIMB_RATE).abs() < 0.02,
-            "climbed in {frames} frames, expected ≈0.143 s"
-        );
     }
 
     /// `Jump(0)` is refused by ROOT and FALLING, never by hover.
@@ -1350,43 +1283,6 @@ mod move_mode_tests {
             "and it ends a follow, with neither a root nor a stun anywhere — needs both \
              predicates down, and a term in the precondition they SHARE is both by construction. \
              Engaging Mind Vision mid-follow stops you following, for the same reason dying does."
-        );
-    }
-
-    #[test]
-    fn the_incapacitate_suppressions_take_exactly_their_own_bits() {
-        let keys = f::FORWARD | f::STRAFE_LEFT | f::LEFT;
-        let modes = f::ROOT | f::SWIMMING | f::FALLING_SLOW | f::HOVER | f::WATERWALKING;
-
-        assert_eq!(
-            incapacitated_flags(keys | modes, false, false),
-            keys | modes,
-            "neither gate: the word passes through untouched"
-        );
-        assert_eq!(
-            incapacitated_flags(keys | modes, true, false),
-            f::LEFT | modes,
-            "a PURE root (Frost Nova) takes the direction bits and leaves the pivot — turn is on \
-             the reference's allow-list on purpose"
-        );
-        assert_eq!(
-            incapacitated_flags(keys, false, true),
-            f::FORWARD | f::STRAFE_LEFT,
-            "the two are keyed on different state: the stun bit alone takes only the pivot"
-        );
-        // A stun is both: vmangos's `HandleAuraModStun` sets `UNIT_FLAG_STUNNED` and roots
-        // (`SpellAuras.cpp:3523`, `:3542`).
-        let blocked = incapacitated_flags(keys | modes, true, true);
-        assert_eq!(
-            blocked, modes,
-            "Ice Block leaves NO reported motion — which is what starves the anim resolver"
-        );
-        // The modes ride on, or the server's next echo clears them.
-        assert_eq!(blocked & f::ROOT, f::ROOT, "the root bit itself rides on");
-        assert_eq!(
-            blocked & f::SWIMMING,
-            f::SWIMMING,
-            "a rooted swimmer is still swimming — `0xff303f00` preserves 0x20_0000"
         );
     }
 }

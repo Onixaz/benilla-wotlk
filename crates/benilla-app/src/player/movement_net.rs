@@ -13,9 +13,6 @@ use crate::net::{ClientCommand, MoveKind};
 
 use super::Player;
 
-/// The `MSG_MOVE_HEARTBEAT` period (s) while moving: each send re-arms the reference's deadline
-/// to now + 500 ms (`0x6e9b70`).
-const HEARTBEAT_INTERVAL: f32 = 0.5;
 /// The flag bits we send, each with its tail where it has one (`FALLING` the jump quad, `SWIMMING`
 /// the pitch, `ON_TRANSPORT` the deck pose). `FALLING_FAR` changes no opcode; it rides the arc's
 /// packets as the reference's live flags do.
@@ -65,7 +62,7 @@ const IN_MOTION: MoveFlags = HEARTBEAT_FLAGS
 pub(super) struct SkipClock {
     /// The frame's length in seconds.
     pub(super) dt: f32,
-    /// The part of it past the movement step, skipped by a mover that runs (`0x6f0a12`).
+    /// The part of it past the update's 250 ms span, given up (`0x6f0a12`).
     pub(super) skipped: f32,
     /// The mover held instead of stepping ([`super::Player::settling`]): nothing integrated `dt`.
     pub(super) held: bool,
@@ -74,6 +71,7 @@ pub(super) struct SkipClock {
 }
 
 /// This frame's airborne edges, as the send rules read them.
+#[derive(Default)]
 pub(super) struct ArcEdges {
     /// A take-off launched this frame.
     pub(super) jumped: bool,
@@ -82,22 +80,32 @@ pub(super) struct ArcEdges {
     /// emission site is the move-command drain's jump arm; the hover handler sends nothing and the
     /// knockback arm sends its ack (`0xf0`).
     pub(super) wire_launch: bool,
-    /// The standstill air nudge fired ([`super::mover::step`]): the one mid-air press that moves
+    /// The standstill air nudge fired (`0x988a20` from a fall with no move): the one mid-air press that moves
     /// us, so the one that breaks the airborne silence.
     pub(super) air_nudged: bool,
     /// The arc ended this frame: `MSG_MOVE_FALL_LAND`.
     pub(super) landed: bool,
-    /// Ms since take-off, the caller's snapshot: the landing frame has already cleared
-    /// `airborne_since`, and vmangos deals fall damage only from a landing `fallTime` of 1229 ms
-    /// (`Player.cpp:20954`).
+    /// The block's fall clock (`+0x80`), which the landing leaves standing; vmangos deals fall
+    /// damage only from a landing `fallTime` of 1229 ms (`Player.cpp:20954`).
     pub(super) fall_time: u32,
+    /// The block's jump tail (`0x987140`): the fall's start speed `+0xb8`, the ground direction
+    /// `+0x70`/`+0x74` and the speed `+0x8c`.
+    pub(super) jump: JumpInfo,
+    /// The update reached the heartbeat's deadline, at this world position and facing
+    /// (`0x6f0b4d`).
+    pub(super) heartbeat: Option<([f32; 3], f32)>,
+    /// A fall's clock restarted on the ground (`0x6e9270`).
+    pub(super) fall_reset: bool,
+    /// The transport changed under the body with no landing (`0x6eb2a6`).
+    pub(super) change_transport: bool,
 }
 
 /// Streams this frame's movement as the reference does: a `MSG_MOVE_*` per axis transition (its
 /// broadcaster picks the opcode from the flag delta, `0x6e9870`), a `SET_FACING` each frame the
 /// facing changes off the turn axis, and a heartbeat every 500 ms while moving. Airborne, the
 /// forward, back and strafe transitions go silent and their live bits ride the packets that do go
-/// out. Sends are fire-and-forget; updates `player`'s last-sent flags, facing and heartbeat.
+/// out. Sends are fire-and-forget; updates `player`'s last-sent flags and facing. Whether anything
+/// went out, which re-arms the heartbeat's deadline (`0x6e9b70`).
 pub(super) fn stream_self_movement(
     sender: &Sender<ClientCommand>,
     player: &mut Player,
@@ -109,13 +117,17 @@ pub(super) fn stream_self_movement(
     knock_acks: &[super::state::PendingKnockback],
     transport: Option<TransportPose>,
     skip: SkipClock,
-) {
+) -> bool {
     let ArcEdges {
         jumped,
         wire_launch,
         air_nudged,
         landed,
         fall_time,
+        jump,
+        heartbeat,
+        fall_reset,
+        change_transport,
     } = arc;
     stream_skipped_time(sender, player, skip);
     let wow_pos = bevy_to_wow(player.pos);
@@ -125,22 +137,7 @@ pub(super) fn stream_self_movement(
     let wire_flags = move_flags_now & OUTBOUND_FLAG_MASK;
     // The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
     // velocity frozen at take-off, in world XY.
-    let wire_jump = (wire_flags.intersects(move_flags::FALLING)).then(|| {
-        let v = bevy_to_wow(player.horiz_vel); // WoW velocity [vx, vy, 0] (the transform is linear)
-        let xy = v[0].hypot(v[1]);
-        let (cos_angle, sin_angle) = if xy > 1.0e-4 {
-            (v[0] / xy, v[1] / xy)
-        } else {
-            (facing.cos(), facing.sin()) // a standing jump has no direction: use the facing
-        };
-        JumpInfo {
-            // Down-positive on the wire: the 1.12 client sends -7.955547 (`0xc0fe93d8`) rising.
-            zspeed: -player.jump_zspeed,
-            cos_angle,
-            sin_angle,
-            xy_speed: xy,
-        }
-    });
+    let wire_jump = wire_flags.intersects(move_flags::FALLING).then_some(jump);
     // A forced speed change is acked within the server's 4 s window with this frame's live
     // payload, which vmangos relocates us to and runs its anticheat position tests on. A granted or
     // revoked mode is acked the same way: the reference's drain acks each event from the live
@@ -237,10 +234,33 @@ pub(super) fn stream_self_movement(
     if let Some(kind) = player.vertical.take_sent() {
         send_move!(kind);
     }
+    // The update's own sends come first, in its order: the heartbeat at the deadline
+    // (`0x6f0b4d`), then the step's events (`0x6eb0b0`): the landing, else a transport change.
+    if let Some((pos, o)) = heartbeat {
+        super::move_trace::sent(MoveKind::Heartbeat, wire_flags, o, pos);
+        let _ = sender.send(ClientCommand::Move {
+            kind: MoveKind::Heartbeat,
+            flags: wire_flags,
+            pos,
+            orientation: o,
+            pitch: swim_pitch,
+            fall_time,
+            jump: wire_jump,
+            transport,
+        });
+        sent = true;
+        player.last_pos = pos;
+    }
+    if landed {
+        send_move!(MoveKind::FallLand);
+    } else if change_transport {
+        send_move!(MoveKind::ChangeTransport);
+    }
+    if fall_reset {
+        send_move!(MoveKind::FallReset);
+    }
     if jumped && !wire_launch {
         send_move!(MoveKind::Jump);
-    } else if landed {
-        send_move!(MoveKind::FallLand);
     }
     // `START_SWIM` (0xca) and `STOP_SWIM` (0xcb) go out the frame `SWIMMING` flips, enqueued by the
     // swim decision (`0x6ee940`); airborne and swimming never overlap, so the arc cannot race. A
@@ -293,19 +313,6 @@ pub(super) fn stream_self_movement(
     if !wire_flags.intersects(TURN) && facing != player.last_facing {
         send_move!(MoveKind::SetFacing);
     }
-    // Boarding or leaving a deck has no opcode of its own, so a heartbeat carries the flip that
-    // frame if nothing else went out.
-    if !sent && (added | removed).intersects(move_flags::ON_TRANSPORT) {
-        send_move!(MoveKind::Heartbeat);
-    }
-    // The heartbeat runs under [`HEARTBEAT_FLAGS`] alone. Every send re-arms its deadline, hence
-    // the stamp on any send below.
-    if !sent
-        && wire_flags.intersects(HEARTBEAT_FLAGS)
-        && now - player.last_heartbeat >= HEARTBEAT_INTERVAL
-    {
-        send_move!(MoveKind::Heartbeat);
-    }
     // At rest, a position change goes out the frame it happens: the resolver settles a resting
     // body by fractions of a millimetre after the packet that reported it, and vmangos compares
     // positions exactly (`Player.cpp:6092`), so a stale copy arrives with the next packet as
@@ -326,6 +333,7 @@ pub(super) fn stream_self_movement(
         jump: wire_jump,
         transport,
     };
+    sent
 }
 
 /// The parts of a `MSG_MOVE_*` payload the stream derives each frame beyond flags, position and
@@ -380,9 +388,9 @@ fn stream_skipped_time(sender: &Sender<ClientCommand>, player: &mut Player, skip
         player.skipped_ms += skip.dt * 1000.0;
         return;
     }
-    if player.move_flags.intersects(IN_MOTION) {
-        player.skipped_ms += skip.skipped * 1000.0;
-    }
+    // The update gives up a span past 250 ms whatever moves (`0x6f0a12`), and the send goes for
+    // a mover off a live spline (`0x717d90`).
+    player.skipped_ms += skip.skipped * 1000.0;
     // The release edge sends the whole hold in whole ms; the residue is dropped.
     let lag_ms = player.skipped_ms as u32;
     player.skipped_ms = 0.0;
@@ -576,7 +584,7 @@ mod tests {
 
     /// `0x6f0a12`: a mover that runs reports what a long frame skipped; a standing one is no mover.
     #[test]
-    fn a_long_frame_reports_the_time_a_running_mover_skipped() {
+    fn a_long_frame_reports_the_time_the_update_gave_up_moving_or_not() {
         const MOVER: u64 = 0x2a;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player::default();
@@ -586,9 +594,7 @@ mod tests {
             held: false,
             mover: Some(MOVER),
         };
-        stream_skipped_time(&tx, &mut player, long());
-        assert!(rx.try_recv().is_err(), "nothing moves, nothing skips");
-        player.move_flags = move_flags::FORWARD;
+        // The update gives up the span past 250 ms whatever moves (`0x6f0a12`).
         stream_skipped_time(&tx, &mut player, long());
         assert!(matches!(
             rx.try_recv(),
@@ -651,6 +657,7 @@ mod tests {
             air_nudged: false,
             landed: false,
             fall_time: 0,
+            ..Default::default()
         };
         // Entering walk: MSG_MOVE_SET_WALK_MODE (0xc3).
         stream_self_movement(
@@ -747,6 +754,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 400,
+                ..Default::default()
             },
             0.0,
             &[],
@@ -785,6 +793,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
             &[],
@@ -825,6 +834,7 @@ mod tests {
                 air_nudged: false,
                 landed: true,
                 fall_time: 1700,
+                ..Default::default()
             },
             // 1.7 s of fall, past vmangos's 1229 ms fall-damage gate
             0.0,
@@ -866,6 +876,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 300,
+                ..Default::default()
             },
             0.2,
             &[],
@@ -891,6 +902,7 @@ mod tests {
                 air_nudged: false,
                 landed: true,
                 fall_time: 800,
+                ..Default::default()
             },
             0.8,
             &[],
@@ -918,6 +930,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         // Grounded last frame, airborne now with no jump: a walk-off.
         let mut player = Player::default();
+        // The update reports the deadline it reached (`0x6f0b4d`).
         let step_off = |now: f32, player: &mut Player| {
             stream_self_movement(
                 &tx,
@@ -930,6 +943,8 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: (now * 1000.0) as u32,
+                    heartbeat: (now >= 0.5).then_some(([1.0, 2.0, 3.0], 0.5)),
+                    ..Default::default()
                 },
                 now,
                 &[],
@@ -972,8 +987,6 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player {
             move_flags: move_flags::FALLING, // the standing jump: airborne, no direction
-            // Post-nudge: the mover re-seeded it this frame (Bevy −Z = WoW +X, so |xy| = 2.5).
-            horiz_vel: bevy::prelude::Vec3::new(0.0, 0.0, -2.5),
             ..Default::default()
         };
         stream_self_movement(
@@ -987,6 +1000,14 @@ mod tests {
                 air_nudged: true,
                 landed: false,
                 fall_time: 300,
+                // Post-nudge: the block re-seeded the ground speed this frame.
+                jump: benilla_protocol::JumpInfo {
+                    zspeed: 0.0,
+                    cos_angle: 1.0,
+                    sin_angle: 0.0,
+                    xy_speed: 2.5,
+                },
+                ..Default::default()
             },
             0.3,
             &[],
@@ -1027,6 +1048,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 300,
+                ..Default::default()
             },
             0.3,
             &[],
@@ -1058,6 +1080,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 200,
+                ..Default::default()
             },
             0.2,
             &[],
@@ -1090,6 +1113,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 900,
+                ..Default::default()
             },
             1.5,
             &[],
@@ -1130,6 +1154,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.05,
             &[],
@@ -1165,6 +1190,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.06,
             &[],
@@ -1195,6 +1221,7 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 0.05 * (i as f32 + 1.0),
                 &[],
@@ -1219,6 +1246,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.2,
             &[],
@@ -1255,6 +1283,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.05,
             &[],
@@ -1286,6 +1315,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
             &[],
@@ -1528,6 +1558,7 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 0.0,
                 &owed,
@@ -1586,6 +1617,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
             &[],
@@ -1660,6 +1692,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
             &[],
@@ -1686,10 +1719,7 @@ mod tests {
     #[test]
     fn an_ordinary_jump_still_sends_its_jump() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut player = Player {
-            jump_zspeed: 7.955547,
-            ..Default::default()
-        };
+        let mut player = Player::default();
         stream_self_movement(
             &tx,
             &mut player,
@@ -1701,6 +1731,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                jump: benilla_protocol::JumpInfo {
+                    zspeed: -7.955547,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             0.0,
             &[],
@@ -1745,6 +1780,7 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 now,
                 &[],
@@ -1792,6 +1828,7 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.3,
             &[],
@@ -1828,6 +1865,7 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 now,
                 &[],

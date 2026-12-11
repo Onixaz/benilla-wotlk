@@ -6,10 +6,6 @@
 //! heading when it also translates (`0x987b50`); an ascent near the surface jumps out
 //! (`0x730d10`).
 
-use crate::creature_anim::move_flags::MoveFlags;
-use bevy::math::Vec3;
-
-use crate::creature_anim::move_flags;
 use crate::net::MoveKind;
 
 /// The surface-hop band (yd, `[0xa12098]` = 1/3): an ascending swimmer whose depth over the feet
@@ -94,7 +90,10 @@ impl Vertical {
     }
 
     /// The two flags in the flag word's bits.
-    pub(super) fn flags(&self) -> MoveFlags {
+    #[cfg(test)]
+    pub(super) fn flags(&self) -> crate::creature_anim::move_flags::MoveFlags {
+        use crate::creature_anim::move_flags;
+        use crate::creature_anim::move_flags::MoveFlags;
         let mut f = MoveFlags::empty();
         if self.ascending {
             f |= move_flags::ASCENDING;
@@ -164,14 +163,6 @@ pub(super) fn jump_press(i: JumpInputs) -> JumpPress {
     }
 }
 
-/// The swim stroke's unit direction under the channel (`0x987b50`): straight up or down alone
-/// (cases `0x10`/`0x12`), else the level heading `level` and the vertical at 45° each
-/// (`0x987700`, both × `0.70710677`); the pitch is not read.
-pub(super) fn stroke(level: Vec3, direction: f32) -> Vec3 {
-    let level = Vec3::new(level.x, 0.0, level.z).normalize_or_zero();
-    (level + Vec3::Y * direction).normalize_or_zero()
-}
-
 #[cfg(test)]
 mod jump_press_tests {
     use super::{jump_press, JumpInputs, JumpPress};
@@ -233,6 +224,7 @@ mod jump_press_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::creature_anim::move_flags;
 
     fn resynced(v: &mut Vertical, up: bool, down: bool) -> Option<MoveKind> {
         v.resync(up, down, true, true);
@@ -315,15 +307,5 @@ mod tests {
         assert!(v.surface_hop(rest, h));
         assert!(v.surface_hop(rest + SURFACE_HOP_BAND - 0.001, h));
         assert!(!v.surface_hop(rest + SURFACE_HOP_BAND + 0.001, h));
-    }
-
-    /// Alone the stroke is vertical; with a heading it is 45°, whatever the heading's own pitch.
-    #[test]
-    fn the_stroke_is_vertical_or_forty_five_degrees() {
-        assert_eq!(stroke(Vec3::ZERO, 1.0), Vec3::Y);
-        assert_eq!(stroke(Vec3::ZERO, -1.0), Vec3::NEG_Y);
-        let s = stroke(Vec3::new(0.0, 0.5, -1.0), 1.0);
-        let k = std::f32::consts::FRAC_1_SQRT_2;
-        assert!((s - Vec3::new(0.0, k, -k)).length() < 1e-6, "{s}");
     }
 }

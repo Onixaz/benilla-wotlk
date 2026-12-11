@@ -61,6 +61,34 @@ pub(crate) fn collision_height_for(
     CollisionHeight(raw * prism_scale(scale, model_scale))
 }
 
+/// A unit's collision radius in yards, the movement object's `+0xc8`: half the display's
+/// `CreatureModelData.CollisionWidth` times the box's scale (`0x6e95af`), or half the default
+/// box's width, `2/3` (`0x725fd7`).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[component(storage = "SparseSet")]
+pub(crate) struct CollisionRadius(pub(crate) f32);
+
+/// The default box's width (`0x725fd7`).
+const DEFAULT_COLLISION_WIDTH: f32 = 2.0 / 3.0;
+
+/// [`CollisionRadius`]'s one derivation, beside [`collision_height_for`]'s.
+pub(crate) fn collision_radius_for(
+    creatures: Option<&Creatures>,
+    display_id: Option<u32>,
+    scale: f32,
+    model: Option<&ModelScale>,
+) -> CollisionRadius {
+    let Some(model_scale) = model.map_or(Some(1.0), |m| m.collision) else {
+        return CollisionRadius(DEFAULT_COLLISION_WIDTH * 0.5);
+    };
+    let raw = creatures
+        .zip(display_id)
+        .and_then(|(c, id)| c.collision_width(id))
+        .filter(|w| *w > 0.0)
+        .unwrap_or(DEFAULT_COLLISION_WIDTH);
+    CollisionRadius(raw * prism_scale(scale, model_scale) * 0.5)
+}
+
 /// `model scale × max(SCALE_X, 1)`, the box's scale (`0x726030`). Never 0, at which every depth
 /// line collapses.
 fn prism_scale(scale: f32, model_scale: f32) -> f32 {
@@ -86,7 +114,8 @@ pub(super) fn stamp_collision_heights(
     for (entity, net, store, model) in &units {
         let display = prism_display_id(store, net.display_id);
         let h = collision_height_for(creatures.as_deref(), display, net.scale, model);
-        commands.entity(entity).insert(h);
+        let r = collision_radius_for(creatures.as_deref(), display, net.scale, model);
+        commands.entity(entity).insert((h, r));
     }
 }
 

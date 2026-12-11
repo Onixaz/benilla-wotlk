@@ -1,0 +1,445 @@
+//! The player's body on 12340's movement layer ([`benilla_movement`]): the movement block the
+//! input verbs drive, the frame's update over the streamed world's facet query (`0x7a5f20`), and
+//! the unit's side of a move ([`PlayerUnit`]), which records what the move asks of the rest of the
+//! client for the controller to carry out after it.
+
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_movement::apply::Update;
+use benilla_movement::block::MoveBlock;
+use benilla_movement::flags as mf;
+use benilla_movement::gather::Gather;
+use benilla_movement::lists::FacetLists;
+use benilla_movement::math::{Bounds, Matrix, Vec2 as MVec2, Vec3 as MVec3};
+use benilla_movement::matrix::{affine_inverse, transform};
+use benilla_movement::object::object_matrix;
+use benilla_movement::query::Mover;
+use benilla_movement::resolve::{Resolve, StepEvents, Unit};
+use benilla_movement::verbs::Speed;
+use benilla_movement::world::FacetSource;
+use bevy::prelude::*;
+
+/// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
+pub(super) const HEARTBEAT_MS: u32 = 500;
+
+/// The body's movement state across frames: the block, the facet lists its gathers cache, the
+/// clock of its last update, the heartbeat's deadline and the input it last turned into verbs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Driven {
+    pub(super) block: MoveBlock,
+    pub(super) lists: FacetLists,
+    /// The client time the last update ran to, ms; `None` before the first.
+    pub(super) last_ms: Option<u32>,
+    /// When the next heartbeat is due, ms (`[globals+0x13c]`).
+    pub(super) deadline: u32,
+    /// The position and facing the block last wrote to `Player`, to tell a write from elsewhere.
+    pub(super) wrote: Option<(Vec3, f32)>,
+    /// The input the verbs last saw: the forward and strafe axes, the turn, the run mode.
+    pub(super) input: VerbInput,
+}
+
+/// The input state the verbs last saw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct VerbInput {
+    pub(super) fwd: i8,
+    pub(super) side: i8,
+    pub(super) turn: i8,
+    pub(super) walking: bool,
+}
+
+/// One transport the body may ride: its guid, its matrix in world space, and its collision box in
+/// its own frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Deck {
+    pub(super) guid: u64,
+    pub(super) entity: Entity,
+    /// Its yaw as the deck carry reads it.
+    pub(super) yaw: f32,
+    pub(super) matrix: Matrix,
+    /// Its broad-phase box in world space, the box the body stands inside (`0x74b5e0`).
+    pub(super) world_box: Option<Bounds>,
+}
+
+/// The transports in the world this frame.
+pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
+    transports
+        .iter()
+        .map(|(t, guid, aabb, entity)| Deck {
+            guid: guid.0,
+            entity,
+            yaw: t.rotation.to_euler(EulerRot::YXZ).0,
+            matrix: deck_matrix(t),
+            world_box: aabb.map(|a| {
+                let lo = bevy_to_wow(a.min);
+                let hi = bevy_to_wow(a.max);
+                Bounds {
+                    min: MVec3::new(lo[0].min(hi[0]), lo[1].min(hi[1]), lo[2].min(hi[2])),
+                    max: MVec3::new(lo[0].max(hi[0]), lo[1].max(hi[1]), lo[2].max(hi[2])),
+                }
+            }),
+        })
+        .collect()
+}
+
+/// A transport's matrix from its world pose: the turn about the vertical by its facing, then its
+/// position (`0x74b4c0` fills it from the object's own).
+pub(super) fn deck_matrix(t: &Transform) -> Matrix {
+    let [x, y, z] = bevy_to_wow(t.translation);
+    let yaw = super::server_ride::yaw_of(t.rotation);
+    let (s, c) = (yaw * 0.5).sin_cos();
+    object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0)
+}
+
+/// What a move asked of the unit, in the order it asked.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Asked {
+    /// Ms given up: the frame cap's and a failed gather's (`0x6e9b20`).
+    pub(super) skipped: u32,
+    /// The block when the heartbeat went: the update cuts its span at the deadline, so at most
+    /// one goes in a frame of at most 250 ms.
+    pub(super) heartbeat: Option<MoveBlock>,
+    /// A fall ended on the ground: reset the server's fall (`0x6e9270`).
+    pub(super) fall_reset: bool,
+    /// The transport changed, to this guid (zero for none).
+    pub(super) transport: Option<u64>,
+    /// The step that ended a fall, with the flags before it.
+    pub(super) landed: Option<StepEvents>,
+    /// A step started a fall or its far latch (`0x6eb311`).
+    pub(super) fell: bool,
+}
+
+/// The unit's side of the player's move.
+pub(super) struct PlayerUnit<'a> {
+    pub(super) asked: &'a mut Asked,
+    pub(super) deadline: &'a mut u32,
+    pub(super) decks: &'a [Deck],
+}
+
+impl PlayerUnit<'_> {
+    fn deck(&self, guid: u64) -> Option<&Deck> {
+        self.decks.iter().find(|d| d.guid == guid)
+    }
+}
+
+impl Unit for PlayerUnit<'_> {
+    /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's box
+    /// (`0x74b5e0`); a facet of a transport boards it, any other leaves (`0x6f0c70`), the
+    /// position carried between the two frames.
+    fn set_transport(&mut self, b: &mut MoveBlock, id: u64) -> bool {
+        let target = if self.deck(id).is_some() { id } else { 0 };
+        if target == b.transport {
+            return false;
+        }
+        if target == 0 {
+            if let Some(d) = self.deck(b.transport) {
+                let world = transform(b.position, &d.matrix);
+                if d.world_box.is_some_and(|bx| inside(&bx, world)) {
+                    return false;
+                }
+            }
+        }
+        let world = match self.deck(b.transport) {
+            Some(d) => transform(b.position, &d.matrix),
+            None => b.position,
+        };
+        b.position = match self.deck(target) {
+            Some(d) => transform(world, &affine_inverse(&d.matrix)),
+            None => world,
+        };
+        b.transport = target;
+        b.boarded = target != 0;
+        b.update_anchors(false);
+        self.asked.transport = Some(target);
+        true
+    }
+
+    fn skip_time(&mut self, _: &MoveBlock, ms: u32) {
+        self.asked.skipped = self.asked.skipped.wrapping_add(ms);
+        *self.deadline = self.deadline.wrapping_add(ms);
+    }
+
+    fn heartbeat_deadline(&self) -> u32 {
+        *self.deadline
+    }
+
+    fn delay_heartbeat(&mut self, ms: u32) {
+        *self.deadline = self.deadline.wrapping_add(ms);
+    }
+
+    fn heartbeat(&mut self, b: &MoveBlock, time: u32) {
+        self.asked.heartbeat = Some(*b);
+        *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+    }
+
+    fn fall_reset(&mut self, _: &MoveBlock, _: u32) {
+        self.asked.fall_reset = true;
+    }
+
+    /// `0x6eb3b0`: the block's part; the input's own stop update needs nothing here, as the
+    /// verbs read the held keys again next frame.
+    fn pending_actions(&mut self, b: &mut MoveBlock) -> bool {
+        b.apply_pending().0 != 0
+    }
+
+    /// `0x6eb0b0` for the unit the client moves with no spline: a fall's end, a transport change
+    /// and a start of a fall are recorded for the stream and the animation.
+    fn step_events(&mut self, b: &MoveBlock, e: &StepEvents) {
+        if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
+            self.asked.landed = Some(*e);
+        }
+        if (b.flags & mf::FALLING != 0 && e.flags & mf::FALLING == 0)
+            || (b.flags & mf::FALLING_FAR != 0 && e.flags & mf::FALLING_FAR == 0)
+        {
+            self.asked.fell = true;
+        }
+    }
+}
+
+/// A block's world position in Bevy space.
+pub(super) fn world_of(b: &MoveBlock, decks: &[Deck]) -> Vec3 {
+    let p = b.position;
+    let w = match decks.iter().find(|d| d.guid == b.transport) {
+        Some(d) => transform(p, &d.matrix),
+        None => p,
+    };
+    wow_to_bevy([w.x, w.y, w.z])
+}
+
+/// Whether a point lies in a box, its faces included.
+fn inside(b: &Bounds, p: MVec3) -> bool {
+    p.x >= b.min.x
+        && p.x <= b.max.x
+        && p.y >= b.min.y
+        && p.y <= b.max.y
+        && p.z >= b.min.z
+        && p.z <= b.max.z
+}
+
+impl Driven {
+    /// The body's world position in Bevy space.
+    pub(super) fn world_pos(&self, decks: &[Deck]) -> Vec3 {
+        world_of(&self.block, decks)
+    }
+
+    /// The facing in world space: the block's plus its transport's.
+    pub(super) fn world_facing(&self, decks: &[Deck]) -> f32 {
+        let deck = decks
+            .iter()
+            .find(|d| d.guid == self.block.transport)
+            .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
+        self.block.facing + deck
+    }
+
+    /// Puts the body where something other than the move put it: a server's pose or a snap.
+    /// The anchors move with it.
+    pub(super) fn relocate(&mut self, pos: Vec3, facing: f32, transport: u64, decks: &[Deck]) {
+        self.block.transport = transport;
+        self.block.boarded = transport != 0;
+        let [x, y, z] = bevy_to_wow(pos);
+        let mut p = MVec3::new(x, y, z);
+        let mut deck_facing = 0.0;
+        if let Some(d) = decks.iter().find(|d| d.guid == self.block.transport) {
+            p = transform(p, &affine_inverse(&d.matrix));
+            deck_facing = d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
+        }
+        self.block.position = p;
+        self.block.facing = benilla_movement::verbs::normalize_angle(facing - deck_facing);
+        self.block.update_anchors(false);
+        self.lists = FacetLists::default();
+    }
+
+    /// The deck's facing under the body, 0 off one.
+    pub(super) fn deck_facing(&self, decks: &[Deck]) -> f32 {
+        decks
+            .iter()
+            .find(|d| d.guid == self.block.transport)
+            .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]))
+    }
+
+    /// The server's speeds into the block, each through its change (`0x98a0b0` and siblings).
+    pub(super) fn set_speeds(&mut self, s: &benilla_protocol::MoveSpeeds) {
+        let b = &mut self.block;
+        b.change_speed(Speed::Walk, s.walk);
+        b.change_speed(Speed::Run, s.run);
+        b.change_speed(Speed::RunBack, s.run_back);
+        b.change_speed(Speed::Swim, s.swim);
+        b.change_speed(Speed::SwimBack, s.swim_back);
+        b.change_speed(Speed::Flight, s.flight);
+        b.change_speed(Speed::FlightBack, s.flight_back);
+        if s.turn_rate > 0.0 {
+            b.turn_rate = s.turn_rate;
+        }
+        if s.pitch_rate > 0.0 {
+            b.pitch_rate = s.pitch_rate;
+        }
+    }
+
+    /// Runs the frame's update to `now_ms` over `world`, unless this is the first frame, which
+    /// only starts the clock.
+    pub(super) fn update(
+        &mut self,
+        now_ms: u32,
+        world: &mut dyn FacetSource,
+        mover: Mover,
+        decks: &[Deck],
+        asked: &mut Asked,
+    ) -> Update {
+        let Some(last) = self.last_ms.replace(now_ms) else {
+            self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
+            return Update::default();
+        };
+        let transport = decks
+            .iter()
+            .find(|d| d.guid == self.block.transport)
+            .map(|d| d.matrix);
+        let Driven {
+            block,
+            lists,
+            deadline,
+            ..
+        } = self;
+        let mut unit = PlayerUnit {
+            asked,
+            deadline,
+            decks,
+        };
+        let mut r = Resolve {
+            block,
+            lists,
+            gather: Gather {
+                mover,
+                transport,
+                world,
+            },
+            unit: &mut unit,
+        };
+        r.update(now_ms, last)
+    }
+}
+
+/// What the frame's input and the server asked of the body, for the verbs.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Intent {
+    /// The net forward axis (+1 forward) and strafe axis (+1 right), zero when refused.
+    pub(super) fwd: i8,
+    pub(super) side: i8,
+    /// The keyboard turn, +1 left.
+    pub(super) turn: i8,
+    pub(super) walking: bool,
+    /// A facing the mouse or a server set this frame, world radians.
+    pub(super) facing: Option<f32>,
+    /// A pitch the mouse or a vehicle set this frame.
+    pub(super) pitch: Option<f32>,
+    pub(super) swim: bool,
+    pub(super) fly: bool,
+    /// The vertical channel, +1 up.
+    pub(super) vertical: i8,
+    /// A jump press that reached the jump verb (`0x9883f0`).
+    pub(super) jump: bool,
+    /// A server-owed jump (`Jump(force = 0)`), which skips the hover refusal.
+    pub(super) wire_jump: bool,
+    /// A knockback's launch: ground direction, xy speed, vertical speed downward positive.
+    pub(super) knock: Option<(MVec2, f32, f32)>,
+    pub(super) rooted: bool,
+    pub(super) water_walking: bool,
+    pub(super) feather_fall: bool,
+    pub(super) hover: bool,
+    pub(super) levitating: bool,
+    pub(super) can_fly: bool,
+}
+
+impl Driven {
+    /// Turns the frame's intent into the block's verbs, each on its edge as the input layer
+    /// issues it (the starts and stops from `0x988a20` on). Whether a jump started.
+    pub(super) fn verbs(&mut self, i: &Intent, decks: &[Deck]) -> bool {
+        let deck_facing = self.deck_facing(decks);
+        let b = &mut self.block;
+        // The granted modes, as the server's merges write them into the flags.
+        let modes = [
+            (mf::WATER_WALKING, i.water_walking),
+            (mf::HOVER, i.hover),
+            (mf::DISABLE_GRAVITY, i.levitating),
+            (mf::CAN_FLY, i.can_fly),
+        ];
+        for (bit, on) in modes {
+            if on {
+                b.flags |= bit;
+            } else {
+                b.flags &= !bit;
+            }
+        }
+        if i.feather_fall != (b.flags & mf::SAFE_FALL != 0) {
+            b.feather_fall(i.feather_fall);
+        }
+        let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
+        if i.rooted && !rooted {
+            b.try_root();
+        } else if !i.rooted && rooted {
+            b.un_root(false);
+        }
+        if i.walking != (b.flags & mf::WALKING != 0) {
+            b.set_run_mode(!i.walking);
+        }
+        if let Some(f) = i.facing {
+            b.set_facing(f, deck_facing);
+        }
+        if let Some(p) = i.pitch {
+            b.set_pitch(p);
+        }
+        // The medium before the moves, as the swim decision runs ahead of the input drain.
+        if i.swim && b.flags & mf::SWIMMING == 0 {
+            b.start_swim();
+        } else if !i.swim && b.flags & mf::SWIMMING != 0 {
+            b.stop_swim();
+        }
+        if i.fly && b.flags & mf::FLYING == 0 {
+            b.start_flight();
+        } else if !i.fly && b.flags & mf::FLYING != 0 {
+            b.stop_flying();
+        }
+        let last = self.input;
+        if i.fwd != last.fwd {
+            if i.fwd == 0 {
+                b.stop_move();
+            } else {
+                b.start_move(i.fwd > 0, false);
+            }
+        }
+        if i.side != last.side {
+            if i.side == 0 {
+                b.stop_strafe();
+            } else {
+                b.start_strafe(i.side < 0);
+            }
+        }
+        if i.turn != last.turn {
+            if i.turn == 0 {
+                b.stop_turn();
+            } else {
+                b.start_turn(i.turn > 0);
+            }
+        }
+        let vertical =
+            i8::from(b.flags & mf::ASCENDING != 0) - i8::from(b.flags & mf::DESCENDING != 0);
+        if i.vertical != vertical {
+            if i.vertical == 0 {
+                b.stop_vertical();
+            } else {
+                b.start_vertical(i.vertical > 0);
+            }
+        }
+        let mut jumped = false;
+        if i.jump || i.wire_jump {
+            jumped = b.start_jump(!i.wire_jump);
+        }
+        if let Some((dir, xy, vz)) = i.knock {
+            b.launch(dir, xy, vz);
+        }
+        self.input = VerbInput {
+            fwd: i.fwd.signum(),
+            side: i.side.signum(),
+            turn: i.turn.signum(),
+            walking: i.walking,
+        };
+        jumped
+    }
+}

@@ -100,6 +100,8 @@ struct ModelRow {
     footprint_width: f32,
     /// `collisionHeight` (field 15), raw model units.
     collision_height: f32,
+    /// `CollisionWidth` (field 14), raw model units.
+    collision_width: f32,
     /// `FoleyMaterialID` (field 10): the reference reads `[unit+0xb3c]+0x28`, field 10 of 16.
     foley_material: u32,
     /// `FootstepShakeSize`/`DeathThudShakeSize` (fields 11/12), `CameraShakes.dbc` ids; 0 = none.
@@ -266,6 +268,13 @@ impl CreatureCatalog {
     pub fn collision_height(&self, display_id: u32) -> Option<f32> {
         let row = self.display.get(&display_id)?;
         Some(self.models.get(&row.model_id)?.collision_height)
+    }
+
+    /// A display's `CreatureModelData.CollisionWidth`, pre-scale: the movement box's width,
+    /// half of which times the scale is its radius (`0x6e95af`).
+    pub fn collision_width(&self, display_id: u32) -> Option<f32> {
+        let row = self.display.get(&display_id)?;
+        Some(self.models.get(&row.model_id)?.collision_width)
     }
 
     /// A display's missile hit sphere inputs, `CreatureModelData` fields 15 and 25-27.
@@ -508,6 +517,7 @@ pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
                         footprint_length: f32_at(r, 7).unwrap_or(0.0),
                         footprint_width: f32_at(r, 8).unwrap_or(0.0),
                         collision_height: f32_at(r, 15).unwrap_or(0.0),
+                        collision_width: f32_at(r, 14).unwrap_or(0.0),
                         foley_material: u32_at(r, 10).unwrap_or(0),
                         footstep_shake: u32_at(r, 11).unwrap_or(0),
                         death_thud_shake: u32_at(r, 12).unwrap_or(0),
@@ -794,6 +804,7 @@ mod tests {
             footprint_length: 0.0,
             footprint_width: 0.0,
             collision_height: 0.0,
+            collision_width: 0.0,
             foley_material: 0,
             footstep_shake: 0,
             death_thud_shake: 0,

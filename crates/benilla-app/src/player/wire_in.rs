@@ -13,11 +13,9 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
 use crate::creature_anim::{move_flags, wrap_pi};
 use crate::net::{
-    ClientCommand, ClientControlMessage, Embodied, Guid, KnockBackMessage, MoveModeMessage,
-    NetCommands, SelfCreateMover, SelfMoveMessage, SpeedChangeMessage, TeleportMessage,
-    WorldportMessage,
+    ClientCommand, ClientControlMessage, KnockBackMessage, MoveModeMessage, NetCommands,
+    SelfCreateMover, SelfMoveMessage, SpeedChangeMessage, TeleportMessage, WorldportMessage,
 };
-use crate::transport::Transport;
 use benilla_world::world_map::CurrentMap;
 
 use super::camera::FlyCam;
@@ -106,10 +104,7 @@ pub(super) fn apply_server_moves(
     control_msgs: &mut MessageReader<ClientControlMessage>,
     self_creates: &mut MessageReader<SelfCreateMover>,
     self_guid: Option<u64>,
-    transports: &Query<
-        (&Transform, &Guid, Option<&avian3d::prelude::ColliderAabb>),
-        (With<Transport>, Without<Embodied>, Without<FlyCam>),
-    >,
+    transports: &super::TransportQuery,
     self_pose: Option<(Vec3, f32)>,
     driven: Option<(u64, MoveFlags)>,
 ) -> Vec<movement_net::OwedAck> {
@@ -178,7 +173,7 @@ pub(super) fn apply_server_moves(
             // packet, which the server reads as a deboard mid-ocean.
             let ride = player.ride.as_mut().expect("riding checked above");
             ride.local_pos = wow_to_bevy(w.position);
-            if let Ok((boat, _, _)) = transports.get(ride.entity) {
+            if let Ok((boat, ..)) = transports.get(ride.entity) {
                 let boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
                 ride.boat_yaw = boat_yaw;
                 player.pos = boat.translation + boat.rotation * ride.local_pos;
@@ -243,11 +238,31 @@ pub(super) fn apply_server_moves(
             .ride
             .as_ref()
             .and_then(|r| transports.get(r.entity).ok())
-            .map(|(boat, _, _)| *boat);
-        match (deck, boat) {
-            (Some((_, local, local_yaw)), Some(boat)) => {
+            .map(|(boat, ..)| *boat);
+        // A tail naming a transport we are not on boards it (`0x6ecfba` in `0x6ecf80`).
+        let board = t
+            .transport
+            .filter(|_| deck.is_none())
+            .and_then(|(guid, local, yaw)| {
+                transports
+                    .iter()
+                    .find(|(_, g, ..)| g.0 == guid)
+                    .map(|(boat, _, _, entity)| (*boat, entity, guid, local, yaw))
+            });
+        match (deck, boat, board) {
+            (Some((_, local, local_yaw)), Some(boat), _) => {
                 reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
                 info!("teleport: kept aboard at deck-local {local:?}");
+            }
+            (_, _, Some((boat, entity, guid, local, local_yaw))) => {
+                player.ride = Some(super::state::PlayerRide {
+                    entity,
+                    guid,
+                    local_pos: Vec3::ZERO,
+                    boat_yaw: 0.0,
+                });
+                reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
+                info!("teleport: boarded {guid:#x} at deck-local {local:?}");
             }
             _ => snap_near_teleport(player, &mut cam.yaw, t, time.elapsed_secs()),
         }
@@ -541,10 +556,7 @@ fn apply_self_move(
     player: &mut Player,
     cam: &mut FlyCam,
     time: &Time,
-    transports: &Query<
-        (&Transform, &Guid, Option<&avian3d::prelude::ColliderAabb>),
-        (With<Transport>, Without<Embodied>, Without<FlyCam>),
-    >,
+    transports: &super::TransportQuery,
 ) {
     let was_falling = player.move_flags.intersects(move_flags::FALLING);
     player.move_flags = merge_server_flags(player.move_flags, m.flags);
@@ -575,7 +587,7 @@ fn apply_self_move(
     // pose: at a cross-map seam our boat is still frozen on the source continent while `position`
     // is on the destination, so the subtraction would fling us thousands of yards.
     if let Some(ride) = player.ride.as_mut() {
-        if let Ok((boat, _, _)) = transports.get(ride.entity) {
+        if let Ok((boat, ..)) = transports.get(ride.entity) {
             match m.transport.filter(|t| t.guid == ride.guid) {
                 Some(t) => {
                     ride.local_pos = wow_to_bevy([t.pos.x, t.pos.y, t.pos.z]);
@@ -1002,6 +1014,7 @@ mod teleport_tests {
 mod handover_tests {
     use super::*;
     use crate::creature_anim::move_flags;
+    use crate::net::{Embodied, Guid};
     use crate::net::{GuidIndex, UnitMoveModes};
     use benilla_protocol::SpeedKind;
     use crossbeam_channel::Receiver;
@@ -1042,10 +1055,7 @@ mod handover_tests {
             MessageReader<ClientControlMessage>,
             MessageReader<SelfCreateMover>,
         ),
-        transports: Query<
-            (&Transform, &Guid, Option<&avian3d::prelude::ColliderAabb>),
-            (With<Transport>, Without<Embodied>, Without<FlyCam>),
-        >,
+        transports: crate::player::TransportQuery,
         body: Query<(&Transform, &Guid, Option<&UnitMoveModes>), With<Embodied>>,
         mut out: ResMut<Returned>,
         mut cam: ResMut<TestCam>,
