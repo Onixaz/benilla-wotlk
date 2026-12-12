@@ -1411,8 +1411,8 @@ impl Plugin for CreatureAnimPlugin {
                 classify_breath.in_set(UnitPreAnimate),
                 (
                     // The ranged prop's clip off the keys: the bow bends on `$BWP` (`0x756631`), ahead
-                    // of the ammo's attach (`0x756675`); a gun's BowRelease (161) blast plays on
-                    // `$BWR` (`0x732f28`), ahead of the release latch and the un-nock.
+                    // of the ammo's attach (`0x756675`); `$BWR` relaxes a bow (`0x732ebf`) or plays a
+                    // gun's BowRelease (161) blast (`0x732f28`), ahead of the latch and the un-nock.
                     crate::ranged_flex::flex_ranged_props,
                     // `crate::entities`' release latch runs here (`0x715a50` at `0x732f49`).
                     drive_nock_latch,

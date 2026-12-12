@@ -4,8 +4,9 @@
 //!
 //! Launch is release-keyed: a GO whose cast kit plays a body animation parks its projectiles on the
 //! caster ([`PendingMissiles`]) until the animation's `$CSL`/`$CSR`/`$CST` (casting hand) or `$BWR`
-//! (ranged) event latches where it fired ([`ReleaseLatches`]) and the caster's next display update
-//! launches them from there (`0x734390`). A GO with no cast-kit animation launches at
+//! (ranged) event latches where it fired, or `$BWR` its bow's HandArrow or rifle's Bullet
+//! attachment ([`ReleaseLatches`]), and the caster's next display update launches them from there
+//! (`0x734390`). A GO with no cast-kit animation launches at
 //! once, and a queue whose event never fires launches when the one-shot ends, both from the `$CSL`
 //! → `$CSR` → `$CST` → base cascade.
 //!
@@ -58,8 +59,7 @@
 //! A miss ends by its outcome ([`disposition`]): it flies past and fades, sticks in the shield,
 //! bursts, glances off at half speed or flies back at the caster.
 //!
-//! Not built: `$BWR` launches from its event marker, where the reference first tries the ranged
-//! weapon's HandArrow/Bullet attachment (`0x23`/`0x24`); homing aims at the attachment point, not
+//! Not built: homing aims at the attachment point, not
 //! the ray-sphere intercept, the same body point in practice; and a ground aim on a moving
 //! transport stays where it was, as the GO's dest is read in world space.
 
@@ -532,8 +532,8 @@ struct QueuedGo {
 
 /// Every caster's queue of projectiles awaiting release, the reference's unit `+0xac` list of
 /// missile nodes, filled by the spawner and drained in the unit's display update; a caster that
-/// streams out drops its queue. It is also a gate: the `$BWR` handler tests the list head and only
-/// when a projectile waits re-animates the ranged prop.
+/// streams out drops its queue. It is also a gate: every release key's handler tests the list head
+/// and only when a projectile waits latches its release, and `$BWR` re-animates the ranged prop.
 #[derive(Resource, Default)]
 pub(crate) struct PendingMissiles(EntityHashMap<Vec<QueuedGo>>);
 
@@ -1986,9 +1986,11 @@ pub(super) fn spawn_missiles(
     }
 }
 
-/// A release key's handler latches where it fired on its caster (`0x715a50`): `$CSL`/`$CSR`/`$CST`
-/// only while a projectile waits (`0x732df1`, latched at `0x732e00`), `$BWR` always (`0x732f49`).
-/// Nothing launches here; the caster's next display update does ([`release_missiles`]).
+/// A release key's handler latches its caster's release point (`0x715a50`) only while a projectile
+/// waits: `$CSL`/`$CSR`/`$CST` test the list head at `0x732df1` and latch where they fired
+/// (`0x732e00`); `$BWR` tests it at `0x732e4f` and latches its bow or rifle attachment, else where
+/// it fired ([`crate::ranged_flex::ranged_release`], `0x732f49`). Nothing launches here; the
+/// caster's next display update does ([`release_missiles`]).
 pub(super) fn latch_release_keys(
     mut anim_events: MessageReader<AnimSoundEvent>,
     pending: Res<PendingMissiles>,
@@ -2001,12 +2003,23 @@ pub(super) fn latch_release_keys(
         if !RELEASE_IDENTS.contains(&ev.ident) {
             continue;
         }
-        if ev.ident != *b"$BWR" && !pending.releasing(ev.entity) {
+        if !pending.releasing(ev.entity) {
             continue;
         }
-        let pos = ev
-            .pos
-            .or_else(|| launch_world_pos(ev.entity, Some(ev.ident), &units, &joints));
+        let ranged = (ev.ident == *b"$BWR")
+            .then(|| {
+                let bones = units.get(ev.entity).ok().and_then(|(_, b, _)| b);
+                crate::ranged_flex::ranged_release(ev.anim_id, bones)
+            })
+            .flatten();
+        let pos = match ranged {
+            Some((attachment, _)) => {
+                attach_world_pos_offset(ev.entity, [attachment], Vec3::ZERO, &units, &joints)
+            }
+            None => ev
+                .pos
+                .or_else(|| launch_world_pos(ev.entity, Some(ev.ident), &units, &joints)),
+        };
         let Some(pos) = pos else {
             continue;
         };
@@ -3225,44 +3238,87 @@ mod tests {
         assert!(app.world().resource::<ReleaseLatches>().0.is_empty());
     }
 
-    /// A casting hand's key latches only while a projectile waits (`0x732df1`); `$BWR` latches
-    /// always (`0x732f49`), and a queue made before the next display update launches from it.
+    /// No release key latches without a queue: `$CSL` tests the list head at `0x732df1`, `$BWR` at
+    /// `0x732e4f` (its `je 0x732f4e` skips the latch), so a queue made after either stays parked.
     #[test]
-    fn a_bow_release_latches_without_a_queue_and_a_hand_key_does_not() {
+    fn no_release_key_latches_without_a_queue() {
         let mut app = app();
         let caster = caster(&mut app, Vec3::new(0.0, 1.5, 0.0));
         let target = app
             .world_mut()
             .spawn(GlobalTransform::from_xyz(24.0, 1.5, 0.0))
             .id();
-        let key = |ident: [u8; 4], at: Vec3| AnimSoundEvent {
-            entity: caster,
-            ident,
-            data: 0,
-            anim_id: 0,
-            pos: Some(at),
-        };
-        app.world_mut()
-            .write_message(key(*b"$CSL", Vec3::new(9.0, 9.0, 9.0)));
-        step(&mut app, 0.016);
-        assert!(app.world().resource::<ReleaseLatches>().0.is_empty());
-        let bow = Vec3::new(0.5, 1.4, 0.1);
-        app.world_mut().write_message(key(*b"$BWR", bow));
-        step(&mut app, 0.016);
-        assert_eq!(
-            app.world().resource::<ReleaseLatches>().0.get(&caster),
-            Some(&bow)
-        );
+        for ident in [*b"$CSL", *b"$BWR"] {
+            app.world_mut().write_message(AnimSoundEvent {
+                entity: caster,
+                ident,
+                data: 0,
+                anim_id: 46,
+                pos: Some(Vec3::new(9.0, 9.0, 9.0)),
+            });
+            step(&mut app, 0.016);
+            assert!(
+                app.world().resource::<ReleaseLatches>().0.is_empty(),
+                "{} latched with no queue",
+                String::from_utf8_lossy(&ident)
+            );
+        }
         app.world_mut().write_message(go(caster, target, true));
         step(&mut app, 0.016);
-        let launched = missiles(&mut app);
-        assert_eq!(launched.len(), 1);
-        assert_eq!(launched[0].1, bow, "the queue leaves from the bow's latch");
-        // With no queue the latch still clears in the display update (`0x734466`).
-        app.world_mut().write_message(key(*b"$BWR", bow));
         step(&mut app, 0.016);
-        step(&mut app, 0.016);
-        assert!(app.world().resource::<ReleaseLatches>().0.is_empty());
+        assert!(missiles(&mut app).is_empty(), "the queue waits for its key");
+    }
+
+    /// With a queue, `$BWR` latches a bow clip's HandArrow (`0x732e89`), a rifle clip's Bullet
+    /// (`0x732ef3`), and only otherwise where the key fired (`0x732f2f`).
+    #[test]
+    fn a_bow_release_latches_its_hand_arrow_and_a_rifle_release_its_bullet() {
+        let (arrow, bullet, marker) = (
+            Vec3::new(0.4, 1.6, 0.2),
+            Vec3::new(0.7, 1.3, -0.1),
+            Vec3::new(9.0, 9.0, 9.0),
+        );
+        for (anim_id, want) in [(46u16, arrow), (49, bullet), (0, marker)] {
+            let mut app = app();
+            let caster = app
+                .world_mut()
+                .spawn((
+                    GlobalTransform::default(),
+                    BoneAttach {
+                        points: HashMap::from([
+                            (crate::entities::attach_id::HAND_ARROW, (1u16, Vec3::ZERO)),
+                            (crate::entities::attach_id::BULLET, (2u16, Vec3::ZERO)),
+                        ]),
+                        markers: HashMap::new(),
+                    },
+                ))
+                .id();
+            let pose = benilla_world::testing::test_rig_pose(caster, &[Vec3::ZERO, arrow, bullet]);
+            app.world_mut().entity_mut(caster).insert(pose);
+            let target = app
+                .world_mut()
+                .spawn(GlobalTransform::from_xyz(24.0, 1.5, 0.0))
+                .id();
+            app.world_mut().write_message(go(caster, target, true));
+            step(&mut app, 0.016);
+            app.world_mut().write_message(AnimSoundEvent {
+                entity: caster,
+                ident: *b"$BWR",
+                data: 0,
+                anim_id,
+                pos: Some(marker),
+            });
+            step(&mut app, 0.016);
+            assert_eq!(
+                app.world().resource::<ReleaseLatches>().0.get(&caster),
+                Some(&want),
+                "anim {anim_id}"
+            );
+            step(&mut app, 0.016);
+            let launched = missiles(&mut app);
+            assert_eq!(launched.len(), 1, "anim {anim_id}");
+            assert_eq!(launched[0].1, want, "anim {anim_id} leaves from its latch");
+        }
     }
 
     #[test]

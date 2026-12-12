@@ -888,8 +888,8 @@ impl Plugin for EntitiesPlugin {
                 .chain()
                 .in_set(EntityVisualsSet),
         )
-        // The release keys' latches, in the scene walk's key handlers: `$BWR` arms the prop,
-        // latches its position, then un-nocks (`0x732f28`, `0x732f49`, `0x732f66`).
+        // The release keys' latches, in the scene walk's key handlers: with a queue `$BWR` arms the
+        // prop and latches its release point, then un-nocks (`0x732f28`, `0x732f49`, `0x732f66`).
         .add_systems(
             Update,
             latch_release_keys

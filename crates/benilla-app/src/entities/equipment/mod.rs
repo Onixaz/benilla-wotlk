@@ -78,6 +78,8 @@ pub(crate) mod attach_id {
     /// the `$BWP` handler). The 0x18/0x19 the item-model loader takes pick a model directory, not
     /// an attach.
     pub(crate) const HAND_ARROW: u16 = 0x23;
+    /// Bullet, where a rifle-family `$BWR` latches its release (`0x732ede`).
+    pub(crate) const BULLET: u16 = 0x24;
     /// The worn quiver's attachment, the stowed mainhand two-hander's point.
     pub(crate) const QUIVER: u16 = 26;
 }

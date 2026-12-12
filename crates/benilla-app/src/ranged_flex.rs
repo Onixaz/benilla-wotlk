@@ -6,9 +6,10 @@
 //! - `$BWP` (LoadBow 105 at 0.434 s, LoadRifle 106 at 0.433 s): if the prop owns 160 BowPull (a
 //!   presence test it bails on), play it at a rate that fits its length into the body clip's
 //!   remaining time.
-//! - `$BWR` (AttackBow 46 at 0.033 s, AttackRifle 49 at 0.000 s) forks on the body clip's family: a
-//!   bow clip (46, 105, 109) arms 0 Stand, the drawn limbs relaxing; a rifle clip (49, 106, 110,
-//!   guns and crossbows) arms 161 BowRelease (`push 0xa1`).
+//! - `$BWR` (AttackBow 46 at 0.033 s, AttackRifle 49 at 0.000 s) forks on the body clip's family
+//!   ([`ranged_release`]): a bow clip (46, 105, 109) on a body with HandArrow arms 0 Stand, the
+//!   drawn limbs relaxing; a rifle clip (49, 106, 110, guns and crossbows) on a body with Bullet
+//!   arms 161 BowRelease (`push 0xa1`).
 //!
 //! The rifle arm is the gun's muzzle blast. A firearm M2 authors only Stand and BowRelease:
 //! `Firearm_2H_Rifle_A_01.m2`'s seven emitters hold a flat rate in every sequence and key only
@@ -44,6 +45,25 @@ const BOW_FAMILY: [u16; 3] = [46, 105, 109]; // AttackBow · LoadBow · HoldBow
 /// The body clips of a rifle shooter (guns and crossbows).
 const RIFLE_FAMILY: [u16; 3] = [49, 106, 110]; // AttackRifle · LoadRifle · HoldRifle
 
+/// The `$BWR` fork on the body with a projectile queued: a bow clip (`0x71da60` at `0x732e63`) on a
+/// body with HandArrow (`0x732e74`), else a rifle clip (`0x71daa0` at `0x732ecd`) on one with
+/// Bullet (`0x732ede`), gives the attachment the release latches and the prop clip it arms; neither
+/// latches the key's own position and arms no prop (`0x732f2f`).
+pub(crate) fn ranged_release(
+    anim_id: u16,
+    bones: Option<&crate::entities::BoneAttach>,
+) -> Option<(u16, u16)> {
+    use crate::entities::attach_id::{BULLET, HAND_ARROW};
+    let has = |id: u16| bones.is_some_and(|b| b.points.contains_key(&id));
+    if BOW_FAMILY.contains(&anim_id) && has(HAND_ARROW) {
+        Some((HAND_ARROW, STAND))
+    } else if RIFLE_FAMILY.contains(&anim_id) && has(BULLET) {
+        Some((BULLET, BOW_RELEASE))
+    } else {
+        None
+    }
+}
+
 /// The unit's equipped ranged weapon prop, benilla's unit `[+0xd24]`: on the prop root when the
 /// ranged display's model authors 160 or 161, absent for every other held item.
 #[derive(Component)]
@@ -64,6 +84,7 @@ pub(crate) fn flex_ranged_props(
     // Disjoint from `props_mut` by the filter: a unit is never its own ranged prop.
     wearers: Query<(&AnimationPlayer, &ModelAnimations), Without<RangedProp>>,
     mut props_mut: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
+    bones: Query<&crate::entities::BoneAttach>,
     // The `[+0xac]` gate, drained by `entities::missile::release_missiles` in the next display
     // update (`0x7343f7`), so this read sees the queue the key launches.
     pending: Res<crate::entities::PendingMissiles>,
@@ -74,17 +95,7 @@ pub(crate) fn flex_ranged_props(
             // No projectile waiting, no prop block. Only `$BWR` is gated; the nock-latch clear and
             // the ammo detach sit outside the skip, so `drive_nock_latch` stays ungated.
             b"$BWR" if !pending.releasing(ev.entity) => None,
-            b"$BWR" => {
-                if BOW_FAMILY.contains(&ev.anim_id) {
-                    Some(STAND)
-                } else if RIFLE_FAMILY.contains(&ev.anim_id) {
-                    Some(BOW_RELEASE)
-                } else {
-                    // Neither family: the reference falls through past both arms and touches no
-                    // prop. No shipped character model keys `$BWR` outside 46/49.
-                    None
-                }
-            }
+            b"$BWR" => ranged_release(ev.anim_id, bones.get(ev.entity).ok()).map(|(_, clip)| clip),
             _ => continue,
         };
         let Some(want) = want else { continue };
@@ -302,6 +313,26 @@ mod tests {
         body_clip: Option<(AnimClip, f32)>,
         tag: &[u8; 4],
     ) -> Option<(AnimationNodeIndex, f32)> {
+        fire_on(prop_anims, body, body_clip, tag, shooter())
+    }
+
+    /// A body with both ranged attachments, HandArrow and Bullet.
+    fn shooter() -> crate::entities::BoneAttach {
+        use crate::entities::attach_id::{BULLET, HAND_ARROW};
+        crate::entities::BoneAttach {
+            points: [(HAND_ARROW, (0, Vec3::ZERO)), (BULLET, (0, Vec3::ZERO))].into(),
+            markers: Default::default(),
+        }
+    }
+
+    /// [`fire`] on a wearer with `bones`.
+    fn fire_on(
+        prop_anims: ModelAnimations,
+        body: u16,
+        body_clip: Option<(AnimClip, f32)>,
+        tag: &[u8; 4],
+        bones: crate::entities::BoneAttach,
+    ) -> Option<(AnimationNodeIndex, f32)> {
         let mut app = App::new();
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
@@ -315,7 +346,10 @@ mod tests {
             }
             None => anims(Vec::new()),
         };
-        let wearer = app.world_mut().spawn((wearer_player, wearer_anims)).id();
+        let wearer = app
+            .world_mut()
+            .spawn((wearer_player, wearer_anims, bones))
+            .id();
         let prop = app
             .world_mut()
             .spawn((
@@ -371,6 +405,21 @@ mod tests {
         );
     }
 
+    /// A bow clip arms only on a body with HandArrow (`0x732e74`), a rifle clip only on one with
+    /// Bullet (`0x732ede`); a bow body without HandArrow fails the rifle test too (`0x732ecd`).
+    #[test]
+    fn bwr_arms_the_prop_only_on_a_body_with_its_attachment() {
+        use crate::entities::attach_id::{BULLET, HAND_ARROW};
+        let only = |id: u16| crate::entities::BoneAttach {
+            points: [(id, (0, Vec3::ZERO))].into(),
+            markers: Default::default(),
+        };
+        assert_eq!(fire_on(bow(), 46, None, b"$BWR", only(BULLET)), None);
+        assert_eq!(fire_on(gun(), 49, None, b"$BWR", only(HAND_ARROW)), None);
+        assert!(fire_on(bow(), 46, None, b"$BWR", only(HAND_ARROW)).is_some());
+        assert!(fire_on(gun(), 49, None, b"$BWR", only(BULLET)).is_some());
+    }
+
     /// No projectile queued, no arm: the same key and rifle body clip, with and without a queued
     /// shot.
     #[test]
@@ -379,7 +428,7 @@ mod tests {
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
         app.add_systems(Update, flex_ranged_props);
-        let wearer = app.world_mut().spawn(anims(Vec::new())).id();
+        let wearer = app.world_mut().spawn((anims(Vec::new()), shooter())).id();
         let prop = app
             .world_mut()
             .spawn((
