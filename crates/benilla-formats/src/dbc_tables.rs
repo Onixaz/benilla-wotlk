@@ -186,6 +186,7 @@ tables! {
         "Resistances" => spells::resistances_schema(),
         "ScalingStatDistribution" => scaling_stats::distribution_schema(),
         "ScalingStatValues" => scaling_stats::values_schema(),
+        "ScreenEffect" => screen_effect::screen_effect_schema(),
         "ServerMessages" => server_messages::schema(&LAYOUTS.server_messages),
         "SkillCostsData" => skill_lines::skill_costs_data_schema(),
         "SkillLine" => skill_lines::skill_line_schema(),

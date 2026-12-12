@@ -201,7 +201,7 @@ impl UnitAuras {
     }
 
     /// Live auras by ascending slot.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &UnitAura> + '_ {
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &UnitAura> + '_ {
         self.by_slot.values()
     }
     /// Live auras in display order, the order `UnitAura`'s index counts (`0x72c9b0`).
