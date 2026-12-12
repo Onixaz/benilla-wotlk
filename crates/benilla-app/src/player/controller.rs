@@ -877,7 +877,6 @@ fn control_body(
         p.modes.pending_root = bf & benilla_movement::flags::PENDING_ROOT != 0;
         let falling = bf & benilla_movement::flags::FALLING != 0;
         p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
-        p.fall_far = bf & benilla_movement::flags::FALLING_FAR != 0;
         p.jump_zspeed = -b.fall_velocity;
         p.vel_y = if falling {
             -(benilla_movement::fall::fall_speed(&b) as f32)

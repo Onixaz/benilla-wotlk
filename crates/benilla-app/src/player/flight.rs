@@ -70,8 +70,6 @@ pub(super) fn take_off(player: &mut Player, now: f32) -> bool {
     player.flying = true;
     player.swimming = false;
     player.airborne_since = None;
-    player.fall_far = false;
-    player.knock_arc = false;
     player.vel_y = 0.0;
     player.flight_since = now;
     true
@@ -152,10 +150,9 @@ mod tests {
         p.modes.rooted = false;
         p.swimming = true;
         p.airborne_since = Some(0.5);
-        p.fall_far = true;
         p.vel_y = -9.0;
         assert!(take_off(&mut p, 1.0));
-        assert!(p.flying && !p.swimming && !p.fall_far);
+        assert!(p.flying && !p.swimming);
         assert_eq!(p.airborne_since, None, "no FALL_LAND owed");
         assert_eq!((p.vel_y, p.flight_since), (0.0, 1.0));
     }

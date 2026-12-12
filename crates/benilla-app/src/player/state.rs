@@ -358,39 +358,12 @@ pub(crate) struct Player {
     /// When the current airborne phase began (`Time::elapsed_secs`): the wire `fall_time`, and the
     /// take-off and landing edges that emit `MSG_MOVE_JUMP` and `MSG_MOVE_FALL_LAND`.
     pub(super) airborne_since: Option<f32>,
-    /// At rest wedged between steep faces: standing while a close down-probe still finds support,
-    /// until real ground, a jump or walking off into open air.
-    pub(super) wedged: bool,
-    /// Consecutive stalled airborne frames (see the stall ratio).
-    pub(super) wedge_still: u8,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
     /// The arc's take-off vertical speed (yd/s, WoW +Z up), the client's fall-start argument
     /// (`+0xb8`) and the jump tail's `zspeed`: the jump speed for a jump, exactly 0 for a step-off.
     pub(super) jump_zspeed: f32,
-    /// The launch vertical speed, recorded before this frame's gravity: [`Self::jump_zspeed`] is
-    /// seeded from this, since `vel_y` is already a step down the arc when [`super::arc`] runs.
-    pub(super) launch_vz: f32,
-    /// Whether the arc's direction nibble (`[movement+0x44] & 0xf`) is set: air control opens only
-    /// while it is clear, so a knockback, which plants FORWARD, never steers. Seeded at take-off,
-    /// set by the nudge, cleared when the arc ends.
-    pub(super) arc_dirs_set: bool,
-    /// This arc is a knockback's, so its planted FORWARD rides the wire the whole arc (the send
-    /// mask keeps bit 0).
-    pub(super) knock_arc: bool,
-    /// Airborne at the end of the last mover step: the mover's own record, since
-    /// [`Self::airborne_since`] is written by [`super::flags`], which runs after the mover.
-    pub(super) airborne_prev: bool,
-    /// The direction bits the current arc launched with: mid-air they are the actual motion, so the
-    /// live flags read them instead of the keys; re-seeded by the air nudge, stale while grounded.
-    pub(super) airborne_dirs: MoveFlags,
-    /// Launch height (Bevy Y), the client's fall-start z snapshot (`+0x84`): the FALLING_FAR
-    /// distance leg measures descent below it.
-    pub(super) fall_start_y: f32,
-    /// `MOVEFLAG_FALLING_FAR` latched for this arc ; only
-    /// landing clears it, as the client's fall stop does.
-    pub(super) fall_far: bool,
     /// The facing (Bevy yaw, radians): the aim sent as orientation and the basis WASD move in.
     /// Right-drag and movement sync it to the camera, left-drag does not; the body is `model_yaw`.
     pub(super) face_yaw: f32,

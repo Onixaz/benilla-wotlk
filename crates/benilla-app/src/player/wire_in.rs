@@ -341,8 +341,6 @@ pub(super) fn apply_server_moves(
                 player.move_flags = MoveFlags::empty();
                 player.autorun = false;
                 player.airborne_since = None;
-                player.fall_far = false;
-                player.fall_start_y = pos.y;
                 player.ride = None;
                 // The modes are the unit's own: a possessed unit keeps the root it took while we
                 // only watched it (the Eye of Acherus is rooted before it is handed over).
@@ -485,7 +483,6 @@ pub(super) fn apply_server_moves(
             movement_net::park_mover(&net_cmds.0, player);
             player.airborne_since = None;
             player.vel_y = 0.0;
-            player.fall_far = false;
         }
         // A revoke ends a flight in progress before its ack (`0x6ef860` event 48, the flight stop
         // `0x98c240`), with no `CMSG_MOVE_SET_FLY` of its own.
@@ -678,23 +675,15 @@ fn apply_self_move(
             player.jump_zspeed = m.jump.map_or(0.0, |j| -j.zspeed);
             player.vel_y = vel_y;
             player.horiz_vel = wow_to_bevy([xy[0], xy[1], 0.0]);
-            // Where this arc launched, recovered from the pose it is at now: `z = z₀ + v₀t − ½gt²`.
-            player.fall_start_y =
-                player.pos.y - (player.jump_zspeed * t - 0.5 * crate::player::GRAVITY * t * t);
-            player.fall_far = player.move_flags.intersects(move_flags::FALLING_FAR);
-            player.airborne_dirs = player.move_flags & move_flags::ANY_MOVE;
         }
         (true, false) => {
             // Ended by the server (`Unit.cpp:10073` strips `FALLING|FALLING_FAR`), silently: the
             // packet moved us, so there is no fall height to report.
             player.airborne_since = None;
-            player.fall_far = false;
             player.vel_y = 0.0;
         }
         (false, false) => {}
     }
-    player.wedged = false;
-    player.wedge_still = 0;
 }
 
 /// On a `/logout` or a lost session, reset the whole resource to its boot state, so the next login
@@ -752,7 +741,6 @@ mod session_end_tests {
         p.pos = Vec3::new(10.0, 20.0, 30.0);
         p.owes_worldport_ack = true;
         p.airborne_since = Some(4.0);
-        p.wedged = true;
     }
 
     /// `/logout` roots us (`MiscHandler.cpp:329`) and the next login is never unrooted:
