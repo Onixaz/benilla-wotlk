@@ -324,6 +324,34 @@ pub(super) fn track_unit_interiors(
                     mid,
                     mid,
                 );
+                // Trace `room`: a unit's link when it changes, beside the feet's for comparison.
+                if benilla_assets::trace::enabled_for("room")
+                    && claim.as_ref().is_none_or(|c| c.room != room)
+                {
+                    let up = Vec3::Y * POSITION_PROBE_LIFT;
+                    let feet = room_cast(
+                        &wmos,
+                        &instances,
+                        &footprints,
+                        &streamer,
+                        &adt_tiles,
+                        pos + up,
+                        pos,
+                        pos,
+                    );
+                    let w = benilla_assets::coords::bevy_to_wow(pos);
+                    benilla_assets::trace::line(
+                        "room",
+                        &format!(
+                            "{entity} at=[{:.2},{:.2},{:.2}] h={:.3} mid={room:?} feet={feet:?}{}",
+                            w[0],
+                            w[1],
+                            w[2],
+                            body.height,
+                            if feet == room { "" } else { " DIFFERS" }
+                        ),
+                    );
+                }
                 (room, Vec::new())
             }
         };
