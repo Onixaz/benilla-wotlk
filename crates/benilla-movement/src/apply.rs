@@ -120,6 +120,18 @@ impl Resolve<'_, '_> {
     /// plotted and no hover ends it. A body 3 yd or more off its live spline is put back on it
     /// ([`MoveBlock::put_on_spline`]). Whether a fall ended.
     pub fn apply(&mut self, time: u32, ms: u32) -> bool {
+        if !self.unit.traces_applies() {
+            return self.apply_move(time, ms);
+        }
+        let before = *self.block;
+        self.unit.applying(&before);
+        let landed = self.apply_move(time, ms);
+        self.unit.applied(&before, time, ms, self.block);
+        landed
+    }
+
+    /// [`Self::apply`]'s move.
+    fn apply_move(&mut self, time: u32, ms: u32) -> bool {
         if !in_world(self.block.position, START_MARGIN) || ms == 0 {
             return false;
         }

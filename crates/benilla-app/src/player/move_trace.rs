@@ -4,6 +4,8 @@
 //! - `blk`: the movement block into and out of each frame's update ([`block`]), bit exact.
 //! - `mvf`: each frame of the move inside the update ([`frame`]), its block before and after in
 //!   full, as JSON.
+//! - `uap`: each move of a unit we watch ([`unit_apply`]), its block before and after in full and
+//!   its path or queued status, as JSON.
 //! - `swim`: a frame over liquid ([`swim`]): the depth against the two latch thresholds.
 //! - `liq`: the player's liquid claim when it changes ([`liquid_claim`]): which room's water answers.
 //! - `mvr`: a mover-claim packet ([`mover_claim`]), which decides whether the server accepts `snd`.
@@ -87,6 +89,69 @@ pub(super) fn frame(
             block_json(after),
         ),
     );
+}
+
+/// Whether `uap` lines are on.
+pub(crate) fn unit_applies_on() -> bool {
+    trace::enabled_for("uap")
+}
+
+/// One `uap` line per move of a watched unit (`0x6eac40`): its guid, time and ms, whether it was
+/// drawn, its block before and after, and `extra`, a JSON object of its path or queued status.
+pub(crate) fn unit_apply(
+    guid: u64,
+    time: u32,
+    ms: u32,
+    drawn: bool,
+    before: &benilla_movement::block::MoveBlock,
+    after: &benilla_movement::block::MoveBlock,
+    extra: &str,
+) {
+    trace::line(
+        "uap",
+        &format!(
+            "{{\"g\":\"{guid:#018x}\",\"t\":{time},\"ms\":{ms},\"drawn\":{},\"in\":{},\"out\":{},\"x\":{extra}}}",
+            u8::from(drawn),
+            block_json(before),
+            block_json(after),
+        ),
+    );
+}
+
+/// A path's fields as `uap` writes them.
+pub(crate) fn path_json(p: &benilla_movement::spline::Path) -> String {
+    let d = p.destination;
+    format!(
+        "{{\"flags\":{},\"start\":{},\"elapsed\":{},\"duration\":{},\"id\":{},\"dest\":[{}],\"dmod\":{},\"ndmod\":{},\"accel\":{},\"effect\":{},\"points\":{}}}",
+        p.flags,
+        p.start_ms,
+        p.elapsed_ms,
+        p.duration_ms,
+        p.id,
+        bits(&[d.x, d.y, d.z]),
+        bits(&[p.duration_mod]),
+        bits(&[p.next_duration_mod]),
+        bits(&[p.vertical_acceleration]),
+        p.effect_start_ms,
+        p.curve.points.len(),
+    )
+}
+
+/// A queued status's fields as `uap` writes them.
+pub(crate) fn status_json(s: Option<&benilla_movement::blend::Status>) -> String {
+    s.map_or("null".to_string(), |s| {
+        let p = s.position;
+        format!(
+            "{{\"time\":{},\"flags\":{},\"flags2\":{},\"pos\":[{}],\"facing\":{},\"pitch\":{},\"blends\":{}}}",
+            s.time,
+            s.flags,
+            s.flags2,
+            bits(&[p.x, p.y, p.z]),
+            bits(&[s.facing]),
+            bits(&[s.pitch]),
+            u8::from(s.blends),
+        )
+    })
 }
 
 fn bits(v: &[f32]) -> String {

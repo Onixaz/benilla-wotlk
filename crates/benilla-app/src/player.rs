@@ -49,6 +49,7 @@ mod input;
 // `pub(crate)` for its `LandHere` message, which the debug panel writes.
 pub(crate) mod land;
 mod move_trace;
+pub(crate) use move_trace::{path_json, status_json, unit_applies_on, unit_apply};
 mod movement_net;
 mod posture;
 // `pub(crate)`: a remote mover's dead-reckon (`crate::net::motion::remote`) steps through the same

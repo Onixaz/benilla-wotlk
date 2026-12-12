@@ -190,6 +190,9 @@ struct RelayUnit<'a> {
     taken: &'a mut Vec<RelayMove>,
     /// A fall that ended: its drop below the fall's highest point.
     landed: &'a mut Option<f64>,
+    /// The guid a `uap` trace writes, `None` untraced; and the status it noted before the move.
+    traced: Option<u64>,
+    noted: String,
 }
 
 impl Unit for RelayUnit<'_> {
@@ -233,6 +236,20 @@ impl Unit for RelayUnit<'_> {
             self.taken.push(p.mv);
         }
         true
+    }
+
+    fn traces_applies(&self) -> bool {
+        self.traced.is_some()
+    }
+
+    fn applying(&mut self, _: &MoveBlock) {
+        self.noted = crate::player::status_json(self.queued().as_ref());
+    }
+
+    fn applied(&mut self, before: &MoveBlock, time: u32, ms: u32, after: &MoveBlock) {
+        if let Some(g) = self.traced {
+            crate::player::unit_apply(g, time, ms, true, before, after, &self.noted);
+        }
     }
 }
 
@@ -436,6 +453,7 @@ fn move_body(
     now: u32,
     riding: bool,
     world: &mut dyn FacetSource,
+    traced: Option<u64>,
 ) -> (Vec<RelayMove>, Option<f64>) {
     let mut taken = Vec::new();
     let mut landed = None;
@@ -459,6 +477,8 @@ fn move_body(
             pending: &mut *pending,
             taken: &mut taken,
             landed: &mut landed,
+            traced,
+            noted: String::new(),
         };
         Resolve {
             block: &mut *block,
@@ -477,6 +497,8 @@ fn move_body(
         pending,
         taken: &mut taken,
         landed: &mut landed,
+        traced,
+        noted: String::new(),
     };
     if riding {
         unit.run_commands(block, now);
@@ -533,6 +555,7 @@ pub(in crate::net) fn move_remote_units(
     let dt = time.delta_secs();
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     let now = now_ms as u32;
+    let applies = crate::player::unit_applies_on();
     for (e, mut t, mut rm, mut body, speeds, twist, latched, riding, guid, height, radius, store) in
         &mut q
     {
@@ -581,6 +604,7 @@ pub(in crate::net) fn move_remote_units(
                 now,
                 riding,
                 &mut facets.source(),
+                applies.then(|| guid.map_or(0, |g| g.0)),
             )
         };
         for mv in &taken {
@@ -802,7 +826,7 @@ mod tests {
         now: u32,
     ) -> (Vec<RelayMove>, Option<f64>) {
         let mut lists = FacetLists::default();
-        move_body(b, &mut lists, q, last, now, false, &mut floor)
+        move_body(b, &mut lists, q, last, now, false, &mut floor, None)
     }
 
     /// A move due by the last update is taken at arrival (`0x6eb8ef`) and the update runs the
@@ -942,7 +966,9 @@ mod tests {
                 let mut lists = FacetLists::default();
                 let mut none =
                     |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
-                move_body(&mut b, &mut lists, &mut q, 1100, 1200, false, &mut none);
+                move_body(
+                    &mut b, &mut lists, &mut q, 1100, 1200, false, &mut none, None,
+                );
             }
             tx.send(()).unwrap();
         });

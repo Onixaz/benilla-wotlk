@@ -81,6 +81,17 @@ pub trait Unit {
         true
     }
 
+    /// Whether [`Self::applied`] wants each move's block before and after, for a trace.
+    fn traces_applies(&self) -> bool {
+        false
+    }
+
+    /// A move is about to run (`0x6eac40`): the unit may note its own state for [`Self::applied`].
+    fn applying(&mut self, _before: &MoveBlock) {}
+
+    /// A move ran (`0x6eac40` as `0x6f09f0` calls it): the block before and after, its time and ms.
+    fn applied(&mut self, _before: &MoveBlock, _time: u32, _ms: u32, _after: &MoveBlock) {}
+
     /// Whether [`Self::framed`] wants each frame's block before and after, for a trace.
     fn traces_frames(&self) -> bool {
         false

@@ -197,6 +197,9 @@ struct PathUnit<'a> {
     drawn: bool,
     target: &'a dyn Fn(u64) -> Option<MVec3>,
     out: &'a mut Moved,
+    /// The guid a `uap` trace writes, `None` untraced; and the path it noted before the move.
+    traced: Option<u64>,
+    noted: String,
 }
 
 /// What one frame's move of a body did, beyond the block.
@@ -263,6 +266,23 @@ impl Unit for PathUnit<'_> {
         let keeps = b.flags & KEEPS_LISTED != 0;
         self.out.ended |= !keeps;
         keeps
+    }
+
+    fn traces_applies(&self) -> bool {
+        self.traced.is_some()
+    }
+
+    fn applying(&mut self, _: &MoveBlock) {
+        self.noted = self
+            .path
+            .as_ref()
+            .map_or("null".to_string(), crate::player::path_json);
+    }
+
+    fn applied(&mut self, before: &MoveBlock, time: u32, ms: u32, after: &MoveBlock) {
+        if let Some(g) = self.traced {
+            crate::player::unit_apply(g, time, ms, self.drawn, before, after, &self.noted);
+        }
     }
 }
 
@@ -744,6 +764,7 @@ pub(in crate::net) fn move_spline_units(
     };
     let t0 = cost_enabled().then(std::time::Instant::now);
     let tracing = benilla_assets::trace::enabled_for("bdy");
+    let applies = crate::player::unit_applies_on();
     let (mut moved, mut total) = (0u32, 0u32);
     let target = |g: u64| {
         index.0.get(&g).and_then(|&e| targets.get(e).ok()).map(|t| {
@@ -809,11 +830,15 @@ pub(in crate::net) fn move_spline_units(
                     drawn,
                     ..
                 } = body;
+                let g = guid.map_or(0, |g| g.0);
                 let mut unit = PathUnit {
                     path,
                     drawn: *drawn,
                     target: &target,
                     out: &mut out,
+                    traced: (applies && traced_entry().is_none_or(|id| entry_of(g) == id))
+                        .then_some(g),
+                    noted: String::new(),
                 };
                 Resolve {
                     block,
@@ -927,8 +952,8 @@ fn settle_landing(
     p.set_animation(&mut body.block, tier, effect)
 }
 
-/// One `bdy` trace line per moved body per frame: where it was and is, its flags, its path's
-/// clock, and whether it was drawn, held or listed after.
+/// One `bdy` trace line per moved body per frame: where it was and is, its flags, its floor
+/// normal, its path's clock, and whether it was drawn, held or listed after.
 fn trace_body(guid: u64, body: &UnitBody, from: MVec3, drew: bool, held: bool, out: &Moved) {
     let b = &body.block;
     let path = body.path.as_ref().map_or("-".to_string(), |p| {
@@ -943,12 +968,15 @@ fn trace_body(guid: u64, body: &UnitBody, from: MVec3, drew: bool, held: bool, o
     benilla_assets::trace::line(
         "bdy",
         &format!(
-            "{guid:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} path={path}{}{}{}{}{}",
+            "{guid:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} fn=[{:.3},{:.3},{:.3}] path={path}{}{}{}{}{}",
             b.position.x,
             b.position.y,
             b.position.z,
             b.position.z - from.z,
             b.flags,
+            b.floor_normal.x,
+            b.floor_normal.y,
+            b.floor_normal.z,
             if drew { " drawn" } else { "" },
             if held { " HELD" } else { "" },
             if body.listed { "" } else { " unlisted" },
@@ -1013,6 +1041,8 @@ mod tests {
                 drawn,
                 target: &none,
                 out: &mut out,
+                traced: None,
+                noted: String::new(),
             };
             Resolve {
                 block,
