@@ -84,8 +84,8 @@ pub(crate) use missile::{
     aim_launch_pos, AttachPosQuery, MissileMiss, MissileSound, PendingMissiles,
 };
 use missile::{
-    attach_missile_models, mark_forced_missiles, move_missiles, release_missiles,
-    run_missile_motion, spawn_missiles, MissileMotion, MotionScripts,
+    attach_missile_models, latch_release_keys, mark_forced_missiles, move_missiles,
+    release_missiles, run_missile_motion, spawn_missiles, MissileMotion, MotionScripts,
 };
 pub(crate) use missile::{deck_local, deck_place, DeckPoint, ListedUnit, MissileShape, TargetList};
 
@@ -721,6 +721,7 @@ impl Plugin for EntitiesPlugin {
         .init_resource::<spell_fx::FxTintAnims>()
         // The per-caster pending-projectile queues (the client's `unit+0xac` lists).
         .init_resource::<missile::PendingMissiles>()
+        .init_resource::<missile::ReleaseLatches>()
         // The missile motion scripts' Lua state, built on the first scripted missile.
         .init_non_send_resource::<MotionScripts>()
         .add_message::<MissileSound>()
@@ -798,7 +799,8 @@ impl Plugin for EntitiesPlugin {
                     move_missiles,
                 )
                     .chain(),
-                (spawn_missiles, mark_forced_missiles).chain(),
+                // The wire's queue, then the units' display updates launch it (`0x734390`).
+                (spawn_missiles, release_missiles, mark_forced_missiles).chain(),
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
@@ -886,11 +888,12 @@ impl Plugin for EntitiesPlugin {
                 .chain()
                 .in_set(EntityVisualsSet),
         )
-        // The release keys' launches and the one-shots' flushes, in the scene walk's key handlers:
-        // `$BWR` arms the prop, launches, then un-nocks (`0x732f28`, `0x732f49`, `0x732f66`).
+        // The release keys' latches, in the scene walk's key handlers: `$BWR` arms the prop,
+        // latches its position, then un-nocks (`0x732f28`, `0x732f49`, `0x732f66`).
         .add_systems(
             Update,
-            release_missiles
+            latch_release_keys
+                .run_if(on_message::<crate::creature_anim::AnimSoundEvent>)
                 .in_set(crate::creature_anim::UnitKeyHandlers)
                 .after(crate::ranged_flex::flex_ranged_props)
                 .before(crate::creature_anim::drive_nock_latch),

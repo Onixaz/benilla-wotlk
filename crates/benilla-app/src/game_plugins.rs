@@ -719,10 +719,6 @@ pub(crate) mod schedule_tests {
             .iter()
             .map(|(n, _)| n.as_str())
             .filter(|n| n.contains("benilla_app::"))
-            // A release key's launch plays its targeting kit inside the render's key handlers
-            // (`0x715a50` at `0x732e00`, `0x702906`), and no targeting kit swaps an item
-            // (`benilla_formats` `no_missile_targeting_kit_swaps_an_item`).
-            .filter(|n| !n.ends_with("::release_missiles"))
             .collect();
         assert!(
             names.iter().any(|n| n.ends_with("::move_missiles")),

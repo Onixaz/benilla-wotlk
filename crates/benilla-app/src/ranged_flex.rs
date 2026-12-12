@@ -54,7 +54,8 @@ pub(crate) struct RangedProp {
 
 /// Arms the prop's clip from the wearer's `$BWP`/`$BWR` keys, in the scene walk's key handlers
 /// ahead of [`crate::creature_anim::drive_nock_latch`], the other half of the same reference
-/// handlers (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, launch, then ammo detach).
+/// handlers (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, release latch, then ammo
+/// detach).
 /// The prop's bones pose in the scene's animate after it, so the arm shows that frame; its batch
 /// alpha is sampled in the next world update (#1819).
 pub(crate) fn flex_ranged_props(
@@ -63,8 +64,8 @@ pub(crate) fn flex_ranged_props(
     // Disjoint from `props_mut` by the filter: a unit is never its own ranged prop.
     wearers: Query<(&AnimationPlayer, &ModelAnimations), Without<RangedProp>>,
     mut props_mut: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
-    // The `[+0xac]` gate, drained by `entities::missile::release_missiles` on the same key, which
-    // runs after this as the reference's launch follows its read.
+    // The `[+0xac]` gate, drained by `entities::missile::release_missiles` in the next display
+    // update (`0x7343f7`), so this read sees the queue the key launches.
     pending: Res<crate::entities::PendingMissiles>,
 ) {
     for ev in events.read() {

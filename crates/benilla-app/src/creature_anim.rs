@@ -1403,7 +1403,7 @@ impl Plugin for CreatureAnimPlugin {
         // breath (`0x71fa90` at `0x73dadc`, from the sorted-models pass `0x793450` at `0x79ab2f`) off
         // the area this frame's world update located, ahead of the time advance that fires its
         // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the ranged
-        // prop's flex, the missiles' release, the nock latch, the breath's puff and the swing
+        // prop's flex, the release key's latch, the nock latch, the breath's puff and the swing
         // impacts follow it.
         app.add_systems(
             Update,
@@ -1412,9 +1412,9 @@ impl Plugin for CreatureAnimPlugin {
                 (
                     // The ranged prop's clip off the keys: the bow bends on `$BWP` (`0x756631`), ahead
                     // of the ammo's attach (`0x756675`); a gun's BowRelease (161) blast plays on
-                    // `$BWR` (`0x732f28`), ahead of the launch and the un-nock.
+                    // `$BWR` (`0x732f28`), ahead of the release latch and the un-nock.
                     crate::ranged_flex::flex_ranged_props,
-                    // `crate::entities`' release of the missiles runs here (`0x732f49`).
+                    // `crate::entities`' release latch runs here (`0x715a50` at `0x732f49`).
                     drive_nock_latch,
                     // The un-nock reset, off the same `$BWR`: after the arm, or its
                     // skip-while-releasing guard cancels a gun's blast on its first frame.

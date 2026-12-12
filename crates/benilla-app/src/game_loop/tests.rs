@@ -446,7 +446,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::pipe_warm::", "Render/World"),
     ("benilla_app::scene_keys::", "Render/World"),
     // The units' keys' handlers inside the walk: the breath's pre-animate ahead of it (`0x71fa90`
-    // at `0x73dadc`), the ranged prop's flex, the release keys' launch, the nock latch, the
+    // at `0x73dadc`), the ranged prop's flex, the release keys' latch, the nock latch, the
     // breath's puff and the swing impacts behind it.
     ("benilla_app::creature_anim::breath::", "Render/World"),
     (
@@ -454,7 +454,7 @@ const CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     (
-        "benilla_app::entities::missile::release_missiles",
+        "benilla_app::entities::missile::latch_release_keys",
         "Render/World",
     ),
     (
@@ -1424,20 +1424,31 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::scene_keys::fire_scene_anim_keys",
             "::ranged_flex::flex_ranged_props",
         ),
-        // A release key launches its caster's queue inside its handler (`0x715a50` at `0x732e00`,
+        // A release key latches its position inside its handler (`0x715a50` at `0x732e00`,
         // `0x732f49`): after the `$BWR` prop arm (`0x732f28`), ahead of the ammo detach
         // (`0x732f66`).
         (
             "::scene_keys::fire_scene_anim_keys",
-            "::entities::missile::release_missiles",
+            "::entities::missile::latch_release_keys",
         ),
         (
             "::ranged_flex::flex_ranged_props",
+            "::entities::missile::latch_release_keys",
+        ),
+        (
+            "::entities::missile::latch_release_keys",
+            "::creature_anim::drive_nock_latch",
+        ),
+        // The unit's display update launches a latch from the frame before (`0x72df00` at
+        // `0x7343f7` in `0x734390`, from the objects pass `0x4d4b30` at `0x4faa74`), after the
+        // wire's queue.
+        (
+            "::entities::missile::spawn_missiles",
             "::entities::missile::release_missiles",
         ),
         (
             "::entities::missile::release_missiles",
-            "::creature_anim::drive_nock_latch",
+            "::scene_keys::fire_scene_anim_keys",
         ),
         (
             "::area_trigger::check_area_triggers",
