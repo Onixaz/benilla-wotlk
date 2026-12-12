@@ -26,6 +26,8 @@ fn relay(guid: u64, verb: RelayVerb) -> SessionEvent {
         fall_time: 0,
         jump: None,
         transport: None,
+        flags2: 0,
+        spline_elevation: 0.0,
     }
 }
 

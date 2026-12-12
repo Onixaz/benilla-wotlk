@@ -293,6 +293,10 @@ pub enum SessionEvent {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        /// The second flags word, raw.
+        flags2: u16,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
     },
     /// A descriptor `Values` delta, only the changed fields; never empty (the codec drops those).
     ObjectValues { guid: u64, fields: ObjectFields },

@@ -79,6 +79,7 @@ fn force_speed_change_parses_and_ack_body_golden() {
         fall_time: 42,
         jump: None,
         flags2: 0,
+        spline_elevation: 0.0,
     };
     assert_eq!(
         messages::force_speed_ack(8, 7, &info, 14.0),
@@ -143,6 +144,7 @@ fn knock_back_parses_and_ack_body_golden() {
         fall_time: 0,
         jump: Some(launch),
         flags2: 0,
+        spline_elevation: 0.0,
     };
     assert_eq!(
         messages::knock_back_ack(8, 7, &info),
@@ -275,4 +277,29 @@ fn spline_move_mode_family_parses_golden() {
         messages::MoveMode::FeatherFall.flag()
     );
     assert_eq!(SplineMode::Hover.flag(), messages::MoveMode::Hover.flag());
+}
+
+/// A relayed move keeps its second flag word and, behind `SPLINE_ELEVATION` (`0x4000000`), the
+/// spline elevation after the fall time.
+#[test]
+fn a_relayed_move_carries_its_second_word_and_spline_elevation() {
+    let mut body = vec![0x01, 0x2a];
+    body.extend_from_slice(&0x0400_0000u32.to_le_bytes());
+    body.extend_from_slice(&0x0400u16.to_le_bytes());
+    body.extend_from_slice(&77u32.to_le_bytes());
+    for f in [1.0f32, 2.0, 3.0, 0.5] {
+        body.extend_from_slice(&f.to_le_bytes());
+    }
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&4.5f32.to_le_bytes());
+    let packet = messages::parse_server(messages::opcode::MSG_MOVE_HEARTBEAT, &body).unwrap();
+    match decode(packet).as_slice() {
+        [SessionEvent::UnitMove {
+            guid: 0x2a,
+            flags2,
+            spline_elevation,
+            ..
+        }] => assert_eq!((*flags2, *spline_elevation), (0x0400, 4.5)),
+        other => panic!("expected one UnitMove event, got {other:?}"),
+    }
 }

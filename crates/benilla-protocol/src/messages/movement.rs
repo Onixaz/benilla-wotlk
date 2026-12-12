@@ -87,9 +87,11 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
     } else {
         None
     };
-    if flags.contains(mf::SPLINE_ELEVATION) {
-        let _ = read_f32_le(r)?;
-    }
+    let spline_elevation = if flags.contains(mf::SPLINE_ELEVATION) {
+        read_f32_le(r)?
+    } else {
+        0.0
+    };
     Ok(MovementInfo {
         flags,
         flags2,
@@ -100,6 +102,7 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
         pitch,
         fall_time,
         jump,
+        spline_elevation,
     })
 }
 
@@ -332,6 +335,8 @@ pub struct MovementInfo {
     pub fall_time: u32,
     /// `Some` iff `JUMPING` is set: the launch an observer replays the arc from.
     pub jump: Option<JumpInfo>,
+    /// The spline elevation, on the wire iff `SPLINE_ELEVATION` is set, else `0.0`.
+    pub spline_elevation: f32,
 }
 
 impl MovementInfo {
@@ -388,7 +393,7 @@ impl MovementInfo {
             w.extend_from_slice(&j.xy_speed.to_le_bytes());
         }
         if flags.contains(mf::SPLINE_ELEVATION) {
-            w.extend_from_slice(&0f32.to_le_bytes());
+            w.extend_from_slice(&self.spline_elevation.to_le_bytes());
         }
     }
 }
@@ -415,6 +420,7 @@ mod tests {
             fall_time: 42,
             jump: None,
             flags2: 0,
+            spline_elevation: 0.0,
         }
     }
 

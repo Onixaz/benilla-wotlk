@@ -487,6 +487,7 @@ fn move_flag_ack_bodies_differ_by_the_apply_tail() {
         pitch: 0.0,
         fall_time: 0,
         jump: None,
+        spline_elevation: 0.0,
     };
     let root = move_flag_ack(0x2A, 7, &info, None);
     let walk = move_flag_ack(0x2A, 7, &info, Some(true));
@@ -845,6 +846,7 @@ fn gravity_collision_height_and_spline_flight_parse_and_ack() {
         pitch: 0.0,
         fall_time: 0,
         jump: None,
+        spline_elevation: 0.0,
     };
     let bare = messages::move_flag_ack(0x2A, 7, &info, None);
     let ack = collision_height_ack(0x2A, 7, &info, 1.5);

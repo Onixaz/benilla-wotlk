@@ -24,6 +24,10 @@ pub(crate) struct RelayMove {
     pub(crate) transport: Option<TransportPose>,
     /// What the opcode means on top of the pose.
     pub(crate) verb: RelayVerb,
+    /// The second flags word, raw.
+    pub(crate) flags2: u16,
+    /// The spline elevation, the status's climb start (`+0x88`).
+    pub(crate) spline_elevation: f32,
 }
 
 /// A scheduled relayed move, the reference's queued node (fire-time at `node[+8]`, pose at

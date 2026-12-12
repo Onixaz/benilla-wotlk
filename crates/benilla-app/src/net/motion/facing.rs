@@ -1252,6 +1252,8 @@ mod tests {
                         jump: None,
                         transport: None,
                         verb: Default::default(),
+                        flags2: 0,
+                        spline_elevation: 0.0,
                     },
                     0.0,
                 ),

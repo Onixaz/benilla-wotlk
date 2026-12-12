@@ -278,6 +278,8 @@ pub enum ServerPacket {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
     },
     Teleport {
         guid: u64,
@@ -1684,6 +1686,8 @@ pub enum ServerPacket {
         guid: u64,
         kind: SpeedKind,
         flags: crate::messages::MoveFlags,
+        /// The second flags word, raw.
+        flags2: u16,
         position: Vector3d,
         orientation: f32,
         /// Swim pitch (radians, +up), `0.0` unless swimming.
@@ -1694,12 +1698,16 @@ pub enum ServerPacket {
         jump: Option<JumpInfo>,
         /// The rider's pose on its transport while `MOVEFLAG_ON_TRANSPORT` is set.
         transport: Option<TransportPose>,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
         speed: f32,
     },
     /// `MSG_MOVE_SET_COLLISION_HGT`: another unit's collision height, with the speed relays' pose.
     MoveCollisionHeight {
         guid: u64,
         flags: crate::messages::MoveFlags,
+        /// The second flags word, raw.
+        flags2: u16,
         position: Vector3d,
         orientation: f32,
         pitch: f32,
@@ -1707,6 +1715,8 @@ pub enum ServerPacket {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
         height: f32,
     },
     /// `SMSG_MOUNTRESULT` / `SMSG_DISMOUNTRESULT` (by `mount`): a raw `UnitMountResult` (OK = 10)

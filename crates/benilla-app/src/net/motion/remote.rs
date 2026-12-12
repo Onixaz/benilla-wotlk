@@ -111,7 +111,7 @@ fn status_of(mv: &RelayMove, time: u32) -> Status {
     Status {
         time,
         flags: mv.flags.bits(),
-        flags2: 0,
+        flags2: mv.flags2,
         position: MVec3::new(mv.position[0], mv.position[1], mv.position[2]),
         facing: mv.orientation,
         pitch: mv.pitch,
@@ -119,7 +119,7 @@ fn status_of(mv: &RelayMove, time: u32) -> Status {
         fall_velocity: j.zspeed,
         jump_dir: MVec2::new(j.cos_angle, j.sin_angle),
         jump_speed: j.xy_speed,
-        climb_start_z: 0.0,
+        climb_start_z: mv.spline_elevation,
         transport: mv.transport.map_or(0, |t| t.guid),
         blends: true,
         teleport: mv.verb == RelayVerb::Teleport,
@@ -732,7 +732,18 @@ mod tests {
             jump: None,
             transport: None,
             verb,
+            flags2: 0,
+            spline_elevation: 0.0,
         }
+    }
+
+    #[test]
+    fn a_relayed_status_keeps_its_second_word_and_spline_elevation() {
+        let mut m = mv(MoveFlags::default(), 1.0, RelayVerb::default());
+        m.flags2 = 0x20;
+        m.spline_elevation = 2.5;
+        let s = status_of(&m, 10);
+        assert_eq!((s.flags2, s.climb_start_z), (0x20, 2.5));
     }
 
     fn queued(fire_ms: f64, mv: RelayMove) -> PendingMove {

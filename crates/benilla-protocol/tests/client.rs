@@ -188,6 +188,7 @@ fn client_bodies_golden() {
         fall_time: 0,
         jump: None,
         flags2: 0,
+        spline_elevation: 0.0,
     };
     assert_eq!(
         messages::movement(0x3e9, &mi),

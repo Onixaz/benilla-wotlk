@@ -866,6 +866,8 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         fall_time,
         jump,
         transport,
+        flags2,
+        spline_elevation,
     } = ev
     {
         let now_ms = sc.real.elapsed_secs_f64() * 1000.0;
@@ -895,6 +897,8 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 jump,
                 transport,
                 verb,
+                flags2,
+                spline_elevation,
             },
             now_ms,
             &mut sc.commands,

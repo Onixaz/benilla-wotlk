@@ -32,6 +32,7 @@ pub(super) fn movement_info(
         fall_time: 0,
         jump: None,
         flags2: 0,
+        spline_elevation: 0.0,
     }
 }
 

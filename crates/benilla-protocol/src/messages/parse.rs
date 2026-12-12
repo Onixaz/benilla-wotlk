@@ -207,6 +207,7 @@ fn read_move_set_speed(kind: SpeedKind, r: &mut impl Read) -> io::Result<ServerP
         guid,
         kind,
         flags: info.flags,
+        flags2: info.flags2,
         position: info.position,
         orientation: info.orientation,
         pitch: info.pitch,
@@ -214,6 +215,7 @@ fn read_move_set_speed(kind: SpeedKind, r: &mut impl Read) -> io::Result<ServerP
         fall_time: info.fall_time,
         jump: info.jump,
         transport: info.transport,
+        spline_elevation: info.spline_elevation,
         speed: read_f32_le(r)?,
     })
 }
@@ -226,6 +228,7 @@ fn read_move_set_collision_height(r: &mut impl Read) -> io::Result<ServerPacket>
     Ok(ServerPacket::MoveCollisionHeight {
         guid,
         flags: info.flags,
+        flags2: info.flags2,
         position: info.position,
         orientation: info.orientation,
         pitch: info.pitch,
@@ -233,6 +236,7 @@ fn read_move_set_collision_height(r: &mut impl Read) -> io::Result<ServerPacket>
         fall_time: info.fall_time,
         jump: info.jump,
         transport: info.transport,
+        spline_elevation: info.spline_elevation,
         height: read_f32_le(r)?,
     })
 }
@@ -264,6 +268,7 @@ fn read_move_knock_back(r: &mut impl Read) -> io::Result<ServerPacket> {
             xy_speed,
         }),
         transport: info.transport,
+        spline_elevation: info.spline_elevation,
     })
 }
 
@@ -2662,6 +2667,7 @@ fn parse_server_body(
                 fall_time: info.fall_time,
                 jump: info.jump,
                 transport: info.transport,
+                spline_elevation: info.spline_elevation,
             }
         }
         opcode::SMSG_ADDON_INFO => {
