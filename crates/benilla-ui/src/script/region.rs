@@ -183,24 +183,64 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetPortraitToTexture(textureName, path), an engine global: sets the texture, drawn masked
-    // to its inscribed circle, and drops any unit binding. It takes the name, as both stock
-    // callers pass (`ContainerFrame.lua:419`, `MailFrame.lua:174`); whether the reference also
-    // takes a region object is untraced.
+    // SetPortraitToTexture(texture, path) (`0x516970`): takes either a Texture table or a global
+    // name resolving to a Texture, raising on a missing/non-Texture target. When `path` is a
+    // non-empty string or number (`0x619330`), sets the texture masked to its inscribed circle and
+    // drops any solid fill or unit portrait binding; a missing, non-string or empty path is a
+    // silent no-op.
     lua.globals().set(
         "SetPortraitToTexture",
-        lua.create_function(|lua, (name, path): (String, String)| {
-            let mut model = crate::script::model_mut_of(lua);
-            let Some(id) = model.region_names.get(&name).copied() else {
-                return Ok(());
+        lua.create_function(|lua, (target, path): (Value, Value)| {
+            let rh = match &target {
+                Value::Table(t) => {
+                    let id = decode_id(t).map_err(|_| {
+                        mlua::Error::runtime(
+                            "SetPortraitToTexture(): Couldn't find 'this' in texture object",
+                        )
+                    })?;
+                    let model = lua
+                        .app_data_ref::<crate::script::ModelCell>()
+                        .expect("model app_data");
+                    let rh = model.id_to_region.get(&id).copied().filter(|&rh| {
+                        model.arena.region(rh).map(|r| r.kind) == Some(RegionKind::Texture)
+                    });
+                    rh.ok_or_else(|| {
+                        mlua::Error::runtime(
+                            "SetPortraitToTexture(): Wrong object type, expected texture",
+                        )
+                    })?
+                }
+                other => {
+                    let name = crate::script::binding_abi::optional_string(lua, other);
+                    let hit = name.as_deref().and_then(|n| {
+                        let nt = super::object::prefetch_named_target(lua, n, None);
+                        let model = lua
+                            .app_data_ref::<crate::script::ModelCell>()
+                            .expect("model app_data");
+                        super::object::resolve_named_target(&model, &nt)
+                            .and_then(|id| model.id_to_region.get(&id).copied())
+                            .filter(|&rh| {
+                                model.arena.region(rh).map(|r| r.kind) == Some(RegionKind::Texture)
+                            })
+                    });
+                    hit.ok_or_else(|| {
+                        mlua::Error::runtime(format!(
+                            "SetPortraitToTexture(): Couldn't find texture named '{}'",
+                            name.as_deref().unwrap_or("(null)")
+                        ))
+                    })?
+                }
             };
-            let Some(rh) = model.id_to_region.get(&id).copied() else {
-                return Ok(());
-            };
-            let data = model.region_data.entry(rh).or_default();
-            data.texture = Some(path);
-            data.circular = true;
-            data.portrait_unit = None;
+            if let Some(path) = crate::script::binding_abi::optional_string(lua, &path) {
+                if !path.is_empty() {
+                    let mut model = crate::script::model_mut_of(lua);
+                    let data = model.region_data.entry(rh).or_default();
+                    data.texture = Some(path);
+                    data.fill = None;
+                    data.circular = true;
+                    data.portrait_unit = None;
+                }
+            }
             Ok(())
         })?,
     )?;
