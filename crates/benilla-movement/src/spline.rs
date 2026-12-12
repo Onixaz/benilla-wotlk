@@ -303,7 +303,30 @@ pub struct Path {
     pub vertical_acceleration: f32,
     /// `+0x210`: the ms its vertical effect or animation starts at.
     pub effect_start_ms: u32,
+    /// `+0x10`: what the body faces when the path runs out, its flag in [`Self::flags`].
+    pub facing: FinalFacing,
 }
+
+/// What a path's end faces (`spline+0x10`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FinalFacing {
+    #[default]
+    None,
+    /// A point, flag `0x8000` (`0x6e9640`).
+    Point(Vec3),
+    /// An object, flag `0x10000` (`0x6e9670`).
+    Target(u64),
+    /// An angle, flag `0x20000` (`0x6e96a0`).
+    Angle(f32),
+}
+
+/// The final facing's flags (`0x6e9640`, `0x6e9670`, `0x6e96a0`).
+const FACES: u32 = 0x3_8000;
+/// The flags with which a monster move takes no path and its end is forced (`0x6eb688`,
+/// `0x6f11e9`).
+pub const SNAPS: u32 = 0x180_0000;
+/// The flag that turns a root into a pending one on a snap (`0x9873a0`).
+const SNAP_UNROOTS: u32 = 0x100_0000;
 
 impl Path {
     /// An empty path ended at `destination` (`0x9870f0`).
@@ -514,7 +537,138 @@ impl Path {
     pub fn live(&self) -> bool {
         self.flags & SPLINE_DONE == 0
     }
+
+    /// Sets what the body faces at the end (`0x6e9640`, `0x6e9670`, `0x6e96a0`).
+    pub fn set_facing(&mut self, b: &mut MoveBlock, facing: FinalFacing) {
+        self.flags |= match facing {
+            FinalFacing::None => 0,
+            FinalFacing::Point(_) => 0x8000,
+            FinalFacing::Target(_) => 0x1_0000,
+            FinalFacing::Angle(_) => 0x2_0000,
+        };
+        self.facing = facing;
+        self.sync(b);
+    }
+
+    /// A parabolic path's arc (`0x6e96c0`): with no effect delay the jump leaves the ground at
+    /// once, which the unit's jump event follows; whether it did.
+    pub fn set_parabolic(&mut self, b: &mut MoveBlock, acceleration: f32, effect_ms: u32) -> bool {
+        self.vertical_acceleration = acceleration;
+        self.effect_start_ms = effect_ms;
+        self.sync(b);
+        if effect_ms != 0 {
+            b.flags2 &= !JUMPED;
+            return false;
+        }
+        b.flags2 |= JUMPED;
+        true
+    }
+
+    /// An animation path's tier (`0x6e9780`): the tier in the flags' low byte from `effect_ms`;
+    /// whether the tier starts at once.
+    pub fn set_animation(&mut self, b: &mut MoveBlock, tier: u8, effect_ms: u32) -> bool {
+        self.flags = (self.flags & !0xff) | u32::from(tier);
+        self.effect_start_ms = effect_ms;
+        self.sync(b);
+        effect_ms == 0
+    }
+
+    /// Ends the path for a unit the client does not move (`0x6eae70`): it is done, a falling or
+    /// parabolic path's fall ends and the jump bit clears. Whether a parabolic path landed.
+    pub fn stop(&mut self, b: &mut MoveBlock) -> bool {
+        self.flags |= SPLINE_DONE;
+        self.sync(b);
+        if self.flags & (FALLS | PARABOLIC) != 0 {
+            b.stop_falling();
+        }
+        b.flags2 &= !JUMPED;
+        self.flags & PARABOLIC != 0
+    }
+
+    /// Ends a path where it is told to (`0x6f11b0` after its flush): the path is emptied with
+    /// its end at `end` and id `id`, the body is put there when 3 yd off or the flags force it,
+    /// and the ended path stops ([`Self::stop`]). Whether a parabolic path landed.
+    pub fn snap(&mut self, b: &mut MoveBlock, end: Vec3, id: u32, flags: u32) -> bool {
+        // `0x9870f0`: only the flags and the end are reset.
+        self.flags = 0;
+        self.destination = end;
+        // `0x9873a0`: the unrooting flag puts a root off until a landing.
+        if flags & SNAP_UNROOTS != 0 && b.flags & ROOT != 0 {
+            b.flags = (b.flags & !ROOT) | PENDING_ROOT;
+        }
+        self.id = id;
+        self.curve = Curve::default();
+        self.sync(b);
+        b.put_on_spline(end, flags & SNAPS != 0);
+        self.elapsed_ms = self.duration_ms;
+        self.flags |= ENDED;
+        self.stop(b)
+    }
+
+    /// The spline's root (`0x6eb9d0` before the list): the body tries the root and an existing
+    /// path ends at its end.
+    pub fn root(path: Option<&mut Self>, b: &mut MoveBlock) {
+        b.try_root();
+        if let Some(p) = path {
+            p.sync(b);
+            b.put_on_spline(p.destination, false);
+            p.elapsed_ms = p.duration_ms;
+            p.flags |= ENDED;
+            p.sync(b);
+        }
+    }
+
+    /// A path that ran out while the body moved on it (`0x6eb0b0`'s first branch): the move
+    /// stops, the body is put on its end, faces as the path says (`target` gives an object's
+    /// position) and the path stops. `None` when the path has not run out; else whether a
+    /// parabolic path landed.
+    pub fn finish(
+        &mut self,
+        b: &mut MoveBlock,
+        target: impl FnOnce(u64) -> Option<Vec3>,
+    ) -> Option<bool> {
+        if !self.live() || b.flags & (FORWARD | BACKWARD) == 0 || self.flags & ENDED == 0 {
+            return None;
+        }
+        b.force_stop_move();
+        self.sync(b);
+        b.put_on_spline(self.destination, false);
+        match self.facing {
+            _ if self.flags & FACES == 0 => {}
+            FinalFacing::Angle(a) if self.flags & 0x2_0000 != 0 => b.facing = a,
+            FinalFacing::Target(g) if self.flags & 0x1_0000 != 0 => {
+                if let Some(t) = target(g) {
+                    b.set_facing(facing_to(b.position, t), 0.0);
+                }
+            }
+            FinalFacing::Point(t) if self.flags & 0x8000 != 0 => {
+                b.facing = facing_to(b.position, t);
+            }
+            _ => {}
+        }
+        Some(self.stop(b))
+    }
 }
+
+/// The facing from `from` toward `to` on the ground (`0x4f5130`), in `(−π, π]`: a step under
+/// `2^-22` across x faces up or down y by its sign, one across y alone faces along x.
+pub fn facing_to(from: Vec3, to: Vec3) -> f32 {
+    let dx = f64::from(to.x) - f64::from(from.x);
+    let dy = f64::from(to.y) - f64::from(from.y);
+    let eps = f64::from(SHORT_STEP);
+    // `0x4f5153`: only an ordered |dx| under the step faces along y, a NaN y upward.
+    if dx.abs() < eps {
+        return store(f64::from(if dy < 0.0 { 1.5 } else { HALF }) * f64::from(PI));
+    }
+    // `0x4f518b`: an ordered |dy| under the step faces along x.
+    if dy.abs() < eps {
+        return if from.x > to.x { PI } else { 0.0 };
+    }
+    store(dy.atan2(dx))
+}
+
+/// The step under which a direction's component is none (`0x9ea27c`).
+const SHORT_STEP: f32 = f32::from_bits(0x3480_0000);
 
 #[cfg(test)]
 mod tests {
@@ -702,6 +856,59 @@ mod tests {
         assert_eq!(b.flags2 & ANIMATING, 0);
         p.plot(&mut b, 1301);
         assert_eq!(b.flags2 & ANIMATING, ANIMATING);
+    }
+
+    #[test]
+    fn a_path_that_ran_out_stops_the_body_on_its_end_facing_its_angle() {
+        let (mut p, mut b) = running(line(5), 1000, 0);
+        p.set_facing(&mut b, FinalFacing::Angle(1.0));
+        b.position = Vec3::new(5.9, 0.0, 0.0);
+        assert_eq!(p.finish(&mut b, |_| None), None, "still running");
+        p.plot(&mut b, 2500);
+        assert_eq!(p.finish(&mut b, |_| None), Some(false));
+        assert_eq!(b.flags & FORWARD, 0);
+        assert_eq!(b.facing, 1.0);
+        assert!(!p.live());
+        assert_eq!(b.live_spline(), None);
+    }
+
+    #[test]
+    fn a_snap_puts_the_body_on_a_far_end_and_leaves_a_near_one() {
+        let (mut p, mut b) = running(line(5), 1000, 0);
+        p.snap(&mut b, Vec3::new(1.0, 0.0, 0.0), 7, 0);
+        assert_eq!(b.position, Vec3::default(), "under 3 yd the body stays");
+        assert_eq!((p.id, p.live()), (7, false));
+        p.snap(&mut b, Vec3::new(4.0, 0.0, 0.0), 8, 0);
+        assert_eq!(b.position, Vec3::new(4.0, 0.0, 0.0));
+        p.snap(&mut b, Vec3::new(4.5, 0.0, 0.0), 9, SNAPS);
+        assert_eq!(b.position, Vec3::new(4.5, 0.0, 0.0), "forced");
+    }
+
+    #[test]
+    fn a_spline_root_roots_the_body_and_ends_the_path() {
+        let (mut p, mut b) = running(line(5), 1000, 0);
+        Path::root(Some(&mut p), &mut b);
+        assert_eq!(b.flags & (ROOT | FORWARD), ROOT);
+        assert_eq!(p.flags & ENDED, ENDED);
+        assert_eq!(p.elapsed_ms, p.duration_ms);
+    }
+
+    #[test]
+    fn the_facing_to_a_point_takes_its_bearing_and_the_axes_by_hand() {
+        let o = Vec3::default();
+        assert_eq!(
+            facing_to(o, Vec3::new(0.0, 1.0, 0.0)),
+            store(0.5 * f64::from(PI))
+        );
+        assert_eq!(
+            facing_to(o, Vec3::new(0.0, -1.0, 0.0)),
+            store(1.5 * f64::from(PI))
+        );
+        assert_eq!(facing_to(o, Vec3::new(-1.0, 0.0, 0.0)), PI);
+        assert_eq!(
+            facing_to(o, Vec3::new(-1.0, -1.0, 0.0)),
+            store((-1.0f64).atan2(-1.0))
+        );
     }
 
     #[test]

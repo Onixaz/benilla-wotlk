@@ -329,7 +329,7 @@ mod tests {
         fn pending_actions(&mut self, b: &mut MoveBlock) -> bool {
             b.apply_pending().0 != 0
         }
-        fn step_events(&mut self, _: &MoveBlock, _: &StepEvents) {}
+        fn step_events(&mut self, _: &mut MoveBlock, _: &StepEvents) {}
     }
 
     fn floor(f: &mut Vec<Facet>, i: &mut Vec<u64>) {
@@ -456,7 +456,7 @@ mod tests {
         fn pending_actions(&mut self, b: &mut MoveBlock) -> bool {
             b.apply_pending().0 != 0
         }
-        fn step_events(&mut self, _: &MoveBlock, _: &StepEvents) {}
+        fn step_events(&mut self, _: &mut MoveBlock, _: &StepEvents) {}
         fn drawn(&self) -> bool {
             self.drawn
         }

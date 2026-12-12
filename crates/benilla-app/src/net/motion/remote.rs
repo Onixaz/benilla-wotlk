@@ -184,7 +184,7 @@ impl Unit for RelayUnit<'_> {
     }
 
     /// `0x73d4a0`: a fall that ended in the move lands the unit.
-    fn step_events(&mut self, b: &MoveBlock, e: &StepEvents) {
+    fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents) {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             *self.landed = Some(benilla_movement::fall::drop_below_apex(b));
         }

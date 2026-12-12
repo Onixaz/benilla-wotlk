@@ -86,7 +86,7 @@ impl Unit for Alone {
     fn pending_actions(&mut self, _: &mut MoveBlock) -> bool {
         false
     }
-    fn step_events(&mut self, _: &MoveBlock, _: &StepEvents) {}
+    fn step_events(&mut self, _: &mut MoveBlock, _: &StepEvents) {}
 }
 
 /// The block's words by offset, every field it holds but the spline.

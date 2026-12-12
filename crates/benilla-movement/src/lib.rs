@@ -24,6 +24,7 @@ pub mod lists;
 pub mod map;
 pub mod math;
 pub mod matrix;
+pub mod monster;
 pub mod object;
 pub mod plot;
 pub mod push;

@@ -201,7 +201,7 @@ impl Unit for PlayerUnit<'_> {
 
     /// `0x6eb0b0` for the unit the client moves with no spline: a fall's end, a transport change
     /// and a start of a fall are recorded for the stream and the animation.
-    fn step_events(&mut self, b: &MoveBlock, e: &StepEvents) {
+    fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents) {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));

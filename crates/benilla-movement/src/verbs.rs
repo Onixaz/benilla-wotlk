@@ -196,6 +196,20 @@ impl MoveBlock {
         self.update_anchors(false);
     }
 
+    /// Halts the body (`0x6e9980`): the fall ends, the pending bits, the climb and the vertical
+    /// moves clear, and every turn, pitch, strafe and move stops.
+    pub fn halt(&mut self) {
+        self.stop_falling();
+        self.flags &= 0xfb30_3fff;
+        self.stop_turn();
+        self.stop_pitch();
+        if self.flags & (STRAFE_LEFT | STRAFE_RIGHT) != 0 {
+            self.force_stop_strafe();
+        }
+        self.force_stop_move();
+        self.flags &= !(FALLING | crate::flags::FALLING_FAR);
+    }
+
     /// Stops a strafe outright (`0x988ba0`).
     pub fn force_stop_strafe(&mut self) {
         self.flags &= !(STRAFE_LEFT | STRAFE_RIGHT | PENDING_STRAFE_STOP);

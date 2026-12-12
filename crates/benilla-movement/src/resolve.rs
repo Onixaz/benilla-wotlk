@@ -47,7 +47,7 @@ pub trait Unit {
     /// the landing animation and sound when a fall ended (`0x73d4a0`), and for the unit the
     /// client moves the move messages its flags now call for: a fall landing, a jump starting,
     /// a start or stop, leaving water.
-    fn step_events(&mut self, b: &MoveBlock, e: &StepEvents);
+    fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents);
 
     /// Whether the unit was drawn since its last move (unit `+0xbc` bit `0x800000`, set by the
     /// cull at `0x4f9f70` and cleared after the move at `0x6f0c11`): a spline's body collides
