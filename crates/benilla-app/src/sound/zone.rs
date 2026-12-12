@@ -56,8 +56,8 @@ pub(crate) struct ScreenEffects(pub(crate) benilla_formats::ScreenEffectCatalog)
 /// (`0x4f88b0`).
 const AURA_SCREEN_EFFECT: u32 = 260;
 
-/// `Map.dbc` `InstanceType` of an arena (`0x4f88b0` checks `!= 4`).
-const INSTANCE_TYPE_ARENA: u32 = 4;
+/// The underwater ambience kit `0x4c8630` writes into slot 9.
+const UNDERWATER_BED: u32 = 4209;
 
 /// `ScreenEffect.dbc` row for a ghost outside an arena (`0x4f88b0`).
 const SCREEN_EFFECT_GHOST: u32 = 1;
@@ -68,14 +68,15 @@ const SCREEN_EFFECT_INVIS_VISION: u32 = 81;
 /// Select the active `ScreenEffect.dbc` id (`0x4f88b0`):
 /// 1. Reverse walk of the active player's auras for effect `260` (`0x104`), returning its
 ///    `effect_misc_value[j]`.
-/// 2. `PLAYER_FLAGS & 0x10` (ghost) when not in an arena (`InstanceType != 4`) → row `1`.
+/// 2. `PLAYER_FLAGS & 0x10` (ghost) when the battlefield word is not an arena
+///    (`[0xbea570] != 4`) → row `1`.
 /// 3. `PLAYER_FIELD_BYTES2` byte 3 bit `0x40` (`0x4000_0000`) → row `81`.
 /// 4. Otherwise `0` (clear override).
 fn active_screen_effect_id(
     fields: Option<&benilla_protocol::ObjectFields>,
     auras: Option<&crate::unit_auras::UnitAuras>,
     spells: Option<&benilla_formats::SpellCatalog>,
-    instance_type: Option<u32>,
+    in_arena: bool,
 ) -> u32 {
     let Some(fields) = fields else {
         return 0;
@@ -99,7 +100,7 @@ fn active_screen_effect_id(
             }
         }
     }
-    if fields.player_is_ghost() && instance_type != Some(INSTANCE_TYPE_ARENA) {
+    if fields.player_is_ghost() && !in_arena {
         return SCREEN_EFFECT_GHOST;
     }
     if fields.player_aura_vision().is_some_and(|v| v & 0x40 != 0) {
@@ -141,8 +142,7 @@ fn screen_effect_sound_override(
 pub(super) struct ScreenEffectInput<'w, 's> {
     effects: Option<Res<'w, ScreenEffects>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
-    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
-    current_map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    arena: crate::ui_arena::ArenaInstance<'w>,
     self_player: Query<
         'w,
         's,
@@ -160,15 +160,11 @@ impl ScreenEffectInput<'_, '_> {
             Ok((store, auras)) => (Some(&store.0), auras),
             Err(_) => (None, None),
         };
-        let instance_type = self
-            .current_map
-            .as_deref()
-            .and_then(|m| self.maps.as_deref().and_then(|c| c.0.instance_type(m.0)));
         active_screen_effect_id(
             fields,
             auras,
             self.spells.as_deref().map(|s| &s.catalog),
-            instance_type,
+            self.arena.active(),
         )
     }
 }
@@ -183,11 +179,11 @@ fn phase(clock: &GameClock) -> usize {
 
 /// The selector's two forced ambience beds ahead of weather and zone (`0x4c86f0`): slot 10's
 /// `ScreenEffect` ambience (`0x4c8fa0` -> `0x4c8c90`), else slot 9's underwater bed (`0x4c8630`).
-fn forced_bed(kits: &SoundKits, override_ambience: Option<u32>, submerged: bool) -> Option<u32> {
+fn forced_bed(override_ambience: Option<u32>, submerged: bool) -> Option<u32> {
     if let Some(kit) = override_ambience {
         Some(kit)
     } else if submerged {
-        Some(kits.underwater_bed().unwrap_or(0))
+        Some(UNDERWATER_BED)
     } else {
         None
     }
@@ -495,7 +491,7 @@ pub(super) fn zone_audio(
     // The selector picks nothing while ambience is off (`0x4c86f0`), so the bed fades out.
     let desired = if !config.ambience_on(in_movie) {
         0
-    } else if let Some(bed) = forced_bed(&kits, override_ambience, world.submersion().is_water()) {
+    } else if let Some(bed) = forced_bed(override_ambience, world.submersion().is_water()) {
         bed
     } else if weather.0 != 0 && world.area_interior().is_none() {
         // With the zonetext indoor bit clear, the weather's SoundEntries is the bed; indoors the
@@ -1373,12 +1369,10 @@ mod tests {
         active_screen_effect_id, apply_cinematic_shot, begin_bed_open, begin_zone_music,
         first_unplayable, forced_bed, open_bed, poll_bed_open, pump_zone_music, reap_stopped_bed,
         screen_effect_sound_override, slot_holds, start_bed, stop_lua_music, stop_world_soundscape,
-        OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT, INSTANCE_TYPE_ARENA, SCREEN_EFFECT_GHOST,
-        SCREEN_EFFECT_INVIS_VISION,
+        OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT, SCREEN_EFFECT_GHOST, SCREEN_EFFECT_INVIS_VISION,
     };
     use crate::sound::kit::SoundKits;
     use crate::sound::mixer;
-    use benilla_formats::SoundKitCatalog;
     use kira::sound::streaming::StreamingSoundData;
     use kira::sound::{FromFileError, PlaybackState};
     use std::sync::{mpsc, Arc, Mutex};
@@ -1689,41 +1683,24 @@ mod tests {
         assert!(!slot_holds(8440, 4123, Some(PlaybackState::Playing)));
     }
 
-    /// Slot 10 (`ScreenEffect` ambience) outranks slot 9 (underwater), and neither active falls
-    /// through to weather and zone beds (`0x4c86f0`).
+    /// Slot 10 (`ScreenEffect` ambience) outranks slot 9 (underwater, kit 4209 from `0x4c8630`),
+    /// slot 10's kit 0 is silence rather than a fall-through, and with neither the weather and zone
+    /// beds follow (`0x4c86f0`).
     #[test]
     fn screen_effect_ambience_outranks_the_water_bed() {
-        let kits = SoundKits::new(SoundKitCatalog::named_for_tests(&[
-            (7, "Ghost"),
-            (4123, "UnderWaterLoop"),
-            (4160, "Ghost (DONOTRENAME)"),
-            (4209, "Underwater (DONOTRENAME)"),
-        ]));
-        assert_eq!(forced_bed(&kits, Some(4160), false), Some(4160));
+        assert_eq!(forced_bed(Some(4160), false), Some(4160));
         assert_eq!(
-            forced_bed(&kits, Some(4160), true),
+            forced_bed(Some(4160), true),
             Some(4160),
             "slot 10 outranks water"
         );
-        assert_eq!(forced_bed(&kits, None, true), Some(4209));
+        assert_eq!(forced_bed(Some(0), true), Some(0), "slot 10 silence");
+        assert_eq!(forced_bed(None, true), Some(4209));
         assert_eq!(
-            forced_bed(&kits, None, false),
+            forced_bed(None, false),
             None,
             "the weather and zone beds follow"
         );
-    }
-
-    /// An explicit `Some(0)` from slot 10 or an unresolved water row is silence (kit 0), not a
-    /// fall-through to lower beds (`0x4c86f0`).
-    #[test]
-    fn an_unresolved_forced_bed_is_silence() {
-        let kits = SoundKits::new(SoundKitCatalog::named_for_tests(&[(
-            4123,
-            "UnderWaterLoop",
-        )]));
-        assert_eq!(forced_bed(&kits, Some(0), true), Some(0));
-        assert_eq!(forced_bed(&kits, None, true), Some(0));
-        assert_eq!(forced_bed(&kits, None, false), None);
     }
 
     /// `0x4f88b0`: aura `260` (walked in reverse slot order) > ghost outside an arena (`1`) >
@@ -1735,13 +1712,16 @@ mod tests {
         use benilla_protocol::ObjectFields;
         use std::collections::HashMap;
 
-        let mut spell_a = SpellDisplay::default();
-        spell_a.effect_apply_aura = [AURA_SCREEN_EFFECT, 0, 0];
-        spell_a.effect_misc_value = [12, 0, 0];
-
-        let mut spell_b = SpellDisplay::default();
-        spell_b.effect_apply_aura = [0, AURA_SCREEN_EFFECT, 0];
-        spell_b.effect_misc_value = [0, 34, 0];
+        let spell_a = SpellDisplay {
+            effect_apply_aura: [AURA_SCREEN_EFFECT, 0, 0],
+            effect_misc_value: [12, 0, 0],
+            ..Default::default()
+        };
+        let spell_b = SpellDisplay {
+            effect_apply_aura: [0, AURA_SCREEN_EFFECT, 0],
+            effect_misc_value: [0, 34, 0],
+            ..Default::default()
+        };
 
         let spells = SpellCatalog::from_displays(HashMap::from([(100, spell_a), (200, spell_b)]));
 
@@ -1753,49 +1733,39 @@ mod tests {
         ]);
         let alive = ObjectFields::default();
 
-        assert_eq!(active_screen_effect_id(None, None, Some(&spells), None), 0);
+        assert_eq!(active_screen_effect_id(None, None, Some(&spells), false), 0);
         assert_eq!(
-            active_screen_effect_id(Some(&alive), None, Some(&spells), Some(0)),
+            active_screen_effect_id(Some(&alive), None, Some(&spells), false),
             0
         );
         assert_eq!(
-            active_screen_effect_id(Some(&ghost), None, Some(&spells), Some(0)),
+            active_screen_effect_id(Some(&ghost), None, Some(&spells), false),
             SCREEN_EFFECT_GHOST,
             "ghost outside arena selects row 1"
         );
         assert_eq!(
-            active_screen_effect_id(Some(&ghost), None, Some(&spells), Some(INSTANCE_TYPE_ARENA)),
+            active_screen_effect_id(Some(&ghost), None, Some(&spells), true),
             0,
             "ghost inside an arena skips row 1"
         );
         assert_eq!(
-            active_screen_effect_id(
-                Some(&ghost_and_vision),
-                None,
-                Some(&spells),
-                Some(INSTANCE_TYPE_ARENA)
-            ),
+            active_screen_effect_id(Some(&ghost_and_vision), None, Some(&spells), true),
             SCREEN_EFFECT_INVIS_VISION,
             "ghost inside arena falls through to invisibility-vision row 81"
         );
         assert_eq!(
-            active_screen_effect_id(Some(&invis_vision), None, Some(&spells), Some(0)),
+            active_screen_effect_id(Some(&invis_vision), None, Some(&spells), false),
             SCREEN_EFFECT_INVIS_VISION
         );
         assert_eq!(
-            active_screen_effect_id(Some(&ghost_and_vision), None, Some(&spells), Some(0)),
+            active_screen_effect_id(Some(&ghost_and_vision), None, Some(&spells), false),
             SCREEN_EFFECT_GHOST,
             "ghost outranks row 81 outside an arena"
         );
 
         let auras = crate::unit_auras::UnitAuras::of(1, &[(0, 100, 1), (3, 200, 1)]);
         assert_eq!(
-            active_screen_effect_id(
-                Some(&ghost),
-                Some(&auras),
-                Some(&spells),
-                Some(INSTANCE_TYPE_ARENA)
-            ),
+            active_screen_effect_id(Some(&ghost), Some(&auras), Some(&spells), true),
             34,
             "reverse aura walk picks the highest slot and outranks ghost/arena"
         );
@@ -1817,8 +1787,8 @@ mod tests {
             screen_effect_sound_override(Some(&effects), &areas, SCREEN_EFFECT_GHOST, 0);
         assert_eq!(ghost_amb, Some(4160));
         assert_ne!(ghost_zm, 0, "ghost ScreenEffect overrides zone music");
-        assert_eq!(forced_bed(&kits, ghost_amb, false), Some(4160));
-        assert_eq!(forced_bed(&kits, None, true), Some(4209));
+        assert_eq!(forced_bed(ghost_amb, false), Some(4160));
+        assert_eq!(forced_bed(None, true), Some(4209));
 
         for (kit, file) in [(4160, "GhostState.wav"), (4209, "UndwaterLoop.wav")] {
             let (path, _) = kits.pick_stream(kit).expect("the kit has a bed");

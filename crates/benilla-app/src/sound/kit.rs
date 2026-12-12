@@ -972,11 +972,6 @@ fn near_field(d_sq: f32, cutoff: f32) -> f32 {
 }
 
 impl SoundKits {
-    /// The ambience kit a submerged listener hears.
-    pub(super) fn underwater_bed(&self) -> Option<u32> {
-        self.catalog.underwater_bed()
-    }
-
     pub(crate) fn new(catalog: SoundKitCatalog) -> Self {
         Self {
             catalog,
