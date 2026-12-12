@@ -122,7 +122,7 @@ pub(crate) fn unit_apply(
 pub(crate) fn path_json(p: &benilla_movement::spline::Path) -> String {
     let d = p.destination;
     format!(
-        "{{\"flags\":{},\"start\":{},\"elapsed\":{},\"duration\":{},\"id\":{},\"dest\":[{}],\"dmod\":{},\"ndmod\":{},\"accel\":{},\"effect\":{},\"points\":{}}}",
+        "{{\"flags\":{},\"start\":{},\"elapsed\":{},\"duration\":{},\"id\":{},\"dest\":[{}],\"dmod\":{},\"ndmod\":{},\"accel\":{},\"effect\":{},\"points\":{},\"pts\":[{}]}}",
         p.flags,
         p.start_ms,
         p.elapsed_ms,
@@ -134,6 +134,7 @@ pub(crate) fn path_json(p: &benilla_movement::spline::Path) -> String {
         bits(&[p.vertical_acceleration]),
         p.effect_start_ms,
         p.curve.points.len(),
+        bits(&p.curve.points.iter().flat_map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>()),
     )
 }
 
