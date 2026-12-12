@@ -489,7 +489,7 @@ impl Path {
         if b.flags & (SWIMMING | FLYING) != 0 {
             b.pitch = store(f64::from(f.a.z).asin());
         } else if self.flags & FLIES != 0 {
-            b.floor_normal = self.bank(b, duration);
+            b.floor_normal = self.bank(b, duration, f.c);
         }
         out = f.d;
         if self.flags & ANIMATION != 0 {
@@ -522,9 +522,10 @@ impl Path {
         Some(out)
     }
 
-    /// A flying path's bank (`0x98cc82`-`0x98ce10`): straight up turned about the body's direction
-    /// by twice the signed ground angle from it to where the path is a second on, held to ±π/2.
-    fn bank(&self, b: &MoveBlock, duration: u32) -> Vec3 {
+    /// A flying path's bank (`0x98cc82`-`0x98ce10`): the curve frame's up turned about the body's
+    /// direction by twice the signed ground angle from it to where the path is a second on, held
+    /// to ±π/2.
+    fn bank(&self, b: &MoveBlock, duration: u32, up: Vec3) -> Vec3 {
         let mut t = if duration == 0 {
             1.0
         } else {
@@ -547,7 +548,7 @@ impl Path {
         // `0x98cd9f`: a turn to the right, or an unordered one, keeps the sign.
         let a = if cross < 0.0 || cross.is_nan() { a } else { -a };
         let angle = store((a + a).clamp(-f64::from(HALF_PI), f64::from(HALF_PI)));
-        rotate_up(b.move_dir, angle)
+        rotate(b.move_dir, angle, up)
     }
 
     /// The height the path holds the body at `time` ms in, from the curve's `z` (`0x987d20`):
@@ -732,9 +733,9 @@ fn flat_unit(x: f64, y: f64) -> (f64, f64) {
     }
 }
 
-/// Straight up through the rotation by `angle` about `axis`, made unit length (`0x4c5820`), as a
-/// row vector (`0x5fed20`): the matrix's third row.
-fn rotate_up(axis: Vec3, angle: f32) -> Vec3 {
+/// `v` as a row vector (`0x5fed20`) through the rotation by `angle` about `axis`, made unit length
+/// (`0x4c5820`).
+fn rotate(axis: Vec3, angle: f32, v: Vec3) -> Vec3 {
     let (x, y, z) = (f64::from(axis.x), f64::from(axis.y), f64::from(axis.z));
     let inv = 1.0 / ((z * z + y * y) + x * x).sqrt();
     let (x, y, z) = (
@@ -744,13 +745,32 @@ fn rotate_up(axis: Vec3, angle: f32) -> Vec3 {
     );
     let (s, c) = crate::x87::fsincos(angle);
     let (s, c) = (f64::from(s), f64::from(c));
-    let xz = f64::from(store(z * x));
+    let xy = f64::from(store(y * x));
     let yz = f64::from(store(z * y));
+    let xz = f64::from(store(z * x));
+    let sz = f64::from(store(s * z));
     let t = 1.0 - c;
+    let txy = f64::from(store(xy * t));
+    let txz = f64::from(store(xz * t));
+    let m = [
+        [
+            store(x * x * t + c),
+            store(xy * t + sz),
+            store(xz * t - s * y),
+        ],
+        [store(txy - sz), store(y * y * t + c), store(t * yz + s * x)],
+        [
+            store(txz + s * y),
+            store(t * yz - s * x),
+            store(c + z * z * t),
+        ],
+    ];
+    let m = m.map(|r| r.map(f64::from));
+    let (vx, vy, vz) = (f64::from(v.x), f64::from(v.y), f64::from(v.z));
     Vec3::new(
-        store(f64::from(store(t * xz)) + s * y),
-        store(t * yz - s * x),
-        store(c + t * (z * z)),
+        store(m[1][0] * vy + m[2][0] * vz + vx * m[0][0]),
+        store(m[1][1] * vy + m[0][1] * vx + m[2][1] * vz),
+        store(m[1][2] * vy + m[0][2] * vx + m[2][2] * vz),
     )
 }
 
@@ -1037,6 +1057,24 @@ mod tests {
         b.position = p.plot(&mut b, 2400).unwrap();
         p.plot(&mut b, 2500);
         assert_eq!(b.floor_normal, Vec3::default(), "a flyer pitches, no bank");
+    }
+
+    /// A climbing flying path with no turn keeps its curve frame's up, tipped back off straight up
+    /// (`0x98cdf7` turns the frame's up).
+    #[test]
+    fn a_climbing_flying_path_banks_its_frame_up() {
+        let pts: Vec<Vec3> = (0..8)
+            .map(|i| Vec3::new(i as f32 * 2.0, 0.0, i as f32 * 2.0))
+            .collect();
+        let (mut p, mut b) = running(pts, 4000, FLIES);
+        b.position = p.plot(&mut b, 2000).unwrap();
+        p.plot(&mut b, 2100);
+        let n = b.floor_normal;
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (n.x + h).abs() < 1e-6 && n.y.abs() < 1e-6 && (n.z - h).abs() < 1e-6,
+            "{n:?}"
+        );
     }
 
     /// The facing follows a flying path's curve, and a falling or fixed-facing path keeps it
