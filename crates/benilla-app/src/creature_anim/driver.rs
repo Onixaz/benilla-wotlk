@@ -990,7 +990,14 @@ fn drive_unit(
             } else if lying {
                 None
             } else if store_dead {
-                Some((DEATH, AnimPlayFlags::default(), false))
+                // A witnessed death runs the death play (`0x73af80`); a unit streamed in dead
+                // settles on Death.
+                let id = if first {
+                    DEATH
+                } else {
+                    select::death_play(mv.flags)
+                };
+                Some((id, AnimPlayFlags::default(), false))
             } else {
                 pose_after(torso).map(|id| (id, AnimPlayFlags::default(), false))
             };

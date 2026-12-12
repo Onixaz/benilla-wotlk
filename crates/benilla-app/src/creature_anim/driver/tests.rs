@@ -1949,6 +1949,9 @@ fn masked_cast_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
     use bevy::animation::AnimationClip;
 
+    // DeathStart, which this model lacks, plays as Death.
+    app.insert_resource(death_catalog());
+
     let mut handle = |secs: f32| {
         let mut c = AnimationClip::default();
         c.set_duration(secs);
@@ -2061,7 +2064,7 @@ fn death_unsets_the_torso_overlay_and_its_fade() {
         advance(&mut app, 20);
         let e = app.world().entity(unit);
         let drv = e.get::<AnimDriver>().unwrap();
-        assert_eq!(drv.gait, Some(1), "fading {fading}: Death is armed");
+        assert_eq!(drv.gait, Some(466), "fading {fading}: DeathStart is armed");
         assert!(drv.overlay.is_none(), "fading {fading}: no torso primary");
         assert!(
             drv.overlay_fade.is_none(),
@@ -5719,13 +5722,21 @@ fn death_catalog() -> AnimData {
         behavior,
         tier,
     };
+    let falls_to = |fallback: u16, behavior: u16, tier: u8| AnimEntry {
+        fallback,
+        ..row(behavior, tier)
+    };
+    // DeathStart and Drown fall back to Death; FlyDeathStart to DeathStart.
     AnimData(AnimDataCatalog::from_rows([
         (0, row(0, 0)),
         (1, row(1, 0)),
         (6, row(6, 0)),
         (40, row(40, 0)),
+        (131, falls_to(1, 131, 0)),
         (132, row(132, 0)),
         (230, row(1, 1)),
+        (466, falls_to(1, 466, 0)),
+        (469, falls_to(466, 466, 1)),
     ]))
 }
 
@@ -5747,6 +5758,7 @@ fn spawn_mortal(
         (40, 4.0, true),
         (132, 4.0, true),
         (230, 1.0, false),
+        (131, 1.0, false),
         (14, 4.0, true),
         (193, 4.0, true),
     ];
@@ -5822,6 +5834,27 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::StateKitAnims {
             play: super::super::AnimPlayFlags(play),
         },
     )])
+}
+
+/// The death play reads the movement (`0x73af80`): a swimmer plays Drown, any other unit
+/// DeathStart, which a model without it plays as Death.
+#[test]
+fn a_unit_that_dies_swimming_plays_drown() {
+    for swimming in [false, true] {
+        let mut app = app();
+        let (unit, nodes) = spawn_mortal(&mut app, false, 0);
+        app.update();
+        if swimming {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::CreatureSwimming);
+        }
+        kill(&mut app, unit);
+        app.update();
+        let want = nodes[if swimming { &131 } else { &1 }];
+        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+        assert!(player.is_playing_animation(want), "swimming {swimming}");
+    }
 }
 
 /// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's

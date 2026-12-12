@@ -910,6 +910,19 @@ pub(super) fn replay_flags(kits: &[super::KitAnim]) -> super::AnimPlayFlags {
     P(0)
 }
 
+/// Drown, the death a swimmer plays.
+pub(super) const DROWN: u16 = 131;
+
+/// The death play a unit runs when it turns dead (`0x73af80`): Drown while swimming (`0x73afab`),
+/// DeathStart otherwise, which the fallback walk takes to Death on a model without it.
+pub(super) fn death_play(flags: MoveFlags) -> u16 {
+    if flags.intersects(move_flags::SWIMMING) {
+        DROWN
+    } else {
+        DEATH_START
+    }
+}
+
 /// The dead pose the base pick chooses past the raw kit (`0x724060`): a model with DeathStart
 /// (466) holds it in a fall and DeathEndHold (472) otherwise; else Dead (6), Drowned (132) when
 /// swimming, unless a far fall or a dying anim plays. `None` keeps what plays.
