@@ -238,6 +238,11 @@ impl Viewer<'_, '_> {
         Some(vehicle.unwrap_or(viewer))
     }
 
+    /// The active player's descriptor, the party test's own leg (`0x52d321`, `0x52d33b`).
+    pub(crate) fn player_store(&self) -> Option<&ObjectStore> {
+        self.stores.get(self.me()?.0).ok()
+    }
+
     /// [`Self::colour_entity`]'s descriptor, the one the resolver measures every unit against.
     pub(crate) fn colour_store(&self) -> Option<&ObjectStore> {
         self.stores.get(self.colour_entity()?).ok()

@@ -372,11 +372,37 @@ pub(super) struct HitUnits<'w, 's> {
 /// answers its unit (`0x4fa1e5`) and the token resolves to an object hit (`0x4fa211`, `0x4fa21d`).
 /// Then the reticle's cell takes the pass's 3, ahead of the tracks (`0x4fa266`). Exclusive: the
 /// lookup's Lua runs with the `World` lent and no borrow held.
+///
+/// With the world frame the focus, the plate leg runs first: a spell targeting terrain and no
+/// unit clears the plate focus (`0x4fa0c8`-`0x4fa0e3` -> `0x715c40`), else the focus pick runs at
+/// the cursor (`0x4fa0ee` -> `0x7271d0`); a focused plate's unit is the pass's kind-2 hit
+/// (`0x4fa0ff`-`0x4fa11a`), published as [`crate::vplates::PlateHover`]. With another frame the
+/// focus no pick runs and the plate focus stands (`0x4fa147`).
 pub(crate) fn pick_focus_frame_unit(world: &mut World) {
-    let (on_world, hit) = crate::ui_script::safe_world::lend(world, |s| {
-        (s.world_holds_mouse_focus(), s.mouse_focus_unit())
+    let (target, held, terrain_only) = plate_pick_inputs(world);
+    let (on_world, hit, plate) = crate::ui_script::safe_world::lend(world, |s| {
+        let on_world = s.world_holds_mouse_focus();
+        let plate = if !on_world {
+            None
+        } else if terrain_only {
+            s.clear_nameplate_focus();
+            None
+        } else {
+            s.pick_nameplate_focus(s.cursor_position(), target, held)
+        };
+        (on_world, s.mouse_focus_unit(), plate)
     })
-    .unwrap_or((true, None));
+    .unwrap_or((true, None, None));
+    let plate = plate.and_then(|guid| {
+        world
+            .get_resource::<crate::net::GuidIndex>()
+            .and_then(|index| index.0.get(&guid).copied())
+    });
+    if let Some(mut hover) = world.get_resource_mut::<crate::vplates::PlateHover>() {
+        if hover.0 != plate {
+            hover.0 = plate;
+        }
+    }
     if let Some(mut held) = world.get_resource_mut::<super::WorldFrameFocus>() {
         if held.0 != on_world {
             held.0 = on_world;
@@ -388,6 +414,30 @@ pub(crate) fn pick_focus_frame_unit(world: &mut World) {
         }
     }
     super::store_reticle_cell(world, super::ReticleCell::NotDrawn);
+}
+
+/// The plate leg's inputs, read before the lend: the target's guid the pick passes over
+/// (`[0xbd07b0]`, `0x72720e`), whether the input control holds any of `0x6000003` (`0x7271db`),
+/// and whether a targeting spell takes terrain and no unit (`0x4fa0c8`-`0x4fa0e1`).
+///
+/// `0x1` is the TurnOrAction channel (set at `0x5fc649`, `0x5fc7fd`, `0x5fcc2a`) and `0x2` the
+/// CameraOrSelectOrMove one (`0x5fc6f9`); `0x6000000` has no setter in 12340. Deviation: the left
+/// channel reads as held only once its press became a look session, the most the rig exposes. The
+/// unit test is the word's `0x878e`, where 12340's is `0x1878e` (`0x7fd655`).
+fn plate_pick_inputs(world: &World) -> (Option<u64>, bool, bool) {
+    let target = world
+        .get_resource::<super::Selection>()
+        .and_then(|s| s.guid);
+    let held = world
+        .get_resource::<CameraControl>()
+        .is_some_and(|rig| rig.turn_or_action() || rig.is_looking());
+    let terrain_only = world
+        .get_resource::<crate::spell::SpellTargeting>()
+        .is_some_and(|t| {
+            use crate::spell::targeting::TargetingWants;
+            t.wants(TargetingWants::Location) && !t.wants(TargetingWants::Unit)
+        });
+    (target, held, terrain_only)
 }
 
 impl HitUnits<'_, '_> {
@@ -668,7 +718,8 @@ enum Pick {
 /// players, corpses and GameObjects in one hit list, resolved together (`0x81df10`), published
 /// into [`Hovered`] or [`HoveredObject`] by the winner's type, so at most one of the two is set.
 ///
-/// A nameplate under the pointer comes first and has no world pick behind it. The segment ends at
+/// The focused nameplate's unit, the layer update's kind-2 hit, comes first and has no world pick
+/// behind it (`0x4fa0ff`-`0x4fa11d`). The segment ends at
 /// the world hit ([`PickOcclusion`], `0x4f9930`). Pass 1: the ray against the exact geometry, a
 /// unit's posed render mesh and a GameObject's resident one, nearest wins, and nothing past the
 /// segment's end is hit. Pass 2, when pass 1 hit nothing anywhere: every vertex pushed 1 model
@@ -686,7 +737,7 @@ pub(super) fn update_hover(
     rig: Res<CameraControl>,
     pointer_over_ui: Res<PointerOverUi>,
     occlusion: Res<PickOcclusion>,
-    // The unit whose plate holds the pointer, as of last frame's plate layout.
+    // The focused plate's unit, as this pass's focus pick left it.
     plate_hover: Res<crate::vplates::PlateHover>,
     mut hovered: ResMut<Hovered>,
     mut hovered_object: ResMut<HoveredObject>,
@@ -739,9 +790,8 @@ pub(super) fn update_hover(
     let probing = super::hover_probe::armed();
     let probe_aim = probing.then(super::hover_probe::now).flatten();
 
-    // A plate under the pointer is the mouseover, read before the UI gate below, which the plate
-    // itself trips: the reference's plate OnEnter publishes ungraded, with no world pick behind it.
-    // Freelook wins, as the plates hand the mouse back.
+    // The focused plate's unit is the hit, ungraded, with no world pick behind it (`0x4fa0ff`).
+    // Mouselook tracks nothing (`0x4f8196`).
     if !rig.is_looking() {
         if let Some(entity) = plate_hover.0 {
             hovered.target = Some(entity);

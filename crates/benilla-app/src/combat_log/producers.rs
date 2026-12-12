@@ -292,6 +292,13 @@ impl Log<'_, '_> {
         }
     }
 
+    /// A hit's plate feedback (`0x715d60`): the unit's plate name red for 5 s, if it holds a plate.
+    fn plate_feedback(&mut self, guid: u64) {
+        self.out
+            .chat
+            .write(move |script| script.nameplate_damage_feedback(guid));
+    }
+
     /// The `UNIT_COMBAT` signal (`0x5132c0`), at this step.
     fn unit_combat(&mut self, guid: u64, action: &'static str, amount: i32, school: u32, f: u32) {
         crate::ui_unit::signal_unit_combat(&mut self.out.chat, guid, action, amount, school, f);
@@ -532,6 +539,10 @@ impl Log<'_, '_> {
         else {
             return;
         };
+        // A hit on a streamed unit reddens its plate ahead of the entry (`0x751c94`-`0x751cc2`).
+        if damage != 0 && self.ctx.unit(dest) {
+            self.plate_feedback(dest);
+        }
         if damage != 0 {
             let event = if periodic {
                 CombatLogEvent::SpellPeriodicDamage
@@ -772,14 +783,16 @@ impl Log<'_, '_> {
     /// The environmental entry (`0x751150`) behind `SMSG_ENVIRONMENTALDAMAGELOG` (`0x755270`): a
     /// streamed unit, some amount, a known type.
     pub(crate) fn environmental(&mut self, e: &benilla_protocol::messages::EnvironmentalDamageLog) {
+        if !self.ctx.unit(e.victim) || (e.damage == 0 && e.absorb == 0 && e.resist == 0) {
+            return;
+        }
+        // The victim's plate reddens for any type, ahead of the school read (`0x75118e`, `0x7511b2`).
+        self.plate_feedback(e.victim);
         // `0xa2d394`: fatigue, drowning and falling are physical, lava and fire fire, slime nature.
         const SCHOOLS: [u32; 6] = [0, 0, 0, 2, 3, 2];
         let Some(&shift) = SCHOOLS.get(usize::from(e.damage_type)) else {
             return;
         };
-        if !self.ctx.unit(e.victim) || (e.damage == 0 && e.absorb == 0 && e.resist == 0) {
-            return;
-        }
         let school = 1 << shift;
         let (damage, absorbed, resisted) = (e.damage as i32, e.absorb as i32, e.resist as i32);
         self.queue(

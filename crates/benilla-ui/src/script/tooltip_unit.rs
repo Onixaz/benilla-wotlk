@@ -1,5 +1,6 @@
 //! The engine unit tooltip, in the reference builder's line order: the name (gold, decorated as
-//! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle, the level line,
+//! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle,
+//! the owner line, the level line,
 //! the faction name, then "PvP", "Skinnable", "Civilian" and "Leader", with health on the
 //! `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
@@ -30,9 +31,8 @@ const SKILL_RAMP: [[f32; 4]; 5] = [
 ];
 /// `0xffffd200`, the unit name's colour until FrameXML recolours it by reaction.
 const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
-/// The threat line's mark and its tints by status (`0xad2d70`), as RGB.
+/// The threat line's mark, tinted by status.
 const THREAT_MARK: &str = "Interface\\RaidFrame\\UI-RaidFrame-Threat";
-const THREAT_STATUS_COLORS: [u32; 5] = [0xffffff, 0xb0b0b0, 0xffff77, 0xff9900, 0xff0000];
 
 /// A GameObject tooltip line's colour, as the tooltip's object setter (`0x626720`) picks it; the
 /// app picks the tint for each line.
@@ -69,6 +69,18 @@ pub fn skill_rung_suffix(rung: u8) -> &'static str {
         .get(usize::from(rung))
         .copied()
         .unwrap_or("")
+}
+
+/// The owner line's text (`0x61e830`): `UNITNAME_SUMMON_TITLE<title>` as a format with the owner's
+/// name in its `%s` (`0x61e9e3`); `None` where the VM defines no such string, as an empty
+/// `GetText` prints no line.
+pub fn summon_title_line(
+    title: i32,
+    owner: &str,
+    global: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let template = global(&format!("UNITNAME_SUMMON_TITLE{title}"))?;
+    Some(fill(&template, &[Arg::S(owner)])).filter(|line| !line.is_empty())
 }
 
 /// The rank word's GlobalString key, from the builder's table: ranks 1 and 2 (elite, rare elite)
@@ -193,6 +205,19 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     if let Some(sub) = &u.subtitle {
         append_line(lua, this, (sub.clone(), WHITE), None, false)?;
     }
+    // The owner line under the subtitle, in its colour (`0x621610`-`0x621638`).
+    if let Some((title, owner)) =
+        crate::script::read_live(|l| l.tooltip_owner_line(u.guid)).flatten()
+    {
+        let owner = match owner {
+            Some(owner) => owner,
+            None => unknownobject(lua)?.to_str()?.to_string(),
+        };
+        let get = |key: &str| crate::strings::global(lua, key);
+        if let Some(line) = summon_title_line(title, &owner, &get) {
+            append_line(lua, this, (line, WHITE), None, false)?;
+        }
+    }
     if let Some(level) = level_line(lua, &u, player_level) {
         append_line(lua, this, (level, WHITE), None, false)?;
     }
@@ -236,14 +261,12 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
                 None,
                 false,
             )?;
-            let rgb = THREAT_STATUS_COLORS[usize::from(status)];
-            let channel = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
             add_texture(
                 lua,
                 this,
                 Some(THREAT_MARK.to_string()),
                 None,
-                [channel(16), channel(8), channel(0), 1.0],
+                super::threat::threat_status_color(status),
             )?;
         }
     }

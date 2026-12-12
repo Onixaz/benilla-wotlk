@@ -77,6 +77,13 @@ pub trait LiveState {
         None
     }
 
+    /// The unit tooltip's owner line for the held unit `guid` (`0x621610` -> `0x61e830`): the
+    /// `UNITNAME_SUMMON_TITLE<n>` number and the owner's name, `None` inside for `UNKNOWNOBJECT`;
+    /// `None` for no line or where the view holds no units.
+    fn tooltip_owner_line(&self, _guid: u64) -> Option<(i32, Option<String>)> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {

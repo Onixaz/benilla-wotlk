@@ -559,6 +559,23 @@ impl LiveState for LiveView<'_, '_> {
         self.guild.tooltip_guild(guild_id, tooltip)
     }
 
+    fn tooltip_owner_line(&self, guid: u64) -> Option<(i32, Option<String>)> {
+        let names = self.names.as_deref()?;
+        let store = |g: u64| {
+            let &entity = self.index.as_ref()?.0.get(&g)?;
+            self.stores.get(entity).ok().filter(|s| s.0.is_unit())
+        };
+        let (line, who) = crate::nameplates::unit_owner_line(
+            store(guid)?,
+            store,
+            self.spells.as_deref(),
+            self.summons.as_deref(),
+            names,
+            self.commands.as_deref(),
+        )?;
+        Some((line.title, who.text_or_none()))
+    }
+
     fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
         self.unit_live.reach(guid)
     }
@@ -4079,6 +4096,17 @@ impl UiEvents {
             _ => true,
         });
         out
+    }
+
+    /// Every queued VM write applied to `script` in order, taken; the rest stays.
+    #[cfg(test)]
+    pub(crate) fn apply_writes(&mut self, script: &mut UiScript) {
+        for event in std::mem::take(&mut self.0) {
+            match event {
+                UiEvent::Write(write) => write(script),
+                other => self.0.push(other),
+            }
+        }
     }
 
     /// The fired event names, in order.

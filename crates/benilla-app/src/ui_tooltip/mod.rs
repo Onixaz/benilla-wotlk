@@ -144,8 +144,8 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {
-        // Off the world frame no nameplate is picked (`0x4fa094` -> `0x4fa147`): last frame's plate
-        // hover, which the plate driver resets only in the render step (#1685), names nobody.
+        // Off the world frame there is no kind-2 hit (`0x4fa094` -> `0x4fa147`): the plate hover
+        // the last pass's pick left names nobody.
         if let Some(mut plate) = world.get_resource_mut::<crate::vplates::PlateHover>() {
             plate.0 = None;
         }
@@ -174,12 +174,13 @@ fn refresh_held(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
     ui.write(move |script| script.refresh_unit_tooltip(guid));
 }
 
-/// A held unit's name callback on a success (`0x728ca3`, unit lookup `0x728cc1`), its unit-name
-/// update (`0x728cd7` -> `0x512b00`): the tooltip leg (`0x512b2a`), then `UNIT_NAME_UPDATE` to every
-/// token naming the unit (`0x512b3f`).
+/// A held unit's name callback on a success (`0x728ca3`, unit lookup `0x728cc1`): its nameplate
+/// released (`0x728cd1`), then its unit-name update (`0x728cd7` -> `0x512b00`): the tooltip leg
+/// (`0x512b2a`), then `UNIT_NAME_UPDATE` to every token naming the unit (`0x512b3f`).
 pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
     if held_unit(world, guid).is_some() {
         let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+        ui.write(move |script| script.release_nameplate(guid));
         refresh_held(&mut ui, guid);
         ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
     }
@@ -192,12 +193,13 @@ pub(crate) fn unit_name_update(ui: &mut crate::ui_script::live::UiEvents, guid: 
     ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
 }
 
-/// The creature record's callback on each unit that asked (`0x72cde0`, unit lookup `0x72ce26`),
-/// its unit-name update's tooltip leg (`0x72ce5c` -> `0x512b2a`): the plate's held unit of
-/// `entry`.
+/// The creature record's callback on each unit that asked (`0x72cde0`, unit lookup `0x72ce26`):
+/// its nameplate released (`0x72ce36`), and its unit-name update's tooltip leg (`0x72ce5c` ->
+/// `0x512b2a`) on the tooltip's held unit of `entry`.
 pub(crate) fn creature_landed(world: &mut World, entry: u32) {
-    // Each held unit of the entry, the units that asked: the unit-name update's signal and
-    // `UNIT_CLASSIFICATION_CHANGED` to every token naming it (`0x72ce5c` -> `0x512b3f`, `0x72ce67`).
+    // Each held unit of the entry, the units that asked: its plate released (`0x72ce36`), then the
+    // unit-name update's signal and `UNIT_CLASSIFICATION_CHANGED` to every token naming it
+    // (`0x72ce5c` -> `0x512b3f`, `0x72ce67`).
     let mut askers: Vec<u64> = world
         .query::<(&crate::net::Guid, &ObjectStore)>()
         .iter(world)
@@ -208,6 +210,7 @@ pub(crate) fn creature_landed(world: &mut World, entry: u32) {
     if !askers.is_empty() {
         let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
         for guid in askers {
+            ui.write(move |script| script.release_nameplate(guid));
             ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
             ui.unit_signal(guid, "UNIT_CLASSIFICATION_CHANGED", Vec::new());
         }

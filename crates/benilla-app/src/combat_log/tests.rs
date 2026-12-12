@@ -951,3 +951,58 @@ fn an_entry_queued_behind_a_waiting_one_is_sanitized() {
     );
     assert_eq!(held[1].dest.guid, MOB & !0xff_ffff, "sanitized behind it");
 }
+
+/// Whether `f`'s producers reddened MOB's plate: their VM writes applied to a VM holding it.
+fn reddens(f: impl FnOnce(&mut Log) + Send + Sync + 'static) -> bool {
+    let mut app = rig();
+    let mut script = benilla_ui::script::UiScript::new().unwrap();
+    crate::vplates::test_plate::bind(&mut script, MOB);
+    run(&mut app, f);
+    crate::ui_script::live::UiEvents::run_steps(app.world_mut());
+    app.world_mut()
+        .resource_mut::<crate::ui_script::live::UiEvents>()
+        .apply_writes(&mut script);
+    crate::vplates::test_plate::red(&script)
+}
+
+/// The environmental entry reddens the victim's plate (`0x75118e`), and the spell-damage entry,
+/// behind both the direct and the periodic log, on a landed hit alone (`0x751c94`-`0x751cc2`); a
+/// swing reaches the plate only through the health field.
+#[test]
+fn a_hit_reddens_its_units_plate_through_its_entry() {
+    use benilla_protocol::messages::EnvironmentalDamageLog;
+    assert!(reddens(|log| log.environmental(&EnvironmentalDamageLog {
+        victim: MOB,
+        damage_type: 5,
+        damage: 12,
+        absorb: 0,
+        resist: 0,
+    })));
+    // Any type: the feedback runs ahead of the school read (`0x75118e`, `0x7511b2`).
+    assert!(reddens(|log| log.environmental(&EnvironmentalDamageLog {
+        victim: MOB,
+        damage_type: 6,
+        damage: 12,
+        absorb: 0,
+        resist: 0,
+    })));
+    assert!(reddens(|log| log.periodic_aura_log(&tick(false))));
+    assert!(reddens(|log| log.spell_damage_log(&fireball_hit(0, 40))));
+    assert!(!reddens(|log| log.spell_damage_log(&SpellDamageLog {
+        absorbed: 50,
+        ..fireball_hit(0, 0)
+    })));
+    assert!(!reddens(|log| log.swing(&AttackerState {
+        attacker: ME,
+        victim: MOB,
+        hit_info: hit_info::AFFECTS_VICTIM,
+        damage: 20,
+        overkill: 0,
+        victim_state: 1,
+        absorb: 0,
+        resist: 0,
+        blocked: 0,
+        melee_spell_id: 0,
+        school_mask: 1,
+    })));
+}

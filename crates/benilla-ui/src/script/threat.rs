@@ -80,6 +80,20 @@ impl ThreatList {
     }
 }
 
+/// The threat colours by status (`0xad2d70`), RGB; each entry's alpha byte is 0xff.
+pub(crate) const THREAT_STATUS_COLORS: [u32; 5] =
+    [0xffffff, 0xb0b0b0, 0xffff77, 0xff9900, 0xff0000];
+
+/// `0x61a4f0`: the colour of a status, entry 1 for one past 4, each channel over 255.
+pub(crate) fn threat_status_color(status: u8) -> [f32; 4] {
+    let rgb = THREAT_STATUS_COLORS
+        .get(usize::from(status))
+        .copied()
+        .unwrap_or(THREAT_STATUS_COLORS[1]);
+    let channel = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
+    [channel(16), channel(8), channel(0), 1.0]
+}
+
 /// Every held unit's list, by its guid, as a test's view answers them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreatView {

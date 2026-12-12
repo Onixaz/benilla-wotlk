@@ -25,7 +25,7 @@ use crate::query_cache::QueryCache;
 /// |---|---|
 /// | `0x1` | TAMEABLE |
 /// | `0x2` | VISIBLE_TO_GHOSTS |
-/// | `0x4` | BOSS_MOB |
+/// | `0x4` | [`BOSS`] |
 /// | `0x8` | [`DO_NOT_PLAY_WOUND_ANIM`] |
 /// | `0x10` | [`NO_FACTION_TOOLTIP`], its getter inverted |
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
@@ -34,6 +34,10 @@ use crate::query_cache::QueryCache;
 ///
 /// The names of `0x1`-`0x40` follow vmangos `CreatureDefines.h:146-152`.
 pub(crate) mod type_flags {
+    /// `0x4`: the boss flag (`0x715d70`), read with no pet-number gate; the plate's elite icon and
+    /// skull read it.
+    pub(crate) const BOSS: u32 = 0x4;
+
     /// `0x8`: the reference skips the victim wound flinch for it; the blood spurt and the floating
     /// combat text still play.
     pub(crate) const DO_NOT_PLAY_WOUND_ANIM: u32 = 0x8;
@@ -100,10 +104,11 @@ pub(crate) struct CreatureRecord {
     pub(crate) movement_id: u32,
 }
 
-/// The 1.12 client's creature-rank getter: 0 before the record is queried and 0 for any unit with a
-/// `UNIT_FIELD_PETNUMBER` (a charmed or enslaved unit), else the template rank.
-/// `UnitClassification`, the tooltip's ELITE/BOSS word and `UnitLevel`'s world-boss -1 all read
-/// through it, so every rank read here goes through this function. No store reads as not-a-pet.
+/// The creature-rank getter (`0x718a00`): 0 before the record is queried and 0 for any unit with a
+/// `UNIT_FIELD_PETNUMBER` (a charmed or enslaved unit), else the template rank (record `[+0x18]`).
+/// `UnitClassification` (`0x60d970`), the tooltip's rank word (`0x621070`) and the plate's elite
+/// icon (`0x98e6e0`) read it; the boss checks read the type flag `0x4` (`0x715d70`) instead.
+/// No store reads as not-a-pet.
 pub(crate) fn gated_rank(rec: Option<&CreatureRecord>, store: Option<&ObjectStore>) -> u32 {
     match rec {
         Some(rec) if !store.is_some_and(|s| s.0.unit_is_pet_or_charm()) => rec.rank,
