@@ -38,6 +38,8 @@ pub use characters::{
 mod camera_shakes;
 mod cinematics;
 mod creatures;
+mod screen_effect;
+pub use screen_effect::{load_screen_effects, ScreenEffectCatalog, ScreenEffectEntry};
 mod dbc;
 mod dbc_layout;
 mod dbc_tables;
