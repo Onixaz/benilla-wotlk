@@ -98,6 +98,7 @@ pub(crate) struct CompanionCx<'a> {
     pub(crate) catalog: &'a SpellCatalog,
     pub(crate) summons: &'a SummonPropertiesCatalog,
     pub(crate) names: &'a NameCache,
+    pub(crate) name_waits: Option<&'a mut crate::names::NameWaits>,
     pub(crate) commands: &'a NetCommands,
     pub(crate) ui: &'a mut UiEvents,
 }
@@ -154,7 +155,15 @@ pub(crate) fn add_known(
     lists.lists[slot_of(kind)].push(spell_id);
     let creature = d.companion_creature();
     match cx.names.answer(NameKey::Creature(creature), 0, cx.commands) {
-        None => lists.pending.push((creature, notify)),
+        None => {
+            lists.pending.push((creature, notify));
+            if let Some(waits) = cx.name_waits.as_deref_mut() {
+                waits.wait_once(
+                    NameKey::Creature(creature),
+                    crate::names::NameWait::Companion,
+                );
+            }
+        }
         Some(name) if notify => {
             let name = name.unwrap_or_default().to_string();
             cx.learn_line(&name);
@@ -190,6 +199,7 @@ pub(crate) struct CompanionInit<'w> {
     spells: Option<Res<'w, Spells>>,
     summons: Option<Res<'w, SummonSlots>>,
     names: Option<Res<'w, NameCache>>,
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
     commands: Option<Res<'w, NetCommands>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     ui: ResMut<'w, UiEvents>,
@@ -245,6 +255,7 @@ fn init_add_companion(In((spell_id, race, class)): In<(u32, u8, u8)>, init: Comp
         spells,
         summons,
         names,
+        mut name_waits,
         commands,
         skill_lines,
         mut ui,
@@ -265,6 +276,7 @@ fn init_add_companion(In((spell_id, race, class)): In<(u32, u8, u8)>, init: Comp
         catalog: &spells.catalog,
         summons: &summons.0,
         names,
+        name_waits: name_waits.as_deref_mut(),
         commands,
         ui: &mut ui,
     };
@@ -310,6 +322,7 @@ fn active_player_init_tail(In(form): In<u8>, init: CompanionInit) {
             catalog: &spells.catalog,
             summons: &summons.0,
             names,
+            name_waits: None,
             commands,
             ui: &mut ui,
         }
@@ -428,6 +441,7 @@ fn with_cx(world: &mut World, entry: u32, name: String, what: &'static str, f: C
                 catalog: &spells.catalog,
                 summons: &summons.0,
                 names: &names,
+                name_waits: None,
                 commands: &commands,
                 ui: &mut ui,
             };
@@ -564,55 +578,63 @@ pub(crate) mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};
     use bevy::prelude::*;
 
-    use super::{CompanionCx, CompanionLists};
-    use crate::names::NameCache;
-    use crate::net::{NetCommands, NetHandlerApp};
-    use crate::ui_script::live::UiEvents;
+    use crate::net::NetHandlerApp;
 
     pub(super) fn register(app: &mut App) {
-        app.net_handler(SessionEventKind::CreatureName, on_creature_answer)
-            .net_handler(SessionEventKind::LoggedOut, on_game_end)
+        app.net_handler(SessionEventKind::LoggedOut, on_game_end)
             .net_handler(SessionEventKind::Disconnected, on_game_end);
     }
 
     /// Leaving the world empties the known-spell buffer (`0x4065c3` -> `0x6e47d1`).
-    fn on_game_end(In(ev): In<SessionEvent>, mut buffer: ResMut<super::KnownSpellBuffer>) {
+    fn on_game_end(
+        In(ev): In<SessionEvent>,
+        mut buffer: ResMut<super::KnownSpellBuffer>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+    ) {
         if matches!(
             ev,
             SessionEvent::LoggedOut | SessionEvent::Disconnected { .. }
         ) {
             buffer.0.clear();
+            if let Some(waits) = name_waits.as_deref_mut() {
+                waits.cancel(|w| w == crate::names::NameWait::Companion);
+            }
         }
     }
+}
 
-    /// `SMSG_CREATURE_QUERY_RESPONSE` for a record the lists wait on (`0x53ebc0`).
-    fn on_creature_answer(
-        In(ev): In<SessionEvent>,
-        mut lists: ResMut<CompanionLists>,
-        spells: Option<Res<crate::ui_action::Spells>>,
-        summons: Res<crate::spell::SummonSlots>,
-        names: Res<NameCache>,
-        commands: Res<NetCommands>,
-        mut ui: ResMut<UiEvents>,
-    ) {
-        let SessionEvent::CreatureName { entry, name, .. } = ev else {
-            return;
-        };
-        let Some(spells) = spells.as_deref() else {
-            return;
-        };
-        if !lists.pending.iter().any(|&(c, _)| c == entry) {
-            return;
-        }
-        let mut cx = CompanionCx {
-            catalog: &spells.catalog,
-            summons: &summons.0,
-            names: &names,
-            commands: &commands,
-            ui: &mut ui,
-        };
-        super::record_answered(&mut lists, entry, name.as_deref(), &mut cx);
-    }
+/// The creature-record callback at its turn on `entry`'s record (`0x53ebc0`).
+pub(crate) fn creature_callback(world: &mut World, entry: u32, found: bool) {
+    let ran = world.run_system_cached_with(
+        |In((entry, found)): In<(u32, bool)>,
+         mut lists: ResMut<CompanionLists>,
+         spells: Option<Res<crate::ui_action::Spells>>,
+         summons: Res<crate::spell::SummonSlots>,
+         names: Res<NameCache>,
+         commands: Res<NetCommands>,
+         mut ui: ResMut<UiEvents>| {
+            let Some(spells) = spells.as_deref() else {
+                return;
+            };
+            if !lists.pending.iter().any(|&(c, _)| c == entry) {
+                return;
+            }
+            let name = found
+                .then(|| names.creature_record(entry).map(|r| r.name.clone()))
+                .flatten();
+            let mut cx = CompanionCx {
+                catalog: &spells.catalog,
+                summons: &summons.0,
+                names: &names,
+                name_waits: None,
+                commands: &commands,
+                ui: &mut ui,
+            };
+            record_answered(&mut lists, entry, name.as_deref(), &mut cx);
+        },
+        (entry, found),
+    );
+    crate::ui_cast::step_ran(ran, "a companion creature callback");
 }
 
 /// The aura cancel (`0x802f80`) on our own player for one companion: nothing while charmed;

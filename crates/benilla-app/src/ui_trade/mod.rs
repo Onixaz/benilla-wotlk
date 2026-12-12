@@ -17,6 +17,7 @@ use crate::ui_action::signals::SignalSink;
 use crate::ui_session::NpcSession;
 
 mod net;
+pub(crate) use net::name_callback;
 
 /// One side's window as the wire left it (`0xca0b80`, `0xca0b74`, `0xca0ff0`): slots 0-5 change
 /// hands, slot 6 is the non-traded enchant slot.
@@ -59,10 +60,6 @@ pub(crate) struct TradeSession {
     own_mirror: [bool; TRADE_SLOT_COUNT],
     /// When the next `CMSG_INITIATE_TRADE` may go out (`0xca0ff8`), on the frame clock in ms; 0 before the first.
     next_request_ms: u32,
-    /// Lines whose `%s` names a player not yet in the name cache, shown from its answer
-    /// ([`net`]'s name handler): `ERR_INITIATE_TRADE_S`'s callback (`0x703c60`). They survive
-    /// [`Self::close_window`], since that callback hangs off the name query, not the trade.
-    named_lines: Vec<NamedLine>,
 }
 
 /// What a snapshot did to the session.
@@ -73,15 +70,6 @@ pub(crate) enum OfferUpdate {
     Stale,
     /// Not the open trade's id: the reference sends `CMSG_CANCEL_TRADE` (`0x7046b6`).
     OtherTrade,
-}
-
-/// `ERR_INITIATE_TRADE_S` owed on a name not yet cached, shown by the name's callback (`0x703c60`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NamedLine {
-    /// The `GlobalStrings` key; the catalog names its surface.
-    pub(crate) key: &'static str,
-    /// Whose name fills the `%s`.
-    pub(crate) who: u64,
 }
 
 impl TradeSession {
@@ -274,20 +262,6 @@ impl TradeSession {
         denied
     }
 
-    /// Park a line that names a player.
-    pub(crate) fn owe_named_line(&mut self, line: NamedLine) {
-        self.named_lines.push(line);
-    }
-
-    /// Take the lines owed on `who`'s name.
-    pub(crate) fn take_named_lines_for(&mut self, who: u64) -> Vec<NamedLine> {
-        let (taken, kept) = std::mem::take(&mut self.named_lines)
-            .into_iter()
-            .partition(|l| l.who == who);
-        self.named_lines = kept;
-        taken
-    }
-
     /// The name a `%s` status line carries, or `None` when the reference prints nothing: cases 0, 5
     /// and 14 read the guid cell under the latch, both of which `InitiateTrade` sets, while the
     /// `BEGIN_TRADE` arm fills only the cell. So a refuser stays silent when vmangos echoes
@@ -348,7 +322,6 @@ impl TradeSession {
         self.clear_pending();
         self.use_cursor = false;
         self.enter_world();
-        self.named_lines.clear();
     }
 
     #[cfg(test)]
@@ -363,11 +336,6 @@ impl TradeSession {
     pub(crate) fn begin(&mut self, initiator: u64) {
         self.request(initiator);
         self.answer_request();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_named_lines_for_test(&mut self) -> Vec<NamedLine> {
-        std::mem::take(&mut self.named_lines)
     }
 
     /// Our first trade slot holding the item `guid`.
@@ -855,22 +823,22 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
     }
     info!(target: "trade", "initiate: {target:#x}; sending CMSG_INITIATE_TRADE");
     let _ = net.0.send(ClientCommand::InitiateTrade { target });
-    // The line off the name cache, or owed to the name's callback (`0x703db6`, `0x703dc5`, `0x703c60`).
+    // The line off the name cache, or owed to the name's callback, which survives the window's close as it hangs off the record (`0x703db6`, `0x703dc5`, `0x703c60`).
+    const KEY: &str = "ERR_INITIATE_TRADE_S";
     let name = world
         .get_resource::<NameCache>()
         .and_then(|names| names.resolve(target, net).map(str::to_string));
-    const KEY: &str = "ERR_INITIATE_TRADE_S";
-    match name {
-        Some(name) => {
-            let mut ui = world.get_resource_or_init::<crate::ui_script::live::UiEvents>();
-            show_in_turn(&mut ui, "ui_trade", UiError::s(KEY, name));
+    if name.is_none() && world.contains_resource::<NameCache>() {
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+            waits.wait(
+                crate::names::NameKey::Player(target),
+                crate::names::NameWait::TradeLine(KEY),
+            );
         }
-        None => world
-            .resource_mut::<TradeSession>()
-            .owe_named_line(NamedLine {
-                key: KEY,
-                who: target,
-            }),
+    }
+    if let Some(name) = name {
+        let mut ui = world.get_resource_or_init::<crate::ui_script::live::UiEvents>();
+        show_in_turn(&mut ui, "ui_trade", UiError::s(KEY, name));
     }
 }
 
@@ -1329,6 +1297,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<TradeSession>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .insert_resource(NetCommands(tx));
         stand(&mut app, &[(0x7, 1)]);
         run_request(app.world_mut(), TradeRequest::Initiate(0x7));
@@ -1515,6 +1484,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<TradeSession>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<GuidIndex>()
             .insert_resource(NetCommands(tx));
         let mut vm = UiScript::new().unwrap();
@@ -1554,9 +1524,11 @@ mod tests {
             .init_resource::<crate::player::Player>()
             .init_resource::<crate::ui_auction::AuctionOpen>()
             .init_resource::<BlockTrades>()
+            .init_resource::<crate::names::NameWaits>()
             .insert_resource(names)
             .insert_resource(NetCommands(tx));
         net::register(&mut app);
+        crate::names::net::register(&mut app);
         let vm = UiScript::new().unwrap();
         vm.run("ERR_INITIATE_TRADE_S = 'You have requested to trade with %s.'")
             .unwrap();
@@ -1606,9 +1578,9 @@ mod tests {
             benilla_ui::messages::MsgKind::Chat,
         );
         assert!(app
-            .world_mut()
-            .resource_mut::<TradeSession>()
-            .take_named_lines_for_test()
+            .world()
+            .resource::<crate::names::NameWaits>()
+            .waiting()
             .is_empty());
     }
 
@@ -1864,6 +1836,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<TradeSession>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<GuidIndex>()
             .insert_resource(NetCommands(tx));
         let mut vm = UiScript::new().unwrap();
@@ -1900,6 +1873,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<TradeSession>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<GuidIndex>()
             .insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());

@@ -32,6 +32,7 @@ mod invoice;
 mod net;
 mod pending;
 
+pub(crate) use net::name_callback;
 pub(crate) use pending::MailPending;
 
 /// The item whose icon a mail with several attachments shows (`0x56e63c`, display 7913).
@@ -162,7 +163,8 @@ pub(crate) struct MailOpen {
     pub(crate) total: u32,
     /// The mail `AutoLootMailItem` is emptying one attachment per result (`[0xbeb1ec]`).
     auto_looting: Option<u32>,
-    /// The name callbacks the reads left, one per miss: `0x56d960` links with its once flag 0.
+    /// The name callbacks the reads left on game object records, one per miss: `0x56d960` links
+    /// with its once flag 0; a player's or creature's joins its record's list.
     name_waits: Vec<(NameRecord, NameCallback)>,
     /// The stationery records the world entry's asks still wait on (`[0xbeb1d4]`).
     stationery_pending: u32,
@@ -933,6 +935,7 @@ impl MailLive<'_, '_> {
         get_text: &dyn Fn(&str) -> Option<String>,
         military: bool,
         waits: Option<&mut RecordWaits>,
+        name_waits: Option<&mut crate::names::NameWaits>,
         social: Option<&crate::ui_social::SocialState>,
     ) -> Option<MailInboxRow> {
         let (resolved, misses) = {
@@ -959,8 +962,30 @@ impl MailLive<'_, '_> {
                 waits.wait(entry, RecordWait::MailInbox, false);
             }
         }
-        self.mail.name_waits.extend(misses.names);
+        self.link_names(misses.names, name_waits);
         Some(resolved)
+    }
+
+    /// Link each read's callback on its record, one per miss (`0x56d960`): a player's or a
+    /// creature's at the tail of the record's list, every module's in link order (`0x67d880`).
+    fn link_names(
+        &mut self,
+        misses: impl IntoIterator<Item = (NameRecord, NameCallback)>,
+        mut name_waits: Option<&mut crate::names::NameWaits>,
+    ) {
+        for (record, callback) in misses {
+            let key = match record {
+                NameRecord::Player(guid) => crate::names::NameKey::Player(guid),
+                NameRecord::Creature(entry) => crate::names::NameKey::Creature(entry),
+                NameRecord::GameObject(_) => {
+                    self.mail.name_waits.push((record, callback));
+                    continue;
+                }
+            };
+            if let Some(waits) = name_waits.as_deref_mut() {
+                waits.wait(key, crate::names::NameWait::Mail(callback));
+            }
+        }
     }
 
     /// The mark-as-read (`0x56fe30`) of row `index` (0-based): with the row unread, the packet goes
@@ -1018,6 +1043,7 @@ impl MailLive<'_, '_> {
     pub(crate) fn latest_senders(
         &mut self,
         get_text: &dyn Fn(&str) -> Option<String>,
+        name_waits: Option<&mut crate::names::NameWaits>,
     ) -> Vec<Option<String>> {
         let mut misses = Vec::new();
         let names = self
@@ -1033,10 +1059,11 @@ impl MailLive<'_, '_> {
                 name
             })
             .collect();
-        self.mail.name_waits.extend(
+        self.link_names(
             misses
                 .into_iter()
                 .map(|r| (r, NameCallback::UpdateAndPending)),
+            name_waits,
         );
         names
     }

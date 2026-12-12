@@ -75,6 +75,130 @@ pub(crate) struct NameCache {
     generation: u64,
 }
 
+/// Every module's callbacks still linked on a name record, in link order: one list per record
+/// (`[record+0x180]`), a resource of its own so the schedule sees every system that files or
+/// cancels a wait.
+#[derive(Resource, Default)]
+pub(crate) struct NameWaits(Vec<(NameKey, NameWait)>);
+
+impl NameWaits {
+    /// Link `wait` at the tail of `key`'s record list, as a lookup that misses does (`0x67d880`-`0x67d8fc`).
+    pub(crate) fn wait(&mut self, key: NameKey, wait: NameWait) {
+        self.0.push((key, wait));
+    }
+
+    /// [`Self::wait`] for a callback linked once: the same function and parameter already on the record add none (`0x67d84a`-`0x67d876`).
+    pub(crate) fn wait_once(&mut self, key: NameKey, wait: NameWait) {
+        if !self.0.contains(&(key, wait)) {
+            self.0.push((key, wait));
+        }
+    }
+
+    /// The callbacks linked on `key`'s record, head to tail, unlinked.
+    pub(crate) fn take(&mut self, key: NameKey) -> Vec<NameWait> {
+        let mut taken = Vec::new();
+        self.0.retain(|&(k, wait)| {
+            let hit = k == key;
+            if hit {
+                taken.push(wait);
+            }
+            !hit
+        });
+        taken
+    }
+
+    /// Unlink every callback `cancel` names, on any record.
+    pub(crate) fn cancel(&mut self, cancel: impl Fn(NameWait) -> bool) {
+        self.0.retain(|&(_, wait)| !cancel(wait));
+    }
+
+    /// Unlink every callback `cancel` names on `key`'s record.
+    pub(crate) fn cancel_on(&mut self, key: NameKey, cancel: impl Fn(NameWait) -> bool) {
+        self.0.retain(|&(k, wait)| k != key || !cancel(wait));
+    }
+
+    /// Unlink every pending callback (a disconnect, when every in-flight query dies with the
+    /// socket).
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Unlink every callback on a player or pet record: matches [`NameCache::clear_world_session`],
+    /// which wipes `'WNAM'` and `'WPNM'` at world entry while `'WCRE'` survives.
+    pub(crate) fn clear_world_session(&mut self) {
+        self.0.retain(|&(k, _)| matches!(k, NameKey::Creature(_)));
+    }
+
+    /// The linked callbacks, in link order.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> &[(NameKey, NameWait)] {
+        &self.0
+    }
+}
+
+/// A callback a lookup that missed left on a name record, whichever module asked (`0x67d880`-`0x67d8fc`); [`name_callback`] runs each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NameWait {
+    /// One of the chat module's (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
+    Chat(crate::ui_chat::NameWait),
+    /// The guild bank log's count-down (`0x5a47d0`).
+    GuildBank(crate::ui_guild_bank::Callback),
+    /// The item-text reader's, with the object it asked for (`0x58a4e1` -> `0x58a450`).
+    ItemText(u64),
+    /// An achievement tooltip's rebuild (`0x61de50`).
+    Achievement(benilla_ui::widget::FrameHandle),
+    /// One of the group's (`0x52c3c0`, `0x572d60`, `0x52bbc0`, `0x574d00`, `0x572d90`).
+    Party(crate::ui_party::NameWait),
+    /// One of the friend list's (`0x6b6760`, `0x6b68b0`, `0x6b69d0`).
+    Social(crate::ui_social::NameWait),
+    /// The raid browser list's count-down (`0x5528a0`).
+    Lfg,
+    /// The level grant offer's (`0x513f70`).
+    LevelGrant,
+    /// A refer-a-friend summon refusal's line, with its code (`0x523210`).
+    GrantRefusal(u8),
+    /// `GetPlayerInfoByGUID`'s (`0x608370`).
+    PlayerInfo,
+    /// The corpse plate's (`0x61dd20`).
+    Corpse,
+    /// The guild event log's count-down (`0x5ca460`).
+    GuildEventLog,
+    /// A combat-log entry's name, by its wait (`0x74fe90`).
+    CombatLog(u32),
+    /// An unnamed resurrect offer's (`0x6dbc60`).
+    Resurrect,
+    /// An auction list row's, with the list it signals (`0x59a380`-`0x59a3c0`).
+    Auction(usize),
+    /// A battleground join or leave line's (`0x54a530`, `0x54a5c0`).
+    BattlefieldPlayer { joined: bool },
+    /// A world-map position row's.
+    BattlefieldPosition,
+    /// A score row's count-down (`0x54ca30`).
+    BattlefieldScore,
+    /// A master loot candidate's (`0x588150`).
+    MasterLoot,
+    /// A group loot roll line's, by line id (`0x6facd0`, `0x6fb9b0`).
+    RollLine(u32),
+    /// A mail read's (`0x56d460`, `0x56d4b0`).
+    Mail(crate::ui_mail::NameCallback),
+    /// The petition window's signer count-down (`0x5cebf0`).
+    Petition,
+    /// A trade status line owed on the name, with its key (`0x703c60`).
+    TradeLine(&'static str),
+    /// A summon offer's summoner name (`0x513c21`).
+    Summon,
+    /// A totem slot's unit name (`0x728ce3`, `0x72ce73`).
+    Totem(u64),
+    /// A stable verb's creature family lookup (`0x5a0e80`, `0x5a0ea0`).
+    Stable(benilla_ui::script::StableCallback),
+    /// The quest log's creature name lookup (`0x5de9fa`).
+    QuestLog,
+    /// A quest tooltip's creature name rebuild (`0x61de20`).
+    QuestTooltip(benilla_ui::widget::FrameHandle),
+    /// The companion lists' creature name lookup (`0x53ebc0`).
+    Companion,
+}
+
 /// One cached creature template head.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CreatureRecord {
@@ -502,6 +626,127 @@ impl NameCache {
     }
 }
 
+/// A record's answer (`found`), placeholder or denial: its list taken whole and run head to tail (`0x680d03`-`0x680d2c`, `0x67a322`), each callback a step of its own so what it raises fires before the next runs.
+pub(crate) fn run_waits(world: &mut World, key: NameKey, found: bool) {
+    let Some(waits) = world
+        .get_resource_mut::<NameWaits>()
+        .map(|mut w| w.take(key))
+    else {
+        return;
+    };
+    match world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        Some(mut ui) => {
+            for wait in waits {
+                ui.world(move |world| name_callback(world, key, found, wait));
+            }
+        }
+        None => {
+            for wait in waits {
+                name_callback(world, key, found, wait);
+            }
+        }
+    }
+}
+
+/// [`run_waits`] with every callback run inline, found when the record holds a name: a test's answer outside a handler.
+#[cfg(test)]
+pub(crate) fn run_waits_now(world: &mut World, key: NameKey) {
+    let found = match key {
+        NameKey::Player(guid) => world
+            .get_resource::<NameCache>()
+            .is_some_and(|n| n.peek(guid).is_some()),
+        NameKey::Pet(_) | NameKey::Creature(_) => true,
+    };
+    let waits = world
+        .get_resource_mut::<NameWaits>()
+        .map(|mut w| w.take(key))
+        .unwrap_or_default();
+    for wait in waits {
+        name_callback(world, key, found, wait);
+    }
+}
+
+/// A player name answer cached and its record's list run inline, as the answer's handlers do: a test's answer outside a handler.
+#[cfg(test)]
+pub(crate) fn answer_now(world: &mut World, ev: &benilla_protocol::SessionEvent) {
+    use benilla_protocol::messages::NameQueryMiss;
+    use benilla_protocol::SessionEvent;
+    let (guid, name) = match ev {
+        SessionEvent::PlayerName { guid, name, .. } => (*guid, name.clone()),
+        SessionEvent::PlayerNameMiss {
+            miss: NameQueryMiss::Retry,
+            ..
+        } => return,
+        SessionEvent::PlayerNameMiss {
+            guid,
+            miss: NameQueryMiss::Placeholder,
+        } => (*guid, PLACEHOLDER_NAME.to_string()),
+        SessionEvent::PlayerNameMiss { guid, .. } => (*guid, String::new()),
+        _ => return,
+    };
+    world
+        .resource_mut::<NameCache>()
+        .insert_player(guid, name, None);
+    run_waits_now(world, NameKey::Player(guid));
+}
+
+/// One callback on `key`'s record, called with its parameter and the found flag (`0x680d2c`).
+fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
+    let guid = match key {
+        NameKey::Player(guid) => guid,
+        NameKey::Pet(_) | NameKey::Creature(_) => 0,
+    };
+    match wait {
+        NameWait::Chat(wait) => crate::ui_chat::name_callback(world, key, wait),
+        NameWait::GuildBank(callback) => crate::ui_guild_bank::record_callback(world, callback),
+        NameWait::ItemText(item) => crate::ui_item_text::name_callback(world, guid, item),
+        NameWait::Achievement(tooltip) => {
+            crate::ui_achievement::name_callback(world, tooltip, found);
+        }
+        NameWait::Party(wait) => crate::ui_party::net::name_callback(world, guid, found, wait),
+        NameWait::Social(wait) => crate::ui_social::net::name_callback(world, guid, found, wait),
+        NameWait::Lfg => crate::ui_lfg::name_landed(world, guid),
+        NameWait::LevelGrant => crate::ui_notices::grant_callback(world, guid, found),
+        NameWait::GrantRefusal(code) => {
+            crate::ui_notices::refusal_callback(world, guid, found, code);
+        }
+        NameWait::PlayerInfo => crate::ui_unit::player::player_info_landed(world, guid, found),
+        NameWait::Corpse => crate::ui_tooltip::corpse_name_landed(world, found),
+        NameWait::GuildEventLog => crate::ui_guild::event_log_callback(world),
+        NameWait::CombatLog(wait) => crate::combat_log::record_landed(world, wait),
+        NameWait::Resurrect => crate::death::resurrect_name_callback(world, guid, found),
+        NameWait::Auction(list) => crate::ui_auction::name_callback(world, list, found),
+        NameWait::BattlefieldPlayer { joined } => {
+            crate::ui_battlefield::player_name_callback(world, guid, joined);
+        }
+        NameWait::BattlefieldPosition => {
+            crate::ui_battlefield_positions::name_callback(world);
+        }
+        NameWait::BattlefieldScore => crate::ui_battlefield_score::name_callback(world, guid),
+        NameWait::MasterLoot => crate::ui_loot::candidate_name_callback(world, found),
+        NameWait::RollLine(line_id) => crate::ui_loot_roll::name_callback(world, line_id, found),
+        NameWait::Mail(callback) => crate::ui_mail::name_callback(world, callback, found),
+        NameWait::Petition => crate::ui_petition::name_callback(world, guid),
+        NameWait::TradeLine(line) => crate::ui_trade::name_callback(world, guid, line, found),
+        NameWait::Summon => crate::ui_summon::name_callback(world, guid, found),
+        NameWait::Totem(unit_guid) => crate::ui_totem::name_callback(world, unit_guid, found),
+        NameWait::Stable(callback) => crate::ui_stable::creature_callback(world, callback, found),
+        NameWait::QuestLog => crate::ui_quest_log::creature_record_landed(world, found),
+        NameWait::QuestTooltip(tooltip) => {
+            if found {
+                crate::ui_script::live::with_live_world(world, |s| {
+                    s.quest_tooltip_callback(tooltip);
+                });
+            }
+        }
+        NameWait::Companion => {
+            if let NameKey::Creature(entry) = key {
+                crate::ui_companion::creature_callback(world, entry, found);
+            }
+        }
+    }
+}
+
 /// The three name-query answers and `SMSG_INVALIDATE_PLAYER`.
 pub(crate) mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -517,10 +762,18 @@ pub(crate) mod net {
             .net_handler(K::PlayerNameMiss, on_player_name_miss)
             .net_handler(K::PetName, on_pet_name)
             .net_handler(K::CreatureName, on_creature_name)
-            .net_handler(K::InvalidatePlayer, on_invalidate_player);
+            .net_handler(K::InvalidatePlayer, on_invalidate_player)
+            .net_handler(K::Disconnected, on_session_end);
     }
 
-    fn on_player_name(
+    fn on_session_end(In(_): In<SessionEvent>, mut waits: Option<ResMut<super::NameWaits>>) {
+        if let Some(waits) = waits.as_deref_mut() {
+            // The disconnect drops every in-flight query with the socket, and their callbacks with them.
+            waits.clear();
+        }
+    }
+
+    pub(crate) fn on_player_name(
         In(ev): In<SessionEvent>,
         mut names: ResMut<NameCache>,
         mut ui: ResMut<crate::ui_script::live::UiEvents>,
@@ -543,41 +796,16 @@ pub(crate) mod net {
             );
             player_name(guid, name, race, class, gender, &mut names);
             names.set_player_realm(guid, realm);
-            // The record's callbacks run once it is cached (`0x5a47d0`); by module, not in 12340's one registration-order list (`0x680d03`-`0x680d2c`, #1487).
-            ui.world(move |world| crate::ui_guild_bank::name_landed(world, guid));
-            ui.world(move |world| crate::ui_item_text::name_landed(world, guid));
-            ui.world(move |world| crate::ui_achievement::name_landed(world, guid, true));
-            // The group's callbacks on the record (`0x52c3c0`, `0x572d60`, `0x5747d0`).
-            ui.world(move |world| crate::ui_party::net::name_landed(world, guid, true));
-            // The friend list's callbacks on the record (`0x6b6760`, `0x6b68b0`, `0x6b69d0`).
-            ui.world(move |world| crate::ui_social::net::name_landed(world, guid, true));
-            // The raid browser list's callback on the record (`0x5528a0`).
-            ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
-            // The level grant's and the summon refusal's callbacks on the record (`0x513f70`, `0x523210`).
-            ui.world(move |world| crate::ui_notices::name_landed(world, guid, true));
-            // `GetPlayerInfoByGUID`'s callback on the record (`0x608370`).
-            ui.world(move |world| crate::ui_unit::player::player_info_landed(world, guid, true));
-            // The held unit's own callback on the record (`0x728ca0`): its tooltip leg.
+            let key = super::NameKey::Player(guid);
+            // The record's list, every module's callbacks in link order, each told found (`0x680d03`-`0x680d2c`).
+            ui.world(move |world| super::run_waits(world, key, true));
+            // The held unit's own callback (`0x728ca0`), its tooltip leg, and the calendar's (`0x5b78d0`, `0x5f1b10`): their lookups link none here, so they run after the list.
             ui.world(move |world| crate::ui_tooltip::unit_name_landed(world, guid));
-            // The corpse plate's callback on the record (`0x61dd20`).
-            ui.world(move |world| crate::ui_tooltip::corpse_name_landed(world, guid, true));
-            // The guild event log's callback on the record (`0x5ca460`).
-            ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
-            // The calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`).
             ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
-            // The chat module's callbacks on the record (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
-            ui.world(move |world| crate::ui_chat::name_landed(world, super::NameKey::Player(guid)));
-            // The combat log's callbacks on the record (`0x74fe90`), last by module, not in the record's registration order (#1487).
-            ui.world(move |world| {
-                crate::combat_log::name_landed(
-                    world,
-                    crate::combat_log::Landed::Unit(super::NameKey::Player(guid)),
-                );
-            });
         }
     }
 
-    fn on_player_name_miss(
+    pub(crate) fn on_player_name_miss(
         In(ev): In<SessionEvent>,
         mut names: ResMut<NameCache>,
         commands: Res<NetCommands>,
@@ -585,37 +813,16 @@ pub(crate) mod net {
     ) {
         if let SessionEvent::PlayerNameMiss { guid, miss } = ev {
             names.player_name_miss(guid, miss, &commands);
-            // A placeholder or a denial ends the ask, its callbacks told (`0x635849`, `0x63583f`); a retry asks again.
+            // A placeholder or a denial ends the ask, its callbacks told (`0x635849`, `0x63583f`); a retry runs none (`0x67a360`).
             if miss != benilla_protocol::messages::NameQueryMiss::Retry {
-                // A placeholder is added as a record, its callbacks told success (`0x680d21`); a denial tells them failure (`0x67a322`).
+                // A placeholder is added as a record, its callbacks told found (`0x680d21`); a denial runs the list not found (`0x67a322`).
                 let named = miss == benilla_protocol::messages::NameQueryMiss::Placeholder;
-                // By module, not in the record's one registration-order list (`0x67a2d0`, #1487).
-                ui.world(move |world| crate::ui_guild_bank::name_landed(world, guid));
-                ui.world(move |world| crate::ui_item_text::name_landed(world, guid));
-                ui.world(move |world| crate::ui_achievement::name_landed(world, guid, named));
-                ui.world(move |world| crate::ui_party::net::name_landed(world, guid, named));
-                ui.world(move |world| crate::ui_social::net::name_landed(world, guid, named));
-                ui.world(move |world| crate::ui_lfg::name_landed(world, guid));
-                ui.world(move |world| crate::ui_notices::name_landed(world, guid, named));
-                ui.world(move |world| {
-                    crate::ui_unit::player::player_info_landed(world, guid, named)
-                });
+                let key = super::NameKey::Player(guid);
+                ui.world(move |world| super::run_waits(world, key, named));
                 if named {
                     ui.world(move |world| crate::ui_tooltip::unit_name_landed(world, guid));
                 }
-                ui.world(move |world| crate::ui_tooltip::corpse_name_landed(world, guid, named));
-                ui.world(move |world| crate::ui_guild::event_log_name_landed(world, guid));
                 ui.world(move |world| crate::ui_calendar::name_landed(world, guid));
-                ui.world(move |world| {
-                    crate::ui_chat::name_landed(world, super::NameKey::Player(guid));
-                });
-                // The combat log's callbacks (`0x74fe90`), last by module (#1487).
-                ui.world(move |world| {
-                    crate::combat_log::name_landed(
-                        world,
-                        crate::combat_log::Landed::Unit(super::NameKey::Player(guid)),
-                    );
-                });
             }
         }
     }
@@ -637,18 +844,11 @@ pub(crate) mod net {
                 &name,
                 declensions,
             );
+            let found = !name.is_empty();
             pet_name(pet_number, name, &mut names);
-            // A pet-named line's callback (`0x509eb6` asks with `0x503c80`).
-            ui.world(move |world| {
-                crate::ui_chat::name_landed(world, super::NameKey::Pet(pet_number));
-            });
-            // The combat log's callbacks after the chat's, by module, not in the record's registration order (#1487).
-            ui.world(move |world| {
-                crate::combat_log::name_landed(
-                    world,
-                    crate::combat_log::Landed::Unit(super::NameKey::Pet(pet_number)),
-                );
-            });
+            // The pet record's list, the chat's and the combat log's callbacks in link order (`0x680d03`-`0x680d2c`).
+            let key = super::NameKey::Pet(pet_number);
+            ui.world(move |world| super::run_waits(world, key, found));
         }
     }
 
@@ -673,6 +873,7 @@ pub(crate) mod net {
             movement_id,
         } = ev
         {
+            let found = name.is_some();
             creature_name(
                 entry,
                 name,
@@ -687,15 +888,11 @@ pub(crate) mod net {
                 (display_id, modifiers, movement_id),
                 &mut names,
             );
-            // The asking units' callback on the record (`0x72cde0`): its tooltip leg.
+            // The asking units' callback on the record (`0x72cde0`), its tooltip leg; a unit's lookup links none here, so it runs ahead of the list as before.
             ui.world(move |world| crate::ui_tooltip::creature_landed(world, entry));
-            // The combat log's callbacks on the record (`0x74fe90`).
-            ui.world(move |world| {
-                crate::combat_log::name_landed(
-                    world,
-                    crate::combat_log::Landed::Unit(super::NameKey::Creature(entry)),
-                );
-            });
+            // The record's list, the combat log's and the mail's callbacks in link order (`0x680d03`-`0x680d2c`).
+            let key = super::NameKey::Creature(entry);
+            ui.world(move |world| super::run_waits(world, key, found));
         }
     }
 
@@ -1212,5 +1409,26 @@ mod tests {
             "without a descriptor the guid's own entry bits name it"
         );
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// World-session reset drops pending player and pet callbacks (matching `clear_world_session`
+    /// on `'WNAM'` and `'WPNM'`) while keeping creature waits; disconnect drops every pending wait.
+    #[test]
+    fn world_session_wipe_drops_player_and_pet_waits_and_disconnect_drops_all() {
+        let mut waits = NameWaits::default();
+        waits.wait(NameKey::Player(1), NameWait::PlayerInfo);
+        waits.wait(NameKey::Player(2), NameWait::Resurrect);
+        waits.wait(NameKey::Pet(3), NameWait::CombatLog(7));
+        waits.wait(NameKey::Creature(4), NameWait::Companion);
+
+        waits.clear_world_session();
+        assert_eq!(
+            waits.waiting(),
+            &[(NameKey::Creature(4), NameWait::Companion)],
+            "player and pet waits go with their caches; creature waits stay"
+        );
+
+        waits.clear();
+        assert!(waits.waiting().is_empty(), "disconnect drops every wait");
     }
 }

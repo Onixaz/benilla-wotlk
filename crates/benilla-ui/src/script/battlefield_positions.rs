@@ -62,8 +62,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBattlefieldPosition",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetBattlefieldPosition(index)")?;
-            let Some(row) =
-                index0(index).and_then(|i| read(|l| l.battlefield_position(i)).flatten())
+            let Some(row) = index0(index)
+                .and_then(|i| super::write_live(|l| l.battlefield_position(i)).flatten())
             else {
                 return three(lua, (0.0, 0.0), None);
             };
@@ -171,7 +171,7 @@ mod tests {
         fn battlefield_position_count(&self) -> usize {
             self.rows.len()
         }
-        fn battlefield_position(&self, index: usize) -> Option<BattlefieldPositionLive> {
+        fn battlefield_position(&mut self, index: usize) -> Option<BattlefieldPositionLive> {
             self.rows.get(index).cloned()
         }
         fn battlefield_flag_count(&self) -> usize {

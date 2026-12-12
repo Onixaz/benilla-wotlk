@@ -16,15 +16,13 @@ use crate::ui_action::signals::SignalSink;
 use crate::ui_action::{FillArg, UiError};
 use crate::ui_script::live::UiEvents;
 
-/// Register the trade's handlers: one per kind, the name answers, plus the session-end listener.
+/// Register the trade's handlers: one per kind, plus the session-end listener.
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::TradeStatus, on_trade_status)
         // The begin-trade leg's ladder, inside the same dispatch (`0x5873f9`).
         .net_handler(K::TradeStatus, answer_trade_request)
         .net_handler(K::TradeStatusExtended, on_trade_status_extended)
-        .net_handler(K::PlayerName, on_name_answer)
-        .net_handler(K::PlayerNameMiss, on_name_answer)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -184,29 +182,18 @@ fn close_partner(ui: &mut UiEvents, partner: Option<u64>, completed: bool) {
     ui.write(UiScript::trade_partner_closed);
 }
 
-/// A name answer runs the trade's name callback (`0x703c60`): each line owed on it shows on a found name, the placeholder's too (`0x635894` caches it as found), and is dropped on a denial.
-fn on_name_answer(
-    In(ev): In<SessionEvent>,
-    mut trade: ResMut<TradeSession>,
-    mut ui: ResMut<UiEvents>,
-) {
-    use benilla_protocol::messages::NameQueryMiss;
-    let (guid, name) = match ev {
-        SessionEvent::PlayerName { guid, name, .. } => (guid, Some(name)),
-        SessionEvent::PlayerNameMiss {
-            guid,
-            miss: NameQueryMiss::Placeholder,
-        } => (guid, Some(crate::names::PLACEHOLDER_NAME.to_string())),
-        SessionEvent::PlayerNameMiss {
-            guid,
-            miss: NameQueryMiss::Deny,
-        } => (guid, None),
-        _ => return,
+/// The trade's name callback at its turn on the record (`0x703c60`): its line shows on a found
+/// name, the placeholder's too (`0x635894` caches it as found), and is dropped on a denial.
+pub(crate) fn name_callback(world: &mut World, guid: u64, key: &'static str, found: bool) {
+    let Some(name) = found
+        .then(|| world.get_resource::<crate::names::NameCache>())
+        .flatten()
+        .map(|n| n.peek(guid).unwrap_or_default().to_string())
+    else {
+        return;
     };
-    for line in trade.take_named_lines_for(guid) {
-        if let Some(name) = &name {
-            ui.line(UiError::s(line.key, name.clone()));
-        }
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.line(UiError::s(key, name));
     }
 }
 
@@ -300,8 +287,15 @@ fn on_trade_status_extended(
 }
 
 /// An open trade dies with the socket, after `net::session::on_disconnected`'s own teardown.
-fn on_session_end(In(_): In<SessionEvent>, mut trade: ResMut<TradeSession>) {
+fn on_session_end(
+    In(_): In<SessionEvent>,
+    mut trade: ResMut<TradeSession>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+) {
     trade.clear_session();
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::TradeLine(_)));
+    }
 }
 
 /// `SMSG_TRADE_STATUS`'s network side, arm for arm the reference's 23-case dispatcher: only

@@ -149,6 +149,27 @@ pub(super) fn cast_aura_refusal(
     None
 }
 
+/// `SPELL_FAILED_NOT_IN_ARENA` and `_ONLY_IN_ARENA` in 3.3.5a's numbering (`0x7396bb`, `0x7396e9`).
+const REASON_NOT_IN_ARENA: u8 = 0x97;
+const REASON_ONLY_IN_ARENA: u8 = 0xa8;
+
+/// The cast attempt's arena legs (`0x739650`), its first: on an arena map a spell refuses unless
+/// `AttributesEx4 & 0x20000` waives it when its cooldown or category cooldown passes 15 minutes,
+/// compared signed, or `AttributesEx4 & 0x10000` bars it (`0x719980`); off one, a spell with
+/// `AttributesEx6 & 0x2` refuses. Both read the current map, not the caster.
+pub(crate) fn cast_arena_refusal(spell: &SpellDisplay, in_arena: bool) -> Option<u8> {
+    const COOLDOWN_CAP_MS: i32 = 900_000;
+    let wire = if in_arena {
+        let ex4 = spell.attributes_ex4;
+        let long = spell.recovery_ms as i32 > COOLDOWN_CAP_MS
+            || spell.category_recovery_ms as i32 > COOLDOWN_CAP_MS;
+        (ex4 & 0x2_0000 == 0 && (long || ex4 & 0x1_0000 != 0)).then_some(REASON_NOT_IN_ARENA)
+    } else {
+        (spell.attributes_ex6 & 0x2 != 0).then_some(REASON_ONLY_IN_ARENA)
+    };
+    wire.map(benilla_protocol::messages::wotlk_cast_fail_shared)
+}
+
 /// `SPELL_FAILED_PREVENTED_BY_MECHANIC`, "Can't do that while %s" with the blocking aura's
 /// `SpellMechanic.dbc` name.
 const REASON_PREVENTED_BY_MECHANIC: u8 = 0x8d;
@@ -388,6 +409,35 @@ pub(super) fn cast_moving_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The arena legs: a long cooldown or the bar refuses in an arena unless waived, the arena-only
+    /// bit refuses out of one.
+    #[test]
+    fn the_arena_legs_refuse_by_the_map_and_the_attributes() {
+        use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
+        let spell = |ex4, ex6, recovery_ms| SpellDisplay {
+            attributes_ex4: ex4,
+            attributes_ex6: ex6,
+            recovery_ms,
+            ..Default::default()
+        };
+        assert_eq!(cast_arena_refusal(&spell(0, 0, 0), true), None);
+        assert_eq!(
+            cast_arena_refusal(&spell(0, 0, 900_001), true),
+            Some(shared(REASON_NOT_IN_ARENA))
+        );
+        assert_eq!(cast_arena_refusal(&spell(0, 0, 900_000), true), None);
+        assert_eq!(
+            cast_arena_refusal(&spell(0x1_0000, 0, 0), true),
+            Some(shared(REASON_NOT_IN_ARENA))
+        );
+        assert_eq!(cast_arena_refusal(&spell(0x3_0000, 0, 900_001), true), None);
+        assert_eq!(
+            cast_arena_refusal(&spell(0, 0x2, 0), false),
+            Some(shared(REASON_ONLY_IN_ARENA))
+        );
+        assert_eq!(cast_arena_refusal(&spell(0, 0x2, 0), true), None);
+    }
 
     /// The place legs' reasons on Brown Horse's and Golden Gryphon's attributes (458, 32235).
     #[test]

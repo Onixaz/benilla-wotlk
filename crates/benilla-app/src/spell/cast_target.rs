@@ -423,7 +423,13 @@ impl CastTargeting<'_, '_> {
             ctx.range.caster = unit;
         }
         ctx.main_hand_item = None;
-        ctx.self_move_flags = 0;
+        ctx.self_move_flags = entity
+            .and_then(|e| self.range_units.move_flags(e))
+            .unwrap_or(0);
+        // The auto checks answer for the active player alone (`0x71b090`, `0x71b0c0`, `0x71b130`).
+        ctx.auto_dismount = false;
+        ctx.auto_stand = false;
+        ctx.auto_unshift = false;
         ctx.self_auras = entity.and_then(|e| self.unit_auras.get(e).ok());
         ctx.combo_points = self.combo_on(true, target.unwrap_or(0));
         ctx

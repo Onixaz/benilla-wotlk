@@ -323,8 +323,12 @@ fn on_random_roll(
 
 /// The session's end drops the held lines and leaves the world as the UI's world exit does
 /// (`0x528cc9` -> `0x4fb190`): a same-character reconnect queues every line until its world entry.
-fn on_session_end(In(_): In<SessionEvent>, mut chat_log: ResMut<ChatLog>) {
-    chat_log.clear_session();
+fn on_session_end(
+    In(_): In<SessionEvent>,
+    mut chat_log: ResMut<ChatLog>,
+    mut waits: Option<ResMut<crate::names::NameWaits>>,
+) {
+    chat_log.clear_session(waits.as_deref_mut());
     chat_log.leave_world();
 }
 

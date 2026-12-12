@@ -54,24 +54,34 @@ impl QuestAsks {
     }
 }
 
-/// Where a quest verb's misses wait: the creature and GameObject caches' asks, and the item cache's callback list.
+/// Where a quest verb's misses wait: the quest and GameObject caches' asks, the item cache's callback list, and the name cache's callback list.
 pub(crate) type AskLists<'a> = (
     Option<&'a mut QuestAsks>,
     Option<&'a mut crate::items::RecordWaits>,
+    Option<&'a mut crate::names::NameWaits>,
 );
 
-/// A verb's misses: an item record's leaves the log's callback at the tail of the record's list, one per miss (`0x5e4516`, `0x5e46e6`); the others wait on [`QuestAsks`].
-fn note_misses(misses: Vec<QuestAsk>, (asks, waits): AskLists<'_>) {
-    let (mut asks, mut waits) = (asks, waits);
+/// A verb's misses: an item or creature record's leaves the log's callback at the tail of that cache's list (`0x5e4516`, `0x5e46e6`, `0x5de9fa`); the others wait on [`QuestAsks`].
+fn note_misses(misses: Vec<QuestAsk>, (asks, waits, name_waits): AskLists<'_>) {
+    let (mut asks, mut waits, mut name_waits) = (asks, waits, name_waits);
     for ask in misses {
-        match (ask, waits.as_deref_mut()) {
-            (QuestAsk::Item(item), Some(waits)) => {
-                waits.wait(item, crate::items::RecordWait::QuestLog, false)
+        match ask {
+            QuestAsk::Item(item) => {
+                if let Some(waits) = waits.as_deref_mut() {
+                    waits.wait(item, crate::items::RecordWait::QuestLog, false);
+                }
             }
-            (QuestAsk::Item(_), None) => {}
-            (ask, _) => {
+            QuestAsk::Creature(entry) => {
+                if let Some(waits) = name_waits.as_deref_mut() {
+                    waits.wait(
+                        crate::names::NameKey::Creature(entry),
+                        crate::names::NameWait::QuestLog,
+                    );
+                }
+            }
+            other => {
                 if let Some(asks) = asks.as_deref_mut() {
-                    asks.asked(ask);
+                    asks.asked(other);
                 }
             }
         }

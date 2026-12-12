@@ -7623,9 +7623,9 @@ fn the_guild_bank_fires_from_its_handlers_with_the_bank_read_at_the_call() {
     );
 }
 
-/// 12340 runs every callback on a name record in one list, in registration order (`0x67d880` appends, `0x680d03`-`0x680d2c` runs); benilla runs the guild bank's before the chat's whichever registered first (#1487): today's order, pinned for both registrations.
+/// 12340 runs every callback on a name record in one list, in registration order (`0x67d880` appends, `0x680d03`-`0x680d2c` runs): an unnamed speaker's chat line and a guild bank log row naming them fire in the order they asked, either way round.
 #[test]
-fn a_name_answer_runs_the_bank_log_before_the_chat_line_whichever_asked_first() {
+fn a_name_answer_runs_the_chat_line_and_the_bank_log_in_the_order_they_asked() {
     use benilla_protocol::messages::{GuildBankLog, GuildBankLogEntry};
     const EVENTS: &[&str] = &["CHAT_MSG_SAY", "GUILDBANKLOG_UPDATE"];
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -7656,12 +7656,71 @@ fn a_name_answer_runs_the_bank_log_before_the_chat_line_whichever_asked_first() 
             fired(&seen, EVENTS)
         );
         let seen = rig.packets(vec![name_answer(guid, name)], 2);
-        assert_eq!(
-            fired(&seen, EVENTS),
-            ["GUILDBANKLOG_UPDATE", "CHAT_MSG_SAY"],
-            "chat registered first: {chat_first}"
-        );
+        let want = if chat_first {
+            ["CHAT_MSG_SAY", "GUILDBANKLOG_UPDATE"]
+        } else {
+            ["GUILDBANKLOG_UPDATE", "CHAT_MSG_SAY"]
+        };
+        assert_eq!(fired(&seen, EVENTS), want, "chat asked first: {chat_first}");
     }
+}
+
+/// The same one list across two other modules: the guild event log's count-down (`0x5ca460`) and the level grant offer's (`0x513f70`) fire in the order they asked, either way round; a denial runs the list not found (`0x67a2d0`, `0x67a322`), so the log's count-down fires and the offer's shows nothing.
+#[test]
+fn a_name_answer_runs_the_event_log_and_the_level_grant_in_the_order_they_asked() {
+    use benilla_protocol::messages::{GuildEventLogEntry, NameQueryMiss};
+    const EVENTS: &[&str] = &["GUILD_EVENT_LOG_UPDATE", "LEVEL_GRANT_PROPOSED"];
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let log = |player1: u64| {
+        SessionEvent::GuildEventLog(vec![GuildEventLogEntry {
+            kind: 2,
+            player1,
+            player2: 0,
+            rank: 0,
+            age: 0,
+        }])
+    };
+    let offer = |granter: u64| SessionEvent::ProposeLevelGrant { granter };
+    // An offer is held until answered, and a second one meanwhile is ignored (`0x513fde`).
+    let forget_offer = |rig: &mut Rig| {
+        crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run("DeclineLevelGrant()").unwrap();
+        });
+    };
+    for (log_first, guid, name) in [(true, 0x61, "Cid"), (false, 0x62, "Dot")] {
+        forget_offer(&mut rig);
+        let asks = if log_first {
+            vec![log(guid), offer(guid)]
+        } else {
+            vec![offer(guid), log(guid)]
+        };
+        let seen = rig.packets(asks, 2);
+        assert!(
+            fired(&seen, EVENTS).is_empty(),
+            "{:?}",
+            fired(&seen, EVENTS)
+        );
+        let seen = rig.packets(vec![name_answer(guid, name)], 2);
+        let want = if log_first {
+            ["GUILD_EVENT_LOG_UPDATE", "LEVEL_GRANT_PROPOSED"]
+        } else {
+            ["LEVEL_GRANT_PROPOSED", "GUILD_EVENT_LOG_UPDATE"]
+        };
+        assert_eq!(fired(&seen, EVENTS), want, "log asked first: {log_first}");
+    }
+    forget_offer(&mut rig);
+    let seen = rig.packets(vec![offer(0x63), log(0x63)], 2);
+    assert!(fired(&seen, EVENTS).is_empty());
+    let deny = SessionEvent::PlayerNameMiss {
+        guid: 0x63,
+        miss: NameQueryMiss::Deny,
+    };
+    let seen = rig.packets(vec![deny], 2);
+    assert_eq!(fired(&seen, EVENTS), ["GUILD_EVENT_LOG_UPDATE"]);
 }
 
 /// One record's callbacks run in ask order across subsystems, as 12340 links every ask to the tail of the record's one list (`0x67ca82`, `0x67cab1`): our bag item's post-init (`0x70af17`) and an open guild bank's list (`0x5a7664`) wait on the same entry, and its answer runs them in the order they asked, the post-init's `BAG_UPDATE`s (`0x70ae0b`) and `GUILDBANKBAGSLOTS_CHANGED` (`0x5a47a0`) either way round; a verb's callback, the currency build's (`0x5b01d7`), joins the same list.

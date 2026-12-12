@@ -746,7 +746,7 @@ pub trait LiveState {
     }
 
     /// The `index`th entry outside our party and raid (`0x54c2e0`), its name asked on a miss.
-    fn battlefield_position(&self, _index: usize) -> Option<super::BattlefieldPositionLive> {
+    fn battlefield_position(&mut self, _index: usize) -> Option<super::BattlefieldPositionLive> {
         None
     }
 
@@ -1745,6 +1745,16 @@ pub trait LiveState {
     /// A player's name-cache record read with a callback: the name, or `None` with the query sent (`0x627220`).
     fn player_name_or_ask(&mut self, _guid: u64) -> Option<String> {
         None
+    }
+
+    /// Link the achievement tooltip `tooltip`'s callback on `guid`'s name record, at the tail of every module's, once per tooltip (`0x67d84a`-`0x67d876`); whether a view took it.
+    fn wait_achievement_name(&mut self, _guid: u64, _tooltip: crate::widget::FrameHandle) -> bool {
+        false
+    }
+
+    /// Link a quest tooltip's creature callback on `entry`'s record (`0x622a62`); whether a wait list took it.
+    fn wait_quest_creature(&mut self, _entry: u32, _tooltip: crate::widget::FrameHandle) -> bool {
+        false
     }
 
     /// `CMSG_QUERY_INSPECT_ACHIEVEMENTS` for `guid`, sent in the call (`0x5b1ab0`).

@@ -32,6 +32,7 @@ mod transit;
 pub(crate) use shot::add_send_for_tests;
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
+pub(crate) use aim::VehicleAim;
 pub(crate) use control::{init_active_mover, mover_disabled, set_active_mover, MoverGlobal};
 #[cfg(test)]
 pub(crate) use passenger::Transit;

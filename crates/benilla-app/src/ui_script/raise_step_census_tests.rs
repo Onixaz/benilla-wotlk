@@ -47,19 +47,9 @@ const READ_AT_THEIR_STEP: &[(&str, &str, &str)] = &[
         "the cast state's insert applies before the start edge fires, as 0x8053ea precedes the signal 0x8054b8",
     ),
     (
-        "ui_battlefield.rs",
-        "on_player",
-        "a cached name shows the line, else the name's callback is filed (0x54b551); the walker reads the two arms as one",
-    ),
-    (
         "ui_battlefield_score.rs",
         "on_pvp_log_data",
         "every state write precedes the log's VM write and the rebuild's (0x54d469 before 0x54d495)",
-    ),
-    (
-        "ui_companion.rs",
-        "on_creature_answer",
-        "the callback takes its pending entry before the line, and the update after it is a step (0x5427be)",
     ),
     (
         "ui_quest_watch.rs",

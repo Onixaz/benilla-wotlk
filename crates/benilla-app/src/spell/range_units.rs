@@ -100,6 +100,16 @@ impl RangeUnits<'_, '_> {
         })
     }
 
+    /// `entity`'s movement flags as [`Self::unit`] reads them.
+    pub(crate) fn move_flags(&self, entity: Entity) -> Option<u32> {
+        let (_, remote, spline, modes, _, swimming, driven) = self.units.get(entity).ok()?;
+        Some(if driven {
+            self.player.as_deref().map_or(0, Player::move_flags)
+        } else {
+            unify(None, remote, spline, swimming, modes).flags
+        })
+    }
+
     /// The assist check (`0x7293d0`) from our caster toward `entity`, which the caster always
     /// passes for himself.
     fn caster_assists(&self, entity: Entity, store: &ObjectStore) -> bool {

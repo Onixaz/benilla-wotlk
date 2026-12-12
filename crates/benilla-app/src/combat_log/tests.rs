@@ -103,6 +103,7 @@ fn rig() -> App {
         .init_resource::<crate::ui_party::GroupState>()
         .init_resource::<Reputations>()
         .init_resource::<crate::names::NameCache>()
+        .init_resource::<crate::names::NameWaits>()
         .insert_resource(NetCommands(tx))
         .insert_resource(spells())
         .init_resource::<super::CombatLog>()
@@ -891,10 +892,7 @@ fn a_waiting_name_holds_the_log_until_its_record_answers() {
                 ..Default::default()
             }),
         );
-    super::name_landed(
-        app.world_mut(),
-        super::Landed::Unit(crate::names::NameKey::Creature(0x601)),
-    );
+    crate::names::run_waits_now(app.world_mut(), crate::names::NameKey::Creature(0x601));
     let store = &app.world().resource::<super::CombatLog>().store;
     assert_eq!(store.pending(), None, "both sent");
     assert_eq!(

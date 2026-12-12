@@ -16,6 +16,7 @@ use crate::ui_session::NpcSession;
 use crate::unit_auras::UnitAuras;
 
 mod net;
+pub(crate) use net::creature_callback;
 
 /// `SPELL_AURA_OPEN_STABLE`: while one is up, a stable verb goes out with no master held.
 pub(crate) const SPELL_AURA_OPEN_STABLE: u32 = 292;
@@ -49,8 +50,6 @@ pub(crate) struct StableOpen {
     pub(crate) num_stable_slots: u8,
     /// The wire rows in wire order.
     pub(crate) pets: Vec<StabledPet>,
-    /// The record asks a stable verb's miss queued, answered in order by the creature handler.
-    asks: Vec<(u32, StableCallback)>,
 }
 
 impl StableOpen {
@@ -98,24 +97,6 @@ impl StableOpen {
             current: self.current().map(row).unwrap_or_default(),
             stabled: self.stabled().map(row).collect(),
         }
-    }
-
-    /// The asks waiting on `entry`'s record, taken in the order they were made.
-    fn take_asks(&mut self, entry: u32) -> Vec<StableCallback> {
-        let mut taken = Vec::new();
-        self.asks.retain(|&(e, cb)| {
-            let hit = e == entry;
-            if hit {
-                taken.push(cb);
-            }
-            !hit
-        });
-        taken
-    }
-
-    /// Every ask dropped, as the cache's pending clear drops their callbacks (`0x66a010`).
-    fn drop_asks(&mut self) {
-        self.asks.clear();
     }
 }
 
@@ -215,6 +196,7 @@ impl StableView<'_, '_> {
         entry: u32,
         callback: Option<StableCallback>,
         me: u64,
+        name_waits: Option<&mut crate::names::NameWaits>,
     ) -> Option<StableFamily> {
         let names = self.names.as_deref()?;
         let Some(record) = names.creature_record(entry) else {
@@ -223,8 +205,11 @@ impl StableView<'_, '_> {
             if let Some(commands) = self.commands.as_deref() {
                 let _ = names.resolve_creature(entry, me, commands);
             }
-            if let Some(open) = self.open.as_deref_mut() {
-                open.asks.push((entry, callback));
+            if let Some(waits) = name_waits {
+                waits.wait(
+                    crate::names::NameKey::Creature(entry),
+                    crate::names::NameWait::Stable(callback),
+                );
             }
             return None;
         };
@@ -386,22 +371,5 @@ mod tests {
         assert_eq!(list.current.pet_number, 100);
         open.clear();
         assert_eq!(open.list(), StableList::default());
-    }
-
-    /// The asks on one entry come back in the order they were made, the others stay.
-    #[test]
-    fn the_asks_answer_by_entry_in_order() {
-        let mut open = StableOpen::default();
-        open.asks.extend([
-            (5, StableCallback::Update),
-            (6, StableCallback::Update),
-            (5, StableCallback::Paperdoll),
-        ]);
-        assert_eq!(
-            open.take_asks(5),
-            vec![StableCallback::Update, StableCallback::Paperdoll]
-        );
-        assert_eq!(open.take_asks(5), vec![]);
-        assert_eq!(open.take_asks(6), vec![StableCallback::Update]);
     }
 }

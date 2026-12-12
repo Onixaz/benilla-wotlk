@@ -126,10 +126,13 @@ fn set_achievement(lua: &Lua, this: &Table, l: AchievementLink, force: bool) -> 
         g => crate::script::write_live(|v| v.player_name_or_ask(g)).flatten(),
     };
     if name.is_none() {
+        // The callback joins the record's one list through the lent view; with none, this VM's own.
+        let lent = l.guid != 0
+            && crate::script::write_live(|v| v.wait_achievement_name(l.guid, h)).unwrap_or(false);
         let mut model = crate::script::model_mut_of(lua);
         let waits = &mut model.achievement.name_waits;
         // A pending record keeps one callback per tooltip (`0x67d84a`-`0x67d876`).
-        if l.guid != 0 && !waits.contains(&(h, l.guid)) {
+        if !lent && l.guid != 0 && !waits.contains(&(h, l.guid)) {
             waits.push((h, l.guid));
         }
         drop(model);

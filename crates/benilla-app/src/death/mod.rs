@@ -13,6 +13,7 @@ use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 
 pub(crate) mod net;
+pub(crate) use net::resurrect_name_callback;
 
 /// Where our corpse is, the `MSG_CORPSE_QUERY` answer, in raw WoW coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
