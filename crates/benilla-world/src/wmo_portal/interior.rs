@@ -311,22 +311,18 @@ pub(super) fn track_unit_interiors(
                 (room, also)
             }
             None => {
-                // The under-floor fallback reaches the body's bound centre, at least the
-                // tolerance: a point the body occupies, so it finds no floor the body does not
-                // straddle.
-                let reach = body
-                    .bound
-                    .map(|b| transform.transform_point(Vec3::from(b.center)).y - pos.y)
-                    .unwrap_or(0.0)
-                    .max(ROOM_UNDER_FLOOR_TOLERANCE);
-                let room = room_at(
+                // `0x7370d0`: a unit links from half its collision height through its model
+                // matrix, the cast 0.1 above that (`0x7c2a70`).
+                let mid = transform.transform_point(Vec3::Y * (body.height * 0.5));
+                let room = room_cast(
                     &wmos,
                     &instances,
                     &footprints,
                     &streamer,
                     &adt_tiles,
-                    pos,
-                    reach,
+                    mid + Vec3::Y * POSITION_PROBE_LIFT,
+                    mid,
+                    mid,
                 );
                 (room, Vec::new())
             }
@@ -464,40 +460,6 @@ pub(crate) fn overlapping_groups(
         })
         .map(|(g, _)| g as u16)
         .collect()
-}
-
-/// The least reach (yd) of [`room_at`]'s second pass above a body's origin. A planted object's
-/// origin can sit under its floor (Orgrimmar's props, 0.45 to 1.16 yd); two yards covers that and
-/// reaches no storey above.
-pub(crate) const ROOM_UNDER_FLOOR_TOLERANCE: f32 = 2.0;
-
-/// The WMO room a world position stands in, by the faces-only ray; only on a miss, a second pass
-/// from `reach` higher finds a body whose origin sits below its floor.
-fn room_at(
-    wmos: &Assets<WmoModel>,
-    instances: &Query<(Entity, &WmoPortalInstance)>,
-    footprints: &Query<&WmoFootprint>,
-    streamer: &TerrainStreamer,
-    adt_tiles: &Assets<AdtTile>,
-    feet_world: Vec3,
-    reach: f32,
-) -> Option<WmoRoom> {
-    let mid_world = feet_world + Vec3::Y * POSITION_PROBE_LIFT;
-    room_cast(
-        wmos, instances, footprints, streamer, adt_tiles, mid_world, mid_world, feet_world,
-    )
-    .or_else(|| {
-        room_cast(
-            wmos,
-            instances,
-            footprints,
-            streamer,
-            adt_tiles,
-            mid_world + Vec3::Y * reach,
-            mid_world,
-            feet_world,
-        )
-    })
 }
 
 /// The link step (`0x7c28f0`): one faces-only room cast down from `probe_world`, linking as the
@@ -1691,8 +1653,42 @@ mod tests {
         );
     }
 
+    /// `0x7370d0`: a unit links from half its collision height through its model matrix, so a box
+    /// that holds its feet but not its middle does not take it; a smaller or scaled-down body's
+    /// middle falls inside.
+    #[test]
+    fn a_unit_links_from_half_its_collision_height() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut model = floors(&[(-10.0, 0.0, 0)]);
+        model.group_nav[0].bbox_max[2] = 0.5;
+        let (mut world, building) = world_with(model, vec![true]);
+        let at = Transform::from_translation(wow_to_bevy([-5.0, 5.0, 0.0]));
+        let body = |height: f32| crate::world_unit::WorldUnit {
+            height,
+            ..unit(None)
+        };
+        let tall = world.spawn((GlobalTransform::from(at), body(2.0))).id();
+        let short = world.spawn((GlobalTransform::from(at), body(0.6))).id();
+        let scaled = world
+            .spawn((
+                GlobalTransform::from(at.with_scale(Vec3::splat(0.5))),
+                body(1.2),
+            ))
+            .id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        let room = |e| world.get::<UnitWmoRoom>(e).unwrap().room();
+        let inside = Some(WmoRoom {
+            instance: building,
+            group: 0,
+        });
+        assert_ne!(room(tall), inside, "the middle is above the box");
+        assert_eq!(room(short), inside);
+        assert_eq!(room(scaled), inside, "the matrix scales the point");
+    }
+
     /// The upward cast through the real ray: a body under a floor with nothing below it links into
-    /// the room above, as an object, and as a unit, whose raised second pass cannot reach it.
+    /// the room above, as an object, and as a unit.
     #[test]
     fn a_body_under_a_floor_with_nothing_below_links_into_the_room_above() {
         use bevy::ecs::system::RunSystemOnce;
