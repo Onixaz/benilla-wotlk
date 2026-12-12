@@ -49,8 +49,9 @@ pub(crate) struct UnitBody {
     /// Drawn since the last move (`+0xbc` bit `0x800000`, set by the cull at `0x4f9f70`).
     pub(crate) drawn: bool,
     pub(crate) wrote: Option<Vec3>,
-    /// An animation path's tier, its late start still to settle against the model's clip.
-    pub(crate) tier_owed: Option<u8>,
+    /// An animation path's tier and effect start, set once its late start settles against the
+    /// model's clip.
+    pub(crate) tier_owed: Option<(u8, u32)>,
     /// The create's snap to the ground, owed until the world answers ([`snap_to_ground`]).
     pub(crate) snap_owed: bool,
 }
@@ -370,8 +371,7 @@ pub(crate) fn monster_move(
                 if let Some((accel, effect)) = arc.filter(|_| flags & PARABOLIC != 0) {
                     p.set_parabolic(b, accel, effect);
                 } else if let Some((tier, effect)) = animation.filter(|_| flags & ANIMATION != 0) {
-                    p.set_animation(b, tier, effect);
-                    body.tier_owed = Some(tier);
+                    body.tier_owed = Some((tier, effect));
                 }
                 return;
             }
@@ -716,8 +716,11 @@ pub(in crate::net) fn move_spline_units(
                 .iter_descendants(e)
                 .any(|c| parts.get(c).is_ok_and(|v| v.get()));
             drew = body.drawn;
-            if let Some(tier) = body.tier_owed.take() {
-                settle_landing(body, e, tier, store, &tiers);
+            if let Some((tier, effect)) = body.tier_owed.take() {
+                // `0x73d157` -> `0x73af00`: a tier set with no effect delay plays at once.
+                if settle_landing(body, e, tier, effect, store, &tiers) {
+                    out.tier = Some(tier);
+                }
             }
             let mut source = facets.source();
             let mut world = Watched {
@@ -826,28 +829,28 @@ pub(in crate::net) fn move_spline_units(
     }
 }
 
-/// An animation path's landing starts late enough that the model's FlyToGround ends on the
-/// path's end (`0x73d0e0`).
+/// An animation path's tier, its landing started late enough that the model's FlyToGround ends
+/// on the path's end (`0x73d0e0`), then set (`0x73d157`); whether it starts at once.
 fn settle_landing(
     body: &mut UnitBody,
     e: Entity,
     tier: u8,
+    effect: u32,
     store: Option<&crate::net::ObjectStore>,
     tiers: &Query<(
         Option<&crate::creature_anim::SplineTier>,
         Option<&benilla_assets::ModelAnimations>,
     )>,
-) {
+) -> bool {
     let Some(p) = body.path.as_mut() else {
-        return;
+        return false;
     };
     let (held, anims) = tiers.get(e).unwrap_or((None, None));
     let field = store.map_or(0, |s| s.0.unit_anim_tier());
     let cur = crate::creature_anim::SplineTier::effective(held, field);
     let clip_ms = crate::creature_anim::fly_to_ground_ms(anims);
-    p.effect_start_ms =
-        crate::creature_anim::landing_start(cur, tier, p.effect_start_ms, p.duration_ms, clip_ms);
-    p.sync(&mut body.block);
+    let effect = crate::creature_anim::landing_start(cur, tier, effect, p.duration_ms, clip_ms);
+    p.set_animation(&mut body.block, tier, effect)
 }
 
 /// One `bdy` trace line per moved body per frame: where it was and is, its flags, its path's

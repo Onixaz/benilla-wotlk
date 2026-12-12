@@ -613,11 +613,14 @@ impl Path {
     }
 
     /// An animation path's tier (`0x6e9780`): the tier in the flags' low byte from `effect_ms`;
-    /// whether the tier starts at once.
+    /// whether the tier starts at once, its step bit already set (`0x6e97b8`).
     pub fn set_animation(&mut self, b: &mut MoveBlock, tier: u8, effect_ms: u32) -> bool {
         self.flags = (self.flags & !0xff) | u32::from(tier);
         self.effect_start_ms = effect_ms;
         self.sync(b);
+        if effect_ms == 0 {
+            b.flags2 |= ANIMATING;
+        }
         effect_ms == 0
     }
 
@@ -937,6 +940,18 @@ mod tests {
         assert_eq!(b.flags2 & ANIMATING, 0);
         p.plot(&mut b, 1301);
         assert_eq!(b.flags2 & ANIMATING, ANIMATING);
+    }
+
+    /// A tier set with no effect delay starts at once, so the step never starts it again
+    /// (`0x6e97b8`).
+    #[test]
+    fn an_animation_with_no_delay_starts_its_tier_when_set() {
+        let (mut p, mut b) = running(line(5), 1000, ANIMATION);
+        assert!(!p.set_animation(&mut b, 3, 200));
+        assert_eq!(b.flags2 & ANIMATING, 0);
+        assert!(p.set_animation(&mut b, 3, 0));
+        assert_eq!(b.flags2 & ANIMATING, ANIMATING);
+        assert_eq!(p.flags & 0xff, 3);
     }
 
     #[test]
