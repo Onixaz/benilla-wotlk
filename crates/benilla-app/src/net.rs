@@ -44,8 +44,8 @@ pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
 };
 pub(crate) use motion::{
-    grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteMotion, Spline, SplineStopped,
-    SwimFlyTransition, UnitMoveModes,
+    grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline,
+    SplineStopped, SwimFlyTransition, UnitMoveModes,
 };
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.

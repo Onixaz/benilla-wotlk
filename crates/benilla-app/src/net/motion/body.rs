@@ -716,18 +716,16 @@ pub(in crate::net) fn move_spline_units(
         }
         body.wrote = Some(translation);
         let live = body.path.as_ref().is_some_and(Path::live);
-        if let Some(s) = spline {
+        if spline.is_some() {
             if live {
-                let (pitch, bank) = if !s.grounded {
-                    s.flight_attitude(std::time::Instant::now())
-                } else if b.flags & mf::SWIMMING != 0 {
-                    (b.pitch, 0.0)
+                // `0x71fd80`: a swimmer or flyer pitches; a flying path's bank is the floor
+                // normal's, which the tilt draws.
+                let pitch = if b.flags & (mf::SWIMMING | mf::FLYING) != 0 {
+                    b.pitch
                 } else {
-                    (0.0, 0.0)
+                    0.0
                 };
-                let rotation = Quat::from_rotation_y(b.facing)
-                    * Quat::from_rotation_x(pitch)
-                    * Quat::from_rotation_z(bank);
+                let rotation = Quat::from_rotation_y(b.facing) * Quat::from_rotation_x(pitch);
                 if t.rotation != rotation {
                     t.rotation = rotation;
                 }

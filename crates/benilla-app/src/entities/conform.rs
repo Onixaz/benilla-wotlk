@@ -21,13 +21,8 @@ use crate::creature_anim::select::unify;
 use crate::creature_anim::{move_flags, MovementState};
 use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
 
-/// Ray envelope around the unit's feet: start this far up, reach this far down past the feet.
-const TILT_PROBE_UP: f32 = 2.0;
-const TILT_PROBE_DOWN: f32 = 4.0;
-/// The walkable cutoff (about cos 89°): a steeper face targets world-up.
-const TILT_WALKABLE_Y: f32 = 0.0175;
-/// The freeze band (about cos 69.07°): steeper ground holds the last stance.
-const TILT_FREEZE_Y: f32 = 0.3572;
+/// Under this much up (about cos 69.07°) the floor normal holds the last stance (`0xa34bb8`).
+const TILT_FREEZE_Y: f32 = f32::from_bits(0x3eb6_e48a);
 /// The up-vector smoothing: the residual toward the target decays by `0.0018^dt`.
 const TILT_DECAY: f32 = 0.0018;
 /// cos(0.01): a unit tilted past this is still easing level (`0x719b80`).
@@ -128,14 +123,14 @@ fn node_blend(
     sequence_blend(mode, time, clip.duration, active.speed())
 }
 
-/// The smoothed up-vector's target for one sampled face normal: world-up on a miss or an unwalkable
-/// face, `None` (hold the stance) in the freeze band, else the normal.
-fn tilt_target(sampled: Option<Vec3>) -> Option<Vec3> {
-    match sampled {
-        Some(n) if n.y < TILT_WALKABLE_Y => Some(Vec3::Y),
-        Some(n) if n.y < TILT_FREEZE_Y => None,
-        Some(n) => Some(n),
+/// The smoothed up-vector's target from the movement block's floor normal (`0x7197e4`), Bevy
+/// axes: held under [`TILT_FREEZE_Y`] up or NaN (`0x7197fb`), and straight up for a unit with no
+/// block.
+fn tilt_target(normal: Option<Vec3>) -> Option<Vec3> {
+    match normal {
         None => Some(Vec3::Y),
+        Some(n) if n.y >= TILT_FREEZE_Y => Some(n),
+        Some(_) => None,
     }
 }
 
@@ -247,15 +242,14 @@ fn corpse_ground_normal(
     })
 }
 
-/// Conform every tilting model to the ground under its unit: one face normal per unit from a
-/// down-ray against the body's ground (the reference averages its walkable contact normals,
-/// the movement block's `+0x24`; the two agree on a uniform slope), smoothed on the up-vector. A
+/// Conform every tilting model to the ground under its unit: the floor normal its movement block
+/// holds (`0x7197d0` reads block `+0x38`), smoothed on the up-vector. A
 /// corpse object gathers the faces under its box once and holds their mean, unsmoothed
 /// (`0x7066b0`/`0x7068d0`).
 ///
 /// Deviation: the reference updates every unit every frame; here a unit is tracked only while its
 /// model tilts (a flagged header, or a tilting sequence's blend above zero), and a parked rig
-/// skips its ray and re-seeds at the slope on waking, to bound the cost at one ray per tilting
+/// skips its update and re-seeds at the slope on waking, to bound the cost per tilting
 /// unit on screen. Nothing shows: an untilted unit's vector is never read, and a first-sight seed
 /// at the slope seats a mount-up or a death at once, as the reference's settled vector would.
 ///
@@ -281,9 +275,17 @@ pub(super) fn conform_units(
             Option<&Spline>,
             Has<CreatureSwimming>,
             Option<&UnitMoveModes>,
+            // The movement block whose floor normal tilts the unit: a server-moved unit's,
+            // another player's, or our own.
+            (
+                Option<&crate::net::UnitBody>,
+                Option<&crate::net::RemoteBody>,
+                Has<crate::net::SelfPlayer>,
+            ),
         ),
         Without<ConformNode>,
     >,
+    player: Option<Res<crate::player::Player>>,
     mut nodes: Query<(&ConformNode, &mut Transform)>,
     clocks: Query<(&AnimationPlayer, &AnimationTransitions, &ModelAnimations)>,
     mut ups: Local<EntityHashMap<Vec3>>,
@@ -299,7 +301,8 @@ pub(super) fn conform_units(
     let mut max_pitch: Option<(Entity, f32)> = None;
     let mut count = 0usize;
     for (node, mut node_tf) in &mut nodes {
-        let Ok((unit_tf, parked, movement, remote, spline, swimming, modes)) = units.get(node.unit)
+        let Ok((unit_tf, parked, movement, remote, spline, swimming, modes, blocks)) =
+            units.get(node.unit)
         else {
             continue;
         };
@@ -331,25 +334,18 @@ pub(super) fn conform_units(
                 }
             }
         } else if seen.insert(node.unit) {
-            // Sample and smooth once per unit per frame: a unit can host two tilting visuals (a
-            // flagged body over a mount), and stepping twice would square the decay.
-            // A unit on a flying spline eases level here: its flying pitch and bank are on the unit
-            // transform, from `sample_splines`, whatever the model flags. The probe misses in the
-            // air, so `tilt_target` yields world-up.
-            let target = {
-                let origin = unit_tf.translation + Vec3::Y * TILT_PROBE_UP;
-                let sampled = spatial
-                    .cast_ray_predicate(
-                        origin,
-                        Dir3::NEG_Y,
-                        TILT_PROBE_UP + TILT_PROBE_DOWN,
-                        true,
-                        &filter,
-                        &|e| ground.contains(e),
-                    )
-                    .map(|hit| hit.normal);
-                tilt_target(sampled)
-            };
+            // Smooth once per unit per frame: a unit can host two tilting visuals (a flagged body
+            // over a mount), and stepping twice would square the decay. The normal is the block's
+            // (`0x987490`), which a flying path banks.
+            let (body, relayed, own) = blocks;
+            let normal = body
+                .map(|b| b.block.floor_normal)
+                .or(relayed.map(|r| r.block.floor_normal))
+                .or(own
+                    .then(|| player.as_ref().map(|p| p.floor_normal()))
+                    .flatten())
+                .map(|n| benilla_assets::coords::wow_to_bevy([n.x, n.y, n.z]));
+            let target = tilt_target(normal);
             let s = ups
                 .entry(node.unit)
                 .or_insert_with(|| target.unwrap_or(Vec3::Y));
@@ -389,8 +385,9 @@ mod tests {
     #[test]
     fn tilt_target_bands_match_the_byte_gates() {
         assert_eq!(tilt_target(None), Some(Vec3::Y));
-        assert_eq!(tilt_target(Some(Vec3::new(1.0, 0.01, 0.0))), Some(Vec3::Y));
+        assert_eq!(tilt_target(Some(Vec3::new(1.0, 0.01, 0.0))), None);
         assert_eq!(tilt_target(Some(Vec3::new(0.9, 0.2, 0.0))), None);
+        assert_eq!(tilt_target(Some(Vec3::new(0.0, f32::NAN, 0.0))), None);
         let n = Vec3::new(0.0, 0.9, 0.3).normalize();
         assert_eq!(tilt_target(Some(n)), Some(n));
     }

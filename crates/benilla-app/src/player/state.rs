@@ -487,6 +487,11 @@ pub(super) struct PendingKnockback {
 }
 
 impl Player {
+    /// The body's floor normal (`+0x38`), WoW axes: what tilts the avatar (`0x987490`).
+    pub(crate) fn floor_normal(&self) -> benilla_movement::math::Vec3 {
+        self.driven.block.floor_normal
+    }
+
     /// Whether a walk (follow, Click to Move) steers our mover forward this frame.
     #[cfg(test)]
     pub(crate) fn auto_forward(&self) -> bool {

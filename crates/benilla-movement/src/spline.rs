@@ -51,6 +51,8 @@ const FACING_MIN: f32 = f32::from_bits(0x3af2_5a26);
 const PI: f32 = f32::from_bits(0x4049_0fdb);
 /// 2π (`0xb2d9f0`).
 const TWO_PI: f32 = f32::from_bits(0x40c9_0fdb);
+/// π/2, a bank's limit (`0x9e8d88`).
+const HALF_PI: f32 = f32::from_bits(0x3fc9_0fdb);
 /// `0.5` (`0x9e2ec4`).
 const HALF: f32 = 0.5;
 /// Seconds to ms (`0x9ea080`).
@@ -214,6 +216,21 @@ impl Curve {
             seg,
             store((target - before) / f64::from(self.segments[seg])),
         )
+    }
+
+    /// The point a share `t` of the length along (`0x4c3870`): the first point at or under 0, the
+    /// last at or over 1, else the arclength point.
+    pub fn pos(&self, t: f32) -> Vec3 {
+        let tf = f64::from(t);
+        // `0x4c3881`, `0x4c38a6`: only an ordered compare takes an end.
+        if tf <= 0.0 {
+            return self.points.first().copied().unwrap_or_default();
+        }
+        if tf >= 1.0 {
+            return self.points.last().copied().unwrap_or_default();
+        }
+        let (seg, st) = self.segment_at(t);
+        self.evaluate(seg, st)
     }
 
     /// The frame a share `t` of the length along (`0x4c3980`, `0x4c43b0`): `t` held to `[0, 1]`,
@@ -455,7 +472,8 @@ impl Path {
             }
         };
         let f = self.curve.frame(store(t), b.move_dir);
-        if self.flags & (FIXED_FACING | FLIES) == 0 {
+        // `0x98cbd8`: a fixed-facing or falling path keeps the facing.
+        if self.flags & (FIXED_FACING | FALLS) == 0 {
             let (a0, a1) = (f64::from(f.a.x), f64::from(f.a.y));
             if a0 * a0 + a1 * a1 > f64::from(FACING_MIN) {
                 b.facing = fpatan(f.a.y, f.a.x);
@@ -470,6 +488,8 @@ impl Path {
         b.move_dir = f.a;
         if b.flags & (SWIMMING | FLYING) != 0 {
             b.pitch = store(f64::from(f.a.z).asin());
+        } else if self.flags & FLIES != 0 {
+            b.floor_normal = self.bank(b, duration);
         }
         out = f.d;
         if self.flags & ANIMATION != 0 {
@@ -500,6 +520,34 @@ impl Path {
             }
         }
         Some(out)
+    }
+
+    /// A flying path's bank (`0x98cc82`-`0x98ce10`): straight up turned about the body's direction
+    /// by twice the signed ground angle from it to where the path is a second on, held to ±π/2.
+    fn bank(&self, b: &MoveBlock, duration: u32) -> Vec3 {
+        let mut t = if duration == 0 {
+            1.0
+        } else {
+            f64::from(self.elapsed_ms.wrapping_add(1000) as i32) / fild_u32(duration)
+        };
+        // `0x98ccc2`: a looping path wraps a share past its end.
+        if self.flags & CYCLIC != 0 && t > 1.0 {
+            t -= 1.0;
+        }
+        let ahead = self.curve.pos(store(t.clamp(0.0, 1.0)));
+        let p = b.position;
+        let dir = flat_unit(f64::from(b.move_dir.x), f64::from(b.move_dir.y));
+        let to = flat_unit(
+            f64::from(store(f64::from(ahead.x) - f64::from(p.x))),
+            f64::from(store(f64::from(ahead.y) - f64::from(p.y))),
+        );
+        let dot = store(dir.1 * to.1 + to.0 * dir.0).clamp(-1.0, 1.0);
+        let cross = to.1 * dir.0 - dir.1 * to.0;
+        let a = f64::from(dot).acos();
+        // `0x98cd9f`: a turn to the right, or an unordered one, keeps the sign.
+        let a = if cross < 0.0 || cross.is_nan() { a } else { -a };
+        let angle = store((a + a).clamp(-f64::from(HALF_PI), f64::from(HALF_PI)));
+        rotate_up(b.move_dir, angle)
     }
 
     /// The height the path holds the body at `time` ms in, from the curve's `z` (`0x987d20`):
@@ -669,6 +717,39 @@ pub fn facing_to(from: Vec3, to: Vec3) -> f32 {
 
 /// The step under which a direction's component is none (`0x9ea27c`).
 const SHORT_STEP: f32 = f32::from_bits(0x3480_0000);
+
+/// A ground vector made unit length when longer than [`SHORT`] (`0x48b820`), stored.
+fn flat_unit(x: f64, y: f64) -> (f64, f64) {
+    let sq = y * y + x * x;
+    if f64::from(SHORT) < sq {
+        let inv = 1.0 / sq.sqrt();
+        (f64::from(store(x * inv)), f64::from(store(inv * y)))
+    } else {
+        (x, y)
+    }
+}
+
+/// Straight up through the rotation by `angle` about `axis`, made unit length (`0x4c5820`), as a
+/// row vector (`0x5fed20`): the matrix's third row.
+fn rotate_up(axis: Vec3, angle: f32) -> Vec3 {
+    let (x, y, z) = (f64::from(axis.x), f64::from(axis.y), f64::from(axis.z));
+    let inv = 1.0 / ((z * z + y * y) + x * x).sqrt();
+    let (x, y, z) = (
+        f64::from(store(x * inv)),
+        f64::from(store(y * inv)),
+        f64::from(store(inv * z)),
+    );
+    let (s, c) = crate::x87::fsincos(angle);
+    let (s, c) = (f64::from(s), f64::from(c));
+    let xz = f64::from(store(z * x));
+    let yz = f64::from(store(z * y));
+    let t = 1.0 - c;
+    Vec3::new(
+        store(f64::from(store(t * xz)) + s * y),
+        store(t * yz - s * x),
+        store(c + t * (z * z)),
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -909,6 +990,51 @@ mod tests {
             facing_to(o, Vec3::new(-1.0, -1.0, 0.0)),
             store((-1.0f64).atan2(-1.0))
         );
+    }
+
+    /// A flying path banks the floor normal into the turn ahead (`0x98cc82`), stays level on a
+    /// straight run, and a flyer pitches instead.
+    #[test]
+    fn a_flying_path_banks_into_its_turn() {
+        let (mut p, mut b) = running(line(8), 4000, FLIES);
+        let at = p.plot(&mut b, 2000).unwrap();
+        b.position = at;
+        p.plot(&mut b, 2100);
+        assert_eq!(b.floor_normal, Vec3::new(0.0, 0.0, 1.0), "straight: level");
+        // East, then a left turn to the north.
+        let pts = vec![
+            Vec3::new(-10.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(20.0, 0.0, 0.0),
+            Vec3::new(20.0, 10.0, 0.0),
+            Vec3::new(20.0, 20.0, 0.0),
+            Vec3::new(20.0, 30.0, 0.0),
+        ];
+        let (mut p, mut b) = running(pts.clone(), 4000, FLIES);
+        b.position = p.plot(&mut b, 2400).unwrap();
+        p.plot(&mut b, 2500);
+        let n = b.floor_normal;
+        assert!(n.y > 0.1 && n.z > 0.0, "leans left into the turn, {n:?}");
+        assert!((f64::from(n.x).hypot(f64::from(n.y)).hypot(f64::from(n.z)) - 1.0).abs() < 1e-5);
+        let (mut p, mut b) = running(pts, 4000, FLIES);
+        b.flags |= FLYING;
+        b.position = p.plot(&mut b, 2400).unwrap();
+        p.plot(&mut b, 2500);
+        assert_eq!(b.floor_normal, Vec3::default(), "a flyer pitches, no bank");
+    }
+
+    /// The facing follows a flying path's curve, and a falling or fixed-facing path keeps it
+    /// (`0x98cbd8`).
+    #[test]
+    fn a_flying_path_turns_the_body_and_a_falling_one_does_not() {
+        let pts: Vec<Vec3> = (0..5).map(|i| Vec3::new(0.0, i as f32, 0.0)).collect();
+        let (mut p, mut b) = running(pts.clone(), 1000, FLIES);
+        p.plot(&mut b, 1500);
+        assert!((b.facing - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        let (mut p, mut b) = running(pts, 1000, FALLS);
+        p.plot(&mut b, 1500);
+        assert_eq!(b.facing, 0.0);
     }
 
     #[test]
