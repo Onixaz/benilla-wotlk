@@ -1129,14 +1129,19 @@ impl Plate {
 
     /// The plate's point in the seat pass (`0x725916`), written whenever it moved, and with
     /// `nameplateAllowOverlap` on its frame depth (`0x72591b`-`0x72592c`: stored z minus
-    /// `[worldframe+0x80]`). A moved offset keeps the graph's edges, so the precise touch; the
-    /// first seat adds an edge, so the retarget.
+    /// `[worldframe+0x80]`, the world frame's effective depth `1.0 + depth`). A moved offset keeps
+    /// the graph's edges, so the precise touch; the first seat adds an edge, so the retarget.
     fn seat(model: &mut Model, i: usize, world: FrameHandle, top_centre: (f32, f32), depth: f32) {
         let allow_overlap = model.nameplates.allow_overlap;
         let frame = model.nameplates.plates[i].frame;
         if allow_overlap {
-            let world_depth = model.arena.frame(world).map_or(0.0, |f| f.depth);
-            let target_depth = depth - world_depth;
+            let mut world_effective_depth = 1.0_f32;
+            let mut at = Some(world);
+            while let Some(f) = at.and_then(|h| model.arena.frame(h)) {
+                world_effective_depth += f.depth;
+                at = f.parent;
+            }
+            let target_depth = depth - world_effective_depth;
             if model.nameplates.plates[i].seated_depth != Some(target_depth) {
                 model.nameplates.plates[i].seated_depth = Some(target_depth);
                 if let Some(f) = model.arena.frame_mut(frame) {

@@ -2303,7 +2303,7 @@ fn overlap_seat_writes_frame_depth_and_spread_leaves_it() {
     let eff: f64 = s
         .eval("local bar = WorldFrame:GetChildren():GetChildren(); return bar:GetEffectiveDepth()")
         .unwrap();
-    assert!((eff - 13.5).abs() < 1e-3, "expected 1 + 12.5, got {eff}");
+    assert!((eff - 12.5).abs() < 1e-3, "expected 12.5, got {eff}");
 
     s.set_nameplate_overlap(false);
     wolf.depth = 25.0;
@@ -2312,7 +2312,7 @@ fn overlap_seat_writes_frame_depth_and_spread_leaves_it() {
         .eval("local bar = WorldFrame:GetChildren():GetChildren(); return bar:GetEffectiveDepth()")
         .unwrap();
     assert!(
-        (eff2 - 13.5).abs() < 1e-3,
+        (eff2 - 12.5).abs() < 1e-3,
         "spread mode leaves depth untouched, got {eff2}"
     );
 }

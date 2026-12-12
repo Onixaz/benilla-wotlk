@@ -2224,6 +2224,8 @@ fn reaction_update(sc: &mut Scene, guid: u64) {
                 && s.0
                     .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)
                     == Some(guid)
+                // `0x718f51`-`0x718f63`: skip pets with `UNIT_FIELD_FLAGS` bit `0x100`.
+                && s.0.unit_flags() & 0x100 == 0
         })
         .map(|(g, _)| g)
         .collect();
@@ -2231,6 +2233,7 @@ fn reaction_update(sc: &mut Scene, guid: u64) {
     for pet in pets {
         sc.ui
             .world(move |world| crate::vplates::colour_watch(world, pet));
+        sc.ui.unit_signal(pet, "UNIT_FACTION", Vec::new());
     }
 }
 

@@ -595,8 +595,9 @@ pub(crate) struct PlateDrive<'w, 's> {
     casts: PlateCasts<'w>,
     // The held threat lists, for the flash; absent in a run without the threat plugin.
     threat: Option<Res<'w, crate::ui_threat::Threat>>,
-    // Last frame's view-projection matrix (`0x4fa5f0` step 11 -> `0x715380`) and each held
-    // plate's stored screen position and depth (`[plate+0x2e0..0x2e8]`, `0x725792`-`0x725827`).
+    // Last frame's view-projection matrix (`0x4fa5f0` sets `[worldFrame+0xb10] & 0x2`, which
+    // `0x4f8ea0` reads at `0x4f909e` -> `0x715380`) and each held plate's stored screen position
+    // and depth (`[plate+0x2e0..0x2e8]`, `0x725792`-`0x725827`).
     last_vp: Local<'s, Option<Mat4>>,
     stored_pos: Local<'s, std::collections::HashMap<u64, (Vec2, f32)>>,
 }
@@ -641,9 +642,14 @@ pub(crate) fn drive_vplates(
     let (allow_overlap, class_colours) = world
         .get_resource::<VPlateMode>()
         .map_or((true, false), |m| (m.allow_overlap, m.class_colours));
+    // Non-field reaction callers (`0x5d0850`, `0x5d0a10`, `0x5d15d0`, `0x5d20a0` for reputations;
+    // `0x52d410`, `0x52d6e0` for party changes) call `0x71f8f0` -> `0x98ee30`; arm the colours
+    // flag when `Reputations` or `GroupState` changed this frame.
+    let reaction_sources_changed = world.is_resource_changed::<Reputations>()
+        || world.is_resource_changed::<crate::ui_party::GroupState>();
     if let Some(script) = script.as_mut() {
         script.set_nameplate_overlap(allow_overlap);
-        if last_class_colours.is_some_and(|was| was != class_colours) {
+        if last_class_colours.is_some_and(|was| was != class_colours) || reaction_sources_changed {
             script.set_nameplate_colours(true);
         }
         *last_class_colours = Some(class_colours);
