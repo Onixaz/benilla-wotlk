@@ -37,17 +37,16 @@ pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
 
 pub(crate) use io::LoginRequest;
-use motion::{ground_clamp_creatures, mark_swimming_creatures, move_remote_units, sample_splines};
+use motion::{mark_swimming_creatures, move_remote_units, move_spline_units, sample_splines};
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
+pub(crate) use motion::UnitBody;
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
 };
 pub(crate) use motion::{
-    ground_derived, grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteMotion, Spline,
-    SplineStopped, SwimFlyTransition, UnitMoveModes,
+    grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteMotion, Spline, SplineStopped,
+    SwimFlyTransition, UnitMoveModes,
 };
-// Only the ground-census probe reads this, so a build without the instruments leaves it unused.
-pub(crate) use motion::GroundClamped;
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
 pub(crate) struct NetPlugin {
@@ -147,11 +146,8 @@ impl Plugin for NetPlugin {
                     tag_self_player,
                     sample_splines,
                     // Swim state from the water at the feet (the wire never carries it for
-                    // creatures), before the clamp so a swimmer is exempt the same frame.
+                    // creatures).
                     mark_swimming_creatures,
-                    // After the raw spline Z: re-ground walkers (the client discards a ground
-                    // spline's Z); a swimmer keeps its wire Z.
-                    ground_clamp_creatures,
                     // A finished walk's final facing becomes the pump's raw goal.
                     apply_walk_end_facing,
                     // The units' smooth facing, which 12340 runs in the world update
@@ -162,10 +158,12 @@ impl Plugin for NetPlugin {
                     .in_set(WorldStage::Net),
             )
             // The movement idle moves the units (`0x6f13e0` at `0x6f14cc`) after the transports
-            // (`0x6f14ae`): other players through the frame's update, on their relayed statuses.
+            // (`0x6f14ae`): other players through the frame's update, on their relayed statuses,
+            // and the server-moved units along their paths.
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-                move_remote_units
+                (move_remote_units, move_spline_units)
+                    .chain()
                     .after(crate::transport::ground_deck_riders)
                     .before(WorldStage::Input),
             )

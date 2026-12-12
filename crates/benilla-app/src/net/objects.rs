@@ -17,6 +17,8 @@ use crate::names::NameCache;
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::vis_chain::VisChainOnly;
 
+use super::motion::body as unit_body;
+use super::motion::UnitBody;
 use super::motion::{
     create_spline, gameobject_rotation, monster_move_spline, pose_transform, resolve_facing,
     trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineStopped, ROOT_APPLY_WIPE,
@@ -105,6 +107,10 @@ pub(crate) struct Scene<'w, 's> {
     /// The seated passengers, whose vehicle holds its mount through a dismount (`0x74046f`).
     seated: Query<'w, 's, &'static crate::vehicle::Passenger>,
     speeds: Query<'w, 's, &'static mut UnitSpeeds>,
+    /// The server-moved units' movement blocks and paths.
+    bodies: Query<'w, 's, &'static mut UnitBody>,
+    /// The world the bodies' hover query sweeps.
+    facets: benilla_world::terrain_stream::WorldFacets<'w>,
     field_changes: MessageWriter<'w, FieldChanged>,
     speed_changes: MessageWriter<'w, SpeedChangeMessage>,
     self_moves: MessageWriter<'w, super::SelfMoveMessage>,
@@ -276,6 +282,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                         transport,
                         spline,
                         Some(init_tier),
+                        sc.self_guid.0 == Some(guid),
+                        unit_body::now_ms(&sc.real),
                         &mut sc.commands,
                         &mut sc.transforms,
                     );
@@ -309,6 +317,18 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 fields.unit_summon().unwrap_or(0)
             }
         };
+        let body = created_body(
+            kind,
+            sc.self_guid.0 == Some(guid),
+            transport,
+            position,
+            orientation,
+            mover,
+            speeds,
+            spline.as_ref(),
+            Some(init_tier),
+            unit_body::now_ms(&sc.real),
+        );
         object_create(
             guid,
             kind,
@@ -321,6 +341,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             transport_progress,
             transport,
             spline,
+            body,
             fields,
             &mut sc.commands,
             &mut sc.index,
@@ -514,17 +535,29 @@ fn apply_mover(
     transport: Option<TransportPose>,
     spline: Option<CreateSpline>,
     init_tier: Option<u8>,
+    own: bool,
+    now: u32,
     commands: &mut Commands,
     transforms: &mut Query<&mut Transform>,
 ) {
     commands
         .entity(e)
-        .remove::<(
-            RemoteMotion,
-            super::motion::RemoteBody,
-            super::motion::FlightRest,
-        )>()
+        .remove::<(RemoteMotion, super::motion::RemoteBody, UnitBody)>()
         .insert(UnitSpeeds(speeds));
+    if let Some(b) = created_body(
+        kind,
+        own,
+        transport,
+        position,
+        orientation,
+        Some(mover),
+        Some(speeds),
+        spline.as_ref(),
+        init_tier,
+        now,
+    ) {
+        commands.entity(e).insert(b);
+    }
     seed_unit_word(e, mover, init_tier, commands);
     match unit_rider(kind, transport) {
         Some(r) => {
@@ -552,6 +585,45 @@ fn apply_mover(
         position,
         mover_placement(orientation, Some(mover)),
     );
+}
+
+/// The movement body a create or movement block gives a server-moved unit (`0x6f1520`): any
+/// creature, and another player already on a path; never our own, a rider, or a block with no
+/// mover. A create's init then sets the hover from the anim tier (`0x6e9920` -> `0x987460`).
+#[allow(clippy::too_many_arguments)]
+fn created_body(
+    kind: EntityKind,
+    own: bool,
+    transport: Option<TransportPose>,
+    position: [f32; 3],
+    orientation: f32,
+    mover: Option<MoverState>,
+    speeds: Option<MoveSpeeds>,
+    spline: Option<&CreateSpline>,
+    init_tier: Option<u8>,
+    now: u32,
+) -> Option<UnitBody> {
+    let takes = match kind {
+        EntityKind::Unit => true,
+        EntityKind::Player => spline.is_some(),
+        _ => false,
+    };
+    if !takes || own || transport.is_some() {
+        return None;
+    }
+    let (m, s) = (mover?, speeds?);
+    let mut body = UnitBody::created(
+        position,
+        orientation,
+        m.flags.bits(),
+        m.flags2,
+        m.pitch,
+        &s,
+        spline,
+        now,
+    );
+    unit_body::init_hover(&mut body, init_tier);
+    Some(body)
 }
 
 /// A unit's rider pose on its transport, `compose_riders`' input.
@@ -833,6 +905,8 @@ fn on_object_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             spline,
             // Only a create block runs the unit's init (`0x4d63b0` -> `0x73fcc0`).
             None,
+            false,
+            unit_body::now_ms(&sc.real),
             &mut sc.commands,
             &mut sc.transforms,
         );
@@ -1059,27 +1133,33 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         falling,
         animation,
         cycle,
-        spline_flags: _,
-        waypoints: _,
+        spline_flags,
+        waypoints,
     } = ev
     {
+        let entity = sc.index.0.get(&guid).copied();
+        // The movement layer moves any unit by its path but ours, and a deck path stays the
+        // rider's.
+        let bodied = entity.filter(|&e| {
+            transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
+        });
         // A rooted unit takes no path and keeps its relay state.
         let rooted = root_refuses_path(
             modes_of(guid, &sc.index, &sc.modes).rooted(),
             falling,
             arc.is_some(),
         );
-        if let Some(&e) = sc.index.0.get(&guid).filter(|_| !rooted) {
+        if let Some(e) = entity.filter(|_| !rooted && bodied.is_none()) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
         // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
-        // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`).
-        if let Some(&e) = sc.index.0.get(&guid) {
+        // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`), which a body's path starts.
+        if let Some(e) = entity {
             let mut ec = sc.commands.entity(e);
             ec.remove::<crate::creature_anim::PendingSplineTier>();
             // Parabolic (`0x800`) takes precedence over animation (`0x200000`) in `0x73c8e0`.
             let starts = !rooted && !stop && duration_ms != 0 && path.len() >= 2 && arc.is_none();
-            if let Some(a) = animation.filter(|_| starts) {
+            if let Some(a) = animation.filter(|_| starts && bodied.is_none()) {
                 ec.insert(crate::creature_anim::PendingSplineTier::new(
                     a.tier,
                     a.effect_start_ms,
@@ -1087,6 +1167,59 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 ));
             }
         }
+        // Where the unit was drawn before the move, for the trace and a falling path's start.
+        let drawn_at = entity
+            .and_then(|e| sc.transforms.get(e).ok())
+            .map(|t| bevy_to_wow(t.translation));
+        let took = bodied.map(|e| {
+            let now = unit_body::now_ms(&sc.real);
+            let mut seeded = None;
+            let body = match sc.bodies.get_mut(e) {
+                Ok(b) => b.into_inner(),
+                Err(_) => seeded.insert(seed_body(
+                    e,
+                    drawn_at,
+                    &sc.remote,
+                    &sc.speeds,
+                    &sc.transforms,
+                )),
+            };
+            let index = &sc.index;
+            let transforms = &sc.transforms;
+            let target = |g: u64| {
+                index
+                    .0
+                    .get(&g)
+                    .and_then(|&te| transforms.get(te).ok())
+                    .map(|t| {
+                        let [x, y, z] = bevy_to_wow(t.translation);
+                        benilla_movement::math::Vec3::new(x, y, z)
+                    })
+            };
+            unit_body::monster_move(
+                body,
+                start,
+                spline_id,
+                stop,
+                spline_flags,
+                duration_ms,
+                &waypoints,
+                facing,
+                arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
+                animation.map(|a| (a.tier, a.effect_start_ms)),
+                now,
+                target,
+                &mut sc.facets.source(),
+            );
+            let live = body
+                .path
+                .as_ref()
+                .is_some_and(benilla_movement::spline::Path::live);
+            if let Some(b) = seeded {
+                sc.commands.entity(e).insert(b);
+            }
+            live
+        });
         monster_move(
             guid,
             transport,
@@ -1104,12 +1237,50 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             falling,
             cycle,
             rooted,
+            took,
+            drawn_at,
             &mut sc.commands,
             &sc.index,
             &mut sc.transforms,
             &mut sc.riders,
         );
     }
+}
+
+/// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and
+/// speeds.
+fn seed_body(
+    e: Entity,
+    at: Option<[f32; 3]>,
+    remote: &Query<&mut RemoteMotion>,
+    speeds: &Query<&mut UnitSpeeds>,
+    transforms: &Query<&mut Transform>,
+) -> UnitBody {
+    let rm = remote.get(e).ok();
+    let position = rm.map(|r| r.wow_pos).or(at).unwrap_or_default();
+    let facing = rm.map_or_else(
+        || {
+            transforms
+                .get(e)
+                .map_or(0.0, |t| super::motion::yaw_of(t.rotation))
+        },
+        |r| r.orientation,
+    );
+    let flags = rm.map_or(0, |r| r.flags.bits());
+    let mut body = UnitBody::created(
+        position,
+        facing,
+        flags,
+        0,
+        rm.map_or(0.0, |r| r.pitch),
+        &speeds.get(e).map(|s| s.0).unwrap_or_default(),
+        None,
+        0,
+    );
+    // Only a create lists a still unit for its fall.
+    body.listed = false;
+    body.block.flags &= !benilla_movement::flags::FALLING;
+    body
 }
 
 /// Whether a root refuses a path: the path wrapper lets a fall or a jump arc through one
@@ -1167,10 +1338,14 @@ fn on_flight_spline_sync(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
     mut splines: Query<&mut super::motion::Spline>,
+    mut bodies: Query<&mut UnitBody>,
 ) {
     let SessionEvent::FlightSplineSync { guid, progress } = ev else {
         return;
     };
+    if let Some(mut body) = index.0.get(&guid).and_then(|&e| bodies.get_mut(e).ok()) {
+        unit_body::sync_next_lap(&mut body, progress);
+    }
     if let Some(mut spline) = index.0.get(&guid).and_then(|&e| splines.get_mut(e).ok()) {
         spline.sync_next_lap(progress, std::time::Instant::now());
     }
@@ -1188,6 +1363,15 @@ fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.modes,
             &mut sc.remote,
         );
+        // The same verb on a server-moved unit's movement block (`0x740ba0`).
+        if let Some(mut body) = sc
+            .index
+            .0
+            .get(&guid)
+            .and_then(|&e| sc.bodies.get_mut(e).ok())
+        {
+            unit_body::spline_mode(&mut body, mode, apply, &mut sc.facets.source());
+        }
     }
 }
 
@@ -1234,6 +1418,7 @@ fn object_create(
     transport_progress: Option<u32>,
     transport: Option<TransportPose>,
     spline: Option<CreateSpline>,
+    body: Option<UnitBody>,
     fields: ObjectFields,
     commands: &mut Commands,
     index: &mut GuidIndex,
@@ -1369,6 +1554,9 @@ fn object_create(
     if let Some(s) = walk {
         entity.insert(s);
     }
+    if let Some(b) = body {
+        entity.insert(b);
+    }
     // The seed is not merged: the reference does not notify on create.
     entity.insert(ObjectStore(fields));
     index.0.insert(guid, entity.id());
@@ -1492,6 +1680,8 @@ fn unit_move(
         // The first move seeds the chain and places the unit; the insert is deferred, so the
         // update sees it next frame.
         let mut rm = RemoteMotion::seeded(&mv, now_ms);
+        // The relay now moves the unit, not a path.
+        commands.entity(e).remove::<UnitBody>();
         let fire_ms = rm
             .relay
             .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
@@ -1619,6 +1809,8 @@ fn monster_move(
     falling: bool,
     cycle: Option<benilla_protocol::SplineCycle>,
     rooted: bool,
+    body: Option<bool>,
+    drawn_at: Option<[f32; 3]>,
     commands: &mut Commands,
     index: &GuidIndex,
     transforms: &mut Query<&mut Transform>,
@@ -1628,7 +1820,7 @@ fn monster_move(
         // Where we draw the unit, in the packet's frame: a deck packet's `start` is deck-local.
         let drawn = match transport {
             Some(_) => riders.get(e).ok().map(|r| r.local_pos),
-            None => transforms.get(e).ok().map(|t| bevy_to_wow(t.translation)),
+            None => drawn_at.or_else(|| transforms.get(e).ok().map(|t| bevy_to_wow(t.translation))),
         };
         // The desync readout: the gap between where we draw the unit and where its path begins.
         trace_move_snap(
@@ -1724,6 +1916,39 @@ fn monster_move(
             crate::creature_anim::NockLatch,
             crate::creature_anim::RangedHold,
         )>();
+        // A body's path is the movement layer's; the walk beside it only tells the animation.
+        if let Some(live) = body {
+            let walk = live
+                .then(|| {
+                    monster_move_spline(
+                        path,
+                        spline_id,
+                        stop,
+                        duration_ms,
+                        flying,
+                        run_mode,
+                        None,
+                        arc,
+                        facing_fixed,
+                        falling.then(|| drawn.map_or(start[2], |p| p[2])),
+                        facing,
+                        cycle,
+                    )
+                })
+                .flatten();
+            match walk {
+                Some(spline) => {
+                    commands
+                        .entity(e)
+                        .remove::<(RemoteMotion, super::motion::RemoteBody, SplineStopped)>()
+                        .insert(spline);
+                }
+                None => {
+                    commands.entity(e).remove::<Spline>();
+                }
+            }
+            return;
+        }
         // A rooted unit takes no path but a fall or an arc: the only route into the spline
         // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`).
         // Only the path is refused: the un-nock tail runs on every path, and the rest for a rooted
@@ -1825,11 +2050,6 @@ fn spline_move_mode(
         *live = word;
     } else {
         commands.entity(e).insert(word);
-    }
-
-    // Clearing HOVER starts falling (`0x6e9920`), ending a flown path's rest.
-    if mode == SplineMode::Hover && !apply {
-        commands.entity(e).remove::<super::motion::FlightRest>();
     }
 
     // Gravity off stops a fall where it is (`0x6ebc20`, `0x6eba60`).
@@ -4373,22 +4593,22 @@ mod tests {
                 w.entity(mob).get::<UnitMoveModes>().copied().unwrap()
             };
             assert!(
-                word(f::MoveFlags::empty(), Some(2)).hovering(),
+                word(f::MoveFlags::empty(), Some(2)).0.intersects(f::HOVER),
                 "tier 2 hovers"
             );
             assert!(
-                !word(f::HOVER, Some(0)).hovering(),
+                !word(f::HOVER, Some(0)).0.intersects(f::HOVER),
                 "tier 0 clears the block's bit"
             );
             assert!(
-                !word(f::HOVER, Some(3)).hovering(),
+                !word(f::HOVER, Some(3)).0.intersects(f::HOVER),
                 "the fly tier does not hover"
             );
             assert!(
-                word(f::HOVER, None).hovering(),
+                word(f::HOVER, None).0.intersects(f::HOVER),
                 "a movement block keeps its bit"
             );
-            assert!(!word(f::MoveFlags::empty(), None).hovering());
+            assert!(!word(f::MoveFlags::empty(), None).0.intersects(f::HOVER));
         }
 
         /// Every one of the twelve 1.12.1-shaped opcodes sets or clears one bit.
@@ -4415,16 +4635,6 @@ mod tests {
                 m.0,
                 move_flags::WATERWALKING,
                 "UNSET_HOVER takes back hover and nothing else"
-            );
-
-            // Clearing HOVER also ends a flown path's rest (`0x6e9920`).
-            w.entity_mut(e).insert(crate::net::motion::FlightRest);
-            grant(&mut w, SplineMode::Hover, false);
-            assert!(
-                w.entity(e)
-                    .get::<crate::net::motion::FlightRest>()
-                    .is_none(),
-                "UNSET_HOVER clears FlightRest"
             );
         }
 
@@ -4544,6 +4754,8 @@ mod tests {
                             false,
                             None,
                             rooted,
+                            None,
+                            None,
                             &mut commands,
                             &index,
                             &mut transforms,
@@ -4620,6 +4832,8 @@ mod tests {
                         false,
                         None,
                         false,
+                        None,
+                        None,
                         &mut commands,
                         &index,
                         &mut transforms,
@@ -4672,6 +4886,8 @@ mod tests {
                         false,
                         None,
                         false,
+                        None,
+                        None,
                         &mut commands,
                         &index,
                         &mut transforms,

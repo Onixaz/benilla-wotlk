@@ -1,0 +1,1097 @@
+//! A unit the server moves by path, on 12340's movement layer: its movement block and the path a
+//! monster move or its create gives it ([`UnitBody`]), moved by the frame's update (`0x6f09f0`)
+//! while it is on the movers list (`0x6f13e0`), and drawn where the block puts it.
+
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_movement::blend::{Status, RELAYED};
+use benilla_movement::block::MoveBlock;
+use benilla_movement::flags as mf;
+use benilla_movement::gather::Gather;
+use benilla_movement::lists::FacetLists;
+use benilla_movement::math::{Bounds, Facet, Vec3 as MVec3};
+use benilla_movement::monster::{self, Built, Wire};
+use benilla_movement::query::Mover;
+use benilla_movement::resolve::{Resolve, StepEvents, Unit};
+use benilla_movement::spline::{facing_to, Curve, FinalFacing, Path, ANIMATION, PARABOLIC, SNAPS};
+use benilla_movement::world::FacetSource;
+use benilla_protocol::{CreateSpline, MonsterMoveFacing, MoveSpeeds, SplineMode};
+use bevy::prelude::*;
+use bevy::time::Real;
+
+use super::remote::take_speeds;
+use super::Spline;
+
+/// The flags that keep a body on the movers list (`0x6eaf50`, `0x6ef860`): the moves, turns and
+/// pitches, a fall, an ascent or descent.
+const KEEPS_LISTED: u32 = 0x00c0_10ff;
+/// A root or a pending one, which refuses a path that neither falls nor jumps (`0x6eb6a1`).
+const ROOTED: u32 = mf::ROOT | mf::PENDING_ROOT;
+/// A path that falls or jumps (`0x6eb6b0`).
+const FALLS_OR_JUMPS: u32 = 0xa00;
+/// The spline flag that keeps a path's curve smooth (`0x6f15c3`).
+const SMOOTH: u32 = monster::SMOOTH;
+/// Two hover heights closer than this are one (`0x6e9320`, `0x9f1224`).
+const HOVER_EQUAL: f32 = f32::from_bits(0x3580_0000);
+/// The flag a hover takes off the flags with it (`0x987460`).
+const HOVER_CLEARS: u32 = 0x0400_0000;
+
+/// A server-moved unit's movement block, its path, the facet lists its gathers cache, whether it
+/// is on the movers list and was drawn since its last move, and the translation it last wrote.
+#[derive(Component, Clone, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub(crate) struct UnitBody {
+    pub(crate) block: MoveBlock,
+    /// The unit's path (`+0xbc`), `None` until a path is added.
+    pub(crate) path: Option<Path>,
+    pub(crate) lists: FacetLists,
+    /// On the movers list (`+0x34`).
+    pub(crate) listed: bool,
+    /// Drawn since the last move (`+0xbc` bit `0x800000`, set by the cull at `0x4f9f70`).
+    pub(crate) drawn: bool,
+    pub(crate) wrote: Option<Vec3>,
+    /// An animation path's tier, its late start still to settle against the model's clip.
+    pub(crate) tier_owed: Option<u8>,
+}
+
+impl UnitBody {
+    /// A unit's body from its create (`0x6f1520`): the speeds, the flags zeroed and the status
+    /// taken over them, its path copied whole, then the movers list: a still body tries a fall.
+    pub(crate) fn created(
+        position: [f32; 3],
+        facing: f32,
+        flags: u32,
+        flags2: u16,
+        pitch: f32,
+        speeds: &MoveSpeeds,
+        spline: Option<&CreateSpline>,
+        now: u32,
+    ) -> Self {
+        let mut body = Self::default();
+        let b = &mut body.block;
+        take_speeds(b, speeds);
+        b.flags = 0;
+        if let Some(s) = spline {
+            body.path = Some(created_path(b, s, now));
+        }
+        let status = Status {
+            time: now,
+            flags,
+            flags2,
+            position: MVec3::new(position[0], position[1], position[2]),
+            facing,
+            pitch,
+            ..Status::default()
+        };
+        b.take_status(&status, RELAYED);
+        if let Some(p) = &body.path {
+            p.sync(b);
+        }
+        if b.flags & KEEPS_LISTED != 0 || b.start_falling_unless_free() {
+            body.listed = true;
+        }
+        body
+    }
+
+    /// Puts the body where something other than the move put it; the anchors move with it.
+    fn relocate(&mut self, pos: Vec3) {
+        let [x, y, z] = bevy_to_wow(pos);
+        self.block.position = MVec3::new(x, y, z);
+        self.block.update_anchors(false);
+        self.lists = FacetLists::default();
+    }
+}
+
+/// The create's init sets the hover from the anim tier (`0x6e9920` -> `0x987460`): on at tier 2,
+/// off at any other; a movement block alone keeps it.
+pub(crate) fn init_hover(body: &mut UnitBody, tier: Option<u8>) {
+    let b = &mut body.block;
+    match tier {
+        Some(2) => b.flags = (b.flags & !HOVER_CLEARS) | mf::HOVER,
+        Some(_) => b.flags &= !mf::HOVER,
+        None => {}
+    }
+}
+
+/// `SMSG_FLIGHT_SPLINE_SYNC` (`0x716940`) on a body's looping path: the next lap's factor
+/// (`0x98b5d0`).
+pub(crate) fn sync_next_lap(body: &mut UnitBody, progress: f32) {
+    if let Some(p) = body.path.as_mut().filter(|p| p.live()) {
+        p.next_duration_mod = super::spline::next_lap_modifier(
+            progress,
+            p.elapsed_ms as f32,
+            p.duration_ms as f32,
+            p.duration_mod,
+        );
+        p.sync(&mut body.block);
+    }
+}
+
+/// A create's path as the create copies it (`0x6f1240`): the flags, clock and points as sent,
+/// smooth on `0x42000`, ended at its last node.
+fn created_path(b: &mut MoveBlock, s: &CreateSpline, now: u32) -> Path {
+    let v = |p: [f32; 3]| MVec3::new(p[0], p[1], p[2]);
+    let mut points = Vec::with_capacity(s.path.len() + 2);
+    points.push(v(s.phantoms[0]));
+    points.extend(s.path.iter().copied().map(v));
+    points.push(v(s.phantoms[1]));
+    let mut p = Path {
+        flags: s.flags,
+        start_ms: now.wrapping_sub(s.time_passed_ms),
+        elapsed_ms: s.time_passed_ms,
+        duration_ms: s.duration_ms,
+        id: s.id,
+        curve: Curve::new(points, s.flags & SMOOTH != 0),
+        destination: s.path.last().copied().map_or(b.position, v),
+        duration_mod: s.duration_mods[0],
+        next_duration_mod: s.duration_mods[1],
+        vertical_acceleration: s.arc.map_or(0.0, |a| a.vertical_acceleration),
+        effect_start_ms: s.effect_start_ms,
+        facing: FinalFacing::None,
+    };
+    p.facing = final_facing(s.final_facing);
+    p
+}
+
+/// The protocol's final facing as the path keeps it.
+fn final_facing(f: MonsterMoveFacing) -> FinalFacing {
+    match f {
+        MonsterMoveFacing::None => FinalFacing::None,
+        MonsterMoveFacing::Spot(p) => FinalFacing::Point(MVec3::new(p[0], p[1], p[2])),
+        MonsterMoveFacing::Target(g) => FinalFacing::Target(g),
+        MonsterMoveFacing::Angle(a) => FinalFacing::Angle(a),
+    }
+}
+
+/// A gather that tells whether any query failed.
+struct Watched<'a> {
+    world: &'a mut dyn FacetSource,
+    failed: bool,
+}
+
+impl FacetSource for Watched<'_> {
+    fn query_facets(
+        &mut self,
+        body: &Bounds,
+        query: &Bounds,
+        flags: u32,
+        facets: &mut Vec<Facet>,
+        ids: &mut Vec<u64>,
+    ) -> bool {
+        let ok = self.world.query_facets(body, query, flags, facets, ids);
+        self.failed |= !ok;
+        ok
+    }
+}
+
+/// The unit's side of a server-moved body's move: its path, whether it was drawn, and what the
+/// move did.
+struct PathUnit<'a> {
+    path: &'a mut Option<Path>,
+    drawn: bool,
+    target: &'a dyn Fn(u64) -> Option<MVec3>,
+    out: &'a mut Moved,
+}
+
+/// What one frame's move of a body did, beyond the block.
+#[derive(Default)]
+struct Moved {
+    /// The run of commands ended the update: nothing keeps the body listed (`0x6f0b78`).
+    ended: bool,
+    /// A parabolic path's jump left the ground.
+    jumped: bool,
+    /// An animation path's tier started.
+    tier: Option<u8>,
+    /// A fall ended: its drop below the fall's highest point.
+    landed: Option<f64>,
+}
+
+impl Unit for PathUnit<'_> {
+    /// Only the unit the client moves boards a transport (`0x6ec7b0`).
+    fn set_transport(&mut self, _: &mut MoveBlock, _: u64) -> bool {
+        false
+    }
+
+    /// The skip is told to the server only for the unit the client moves (`0x6e9b20`).
+    fn skip_time(&mut self, _: &MoveBlock, _: u32) {}
+
+    fn fall_reset(&mut self, _: &MoveBlock, _: u32) {}
+
+    fn pending_actions(&mut self, b: &mut MoveBlock) -> bool {
+        b.apply_pending().0 != 0
+    }
+
+    /// `0x6eb0b0`: a path that ran out finishes; an ended one puts the body back on its end and
+    /// stops again; a fall that ended lands the unit (`0x73d4a0`).
+    fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents) {
+        if let Some(p) = self.path.as_mut() {
+            if p.finish(b, |g| (self.target)(g)).is_none() && !p.live() {
+                p.sync(b);
+                b.put_on_spline(p.destination, false);
+                p.stop(b);
+            }
+        }
+        if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
+            self.out.landed = Some(benilla_movement::fall::drop_below_apex(b));
+        }
+    }
+
+    fn drawn(&self) -> bool {
+        self.drawn
+    }
+
+    fn spline_point(&mut self, b: &mut MoveBlock, time: u32, _ms: u32) -> Option<MVec3> {
+        self.path.as_mut()?.plot(b, time)
+    }
+
+    fn spline_jumped(&mut self, _: &MoveBlock, _: u32) {
+        self.out.jumped = true;
+    }
+
+    fn spline_animation(&mut self, anim: u8) {
+        self.out.tier = Some(anim);
+    }
+
+    /// `0x6ef860` with nothing queued: the update ends once nothing keeps the body moving.
+    fn run_commands(&mut self, b: &mut MoveBlock, _: u32) -> bool {
+        let keeps = b.flags & KEEPS_LISTED != 0;
+        self.out.ended |= !keeps;
+        keeps
+    }
+}
+
+/// A unit that answers nothing, for the hover query outside a move.
+struct Still;
+
+impl Unit for Still {
+    fn set_transport(&mut self, _: &mut MoveBlock, _: u64) -> bool {
+        false
+    }
+    fn skip_time(&mut self, _: &MoveBlock, _: u32) {}
+    fn fall_reset(&mut self, _: &MoveBlock, _: u32) {}
+    fn pending_actions(&mut self, b: &mut MoveBlock) -> bool {
+        b.apply_pending().0 != 0
+    }
+    fn step_events(&mut self, _: &mut MoveBlock, _: &StepEvents) {}
+}
+
+/// Takes the body off the movers list (`0x6eaf50`) unless something keeps it moving or a
+/// hoverer is not yet at its height (`0x75f520`, `0x6e9320`); a live path is stopped with `stop`
+/// (`0x6eae70`), else only marked ended.
+pub(crate) fn unlist(body: &mut UnitBody, stop: bool, world: &mut dyn FacetSource) {
+    if !body.listed || body.block.flags & KEEPS_LISTED != 0 {
+        return;
+    }
+    if body.block.flags & mf::HOVER != 0 {
+        let ground = Resolve {
+            block: &mut body.block,
+            lists: &mut body.lists,
+            gather: Gather {
+                mover: Mover::default(),
+                transport: None,
+                world,
+            },
+            unit: &mut Still,
+        }
+        .hover_height();
+        let Some(g) = ground else {
+            return;
+        };
+        let d = (f64::from(g.height) - f64::from(body.block.hover_height)).abs();
+        if d.is_nan() || d >= f64::from(HOVER_EQUAL) {
+            return;
+        }
+    }
+    if let Some(p) = body.path.as_mut().filter(|p| p.live()) {
+        if stop {
+            p.stop(&mut body.block);
+            if body.block.flags & KEEPS_LISTED != 0 {
+                return;
+            }
+        } else {
+            p.flags |= benilla_movement::block::SPLINE_DONE;
+            p.sync(&mut body.block);
+        }
+    }
+    body.listed = false;
+}
+
+/// A monster move on a body (`0x73c8e0`), from `start`, at `now`: the path it builds and starts,
+/// or the end it puts the body at. `target` gives an object's position for a facing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn monster_move(
+    body: &mut UnitBody,
+    start: [f32; 3],
+    spline_id: u32,
+    stop: bool,
+    flags: u32,
+    duration_ms: u32,
+    waypoints: &[[f32; 3]],
+    facing: MonsterMoveFacing,
+    arc: Option<(f32, u32)>,
+    animation: Option<(u8, u32)>,
+    now: u32,
+    target: impl Fn(u64) -> Option<MVec3>,
+    world: &mut dyn FacetSource,
+) {
+    let v = |p: [f32; 3]| MVec3::new(p[0], p[1], p[2]);
+    let wire = if stop {
+        Wire::Stop
+    } else {
+        Wire::Path {
+            flags,
+            duration_ms,
+            points: waypoints.iter().copied().map(v).collect(),
+        }
+    };
+    let b = &body.block;
+    let (end, end_flags) = match monster::build(v(start), &wire, b.position, b.facing, b.run_speed)
+    {
+        // `0x73ca2a`: a stop at the body ends there, and nothing after it runs.
+        Built::StopHere { end } => {
+            snap(body, spline_id, end, 0, world);
+            return;
+        }
+        Built::Snap { end, flags } => (end, flags),
+        Built::Path {
+            points,
+            duration_ms,
+            flags,
+            end,
+        } => {
+            if start_path(body, points, duration_ms, flags, spline_id, now, world) {
+                let b = &mut body.block;
+                let p = body.path.as_mut().expect("just started");
+                p.set_facing(b, final_facing(facing));
+                // `0x73d0b4`: an arc, else an animation tier.
+                if let Some((accel, effect)) = arc.filter(|_| flags & PARABOLIC != 0) {
+                    p.set_parabolic(b, accel, effect);
+                } else if let Some((tier, effect)) = animation.filter(|_| flags & ANIMATION != 0) {
+                    p.set_animation(b, tier, effect);
+                    body.tier_owed = Some(tier);
+                }
+                return;
+            }
+            (end, flags)
+        }
+    };
+    // `0x73d199`: no path; the unit faces as the move says, then is put at the end.
+    let b = &mut body.block;
+    match facing {
+        MonsterMoveFacing::Angle(a) => b.set_facing(a, 0.0),
+        MonsterMoveFacing::Spot(p) => b.set_facing(facing_to(b.position, v(p)), 0.0),
+        MonsterMoveFacing::Target(g) => {
+            if let Some(t) = target(g) {
+                b.set_facing(facing_to(b.position, t), 0.0);
+            }
+        }
+        MonsterMoveFacing::None => {}
+    }
+    snap(body, spline_id, end, end_flags, world);
+}
+
+/// Starts a path on the body (`0x6eb680`): refused for the snapping flags, and for a rooted body
+/// unless the path falls or jumps; else the old path is let go, the new one starts at `now`, the
+/// body is listed and the path ends where its curve does. Whether it started.
+fn start_path(
+    body: &mut UnitBody,
+    points: Vec<MVec3>,
+    duration_ms: u32,
+    flags: u32,
+    id: u32,
+    now: u32,
+    world: &mut dyn FacetSource,
+) -> bool {
+    if flags & SNAPS != 0 {
+        return false;
+    }
+    unlist(body, false, world);
+    if body.block.flags & ROOTED != 0 && flags & FALLS_OR_JUMPS == 0 {
+        return false;
+    }
+    let b = &mut body.block;
+    let last = *points.last().expect("a built path has points");
+    let p = body.path.get_or_insert_with(Path::default);
+    // `0x9870f0`: the path is reset onto its last point before it starts.
+    p.flags = 0;
+    p.destination = last;
+    p.start(b, now, points, duration_ms, flags, id);
+    body.listed = true;
+    p.destination = p.curve.frame(1.0, b.move_dir).d;
+    p.sync(b);
+    true
+}
+
+/// Puts the body at `end` with no path (`0x6f11b0`): the move queue flushes, which halts the body
+/// (`0x6ed7e0`), it leaves the movers list, and the emptied path stops there.
+fn snap(body: &mut UnitBody, id: u32, end: MVec3, flags: u32, world: &mut dyn FacetSource) {
+    let p = body.path.get_or_insert_with(Path::default);
+    p.flags = 0;
+    p.destination = end;
+    p.sync(&mut body.block);
+    body.block.halt();
+    unlist(body, false, world);
+    let p = body.path.as_mut().expect("added above");
+    p.snap(&mut body.block, end, id, flags);
+}
+
+/// `SMSG_SPLINE_MOVE_*` on a body (`0x740ba0`): the move queue flushes, halting a body with no
+/// live path (`0x740bb4`), then the mode's verb runs on the block and the movers list.
+pub(crate) fn spline_mode(
+    body: &mut UnitBody,
+    mode: SplineMode,
+    apply: bool,
+    world: &mut dyn FacetSource,
+) {
+    if body.path.as_ref().is_none_or(|p| !p.live()) {
+        body.block.halt();
+    }
+    let b = &mut body.block;
+    match mode {
+        SplineMode::Root if apply => {
+            // `0x6eb9d0`.
+            Path::root(body.path.as_mut(), b);
+            unlist(body, true, world);
+        }
+        SplineMode::Root => {
+            // `0x6eba20`.
+            b.un_root(true);
+            if b.flags & KEEPS_LISTED != 0 {
+                body.listed = true;
+            }
+        }
+        SplineMode::FeatherFall => b.feather_fall(apply),
+        SplineMode::Hover => {
+            // `0x6eb060`: a hover lifts off as a jump would, its end falls; `0x987460` sets it.
+            if apply {
+                b.start_jump(false);
+            } else {
+                b.start_falling_unless_free();
+            }
+            body.listed = true;
+            if apply {
+                b.flags = (b.flags & !HOVER_CLEARS) | mf::HOVER;
+            } else {
+                b.flags &= !mf::HOVER;
+            }
+        }
+        // `0x9873f0`.
+        SplineMode::WaterWalk if apply => b.flags |= mf::WATER_WALKING,
+        SplineMode::WaterWalk => b.flags &= !mf::WATER_WALKING,
+        // `0x98b0e0`: the opcode that applies `WALKING` sets walk mode.
+        SplineMode::WalkMode => b.set_run_mode(!apply),
+        SplineMode::Swimming if apply => {
+            // `0x6ebf70`.
+            b.start_swim();
+            b.apply_pending();
+            unlist(body, true, world);
+        }
+        SplineMode::Swimming => {
+            // `0x6eb020`.
+            b.stop_swim();
+            if b.flags & KEEPS_LISTED != 0 {
+                body.listed = true;
+            }
+        }
+        SplineMode::Flying => {
+            // `0x6ebe50`.
+            if !apply {
+                b.stop_flying();
+            } else if b.start_flight() {
+                b.apply_pending();
+            }
+        }
+        SplineMode::DisableGravity => {
+            // `0x98b310`: the bit, and the anchors at the body when it changed.
+            let was = b.flags;
+            if apply {
+                b.flags |= mf::DISABLE_GRAVITY;
+            } else {
+                b.flags &= !mf::DISABLE_GRAVITY;
+            }
+            if b.flags != was {
+                b.update_anchors(false);
+                gravity_changed(body, world);
+            }
+        }
+    }
+}
+
+/// `0x6eba60`: a body whose gravity went off, and is on no falling path, stops falling and
+/// leaves the list; one whose gravity came on tries a fall.
+fn gravity_changed(body: &mut UnitBody, world: &mut dyn FacetSource) {
+    let b = &mut body.block;
+    let falling_path = b
+        .live_spline()
+        .is_some_and(|f| f & benilla_movement::spline::FALLS != 0);
+    if !falling_path && b.gravity_off() {
+        b.stop_falling();
+        b.apply_pending();
+        unlist(body, true, world);
+    } else if b.start_falling_unless_free() {
+        body.listed = true;
+    }
+}
+
+/// The ms clock the bodies run on: real time, as the relayed players'.
+fn clock_ms(time: &Time<Real>) -> u32 {
+    (time.elapsed_secs_f64() * 1000.0) as u32
+}
+
+/// The clock a monster move starts its path at.
+pub(crate) fn now_ms(time: &Time<Real>) -> u32 {
+    clock_ms(time)
+}
+
+/// `WOW_BODY_COST=1`: the bodies' cost per frame.
+fn cost_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WOW_BODY_COST").is_some())
+}
+
+/// The creature entry the `bdy` trace follows (`WOW_BODY_TRACE=<entry>`); unset follows all.
+fn traced_entry() -> Option<u32> {
+    static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| std::env::var("WOW_BODY_TRACE").ok()?.trim().parse().ok())
+}
+
+/// A creature guid's entry (bits 24..48).
+fn entry_of(guid: u64) -> u32 {
+    ((guid >> 24) & 0xff_ffff) as u32
+}
+
+/// Moves every listed body through the frame's update (`0x6f13e0`, which walks the movers list),
+/// from the last frame's time to this one's, and draws it where its block is. A body is moved with
+/// collision only when drawn since its last move; a frame whose gather failed holds it where it
+/// was.
+#[allow(clippy::type_complexity)]
+pub(in crate::net) fn move_spline_units(
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+    facets: benilla_world::terrain_stream::WorldFacets,
+    index: Res<crate::net::GuidIndex>,
+    targets: Query<&GlobalTransform>,
+    children: Query<&Children>,
+    parts: Query<&ViewVisibility, With<benilla_world::model_render::ModelPart>>,
+    mut last_frame: Local<Option<u32>>,
+    tiers: Query<(
+        Option<&crate::creature_anim::SplineTier>,
+        Option<&benilla_assets::ModelAnimations>,
+    )>,
+    mut q: Query<
+        (
+            Entity,
+            &mut Transform,
+            &mut UnitBody,
+            Option<&super::super::UnitSpeeds>,
+            Option<&crate::net::ObjectStore>,
+            Option<&crate::entities::CollisionHeight>,
+            Option<&crate::entities::CollisionRadius>,
+            Option<&crate::net::Guid>,
+            Option<&Spline>,
+            Has<crate::transport::TransportRider>,
+        ),
+        Without<super::super::ActiveMover>,
+    >,
+) {
+    let now = clock_ms(&time);
+    let Some(last) = last_frame.replace(now) else {
+        return;
+    };
+    let t0 = cost_enabled().then(std::time::Instant::now);
+    let tracing = benilla_assets::trace::enabled_for("bdy");
+    let (mut moved, mut total) = (0u32, 0u32);
+    let target = |g: u64| {
+        index.0.get(&g).and_then(|&e| targets.get(e).ok()).map(|t| {
+            let [x, y, z] = bevy_to_wow(t.translation());
+            MVec3::new(x, y, z)
+        })
+    };
+    for (e, mut t, mut body, speeds, store, height, radius, guid, spline, riding) in &mut q {
+        total += 1;
+        let body = &mut *body;
+        if riding {
+            continue;
+        }
+        if body.wrote.is_some_and(|w| w != t.translation) {
+            body.relocate(t.translation);
+        }
+        let mut out = Moved::default();
+        let mut failed = false;
+        let before = body.block;
+        let stepped = body.listed;
+        if stepped {
+            moved += 1;
+            if let Some(s) = speeds {
+                take_speeds(&mut body.block, &s.0);
+            }
+            {
+                let b = &mut body.block;
+                b.collision_height = height.copied().unwrap_or_default().0;
+                b.collision_radius = radius.map_or(1.0 / 3.0, |r| r.0);
+                let scale = store.and_then(|s| s.0.object_scale_x()).unwrap_or(1.0);
+                b.step_height = scale.max(1.0);
+                // `UNIT_FIELD_HOVERHEIGHT` as is (`0x71ca3f`).
+                b.hover_height = store.map_or(0.0, |s| s.0.unit_hover_height());
+            }
+            // The cull's bit (`0x4f9f70`): any part of the model drawn by the last render.
+            body.drawn = children
+                .iter_descendants(e)
+                .any(|c| parts.get(c).is_ok_and(|v| v.get()));
+            if let Some(tier) = body.tier_owed.take() {
+                settle_landing(body, e, tier, store, &tiers);
+            }
+            let mut source = facets.source();
+            let mut world = Watched {
+                world: &mut source,
+                failed: false,
+            };
+            {
+                let UnitBody {
+                    block,
+                    path,
+                    lists,
+                    drawn,
+                    ..
+                } = body;
+                let mut unit = PathUnit {
+                    path,
+                    drawn: *drawn,
+                    target: &target,
+                    out: &mut out,
+                };
+                Resolve {
+                    block,
+                    lists,
+                    gather: Gather {
+                        mover: Mover::default(),
+                        transport: None,
+                        world: &mut world,
+                    },
+                    unit: &mut unit,
+                }
+                .update(now, last);
+            }
+            failed = world.failed;
+            if failed {
+                // The user's call: a frame whose facets could not be had holds the body.
+                body.block = before;
+                if let Some(p) = &body.path {
+                    p.sync(&mut body.block);
+                }
+            }
+            if out.ended {
+                unlist(body, true, world.world);
+            }
+            // `0x6f0c11`: the drawn bit clears after the move.
+            body.drawn = false;
+            if let Some(tier) = out.tier {
+                let duration_ms = body.path.as_ref().map_or(0, |p| p.duration_ms);
+                commands
+                    .entity(e)
+                    .try_insert(crate::creature_anim::PendingSplineTier {
+                        tier,
+                        start_ms: 0,
+                        duration_ms,
+                        since: std::time::Instant::now(),
+                        timed: true,
+                    });
+            }
+        }
+        let b = &body.block;
+        let translation = wow_to_bevy([b.position.x, b.position.y, b.position.z]);
+        if t.translation != translation {
+            t.translation = translation;
+        }
+        body.wrote = Some(translation);
+        let live = body.path.as_ref().is_some_and(Path::live);
+        if let Some(s) = spline {
+            if live {
+                let (pitch, bank) = if !s.grounded {
+                    s.flight_attitude(std::time::Instant::now())
+                } else if b.flags & mf::SWIMMING != 0 {
+                    (b.pitch, 0.0)
+                } else {
+                    (0.0, 0.0)
+                };
+                let rotation = Quat::from_rotation_y(b.facing)
+                    * Quat::from_rotation_x(pitch)
+                    * Quat::from_rotation_z(bank);
+                if t.rotation != rotation {
+                    t.rotation = rotation;
+                }
+            } else {
+                // The path stopped: the body stands level, its raw facing the display's goal.
+                let level = Quat::from_rotation_y(b.facing);
+                if t.rotation != level {
+                    t.rotation = level;
+                }
+                commands
+                    .entity(e)
+                    .try_remove::<Spline>()
+                    .try_insert(super::facing::WalkEndFacing(MonsterMoveFacing::Angle(
+                        b.facing,
+                    )));
+            }
+        }
+        if tracing && stepped {
+            let g = guid.map_or(0, |g| g.0);
+            if traced_entry().is_none_or(|id| entry_of(g) == id) {
+                trace_body(g, body, before.position, failed, &out);
+            }
+        }
+    }
+    if let Some(t0) = t0 {
+        eprintln!(
+            "[body-cost] bodies={total} moved={moved} ms={:.3}",
+            t0.elapsed().as_secs_f32() * 1000.0
+        );
+    }
+}
+
+/// An animation path's landing starts late enough that the model's FlyToGround ends on the
+/// path's end (`0x73d0e0`).
+fn settle_landing(
+    body: &mut UnitBody,
+    e: Entity,
+    tier: u8,
+    store: Option<&crate::net::ObjectStore>,
+    tiers: &Query<(
+        Option<&crate::creature_anim::SplineTier>,
+        Option<&benilla_assets::ModelAnimations>,
+    )>,
+) {
+    let Some(p) = body.path.as_mut() else {
+        return;
+    };
+    let (held, anims) = tiers.get(e).unwrap_or((None, None));
+    let field = store.map_or(0, |s| s.0.unit_anim_tier());
+    let cur = crate::creature_anim::SplineTier::effective(held, field);
+    let clip_ms = crate::creature_anim::fly_to_ground_ms(anims);
+    p.effect_start_ms =
+        crate::creature_anim::landing_start(cur, tier, p.effect_start_ms, p.duration_ms, clip_ms);
+    p.sync(&mut body.block);
+}
+
+/// One `bdy` trace line per moved body per frame: where it was and is, its flags, its path's
+/// clock, and whether it was drawn, held or listed after.
+fn trace_body(guid: u64, body: &UnitBody, from: MVec3, held: bool, out: &Moved) {
+    let b = &body.block;
+    let path = body.path.as_ref().map_or("-".to_string(), |p| {
+        format!(
+            "{:#x}@{}/{}{}",
+            p.flags,
+            p.elapsed_ms,
+            p.duration_ms,
+            if p.live() { "" } else { " done" }
+        )
+    });
+    benilla_assets::trace::line(
+        "bdy",
+        &format!(
+            "{guid:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} path={path}{}{}{}{}",
+            b.position.x,
+            b.position.y,
+            b.position.z,
+            b.position.z - from.z,
+            b.flags,
+            if held { " HELD" } else { "" },
+            if body.listed { "" } else { " unlisted" },
+            if out.jumped { " jumped" } else { "" },
+            out.tier.map_or(String::new(), |t| format!(" tier={t}")),
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_movement::math::Plane;
+
+    /// A floor at height zero under everything.
+    fn floor(_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>) -> bool {
+        f.push(Facet {
+            plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), 0.0),
+            v: [
+                MVec3::new(-1000.0, -1000.0, 0.0),
+                MVec3::new(1000.0, -1000.0, 0.0),
+                MVec3::new(0.0, 1000.0, 0.0),
+            ],
+        });
+        i.push(1);
+        true
+    }
+
+    fn speeds() -> MoveSpeeds {
+        MoveSpeeds {
+            walk: 2.5,
+            run: 7.0,
+            run_back: 4.5,
+            swim: 4.7,
+            swim_back: 2.5,
+            flight: 7.0,
+            flight_back: 4.5,
+            turn_rate: std::f32::consts::PI,
+            pitch_rate: std::f32::consts::PI,
+        }
+    }
+
+    fn body_at(z: f32, flags: u32) -> UnitBody {
+        let mut body = UnitBody::created([0.0, 0.0, z], 0.0, flags, 0, 0.0, &speeds(), None, 0);
+        body.block.collision_height = 2.0;
+        body.block.collision_radius = 0.5;
+        body.block.step_height = 1.0;
+        body
+    }
+
+    /// One frame of `body` from `last` to `now`, drawn or not, as the system runs it.
+    fn step(body: &mut UnitBody, last: u32, now: u32, drawn: bool) -> Moved {
+        let mut out = Moved::default();
+        let none = |_: u64| None;
+        let mut world = floor;
+        {
+            let UnitBody {
+                block, path, lists, ..
+            } = body;
+            let mut unit = PathUnit {
+                path,
+                drawn,
+                target: &none,
+                out: &mut out,
+            };
+            Resolve {
+                block,
+                lists,
+                gather: Gather {
+                    mover: Mover::default(),
+                    transport: None,
+                    world: &mut world,
+                },
+                unit: &mut unit,
+            }
+            .update(now, last);
+        }
+        if out.ended {
+            unlist(body, true, &mut world);
+        }
+        out
+    }
+
+    /// A still unit is listed by its create's fall (`0x6f1520`) and leaves the list once it lands
+    /// on the floor (`0x6f0b78`).
+    #[test]
+    fn a_still_unit_falls_to_the_floor_and_leaves_the_list() {
+        let mut body = body_at(0.5, 0);
+        assert!(body.listed && body.block.flags & mf::FALLING != 0);
+        let mut t = 0;
+        while body.listed && t < 5000 {
+            step(&mut body, t, t + 20, true);
+            t += 20;
+        }
+        assert!(!body.listed, "landed and unlisted");
+        assert!(
+            body.block.position.z.abs() < 1e-3,
+            "{:?}",
+            body.block.position
+        );
+    }
+
+    /// A unit with gravity off keeps the Z it was created at: no fall, no list.
+    #[test]
+    fn a_gravity_off_unit_keeps_its_height() {
+        let body = body_at(5.0, mf::DISABLE_GRAVITY);
+        assert!(!body.listed);
+        assert_eq!(body.block.position.z, 5.0);
+    }
+
+    /// A ground path runs the body along its points over its duration and leaves it, stopped, at
+    /// the end, off the list.
+    #[test]
+    fn a_monster_move_walks_its_path_and_stops_at_the_end() {
+        let mut body = body_at(0.0, 0);
+        body.listed = false;
+        body.block.flags = 0;
+        let mut world = floor;
+        monster_move(
+            &mut body,
+            [0.0, 0.0, 0.0],
+            1,
+            false,
+            0,
+            1000,
+            &[[5.0, 0.0, 0.0]],
+            MonsterMoveFacing::Angle(1.0),
+            None,
+            None,
+            0,
+            |_| None,
+            &mut world,
+        );
+        assert!(body.listed);
+        assert!(body.path.as_ref().is_some_and(Path::live));
+        let mut t = 0;
+        while t < 1500 {
+            step(&mut body, t, t + 20, true);
+            t += 20;
+        }
+        assert!(!body.listed);
+        assert!(
+            (body.block.position.x - 5.0).abs() < 1e-3,
+            "{:?}",
+            body.block.position
+        );
+        assert_eq!(body.block.facing, 1.0, "the final angle");
+        assert!(body.path.as_ref().is_some_and(|p| !p.live()));
+    }
+
+    /// A path across a step the curve cuts under keeps the body on the floor when drawn, and on
+    /// the curve when not (`0x6e9e20`).
+    #[test]
+    fn a_drawn_path_collides_and_an_undrawn_one_follows_the_curve() {
+        for drawn in [true, false] {
+            let mut body = body_at(0.0, 0);
+            body.listed = false;
+            body.block.flags = 0;
+            let mut world = floor;
+            // A chord dipping a yard under the floor at its middle.
+            monster_move(
+                &mut body,
+                [0.0, 0.0, 0.0],
+                1,
+                false,
+                0,
+                2000,
+                &[[5.0, 0.0, -1.0], [10.0, 0.0, 0.0]],
+                MonsterMoveFacing::None,
+                None,
+                None,
+                0,
+                |_| None,
+                &mut world,
+            );
+            let mut lowest = f32::MAX;
+            let mut t = 0;
+            while t < 900 {
+                step(&mut body, t, t + 20, drawn);
+                lowest = lowest.min(body.block.position.z);
+                t += 20;
+            }
+            if drawn {
+                assert!(lowest > -0.05, "on the floor, {lowest}");
+            } else {
+                assert!(lowest < -0.5, "on the curve, {lowest}");
+            }
+        }
+    }
+
+    /// A stop beside the body ends its path where it is; a far stop puts it at the stop's point
+    /// when 3 yd or more away (`0x73ca2a`, `0x6f11b0`).
+    #[test]
+    fn a_stop_ends_the_path_where_the_body_is_or_snaps_it() {
+        let mut world = floor;
+        let mut near = body_at(0.0, 0);
+        near.block.flags = 0;
+        monster_move(
+            &mut near,
+            [0.5, 0.0, 0.0],
+            2,
+            true,
+            0,
+            0,
+            &[],
+            MonsterMoveFacing::None,
+            None,
+            None,
+            0,
+            |_| None,
+            &mut world,
+        );
+        assert_eq!(near.block.position.x, 0.0, "under 3 yd stays");
+        assert!(!near.listed);
+        let mut far = body_at(0.0, 0);
+        far.block.flags = 0;
+        far.listed = false;
+        // A rooted body refuses a path and is put at its end when 3 yd off.
+        far.block.flags = mf::ROOT;
+        monster_move(
+            &mut far,
+            [0.0, 0.0, 0.0],
+            3,
+            false,
+            0,
+            1000,
+            &[[8.0, 0.0, 0.0]],
+            MonsterMoveFacing::None,
+            None,
+            None,
+            0,
+            |_| None,
+            &mut world,
+        );
+        assert_eq!(far.block.position.x, 8.0, "a rooted path snaps to its end");
+        assert!(!far.listed);
+    }
+
+    /// The spline root ends a running path at its end and takes the body off the list
+    /// (`0x6eb9d0`).
+    #[test]
+    fn a_spline_root_snaps_a_walker_to_its_path_end() {
+        let mut world = floor;
+        let mut body = body_at(0.0, 0);
+        body.block.flags = 0;
+        body.listed = false;
+        monster_move(
+            &mut body,
+            [0.0, 0.0, 0.0],
+            1,
+            false,
+            0,
+            2000,
+            &[[10.0, 0.0, 0.0]],
+            MonsterMoveFacing::None,
+            None,
+            None,
+            0,
+            |_| None,
+            &mut world,
+        );
+        step(&mut body, 0, 100, true);
+        spline_mode(&mut body, SplineMode::Root, true, &mut world);
+        assert_eq!(body.block.position.x, 10.0);
+        assert!(body.block.flags & mf::ROOT != 0);
+        assert!(!body.listed);
+    }
+
+    /// A hoverer stays listed until it stands at its hover height over the floor (`0x6eaf50`).
+    #[test]
+    fn a_hoverer_rises_to_its_height_before_leaving_the_list() {
+        let mut world = floor;
+        let mut body = body_at(0.0, 0);
+        body.block.hover_height = 2.0;
+        spline_mode(&mut body, SplineMode::Hover, true, &mut world);
+        assert!(body.listed);
+        let mut t = 0;
+        while body.listed && t < 10_000 {
+            step(&mut body, t, t + 20, true);
+            t += 20;
+        }
+        assert!(!body.listed, "settled");
+        assert!(
+            (body.block.position.z - 2.0).abs() < 0.01,
+            "{:?}",
+            body.block.position
+        );
+    }
+
+    /// A failed gather is seen by the watch.
+    #[test]
+    fn the_watch_sees_a_failed_gather() {
+        let mut none = |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
+        let mut w = Watched {
+            world: &mut none,
+            failed: false,
+        };
+        let b = Bounds::default();
+        assert!(!w.query_facets(&b, &b, 0, &mut Vec::new(), &mut Vec::new()));
+        assert!(w.failed);
+    }
+}

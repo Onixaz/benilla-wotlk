@@ -463,10 +463,6 @@ const CENSUS: &[(&str, &str)] = &[
         "Paint/Render",
     ),
     (
-        "benilla_app::capture::probes::ground_census::",
-        "Paint/Render",
-    ),
-    (
         "benilla_app::capture::probes::lift_census::",
         "Paint/Render",
     ),

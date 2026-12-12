@@ -253,6 +253,8 @@ fn read_create_spline(r: &mut impl Read) -> io::Result<Option<CreateSpline>> {
         falling: spline_flags & SPLINE_FLAG_FALLING != 0,
         final_facing,
         catmull_rom: spline_flags & (SPLINE_FLAG_CATMULLROM | SPLINE_FLAG_FLYING) != 0,
+        flags: spline_flags,
+        effect_start_ms,
     }))
 }
 

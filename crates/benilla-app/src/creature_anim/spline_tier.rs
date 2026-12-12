@@ -76,6 +76,13 @@ pub(crate) fn landing_start(
     }
 }
 
+/// The model's FlyToGround clip in ms, 0 where it has none.
+pub(crate) fn fly_to_ground_ms(anims: Option<&ModelAnimations>) -> u32 {
+    anims
+        .and_then(|a| a.find(FLY_TO_GROUND))
+        .map_or(0, |c| (c.duration * 1000.0) as u32)
+}
+
 /// The one-shot a tier change plays, before any resolve (`0x73af00`).
 pub(crate) fn transition(cur: u8, tier: u8) -> Option<u16> {
     match (cur, tier) {
@@ -121,9 +128,7 @@ pub(super) fn apply_spline_tiers(
         let field = store.map_or(0, |st| st.0.unit_anim_tier());
         let cur = SplineTier::effective(held, field);
         if !p.timed {
-            let clip_ms = anims
-                .and_then(|a| a.find(FLY_TO_GROUND))
-                .map_or(0, |c| (c.duration * 1000.0) as u32);
+            let clip_ms = fly_to_ground_ms(anims);
             p.start_ms = landing_start(cur, p.tier, p.start_ms, p.duration_ms, clip_ms);
             p.timed = true;
         }

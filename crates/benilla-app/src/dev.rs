@@ -242,10 +242,6 @@ fn add_probes(app: &mut App, every: bool) {
             if every || std::env::var("WOW_PARTICLE_CENSUS").is_ok() {
                 app.add_plugins(crate::capture::ParticleCensusPlugin);
             }
-            // `WOW_GROUND_CENSUS`: per nearby unit, the server's Z, our drawn Z, the floor above.
-            if every || std::env::var("WOW_GROUND_CENSUS").is_ok() {
-                app.add_plugins(crate::capture::GroundCensusPlugin);
-            }
             // `WOW_LIFT_CENSUS`: per type-11/15 transport, its arm stage, cycle and visibility.
             if every || std::env::var("WOW_LIFT_CENSUS").is_ok() {
                 app.add_plugins(crate::capture::LiftCensusPlugin);

@@ -1002,8 +1002,7 @@ fn place_deck_passengers(
 /// re-derives Z from a world trace at the composed position, whose class mask has the `0x100000`
 /// bit that admits GameObject meshes, the deck among them.
 ///
-/// It runs here, not in [`crate::net::ground_clamp_creatures`] (in `WorldStage::Net`), because
-/// only after [`compose_riders`] and the deck's own collider refit are the rider's position and
+/// It runs after the riders compose, because only after [`compose_riders`] and the deck's own collider refit are the rider's position and
 /// the deck's box this frame's. The height goes to the `Transform`, not `local_pos`, which
 /// [`compose_riders`] recomposes from every frame.
 ///
@@ -1022,13 +1021,12 @@ pub(crate) fn ground_deck_riders(
         (With<TransportRider>, Without<Transport>),
     >,
 ) {
-    /// The probe's reach above and below the seat, the creature clamp's
-    /// (`GROUND_CLAMP_UP`/`_DOWN`): short of a deck one storey up.
+    /// The probe's reach above and below the seat: short of a deck one storey up.
     const UP: f32 = 2.5;
     const DOWN: f32 = 4.0;
     for (mut transform, motion, spline) in &mut riders {
         // Only a grounded deck path: a flying one (the `0x200` bit) owns its altitude, and a
-        // world-frame spline is `ground_clamp_creatures`'.
+        // world-frame path is the movement body's.
         if spline.deck.is_none() || !spline.grounded {
             continue;
         }

@@ -1103,7 +1103,7 @@ mod driver;
 mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
 use driver::{drive_animations, drive_hand_grip};
-pub(crate) use spline_tier::{PendingSplineTier, SplineTier};
+pub(crate) use spline_tier::{fly_to_ground_ms, landing_start, PendingSplineTier, SplineTier};
 
 /// The model event-keyframe scanner.
 mod events;

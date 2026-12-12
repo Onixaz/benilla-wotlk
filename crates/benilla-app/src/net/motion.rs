@@ -1,12 +1,14 @@
 //! Per-frame motion for streamed units between server packets. A [`Spline`] is a server path
 //! sampled at constant speed, from `SMSG_MONSTER_MOVE` or joined mid-path from a create block;
 //! [`RemoteBody`] is another player's movement block, moved by 12340's movement layer between its
-//! relayed statuses. Poses live in raw WoW space on the components;
+//! relayed statuses; [`UnitBody`] is a server-moved unit's, moved along its path by the same
+//! layer. Poses live in raw WoW space on the components;
 //! the `Transform` is derived from them and keeps the renderer's baked scale.
 
 use benilla_assets::coords::{wow_rotation_to_bevy, wow_to_bevy};
 use bevy::prelude::*;
 
+pub(in crate::net) mod body;
 mod facing;
 mod modes;
 mod relay;
@@ -15,6 +17,8 @@ mod spline;
 #[cfg(test)]
 mod tests;
 
+pub(super) use body::move_spline_units;
+pub(crate) use body::UnitBody;
 pub(in crate::net) use facing::resolve_facing;
 pub(crate) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;
@@ -29,14 +33,14 @@ pub(crate) use remote::jump_seed;
 pub(super) use remote::move_remote_units;
 pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
 pub(crate) use remote::{RemoteBody, RemoteMotion};
+pub(crate) use spline::grounded_y;
 pub(super) use spline::{
-    create_spline, ground_clamp_creatures, mark_swimming_creatures, monster_move_spline,
-    sample_splines, trace_create_spline, trace_move_snap,
+    create_spline, mark_swimming_creatures, monster_move_spline, sample_splines,
+    trace_create_spline, trace_move_snap,
 };
-pub(crate) use spline::{ground_derived, grounded_y};
 // Named by `NetEntity`'s `require`, which a streamed entity is born with.
 pub(super) use spline::SwimStamp;
-pub(crate) use spline::{CreatureSwimming, FlightRest, GroundClamped, Spline, SplineStopped};
+pub(crate) use spline::{CreatureSwimming, Spline, SplineStopped};
 
 /// The Bevy rotation of a wire yaw (radians about WoW +Z): a Bevy +Y yaw with no 180° offset,
 /// unlike doodad and WMO placement.
@@ -90,6 +94,6 @@ pub(super) fn write_pose(
 }
 
 /// The WoW yaw of a unit rotation, which is always built by [`Quat::from_rotation_y`].
-fn yaw_of(rotation: Quat) -> f32 {
+pub(in crate::net) fn yaw_of(rotation: Quat) -> f32 {
     rotation.to_euler(EulerRot::YXZ).0
 }

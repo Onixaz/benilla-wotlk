@@ -52,18 +52,6 @@ impl UnitMoveModes {
     pub(crate) fn rooted(self) -> bool {
         self.0.intersects(move_flags::ROOT)
     }
-
-    /// `MOVEFLAG_HOVER`: the body rests above the floor, by [`crate::player::HOVER_HEIGHT`] for
-    /// our own mover and by its `UNIT_FIELD_HOVERHEIGHT` for a unit we do not drive
-    /// (the creature clamp's `hover_y`).
-    pub(crate) fn hovering(self) -> bool {
-        self.0.intersects(move_flags::HOVER)
-    }
-
-    /// `MOVEFLAG_WATERWALKING`: the liquid surface counts as walkable ground.
-    pub(crate) fn water_walking(self) -> bool {
-        self.0.intersects(move_flags::WATERWALKING)
-    }
 }
 
 /// A unit we do not control holds the second flags word's swim-to-fly bit (`0x4000`): from

@@ -65,6 +65,10 @@ pub struct CreateSpline {
     /// Catmull-Rom over the nodes, else straight lines: `flags & 0x42000` (`0x6f15c3`), which
     /// overwrites the wire's mode byte before any evaluation.
     pub catmull_rom: bool,
+    /// The spline flags as sent, which the create copies whole (`0x6f1520`).
+    pub flags: u32,
+    /// The effect start time as sent, a parabolic arc's or an animation tier's.
+    pub effect_start_ms: u32,
 }
 
 /// A `LIVING` block's live mover state: the `MOVEMENTFLAGS` word and the swim pitch that rides it.
