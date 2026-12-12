@@ -1995,6 +1995,7 @@ pub(super) fn latch_release_keys(
     mut latches: ResMut<ReleaseLatches>,
     units: AttachPosQuery,
     joints: Query<&GlobalTransform>,
+    frame: Res<bevy::diagnostic::FrameCount>,
 ) {
     for ev in anim_events.read() {
         if !RELEASE_IDENTS.contains(&ev.ident) {
@@ -2006,8 +2007,24 @@ pub(super) fn latch_release_keys(
         let pos = ev
             .pos
             .or_else(|| launch_world_pos(ev.entity, Some(ev.ident), &units, &joints));
-        if let Some(pos) = pos {
-            latches.0.insert(ev.entity, pos);
+        let Some(pos) = pos else {
+            continue;
+        };
+        latches.0.insert(ev.entity, pos);
+        if benilla_assets::trace::enabled_for("fx") {
+            benilla_assets::trace::line(
+                "fx",
+                &format!(
+                    "missile latch frame={} unit={} key={} queued={} at=[{:.2},{:.2},{:.2}]",
+                    frame.0,
+                    ev.entity,
+                    String::from_utf8_lossy(&ev.ident),
+                    pending.releasing(ev.entity),
+                    pos.x,
+                    pos.y,
+                    pos.z
+                ),
+            );
         }
     }
 }
@@ -2037,6 +2054,7 @@ pub(super) fn release_missiles(
     mut sounds: MessageWriter<MissileSound>,
     mut out: ArrivalOut,
     mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
+    frame: Res<bevy::diagnostic::FrameCount>,
 ) {
     let launcher = Launcher {
         now: time.elapsed_secs(),
@@ -2050,6 +2068,19 @@ pub(super) fn release_missiles(
         let Some(gos) = pending.0.remove(&caster) else {
             continue;
         };
+        if benilla_assets::trace::enabled_for("fx") {
+            benilla_assets::trace::line(
+                "fx",
+                &format!(
+                    "missile launch frame={} unit={caster} latched gos={} at=[{:.2},{:.2},{:.2}]",
+                    frame.0,
+                    gos.len(),
+                    release.x,
+                    release.y,
+                    release.z
+                ),
+            );
+        }
         launcher.release(
             caster,
             &gos,
@@ -2839,6 +2870,7 @@ mod tests {
         app.init_resource::<super::super::spell_fx::SpellFx>();
         app.init_resource::<PendingMissiles>();
         app.init_resource::<ReleaseLatches>();
+        app.init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<PlaySeq>();
         app.add_message::<MissileSpawn>()
             .add_message::<crate::creature_anim::UnitEffectClear>()
