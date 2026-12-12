@@ -1796,13 +1796,12 @@ impl Launcher<'_, '_, '_, '_> {
 }
 
 /// Takes the router's [`MissileSpawn`]s and [`MissileRelease`]s in wire order and runs the pending
-/// queue (module docs): park, drain on the release keyframe or a release, or launch at once, and
-/// flush a queue whose keyframe never comes.
+/// queue's wire half (module docs): park, drain on a release, or launch at once.
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn spawn_missiles(
     mut commands: Commands,
     time: Res<Time>,
     mut edges: MissileEdges,
-    mut anim_events: MessageReader<AnimSoundEvent>,
     mut pending: ResMut<PendingMissiles>,
     fx: Option<ResMut<SpellFx>>,
     displays: Option<Res<ItemDisplays>>,
@@ -1810,13 +1809,6 @@ pub(super) fn spawn_missiles(
     units: AttachPosQuery,
     joints: Query<&GlobalTransform>,
     weapons: HeldWeapons,
-    casters: Query<(
-        &AnimDriver,
-        &AnimationPlayer,
-        &AnimationTransitions,
-        &benilla_assets::ModelAnimations,
-    )>,
-    anim_data: Option<Res<AnimData>>,
     mut sounds: MessageWriter<MissileSound>,
     mut out: ArrivalOut,
     mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
@@ -1987,6 +1979,41 @@ pub(super) fn spawn_missiles(
             );
         }
     }
+}
+
+/// The release keys' half of the pending queue, inside the key handlers of the scene walk's time
+/// advance (`0x81c9c0` at `0x79ac08`): a caster's `$CSL`/`$CSR`/`$CST` or `$BWR` launches its
+/// queue from the key's own position (`0x715a50` at `0x732e00`, `0x732f49`), then the one-shots'
+/// completions, which follow the keys in each model's advance (`0x82e790` at `0x8323dc`), flush a
+/// queue whose keyframe never came.
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+pub(super) fn release_missiles(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut anim_events: MessageReader<AnimSoundEvent>,
+    mut pending: ResMut<PendingMissiles>,
+    mut precast: PrecastHolds,
+    units: AttachPosQuery,
+    joints: Query<&GlobalTransform>,
+    weapons: HeldWeapons,
+    casters: Query<(
+        &AnimDriver,
+        &AnimationPlayer,
+        &AnimationTransitions,
+        &benilla_assets::ModelAnimations,
+    )>,
+    anim_data: Option<Res<AnimData>>,
+    mut sounds: MessageWriter<MissileSound>,
+    mut out: ArrivalOut,
+    mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
+) {
+    let launcher = Launcher {
+        now: time.elapsed_secs(),
+        units: &units,
+        joints: &joints,
+        weapons: &weapons,
+    };
+    let precast = &mut precast;
     // A release ident fired on a caster launches its whole queue from the event's own position.
     for ev in anim_events.read() {
         if !RELEASE_IDENTS.contains(&ev.ident) {
@@ -2805,7 +2832,7 @@ mod tests {
             .add_message::<crate::aura_visual::BodyProcPlay>()
             .add_message::<crate::aura_visual::AuraProc>()
             .add_message::<crate::entities::dest_fx::GroundBurst>();
-        app.add_systems(Update, spawn_missiles);
+        app.add_systems(Update, (spawn_missiles, release_missiles).chain());
         app
     }
 

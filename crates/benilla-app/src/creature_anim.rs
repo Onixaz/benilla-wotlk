@@ -156,13 +156,17 @@ pub(crate) struct NockedAmmo {
     pub(crate) display_id: u32,
 }
 
-/// The nock latch `[+0xd58] & 0x4000`: set at `$BWP` (LoadBow ~0.6 s), cleared at `$BWR` (AttackBow
-/// ~0.067 s) and on un-nock; the arrow model shows only while set.
+/// The nock latch, the unit's `[+0xa38] & 0x4000`: set at `$BWP` (`0x75667a`), cleared at `$BWR`
+/// and on un-nock (`0x72afe3`); its edges attach and detach the arrow model.
 #[derive(Component)]
+#[component(
+    on_insert = crate::entities::show_nocked_ammo,
+    on_remove = crate::entities::hide_nocked_ammo
+)]
 pub(crate) struct NockLatch;
 
-/// `$BWP` latches a unit with `NockedAmmo` cached, `$BWR` clears; runs after the scene walk's keys ([`crate::scene_keys`])
-/// so a tag lands the frame it is crossed.
+/// `$BWP` latches a unit with `NockedAmmo` cached (`0x75667a`), `$BWR` clears, inside the scene
+/// walk's key handlers ([`UnitKeyHandlers`]), so the arrow changes in the frame the key fires.
 pub(crate) fn drive_nock_latch(
     mut events: MessageReader<AnimSoundEvent>,
     nocked: Query<Has<NockedAmmo>>,
@@ -1398,17 +1402,20 @@ impl Plugin for CreatureAnimPlugin {
         // The world render's scene (`0x4f8ea0` at `0x4fb03d`): the unit's pre-animate classifies its
         // breath (`0x71fa90` at `0x73dadc`, from the sorted-models pass `0x793450` at `0x79ab2f`) off
         // the area this frame's world update located, ahead of the time advance that fires its
-        // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the nock
-        // latch, the ranged prop's flex, the breath's puff and the swing impacts follow it.
+        // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the ranged
+        // prop's flex, the missiles' release, the nock latch, the breath's puff and the swing
+        // impacts follow it.
         app.add_systems(
             Update,
             (
                 classify_breath.in_set(UnitPreAnimate),
                 (
-                    drive_nock_latch,
-                    // The ranged prop's clip off the same keys: the bow bends on `$BWP`, a gun's
-                    // BowRelease (161) blast plays on `$BWR`.
+                    // The ranged prop's clip off the keys: the bow bends on `$BWP` (`0x756631`), ahead
+                    // of the ammo's attach (`0x756675`); a gun's BowRelease (161) blast plays on
+                    // `$BWR` (`0x732f28`), ahead of the launch and the un-nock.
                     crate::ranged_flex::flex_ranged_props,
+                    // `crate::entities`' release of the missiles runs here (`0x732f49`).
+                    drive_nock_latch,
                     // The un-nock reset, off the same `$BWR`: after the arm, or its
                     // skip-while-releasing guard cancels a gun's blast on its first frame.
                     crate::ranged_flex::reset_ranged_props_on_unnock,

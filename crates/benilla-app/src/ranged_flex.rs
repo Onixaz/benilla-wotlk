@@ -52,19 +52,19 @@ pub(crate) struct RangedProp {
     pub(crate) owner: Entity,
 }
 
-/// Arms the prop's clip from the wearer's `$BWP`/`$BWR` keys. Runs right after
-/// [`crate::creature_anim::drive_nock_latch`], the other half of the same reference handlers
-/// (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, then ammo detach), and before the rider
-/// lane composes the prop's palette rows.
+/// Arms the prop's clip from the wearer's `$BWP`/`$BWR` keys, in the scene walk's key handlers
+/// ahead of [`crate::creature_anim::drive_nock_latch`], the other half of the same reference
+/// handlers (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, launch, then ammo detach).
+/// The prop's bones pose in the scene's animate after it, so the arm shows that frame; its batch
+/// alpha is sampled in the next world update (#1819).
 pub(crate) fn flex_ranged_props(
     mut events: MessageReader<AnimSoundEvent>,
     props: Query<(Entity, &RangedProp)>,
     // Disjoint from `props_mut` by the filter: a unit is never its own ranged prop.
     wearers: Query<(&AnimationPlayer, &ModelAnimations), Without<RangedProp>>,
     mut props_mut: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
-    // The `[+0xac]` gate, drained by `entities::missile::spawn_missiles` on the same key. The
-    // creature-anim chain runs `.before(EntityVisualsSet)`, so this read precedes the drain as the
-    // reference's read precedes its own.
+    // The `[+0xac]` gate, drained by `entities::missile::release_missiles` on the same key, which
+    // runs after this as the reference's launch follows its read.
     pending: Res<crate::entities::PendingMissiles>,
 ) {
     for ev in events.read() {
@@ -170,8 +170,8 @@ pub(crate) fn flex_ranged_props(
 ///
 /// It sits in the un-nock, which `$BWR` reaches every shot after its arm, so the guard keeps a
 /// gun's blast alive. Here the un-nock is [`NockLatch`] leaving the wearer, on every `$BWR` and
-/// every cancel path, seen a frame later. Its real use is a cancel mid-draw: BowPull clamps, so
-/// this relaxes limbs at full draw.
+/// every cancel path, read in the key handlers after the latch's. Its real use is a cancel
+/// mid-draw: BowPull clamps, so this relaxes limbs at full draw.
 pub(crate) fn reset_ranged_props_on_unnock(
     mut unnocked: RemovedComponents<crate::creature_anim::NockLatch>,
     props: Query<(Entity, &RangedProp)>,

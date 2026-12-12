@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 
 use benilla_formats::ItemDisplayCatalog;
+use bevy::ecs::lifecycle::HookContext;
+use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
 use super::{DisplayModel, ModelHandle};
@@ -315,6 +317,37 @@ pub(crate) struct BoneAttach {
 pub(crate) struct HeldAttached {
     applied: HeldItems,
     spawned: [Option<Entity>; ATTACH_SLOTS],
+}
+
+/// The nocked ammo's slot in [`HeldAttached`], the `ammo` of [`ATTACH_SLOT_NAMES`].
+const AMMO_SLOT: usize = 6;
+
+/// The `$BWP` attach (`0x756675`): the latch's rise joins the ammo's model to the body, so it draws
+/// the frame its key fires.
+pub(crate) fn show_nocked_ammo(mut world: DeferredWorld, ctx: HookContext) {
+    seat_nocked_ammo(&mut world, ctx.entity, Visibility::Inherited);
+}
+
+/// The un-nock's detach (`$BWR` at `0x732f66`, the ranged mode's end at `0x72afe0`): the latch's
+/// fall takes the ammo's model off the body.
+pub(crate) fn hide_nocked_ammo(mut world: DeferredWorld, ctx: HookContext) {
+    seat_nocked_ammo(&mut world, ctx.entity, Visibility::Hidden);
+}
+
+/// Shows or hides `unit`'s spawned ammo root; a slot not spawned yet takes the latch at its spawn.
+fn seat_nocked_ammo(world: &mut DeferredWorld, unit: Entity, seat: Visibility) {
+    let Some(root) = world
+        .get::<HeldAttached>(unit)
+        .and_then(|a| a.spawned[AMMO_SLOT])
+    else {
+        return;
+    };
+    // A `Mut` write: the root is a chain-only node ([`benilla_world::vis_chain`]).
+    if let Some(mut vis) = world.get_mut::<Visibility>(root) {
+        if *vis != seat {
+            *vis = seat;
+        }
+    }
 }
 
 impl HeldAttached {
@@ -788,5 +821,40 @@ mod worn_display_tests {
             (true, false),
             "no ask"
         );
+    }
+}
+
+#[cfg(test)]
+mod nock_tests {
+    use bevy::prelude::*;
+
+    use super::{HeldAttached, AMMO_SLOT, ATTACH_SLOT_NAMES};
+    use crate::creature_anim::NockLatch;
+
+    /// The latch's rise shows the pre-spawned ammo root in the same apply, as `$BWP` attaches the
+    /// ammo's model inside its handler (`0x756675`); its fall hides it, the `$BWR` detach
+    /// (`0x732f66`). No frame passes between the key's handler and the arrow on the string.
+    #[test]
+    fn the_latch_shows_and_hides_the_ammo_root_in_its_own_apply() {
+        assert_eq!(ATTACH_SLOT_NAMES[AMMO_SLOT], "ammo");
+        let mut world = World::new();
+        let arrow = world.spawn(Visibility::Hidden).id();
+        let mut held = HeldAttached::default();
+        held.spawned[AMMO_SLOT] = Some(arrow);
+        let unit = world.spawn(held).id();
+        world.entity_mut(unit).insert(NockLatch);
+        assert_eq!(world.get::<Visibility>(arrow), Some(&Visibility::Inherited));
+        world.entity_mut(unit).remove::<NockLatch>();
+        assert_eq!(world.get::<Visibility>(arrow), Some(&Visibility::Hidden));
+    }
+
+    /// A unit whose ammo has not spawned yet takes the latch with nothing to seat.
+    #[test]
+    fn a_latch_without_a_spawned_ammo_root_seats_nothing() {
+        let mut world = World::new();
+        let unit = world.spawn(HeldAttached::default()).id();
+        world.entity_mut(unit).insert(NockLatch);
+        world.entity_mut(unit).remove::<NockLatch>();
+        assert!(world.get::<NockLatch>(unit).is_none());
     }
 }

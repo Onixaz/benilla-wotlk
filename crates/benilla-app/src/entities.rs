@@ -84,8 +84,8 @@ pub(crate) use missile::{
     aim_launch_pos, AttachPosQuery, MissileMiss, MissileSound, PendingMissiles,
 };
 use missile::{
-    attach_missile_models, mark_forced_missiles, move_missiles, run_missile_motion, spawn_missiles,
-    MissileMotion, MotionScripts,
+    attach_missile_models, mark_forced_missiles, move_missiles, release_missiles,
+    run_missile_motion, spawn_missiles, MissileMotion, MotionScripts,
 };
 pub(crate) use missile::{deck_local, deck_place, DeckPoint, ListedUnit, MissileShape, TargetList};
 
@@ -112,6 +112,7 @@ pub(crate) use equipment::{BoneAttach, Equipment, LocalWornDisplay};
 pub(crate) use equipment::{ItemDisplays, FALLBACK_ITEM_ICON};
 // For the `WOW_DRESS_CENSUS` instrument: what a body wears against what it resolved.
 pub(crate) use equipment::{attach_id, DressKey, HeldAttached, ATTACH_SLOT_NAMES};
+pub(crate) use equipment::{hide_nocked_ammo, show_nocked_ammo};
 // Only the tests that build a `DressKey` name this type.
 #[cfg(test)]
 pub(crate) use equipment::ItemModelKind;
@@ -884,6 +885,15 @@ impl Plugin for EntitiesPlugin {
             )
                 .chain()
                 .in_set(EntityVisualsSet),
+        )
+        // The release keys' launches and the one-shots' flushes, in the scene walk's key handlers:
+        // `$BWR` arms the prop, launches, then un-nocks (`0x732f28`, `0x732f49`, `0x732f66`).
+        .add_systems(
+            Update,
+            release_missiles
+                .in_set(crate::creature_anim::UnitKeyHandlers)
+                .after(crate::ranged_flex::flex_ranged_props)
+                .before(crate::creature_anim::drive_nock_latch),
         )
         .init_resource::<ChainLocations>()
         .init_resource::<ChainHopLists>()

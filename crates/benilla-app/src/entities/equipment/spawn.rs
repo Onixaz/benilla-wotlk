@@ -40,6 +40,8 @@ struct WearerCtx<'a> {
     body_center: Option<Vec3>,
     /// The unit's wire scale, which its held effects' draw-order rung is measured in.
     scale: f32,
+    /// The `$BWP` latch: the ammo's model spawns on the body only while it holds (`0x7207a3`).
+    nocked: bool,
 }
 
 /// Everything under an item root that caches where on the body it sits, re-seated on a move.
@@ -151,6 +153,7 @@ pub(in crate::entities) fn attach_held_items(
             Option<&benilla_world::rig_palette::RigSkin>,
             // The attach joint spawns on demand from the live pose, never the rest pose.
             Option<&mut benilla_world::rig_anim::RigPose>,
+            Has<crate::creature_anim::NockLatch>,
         ),
         // A torn-down wearer gets no new item model: the reference frees it at once.
         Without<benilla_world::model_fade::DespawnFade>,
@@ -167,7 +170,7 @@ pub(in crate::entities) fn attach_held_items(
         return;
     };
     let now = time.elapsed_secs();
-    for (items, bones, attached, entity, unit_fade, body_center, unit_tf, skin, mut pose) in
+    for (items, bones, attached, entity, unit_fade, body_center, unit_tf, skin, mut pose, nocked) in
         &mut units
     {
         // The reference fades a unit and its attachments as one, so a late part joins the ramp.
@@ -179,6 +182,7 @@ pub(in crate::entities) fn attach_held_items(
             rig_slot: skin.map_or(0, |rb| rb.slot),
             body_center: body_center.map(|c| c.0),
             scale: unit_tf.map_or(1.0, |t| t.scale.max_element()),
+            nocked,
         };
         // Settled: every slot is applied, and readiness only moves when a model builds.
         if !held.is_changed() && attached.as_ref().is_some_and(|a| a.applied == *items) {
@@ -297,10 +301,16 @@ fn spawn_slot(
     let parts = dm.parts.as_ref()?;
     let &(bone, offset) = bones.points.get(&hs.attach)?;
     let joint = pose?.anchor_for(commands, entity, bone)?;
+    // The ammo's model off the body until the latch attaches it ([`super::show_nocked_ammo`]).
+    let seat = if slot_idx == super::AMMO_SLOT && !ctx.nocked {
+        Visibility::Hidden
+    } else {
+        Visibility::default()
+    };
     let root = commands
         .spawn((
             Transform::from_translation(offset),
-            Visibility::default(),
+            seat,
             // Chained to the wearer (the reference sets `[model+0x1cc]`): the wearer's render alpha
             // multiplies everything under this root, glow instances included.
             benilla_world::model_fade::ParentModel(entity),
