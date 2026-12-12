@@ -305,6 +305,11 @@ impl Creatures {
         self.catalog.collision_width(display_id)
     }
 
+    /// A display's stand height in raw model units, before the unit's true scale (`0x717ad0`).
+    pub(crate) fn stand_height(&self, display_id: u32) -> Option<f32> {
+        self.catalog.stand_height(display_id)
+    }
+
     /// A display's footprint-decal parameters (yards, pre-scale); `None` leaves no prints.
     pub(crate) fn footprint(&self, display_id: u32) -> Option<benilla_formats::FootprintParams> {
         self.catalog.footprint(display_id)

@@ -109,6 +109,8 @@ struct ModelRow {
     death_thud_shake: u32,
     /// `MissileCollisionRadius`, `…Push` and `…Raise` (fields 25-27).
     missile_collision: [f32; 3],
+    /// The geometry box's lowest and highest Z (fields 19 and 22, `+0x4c` and `+0x58`).
+    geo_box_z: [f32; 2],
 }
 
 /// A model's missile hit sphere inputs (`0x6fbff0`), before the unit's scale.
@@ -275,6 +277,14 @@ impl CreatureCatalog {
     pub fn collision_width(&self, display_id: u32) -> Option<f32> {
         let row = self.display.get(&display_id)?;
         Some(self.models.get(&row.model_id)?.collision_width)
+    }
+
+    /// A display's stand height before the unit's true scale: its geometry box's Z extent
+    /// (`0x717ad0`).
+    pub fn stand_height(&self, display_id: u32) -> Option<f32> {
+        let row = self.display.get(&display_id)?;
+        let [low, high] = self.models.get(&row.model_id)?.geo_box_z;
+        Some(high - low)
     }
 
     /// A display's missile hit sphere inputs, `CreatureModelData` fields 15 and 25-27.
@@ -525,6 +535,7 @@ pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
                         missile_collision: std::array::from_fn(|i| {
                             f32::from_bits(u32_at(r, 25 + i).unwrap_or(0))
                         }),
+                        geo_box_z: [19, 22].map(|i| f32::from_bits(u32_at(r, i).unwrap_or(0))),
                     },
                 );
             }
@@ -809,6 +820,7 @@ mod tests {
             footstep_shake: 0,
             death_thud_shake: 0,
             missile_collision: [0.0; 3],
+            geo_box_z: [0.0; 2],
         }
     }
 
@@ -850,6 +862,20 @@ mod tests {
             "a pet always takes it"
         );
         assert_eq!(compose_unit_model_scale(1.0, Some(1.0), false), 1.0);
+    }
+
+    /// `0x717ad0`: a display's stand height is its model's geometry box Z extent, before scale.
+    #[test]
+    fn the_stand_height_is_the_geometry_box_z_extent() {
+        let mut cat = CreatureCatalog::default();
+        let mut m = model_row(2.0);
+        m.geo_box_z = [-0.5, 3.0];
+        cat.models.insert(1, m);
+        cat.display.insert(10, display_row(1, 0, 1.5));
+        cat.display.insert(30, display_row(99, 0, 1.0));
+        assert_eq!(cat.stand_height(10), Some(3.5));
+        assert_eq!(cat.stand_height(30), None, "no model row");
+        assert_eq!(cat.stand_height(11), None, "no display row");
     }
 
     /// `0x71c050` × `creatureModelScale` × `modelScale`: a character-model display multiplies in
@@ -1152,6 +1178,20 @@ mod tests {
             .filter(|m| m.footstep_shake != 0)
             .count();
         assert_eq!(shakers, 67, "footstep-shake rows (schema alignment guard)");
+    }
+
+    /// The geometry box columns are aligned: every race body stands taller than its collision
+    /// box's half and under four yards.
+    #[test]
+    fn the_race_bodies_stand_heights_are_their_geometry_boxes() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+        for display_id in [49, 50, 53, 55, 59, 1563, 1478] {
+            let h = cat.stand_height(display_id).expect("stand height");
+            let c = cat.collision_height(display_id).expect("collision height");
+            assert!(h > c * 0.5 && h < 4.0, "display {display_id}: {h} vs {c}");
+        }
     }
 
     #[test]

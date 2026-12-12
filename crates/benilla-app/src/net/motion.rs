@@ -17,8 +17,8 @@ mod spline;
 #[cfg(test)]
 mod tests;
 
-pub(super) use body::move_spline_units;
 pub(crate) use body::UnitBody;
+pub(super) use body::{mark_spline_drowns, move_spline_units};
 pub(in crate::net) use facing::resolve_facing;
 pub(crate) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;

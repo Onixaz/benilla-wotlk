@@ -5857,6 +5857,21 @@ fn a_unit_that_dies_swimming_plays_drown() {
     }
 }
 
+/// A spline flyer bound under liquid plays Drown on its death too (`0x73afc3`).
+#[test]
+fn a_flyer_bound_under_liquid_plays_drown() {
+    let mut app = app();
+    let (unit, nodes) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::creature_anim::SplineDrowns);
+    kill(&mut app, unit);
+    app.update();
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&131]));
+}
+
 /// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's
 /// Stun (54140's state kit) stuns, and stands again when the aura goes.
 #[test]

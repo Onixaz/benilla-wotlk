@@ -313,6 +313,7 @@ type UnitData = (
         (
             Option<&'static super::SwapReplay>,
             Option<&'static super::SplineTier>,
+            Has<super::SplineDrowns>,
         ),
     ),
 );
@@ -682,7 +683,7 @@ fn drive_unit(
             fresh_spawn,
             state_kits,
             kit_fx,
-            (swap_replay, spline_tier),
+            (swap_replay, spline_tier, spline_drowns),
         ),
     ) = item;
     // A mount fades with its host, so it plays on with it too.
@@ -995,7 +996,7 @@ fn drive_unit(
                 let id = if first {
                     DEATH
                 } else {
-                    select::death_play(mv.flags)
+                    select::death_play(mv.flags, spline_drowns)
                 };
                 Some((id, AnimPlayFlags::default(), false))
             } else {

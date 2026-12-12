@@ -37,7 +37,10 @@ pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
 
 pub(crate) use io::LoginRequest;
-use motion::{mark_swimming_creatures, move_remote_units, move_spline_units, sample_splines};
+use motion::{
+    mark_spline_drowns, mark_swimming_creatures, move_remote_units, move_spline_units,
+    sample_splines,
+};
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
 pub(crate) use motion::UnitBody;
 pub(crate) use motion::{
@@ -148,6 +151,8 @@ impl Plugin for NetPlugin {
                     // Swim state from the water at the feet (the wire never carries it for
                     // creatures).
                     mark_swimming_creatures,
+                    // A flyer bound under liquid drowns when it dies (`0x73af80`).
+                    mark_spline_drowns,
                     // A finished walk's final facing becomes the pump's raw goal.
                     apply_walk_end_facing,
                     // The units' smooth facing, which 12340 runs in the world update

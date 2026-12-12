@@ -913,10 +913,11 @@ pub(super) fn replay_flags(kits: &[super::KitAnim]) -> super::AnimPlayFlags {
 /// Drown, the death a swimmer plays.
 pub(super) const DROWN: u16 = 131;
 
-/// The death play a unit runs when it turns dead (`0x73af80`): Drown while swimming (`0x73afab`),
-/// DeathStart otherwise, which the fallback walk takes to Death on a model without it.
-pub(super) fn death_play(flags: MoveFlags) -> u16 {
-    if flags.intersects(move_flags::SWIMMING) {
+/// The death play a unit runs when it turns dead (`0x73af80`): Drown while swimming (`0x73afab`)
+/// or as a spline flyer bound under liquid, DeathStart otherwise, which the fallback walk takes to
+/// Death on a model without it.
+pub(super) fn death_play(flags: MoveFlags, spline_drowns: bool) -> u16 {
+    if flags.intersects(move_flags::SWIMMING) || spline_drowns {
         DROWN
     } else {
         DEATH_START

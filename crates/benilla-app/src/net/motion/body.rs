@@ -12,7 +12,9 @@ use benilla_movement::math::{Bounds, Facet, Vec3 as MVec3};
 use benilla_movement::monster::{self, Built, Wire};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Resolve, StepEvents, Unit};
-use benilla_movement::spline::{facing_to, Curve, FinalFacing, Path, ANIMATION, PARABOLIC, SNAPS};
+use benilla_movement::spline::{
+    facing_to, Curve, FinalFacing, Path, ANIMATION, FALLS, FLIES, PARABOLIC, SNAPS,
+};
 use benilla_movement::world::FacetSource;
 use benilla_protocol::{CreateSpline, MonsterMoveFacing, MoveSpeeds, SplineMode};
 use bevy::prelude::*;
@@ -602,6 +604,78 @@ fn first_hit(facets: &[Facet], from: MVec3, to: MVec3) -> Option<f32> {
     best.map(|t| a.z + (b.z - a.z) * t)
 }
 
+/// The path flag that turns the flyer test's path legs off (`0x71c6cd`).
+const NOT_A_SPLINE: u32 = 0x400;
+/// The second flag word's bit the flyer test reads (`0x71c6f2`).
+const FLAGS2_FLYER: u16 = 0x4;
+
+/// `0x71c6c0`: a flying path, or a body that hovers, has gravity off or the second word's `0x4`; a
+/// falling path asks only the hover.
+fn flyer_or_hoverer(b: &MoveBlock, path_flags: u32) -> bool {
+    if path_flags & NOT_A_SPLINE == 0 {
+        if path_flags & FALLS != 0 {
+            return b.flags & mf::HOVER != 0;
+        }
+        if path_flags & FLIES != 0 {
+            return true;
+        }
+    }
+    b.flags2 & FLAGS2_FLYER != 0 || b.flags & (mf::DISABLE_GRAVITY | mf::HOVER) != 0
+}
+
+/// `0x73b019`-`0x73b033`: the liquid at the path's end reaches the end's height once half the
+/// stand height is taken off and 0.1 added (`0x9e2ec4`, `0xa349f0`); NaN reads dry.
+fn drowns_at(surface_z: f32, stand_height: f32, end_z: f32) -> bool {
+    let line = f64::from(surface_z) - f64::from(stand_height) * 0.5 + f64::from(0.1f32);
+    line >= f64::from(end_z)
+}
+
+/// Keeps [`SplineDrowns`](crate::creature_anim::SplineDrowns) on each body whose death plays Drown
+/// by `0x73af80`'s flyer leg: it has a path (`0x73afba`), passes the flyer test, and liquid at the
+/// path's end (`0x716110`, `0x77f360`) lies deep over it for its stand height (`0x717ad0`).
+#[allow(clippy::type_complexity)]
+pub(in crate::net) fn mark_spline_drowns(
+    mut commands: Commands,
+    creatures: Option<Res<crate::entities::Creatures>>,
+    world: benilla_world::world_point::WorldPoint,
+    bodies: Query<(
+        Entity,
+        &UnitBody,
+        &crate::net::NetEntity,
+        Option<&crate::entities::model_scale::ModelScale>,
+        Has<crate::creature_anim::SplineDrowns>,
+    )>,
+) {
+    for (e, body, net, model, marked) in &bodies {
+        let drowns = body.path.as_ref().is_some_and(|p| {
+            if !flyer_or_hoverer(&body.block, p.flags) {
+                return false;
+            }
+            let d = p.destination;
+            let Some(hit) = world.liquid_at_point([d.x, d.y, d.z]) else {
+                return false;
+            };
+            // No model data stands at 0 (`0x717b09`).
+            let raw = creatures
+                .as_deref()
+                .zip(net.display_id)
+                .and_then(|(c, id)| c.stand_height(id))
+                .unwrap_or(0.0);
+            let h = raw * crate::entities::model_scale::true_scale(net, model);
+            drowns_at(hit.surface_z, h, d.z)
+        });
+        if drowns && !marked {
+            commands
+                .entity(e)
+                .try_insert(crate::creature_anim::SplineDrowns);
+        } else if !drowns && marked {
+            commands
+                .entity(e)
+                .try_remove::<crate::creature_anim::SplineDrowns>();
+        }
+    }
+}
+
 /// The ms clock the bodies run on: real time, as the relayed players'.
 fn clock_ms(time: &Time<Real>) -> u32 {
     (time.elapsed_secs_f64() * 1000.0) as u32
@@ -1181,6 +1255,40 @@ mod tests {
         let mut body = body_at(0.15, mf::ROOT);
         let mut none = |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
         assert!(!snap_to_ground(&mut body.block, &mut none), "owed on");
+    }
+
+    /// `0x71c6c0`: a flying path, or hover, gravity off or the second word's `0x4`; a falling path
+    /// asks the hover alone; a `0x400` path asks the body alone.
+    #[test]
+    fn the_flyer_test_reads_the_path_then_the_body() {
+        let mut b = MoveBlock::default();
+        assert!(flyer_or_hoverer(&b, FLIES));
+        assert!(!flyer_or_hoverer(&b, FLIES | NOT_A_SPLINE));
+        assert!(!flyer_or_hoverer(&b, 0));
+        b.flags = mf::DISABLE_GRAVITY;
+        assert!(flyer_or_hoverer(&b, 0));
+        assert!(
+            !flyer_or_hoverer(&b, FALLS | FLIES),
+            "a falling path asks the hover"
+        );
+        b.flags = mf::HOVER;
+        assert!(flyer_or_hoverer(&b, FALLS));
+        b.flags = 0;
+        b.flags2 = FLAGS2_FLYER;
+        assert!(flyer_or_hoverer(&b, 0));
+    }
+
+    /// `0x73b019`: the end drowns once the surface less half the stand height, plus 0.1, reaches
+    /// it; NaN is dry.
+    #[test]
+    fn a_path_end_drowns_under_half_the_stand_height() {
+        // Surface 10, stand 4: the line is 8.1.
+        assert!(drowns_at(10.0, 4.0, 8.0));
+        assert!(drowns_at(10.0, 4.0, 8.05));
+        assert!(!drowns_at(10.0, 4.0, 8.2));
+        assert!(!drowns_at(f32::NAN, 4.0, 8.0));
+        // No model data stands at 0: the end must lie under the surface plus 0.1.
+        assert!(drowns_at(10.0, 0.0, 10.05));
     }
 
     /// A failed gather is seen by the watch.

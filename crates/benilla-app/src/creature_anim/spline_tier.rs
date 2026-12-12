@@ -16,6 +16,12 @@ use super::select::{FLY_TO_GROUND, TO_FLY, TO_GROUND};
 use super::sheath::AnimData;
 use super::{AnimPlayFlags, EmoteAnim, PlaySeq};
 
+/// A spline flyer or hoverer whose path ends under liquid deeper than half its stand height: its
+/// death play is Drown (`0x73afba`-`0x73b035`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub(crate) struct SplineDrowns;
+
 /// The tier a monster move set, over the descriptor's byte 3 while that byte holds `field`.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SplineTier {

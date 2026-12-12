@@ -112,6 +112,12 @@ impl WorldPoint<'_, '_> {
         liquid_at(self.over(wow), wow, self.claim(who))
     }
 
+    /// The liquid at a bare point, no subject's room: the world's own query (`0x77f360` ->
+    /// `0x7a0b00`).
+    pub fn liquid_at_point(&self, wow: [f32; 3]) -> Option<LiquidHit> {
+        liquid_at(self.over(wow), wow, LiquidClaim::Outdoors)
+    }
+
     /// The water surface height at `wow`: [`Self::liquid_at`] without magma and slime.
     pub fn water_surface_at(&self, who: Subject, wow: [f32; 3]) -> Option<f32> {
         water_surface_at(self.over(wow), wow, self.claim(who))
