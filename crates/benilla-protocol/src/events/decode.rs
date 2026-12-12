@@ -1066,6 +1066,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             falling,
             animation,
             cycle,
+            spline_flags,
+            waypoints,
         } => vec![SessionEvent::MonsterMove {
             guid,
             transport,
@@ -1073,6 +1075,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             start: v3(start),
             spline_id,
             path: path.into_iter().map(v3).collect(),
+            waypoints: waypoints.into_iter().map(v3).collect(),
+            spline_flags,
             facing,
             stop,
             duration_ms,

@@ -345,6 +345,11 @@ pub enum SessionEvent {
         animation: Option<crate::messages::SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
         cycle: Option<crate::messages::SplineCycle>,
+        /// The spline flags as sent; zero for a stop.
+        spline_flags: u32,
+        /// The points after `start` as the reference reads them, unaltered: a linear path's
+        /// waypoints then its end, a smooth path's points as sent; empty for a stop.
+        waypoints: Vec<[f32; 3]>,
     },
     /// Same-map teleport (`MSG_MOVE_TELEPORT_ACK`): the app snaps our player and echoes the ack.
     Teleport {

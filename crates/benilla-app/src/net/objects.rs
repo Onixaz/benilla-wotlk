@@ -1059,6 +1059,8 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         falling,
         animation,
         cycle,
+        spline_flags: _,
+        waypoints: _,
     } = ev
     {
         // A rooted unit takes no path and keeps its relay state.

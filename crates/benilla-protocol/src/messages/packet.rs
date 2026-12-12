@@ -259,6 +259,12 @@ pub enum ServerPacket {
         animation: Option<SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
         cycle: Option<SplineCycle>,
+        /// The spline flags as sent; zero for a stop.
+        spline_flags: u32,
+        /// The points after `start` as the reference reads them (`0x73c8e0`): a linear path's
+        /// waypoints, each its packed offset off the start-to-end midpoint, then its end; a
+        /// smooth path's points as sent. Empty for a stop.
+        waypoints: Vec<Vector3d>,
     },
     /// A relayed player `MSG_MOVE_*`: authoritative pose and live `moveFlags`; `transport` is set
     /// while `MOVEFLAG_ON_TRANSPORT`, a pose local to the transport.
