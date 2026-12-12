@@ -1,7 +1,6 @@
 //! The avatar's state, [`Player`] and its resources, and the movement constants; no systems.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use avian3d::prelude::*;
 use benilla_protocol::{JumpInfo, MoveMode};
 use bevy::prelude::*;
 
@@ -55,44 +54,9 @@ pub(crate) const FEATHER_TERMINAL_VELOCITY: f32 = 7.0;
 /// Hover's clearance (yd), the whole of Hover: the walk resolver probes further down and writes the
 /// body's z a yard clear of the floor.
 pub(crate) const HOVER_HEIGHT: f32 = 1.0;
-/// Walkable iff the surface normal is within 50° of up, the reference's limit; steeper slides back.
-pub(super) const GROUND_COS: f32 = 0.642_788;
-/// The snap's slope ratio (atan ≈ 61.6°): the reference's step-vs-fall election probes `travel ·
-/// ratio + slack` below the moved body, plus the rise budget `H` only on a steep support
-/// (`0x4000000`). The foot cone's waist shares it.
-pub(super) const STEP_SLOPE_RATIO: f32 = 1.849_399;
-/// The snap reach's fixed slack (yd), 1/36.
-pub(super) const STEP_SNAP_SLACK: f32 = 0.027_777_8;
-/// The step-up rise ceiling (yd), the reference's `H`: its step-up height returns the movement
-/// block's `+0xd0`, the ratio `max(SCALE_X / CreatureModelScale, 1)`, which is 1.0 for the local
-/// player.
-pub(crate) const STEP_UP_HEIGHT: f32 = 1.0;
-/// The rise ceiling of a body the reference does not treat as player-controlled, the reference's
-/// false leg: a creature, a pet, or a charmed, possessed, feared, confused or rooted player.
-pub(crate) const CREATURE_STEP_UP_HEIGHT: f32 = 2.0;
-/// The step-up certify advance (yd), a floor under the frame's travel: the reference steps
-/// `max(H·tan50°, radius + 1/720)` into the face, 1.1918 yd at `H` = 1.0. The raised forward sweep
-/// is clipped by anything in the way, so the advance reaches only clear air.
-pub(super) const STEP_UP_ADVANCE: f32 = 1.191_753_6;
-/// The certify reach per yard of rise budget, `tan 50°`; a creature's 2.0 reaches 2.38 yd.
-pub(super) const STEP_UP_ADVANCE_PER_YARD: f32 = STEP_UP_ADVANCE / STEP_UP_HEIGHT;
-/// The foot cone's height (yd). The reference's solid is a box over a cone whose bevels rise
-/// `radius ·` from a point at the foot, so an edge below this is ridden up the 61.6° skirt and one
-/// above meets the box and takes the step-up. With the placeholder [`CAPSULE_RADIUS`] ours is 0.616
-/// yd; a live human male's is 0.565, female's 0.385.
-pub(super) const FOOT_CONE_HEIGHT: f32 = CAPSULE_RADIUS * STEP_SLOPE_RATIO;
-/// Skin width (yd) kept between the capsule and geometry on casts.
-pub(super) const SKIN_WIDTH: f32 = 0.02;
-
 /// Seconds of stalled streaming before the post-snap hold gives up: the streamer pushes the
 /// deadline on while the world is stale or any load counter moves, so only a dead stream hits it.
 pub(crate) const SETTLE_TIMEOUT: f32 = 6.0;
-
-/// The player body's collision capsule, swept by avian's `MoveAndSlide`: origin at its centre, the
-/// player's `pos` at its feet. Every player body sweeps it, remote ones too, as the reference runs
-/// every mover through one controller; the reference sizes each from its model.
-#[derive(Resource)]
-pub(crate) struct PlayerCapsule(pub(crate) Collider);
 
 /// The run-speed fallback, the stock 7.0 until the server's speeds stream in, or the
 /// `$WOW_MOVE_SPEED` dev override (`env_override`), which replaces the server's speeds outright.
@@ -399,14 +363,6 @@ pub(crate) struct Player {
     pub(super) wedged: bool,
     /// Consecutive stalled airborne frames (see the stall ratio).
     pub(super) wedge_still: u8,
-    /// On a certified steep contact rather than a walkable floor, the reference's `0x4000000`:
-    /// riding a low edge's foot cone up, or following a surface down off a ledge. Counts as
-    /// standing, since the straight-down ground probe sees only the steep face; re-earned each
-    /// frame.
-    pub(super) steep_support: bool,
-    /// The feet height the climb in progress began at, the reference's `stepUpStartZ`
-    /// ([`super::mover::Support::step_start`]); `None` when not climbing.
-    pub(super) step_start: Option<f32>,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
