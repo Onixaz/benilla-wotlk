@@ -676,7 +676,7 @@ pub(in crate::net) fn move_spline_units(
             }
             failed = world.failed;
             if failed {
-                // The user's call: a frame whose facets could not be had holds the body.
+                // Deviation, the maintainer's call: 12340 moves the body uncollided (`0x75d3c0`).
                 body.block = before;
                 if let Some(p) = &body.path {
                     p.sync(&mut body.block);
