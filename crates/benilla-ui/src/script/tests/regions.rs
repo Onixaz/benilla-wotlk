@@ -815,16 +815,21 @@ fn the_two_region_leaves_answer_their_own_maps() {
     assert!(has(&s, "Str", "SetAlphaGradient") && !has(&s, "Tex", "SetAlphaGradient"));
 }
 
-/// `SetPortraitToTexture` is a 1.12 global, not a Texture method; stock `ContainerFrame.lua:419`
-/// and `MailFrame.lua:174` pass it a texture name.
+/// `SetPortraitToTexture` (`0x516970`) is a global (not a Texture method) that accepts either a
+/// Texture object (as `LFDFrame.lua:601` passes) or a global name resolving to a Texture (as
+/// `ContainerFrame.lua:419` and `MailFrame.lua:174` pass), raising on missing or wrong-typed
+/// targets and ignoring a missing, non-string or empty path (`0x619330`).
 #[test]
-fn set_portrait_to_texture_is_a_global_taking_a_name() {
+fn set_portrait_to_texture_takes_object_or_name_and_matches_reference_errors() {
     let s = crate::script::UiScript::new().unwrap();
     s.run(
         r#"
         PortHost = CreateFrame("Frame", "PortHost")
         Port = PortHost:CreateTexture("PortHostPortrait", "ARTWORK")
+        AnonPort = PortHost:CreateTexture(nil, "ARTWORK")
+        PortLabel = PortHost:CreateFontString("PortHostLabel", "ARTWORK")
         SetPortraitToTexture("PortHostPortrait", "Interface\\ContainerFrame\\KeyRing-Bag-Icon")
+        SetPortraitToTexture(AnonPort, "Interface\\Icons\\inv_misc_coin_02")
         "#,
     )
     .unwrap();
@@ -833,15 +838,62 @@ fn set_portrait_to_texture_is_a_global_taking_a_name() {
         "Interface\\ContainerFrame\\KeyRing-Bag-Icon"
     );
     assert_eq!(
+        s.eval::<String>("return AnonPort:GetTexture()").unwrap(),
+        "Interface\\Icons\\inv_misc_coin_02"
+    );
+    assert_eq!(
         s.eval::<String>("return type(Port.SetPortraitToTexture)")
             .unwrap(),
         "nil",
-        "1.12 has no Texture:SetPortraitToTexture — it is a global"
+        "no Texture:SetPortraitToTexture — it is a global"
     );
-    // An unknown name does not raise here; the reference raises "Couldn't find texture named".
-    s.run(r#"SetPortraitToTexture("NoSuchPortrait", "Interface\\X")"#)
-        .unwrap();
-    assert!(s.errors().is_empty());
+    // Missing, nil, or empty path is a silent no-op and preserves the existing texture (`0x619330`).
+    s.run(
+        r#"
+        SetPortraitToTexture(AnonPort)
+        SetPortraitToTexture(AnonPort, nil)
+        SetPortraitToTexture(AnonPort, "")
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<String>("return AnonPort:GetTexture()").unwrap(),
+        "Interface\\Icons\\inv_misc_coin_02"
+    );
+    // Reference error paths (`0x516970`).
+    for (call, want) in [
+        (
+            r#"SetPortraitToTexture("NoSuchPortrait", "Interface\\X")"#,
+            "SetPortraitToTexture(): Couldn't find texture named 'NoSuchPortrait'",
+        ),
+        (
+            r#"SetPortraitToTexture("PortHost", "Interface\\X")"#,
+            "SetPortraitToTexture(): Couldn't find texture named 'PortHost'",
+        ),
+        (
+            r#"SetPortraitToTexture("PortHostLabel", "Interface\\X")"#,
+            "SetPortraitToTexture(): Couldn't find texture named 'PortHostLabel'",
+        ),
+        (
+            r#"SetPortraitToTexture(nil, "Interface\\X")"#,
+            "SetPortraitToTexture(): Couldn't find texture named '(null)'",
+        ),
+        (
+            r#"SetPortraitToTexture({}, "Interface\\X")"#,
+            "SetPortraitToTexture(): Couldn't find 'this' in texture object",
+        ),
+        (
+            r#"SetPortraitToTexture(PortHost, "Interface\\X")"#,
+            "SetPortraitToTexture(): Wrong object type, expected texture",
+        ),
+        (
+            r#"SetPortraitToTexture(PortLabel, "Interface\\X")"#,
+            "SetPortraitToTexture(): Wrong object type, expected texture",
+        ),
+    ] {
+        let err = s.run(call).unwrap_err().to_string();
+        assert!(err.contains(want), "{call} -> {err} (expected {want})");
+    }
 }
 
 /// `Region:GetWidth`/`GetHeight` call the virtual size getters the rect resolver uses: a
