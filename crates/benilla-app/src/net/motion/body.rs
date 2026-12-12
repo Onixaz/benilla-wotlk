@@ -51,6 +51,8 @@ pub(crate) struct UnitBody {
     pub(crate) wrote: Option<Vec3>,
     /// An animation path's tier, its late start still to settle against the model's clip.
     pub(crate) tier_owed: Option<u8>,
+    /// The create's snap to the ground, owed until the world answers ([`snap_to_ground`]).
+    pub(crate) snap_owed: bool,
 }
 
 impl UnitBody {
@@ -89,6 +91,8 @@ impl UnitBody {
         if b.flags & KEEPS_LISTED != 0 || b.start_falling_unless_free() {
             body.listed = true;
         }
+        // `0x74017b`: the create snaps a rooted unit to the ground.
+        body.snap_owed = body.block.flags & mf::ROOT != 0;
         body
     }
 
@@ -541,6 +545,63 @@ pub(crate) fn gravity_state_changed(b: &mut MoveBlock) -> Option<bool> {
     }
 }
 
+/// How far under a rooted unit's create the ground may lie and still take it (`0x9e8d84`).
+const SNAP_REACH: f32 = 0.2;
+
+/// `0x75efe0`: a rooted unit with ground within [`SNAP_REACH`] under it is put on that ground,
+/// and its floor normal is set from the facets its box then reaches (`0x75ee60`). Whether the
+/// world answered.
+fn snap_to_ground(b: &mut MoveBlock, world: &mut dyn FacetSource) -> bool {
+    use benilla_movement::world::fill_facets_in;
+    if b.flags & mf::ROOT == 0 {
+        return true;
+    }
+    // `0x75f01d`: the query without `0x100000`.
+    let flags = benilla_movement::query::collides_with(b, &Mover::default()) & !0x0010_0000;
+    let p = b.position;
+    let low = MVec3::new(p.x, p.y, p.z - SNAP_REACH);
+    let (mut facets, mut ids) = (Vec::new(), Vec::new());
+    if !fill_facets_in(world, &Bounds::new(low, p), flags, &mut facets, &mut ids) {
+        return false;
+    }
+    let Some(z) = first_hit(&facets, p, low) else {
+        return true;
+    };
+    b.position.z = z;
+    let held = benilla_movement::gather::body_box(b, b.position);
+    if fill_facets_in(world, &held, flags, &mut facets, &mut ids) {
+        benilla_movement::ground::settle_floor_normal(b, &facets);
+    }
+    true
+}
+
+/// The height where the segment from `from` down to `to` first meets a facet, if it does.
+fn first_hit(facets: &[Facet], from: MVec3, to: MVec3) -> Option<f32> {
+    let v = |p: MVec3| Vec3::new(p.x, p.y, p.z);
+    let (a, b) = (v(from), v(to));
+    let mut best: Option<f32> = None;
+    for f in facets {
+        let n = v(f.plane.n);
+        let (da, db) = (n.dot(a) + f.plane.d, n.dot(b) + f.plane.d);
+        if da * db > 0.0 || da == db {
+            continue;
+        }
+        let t = da / (da - db);
+        let hit = a + (b - a) * t;
+        let [p0, p1, p2] = f.v.map(v);
+        let inside = [(p0, p1), (p1, p2), (p2, p0)]
+            .iter()
+            .map(|&(e0, e1)| (e1 - e0).cross(hit - e0).dot(n))
+            .fold((true, true), |(pos, neg), s| {
+                (pos && s >= 0.0, neg && s <= 0.0)
+            });
+        if (inside.0 || inside.1) && best.is_none_or(|bt| t < bt) {
+            best = Some(t);
+        }
+    }
+    best.map(|t| a.z + (b.z - a.z) * t)
+}
+
 /// The ms clock the bodies run on: real time, as the relayed players'.
 fn clock_ms(time: &Time<Real>) -> u32 {
     (time.elapsed_secs_f64() * 1000.0) as u32
@@ -624,6 +685,12 @@ pub(in crate::net) fn move_spline_units(
         }
         if body.wrote.is_some_and(|w| w != t.translation) {
             body.relocate(t.translation);
+        }
+        if body.snap_owed {
+            let b = &mut body.block;
+            b.collision_height = height.copied().unwrap_or_default().0;
+            b.collision_radius = radius.map_or(1.0 / 3.0, |r| r.0);
+            body.snap_owed = !snap_to_ground(b, &mut facets.source());
         }
         let mut out = Moved::default();
         let mut failed = false;
@@ -1092,6 +1159,25 @@ mod tests {
             "{:?}",
             body.block.position
         );
+    }
+
+    /// A rooted unit created up to 0.2 yd over the ground is put on it; higher, or unrooted, it
+    /// is not (`0x75efe0`).
+    #[test]
+    fn a_rooted_unit_snaps_to_ground_just_under_it() {
+        for (z, flags, want) in [(0.15, mf::ROOT, 0.0), (0.3, mf::ROOT, 0.3), (0.15, 0, 0.15)] {
+            let mut body = body_at(z, flags);
+            assert_eq!(body.snap_owed, flags != 0);
+            let mut world = floor;
+            assert!(snap_to_ground(&mut body.block, &mut world));
+            assert!(
+                (body.block.position.z - want).abs() < 1e-6,
+                "{z} {flags:#x}"
+            );
+        }
+        let mut body = body_at(0.15, mf::ROOT);
+        let mut none = |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
+        assert!(!snap_to_ground(&mut body.block, &mut none), "owed on");
     }
 
     /// A failed gather is seen by the watch.
