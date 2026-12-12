@@ -146,6 +146,7 @@ impl PositionsView<'_, '_> {
         me: Option<u64>,
         index: usize,
         player: impl Fn(u64) -> Option<Entity>,
+        name_waits: Option<&mut crate::names::NameWaits>,
     ) -> Option<BattlefieldPositionLive> {
         let p = *self.visible(me).get(index)?;
         let map = self.active_map();
@@ -161,9 +162,9 @@ impl PositionsView<'_, '_> {
             .as_deref()
             .zip(self.net.as_deref())
             .and_then(|(names, net)| names.full_name_record(p.guid, net));
-        if let (None, Some(names)) = (&name, self.names.as_deref()) {
+        if let (None, Some(waits)) = (&name, name_waits) {
             // The world map's callback on the record, one per ask (`0x5496c0`).
-            names.wait(
+            waits.wait(
                 crate::names::NameKey::Player(p.guid),
                 crate::names::NameWait::BattlefieldPosition,
             );
@@ -291,10 +292,12 @@ mod net {
     fn on_session_end(
         In(_): In<SessionEvent>,
         mut positions: ResMut<BattlefieldPositions>,
-        names: Res<crate::names::NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     ) {
         *positions = BattlefieldPositions::default();
-        names.cancel_waits(|w| w == crate::names::NameWait::BattlefieldPosition);
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| w == crate::names::NameWait::BattlefieldPosition);
+        }
     }
 }
 

@@ -287,12 +287,12 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut loot: ResMut<LootState>,
     mut latch: ResMut<LootLatch>,
-    names: Option<Res<crate::names::NameCache>>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
     loot.clear_session();
     latch.0 = None;
-    if let Some(names) = names {
-        names.cancel_waits(|w| w == crate::names::NameWait::MasterLoot);
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| w == crate::names::NameWait::MasterLoot);
     }
 }
 
@@ -1669,6 +1669,7 @@ mod tests {
         world.init_resource::<UiEvents>();
         world.init_resource::<crate::ui_party::GroupState>();
         world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::names::NameWaits>();
         world.init_resource::<crate::items::Items>();
         let (net, rx) = net();
         world.insert_resource(net);
@@ -1680,7 +1681,12 @@ mod tests {
         }
         let ask = |world: &mut World| {
             world
-                .run_system_once(|mut live: super::super::LootLive| live.master_candidate(0))
+                .run_system_once(
+                    |mut live: super::super::LootLive,
+                     mut waits: Option<ResMut<crate::names::NameWaits>>| {
+                        live.master_candidate(0, waits.as_deref_mut())
+                    },
+                )
                 .expect("the read runs as a one-shot system")
         };
         assert_eq!(ask(&mut world), None, "nil while the name is asked");

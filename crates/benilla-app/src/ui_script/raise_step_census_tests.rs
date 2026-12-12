@@ -52,11 +52,6 @@ const READ_AT_THEIR_STEP: &[(&str, &str, &str)] = &[
         "every state write precedes the log's VM write and the rebuild's (0x54d469 before 0x54d495)",
     ),
     (
-        "ui_companion.rs",
-        "on_creature_answer",
-        "the callback takes its pending entry before the line, and the update after it is a step (0x5427be)",
-    ),
-    (
         "ui_quest_watch.rs",
         "on_quest_poi",
         "the store's VM write is the raise; QUEST_POI_UPDATE waits for the frame's flush (0x5e7628 -> 0x614760)",

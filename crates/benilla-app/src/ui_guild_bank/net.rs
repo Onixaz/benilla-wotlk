@@ -214,6 +214,7 @@ fn on_log(
     commands: Res<NetCommands>,
     mut ui: ResMut<UiEvents>,
     mut waits: NonSendMut<RecordWaits>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
     if let SessionEvent::GuildBankLog(log) = ev {
         let mut asks = |row: &benilla_protocol::messages::GuildBankLogEntry| {
@@ -223,7 +224,7 @@ fn on_log(
         };
         apply_log(
             &mut state,
-            (&mut waits, &names),
+            (&mut waits, name_waits.as_deref_mut()),
             log,
             super::unix_now(),
             &mut asks,
@@ -237,7 +238,7 @@ fn on_log(
 /// `MSG_GUILD_BANK_LOG_QUERY`'s answer (`0x5a4800`): a count still waiting is zeroed and its callbacks cancelled (`0x5a4840`); each row's time is arrival less its age, an item row's record and every row's name asked (`0x5a49d9`, `0x5a4a2b`).
 fn apply_log(
     state: &mut GuildBankState,
-    (waits, names): (&mut RecordWaits, &NameCache),
+    (waits, mut name_waits): (&mut RecordWaits, Option<&mut crate::names::NameWaits>),
     log: GuildBankLog,
     now: u32,
     asks: &mut dyn FnMut(&benilla_protocol::messages::GuildBankLogEntry) -> (bool, bool),
@@ -247,7 +248,9 @@ fn apply_log(
     }
     if state.log_waits != 0 && state.log_tab.is_some() {
         state.log_waits = 0;
-        names.cancel_waits(|w| w == NameWait::GuildBank(Callback::Log));
+        if let Some(name_waits) = name_waits.as_deref_mut() {
+            name_waits.cancel(|w| w == NameWait::GuildBank(Callback::Log));
+        }
         waits.cancel(|w| w == RecordWait::GuildBank(Callback::Log));
     }
     state.log_tab = Some(log.tab);
@@ -261,10 +264,12 @@ fn apply_log(
         }
         if name {
             state.log_waits += 1;
-            names.wait(
-                NameKey::Player(entry.player),
-                NameWait::GuildBank(Callback::Log),
-            );
+            if let Some(name_waits) = name_waits.as_deref_mut() {
+                name_waits.wait(
+                    NameKey::Player(entry.player),
+                    NameWait::GuildBank(Callback::Log),
+                );
+            }
         }
         rows.push(LogRow {
             written_at: now.wrapping_sub(entry.age),
@@ -427,10 +432,12 @@ pub(crate) fn guild_id_changed(ui: &mut UiEvents) {
 fn on_session_end(
     In(_): In<SessionEvent>,
     mut state: NonSendMut<GuildBankState>,
-    names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
     *state = GuildBankState::default();
-    names.cancel_waits(|w| matches!(w, NameWait::GuildBank(_)));
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| matches!(w, NameWait::GuildBank(_)));
+    }
 }
 
 #[cfg(test)]
@@ -442,7 +449,7 @@ mod tests {
     fn log_rows_keep_their_write_time_and_count_their_asks() {
         let mut state = GuildBankState::default();
         let mut waits = RecordWaits::default();
-        let names = NameCache::default();
+        let mut name_waits = crate::names::NameWaits::default();
         let entry = |kind, item_id, player| GuildBankLogEntry {
             kind,
             item_id,
@@ -456,13 +463,17 @@ mod tests {
             entries: vec![entry(4, 0, 7), entry(1, 2589, 8)],
         };
         // Every record a miss: the money row asks its name, the item row its item and name.
-        apply_log(&mut state, (&mut waits, &names), log, 1_000, &mut |_| {
-            (true, true)
-        });
+        apply_log(
+            &mut state,
+            (&mut waits, Some(&mut name_waits)),
+            log,
+            1_000,
+            &mut |_| (true, true),
+        );
         assert_eq!(state.logs[0][0].written_at, 940);
         assert_eq!(state.log_waits, 3);
         assert_eq!(
-            names.waiting(),
+            name_waits.waiting(),
             [
                 (NameKey::Player(7), NameWait::GuildBank(Callback::Log)),
                 (NameKey::Player(8), NameWait::GuildBank(Callback::Log))
@@ -475,7 +486,7 @@ mod tests {
         // A new log while they wait cancels them (`0x5a4840`).
         apply_log(
             &mut state,
-            (&mut waits, &names),
+            (&mut waits, Some(&mut name_waits)),
             GuildBankLog {
                 tab: 6,
                 entries: Vec::new(),
@@ -483,7 +494,7 @@ mod tests {
             1_000,
             &mut |_| (false, false),
         );
-        assert_eq!((state.log_waits, names.waiting().len()), (0, 0));
+        assert_eq!((state.log_waits, name_waits.waiting().len()), (0, 0));
         assert!(waits.waiting().is_empty());
     }
 

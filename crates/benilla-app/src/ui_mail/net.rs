@@ -178,11 +178,11 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut mail: ResMut<MailOpen>,
     mut pending: ResMut<MailPending>,
-    names: Option<Res<crate::names::NameCache>>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
     mail.clear_session();
-    if let Some(names) = names {
-        names.cancel_waits(|w| matches!(w, crate::names::NameWait::Mail(_)));
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::Mail(_)));
     }
     *pending = MailPending::default();
 }

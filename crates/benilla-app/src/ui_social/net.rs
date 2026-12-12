@@ -83,9 +83,15 @@ pub(super) fn complaint_added_line(world: &mut World, in_call: bool) {
 
 /// A second handler on the session end, after the bridge's own teardown: the game's friend list
 /// goes with it (`0x6b51b0`).
-fn on_session_end(In(_): In<SessionEvent>, mut social: ResMut<SocialState>, names: Res<NameCache>) {
+fn on_session_end(
+    In(_): In<SessionEvent>,
+    mut social: ResMut<SocialState>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+) {
     social.clear_session();
-    names.cancel_waits(|w| matches!(w, crate::names::NameWait::Social(_)));
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::Social(_)));
+    }
 }
 
 /// The VM's string for `key` (`0x819d40`), `""` with none.
@@ -113,16 +119,20 @@ fn named_line(key: &'static str, name: &str) -> UiError {
 /// The name record's lookup with a callback (`0x67d770`): the cached full name, else the callback
 /// linked and the name asked.
 fn lookup(world: &mut World, guid: u64, wait: NameWait) -> Option<String> {
-    let names = world.get_resource::<NameCache>()?;
-    let name = match world.get_resource::<NetCommands>() {
-        Some(commands) => names.full_name_record(guid, commands),
-        None => names.peek_full_name(guid),
+    let name = {
+        let names = world.get_resource::<NameCache>()?;
+        match world.get_resource::<NetCommands>() {
+            Some(commands) => names.full_name_record(guid, commands),
+            None => names.peek_full_name(guid),
+        }
     };
     if name.is_none() {
-        names.wait(
-            crate::names::NameKey::Player(guid),
-            crate::names::NameWait::Social(wait),
-        );
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+            waits.wait(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::Social(wait),
+            );
+        }
     }
     name
 }

@@ -42,10 +42,10 @@ fn on_session_end(
     mut petition: ResMut<PetitionState>,
     mut registrar: ResMut<GuildRegistrarState>,
     mut vendor: ResMut<PetitionVendorState>,
-    names: Option<Res<crate::names::NameCache>>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
-    if let Some(names) = names {
-        cancel_name_waits(&names);
+    if let Some(waits) = name_waits.as_deref_mut() {
+        cancel_name_waits(waits);
     }
     petition.petition = None;
     petition.signed = false;
@@ -186,19 +186,25 @@ fn on_show_signatures(In(ev): In<SessionEvent>, world: &mut World) {
 
 /// The signer list's store (`0x5cf650`): the signers stored, each name not cached asked with the window's callback; with none pending and a record held, `PETITION_SHOW`.
 fn set_signatures(world: &mut World, signers: Vec<u64>, commands: &NetCommands) {
+    let mut missed = Vec::new();
     world.resource_scope(|w, mut p: Mut<PetitionState>| {
         p.clear_signatures();
         if let Some(names) = w.get_resource::<crate::names::NameCache>() {
-            cancel_name_waits(names);
             for &g in &signers {
                 if names.resolve(g, commands).is_none() {
                     p.pending.push(g);
-                    wait_name(names, g);
+                    missed.push(g);
                 }
             }
         }
         p.signers = signers;
     });
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        cancel_name_waits(&mut waits);
+        for g in missed {
+            wait_name(&mut waits, g);
+        }
+    }
     let show = world
         .get_resource::<PetitionState>()
         .is_some_and(|p| p.pending.is_empty() && p.held);
@@ -208,16 +214,16 @@ fn set_signatures(world: &mut World, signers: Vec<u64>, commands: &NetCommands) 
 }
 
 /// The window's callback on a signer's record (`0x5cebf0`), linked at the tail of its list.
-fn wait_name(names: &crate::names::NameCache, guid: u64) {
-    names.wait(
+fn wait_name(waits: &mut crate::names::NameWaits, guid: u64) {
+    waits.wait(
         crate::names::NameKey::Player(guid),
         crate::names::NameWait::Petition,
     );
 }
 
 /// The signer list's clear cancels the window's name callbacks (`0x5cec60`).
-pub(super) fn cancel_name_waits(names: &crate::names::NameCache) {
-    names.cancel_waits(|w| w == crate::names::NameWait::Petition);
+pub(super) fn cancel_name_waits(waits: &mut crate::names::NameWaits) {
+    waits.cancel(|w| w == crate::names::NameWait::Petition);
 }
 
 /// The window's callback at its turn on a signer's record, named or denied (`0x5cebf0`): the last
@@ -349,6 +355,7 @@ fn on_sign_results(In(ev): In<SessionEvent>, world: &mut World) {
         let Some(commands) = commands(world) else {
             return;
         };
+        let mut missed = false;
         world.resource_scope(|w, mut p: Mut<PetitionState>| {
             if p.signers.contains(&results.player) {
                 return;
@@ -360,15 +367,18 @@ fn on_sign_results(In(ev): In<SessionEvent>, world: &mut World) {
                 Some(name) => steps.push(step(lines::signed_by_other(&name))),
                 None => {
                     p.pending.push(results.player);
-                    if let Some(names) = names {
-                        wait_name(names, results.player);
-                    }
+                    missed = names.is_some();
                 }
             }
             if p.pending.is_empty() && p.held {
                 steps.push(PetitionStep::Fire("PETITION_SHOW"));
             }
         });
+        if missed {
+            if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+                wait_name(&mut waits, results.player);
+            }
+        }
     } else {
         if let Some(line) = lines::my_sign_line(results.result) {
             steps.push(step(line));

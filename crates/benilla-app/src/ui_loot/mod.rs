@@ -1125,17 +1125,23 @@ impl LootLive<'_, '_> {
 
     /// The candidate at 0-based `index` named off the name cache; a miss asks the name and leaves
     /// the list's callback (`0x58899d`).
-    pub(crate) fn master_candidate(&mut self, index: u32) -> Option<String> {
+    pub(crate) fn master_candidate(
+        &mut self,
+        index: u32,
+        name_waits: Option<&mut crate::names::NameWaits>,
+    ) -> Option<String> {
         let guid = self.loot.master_candidate(index + 1)?;
         if let Some(name) = self.names.peek(guid).filter(|n| !n.is_empty()) {
             return Some(name.to_string());
         }
         let _ = self.names.resolve(guid, &self.commands);
         // The list's callback on the record, one per miss (`0x588981`).
-        self.names.wait(
-            crate::names::NameKey::Player(guid),
-            crate::names::NameWait::MasterLoot,
-        );
+        if let Some(waits) = name_waits {
+            waits.wait(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::MasterLoot,
+            );
+        }
         None
     }
 }

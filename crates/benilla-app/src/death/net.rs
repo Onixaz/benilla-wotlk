@@ -160,6 +160,7 @@ fn on_resurrect_request(
     mut globals: ResMut<DeathGlobals>,
     mut ui: ResMut<UiEvents>,
     names: Res<crate::names::NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     net: Res<NetCommands>,
 ) {
     if let SessionEvent::ResurrectRequest {
@@ -175,10 +176,12 @@ fn on_resurrect_request(
         let offerer = names.resolve(caster, &net).map(str::to_owned);
         // A miss links the offer's callback on the caster's record (`0x6dbc60`).
         if offerer.is_none() {
-            names.wait_once(
-                crate::names::NameKey::Player(caster),
-                crate::names::NameWait::Resurrect,
-            );
+            if let Some(waits) = name_waits.as_deref_mut() {
+                waits.wait_once(
+                    crate::names::NameKey::Player(caster),
+                    crate::names::NameWait::Resurrect,
+                );
+            }
         }
         let ask = if unnamed {
             offerer.clone()
@@ -605,6 +608,7 @@ mod tests {
         w.init_resource::<DeathGlobals>();
         w.init_resource::<UiEvents>();
         w.init_resource::<crate::names::NameCache>();
+        w.init_resource::<crate::names::NameWaits>();
         w.init_resource::<Time<Real>>();
         w.spawn((
             SelfPlayer,

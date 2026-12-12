@@ -437,6 +437,7 @@ pub(crate) struct PartyDrain<'w, 's> {
     group: ResMut<'w, GroupState>,
     selection: Res<'w, Selection>,
     names: Res<'w, NameCache>,
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
     /// The active player's guid, kept through a worldport (`0x6d9002`).
     active: Option<Res<'w, crate::net::SelfGuid>>,
     self_q: Query<'w, 's, &'static Guid, With<SelfPlayer>>,
@@ -558,6 +559,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
         mut group,
         selection,
         names,
+        mut name_waits,
         active,
         self_q,
         commands,
@@ -585,7 +587,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                 &mut signals,
                 &req,
                 self_guid,
-                (self_name.as_deref(), &names),
+                (self_name.as_deref(), name_waits.as_deref_mut()),
                 selection.guid,
             )
         {
@@ -878,7 +880,7 @@ fn test_apply_local(
     signals: &mut Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
     req: &PartyRequest,
     self_guid: Option<u64>,
-    (self_name, names): (Option<&str>, &NameCache),
+    (self_name, name_waits): (Option<&str>, Option<&mut crate::names::NameWaits>),
     target_guid: Option<u64>,
 ) -> bool {
     let was_raid = group.group_type == GROUPTYPE_RAID;
@@ -894,10 +896,12 @@ fn test_apply_local(
             // (`0x57486b`); it waits on the name as the packet's does (`0x574edb`).
             let name = self_name.map(str::to_string);
             if name.is_none() && initiator != 0 {
-                names.wait(
-                    crate::names::NameKey::Player(initiator),
-                    crate::names::NameWait::Party(super::NameWait::ReadyCheck),
-                );
+                if let Some(waits) = name_waits {
+                    waits.wait(
+                        crate::names::NameKey::Player(initiator),
+                        crate::names::NameWait::Party(super::NameWait::ReadyCheck),
+                    );
+                }
             }
             ui.write(move |s| {
                 s.ready_check_armed(initiator);

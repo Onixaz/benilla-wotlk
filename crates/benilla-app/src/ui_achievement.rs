@@ -270,12 +270,17 @@ impl AchievementLive<'_> {
     }
 
     /// The tooltip's callback linked once on `guid`'s record (`0x67d84a`-`0x67d876`); whether a
-    /// name cache took it.
-    pub(crate) fn wait_name(&self, guid: u64, tooltip: benilla_ui::widget::FrameHandle) -> bool {
-        let Some(names) = self.names.as_ref() else {
+    /// name wait list took it.
+    pub(crate) fn wait_name(
+        &self,
+        guid: u64,
+        tooltip: benilla_ui::widget::FrameHandle,
+        waits: Option<&mut crate::names::NameWaits>,
+    ) -> bool {
+        let Some(waits) = waits else {
             return false;
         };
-        names.wait_once(
+        waits.wait_once(
             crate::names::NameKey::Player(guid),
             crate::names::NameWait::Achievement(tooltip),
         );

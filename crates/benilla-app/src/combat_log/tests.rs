@@ -103,6 +103,7 @@ fn rig() -> App {
         .init_resource::<crate::ui_party::GroupState>()
         .init_resource::<Reputations>()
         .init_resource::<crate::names::NameCache>()
+        .init_resource::<crate::names::NameWaits>()
         .insert_resource(NetCommands(tx))
         .insert_resource(spells())
         .init_resource::<super::CombatLog>()

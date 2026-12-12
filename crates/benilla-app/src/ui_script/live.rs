@@ -59,6 +59,8 @@ pub(crate) struct LiveView<'w, 's> {
     limits: Option<Res<'w, crate::ui_trade::ItemLimitCategories>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
+    /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
     /// The main-thread state a verb writes inside its call.
     pub(crate) lent: MainState<'w>,
     /// The cursor's mode cell (`[0xc26de8]`), which the cursor verbs write in their call.
@@ -701,8 +703,13 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn refer_a_friend_name(&mut self, code: u8, guid: u64) -> Option<String> {
-        self.notices
-            .refusal_name(code, guid, self.names.as_deref(), self.net.as_deref())
+        self.notices.refusal_name(
+            code,
+            guid,
+            self.names.as_deref(),
+            self.name_waits.as_deref_mut(),
+            self.net.as_deref(),
+        )
     }
 
     fn report_pvp_afk_send(&mut self, guid: u64) {
@@ -1058,10 +1065,15 @@ impl LiveState for LiveView<'_, '_> {
             quest_rows,
             lent,
             record_waits,
+            name_waits,
             ..
         } = self;
         let MainState { asks, expiries, .. } = lent;
-        let lists = (asks.as_deref_mut(), record_waits.as_deref_mut());
+        let lists = (
+            asks.as_deref_mut(),
+            record_waits.as_deref_mut(),
+            name_waits.as_deref_mut(),
+        );
         quest_rows.row(quest_id, slot, get, expiries.as_deref(), lists)
     }
 
@@ -1074,9 +1086,14 @@ impl LiveState for LiveView<'_, '_> {
             quest_rows,
             lent,
             record_waits,
+            name_waits,
             ..
         } = self;
-        let lists = (lent.asks.as_deref_mut(), record_waits.as_deref_mut());
+        let lists = (
+            lent.asks.as_deref_mut(),
+            record_waits.as_deref_mut(),
+            name_waits.as_deref_mut(),
+        );
         quest_rows.detail(quest_id, slot, lists)
     }
 
@@ -1283,11 +1300,17 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn battlefield_position(
-        &self,
+        &mut self,
         index: usize,
     ) -> Option<benilla_ui::script::BattlefieldPositionLive> {
-        self.positions
-            .position(self.active_player(), index, |g| self.player_entity(g))
+        let me = self.active_player();
+        let name_waits = self.name_waits.as_deref_mut();
+        self.positions.position(
+            me,
+            index,
+            |g| self.index.as_deref().and_then(|i| i.0.get(&g).copied()),
+            name_waits,
+        )
     }
 
     fn battlefield_flag_count(&self) -> usize {
@@ -1430,7 +1453,8 @@ impl LiveState for LiveView<'_, '_> {
         callback: Option<benilla_ui::script::StableCallback>,
     ) -> Option<benilla_ui::script::StableFamily> {
         let me = self.active_player().unwrap_or(0);
-        self.stable.family(entry, callback, me)
+        let waits = self.name_waits.as_deref_mut();
+        self.stable.family(entry, callback, me, waits)
     }
 
     /// The pet list's head held as a unit with a pet number and a hunter creator held as a player (`0x71b630`), and its creature record cached (`0x5a1602`).
@@ -2275,8 +2299,13 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn ask_player_info(&mut self, guid: u64) {
-        let (names, commands) = (self.names.as_deref(), self.commands.as_deref());
-        self.player_state.ask_player_info(guid, names, commands);
+        let (names, waits, commands) = (
+            self.names.as_deref(),
+            self.name_waits.as_deref_mut(),
+            self.commands.as_deref(),
+        );
+        self.player_state
+            .ask_player_info(guid, names, waits, commands);
     }
     fn action_word(&self, slot: u32) -> Option<u32> {
         self.slot_word(slot)
@@ -2913,7 +2942,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn master_loot_candidate(&mut self, index: u32) -> Option<Option<String>> {
-        Some(self.loot.as_mut()?.master_candidate(index))
+        let waits = self.name_waits.as_deref_mut();
+        Some(self.loot.as_mut()?.master_candidate(index, waits))
     }
 
     fn achievement_db(&self) -> Option<std::sync::Arc<benilla_ui::script::AchievementDb>> {
@@ -2945,7 +2975,23 @@ impl LiveState for LiveView<'_, '_> {
         guid: u64,
         tooltip: benilla_ui::widget::FrameHandle,
     ) -> bool {
-        self.achievements.wait_name(guid, tooltip)
+        self.achievements
+            .wait_name(guid, tooltip, self.name_waits.as_deref_mut())
+    }
+
+    fn wait_quest_creature(
+        &mut self,
+        entry: u32,
+        tooltip: benilla_ui::widget::FrameHandle,
+    ) -> bool {
+        let Some(waits) = self.name_waits.as_deref_mut() else {
+            return false;
+        };
+        waits.wait(
+            crate::names::NameKey::Creature(entry),
+            crate::names::NameWait::QuestTooltip(tooltip),
+        );
+        true
     }
 
     fn query_inspect_achievements(&mut self, guid: u64) {
@@ -3195,7 +3241,10 @@ impl LiveState for LiveView<'_, '_> {
 
     fn cancel_combat_log_waits(&mut self, gone: &[u64]) {
         if let Some(log) = self.combat_log.as_deref_mut() {
-            let waits = (self.record_waits.as_deref_mut(), self.names.as_deref());
+            let waits = (
+                self.record_waits.as_deref_mut(),
+                self.name_waits.as_deref_mut(),
+            );
             let _ = crate::combat_log::cancel_waits(log, waits, gone);
         }
     }
@@ -3251,11 +3300,12 @@ impl LiveState for LiveView<'_, '_> {
         military: bool,
     ) -> Option<Option<benilla_ui::script::MailInboxRow>> {
         let waits = self.record_waits.as_deref_mut();
+        let name_waits = self.name_waits.as_deref_mut();
         let social = self.social.state();
         Some(
             self.mail
                 .as_mut()?
-                .row(index, read, text, military, waits, social),
+                .row(index, read, text, military, waits, name_waits, social),
         )
     }
 
@@ -3312,7 +3362,8 @@ impl LiveState for LiveView<'_, '_> {
         index: usize,
         info: bool,
     ) -> Option<Option<benilla_ui::script::AuctionItemRow>> {
-        Some(self.auction.as_mut()?.row(list, index, info))
+        let waits = self.name_waits.as_deref_mut();
+        Some(self.auction.as_mut()?.row(list, index, info, waits))
     }
 
     fn auction_find(&self, list: usize, auction_id: u32) -> Option<Option<usize>> {
@@ -3389,7 +3440,8 @@ impl LiveState for LiveView<'_, '_> {
         &mut self,
         text: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Vec<Option<String>>> {
-        Some(self.mail.as_mut()?.latest_senders(text))
+        let waits = self.name_waits.as_deref_mut();
+        Some(self.mail.as_mut()?.latest_senders(text, waits))
     }
 
     fn mail_stationeries(
@@ -3569,7 +3621,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn item_text_creator(&mut self) -> Option<String> {
-        self.item_text.creator()
+        self.item_text.creator(self.name_waits.as_deref_mut())
     }
 
     fn item_text_turn(&mut self, next: bool) -> bool {

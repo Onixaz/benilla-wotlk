@@ -40,8 +40,8 @@ pub struct QuestTooltipRead {
 }
 
 impl super::UiScript {
-    /// Tooltip `h`'s callback on a found item record (`0x61de20`): it builds again for the quest it shows now, if any (`0x61de2d`).
-    pub(crate) fn quest_tooltip_callback(&mut self, h: FrameHandle) {
+    /// Tooltip `h`'s callback on a found item or creature record (`0x61de20`): it builds again for the quest it shows now, if any (`0x61de2d`).
+    pub fn quest_tooltip_callback(&mut self, h: FrameHandle) {
         let quest_id = {
             let mut model = self.model_mut();
             model.quest_tooltip_waits.remove(&h);
@@ -108,18 +108,28 @@ pub(super) fn set_quest(lua: &Lua, this: &Table, quest_id: u32) -> mlua::Result<
             view: None,
             waits: vec![QuestRecord::Quest(quest_id)],
         });
-        // An item record's ask leaves the tooltip's callback on the item cache's list, one per build (`0x622984`).
-        for w in &waits {
-            if let QuestRecord::Item(item) = *w {
-                super::item_stats::wait_item_record(
-                    &mut model,
-                    item,
-                    super::ItemRecordWait::QuestTooltip(h),
-                );
+        // An item or creature record's ask leaves the tooltip's callback on that cache's list (`0x622984`, `0x622a62`).
+        let mut kept_waits = Vec::new();
+        for w in waits {
+            match w {
+                QuestRecord::Item(item) => {
+                    super::item_stats::wait_item_record(
+                        &mut model,
+                        item,
+                        super::ItemRecordWait::QuestTooltip(h),
+                    );
+                    kept_waits.push(w);
+                }
+                QuestRecord::Creature(entry) => {
+                    if !super::write_live(|l| l.wait_quest_creature(entry, h)).unwrap_or(false) {
+                        kept_waits.push(w);
+                    }
+                }
+                other => kept_waits.push(other),
             }
         }
-        if !waits.is_empty() {
-            model.quest_tooltip_waits.insert(h, waits);
+        if !kept_waits.is_empty() {
+            model.quest_tooltip_waits.insert(h, kept_waits);
         }
         let active = super::quest_log::quest_row_of(&model, quest_id).is_some();
         (view, active)

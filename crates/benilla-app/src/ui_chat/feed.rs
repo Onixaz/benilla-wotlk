@@ -302,11 +302,11 @@ impl ChatLog {
     }
 
     /// Drop every held line on disconnect, and this module's callbacks on the name records.
-    pub(crate) fn clear_session(&mut self, names: Option<&NameCache>) {
+    pub(crate) fn clear_session(&mut self, waits: Option<&mut crate::names::NameWaits>) {
         self.pending.clear();
         self.emotes.clear();
-        if let Some(names) = names {
-            names.cancel_waits(|w| matches!(w, crate::names::NameWait::Chat(_)));
+        if let Some(waits) = waits {
+            waits.cancel(|w| matches!(w, crate::names::NameWait::Chat(_)));
         }
     }
 
@@ -2005,35 +2005,40 @@ fn queue_composed(world: &mut World, line: ChatLine) {
 /// Link `wait` on `key`'s record, as a lookup that misses does (`0x67d880`): at the list's tail,
 /// after every module's before it. A second chat callback on the same record is not kept: the
 /// first already adds every line naming it, so the second finds none.
-fn register(names: &NameCache, key: NameKey, wait: NameWait) {
+fn register(waits: &mut crate::names::NameWaits, key: NameKey, wait: NameWait) {
     let wait_on = crate::names::NameWait::Chat(wait);
     if wait == NameWait::Chat {
-        names.wait_once(key, wait_on);
+        waits.wait_once(key, wait_on);
     } else {
-        names.wait(key, wait_on);
+        waits.wait(key, wait_on);
     }
 }
 
 /// Register the roster's callback on `guid`'s record after its lookup missed (`0x67d880`).
 pub(crate) fn register_roster_wait(world: &mut World, guid: u64) {
-    if let Some(names) = world.get_resource::<NameCache>() {
-        register(names, NameKey::Player(guid), NameWait::Roster);
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        register(&mut waits, NameKey::Player(guid), NameWait::Roster);
     }
 }
 
 /// Ask `guid`'s name record with `wait` as its callback (`0x67d770`): the cached name, else
 /// `None` with the callback registered on the record, a missing record asked for.
 fn ask_with(world: &mut World, guid: u64, wait: NameWait) -> Option<String> {
-    let (Some(names), Some(commands)) = (
-        world.get_resource::<NameCache>(),
-        world.get_resource::<NetCommands>(),
-    ) else {
-        return None;
+    let name = {
+        let (Some(names), Some(commands)) = (
+            world.get_resource::<NameCache>(),
+            world.get_resource::<NetCommands>(),
+        ) else {
+            return None;
+        };
+        names.chat_record(guid, commands).map(str::to_string)
     };
-    let name = names.chat_record(guid, commands).map(str::to_string);
     if name.is_none() {
-        if let Some(key @ (NameKey::Player(_) | NameKey::Pet(_))) = NameKey::of(guid, None) {
-            register(names, key, wait);
+        if let (Some(key @ (NameKey::Player(_) | NameKey::Pet(_))), Some(mut waits)) = (
+            NameKey::of(guid, None),
+            world.get_resource_mut::<crate::names::NameWaits>(),
+        ) {
+            register(&mut waits, key, wait);
         }
     }
     name
@@ -2268,18 +2273,21 @@ pub(crate) fn enter_world(world: &mut World) {
 
 /// Register the chat callback on each player or pet record `line` names that is not cached.
 fn wait_on_missing(world: &mut World, line: &ChatLine) {
-    let Some(names) = world.get_resource::<NameCache>() else {
-        return;
+    let missing: Vec<NameKey> = {
+        let Some(names) = world.get_resource::<NameCache>() else {
+            return;
+        };
+        line.player_guids()
+            .into_iter()
+            .filter(|&g| g != 0 && (names.peek(g).is_none() || names.chat_denied(g)))
+            .filter_map(|g| NameKey::of(g, None))
+            .filter(|key| matches!(key, NameKey::Player(_) | NameKey::Pet(_)))
+            .collect()
     };
-    let missing: Vec<NameKey> = line
-        .player_guids()
-        .into_iter()
-        .filter(|&g| g != 0 && (names.peek(g).is_none() || names.chat_denied(g)))
-        .filter_map(|g| NameKey::of(g, None))
-        .filter(|key| matches!(key, NameKey::Player(_) | NameKey::Pet(_)))
-        .collect();
-    for key in missing {
-        register(names, key, NameWait::Chat);
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        for key in missing {
+            register(&mut waits, key, NameWait::Chat);
+        }
     }
 }
 
@@ -2330,9 +2338,11 @@ pub(crate) fn drain_for_test(world: &mut World) {
 #[cfg(test)]
 pub(crate) fn land_cached(world: &mut World) {
     let mut keys: Vec<NameKey> = Vec::new();
-    for (key, _) in world.resource::<NameCache>().waiting() {
-        if !keys.contains(&key) {
-            keys.push(key);
+    if let Some(waits) = world.get_resource::<crate::names::NameWaits>() {
+        for &(key, _) in waits.waiting() {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
         }
     }
     for key in keys {
@@ -2363,6 +2373,7 @@ pub(crate) fn insert_add_resources(
     world.init_resource::<ChatWindows>();
     world.init_resource::<ChannelState>();
     world.init_resource::<NameCache>();
+    world.init_resource::<crate::names::NameWaits>();
     world.init_resource::<crate::chat_bubble::BubbleQueue>();
     world.init_resource::<crate::chat_bubble::BubbleConfig>();
     world.init_resource::<crate::creature_anim::GestureQueue>();

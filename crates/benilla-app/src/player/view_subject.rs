@@ -22,7 +22,10 @@ pub(crate) struct ViewSubject {
 }
 
 /// A vehicle seat's camera focus (`0x759200`), which the camera orbits while no far sight does:
-/// the vehicle, or our body, at the seat's camera offset.
+/// the vehicle, or our body, at the seat's camera offset. While an enter or exit motion runs
+/// (`state` in `1, 2, 4, 5`), holding `ViewSubject::remote` also holds mover input, matching
+/// 12340's control precondition (`0x5fa060` -> `0x74ba40`, `0x74ba50`-`0x74ba6c` rejecting
+/// `state != 0 && state != 3`).
 #[derive(Resource, Default)]
 pub(crate) struct VehicleFocus(pub(crate) Option<RemoteView>);
 

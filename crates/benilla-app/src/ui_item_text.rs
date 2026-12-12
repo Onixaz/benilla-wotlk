@@ -299,8 +299,8 @@ mod net {
         if let Some(mut text) = world.get_resource_mut::<ItemText>() {
             text.waits.clear();
         }
-        if let Some(names) = world.get_resource::<crate::names::NameCache>() {
-            names.cancel_waits(|w| matches!(w, crate::names::NameWait::ItemText(_)));
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+            waits.cancel(|w| matches!(w, crate::names::NameWait::ItemText(_)));
         }
     }
 }
@@ -807,7 +807,10 @@ impl ItemTextLive<'_, '_> {
     }
 
     /// `ItemTextGetCreator` (`0x58a480`): the held item's creator name, a miss asked with the reader's callback on it.
-    pub(crate) fn creator(&mut self) -> Option<String> {
+    pub(crate) fn creator(
+        &mut self,
+        name_waits: Option<&mut crate::names::NameWaits>,
+    ) -> Option<String> {
         let item = self.text.as_ref()?.guid;
         if !self.ctx.is_item(item) {
             return None;
@@ -820,8 +823,8 @@ impl ItemTextLive<'_, '_> {
             .resolve(creator, self.ctx.commands.as_deref()?)
             .map(str::to_string);
         if name.is_none() {
-            if let Some(names) = self.ctx.names.as_deref() {
-                names.wait_once(
+            if let Some(waits) = name_waits {
+                waits.wait_once(
                     crate::names::NameKey::Player(creator),
                     crate::names::NameWait::ItemText(item),
                 );

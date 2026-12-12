@@ -316,18 +316,24 @@ fn on_lfg(In(ev): In<SessionEvent>, world: &mut World) {
         .map_or(0.0, |s| s.now());
     // The list's players asked for their names, each answer the list's callback (`0x5528a0`).
     if let LfgPacket::UpdateList(list) = &packet {
-        if let (Some(names), Some(net)) = (
-            world.get_resource::<NameCache>(),
-            world.get_resource::<NetCommands>(),
-        ) {
-            for guid in list.players.iter().map(|p| p.guid) {
+        let missed: Vec<u64> = world
+            .get_resource::<NameCache>()
+            .zip(world.get_resource::<NetCommands>())
+            .map(|(names, net)| {
+                list.players
+                    .iter()
+                    .map(|p| p.guid)
+                    .filter(|&guid| names.resolve(guid, net).is_none())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+            for guid in missed {
                 // The list's callback joins the record's list once; it counts every seat the list waits on for the guid.
-                if names.resolve(guid, net).is_none() {
-                    names.wait_once(
-                        crate::names::NameKey::Player(guid),
-                        crate::names::NameWait::Lfg,
-                    );
-                }
+                waits.wait_once(
+                    crate::names::NameKey::Player(guid),
+                    crate::names::NameWait::Lfg,
+                );
             }
         }
     }

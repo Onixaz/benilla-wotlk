@@ -166,28 +166,21 @@ mod net {
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;
         app.net_handler(K::QuestTemplate, on_template)
-            .net_handler(K::CreatureName, on_record)
             .net_handler(K::GameObjectInfo, on_record)
             .net_handler(K::ServerUnixTime, on_server_time)
             .net_handler(K::Disconnected, on_session_end);
     }
 
-    /// A creature or GameObject record a quest verb asked for landed: `QUEST_LOG_UPDATE` waits as a unique signal (`0x5de9fa`, `0x5dea2a`); an item record's runs on the item cache's list.
+    /// A GameObject record a quest verb asked for landed: `QUEST_LOG_UPDATE` waits as a unique signal (`0x5dea2a`); item and creature records' run on their caches' lists.
     fn on_record(
         In(ev): In<SessionEvent>,
         mut asks: NonSendMut<QuestAsks>,
         mut signals: NonSendMut<UniqueSignals>,
     ) {
-        let ask = match ev {
-            SessionEvent::CreatureName {
-                entry,
-                name: Some(_),
-                ..
-            } => QuestAsk::Creature(entry),
-            SessionEvent::GameObjectInfo { entry, .. } => QuestAsk::GameObject(entry),
-            _ => return,
+        let SessionEvent::GameObjectInfo { entry, .. } = ev else {
+            return;
         };
-        if asks.landed(ask) {
+        if asks.landed(QuestAsk::GameObject(entry)) {
             signals.unique_signal("QUEST_LOG_UPDATE");
         }
     }
@@ -244,6 +237,7 @@ mod net {
         In(_): In<SessionEvent>,
         mut quest_log: ResMut<QuestLog>,
         mut marks: ResMut<QuestLogMarks>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
         (mut expiries, mut asks, mut rebuild): (
             NonSendMut<QuestExpiries>,
             NonSendMut<QuestAsks>,
@@ -254,6 +248,9 @@ mod net {
         marks.clear_session();
         expiries.clear();
         asks.clear();
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| w == crate::names::NameWait::QuestLog);
+        }
         // The next game UI's start disarms the re-ask (`0x5e71ee`) with the rest of the rebuild's marks.
         rebuild.clear();
     }
@@ -266,6 +263,18 @@ mod net {
 }
 
 pub(crate) struct UiQuestLogPlugin;
+
+/// A creature record a quest verb asked for landed (`0x5de9fa`): `QUEST_LOG_UPDATE` waits as a unique signal.
+pub(crate) fn creature_record_landed(world: &mut World, found: bool) {
+    if !found {
+        return;
+    }
+    if let Some(mut signals) =
+        world.get_non_send_resource_mut::<crate::ui_script::live::UniqueSignals>()
+    {
+        signals.unique_signal("QUEST_LOG_UPDATE");
+    }
+}
 
 impl Plugin for UiQuestLogPlugin {
     fn build(&self, app: &mut App) {
@@ -1521,6 +1530,7 @@ mod tests {
         app.insert_resource(NetCommands(tx));
         app.init_resource::<crate::net::GuidIndex>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<Items>()
             .init_resource::<crate::world_state::WorldStates>()
             .init_resource::<crate::ui_chat::ChatLog>()
@@ -1914,6 +1924,7 @@ mod tests {
         app.insert_resource(NetCommands(tx));
         app.init_resource::<crate::net::GuidIndex>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<Items>()
             .init_resource::<crate::world_state::WorldStates>()
             .init_resource::<crate::ui_chat::ChatLog>()

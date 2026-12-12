@@ -188,11 +188,13 @@ mod net {
         In(_): In<SessionEvent>,
         mut board: ResMut<BattlefieldScoreboard>,
         mut clock: ResMut<ScoreRequestClock>,
-        names: Res<NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     ) {
         *board = BattlefieldScoreboard::default();
         clock.0 = None;
-        names.cancel_waits(|w| w == crate::names::NameWait::BattlefieldScore);
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| w == crate::names::NameWait::BattlefieldScore);
+        }
     }
 
     /// `MSG_PVP_LOG_DATA` (`0x54d280`): the log written, uncached names asked (`0x54d469`), then the rebuild with none pending (`0x54d495`).
@@ -200,6 +202,7 @@ mod net {
         In(ev): In<SessionEvent>,
         mut board: ResMut<BattlefieldScoreboard>,
         mut names: ResMut<NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
         commands: Res<NetCommands>,
         mut ui: ResMut<UiEvents>,
     ) {
@@ -207,7 +210,9 @@ mod net {
             return;
         };
         board.pending.clear();
-        names.cancel_waits(|w| w == crate::names::NameWait::BattlefieldScore);
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| w == crate::names::NameWait::BattlefieldScore);
+        }
         board.ended = data.ended;
         for row in &data.rows {
             if names.answered_unknown(row.guid) {
@@ -216,10 +221,12 @@ mod net {
             if names.resolve(row.guid, &commands).is_none() {
                 // The board's callback on the record, once per pending name (`0x54ca30`).
                 if board.pending.insert(row.guid) {
-                    names.wait(
-                        crate::names::NameKey::Player(row.guid),
-                        crate::names::NameWait::BattlefieldScore,
-                    );
+                    if let Some(waits) = name_waits.as_deref_mut() {
+                        waits.wait(
+                            crate::names::NameKey::Player(row.guid),
+                            crate::names::NameWait::BattlefieldScore,
+                        );
+                    }
                 }
             }
         }
@@ -367,6 +374,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(NetCommands(tx))
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<BattlefieldScoreboard>()
             .init_resource::<ScoreRequestClock>();
         crate::names::net::register(&mut app);

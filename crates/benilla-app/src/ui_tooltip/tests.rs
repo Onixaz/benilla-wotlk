@@ -939,6 +939,7 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<Hovered>()
         .init_resource::<HoveredObject>()
         .init_resource::<NameCache>()
+        .init_resource::<crate::names::NameWaits>()
         .init_resource::<crate::net::Reputations>()
         .init_resource::<crate::net::GuidIndex>()
         .init_resource::<crate::go_templates::GameObjectTemplates>()
@@ -1770,7 +1771,12 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
     hover(&mut app, on_corpse, HoveredObject::default());
     hover(&mut app, on_corpse, HoveredObject::default());
     assert_eq!(plates(&mut app), (Some(1), Some(0), Some(0)), "set once");
-    let corpse_waits = |app: &App| app.world().resource::<NameCache>().waiting();
+    let corpse_waits = |app: &App| {
+        app.world()
+            .resource::<crate::names::NameWaits>()
+            .waiting()
+            .to_vec()
+    };
     let one_ask = [(
         crate::names::NameKey::Player(OWNER),
         crate::names::NameWait::Corpse,

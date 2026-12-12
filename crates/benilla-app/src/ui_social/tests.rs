@@ -11,6 +11,7 @@ fn world() -> World {
     let mut world = World::new();
     world.init_resource::<SocialState>();
     world.init_resource::<NameCache>();
+    world.init_resource::<crate::names::NameWaits>();
     world
 }
 

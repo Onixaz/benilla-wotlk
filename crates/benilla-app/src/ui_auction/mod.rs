@@ -464,7 +464,13 @@ impl AuctionLive<'_, '_> {
 
     /// Row `index` (0-based) of `list` resolved now; `info` is `GetAuctionItemInfo`'s read, whose
     /// name misses leave the list's callback once (`0x59d8dd`, `0x59d946`).
-    pub(crate) fn row(&mut self, list: usize, index: usize, info: bool) -> Option<AuctionItemRow> {
+    pub(crate) fn row(
+        &mut self,
+        list: usize,
+        index: usize,
+        info: bool,
+        name_waits: Option<&mut crate::names::NameWaits>,
+    ) -> Option<AuctionItemRow> {
         let entry = self.auction.lists[list].entries.get(index)?;
         let row = self.look.resolve(list, entry);
         if info && row.name.is_some() {
@@ -477,12 +483,14 @@ impl AuctionLive<'_, '_> {
             if owned && bidder != 0 && row.high_bidder == AuctionHighBidder::Nil {
                 misses.push(bidder);
             }
-            for guid in misses {
-                // The list's callback, linked once on the record (`0x59d5e0`'s once asks).
-                self.look.names.wait_once(
-                    crate::names::NameKey::Player(guid),
-                    crate::names::NameWait::Auction(list),
-                );
+            if let Some(waits) = name_waits {
+                for guid in misses {
+                    // The list's callback, linked once on the record (`0x59d5e0`'s once asks).
+                    waits.wait_once(
+                        crate::names::NameKey::Player(guid),
+                        crate::names::NameWait::Auction(list),
+                    );
+                }
             }
         }
         Some(row)

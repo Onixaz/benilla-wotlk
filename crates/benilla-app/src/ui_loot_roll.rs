@@ -416,10 +416,12 @@ mod net {
     fn on_session_end(
         In(_): In<SessionEvent>,
         mut rolls: ResMut<LootRolls>,
-        names: Res<crate::names::NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     ) {
         rolls.clear();
-        names.cancel_waits(|w| matches!(w, crate::names::NameWait::RollLine(_)));
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| matches!(w, crate::names::NameWait::RollLine(_)));
+        }
     }
 }
 
@@ -443,8 +445,8 @@ pub(crate) fn shutdown(world: &mut World) {
     if let Some(mut rolls) = world.get_resource_mut::<LootRolls>() {
         rolls.clear();
     }
-    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
-        names.cancel_waits(|w| matches!(w, crate::names::NameWait::RollLine(_)));
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::RollLine(_)));
     }
 }
 
@@ -617,6 +619,7 @@ pub(crate) fn advance_line(world: &mut World, line_id: u32) {
          items: Res<Items>,
          names: Res<NameCache>,
          mut waits: NonSendMut<RecordWaits>,
+         mut name_waits: Option<ResMut<crate::names::NameWaits>>,
          net: Res<NetCommands>| {
             let Some(node) = rolls.lines.iter().find(|l| l.id == line_id) else {
                 return false;
@@ -628,10 +631,12 @@ pub(crate) fn advance_line(world: &mut World, line_id: u32) {
             }
             if let Some(guid) = roller {
                 if names.full_name_record(guid, &net).is_none() {
-                    names.wait(
-                        crate::names::NameKey::Player(guid),
-                        crate::names::NameWait::RollLine(line_id),
-                    );
+                    if let Some(name_waits) = name_waits.as_deref_mut() {
+                        name_waits.wait(
+                            crate::names::NameKey::Player(guid),
+                            crate::names::NameWait::RollLine(line_id),
+                        );
+                    }
                     return false;
                 }
             }
@@ -1145,6 +1150,7 @@ mod tests {
         app.init_resource::<LootRolls>()
             .init_resource::<Items>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .insert_resource(SelfGuid(Some(ME)))
             .init_resource::<ChatLog>()
             .init_resource::<crate::ui_loot::LootConfig>()

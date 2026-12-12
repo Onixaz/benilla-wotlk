@@ -960,12 +960,14 @@ mod net {
         mut queue: ResMut<BattlefieldQueue>,
         mut state: ResMut<Battlefield>,
         mut world_pvp: ResMut<WorldPvp>,
-        names: Res<NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     ) {
         *queue = BattlefieldQueue::default();
         *state = Battlefield::default();
         *world_pvp = WorldPvp::default();
-        names.cancel_waits(|w| matches!(w, crate::names::NameWait::BattlefieldPlayer { .. }));
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| matches!(w, crate::names::NameWait::BattlefieldPlayer { .. }));
+        }
     }
 
     /// `SMSG_BATTLEFIELD_STATUS` (`0x54ae40`): the slot, on status 3 the score rebuild (`0x54b0d6`), then `UPDATE_BATTLEFIELD_STATUS` (`0x54b1a9`).
@@ -1067,20 +1069,24 @@ mod net {
     pub(super) fn on_player(
         In(ev): In<SessionEvent>,
         names: Res<NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
         commands: Res<NetCommands>,
         mut ui: ResMut<UiEvents>,
     ) {
         let SessionEvent::BattlegroundPlayer { guid, joined } = ev else {
             return;
         };
-        match names.full_name(guid, &commands) {
-            Some(name) => show_in_turn(&mut ui, "ui_battlefield", player_line(joined, &name)),
+        let Some(name) = names.full_name(guid, &commands) else {
             // The join's or leave's callback on the record (`0x54a530`, `0x54a5c0`).
-            None => names.wait(
-                crate::names::NameKey::Player(guid),
-                crate::names::NameWait::BattlefieldPlayer { joined },
-            ),
-        }
+            if let Some(waits) = name_waits.as_deref_mut() {
+                waits.wait(
+                    crate::names::NameKey::Player(guid),
+                    crate::names::NameWait::BattlefieldPlayer { joined },
+                );
+            }
+            return;
+        };
+        show_in_turn(&mut ui, "ui_battlefield", player_line(joined, &name));
     }
 
     /// `SMSG_BATTLEFIELD_PORT_DENIED` (`0x54d4b0`): `ERR_PLAYER_DEAD`, with our player held.
@@ -1318,20 +1324,21 @@ mod tests {
         w.insert_resource(NetCommands(tx));
         w.init_resource::<Battlefield>();
         w.init_resource::<NameCache>();
+        w.init_resource::<crate::names::NameWaits>();
         w.init_resource::<UiEvents>();
         let player = |guid, joined| SessionEvent::BattlegroundPlayer { guid, joined };
         for ev in [player(0x10, true), player(0x10, false), player(0x11, true)] {
             w.run_system_once_with(net::on_player, ev).unwrap();
         }
         assert!(w.resource::<UiEvents>().is_empty(), "no name: no line yet");
-        assert_eq!(w.resource::<NameCache>().waiting().len(), 3);
+        assert_eq!(w.resource::<crate::names::NameWaits>().waiting().len(), 3);
 
         w.resource_mut::<NameCache>()
             .insert_player(0x10, "Brisca".into(), None);
         crate::names::run_waits_now(&mut w, NameKey::Player(0x10));
         assert_eq!(w.resource::<UiEvents>().names(), ["<world>", "<world>"]);
         assert_eq!(
-            w.resource::<NameCache>().waiting(),
+            w.resource::<crate::names::NameWaits>().waiting(),
             [(
                 NameKey::Player(0x11),
                 NameWait::BattlefieldPlayer { joined: true }
@@ -1343,7 +1350,7 @@ mod tests {
             .insert_player(0x11, String::new(), None);
         crate::names::run_waits_now(&mut w, NameKey::Player(0x11));
         assert!(w.resource::<UiEvents>().is_empty(), "no record: no line");
-        assert!(w.resource::<NameCache>().waiting().is_empty());
+        assert!(w.resource::<crate::names::NameWaits>().waiting().is_empty());
     }
 
     #[test]

@@ -294,6 +294,7 @@ fn on_propose_level_grant(
     In(ev): In<SessionEvent>,
     mut grant: ResMut<LevelGrant>,
     names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     net: Res<NetCommands>,
     mut ui: ResMut<UiEvents>,
 ) {
@@ -304,10 +305,12 @@ fn on_propose_level_grant(
         return;
     }
     let Some(name) = names.resolve(granter, &net).map(str::to_string) else {
-        names.wait(
-            crate::names::NameKey::Player(granter),
-            crate::names::NameWait::LevelGrant,
-        );
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.wait(
+                crate::names::NameKey::Player(granter),
+                crate::names::NameWait::LevelGrant,
+            );
+        }
         grant.granter = Some(granter);
         return;
     };
@@ -554,16 +557,18 @@ fn on_session_end(
     In(_): In<SessionEvent>,
     mut clock: ResMut<UiClock>,
     mut grant: ResMut<LevelGrant>,
-    names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
     *clock = UiClock::default();
     *grant = LevelGrant::default();
-    names.cancel_waits(|w| {
-        matches!(
-            w,
-            crate::names::NameWait::LevelGrant | crate::names::NameWait::GrantRefusal(_)
-        )
-    });
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| {
+            matches!(
+                w,
+                crate::names::NameWait::LevelGrant | crate::names::NameWait::GrantRefusal(_)
+            )
+        });
+    }
 }
 
 /// The world-state UI's two timers in world (`0x5488f0`): `CMSG_WORLD_STATE_UI_TIMER_UPDATE` every
@@ -666,16 +671,19 @@ impl NoticesLive<'_> {
         code: u8,
         guid: u64,
         names: Option<&NameCache>,
+        name_waits: Option<&mut crate::names::NameWaits>,
         net: Option<&NetCommands>,
     ) -> Option<String> {
         let (names, net) = (names?, net?);
         if let Some(name) = names.resolve(guid, net) {
             return Some(name.to_string());
         }
-        names.wait(
-            crate::names::NameKey::Player(guid),
-            crate::names::NameWait::GrantRefusal(code),
-        );
+        if let Some(waits) = name_waits {
+            waits.wait(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::GrantRefusal(code),
+            );
+        }
         None
     }
 
@@ -728,6 +736,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<crate::cvars::Cvars>()
             .init_resource::<crate::ui_chat::ChatWindows>();
         let _wire = crate::ui_chat::insert_add_resources(app.world_mut());
@@ -1033,6 +1042,7 @@ mod tests {
         let mut w = World::new();
         w.init_resource::<LevelGrant>();
         w.init_resource::<NameCache>();
+        w.init_resource::<crate::names::NameWaits>();
         w.init_resource::<UiEvents>();
         w.insert_resource(NetCommands(tx));
         for granter in [0x2A, 0x2B] {

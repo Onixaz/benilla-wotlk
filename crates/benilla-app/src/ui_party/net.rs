@@ -468,24 +468,31 @@ fn seat_member(
     !online
 }
 
-fn register_party_name(In(guid): In<u64>, names: Res<NameCache>, commands: Res<NetCommands>) {
+fn register_party_name(
+    In(guid): In<u64>,
+    names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+    commands: Res<NetCommands>,
+) {
     if names.resolve(guid, &commands).is_none() {
-        wait(&names, guid, NameWait::Party);
+        if let Some(waits) = name_waits.as_deref_mut() {
+            wait(waits, guid, NameWait::Party);
+        }
     }
 }
 
 /// Link the group's `wait` on `guid`'s record, at the tail of every module's (`0x67d7df` -> `0x66ccb0`).
-fn wait(names: &NameCache, guid: u64, wait: NameWait) {
-    names.wait(
+fn wait(waits: &mut crate::names::NameWaits, guid: u64, wait: NameWait) {
+    waits.wait(
         crate::names::NameKey::Player(guid),
         crate::names::NameWait::Party(wait),
     );
 }
 
-/// Link `wait` on `guid`'s record through the world's name cache.
-fn wait_in(world: &World, guid: u64, w: NameWait) {
-    if let Some(names) = world.get_resource::<NameCache>() {
-        wait(names, guid, w);
+/// Link `wait` on `guid`'s record through the world's name wait list.
+fn wait_in(world: &mut World, guid: u64, w: NameWait) {
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        wait(&mut waits, guid, w);
     }
 }
 
@@ -740,9 +747,9 @@ fn roster_rebuild(world: &mut World, mut tail: ListTail) {
         .filter(|g| departures && Some(*g) != me && !rows.iter().any(|(r, _)| r == g))
         .collect();
     if world.resource::<GroupState>().raid_names_pending != 0 {
-        if let Some(names) = world.get_resource::<NameCache>() {
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
             for &guid in &tail.old_roster {
-                names.cancel_waits_on(crate::names::NameKey::Player(guid), |w| {
+                waits.cancel_on(crate::names::NameKey::Player(guid), |w| {
                     w == crate::names::NameWait::Party(NameWait::Raid)
                 });
             }
@@ -1153,6 +1160,7 @@ fn on_ready_check(
     In(ev): In<SessionEvent>,
     mut ui: ResMut<UiEvents>,
     names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     commands: Res<NetCommands>,
 ) {
     // The name asked with its callback (`0x574edb` -> `0x574d00`); a cached one fires at once. A
@@ -1161,7 +1169,9 @@ fn on_ready_check(
         SessionEvent::ReadyCheckStarted { initiator } => {
             let name = names.resolve(*initiator, &commands).map(str::to_string);
             if name.is_none() {
-                wait(&names, *initiator, NameWait::ReadyCheck);
+                if let Some(waits) = name_waits.as_deref_mut() {
+                    wait(waits, *initiator, NameWait::ReadyCheck);
+                }
             }
             name
         }
@@ -1399,10 +1409,10 @@ mod tests {
     /// The group's callbacks linked on the name records, in link order.
     fn name_waits(world: &World) -> Vec<(u64, NameWait)> {
         world
-            .resource::<NameCache>()
+            .resource::<crate::names::NameWaits>()
             .waiting()
-            .into_iter()
-            .filter_map(|(key, wait)| match (key, wait) {
+            .iter()
+            .filter_map(|&(key, wait)| match (key, wait) {
                 (crate::names::NameKey::Player(g), crate::names::NameWait::Party(w)) => {
                     Some((g, w))
                 }
@@ -1419,8 +1429,8 @@ mod tests {
     /// `guid`'s record answered (`named`) or denied: the group's callbacks on it, in link order.
     fn name_landed(world: &mut World, guid: u64, named: bool) {
         let waits = world
-            .resource::<NameCache>()
-            .take_waits(crate::names::NameKey::Player(guid));
+            .resource_mut::<crate::names::NameWaits>()
+            .take(crate::names::NameKey::Player(guid));
         for wait in waits {
             if let crate::names::NameWait::Party(w) = wait {
                 name_callback(world, guid, named, w);
@@ -1617,6 +1627,7 @@ mod tests {
         world.init_resource::<GroupState>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<NameCache>();
+        world.init_resource::<crate::names::NameWaits>();
         world.init_resource::<GuidIndex>();
         let (tx, _rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));

@@ -935,6 +935,7 @@ impl MailLive<'_, '_> {
         get_text: &dyn Fn(&str) -> Option<String>,
         military: bool,
         waits: Option<&mut RecordWaits>,
+        name_waits: Option<&mut crate::names::NameWaits>,
         social: Option<&crate::ui_social::SocialState>,
     ) -> Option<MailInboxRow> {
         let (resolved, misses) = {
@@ -961,13 +962,17 @@ impl MailLive<'_, '_> {
                 waits.wait(entry, RecordWait::MailInbox, false);
             }
         }
-        self.link_names(misses.names);
+        self.link_names(misses.names, name_waits);
         Some(resolved)
     }
 
     /// Link each read's callback on its record, one per miss (`0x56d960`): a player's or a
     /// creature's at the tail of the record's list, every module's in link order (`0x67d880`).
-    fn link_names(&mut self, misses: impl IntoIterator<Item = (NameRecord, NameCallback)>) {
+    fn link_names(
+        &mut self,
+        misses: impl IntoIterator<Item = (NameRecord, NameCallback)>,
+        mut name_waits: Option<&mut crate::names::NameWaits>,
+    ) {
         for (record, callback) in misses {
             let key = match record {
                 NameRecord::Player(guid) => crate::names::NameKey::Player(guid),
@@ -977,9 +982,9 @@ impl MailLive<'_, '_> {
                     continue;
                 }
             };
-            self.look
-                .names
-                .wait(key, crate::names::NameWait::Mail(callback));
+            if let Some(waits) = name_waits.as_deref_mut() {
+                waits.wait(key, crate::names::NameWait::Mail(callback));
+            }
         }
     }
 
@@ -1038,6 +1043,7 @@ impl MailLive<'_, '_> {
     pub(crate) fn latest_senders(
         &mut self,
         get_text: &dyn Fn(&str) -> Option<String>,
+        name_waits: Option<&mut crate::names::NameWaits>,
     ) -> Vec<Option<String>> {
         let mut misses = Vec::new();
         let names = self
@@ -1057,6 +1063,7 @@ impl MailLive<'_, '_> {
             misses
                 .into_iter()
                 .map(|r| (r, NameCallback::UpdateAndPending)),
+            name_waits,
         );
         names
     }

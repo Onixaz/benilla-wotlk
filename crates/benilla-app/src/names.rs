@@ -9,7 +9,6 @@
 //! are never written to disk and are cleared at world-session start, as the reference does.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
 
 use bevy::prelude::*;
 
@@ -69,9 +68,55 @@ pub(crate) struct NameCache {
     /// Bumped by every landed answer and the pet-rename eviction, never by an ask: the gated
     /// feeds re-run when it moves.
     generation: u64,
-    /// Every module's callbacks still linked on a record, in link order: one list per record
-    /// (`[record+0x180]`), locked so a lookup that misses links from `&self`.
-    waits: Mutex<Vec<(NameKey, NameWait)>>,
+}
+
+/// Every module's callbacks still linked on a name record, in link order: one list per record
+/// (`[record+0x180]`), a resource of its own so the schedule sees every system that files or
+/// cancels a wait.
+#[derive(Resource, Default)]
+pub(crate) struct NameWaits(Vec<(NameKey, NameWait)>);
+
+impl NameWaits {
+    /// Link `wait` at the tail of `key`'s record list, as a lookup that misses does (`0x67d880`-`0x67d8fc`).
+    pub(crate) fn wait(&mut self, key: NameKey, wait: NameWait) {
+        self.0.push((key, wait));
+    }
+
+    /// [`Self::wait`] for a callback linked once: the same function and parameter already on the record add none (`0x67d84a`-`0x67d876`).
+    pub(crate) fn wait_once(&mut self, key: NameKey, wait: NameWait) {
+        if !self.0.contains(&(key, wait)) {
+            self.0.push((key, wait));
+        }
+    }
+
+    /// The callbacks linked on `key`'s record, head to tail, unlinked.
+    pub(crate) fn take(&mut self, key: NameKey) -> Vec<NameWait> {
+        let mut taken = Vec::new();
+        self.0.retain(|&(k, wait)| {
+            let hit = k == key;
+            if hit {
+                taken.push(wait);
+            }
+            !hit
+        });
+        taken
+    }
+
+    /// Unlink every callback `cancel` names, on any record.
+    pub(crate) fn cancel(&mut self, cancel: impl Fn(NameWait) -> bool) {
+        self.0.retain(|&(_, wait)| !cancel(wait));
+    }
+
+    /// Unlink every callback `cancel` names on `key`'s record.
+    pub(crate) fn cancel_on(&mut self, key: NameKey, cancel: impl Fn(NameWait) -> bool) {
+        self.0.retain(|&(k, wait)| k != key || !cancel(wait));
+    }
+
+    /// The linked callbacks, in link order.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> &[(NameKey, NameWait)] {
+        &self.0
+    }
 }
 
 /// A callback a lookup that missed left on a name record, whichever module asked (`0x67d880`-`0x67d8fc`); [`name_callback`] runs each.
@@ -123,6 +168,18 @@ pub(crate) enum NameWait {
     Petition,
     /// A trade status line owed on the name, with its key (`0x703c60`).
     TradeLine(&'static str),
+    /// A summon offer's summoner name (`0x513c21`).
+    Summon,
+    /// A totem slot's unit name (`0x728ce3`, `0x72ce73`).
+    Totem(u64),
+    /// A stable verb's creature family lookup (`0x5a0e80`, `0x5a0ea0`).
+    Stable(benilla_ui::script::StableCallback),
+    /// The quest log's creature name lookup (`0x5de9fa`).
+    QuestLog,
+    /// A quest tooltip's creature name rebuild (`0x61de20`).
+    QuestTooltip(benilla_ui::widget::FrameHandle),
+    /// The companion lists' creature name lookup (`0x53ebc0`).
+    Companion,
 }
 
 /// One cached creature template head.
@@ -412,61 +469,12 @@ impl NameCache {
         Some(self.creatures.get(entry)?.creature_type)
     }
 
-    /// Link `wait` at the tail of `key`'s record list, as a lookup that misses does (`0x67d880`-`0x67d8fc`).
-    pub(crate) fn wait(&self, key: NameKey, wait: NameWait) {
-        self.waits_mut().push((key, wait));
-    }
-
-    /// [`Self::wait`] for a callback linked once: the same function and parameter already on the record add none (`0x67d84a`-`0x67d876`).
-    pub(crate) fn wait_once(&self, key: NameKey, wait: NameWait) {
-        let mut waits = self.waits_mut();
-        if !waits.contains(&(key, wait)) {
-            waits.push((key, wait));
-        }
-    }
-
-    /// The callbacks linked on `key`'s record, head to tail, unlinked.
-    pub(crate) fn take_waits(&self, key: NameKey) -> Vec<NameWait> {
-        let mut taken = Vec::new();
-        self.waits_mut().retain(|&(k, wait)| {
-            let hit = k == key;
-            if hit {
-                taken.push(wait);
-            }
-            !hit
-        });
-        taken
-    }
-
-    /// Unlink every callback `cancel` names, on any record.
-    pub(crate) fn cancel_waits(&self, cancel: impl Fn(NameWait) -> bool) {
-        self.waits_mut().retain(|&(_, wait)| !cancel(wait));
-    }
-
-    /// Unlink every callback `cancel` names on `key`'s record.
-    pub(crate) fn cancel_waits_on(&self, key: NameKey, cancel: impl Fn(NameWait) -> bool) {
-        self.waits_mut()
-            .retain(|&(k, wait)| k != key || !cancel(wait));
-    }
-
-    /// The linked callbacks, in link order.
-    #[cfg(test)]
-    pub(crate) fn waiting(&self) -> Vec<(NameKey, NameWait)> {
-        self.waits_mut().clone()
-    }
-
-    fn waits_mut(&self) -> MutexGuard<'_, Vec<(NameKey, NameWait)>> {
-        self.waits.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
     /// Forget the in-flight asks a disconnect may have dropped; player and creature names stay,
     /// pet names go with the spawns they named.
     pub(crate) fn clear_pending(&mut self) {
         self.players.clear_pending();
         self.creatures.clear_pending();
         self.pets.clear();
-        // The world entry's wipe drops `GetPlayerInfoByGUID`'s pending records with their callbacks.
-        self.cancel_waits(|w| w == NameWait::PlayerInfo);
     }
 }
 
@@ -600,7 +608,10 @@ impl NameCache {
 
 /// A record's answer (`found`), placeholder or denial: its list taken whole and run head to tail (`0x680d03`-`0x680d2c`, `0x67a322`), each callback a step of its own so what it raises fires before the next runs.
 pub(crate) fn run_waits(world: &mut World, key: NameKey, found: bool) {
-    let Some(waits) = world.get_resource::<NameCache>().map(|n| n.take_waits(key)) else {
+    let Some(waits) = world
+        .get_resource_mut::<NameWaits>()
+        .map(|mut w| w.take(key))
+    else {
         return;
     };
     match world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
@@ -627,8 +638,8 @@ pub(crate) fn run_waits_now(world: &mut World, key: NameKey) {
         NameKey::Pet(_) | NameKey::Creature(_) => true,
     };
     let waits = world
-        .get_resource::<NameCache>()
-        .map(|n| n.take_waits(key))
+        .get_resource_mut::<NameWaits>()
+        .map(|mut w| w.take(key))
         .unwrap_or_default();
     for wait in waits {
         name_callback(world, key, found, wait);
@@ -697,6 +708,22 @@ fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
         NameWait::Mail(callback) => crate::ui_mail::name_callback(world, callback, found),
         NameWait::Petition => crate::ui_petition::name_callback(world, guid),
         NameWait::TradeLine(line) => crate::ui_trade::name_callback(world, guid, line, found),
+        NameWait::Summon => crate::ui_summon::name_callback(world, guid, found),
+        NameWait::Totem(unit_guid) => crate::ui_totem::name_callback(world, unit_guid, found),
+        NameWait::Stable(callback) => crate::ui_stable::creature_callback(world, callback, found),
+        NameWait::QuestLog => crate::ui_quest_log::creature_record_landed(world, found),
+        NameWait::QuestTooltip(tooltip) => {
+            if found {
+                crate::ui_script::live::with_live_world(world, |s| {
+                    s.quest_tooltip_callback(tooltip);
+                });
+            }
+        }
+        NameWait::Companion => {
+            if let NameKey::Creature(entry) = key {
+                crate::ui_companion::creature_callback(world, entry, found);
+            }
+        }
     }
 }
 
@@ -715,7 +742,15 @@ pub(crate) mod net {
             .net_handler(K::PlayerNameMiss, on_player_name_miss)
             .net_handler(K::PetName, on_pet_name)
             .net_handler(K::CreatureName, on_creature_name)
-            .net_handler(K::InvalidatePlayer, on_invalidate_player);
+            .net_handler(K::InvalidatePlayer, on_invalidate_player)
+            .net_handler(K::Disconnected, on_session_end);
+    }
+
+    fn on_session_end(In(_): In<SessionEvent>, mut waits: Option<ResMut<super::NameWaits>>) {
+        if let Some(waits) = waits.as_deref_mut() {
+            // The world entry's wipe drops `GetPlayerInfoByGUID`'s pending records with their callbacks.
+            waits.cancel(|w| w == super::NameWait::PlayerInfo);
+        }
     }
 
     pub(crate) fn on_player_name(

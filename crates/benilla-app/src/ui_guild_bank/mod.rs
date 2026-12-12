@@ -831,6 +831,7 @@ mod swap_tests {
             .init_resource::<Items>()
             .init_resource::<GuildState>()
             .init_resource::<crate::names::NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<crate::net::GuidIndex>()
             .insert_resource(crate::net::SelfGuid(Some(0x42)))
             .insert_resource(NetCommands(tx));

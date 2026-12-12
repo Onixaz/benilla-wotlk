@@ -72,8 +72,8 @@ pub(crate) struct MouseoverTrack(crate::ui_script::VmMemo<LastHover>);
 /// The corpse plate's unique ask on `owner`'s record (`0x622491`, `0x62246f`): its callback
 /// (`0x61dd20`) linked once while the record is pending (`0x67d84a`-`0x67d876`), run once when it
 /// lands or is refused.
-fn ask_corpse_name(names: &NameCache, owner: u64) {
-    names.wait_once(
+fn ask_corpse_name(waits: &mut crate::names::NameWaits, owner: u64) {
+    waits.wait_once(
         crate::names::NameKey::Player(owner),
         crate::names::NameWait::Corpse,
     );
@@ -93,6 +93,8 @@ pub(crate) struct HoverMemo<'w, 's> {
     over_ui: Option<Res<'w, crate::ui_script::PointerOverUi>>,
     /// The published unit came from the mouse focus's lookup, not from a world pick.
     from_focus: Local<'s, bool>,
+    /// The name records' callback list, for a corpse plate whose owner name missed.
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
 }
 
 /// The target break's track leg (`0x5243d8`-`0x5243f4`): where the published mouseover is `guid`,
@@ -280,8 +282,12 @@ fn corpse_plate(world: &mut World, corpse: u64) -> (bool, Option<String>) {
         let commands = world.get_resource::<NetCommands>()?;
         names.resolve(owner, commands).map(str::to_string)
     });
-    if let (Some(owner), None, Some(names)) = (owner, &name, world.get_resource::<NameCache>()) {
-        ask_corpse_name(names, owner);
+    if let (Some(owner), None, Some(mut waits)) = (
+        owner,
+        &name,
+        world.get_resource_mut::<crate::names::NameWaits>(),
+    ) {
+        ask_corpse_name(&mut waits, owner);
     }
     let line = name.and_then(|name| {
         let script = world.get_non_send_resource::<benilla_ui::script::UiScript>()?;
@@ -471,8 +477,8 @@ fn plan_mouseover_tooltip(
         track_moves(last, LastHover::Corpse(guid), &mut calls);
         let owner = store.and_then(|s| s.0.corpse_owner());
         let name = owner.and_then(|owner| names.resolve(owner, &commands).map(str::to_string));
-        if let (Some(owner), None) = (owner, &name) {
-            ask_corpse_name(&names, owner);
+        if let (Some(owner), None, Some(waits)) = (owner, &name, memo.name_waits.as_deref_mut()) {
+            ask_corpse_name(waits, owner);
         }
         let line = name.and_then(|name| {
             keyed(

@@ -79,6 +79,7 @@ pub(crate) struct Lifecycle<'w> {
     /// The known-spell buffer our object's init replays (`0xc9eb3c`).
     known_buffer: ResMut<'w, crate::ui_companion::KnownSpellBuffer>,
     names: Res<'w, crate::names::NameCache>,
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
     multicast: ResMut<'w, super::multicast::MultiCastLists>,
@@ -405,6 +406,7 @@ fn companion_remove(l: &mut Lifecycle, spell_id: u32) {
         catalog: &spells.catalog,
         summons: &l.summons.0,
         names: &l.names,
+        name_waits: None,
         commands: &l.net,
         ui: &mut l.ui,
     };
@@ -449,6 +451,7 @@ fn companion_add(l: &mut Lifecycle, (race, class): (u8, u8), spell_id: u32) {
         catalog: &spells.catalog,
         summons: &l.summons.0,
         names: &l.names,
+        name_waits: l.name_waits.as_deref_mut(),
         commands: &l.net,
         ui: &mut l.ui,
     };

@@ -340,8 +340,8 @@ pub(crate) fn enter_world(world: &mut World) {
         p.pending.clear();
         p.held = false;
     }
-    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
-        net::cancel_name_waits(names);
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        net::cancel_name_waits(&mut waits);
     }
     if let Some(mut v) = world.get_resource_mut::<PetitionVendorState>() {
         v.rows.clear();

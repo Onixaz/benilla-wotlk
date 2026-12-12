@@ -183,22 +183,16 @@ impl QuestTooltipLive<'_, '_> {
     }
 }
 
-/// Each quest, creature or GameObject record answer runs the quest tooltips' callbacks for it once the cache holds it (`0x61de20`): registered after the caches' own handlers, a found record builds every tooltip whose build missed it; an item record's run on the item cache's list.
+/// Each quest or GameObject record answer runs the quest tooltips' callbacks for it once the cache holds it (`0x61de20`): registered after the caches' own handlers, a found record builds every tooltip whose build missed it; item and creature records' run on their caches' lists.
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::QuestTemplate, on_record)
-        .net_handler(K::CreatureName, on_record)
         .net_handler(K::GameObjectInfo, on_record);
 }
 
 fn on_record(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
     let record = match ev {
         SessionEvent::QuestTemplate(t) => QuestRecord::Quest(t.quest_id),
-        SessionEvent::CreatureName {
-            entry,
-            name: Some(_),
-            ..
-        } => QuestRecord::Creature(entry),
         SessionEvent::GameObjectInfo { entry, .. } => QuestRecord::GameObject(entry),
         _ => return,
     };
@@ -260,9 +254,11 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<UiEvents>()
             .init_resource::<NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<Items>()
             .init_resource::<crate::world_state::WorldStates>()
             .insert_resource(NetCommands(tx));
+        crate::names::net::register(&mut app);
         register(&mut app);
         let mut log = QuestLog::default();
         let mut t = QuestTemplate {

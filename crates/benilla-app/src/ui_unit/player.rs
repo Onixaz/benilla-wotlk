@@ -182,16 +182,19 @@ impl PlayerStateLive<'_, '_> {
         &mut self,
         guid: u64,
         names: Option<&crate::names::NameCache>,
+        name_waits: Option<&mut crate::names::NameWaits>,
         commands: Option<&crate::net::NetCommands>,
     ) {
         let (Some(names), Some(commands)) = (names, commands) else {
             return;
         };
         if names.full_name_record(guid, commands).is_none() {
-            names.wait_once(
-                crate::names::NameKey::Player(guid),
-                crate::names::NameWait::PlayerInfo,
-            );
+            if let Some(waits) = name_waits {
+                waits.wait_once(
+                    crate::names::NameKey::Player(guid),
+                    crate::names::NameWait::PlayerInfo,
+                );
+            }
         }
     }
 }

@@ -697,11 +697,11 @@ pub(crate) fn name_callback(world: &mut World, list: usize, found: bool) {
 fn on_session_end(
     In(_): In<SessionEvent>,
     mut auction: ResMut<AuctionOpen>,
-    names: Option<Res<crate::names::NameCache>>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
     *auction = AuctionOpen::default();
-    if let Some(names) = names {
-        names.cancel_waits(|w| matches!(w, crate::names::NameWait::Auction(_)));
+    if let Some(waits) = name_waits.as_deref_mut() {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::Auction(_)));
     }
 }
 
@@ -722,6 +722,7 @@ mod tests {
             .init_resource::<AuctionOpen>()
             .init_resource::<crate::items::Items>()
             .init_resource::<crate::names::NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<UiEvents>()
             .init_resource::<crate::ui_mail::MailOpen>()
             .init_resource::<crate::ui_mail::MailPending>()

@@ -44,8 +44,8 @@ pub(crate) fn reset(world: &mut World) {
     if let Some(mut waits) = world.get_non_send_resource_mut::<crate::items::RecordWaits>() {
         waits.cancel(|w| matches!(w, crate::items::RecordWait::CombatLog(_)));
     }
-    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
-        names.cancel_waits(|w| matches!(w, crate::names::NameWait::CombatLog(_)));
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::CombatLog(_)));
     }
 }
 
@@ -77,8 +77,8 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
     if let Some(waits) = record_waits {
         world.insert_non_send_resource(waits);
     }
-    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
-        names.cancel_waits(
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        waits.cancel(
             |w| matches!(w, crate::names::NameWait::CombatLog(id) if gone_waits.contains(&id)),
         );
     }
@@ -121,9 +121,9 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
     if let Some(waits) = record_waits {
         world.insert_non_send_resource(waits);
     }
-    if let Some(names) = world.get_resource::<crate::names::NameCache>() {
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
         for (key, wait) in name_waits {
-            names.wait(key, crate::names::NameWait::CombatLog(wait));
+            waits.wait(key, crate::names::NameWait::CombatLog(wait));
         }
     }
     if send_now {
@@ -211,9 +211,9 @@ fn build(
 /// cancelled, by id.
 pub(crate) fn cancel_waits(
     log: &mut CombatLog,
-    (record_waits, names): (
+    (record_waits, name_waits): (
         Option<&mut crate::items::RecordWaits>,
-        Option<&crate::names::NameCache>,
+        Option<&mut crate::names::NameWaits>,
     ),
     gone: &[u64],
 ) -> Vec<u32> {
@@ -226,10 +226,8 @@ pub(crate) fn cancel_waits(
     if let Some(waits) = record_waits {
         waits.cancel(|w| matches!(w, crate::items::RecordWait::CombatLog(id) if ids.contains(&id)));
     }
-    if let Some(names) = names {
-        names.cancel_waits(
-            |w| matches!(w, crate::names::NameWait::CombatLog(id) if ids.contains(&id)),
-        );
+    if let Some(waits) = name_waits {
+        waits.cancel(|w| matches!(w, crate::names::NameWait::CombatLog(id) if ids.contains(&id)));
     }
     log.waits.retain(|w| !gone.contains(&w.entry));
     ids

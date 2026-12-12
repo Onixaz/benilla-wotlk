@@ -326,9 +326,9 @@ fn on_random_roll(
 fn on_session_end(
     In(_): In<SessionEvent>,
     mut chat_log: ResMut<ChatLog>,
-    names: Option<Res<crate::names::NameCache>>,
+    mut waits: Option<ResMut<crate::names::NameWaits>>,
 ) {
-    chat_log.clear_session(names.as_deref());
+    chat_log.clear_session(waits.as_deref_mut());
     chat_log.leave_world();
 }
 
