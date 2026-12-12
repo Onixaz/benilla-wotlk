@@ -197,7 +197,7 @@ fn step_link(
     let follow = !control && entering && seat.is_some_and(|s| s.flags_b & 0x200 != 0);
     let centre = if follow { vehicle } else { target };
     let (centre_tf, ..) = chain.get(centre).ok()?;
-    let (mut pos, facing) = match next {
+    let (mut pos, offset_facing) = match next {
         // The vehicle's own camera.
         Some((_, n)) if centre == vehicle => (n.pos, n.facing),
         // Our place on the vehicle, carried by its camera.
@@ -214,9 +214,18 @@ fn step_link(
     };
     if entering {
         if let Some(offset) = seat.and_then(camera_offset) {
-            pos += Quat::from_rotation_y(facing) * offset;
+            pos += Quat::from_rotation_y(offset_facing) * offset;
         }
     }
+    // The facing (`0x75a1c0`) reads the target, not `flagsB & 0x200`'s vehicle centre.
+    let facing = if follow {
+        match next {
+            Some((_, n)) => n.facing + (yaw_of(own_tf) - yaw_of(vehicle_tf)),
+            None => yaw_of(own_tf),
+        }
+    } else {
+        offset_facing
+    };
     // The chase frame: the target's transport, a held passenger's vehicle even while a re-seat waits.
     let transport = if control {
         chain
@@ -316,11 +325,16 @@ fn step_chain<'t>(
         if held.is_none_or(|l| l.course != course) {
             link.course = course;
             link.began = now;
-            // The start is taken on the vehicle entering, our own place leaving (`0x75a930`).
+            // The start is taken on the vehicle entering, our own transport leaving (`0x75a930`,
+            // `0x75aac0`).
             let control = !course.2 && seat.is_some_and(|s| s.flags & 0x800 != 0);
             let carried = next.as_ref().map(|n| (vehicle, n));
             let relative = if course.2 {
-                None
+                chain
+                    .get(unit)
+                    .ok()
+                    .and_then(|(.., r, _)| r.map(|r| r.transport_guid))
+                    .and_then(|g| frame_of(g, carried, index, chain))
             } else if control {
                 chain
                     .get(vehicle)
@@ -1063,5 +1077,132 @@ mod tests {
         };
         assert_eq!(camera_offset(&s), Some(wow_to_bevy([2.0, -1.0, 3.0])));
         assert_eq!(camera_offset(&VehicleSeatRec::default()), None);
+    }
+
+    /// Exiting a vehicle while riding a transport takes the start in that transport's frame
+    /// (`0x75a930`, `0x75aac0`), so the first exit step stays on the start instead of double-adding
+    /// the transport's position.
+    #[test]
+    fn exiting_on_a_transport_keeps_the_start_in_its_frame() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        let ship_guid = 0x100;
+        let veh_guid = 0x200;
+        let ship_pos = Vec3::new(1000.0, 20.0, -500.0);
+        let ship = world
+            .spawn((
+                Transform::from_translation(ship_pos).with_rotation(Quat::from_rotation_y(0.7)),
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::GameObject,
+                    display_id: None,
+                    scale: 1.0,
+                },
+            ))
+            .id();
+        let veh = world
+            .spawn((
+                Transform::from_translation(ship_pos + Vec3::new(2.0, 0.0, 0.0)),
+                Vehicle {
+                    id: 1,
+                    raw_facing: 0.0,
+                },
+            ))
+            .id();
+        let own = world
+            .spawn((
+                Transform::from_translation(ship_pos + Vec3::new(3.0, 0.0, 0.0)),
+                Passenger {
+                    vehicle: veh_guid,
+                    seat: 0,
+                    state: 4,
+                },
+                crate::transport::TransportRider {
+                    transport_guid: ship_guid,
+                    local_pos: [3.0, 0.0, 0.0],
+                    local_orientation: 0.0,
+                    seat: -1,
+                },
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(ship_guid, ship);
+        index.0.insert(veh_guid, veh);
+        let tables = VehicleTables::default();
+        let start = ship_pos + Vec3::new(2.0, 0.0, 0.0);
+        let mut memory = CameraMemory {
+            centre_last: Some(start),
+            cams_s: 1.0,
+            ..Default::default()
+        };
+        let mut st: SystemState<(Query<ChainUnit>, Query<&Vehicle>)> = SystemState::new(&mut world);
+        let (chain, vehicles) = st.get(&world);
+        let (stepped, ..) =
+            step_chain(&mut memory, own, &index, &chain, &vehicles, &tables, 1.02).unwrap();
+        assert!(
+            stepped.pos.distance(start) < 1e-4,
+            "exit pre-delay must hold the start on the transport, got {:?} vs {:?}",
+            stepped.pos,
+            start
+        );
+    }
+
+    /// Under `flagsB & 0x200` on a non-control seat, the end centres on the vehicle (`0x759244`),
+    /// while the camera's facing (`0x75a1c0`) still reads the target unit.
+    #[test]
+    fn a_follow_seat_centres_on_the_vehicle_but_reads_the_targets_facing() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        let veh_guid = 0x200;
+        let veh = world
+            .spawn((
+                Transform::from_translation(Vec3::new(10.0, 0.0, 0.0))
+                    .with_rotation(Quat::from_rotation_y(1.2)),
+                Vehicle {
+                    id: 1,
+                    raw_facing: 0.0,
+                },
+            ))
+            .id();
+        let own = world
+            .spawn((
+                Transform::from_translation(Vec3::new(12.0, 0.0, 0.0))
+                    .with_rotation(Quat::from_rotation_y(0.3)),
+                Passenger {
+                    vehicle: veh_guid,
+                    seat: 0,
+                    state: super::super::SEATED,
+                },
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(veh_guid, veh);
+        let seat_rec = VehicleSeatRec {
+            flags_b: 0x200,
+            ..Default::default()
+        };
+        let mut link = Link {
+            unit: own,
+            course: (veh_guid, 0, false),
+            began: 0.0,
+            cam: VehicleCam::new(Vec3::ZERO, 0.3),
+        };
+        let mut st: SystemState<Query<ChainUnit>> = SystemState::new(&mut world);
+        let chain = st.get(&world);
+        let stepped = step_link(
+            &mut link,
+            (super::super::SEATED, veh, Some(&seat_rec)),
+            None,
+            &index,
+            &chain,
+            1.0,
+            0.02,
+        )
+        .unwrap();
+        assert_eq!(stepped.pos, Vec3::new(10.0, 0.0, 0.0));
+        assert!(
+            (stepped.facing - 0.3).abs() < 1e-5,
+            "expected target facing 0.3, got {}",
+            stepped.facing
+        );
     }
 }

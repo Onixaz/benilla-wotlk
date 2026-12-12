@@ -112,6 +112,18 @@ impl NameWaits {
         self.0.retain(|&(k, wait)| k != key || !cancel(wait));
     }
 
+    /// Unlink every pending callback (a disconnect, when every in-flight query dies with the
+    /// socket).
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Unlink every callback on a player or pet record: matches [`NameCache::clear_world_session`],
+    /// which wipes `'WNAM'` and `'WPNM'` at world entry while `'WCRE'` survives.
+    pub(crate) fn clear_world_session(&mut self) {
+        self.0.retain(|&(k, _)| matches!(k, NameKey::Creature(_)));
+    }
+
     /// The linked callbacks, in link order.
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> &[(NameKey, NameWait)] {
@@ -748,8 +760,8 @@ pub(crate) mod net {
 
     fn on_session_end(In(_): In<SessionEvent>, mut waits: Option<ResMut<super::NameWaits>>) {
         if let Some(waits) = waits.as_deref_mut() {
-            // The world entry's wipe drops `GetPlayerInfoByGUID`'s pending records with their callbacks.
-            waits.cancel(|w| w == super::NameWait::PlayerInfo);
+            // The disconnect drops every in-flight query with the socket, and their callbacks with them.
+            waits.clear();
         }
     }
 
@@ -1383,5 +1395,26 @@ mod tests {
             "without a descriptor the guid's own entry bits name it"
         );
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// World-session reset drops pending player and pet callbacks (matching `clear_world_session`
+    /// on `'WNAM'` and `'WPNM'`) while keeping creature waits; disconnect drops every pending wait.
+    #[test]
+    fn world_session_wipe_drops_player_and_pet_waits_and_disconnect_drops_all() {
+        let mut waits = NameWaits::default();
+        waits.wait(NameKey::Player(1), NameWait::PlayerInfo);
+        waits.wait(NameKey::Player(2), NameWait::Resurrect);
+        waits.wait(NameKey::Pet(3), NameWait::CombatLog(7));
+        waits.wait(NameKey::Creature(4), NameWait::Companion);
+
+        waits.clear_world_session();
+        assert_eq!(
+            waits.waiting(),
+            &[(NameKey::Creature(4), NameWait::Companion)],
+            "player and pet waits go with their caches; creature waits stay"
+        );
+
+        waits.clear();
+        assert!(waits.waiting().is_empty(), "disconnect drops every wait");
     }
 }
