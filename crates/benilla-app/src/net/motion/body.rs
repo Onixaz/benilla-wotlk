@@ -548,7 +548,8 @@ fn cost_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("WOW_BODY_COST").is_some())
 }
 
-/// The creature entry the `bdy` trace follows (`WOW_BODY_TRACE=<entry>`); unset follows all.
+/// The creature entry the `bdy` trace follows every frame (`WOW_BODY_TRACE=<entry>`); unset
+/// follows every moved body.
 fn traced_entry() -> Option<u32> {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *ID.get_or_init(|| std::env::var("WOW_BODY_TRACE").ok()?.trim().parse().ok())
@@ -617,6 +618,7 @@ pub(in crate::net) fn move_spline_units(
         }
         let mut out = Moved::default();
         let mut failed = false;
+        let mut drew = false;
         let before = body.block;
         let stepped = body.listed;
         if stepped {
@@ -637,6 +639,7 @@ pub(in crate::net) fn move_spline_units(
             body.drawn = children
                 .iter_descendants(e)
                 .any(|c| parts.get(c).is_ok_and(|v| v.get()));
+            drew = body.drawn;
             if let Some(tier) = body.tier_owed.take() {
                 settle_landing(body, e, tier, store, &tiers);
             }
@@ -733,10 +736,11 @@ pub(in crate::net) fn move_spline_units(
                     )));
             }
         }
-        if tracing && stepped {
+        // A followed entry is traced listed or not; otherwise only a moved body.
+        if tracing && (stepped || traced_entry().is_some()) {
             let g = guid.map_or(0, |g| g.0);
             if traced_entry().is_none_or(|id| entry_of(g) == id) {
-                trace_body(g, body, before.position, failed, &out);
+                trace_body(g, body, before.position, drew, failed, &out);
             }
         }
     }
@@ -774,7 +778,7 @@ fn settle_landing(
 
 /// One `bdy` trace line per moved body per frame: where it was and is, its flags, its path's
 /// clock, and whether it was drawn, held or listed after.
-fn trace_body(guid: u64, body: &UnitBody, from: MVec3, held: bool, out: &Moved) {
+fn trace_body(guid: u64, body: &UnitBody, from: MVec3, drew: bool, held: bool, out: &Moved) {
     let b = &body.block;
     let path = body.path.as_ref().map_or("-".to_string(), |p| {
         format!(
@@ -788,12 +792,13 @@ fn trace_body(guid: u64, body: &UnitBody, from: MVec3, held: bool, out: &Moved) 
     benilla_assets::trace::line(
         "bdy",
         &format!(
-            "{guid:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} path={path}{}{}{}{}",
+            "{guid:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} path={path}{}{}{}{}{}",
             b.position.x,
             b.position.y,
             b.position.z,
             b.position.z - from.z,
             b.flags,
+            if drew { " drawn" } else { "" },
             if held { " HELD" } else { "" },
             if body.listed { "" } else { " unlisted" },
             if out.jumped { " jumped" } else { "" },
