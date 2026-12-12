@@ -1177,11 +1177,7 @@ impl AnimDriver {
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
     ) -> SwapReplay {
-        let node = self
-            .overlay
-            .map(|o| o.node)
-            .or_else(|| tr.get_main_animation());
-        let Some(clip) = node.and_then(|n| anims.clips.iter().find(|c| c.node == n)) else {
+        let Some(clip) = self.torso_clip(tr, anims) else {
             return SwapReplay::default();
         };
         let progress = player.animation(clip.node).map_or(1.0, |a| {
@@ -1196,6 +1192,28 @@ impl AnimDriver {
             restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
             torso: Some(clip.anim_id),
         }
+    }
+
+    /// The torso's clip (`0x717260`): the key bone's sequence (`[+0xb84]`), else the main one.
+    fn torso_clip<'a>(
+        &self,
+        tr: &bevy::animation::transition::AnimationTransitions,
+        anims: &'a ModelAnimations,
+    ) -> Option<&'a AnimClip> {
+        let node = self
+            .overlay
+            .map(|o| o.node)
+            .or_else(|| tr.get_main_animation())?;
+        anims.clips.iter().find(|c| c.node == node)
+    }
+
+    /// The unit's current torso anim id (`0x717260`); `None` with no clip on either.
+    pub(crate) fn torso_anim(
+        &self,
+        tr: &bevy::animation::transition::AnimationTransitions,
+        anims: &ModelAnimations,
+    ) -> Option<u16> {
+        self.torso_clip(tr, anims).map(|c| c.anim_id)
     }
 
     /// The requested `(base, masked overlay)` ids, for the inspector.
@@ -1226,6 +1244,19 @@ impl AnimDriver {
     /// trajectory press of the same kit anim (`0x809f80`).
     pub(crate) fn special_idle(&self) -> Option<u16> {
         self.special_idle
+    }
+
+    /// A driver whose key bone plays `id` on `node`, for a reader's test.
+    #[cfg(test)]
+    pub(crate) fn on_torso(node: bevy::animation::graph::AnimationNodeIndex, id: u16) -> Self {
+        Self {
+            overlay: Some(Overlay {
+                node,
+                id,
+                looping: false,
+            }),
+            ..Self::default()
+        }
     }
 
     /// A driver with `anim` latched, for a reader's test.

@@ -1988,15 +1988,18 @@ pub(super) fn spawn_missiles(
 
 /// A release key's handler latches its caster's release point (`0x715a50`) only while a projectile
 /// waits: `$CSL`/`$CSR`/`$CST` test the list head at `0x732df1` and latch where they fired
-/// (`0x732e00`); `$BWR` tests it at `0x732e4f` and latches its bow or rifle attachment, else where
-/// it fired ([`crate::ranged_flex::ranged_release`], `0x732f49`). Nothing launches here; the
-/// caster's next display update does ([`release_missiles`]).
+/// (`0x732e00`); `$BWR` tests it at `0x732e4f` and latches the bow or rifle attachment its torso
+/// anim names, else where it fired ([`crate::ranged_flex::ranged_release`], `0x732f49`). Nothing
+/// launches here; the caster's next display update does ([`release_missiles`]).
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn latch_release_keys(
     mut anim_events: MessageReader<AnimSoundEvent>,
     pending: Res<PendingMissiles>,
     mut latches: ResMut<ReleaseLatches>,
     units: AttachPosQuery,
     joints: Query<&GlobalTransform>,
+    torsos: crate::ranged_flex::TorsoQuery,
+    anim_data: Option<Res<AnimData>>,
     frame: Res<bevy::diagnostic::FrameCount>,
 ) {
     for ev in anim_events.read() {
@@ -2009,7 +2012,12 @@ pub(super) fn latch_release_keys(
         let ranged = (ev.ident == *b"$BWR")
             .then(|| {
                 let bones = units.get(ev.entity).ok().and_then(|(_, b, _)| b);
-                crate::ranged_flex::ranged_release(ev.anim_id, bones)
+                crate::ranged_flex::ranged_release(
+                    ev.entity,
+                    &torsos,
+                    anim_data.as_deref().map(|d| &d.0),
+                    bones,
+                )
             })
             .flatten();
         let pos = match ranged {
@@ -3269,8 +3277,9 @@ mod tests {
         assert!(missiles(&mut app).is_empty(), "the queue waits for its key");
     }
 
-    /// With a queue, `$BWR` latches a bow clip's HandArrow (`0x732e89`), a rifle clip's Bullet
-    /// (`0x732ef3`), and only otherwise where the key fired (`0x732f2f`).
+    /// With a queue, `$BWR` latches HandArrow under a bow torso anim (`0x732e89`), Bullet under a
+    /// rifle one (`0x732ef3`), and only otherwise where the key fired (`0x732f2f`); the torso
+    /// (`0x717260` at `0x732e5e`) decides, not the Stand clip the key here fires from.
     #[test]
     fn a_bow_release_latches_its_hand_arrow_and_a_rifle_release_its_bullet() {
         let (arrow, bullet, marker) = (
@@ -3291,6 +3300,7 @@ mod tests {
                         ]),
                         markers: HashMap::new(),
                     },
+                    crate::ranged_flex::torso_playing(anim_id),
                 ))
                 .id();
             let pose = benilla_world::testing::test_rig_pose(caster, &[Vec3::ZERO, arrow, bullet]);
@@ -3305,7 +3315,7 @@ mod tests {
                 entity: caster,
                 ident: *b"$BWR",
                 data: 0,
-                anim_id,
+                anim_id: 0,
                 pos: Some(marker),
             });
             step(&mut app, 0.016);
