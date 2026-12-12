@@ -934,8 +934,9 @@ impl Dispatch<'_, '_> {
                     let _ = self.seam.net.0.send(use_go);
                 }
             }
-            // Both opener arms cast in the click's turn, through the one cast path, as the
-            // reference reaches its cast attempt inside the click (`0x51fb00`) like a button press.
+            // Both opener arms cast in the click's turn, through the one cast path: the button-up's
+            // default action (`0x4f7880` at `0x5fa68d`, in the input pass) reaches the object's right
+            // click (`0x5277b0` at `0x4f78ea`, then `0x711140`), whose use casts (`0x7118c8`).
             GoAction::OpenLock(spell_id) => {
                 debug!("right-click gameobject open-lock: cast {spell_id} at {guid:#x}");
                 let opener = crate::ui_action::GoOpener::Spell {

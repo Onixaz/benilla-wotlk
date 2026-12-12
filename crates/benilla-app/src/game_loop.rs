@@ -706,7 +706,8 @@ fn map_sets(app: &mut App) {
         Update,
         (
             // The input pass: the UI's press, inside it the bindings (`0x563150`), the world click
-            // (`0x51fb00`), the pointer's owner and the drops on a unit.
+            // (its press `0x51fb00`, its release's action `0x4f7880` at `0x5fa68d`), the pointer's
+            // owner and the drops on a unit.
             (
                 UiPress,
                 crate::bindings::BindingSet,
