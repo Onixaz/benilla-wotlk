@@ -152,15 +152,22 @@ impl Plugin for NetPlugin {
                     // After the raw spline Z: re-ground walkers (the client discards a ground
                     // spline's Z); a swimmer keeps its wire Z.
                     ground_clamp_creatures,
-                    // Other players through the frame's update, taking their relayed statuses.
-                    move_remote_units,
                     // A finished walk's final facing becomes the pump's raw goal.
                     apply_walk_end_facing,
-                    // After the movers, so a turn reads the goal's position this frame.
+                    // The units' smooth facing, which 12340 runs in the world update
+                    // (`0x739630` at `0x4fabb7`), a step the loop does not have yet (#1688).
                     drive_display_facing,
                 )
                     .chain()
                     .in_set(WorldStage::Net),
+            )
+            // The movement idle moves the units (`0x6f13e0` at `0x6f14cc`) after the transports
+            // (`0x6f14ae`): other players through the frame's update, on their relayed statuses.
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                move_remote_units
+                    .after(crate::transport::ground_deck_riders)
+                    .before(WorldStage::Input),
             )
             .add_systems(Update, population_pulse.in_set(WorldStage::Net))
             .add_systems(
