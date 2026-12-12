@@ -132,11 +132,35 @@ fn fire_of(p: &PendingMove) -> u32 {
 }
 
 /// The verb a relay opcode runs after its status: `MSG_MOVE_ROOT` tries the root (`0x6ee5d0` →
-/// `0x98c4f0`), `MSG_MOVE_UNROOT` lifts it (`0x98c550`).
+/// `0x98c4f0`), `MSG_MOVE_UNROOT` lifts it (`0x98c550`), and the mode relays run the side effect
+/// their new flags imply.
 fn relayed_verb(b: &mut MoveBlock, verb: RelayVerb) {
     match verb {
         RelayVerb::Root(true) => b.try_root(),
         RelayVerb::Root(false) => b.un_root(false),
+        // `0x6eef9c`: a hover on jumps (`0x6eefa0`), off tries a fall (`0x6eefa7`).
+        RelayVerb::Hover if b.flags & mf::HOVER != 0 => {
+            b.start_jump(false);
+        }
+        RelayVerb::Hover => {
+            b.start_falling_unless_free();
+        }
+        // `0x6eee10`: water walk off tries a fall.
+        RelayVerb::WaterWalk if b.flags & mf::WATER_WALKING == 0 => {
+            b.start_falling_unless_free();
+        }
+        // `0x6ee732`: the anchors move to the body, then the gravity change runs.
+        RelayVerb::Gravity => {
+            b.update_anchors(false);
+            super::body::gravity_state_changed(b);
+        }
+        // `0x6ef11b`: can-fly off ends a flight and clears the bit.
+        RelayVerb::CanFly if b.flags & mf::CAN_FLY == 0 => {
+            if b.flags & mf::FLYING != 0 {
+                b.stop_flying();
+            }
+            b.flags &= !mf::CAN_FLY;
+        }
         _ => {}
     }
 }
@@ -261,6 +285,10 @@ pub(in crate::net) fn trace_relay(
         RelayVerb::Pose => "tr",
         RelayVerb::Value => "vl",
         RelayVerb::SwimFlyTransition(_) => "sf",
+        RelayVerb::Hover => "hv",
+        RelayVerb::WaterWalk => "ww",
+        RelayVerb::Gravity => "gr",
+        RelayVerb::CanFly => "cf",
     };
     // The jump tail's horizontal launch in world XY, and the pose's facing beside it.
     let jump = mv.jump.map_or(String::new(), |j| {
@@ -844,6 +872,58 @@ mod tests {
         assert_eq!(b.flags & (mf::ROOT | mf::FORWARD), mf::ROOT);
         relayed_verb(&mut b, RelayVerb::Root(false));
         assert_eq!(b.flags & mf::ROOT, 0);
+    }
+
+    /// `MSG_MOVE_HOVER` jumps a hover on (`0x6eefa0`) and tries a fall off (`0x6eefa7`).
+    #[test]
+    fn a_relayed_hover_jumps_on_and_falls_off() {
+        let mut b = runner_block();
+        b.flags = mf::HOVER;
+        relayed_verb(&mut b, RelayVerb::Hover);
+        assert_ne!(b.flags & mf::FALLING, 0, "on: the jump");
+        assert_ne!(b.fall_velocity, 0.0, "a jump's speed");
+        let mut b = runner_block();
+        relayed_verb(&mut b, RelayVerb::Hover);
+        assert_ne!(b.flags & mf::FALLING, 0, "off: the fall");
+        assert_eq!(b.fall_velocity, 0.0, "from rest");
+    }
+
+    /// `MSG_MOVE_WATER_WALK` off tries a fall; on does nothing more (`0x6eee10`).
+    #[test]
+    fn a_relayed_water_walk_off_falls() {
+        let mut b = runner_block();
+        b.flags = mf::WATER_WALKING;
+        relayed_verb(&mut b, RelayVerb::WaterWalk);
+        assert_eq!(b.flags & mf::FALLING, 0);
+        b.flags = 0;
+        relayed_verb(&mut b, RelayVerb::WaterWalk);
+        assert_ne!(b.flags & mf::FALLING, 0);
+    }
+
+    /// `MSG_MOVE_GRAVITY_CHNG` stops a fall when gravity went off and starts one when it came on
+    /// (`0x6ee700` → `0x6eba60`).
+    #[test]
+    fn a_relayed_gravity_change_stops_or_starts_the_fall() {
+        let mut b = runner_block();
+        b.flags = mf::DISABLE_GRAVITY | mf::FALLING;
+        relayed_verb(&mut b, RelayVerb::Gravity);
+        assert_eq!(b.flags & mf::FALLING, 0, "off: the fall stops");
+        b.flags = 0;
+        relayed_verb(&mut b, RelayVerb::Gravity);
+        assert_ne!(b.flags & mf::FALLING, 0, "on: a fall starts");
+    }
+
+    /// `MSG_MOVE_UPDATE_CAN_FLY` without can-fly ends a flight (`0x6ef124`); with it, the flight
+    /// holds.
+    #[test]
+    fn a_relayed_can_fly_off_ends_the_flight() {
+        let mut b = runner_block();
+        b.flags = mf::CAN_FLY | mf::FLYING;
+        relayed_verb(&mut b, RelayVerb::CanFly);
+        assert_eq!(b.flags & mf::FLYING, mf::FLYING);
+        b.flags = mf::FLYING;
+        relayed_verb(&mut b, RelayVerb::CanFly);
+        assert_eq!(b.flags & (mf::FLYING | mf::CAN_FLY), 0);
     }
 
     /// A standing hoverer's frame ends.

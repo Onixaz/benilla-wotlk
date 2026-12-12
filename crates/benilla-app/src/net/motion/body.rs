@@ -519,16 +519,25 @@ pub(crate) fn spline_mode(
 /// `0x6eba60`: a body whose gravity went off, and is on no falling path, stops falling and
 /// leaves the list; one whose gravity came on tries a fall.
 fn gravity_changed(body: &mut UnitBody, world: &mut dyn FacetSource) {
-    let b = &mut body.block;
+    match gravity_state_changed(&mut body.block) {
+        Some(false) => unlist(body, true, world),
+        Some(true) => body.listed = true,
+        None => {}
+    }
+}
+
+/// `0x6eba60` on the block: `Some(false)` when gravity went off and the fall stopped,
+/// `Some(true)` when gravity came on and a fall started, `None` when nothing moved.
+pub(crate) fn gravity_state_changed(b: &mut MoveBlock) -> Option<bool> {
     let falling_path = b
         .live_spline()
         .is_some_and(|f| f & benilla_movement::spline::FALLS != 0);
     if !falling_path && b.gravity_off() {
         b.stop_falling();
         b.apply_pending();
-        unlist(body, true, world);
-    } else if b.start_falling_unless_free() {
-        body.listed = true;
+        Some(false)
+    } else {
+        b.start_falling_unless_free().then_some(true)
     }
 }
 

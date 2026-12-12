@@ -269,6 +269,14 @@ pub enum RelayVerb {
     /// `MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY`: the second flags word's swim-to-fly
     /// bit, set or cleared on the unit (`0x6ef1f5`-`0x6ef20a`).
     SwimFlyTransition(bool),
+    /// `MSG_MOVE_HOVER`: a hover on jumps, off falls (`0x6eef60`).
+    Hover,
+    /// `MSG_MOVE_WATER_WALK`: water walk off starts a fall (`0x6eede0`).
+    WaterWalk,
+    /// `MSG_MOVE_GRAVITY_CHNG`: the anchors move and the gravity change runs (`0x6ee700`).
+    Gravity,
+    /// `MSG_MOVE_UPDATE_CAN_FLY`: can-fly off ends a flight (`0x6ef0d0`).
+    CanFly,
 }
 
 impl RelayVerb {
@@ -280,6 +288,10 @@ impl RelayVerb {
             op::MSG_MOVE_TELEPORT => Self::Teleport,
             op::MSG_MOVE_ROOT => Self::Root(true),
             op::MSG_MOVE_UNROOT => Self::Root(false),
+            op::MSG_MOVE_HOVER => Self::Hover,
+            op::MSG_MOVE_WATER_WALK => Self::WaterWalk,
+            op::MSG_MOVE_GRAVITY_CHNG => Self::Gravity,
+            op::MSG_MOVE_UPDATE_CAN_FLY => Self::CanFly,
             op::MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY => {
                 Self::SwimFlyTransition(flags2 & FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY != 0)
             }
