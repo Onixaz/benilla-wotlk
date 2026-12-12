@@ -421,16 +421,15 @@ pub(crate) fn pick_focus_frame_unit(world: &mut World) {
 /// and whether a targeting spell takes terrain and no unit (`0x4fa0c8`-`0x4fa0e1`).
 ///
 /// `0x1` is the TurnOrAction channel (set at `0x5fc649`, `0x5fc7fd`, `0x5fcc2a`) and `0x2` the
-/// CameraOrSelectOrMove one (`0x5fc6f9`); `0x6000000` has no setter in 12340. Deviation: the left
-/// channel reads as held only once its press became a look session, the most the rig exposes. The
-/// unit test is the word's `0x878e`, where 12340's is `0x1878e` (`0x7fd655`).
+/// CameraOrSelectOrMove one (`0x5fc6f9`); `0x6000000` has no setter in 12340. The unit test is
+/// `word & 0x1878e` (`0x7fd655`).
 fn plate_pick_inputs(world: &World) -> (Option<u64>, bool, bool) {
     let target = world
         .get_resource::<super::Selection>()
         .and_then(|s| s.guid);
-    let held = world
-        .get_resource::<CameraControl>()
-        .is_some_and(|rig| rig.turn_or_action() || rig.is_looking());
+    let held = world.get_resource::<CameraControl>().is_some_and(|rig| {
+        rig.turn_or_action() || rig.camera_or_select_or_move() || rig.is_looking()
+    });
     let terrain_only = world
         .get_resource::<crate::spell::SpellTargeting>()
         .is_some_and(|t| {

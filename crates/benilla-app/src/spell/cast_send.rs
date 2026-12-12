@@ -558,6 +558,7 @@ impl CastLadder<'_, '_> {
                 .enter(spell_id, CastCommit::Pet { caster: pet }, word);
             self.ground.count_at_commit(count);
             self.press.selection();
+            self.press.targeting_repick();
             return;
         }
         // The send's rank pick (`0x53d9d0`); with `owner_casts` the player is the caster.
@@ -1270,8 +1271,10 @@ fn send_spell_cast(
         ground.prelude_at_commit(prelude);
         ground.count_at_commit(count);
         pending.mark_went(count);
-        // The cursor's arm runs the selection update (`0x80d806`), then the attempt's repeat tail (`0x80d8f6` -> `0x80d983`).
+        // The cursor's arm runs the selection update (`0x80d806`), arms a focus repick
+        // (`0x80d8e5`), then runs the attempt's repeat tail (`0x80d8f6` -> `0x80d983`).
         press.selection();
+        press.targeting_repick();
         let tail = SendTail {
             spell_id,
             caster: None,

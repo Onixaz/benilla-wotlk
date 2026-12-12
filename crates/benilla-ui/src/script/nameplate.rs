@@ -81,8 +81,8 @@ pub struct PlateGeometry {
 /// One plate's per-frame state: everything that can move while the plate is alive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlateState {
-    /// The unit's GUID and the plate's identity: a plate is bound to its unit for its life
-    /// (`[unit+0xc38]`), and addons cache per-plate state on the frame.
+    /// The unit's GUID (`[unit+0xc38]`): a live unit's plate is released and re-bound at 12340's
+    /// release sites (`0x728cd1`, `0x72ce36`, `0x72cf01`, `0x72d02c`, `0x72b38c`).
     pub key: u64,
     /// Where the plate's top centre lands, in FrameXML units from the screen's bottom-left; the
     /// plate hangs below it.
@@ -200,6 +200,8 @@ struct Plate {
     last: Option<PlateState>,
     /// The seat its anchor holds, `None` while retired: the seat pass writes it only when it moved.
     seated: Option<(f32, f32)>,
+    /// The frame depth written in the overlap seat pass (`0x72591b`-`0x72592c`).
+    seated_depth: Option<f32>,
     /// The walk that last visited the plate's unit ([`NamePlates::walk`]).
     visited: u32,
     /// The geometry its anchors were written under, `None` before the first lay-out. Kept per
@@ -246,7 +248,7 @@ impl Plate {
 
 /// The plate pool, grown on demand and never shrunk or reordered: addons scan only the children
 /// past the count they last saw, so a compacted list would hide every later plate from them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct NamePlates {
     plates: Vec<Plate>,
     /// Each live unit's pool slot, by [`PlateState::key`]: the reference's `[unit+0xc38]`.
@@ -266,6 +268,13 @@ pub(crate) struct NamePlates {
     /// The levels flag, bit `0x2` of `[0xca1208]` (`0x7153a0`): set, the walk rewrites every held
     /// plate's level seat (`0x72576e` -> `0x725778`).
     levels_due: bool,
+    /// The colours flag, bit `0x4` of `[0xca1208]` (`0x7153c0`): set, the walk rewrites every held
+    /// plate's bar colour (`0x72577d` -> `0x72578d` -> `0x98ee30`).
+    colours_due: bool,
+    /// `nameplateAllowOverlap` (`[0xbd09d8]`, default on): when set, the seat pass writes each
+    /// plate's frame depth (`0x72591b`-`0x72592c`); when clear, the spread solver places plates
+    /// without setting depth (`0x7258c1`-`0x7258dd`).
+    allow_overlap: bool,
     /// The UI clock at the last sync, so each sync's per-frame step runs its plates' damage
     /// timers down by the frame's elapsed time.
     clock: Option<f64>,
@@ -273,6 +282,27 @@ pub(crate) struct NamePlates {
     step_ms: i32,
     /// This sync's elapsed seconds, the cast bar's step (`0x98eb5d`-`0x98edfe`).
     step_secs: f32,
+}
+
+impl Default for NamePlates {
+    fn default() -> Self {
+        Self {
+            plates: Vec::new(),
+            assigned: std::collections::HashMap::new(),
+            by_frame: std::collections::HashMap::new(),
+            seat_order: Vec::new(),
+            focus: None,
+            geometry: None,
+            walk: 0,
+            stops: Vec::new(),
+            levels_due: false,
+            colours_due: false,
+            allow_overlap: true,
+            clock: None,
+            step_ms: 0,
+            step_secs: 0.0,
+        }
+    }
 }
 
 /// What one model write fires once its borrow ends: `OnShow`/`OnHide` for frames whose visibility
@@ -335,7 +365,7 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
             // The reset's fill colour through the bar's colour setter (`0x98f689`, `0x98f69c`).
             let fill = model.nameplates.plates[step.slot].cast_fill;
             model.region_data.entry(fill).or_default().vertex_color = Some(RESET_CAST_COLOUR);
-            Plate::drive(&mut model, step.slot, state, true);
+            Plate::drive(&mut model, step.slot, state, true, true);
             model.arena.set_shown(step.frame, true)
         };
         super::event::fire_visibility_changes(lua, shown);
@@ -345,11 +375,17 @@ fn finish_step(lua: &mlua::Lua, step: PlateStep, state: &PlateState) {
     }
     // The level's and flash's first writes are the per-frame step's (`0x98e9f0`), after the show
     // and the cast feed, so the bind's scripts still read the constructor's or last unit's.
-    if step.fresh {
-        Plate::step(&mut crate::script::model_mut_of(lua), step.slot, state);
-    }
-    if step.fresh || step.feed || step.cast_step {
-        Plate::step_cast(lua, step.slot);
+    // The step is a layer update (`0x494a10`): an addon that hid the plate frame skips it.
+    let visible = crate::script::model_mut_of(lua)
+        .arena
+        .is_visible(step.frame);
+    if visible {
+        if step.fresh {
+            Plate::step(&mut crate::script::model_mut_of(lua), step.slot, state);
+        }
+        if step.fresh || step.feed || step.cast_step {
+            Plate::step_cast(lua, step.slot);
+        }
     }
 }
 
@@ -395,13 +431,13 @@ impl UiScript {
         };
         walk_plates(lua, Some((world, geometry)), walk, states);
         let mut model = crate::script::model_mut_of(lua);
-        // The seat pass (`0x725890`): each live plate's point (`0x725916`), in the list's order,
-        // the order the focus pick walks.
+        // The seat pass (`0x725890`): each live plate's point (`0x725916`), and with overlap on its
+        // frame depth (`0x72591b`-`0x72592c`), in the list's order, the order the focus pick walks.
         let mut order = std::mem::take(&mut model.nameplates.seat_order);
         order.clear();
         for state in states {
             if let Some(&slot) = model.nameplates.assigned.get(&state.key) {
-                Plate::seat(&mut model, slot, world, state.top_centre);
+                Plate::seat(&mut model, slot, world, state.top_centre, state.depth);
                 order.push(slot);
             }
         }
@@ -549,6 +585,56 @@ impl UiScript {
         self.model_ref().nameplates.levels_due
     }
 
+    /// Set or clear the colours flag (`0x7153c0`, bit `0x4` of `[0xca1208]`):
+    /// `ShowClassColorInNameplate`'s CVar callback sets it (`0x512791`), the render clears it
+    /// after the walk (`0x4f90c2`), and a held plate's step in a walk with it set rewrites the
+    /// plate's bar colour (`0x72577d` -> `0x72578d` -> `0x98ee30`).
+    pub fn set_nameplate_colours(&mut self, due: bool) {
+        if self.model_ref().nameplates.colours_due == due {
+            return;
+        }
+        let quiet = self.visual_epoch();
+        let mut model = crate::script::model_mut_of(self.lua());
+        model.nameplates.colours_due = due;
+        model.set_epoch(quiet);
+    }
+
+    /// Whether the colours flag (bit `0x4` of `[0xca1208]`) is set.
+    pub fn nameplate_colours(&self) -> bool {
+        self.model_ref().nameplates.colours_due
+    }
+
+    /// Mirror `nameplateAllowOverlap` (`[0xbd09d8]`, read at `0x7258c1`) for the seat pass's depth
+    /// write (`0x72591b`-`0x72592c`).
+    pub fn set_nameplate_overlap(&mut self, allow: bool) {
+        if self.model_ref().nameplates.allow_overlap == allow {
+            return;
+        }
+        let quiet = self.visual_epoch();
+        let mut model = crate::script::model_mut_of(self.lua());
+        model.nameplates.allow_overlap = allow;
+        model.set_epoch(quiet);
+    }
+
+    /// A unit's bar-colour write (`0x98ee30`) on a unit holding a plate (`0x71f915`, `0x718ed2`,
+    /// `0x718f7f`, `0x71554d`, `0x729327`, `0x73d589`); a unit with none writes nothing.
+    pub fn update_nameplate_colour(&mut self, key: u64, colour: [f32; 3]) {
+        let lua = self.lua();
+        let mut model = crate::script::model_mut_of(lua);
+        let Some(&i) = model.nameplates.assigned.get(&key) else {
+            return;
+        };
+        let Some(last) = model.nameplates.plates[i].last.as_mut() else {
+            return;
+        };
+        last.bar_colour = colour;
+        let lit = last.lit;
+        let fill = model.nameplates.plates[i].fill;
+        let boost = if lit { LIT_BOOST } else { 1.0 };
+        model.region_data.entry(fill).or_default().vertex_color =
+            Some([colour[0] * boost, colour[1] * boost, colour[2] * boost, 1.0]);
+    }
+
     /// A unit's level handler (`0x72e3a0`) on a unit holding a plate (`0x72e41a`): its level seat
     /// rewritten now (`0x72e425` -> `0x98ef10`); a unit with none writes nothing.
     pub fn update_nameplate_level(&mut self, key: u64, view: PlateLevel) {
@@ -599,35 +685,6 @@ impl UiScript {
             .expect("model app_data");
         model.nameplates.plates.len()
     }
-}
-
-/// A click on `id`, if it is a live plate, acts on its unit: the default action with a plate under
-/// the pointer runs the unit's left click or its right one (`0x4f78be`, `0x4f78db`, `0x4f78ea`).
-/// Unreached while the plate is a plain frame, which takes no click.
-pub(super) fn note_click(lua: &mlua::Lua, id: u32, button: &str, pointer: bool) {
-    let key = {
-        let model = lua
-            .app_data_ref::<crate::script::ModelCell>()
-            .expect("model app_data");
-        let Some(frame) = model.id_to_frame.get(&id).copied() else {
-            return;
-        };
-        let Some(&slot) = model.nameplates.by_frame.get(&frame) else {
-            return;
-        };
-        let Some(key) = model.nameplates.plates.get(slot).and_then(Plate::key) else {
-            return;
-        };
-        key
-    };
-    super::calls::make(
-        lua,
-        super::calls::ScriptCall::PlateClick {
-            key,
-            right: button == "RightButton",
-            pointer,
-        },
-    );
 }
 
 /// The walk both plate steps share; `true` when a plate was released or bound. The unit's disable
@@ -760,12 +817,16 @@ fn bind_and_drive(
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
     } else {
         let levels = model.nameplates.levels_due;
-        step.health = Plate::drive(model, slot, state, levels);
-        Plate::step(model, slot, state);
+        let colours = model.nameplates.colours_due;
+        step.health = Plate::drive(model, slot, state, levels, colours);
+        let visible = model.arena.is_visible(step.frame);
+        if visible {
+            Plate::step(model, slot, state);
+        }
         let p = &model.nameplates.plates[slot];
         step.feed = state.target && p.cast.fed != state.cast;
         let bar_shown = model.arena.frame(p.cast_bar).is_some_and(|f| f.shown);
-        step.cast_step = p.cast.stirs(bar_shown);
+        step.cast_step = visible && p.cast.stirs(bar_shown);
     }
     step
 }
@@ -919,6 +980,7 @@ impl Plate {
             cast_fill,
             last: None,
             seated: None,
+            seated_depth: None,
             visited: 0,
             laid_out: None,
             damage_ms: 0,
@@ -970,7 +1032,7 @@ impl Plate {
         bar_input.width = g.bar_width;
         bar_input.height = g.bar_height;
 
-        // The name's and level's anchors, which `_Nameplates` checks.
+        // The name's and level's anchors (`0x98f790`).
         let name_data = model.region_data.entry(name).or_default();
         name_data.anchors = vec![Anchor::new(
             Point::Bottom,
@@ -1065,15 +1127,28 @@ impl Plate {
         model.nameplates.plates[i].laid_out = Some(g);
     }
 
-    /// The plate's point in the seat pass (`0x725916`), written whenever it moved. A moved offset
-    /// keeps the graph's edges, so the precise touch; the first seat adds an edge, so the retarget.
-    fn seat(model: &mut Model, i: usize, world: FrameHandle, top_centre: (f32, f32)) {
+    /// The plate's point in the seat pass (`0x725916`), written whenever it moved, and with
+    /// `nameplateAllowOverlap` on its frame depth (`0x72591b`-`0x72592c`: stored z minus
+    /// `[worldframe+0x80]`). A moved offset keeps the graph's edges, so the precise touch; the
+    /// first seat adds an edge, so the retarget.
+    fn seat(model: &mut Model, i: usize, world: FrameHandle, top_centre: (f32, f32), depth: f32) {
+        let allow_overlap = model.nameplates.allow_overlap;
+        let frame = model.nameplates.plates[i].frame;
+        if allow_overlap {
+            let world_depth = model.arena.frame(world).map_or(0.0, |f| f.depth);
+            let target_depth = depth - world_depth;
+            if model.nameplates.plates[i].seated_depth != Some(target_depth) {
+                model.nameplates.plates[i].seated_depth = Some(target_depth);
+                if let Some(f) = model.arena.frame_mut(frame) {
+                    f.depth = target_depth;
+                }
+            }
+        }
         let plate = &mut model.nameplates.plates[i];
         if plate.seated == Some(top_centre) {
             return;
         }
         plate.seated = Some(top_centre);
-        let frame = plate.frame;
         let world_id = model.frame_id(world);
         let fresh = model
             .layout_inputs
@@ -1097,10 +1172,11 @@ impl Plate {
     /// The unit's look on its plate, each property only when it moved; the seat is the seat
     /// pass's ([`Plate::seat`]). The level seat is written at the bind (`0x98f756`) and, on a held
     /// plate, only with `levels`, the walk's levels flag (`0x72576e` -> `0x725778`): a reaction or
-    /// level moving alone leaves it as written. Answers whether the bar's load is owed, which
-    /// [`finish_step`] runs with its script. The bar and the per-frame look are written in the walk
-    /// until #1768.
-    fn drive(model: &mut Model, i: usize, state: &PlateState, levels: bool) -> bool {
+    /// level moving alone leaves it as written. The bar colour is written at the bind (`0x98f74e`)
+    /// and, on a held plate, only with `colours`, the walk's colours flag (`0x72577d` ->
+    /// `0x72578d`). Answers whether the bar's load is owed, which [`finish_step`] runs with its
+    /// script. The bar and the per-frame look are written in the walk until #1768.
+    fn drive(model: &mut Model, i: usize, state: &PlateState, levels: bool, colours: bool) -> bool {
         let p = &model.nameplates.plates[i];
         let frame = p.frame;
         let (name, raid, fill) = (p.name, p.raid, p.fill);
@@ -1111,19 +1187,26 @@ impl Plate {
             model.arena.set_alpha(frame, state.alpha);
         }
 
-        // Raw health on the bar, loaded past this borrow; the fill's reaction colour brightens
-        // while lit (`LIT_BOOST`).
+        // Raw health on the bar, loaded past this borrow; the fill's reaction colour is written at
+        // the bind (`0x98f74e`), on the walk's colours flag (`0x72578d`), or by a direct caller
+        // (`0x98ee30`), brightened while lit (`LIT_BOOST`).
         let health = last
             .as_ref()
             .is_none_or(|l| l.health != state.health || l.max_health != state.max_health);
-        if last
-            .as_ref()
-            .is_none_or(|l| l.bar_colour != state.bar_colour || l.lit != state.lit)
-        {
+        let colours = colours || last.is_none();
+        let active_colour = if colours {
+            state.bar_colour
+        } else {
+            last.as_ref().map_or(state.bar_colour, |l| l.bar_colour)
+        };
+        if colours || last.as_ref().is_none_or(|l| l.lit != state.lit) {
             let boost = if state.lit { LIT_BOOST } else { 1.0 };
-            let c = state.bar_colour;
-            model.region_data.entry(fill).or_default().vertex_color =
-                Some([c[0] * boost, c[1] * boost, c[2] * boost, 1.0]);
+            model.region_data.entry(fill).or_default().vertex_color = Some([
+                active_colour[0] * boost,
+                active_colour[1] * boost,
+                active_colour[2] * boost,
+                1.0,
+            ]);
         }
 
         if last.as_ref().is_none_or(|l| l.name != state.name) {
@@ -1169,6 +1252,7 @@ impl Plate {
                 PlateState {
                     name: l.name,
                     cast: state.cast.clone(),
+                    bar_colour: active_colour,
                     level: seat.level,
                     skull: seat.skull,
                     level_colour: seat.colour,
@@ -1282,14 +1366,19 @@ impl Plate {
             let [r, g, b] = if running { CASTING } else { FAILED };
             model.region_data.entry(fill).or_default().vertex_color = Some([r, g, b, 1.0]);
             let art = Some([1.0, 1.0, 1.0, 1.0]);
-            // The icon's colour ahead of the border's and the shield's (`0x98f166`).
+            // The icon's colour ahead of the border's or the shield's (`0x98f166`); only the shown
+            // one is tinted (`0x98f17b`-`0x98f254`, `0x98f259`).
             model.region_data.entry(icon).or_default().vertex_color = art;
             let border_data = model.region_data.entry(border).or_default();
             border_data.hidden = shielded;
-            border_data.vertex_color = art;
+            if !shielded {
+                border_data.vertex_color = art;
+            }
             let shield_data = model.region_data.entry(shield).or_default();
             shield_data.hidden = !shielded;
-            shield_data.vertex_color = art;
+            if shielded {
+                shield_data.vertex_color = art;
+            }
             // Every shown push writes the bar's and the icon's points, whatever the plate last held.
             if let Some(g) = model.nameplates.geometry {
                 seat_cast(&mut model, i, g, shielded);
@@ -1493,6 +1582,7 @@ impl Plate {
         let plate = &mut model.nameplates.plates[i];
         plate.last = None;
         plate.seated = None;
+        plate.seated_depth = None;
     }
 }
 

@@ -516,3 +516,15 @@ means and records the difference here.
   panel.
 - **benilla:** refuses a row past the last as it refuses every other one out of range: nothing is
   sent and the latch stays clear.
+
+### Nameplate cast bar: feeding a newly selected target
+
+- **12340:** The target setter (`0x524bf0`) returns early when the new guid already matches the
+  current target (`[0xbd07b0]`), then calls the nameplate cast feed (`0x524dc9` → `0x720e50`) on
+  the newly selected unit before writing the new guid into `[0xbd07b0]` (`0x524f38`, after the
+  clear at `0x524f2b`). Because `0x720e50` gates on `unit->guid == [0xbd07b0]` (`0x720e6d`–`0x720e82`),
+  the call at `0x524dc9` can never succeed: targeting a unit that is already mid-cast leaves its
+  nameplate cast bar hidden until the next cast write (delay, channel update, aura read, or plate
+  re-bind).
+- **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
+  so targeting a unit mid-cast shows its cast bar at once.

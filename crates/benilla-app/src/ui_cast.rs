@@ -118,6 +118,8 @@ pub(crate) enum CastBarEdge {
     TradeSkillOpen(u32),
     /// A cancel's repeat stop, its caller passing it on (`0x806375` -> `0x5d9ff0`): a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST`.
     RecastStop,
+    /// The targeting cursor's arm re-walks the mouse focus on the next layer update (`0x80d8e5`).
+    TargetingRepick,
 }
 
 impl CastBarEdge {
@@ -264,6 +266,13 @@ impl PressSignals<'_> {
     pub(crate) fn cooldown_start(&mut self, on_hold: bool) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::CooldownStart { on_hold });
+        }
+    }
+
+    /// The targeting cursor's arm re-walks the mouse focus (`0x80d8e5`).
+    pub(crate) fn targeting_repick(&mut self) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::TargetingRepick);
         }
     }
 
@@ -987,6 +996,7 @@ fn edge_system(
         | CastBarEdge::CursorStop { .. }
         | CastBarEdge::RecastStop
         | CastBarEdge::PendingBail => {}
+        CastBarEdge::TargetingRepick => ui.write(|s| s.request_hover_repick()),
         CastBarEdge::Selection => crate::ui_action::signals::selection(&mut ui),
         CastBarEdge::Signal(event) => ui.fire(event, Vec::new()),
         CastBarEdge::Event(event, args) => ui.fire(event, args),

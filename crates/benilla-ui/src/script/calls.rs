@@ -393,12 +393,6 @@ pub enum ScriptCall {
     ItemRefund(u64),
     /// `ConfirmSummon` (`true`, `0x51b0f1`) or `CancelSummon` (`0x51b17a`): `CMSG_SUMMON_RESPONSE` inside the call.
     SummonAnswer(bool),
-    /// A click on the live plate of the unit `key`: its left click (`0x4f78db` -> `0x5274f0`) or its right one (`0x4f78ea` -> `0x5277b0`), inside the click; `pointer` is false for a scripted `Click()`.
-    PlateClick {
-        key: u64,
-        right: bool,
-        pointer: bool,
-    },
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

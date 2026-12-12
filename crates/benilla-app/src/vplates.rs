@@ -142,7 +142,7 @@ pub(crate) fn plate_shown(mode: &VPlateMode, s: &PlateSubject) -> bool {
 }
 
 /// The units carrying a live plate this frame; the overhead-name driver draws no name for them
-/// (the reference's ShouldShowName).
+/// (`0x729c70`, `[unit+0xc38]` / `[unit+0xc3c]`).
 #[derive(Resource, Default)]
 pub(crate) struct VPlates(pub(crate) EntityHashSet);
 
@@ -234,15 +234,46 @@ fn plate_skull(boss: bool, reaction: u8, level: u32, my_level: u32) -> bool {
     boss || (reaction <= 1 && level >= my_level + 10 && !unit_is_grey(my_level, level))
 }
 
-/// The level seat's view (`0x98ef10`): the unit's level, the skull, and the level's con colour
-/// toward ours. A unit with no level yet shows neither the level nor the skull.
+/// The active player's drunk turn value (`0x4f7290`), `None` when both `PLAYER_BYTES_3` byte 1
+/// and `PLAYER_FAKE_INEBRIATION` are zero (`0x98e8bc`-`0x98e8cf`).
+fn drunk_turn_value(self_store: &ObjectStore) -> Option<f32> {
+    let byte = self_store.0.player_drunk_byte().unwrap_or(0);
+    let fake = self_store.0.player_fake_inebriation();
+    if byte == 0 && fake == 0 {
+        return None;
+    }
+    let raw = i32::from(byte).max(fake).min(100);
+    Some(f32::from((raw as u32 & 0xff) as u8) * 0.01)
+}
+
+/// The drunk-adjusted unit level (`0x98e8a0`): when our inebriation or fake inebriation is
+/// non-zero and we can attack the unit (`0x729740`), the level drops by `round(turn * 5.0)`
+/// (`0x98e8e2`, `[0x9ebf34]` = 5.0, `0x48bcf0`), floored at 1.
+fn adjusted_level(raw_level: u32, self_store: Option<&ObjectStore>, attackable: bool) -> u32 {
+    if raw_level == 0 || !attackable {
+        return raw_level;
+    }
+    let Some(turn) = self_store.and_then(drunk_turn_value) else {
+        return raw_level;
+    };
+    let delta = (turn * 5.0 + 0.5).floor() as i32;
+    (raw_level as i32 - delta).max(1) as u32
+}
+
+/// The level seat's view (`0x98ef10`): the unit's drunk-adjusted level (`0x98e8a0`), the skull,
+/// and the level's con colour toward ours. A unit with no level yet shows neither the level nor
+/// the skull.
 fn plate_level(
     record: Option<&crate::names::CreatureRecord>,
     reaction: u8,
     store: Option<&ObjectStore>,
+    self_store: Option<&ObjectStore>,
+    attackable: bool,
     my_level: u32,
 ) -> PlateLevel {
-    let level = store.and_then(|s| s.0.unit_level());
+    let level = store
+        .and_then(|s| s.0.unit_level())
+        .map(|l| adjusted_level(l, self_store, attackable));
     let colour = level.map_or([1.0; 4], |level| con_color(my_level, level));
     PlateLevel {
         level,
@@ -263,10 +294,15 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
     else {
         return;
     };
-    let Some(store) = world
+    let Some((net, store)) = world
         .get_resource::<crate::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid))
-        .and_then(|&entity| world.get::<ObjectStore>(entity))
+        .and_then(|&entity| {
+            Some((
+                world.get::<NetEntity>(entity)?,
+                world.get::<ObjectStore>(entity)?,
+            ))
+        })
     else {
         return;
     };
@@ -277,6 +313,64 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
     ) else {
         return;
     };
+    let factions = world.get_resource::<Factions>();
+    let reaction = ring_reaction(factions, reputations, group, Some(store), Some(self_store));
+    let attackable = crate::target::ring::can_attack_from_player(
+        factions,
+        reputations,
+        group,
+        Some(store),
+        Some(self_store),
+        net.kind == EntityKind::Player,
+    );
+    let record = store
+        .0
+        .object_entry()
+        .and_then(|e| names.creature_record(e));
+    let my_level = self_store.0.unit_level().unwrap_or(1);
+    let view = plate_level(
+        record,
+        reaction,
+        Some(store),
+        Some(self_store),
+        attackable,
+        my_level,
+    );
+    world
+        .resource_mut::<crate::ui_script::live::UiEvents>()
+        .write(move |script| script.update_nameplate_level(guid, view));
+}
+
+/// A unit's bar-colour writer (`0x98ee30`), called at 12340's direct sites (`0x71f915`,
+/// `0x718ed2`, `0x718f7f`, `0x71554d`, `0x729327`, `0x73d589`): rewrites the bar colour of
+/// `guid`'s plate if it holds one.
+pub(crate) fn colour_watch(world: &mut World, guid: u64) {
+    let Some(self_store) = world
+        .query_filtered::<&ObjectStore, With<SelfPlayer>>()
+        .iter(world)
+        .next()
+    else {
+        return;
+    };
+    let Some((net, store)) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|index| index.0.get(&guid))
+        .and_then(|&entity| {
+            Some((
+                world.get::<NetEntity>(entity)?,
+                world.get::<ObjectStore>(entity)?,
+            ))
+        })
+    else {
+        return;
+    };
+    let (Some(reputations), Some(group), Some(mode)) = (
+        world.get_resource::<Reputations>(),
+        world.get_resource::<crate::ui_party::GroupState>(),
+        world.get_resource::<VPlateMode>(),
+    ) else {
+        return;
+    };
     let reaction = ring_reaction(
         world.get_resource::<Factions>(),
         reputations,
@@ -284,15 +378,12 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
         Some(store),
         Some(self_store),
     );
-    let record = store
-        .0
-        .object_entry()
-        .and_then(|e| names.creature_record(e));
-    let my_level = self_store.0.unit_level().unwrap_or(1);
-    let view = plate_level(record, reaction, Some(store), my_level);
+    let is_player = net.kind == EntityKind::Player;
+    let class = mode.class_colours.then(|| store.0.unit_class()).flatten();
+    let tint = plate_tint(reaction, is_player, class);
     world
         .resource_mut::<crate::ui_script::live::UiEvents>()
-        .write(move |script| script.update_nameplate_level(guid, view));
+        .write(move |script| script.update_nameplate_colour(guid, [tint[0], tint[1], tint[2]]));
 }
 
 /// The plate colour's test order (`0x98ee30`): a hostile player in its class colour while
@@ -427,6 +518,7 @@ pub(crate) struct PlateWorld<'w, 's> {
             &'static Guid,
             &'static Transform,
             Option<&'static ObjectStore>,
+            Option<&'static InheritedVisibility>,
         ),
         Without<SelfPlayer>,
     >,
@@ -503,6 +595,10 @@ pub(crate) struct PlateDrive<'w, 's> {
     casts: PlateCasts<'w>,
     // The held threat lists, for the flash; absent in a run without the threat plugin.
     threat: Option<Res<'w, crate::ui_threat::Threat>>,
+    // Last frame's view-projection matrix (`0x4fa5f0` step 11 -> `0x715380`) and each held
+    // plate's stored screen position and depth (`[plate+0x2e0..0x2e8]`, `0x725792`-`0x725827`).
+    last_vp: Local<'s, Option<Mat4>>,
+    stored_pos: Local<'s, std::collections::HashMap<u64, (Vec2, f32)>>,
 }
 
 /// What the gate leaves the widget layer to do.
@@ -515,6 +611,14 @@ enum PlateStep {
     Sync(PlateGeometry),
 }
 
+/// Buffers and edge latches kept across frames by [`drive_vplates`].
+#[derive(Default)]
+pub(crate) struct PlateDriveLocals {
+    states: Vec<PlateState>,
+    walk: Vec<PlateVisit>,
+    last_class_colours: Option<bool>,
+}
+
 /// Every frame, at the world render's plate step (`0x4f90af`, `0x4f90dd`): gate the units and solve
 /// each plate's seat with the inputs read up front ([`gate_plates`]), then, with no borrow left,
 /// lend the `World` around the widget layer's walk, so a plate's `OnShow`, `OnHide` and its bar's
@@ -523,21 +627,30 @@ enum PlateStep {
 pub(crate) fn drive_vplates(
     world: &mut World,
     state: &mut bevy::ecs::system::SystemState<PlateDrive>,
-    // The frame's plates in seat order and the walk's units in its own, the buffers kept across
-    // frames.
-    (mut states, mut walk): (Local<Vec<PlateState>>, Local<Vec<PlateVisit>>),
+    mut locals: Local<PlateDriveLocals>,
 ) {
+    let PlateDriveLocals {
+        states,
+        walk,
+        last_class_colours,
+    } = &mut *locals;
     // `None` in a run with no UI VM.
     let mut script = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .map(benilla_ui::script::UiScript::share);
+    let (allow_overlap, class_colours) = world
+        .get_resource::<VPlateMode>()
+        .map_or((true, false), |m| (m.allow_overlap, m.class_colours));
+    if let Some(script) = script.as_mut() {
+        script.set_nameplate_overlap(allow_overlap);
+        if last_class_colours.is_some_and(|was| was != class_colours) {
+            script.set_nameplate_colours(true);
+        }
+        *last_class_colours = Some(class_colours);
+    }
     states.clear();
     walk.clear();
-    let step = gate_plates(
-        state.get_mut(world),
-        script.as_mut(),
-        (&mut states, &mut walk),
-    );
+    let step = gate_plates(state.get_mut(world), script.as_mut(), (states, walk));
     let Some(script) = script.as_mut() else {
         return;
     };
@@ -547,18 +660,20 @@ pub(crate) fn drive_vplates(
         PlateStep::Retire => {
             if script.nameplates_live() {
                 crate::ui_script::safe_world::lend_to(world, script, |s| {
-                    s.retire_nameplates(&walk);
+                    s.retire_nameplates(walk);
                 });
             }
         }
         PlateStep::Sync(geometry) => {
             crate::ui_script::safe_world::lend_to(world, script, |s| {
-                s.sync_nameplates(geometry, &walk, &states);
+                s.sync_nameplates(geometry, walk, states);
             });
         }
     }
-    // The levels flag clears after the walk, whatever it did (`0x4f90bb` -> `0x7153a0`).
+    // The levels and colours flags clear after the walk, whatever it did (`0x4f90bb` -> `0x7153a0`,
+    // `0x4f90c2` -> `0x7153c0`).
     script.set_nameplate_levels(false);
+    script.set_nameplate_colours(false);
 }
 
 /// The walk with every gate refusing (`0x72b38c`): each unit that can hold a plate, in the walk's
@@ -601,30 +716,40 @@ fn gate_plates(
         group,
         casts,
         threat,
+        mut last_vp,
+        mut stored_pos,
     } = p;
     plates.0.clear();
     bucket.clear();
     // Every early return retires the plates first, or the widgets stay on screen; the reference
     // hides each live plate and returns it to the pool.
     if !mode.enemies && !mode.friends {
+        stored_pos.clear();
         return refuse_all(&world, script.as_deref(), walk);
     }
     let (Ok((cam, cam_pose)), Ok((self_guid, self_tf, self_store))) =
         (world.camera.single(), world.self_q.single())
     else {
+        stored_pos.clear();
         return refuse_all(&world, script.as_deref(), walk);
     };
     let Some(script) = script else {
+        stored_pos.clear();
         return PlateStep::Nothing;
     };
     // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
     if !script.world_ui_visible() {
+        stored_pos.clear();
         return refuse_all(&world, Some(&*script), walk);
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
     let Some(viewport) = cam.logical_viewport_size() else {
+        stored_pos.clear();
         return refuse_all(&world, Some(&*script), walk);
     };
+    let vp = cam.clip_from_view() * cam_tf.to_matrix().inverse();
+    let resort_all = *last_vp != Some(vp);
+    *last_vp = Some(vp);
     let basis = plate_basis(viewport);
     let gx = |v: f32| gx_px(v, basis);
     let window = world.window.single().ok();
@@ -647,8 +772,9 @@ fn gate_plates(
         .zip(world.map.as_deref())
         .and_then(|(m, id)| m.0.instance_type(id.0))
         == Some(INSTANCE_TYPE_ARENA);
+    let mut live_keys = std::collections::HashSet::new();
     let mut cands = Vec::new();
-    for (entity, net, guid, tf, store) in &world.units {
+    for (entity, net, guid, tf, store, drawn) in &world.units {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
@@ -670,13 +796,18 @@ fn gate_plates(
         if store.is_none_or(|s| s.0.unit_health().unwrap_or(0) == 0) {
             continue;
         }
+        // The world-object visibility test (`0x72b060` -> `0x77f0b0`, `0x734512`): a unit whose
+        // body is not drawn gets no plate.
+        if drawn.is_some_and(|v| !v.get()) {
+            continue;
+        }
         // The range leg, measured from the camera's unit, the player's body; skipped in arenas.
         if !in_arena && (tf.translation - self_tf.translation).length_squared() > MAX_DIST_SQ {
             continue;
         }
         // The bar colour is the unit's reaction toward us (by standing); the category is
         // [`plate_shown`]'s, so a not-at-war neutral NPC is a friendly plate with a yellow bar.
-        let rank = ring_reaction(
+        let reaction = ring_reaction(
             world.factions.as_deref(),
             &world.reputations,
             &*group,
@@ -698,6 +829,27 @@ fn gate_plates(
         let record = fields
             .and_then(|f| f.object_entry())
             .and_then(|e| names.creature_record(e));
+        let attackable = crate::target::ring::can_attack_from_player(
+            world.factions.as_deref(),
+            &world.reputations,
+            &*group,
+            store,
+            self_store,
+            is_player,
+        );
+        let member_or_pet =
+            crate::ui_focus::group_member_or_pet(&group, Some(self_guid.0), guid.0, |m| {
+                if m == self_guid.0 {
+                    self_store.map(|s| &s.0)
+                } else {
+                    world
+                        .index
+                        .0
+                        .get(&m)
+                        .and_then(|&e| world.units.get(e).ok())
+                        .and_then(|u| u.4.map(|s| &s.0))
+                }
+            });
         let subject = PlateSubject {
             is_player,
             cooperates: crate::target::ring::can_cooperate_with_player(
@@ -705,14 +857,7 @@ fn gate_plates(
                 store,
                 self_store,
             ),
-            attackable: crate::target::ring::can_attack_from_player(
-                world.factions.as_deref(),
-                &world.reputations,
-                &*group,
-                store,
-                self_store,
-                is_player,
-            ),
+            attackable,
             stealthed: fields.is_some_and(|f| f.unit_is_stealthed()),
             no_plate_type: !is_player && record.is_some_and(|r| r.type_flags & 0x10_0000 != 0),
             creature_type: if is_player {
@@ -721,8 +866,7 @@ fn gate_plates(
                 record.map_or(0, |r| r.creature_type)
             },
             reads_dead: fields.is_some_and(|f| f.unit_dynflag_dead()),
-            member_or_pet: group.is_member_or_pet(guid.0)
-                || self_store.and_then(|s| s.0.unit_pet_guid()) == Some(guid.0),
+            member_or_pet,
             player_owned,
             created_marker: fields.is_some_and(|f| {
                 f.unit_created_by().is_some()
@@ -750,20 +894,34 @@ fn gate_plates(
             &anchor_q.4,
         );
         let head = anchor + Vec3::Y * PLATE_LIFT;
-        let Some(screen) = crate::ui_pass::project_overlay(cam, &cam_tf, head, viewport) else {
+        let Some(proj_screen) = crate::ui_pass::project_overlay(cam, &cam_tf, head, viewport)
+        else {
             continue;
         };
         // The focus pick's key, the projected point's view-space z (`0x715720` -> `0x4f6dc9`),
-        // stored at the bind (`0x7256fe`-`0x72571c`). Deviation: re-stored every frame, where
-        // 12340 re-stores it only when its screen x/y changed or the resort bit is set
-        // (`0x7257dc`-`0x7257fc`).
-        let depth = (head - cam_pose.translation).dot(*cam_pose.forward());
+        // stored at the bind (`0x7256fe`-`0x72571c`) and re-stored on a held plate only when its
+        // 2-D screen position moved (`dx*dx + dy*dy != 0.0`, `[0x9e418c]`) or the resort bit
+        // (`[0xca1208] & 1`, set when the view-projection changed) is set (`0x7257dc`-`0x725827`).
+        let proj_depth = (head - cam_pose.translation).dot(*cam_pose.forward());
+        let (screen, depth) = match stored_pos.get(&guid.0).copied() {
+            Some((prev_screen, prev_depth))
+                if !resort_all && (proj_screen - prev_screen).length_squared() == 0.0 =>
+            {
+                (prev_screen, prev_depth)
+            }
+            _ => {
+                stored_pos.insert(guid.0, (proj_screen, proj_depth));
+                (proj_screen, proj_depth)
+            }
+        };
+        live_keys.insert(guid.0);
         cands.push((
             screen.distance_squared(sort_pt),
             depth,
             screen,
             anchor,
-            rank,
+            reaction,
+            attackable,
             is_player,
             entity,
             guid,
@@ -771,8 +929,11 @@ fn gate_plates(
             visit,
         ));
     }
+    stored_pos.retain(|k, _| live_keys.contains(k));
     cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, depth, screen, anchor, rank, is_player, entity, guid, store, visit) in cands {
+    for (_, depth, screen, anchor, reaction, attackable, is_player, entity, guid, store, visit) in
+        cands
+    {
         plates.0.insert(entity);
         let targeted = world.selection.target == Some(entity);
         // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
@@ -787,7 +948,7 @@ fn gate_plates(
             .class_colours
             .then(|| store.and_then(|s| s.0.unit_class()))
             .flatten();
-        let tint = plate_tint(rank, is_player, class);
+        let tint = plate_tint(reaction, is_player, class);
         // `WOW_VPLATE_TRACE=1` prints each plate rect in logical px.
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let trace = *TRACE.get_or_init(|| std::env::var("WOW_VPLATE_TRACE").as_deref() == Ok("1"));
@@ -862,10 +1023,10 @@ fn gate_plates(
         let record = store
             .and_then(|s| s.0.object_entry())
             .and_then(|e| names.creature_record(e));
-        let view = plate_level(record, rank, store, my_level);
+        let view = plate_level(record, reaction, store, self_store, attackable, my_level);
         states.push(PlateState {
-            // A plate stays bound to its unit for its life, as the reference's `[unit+0xc38]`;
-            // addons cache per plate on it.
+            // The unit's guid (`[unit+0xc38]`); a live unit's plate is released and re-bound at
+            // 12340's release sites (`0x728cd1`, `0x72ce36`, `0x72cf01`, `0x72d02c`, `0x72b38c`).
             key: guid.0,
             top_centre: (x_units, y_units),
             // Raw health, not a fraction: `healthbar:GetValue()` is `[bar+0x320]`, and addons
@@ -1554,5 +1715,44 @@ mod tests {
                 ..pve_enemy
             }
         ));
+    }
+
+    /// `0x98e8a0`: our inebriation (`PLAYER_BYTES_3` byte 1) or `PLAYER_FAKE_INEBRIATION` lowers
+    /// an attackable unit's displayed level by `round(turn * 5.0)`, floored at 1, and the skull's
+    /// 10-levels-up leg reads that adjusted level.
+    #[test]
+    fn drunk_adjusts_attackable_plate_level_and_skull_leg() {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_BYTES_3, FIELD_PLAYER_FAKE_INEBRIATION, FIELD_UNIT_LEVEL,
+        };
+        let store_of =
+            |pairs: &[(u16, u32)]| ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs));
+        let mob = store_of(&[(FIELD_UNIT_LEVEL, 81)]);
+        let sober = store_of(&[(FIELD_UNIT_LEVEL, 70)]);
+        let full_drunk = store_of(&[(FIELD_UNIT_LEVEL, 70), (FIELD_PLAYER_BYTES_3, 100 << 8)]);
+        let fake_drunk = store_of(&[(FIELD_UNIT_LEVEL, 70), (FIELD_PLAYER_FAKE_INEBRIATION, 60)]);
+
+        // Sober: 81 vs 70 (+11) -> skull.
+        let v_sober = plate_level(None, 0, Some(&mob), Some(&sober), true, 70);
+        assert_eq!(v_sober.level, Some(81));
+        assert!(v_sober.skull);
+
+        // Full drunk (100 -> -5): 81 - 5 = 76 (+6) -> no skull, level 76.
+        let v_drunk = plate_level(None, 0, Some(&mob), Some(&full_drunk), true, 70);
+        assert_eq!(v_drunk.level, Some(76));
+        assert!(!v_drunk.skull);
+
+        // Non-attackable unit keeps raw level even while drunk.
+        let v_friendly = plate_level(None, 4, Some(&mob), Some(&full_drunk), false, 70);
+        assert_eq!(v_friendly.level, Some(81));
+
+        // Fake inebriation (60 -> -3): 81 - 3 = 78.
+        let v_fake = plate_level(None, 0, Some(&mob), Some(&fake_drunk), true, 70);
+        assert_eq!(v_fake.level, Some(78));
+
+        // Floor at 1.
+        let low_mob = store_of(&[(FIELD_UNIT_LEVEL, 2)]);
+        let v_floor = plate_level(None, 0, Some(&low_mob), Some(&full_drunk), true, 70);
+        assert_eq!(v_floor.level, Some(1));
     }
 }

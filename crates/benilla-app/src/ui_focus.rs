@@ -35,19 +35,9 @@ impl GroupGate<'_, '_> {
     /// The group-member-or-pet test (`0x512a30`): the active player (`0x52d321`-`0x52d333`), its
     /// charm else summon (`0x52d33b`-`0x52d376`), a party slot or raid row, or its pet.
     fn member_or_pet(&self, guid: u64) -> bool {
-        let me = self.self_guid.0;
-        if guid == 0 {
-            return false;
-        }
-        let own_pet = me
-            .and_then(|g| self.store(g))
-            .and_then(|s| s.0.unit_pet_guid());
-        let group = &*self.group;
-        let live = |m: u64| self.store(m).map(|s| &s.0);
-        group.party_names_member_or_pet(guid, me, own_pet, live)
-            || crate::ui_party::raid_row_guids(group, me)
-                .into_iter()
-                .any(|m| m == guid || group.raid_pet_guid(m, live(m)) == Some(guid))
+        group_member_or_pet(&self.group, self.self_guid.0, guid, |m| {
+            self.store(m).map(|s| &s.0)
+        })
     }
 
     /// The duel test (`0x71f5c0`), its player arm: one arbiter, opposite teams.
@@ -69,6 +59,25 @@ impl GroupGate<'_, '_> {
     fn breaks(&self, guid: u64) -> bool {
         !self.member_or_pet(guid) || self.dueling_us(guid)
     }
+}
+
+/// The group-member-or-pet test (`0x512a30` = `0x52d310` OR `0x573200`): the active player, its
+/// charm else summon, each party slot and its charm else summon or online record's pet, and each
+/// raid row and its charm else summon or online record's pet (`0x573273`, `row+0x18 & 0x1`).
+pub(crate) fn group_member_or_pet<'a>(
+    group: &GroupState,
+    me: Option<u64>,
+    guid: u64,
+    live: impl Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+) -> bool {
+    if guid == 0 {
+        return false;
+    }
+    let own_pet = me.and_then(&live).and_then(|f| f.unit_pet_guid());
+    group.party_names_member_or_pet(guid, me, own_pet, &live)
+        || crate::ui_party::raid_row_guids(group, me)
+            .into_iter()
+            .any(|m| m == guid || group.party_pet_guid(m, live(m)) == Some(guid))
 }
 
 /// The focus set to nobody where it is `guid`, its `PLAYER_FOCUS_CHANGED` fired inside with the
@@ -280,5 +289,51 @@ impl Plugin for UiFocusPlugin {
         app.net_handler(K::ObjectDestroyed, on_unit_left)
             .net_handler(K::ObjectsRemoved, on_unit_left)
             .net_handler(K::BreakTarget, on_break_target);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_protocol::messages::{GroupMemberEntry, PartyMemberStatsInfo};
+
+    /// `0x573200` (`0x573273`, `row+0x18 & 0x1`): an offline raid member's cached pet does not
+    /// count as a group pet; an online raid member's cached pet does.
+    #[test]
+    fn group_member_or_pet_skips_offline_raid_members_cached_pet() {
+        const ME: u64 = 0x10;
+        const RAIDER: u64 = 0x20;
+        const PET: u64 = 0xF140_0000_0000_0099;
+
+        let mut group = GroupState {
+            in_group: true,
+            group_type: 1,
+            members: vec![GroupMemberEntry {
+                guid: RAIDER,
+                name: "Raider".into(),
+                status: 0,
+                flags: 0,
+                roles: 0,
+            }],
+            ..Default::default()
+        };
+        group.stats.insert(
+            RAIDER,
+            PartyMemberStatsInfo {
+                status: Some(0), // offline
+                pet_guid: Some(PET),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !group_member_or_pet(&group, Some(ME), PET, |_| None),
+            "offline raid member's cached pet must not match"
+        );
+
+        group.stats.get_mut(&RAIDER).unwrap().status = Some(1); // online
+        assert!(
+            group_member_or_pet(&group, Some(ME), PET, |_| None),
+            "online raid member's cached pet matches"
+        );
     }
 }
