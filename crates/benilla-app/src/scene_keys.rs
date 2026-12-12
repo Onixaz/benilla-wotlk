@@ -35,7 +35,7 @@ use benilla_world::scene_list::{
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
 
-use crate::creature_anim::events::{fire_unit_keys, more_audible, ScannedUnit, UnitTracks};
+use crate::creature_anim::events::{fire_unit_keys, ScannedUnit, UnitTracks};
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
 use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
@@ -63,10 +63,9 @@ enum Model {
     Unit,
 }
 
-/// One frame's animate list, reused: each model's set step and entity; then the units outside it
-/// whose template keeps them audible.
+/// One frame's animate list, reused: each model's set step and entity.
 #[derive(Default)]
-pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>, Vec<Entity>);
+pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>);
 
 /// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head), a
 /// lane's models tied on the entity, the reference's map link order having no counterpart here
@@ -90,15 +89,14 @@ pub(crate) fn fire_scene_anim_keys(
     (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
-    names: Res<crate::names::NameCache>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
     // No world camera, no world scene render and no animate list: a rig harness's units fire
     // while their park lets them animate.
     let Ok((camera, projection)) = camera.single() else {
         last.clear();
-        for (entity, anims, player, drv, parked, store, world, pose, _) in &units {
-            if parked && !more_audible(store, &names) {
+        for (entity, anims, player, drv, parked, world, pose, _) in &units {
+            if parked {
                 tracks.forget(entity);
                 continue;
             }
@@ -110,7 +108,7 @@ pub(crate) fn fire_scene_anim_keys(
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
     let cull = SceneCull::of_camera(camera, projection, distance.farclip);
-    let AnimateList(list, audible) = &mut *list;
+    let AnimateList(list) = &mut *list;
     list.clear();
     for (entity, host, ..) in &doodads {
         // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, written in
@@ -132,13 +130,11 @@ pub(crate) fn fire_scene_anim_keys(
     }
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
-    audible.clear();
-    for (entity, _, _, _, _, store, world, _, (bounds, room)) in &units {
+    // Nothing else sets it animating (`0x823f10`'s callers), so one left out fires no key.
+    for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
         let at = Placed::of(bounds, world);
         match scene_list::object_step(&view, &cull, &at, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Unit)),
-            // Outside the list, a `MORE_AUDIBLE` template keeps its tracks scanned.
-            None if more_audible(store, &names) => audible.push(entity),
             None => tracks.forget(entity),
         }
     }
@@ -173,18 +169,11 @@ pub(crate) fn fire_scene_anim_keys(
                 }
             }
             Model::Unit => {
-                if let Ok((entity, anims, player, drv, _, _, world, pose, _)) = units.get(entity) {
+                if let Ok((entity, anims, player, drv, _, world, pose, _)) = units.get(entity) {
                     let unit = (entity, anims, player, drv, world, pose);
                     fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
                 }
             }
-        }
-    }
-    // The `MORE_AUDIBLE` units outside the list, after it.
-    for &entity in audible.iter() {
-        if let Ok((entity, anims, player, drv, _, _, world, pose, _)) = units.get(entity) {
-            let unit = (entity, anims, player, drv, world, pose);
-            fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
         }
     }
     // Keep only the live, set-animating models' tracks: a resume re-arms rather than replaying
@@ -275,6 +264,24 @@ mod tests {
         );
         assert_eq!(walked(vec![outside, prop, chest]), [e(3), e(2), e(1)]);
     }
+
+    /// A unit is a map object on the GameObjects' cull path, so its keys interleave with the
+    /// doodads' and GameObjects' in the list's order: a unit left out within 33.3 yd, the room
+    /// walk's unit, the farthest bucket's doodad, then a nearer bucket's unit and a nearer one's
+    /// GameObject.
+    #[test]
+    fn a_units_keys_fire_in_the_lists_order_among_objects_and_doodads() {
+        let far = (SetStep::SortTable(3, SortLane::Chunk), e(1), Model::Doodad);
+        let roomed = (SetStep::Room(e(9), 2, RoomLane::Object), e(2), Model::Unit);
+        let chest = (SetStep::SortTable(1, SortLane::Object), e(3), Model::Object);
+        let ogre = (SetStep::SortTable(2, SortLane::Object), e(4), Model::Unit);
+        let behind = (SetStep::LeftOut(LeftOut::Rejected, 0), e(5), Model::Unit);
+        assert_eq!(
+            walked(vec![far, roomed, chest, ogre, behind]),
+            [e(5), e(2), e(1), e(4), e(3)]
+        );
+    }
+
     /// The sorted-models pass (`0x793450` at `0x79ab2f`) sets the left-out objects within 33.3 yd
     /// after every cull, so a chest behind the camera fires before the room walk and the buckets.
     #[test]

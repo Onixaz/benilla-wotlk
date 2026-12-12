@@ -10,7 +10,6 @@ use bevy::prelude::*;
 #[cfg(test)]
 use super::AnimData;
 use super::{resolved_id, AnimDriver};
-use crate::names::type_flags::MORE_AUDIBLE;
 
 /// A model event keyframe (an M2 `$xxx` tag) crossed during playback this frame.
 #[derive(Message, Clone, Copy)]
@@ -108,8 +107,6 @@ pub(crate) type ScannedUnit = (
     &'static AnimationPlayer,
     &'static AnimDriver,
     Has<benilla_world::rig_anim::AnimParked>,
-    // Read only for `OBJECT_FIELD_ENTRY`, the key of the cached creature template.
-    Option<&'static crate::net::ObjectStore>,
     &'static GlobalTransform,
     Option<&'static benilla_world::rig_anim::RigPose>,
     (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>),
@@ -129,18 +126,6 @@ impl UnitTracks {
         self.base.remove(&entity);
         self.overlay.remove(&entity);
     }
-}
-
-/// Whether a unit outside the animate list keeps its tracks scanned: its template carries
-/// `MORE_AUDIBLE`; a missing template reads not audible.
-pub(crate) fn more_audible(
-    store: Option<&crate::net::ObjectStore>,
-    names: &crate::names::NameCache,
-) -> bool {
-    store
-        .and_then(|s| s.0.object_entry())
-        .and_then(|entry| names.creature_record(entry))
-        .is_some_and(|r| r.type_flags & MORE_AUDIBLE != 0)
 }
 
 /// Fires the event keys one unit's base and overlay clips crossed since last frame. A `t = 0` key
@@ -207,7 +192,7 @@ pub(crate) fn fire_unit_keys(
 }
 
 /// Every unit's keys in entity order, for a rig harness with no scene walk: a unit fires while its
-/// park lets it animate, or while `MORE_AUDIBLE`.
+/// park lets it animate.
 #[cfg(test)]
 pub(super) fn fire_anim_events(
     units: Query<ScannedUnit>,
@@ -215,11 +200,10 @@ pub(super) fn fire_anim_events(
     mut tracks: Local<UnitTracks>,
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<AnimData>>,
-    names: Res<crate::names::NameCache>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, anims, player, drv, parked, store, world, pose, _) in &units {
-        if parked && !more_audible(store, &names) {
+    for (entity, anims, player, drv, parked, world, pose, _) in &units {
+        if parked {
             tracks.forget(entity);
             continue;
         }
