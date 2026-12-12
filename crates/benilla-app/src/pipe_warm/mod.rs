@@ -77,6 +77,8 @@ pub(crate) fn plugin(app: &mut App) {
         Update,
         run_warm_pass
             .in_set(crate::game_loop::RenderStep::World)
+            // Its rigs' shows after the scene's animate, which writes the drawn parts'.
+            .after(benilla_world::schedule::WorldWork::Scene)
             .before(benilla_world::schedule::WorldStage::Present),
     );
     // Both warm writers push into streams cleared at the top of their sets, so they run after.

@@ -93,11 +93,9 @@ impl Plugin for NoticesPlugin {
             .net_handler(K::Disconnected, on_session_end)
             .add_systems(
                 Update,
-                // The world update's last call (`0x5488f0` at `0x4fabbc`), after the objects'
-                // display (`0x4faa74`), whose impact keys raise `UNIT_COMBAT`.
-                world_state_ui_timers
-                    .in_set(crate::game_loop::WorldStep::StateTimers)
-                    .after(crate::creature_anim::route_swing_impacts),
+                // The world update's last call (`0x5488f0` at `0x4fabbc`), ahead of the render whose
+                // impact keys raise `UNIT_COMBAT` (`0x81c9c0` at `0x79ac08`).
+                world_state_ui_timers.in_set(crate::game_loop::WorldStep::StateTimers),
             );
     }
 }

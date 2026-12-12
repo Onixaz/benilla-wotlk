@@ -493,6 +493,10 @@ struct DoodadGateCache {
     frustum_out: bevy::ecs::entity::EntityHashSet,
 }
 
+/// The doodads' variation re-roll and draw gate, which the scene's update stands for.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DoodadGateSet;
+
 /// The draw gate: stop a doodad's animation while it is not drawn, and on resume seek the player
 /// to the arm's shared-clock phase. Runs before [`AnimationSystems`], so the seek lands the same
 /// frame.
@@ -678,27 +682,43 @@ impl Plugin for DoodadAnimPlugin {
                 gate_doodad_anim,
             )
                 .chain()
-                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
+                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`), on the projection
+                // the camera's update left (`0x5fe880` at `0x4fa812`).
                 .in_set(crate::schedule::WorldWork::Update)
-                .before(AnimationSystems),
+                .after(bevy::camera::CameraUpdateSystems)
+                .before(AnimationSystems)
+                .in_set(DoodadGateSet),
         );
         app.add_systems(
             Update,
-            // A pool's upkeep, no 12340 counterpart.
-            lazy::reap_parked_rigs.in_set(crate::schedule::WorldWork::Update),
+            // A pool's upkeep, no 12340 counterpart: a reaped part's mesh and rig bits settle ahead
+            // of the fades, the shade and the visibility that write the same tag.
+            lazy::reap_parked_rigs
+                .in_set(crate::schedule::WorldWork::Update)
+                .before(crate::model_fade::arm_appear_fade)
+                .before(crate::entity_shade::detect_shade_reclaims),
         );
-        // `sample_mat_anim` runs before the visibility authority, which composes its value the
-        // same frame; the material tick runs after, since its draw gate reads that verdict.
+        // `sample_mat_anim` runs before the fades and the visibility authority, which compose its
+        // value the same frame.
+        app.add_systems(
+            Update,
+            sample_mat_anim
+                .before(crate::model_fade::arm_appear_fade)
+                .before(crate::model_render::ModelVisSet)
+                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
+                .in_set(crate::schedule::WorldWork::Update),
+        );
+        // The material tick, in the scene render's animate, on the material each part's alpha
+        // writers left it and the visibility its draw gate reads.
         app.add_systems(
             Update,
             (
-                sample_mat_anim.before(crate::model_render::ModelVisSet),
-                tick_anim_materials.after(crate::model_render::ModelVisSet),
+                tick_anim_materials,
                 // After the tick, so the probe's `row` column is this frame's write.
-                mat_anim::matanim_probe.after(tick_anim_materials),
+                mat_anim::matanim_probe,
             )
-                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update),
+                .chain()
+                .in_set(crate::schedule::WorldWork::Scene),
         );
     }
 }

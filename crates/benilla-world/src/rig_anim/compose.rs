@@ -219,7 +219,7 @@ impl ComposedChunk {
 fn compose_worlds(
     rig: &RigPose,
     skin: Option<&RigSkin>,
-    globals: &Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+    globals: &Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
     ibps: &Assets<SkinnedMeshInverseBindposes>,
     cam_basis: Option<(Vec3, Vec3, Vec3)>,
     root_moved: bool,
@@ -278,7 +278,7 @@ pub fn finalize_rig_worlds(
     // The `Changed` filter conflicts with the mutable query; the refresh set is collected first.
     mut worlds_params: ParamSet<(
         Query<(), Changed<GlobalTransform>>,
-        Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+        Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
     )>,
     children: Query<&Children>,
     hosts: Query<&BillboardJointRig>,
@@ -357,7 +357,7 @@ pub fn finalize_rig_worlds(
          skin: Option<&RigSkin>,
          w: &RigWorlds,
          buf: &ComposedChunk,
-         globals: &mut Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+         globals: &mut Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
          cascade: &mut Vec<Entity>,
          root_moved: bool| {
             if let (Some(skin), Some(rows)) = (skin, &w.rows) {
@@ -468,15 +468,16 @@ pub fn plugin(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         PosePost
-            // The objects' display (`0x4d4b30` at `0x4faa74`): each model's pose.
-            .in_set(crate::schedule::WorldWork::Update)
+            // The scene render's animate (`0x821a20` at `0x79ac13`): each model's bones posed
+            // (`0x82f0f0` at `0x821b4e`).
+            .in_set(crate::schedule::WorldWork::Scene)
             .after(bevy::app::AnimationSystems)
             .before(bevy::transform::TransformSystems::Propagate),
     )
     .add_systems(
         PostUpdate,
         compose_rig_models
-            .in_set(crate::schedule::WorldWork::Update)
+            .in_set(crate::schedule::WorldWork::Scene)
             .after(PosePost)
             .before(bevy::transform::TransformSystems::Propagate),
     );

@@ -35,7 +35,8 @@ mod spawn;
 mod weld;
 pub(crate) mod window;
 
-use collider::{finish_colliders, impassable_wall_data, terrain_collider_data};
+pub(crate) use collider::finish_colliders;
+use collider::{impassable_wall_data, terrain_collider_data};
 use furnish::furnish_tile_cells;
 use merge::{flush_static_merge, StaticMerge};
 use spawn::prop_light::WmoDoodadInst;
@@ -445,8 +446,8 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 merge::log_blob_vis
-                    // An instrument with no 12340 counterpart.
-                    .in_set(crate::schedule::WorldWork::Update)
+                    // An instrument with no 12340 counterpart, with the render that reads the cull.
+                    .in_set(crate::schedule::WorldWork::Scene)
                     .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )
@@ -456,6 +457,8 @@ impl Plugin for TerrainPlugin {
                 Update,
                 crate::model_forms::furnish_model_forms
                     .in_set(WorldStage::Stream)
+                    // benilla's own stream, no 12340 call: after the exclusive collider take.
+                    .after(finish_colliders)
                     .before(spawn_loaded_placements),
             )
             // Leaving the world releases it; the gate above only stops it being maintained.
@@ -477,8 +480,12 @@ impl Plugin for TerrainPlugin {
             // Ungated, so the density tracker never misses a boot-time config apply.
             .add_systems(
                 Update,
-                // The world at the camera (`0x7831a0` at `0x4faadf`).
-                rescatter_clutter.in_set(crate::schedule::WorldWork::Update),
+                // The world at the camera (`0x7831a0` at `0x4faadf`): the detail doodads' pools refill
+                // in the scene render (`0x7b2a80` at `0x79a946`), after the objects' shade samples
+                // the same streamer (`0x7a06a0` at `0x7a1e44`, from `0x4faa74`).
+                rescatter_clutter
+                    .in_set(crate::schedule::WorldWork::Update)
+                    .after(crate::entity_shade::update_ground_shade),
             )
             .add_systems(
                 Update,

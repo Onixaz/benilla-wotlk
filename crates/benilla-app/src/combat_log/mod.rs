@@ -38,17 +38,12 @@ impl Plugin for CombatLogPlugin {
             .init_resource::<entries::CombatLogClock>()
             .init_resource::<entries::CombatLogBackdate>()
             .add_message::<crate::entities::MissileMiss>()
-            // The arrivals' misses log in the world frame's paint (`0x47f163`), behind the idle's
-            // runners (`0x47f15b`): the world update moves the missiles (`0x4fb031` -> `0x703b00`),
-            // ahead of the name text (`0x4fb036`) and the frames' render (`0x4fb090`).
+            // The arrivals' misses log in the world update's missile lists (`0x703b00` at
+            // `0x4faa88`), after every object's display (`0x4d4b30` at `0x4faa74`) and ahead of
+            // the world at the camera (`0x7831a0` at `0x4faadf`).
             .add_systems(
                 Update,
-                log_missile_misses
-                    .after(crate::area::ZoneEventsSet)
-                    .after(crate::sound::LiquidLoopSet)
-                    .after(crate::sound::ZoneSoundsSet)
-                    .in_set(crate::ui_script::UiPaint)
-                    .in_set(crate::game_loop::RenderStep::Ahead),
+                log_missile_misses.in_set(crate::game_loop::WorldStep::Lists),
             );
         app.net_handler(K::Connected, on_login)
             .net_handler(K::CombatLogBackdate, on_backdate)

@@ -90,7 +90,7 @@ impl MaterialExtension for SkyExt {
 
 /// Marker for the sky-dome entity.
 #[derive(Component)]
-struct Sky;
+pub(crate) struct Sky;
 
 /// The sky dome: spawned at startup, pinned to the camera and fed the `Light.dbc` colours each
 /// frame.
@@ -118,7 +118,7 @@ impl Plugin for SkyPlugin {
             // After propagation (`BillboardPlace`), from the camera's same-frame pose.
             .add_systems(
                 PostUpdate,
-                follow_camera.in_set(crate::billboard::BillboardPlace),
+                follow_camera.in_set(crate::schedule::SkyDraw::Dome),
             );
     }
 }
@@ -207,7 +207,7 @@ fn setup_sky(
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    mut dome: Query<(&mut Transform, &mut GlobalTransform), (With<Sky>, Without<WorldCamera>)>,
+    mut dome: Query<(&mut Transform, &mut GlobalTransform), (With<Sky>, crate::view::SceneObject)>,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {
         return;
@@ -234,7 +234,8 @@ fn apply_sky_visibility(
     debug: Res<DebugState>,
     skybox: Res<crate::skybox::SkyboxWeight>,
     underwater: Res<crate::liquid::Underwater>,
-    mut dome: Query<&mut Visibility, With<Sky>>,
+    // The dome alone, never a sun, moon or star sprite, whose gates run beside it.
+    mut dome: Query<&mut Visibility, (With<Sky>, crate::sun::NotCelestial)>,
 ) {
     let Ok(mut vis) = dome.single_mut() else {
         return;

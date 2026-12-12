@@ -352,7 +352,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetPetStablePaperdoll(model) (`0x5a1530`): the selection's creature record, the current pet's live body first (`0x5a15df`-`0x5a160a`), else the row's record, whose miss asks with `PET_STABLE_UPDATE_PAPERDOLL` (`0x5a1615`, `0x5a1657`). The pane follows the selection app-side.
+    // SetPetStablePaperdoll(model) (`0x5a1530`): the selection's creature record set on the pane inside the call (`0x597840` at `0x5a1679`), the current pet's live record first (`0x5a15df`-`0x5a160a`), else the row's, whose miss asks with `PET_STABLE_UPDATE_PAPERDOLL` and leaves the pane (`0x5a1615`, `0x5a1657`, `0x5a1670`).
     g.set(
         "SetPetStablePaperdoll",
         lua.create_function(|lua, model: Value| {
@@ -368,13 +368,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let list = live_stable();
             let selected = crate::script::model_mut_of(lua).stable.selected;
-            let row = match selected_index(selected, &list) {
-                -1 if read_live(|l| l.stable_live_pet()).unwrap_or(false) => None,
-                -1 => Some(&list.current),
-                k => list.stabled(i64::from(k)),
+            let asked = |row: &StableRow| {
+                family_of(row, Some(StableCallback::Paperdoll)).map(|_| row.entry)
             };
-            if let Some(row) = row {
-                family_of(row, Some(StableCallback::Paperdoll));
+            let entry = match selected_index(selected, &list) {
+                -1 => read_live(|l| l.stable_live_pet())
+                    .flatten()
+                    .or_else(|| asked(&list.current)),
+                k => list.stabled(i64::from(k)).and_then(asked),
+            };
+            if let Some(entry) = entry {
+                super::modelframe::with_model(lua, &model, |m| {
+                    m.unit = None;
+                    m.path = None;
+                    m.creature = Some(entry);
+                })?;
             }
             Ok(())
         })?,
@@ -871,40 +879,48 @@ mod tests {
         });
     }
 
-    /// The setter asks the selection's record with the paperdoll callback: the current pet's only without its live body, a stabled pet's always, nothing selected nothing (`0x5a1530`).
+    /// The setter sets the pane to the selection's record inside its call (`0x597840` at `0x5a1679`):
+    /// the current pet's live record with no ask (`0x5a15df`-`0x5a160a`), else the row's, whose miss
+    /// asks with the paperdoll callback and leaves the pane as it was (`0x5a1657`, `0x5a1670`);
+    /// nothing selected, nothing (`0x5a1530`).
     #[test]
-    fn the_paperdoll_setter_asks_the_selected_record() {
+    fn the_paperdoll_setter_sets_the_pane_to_the_selected_record() {
         let s = UiScript::new().unwrap();
         let err = s.eval::<()>("SetPetStablePaperdoll(nil)").unwrap_err();
         assert!(err.to_string().contains("Usage: SetPetStablePaperdoll"));
+        s.eval::<()>("CreateFrame('PlayerModel', 'PaperdollPane')")
+            .unwrap();
         let mut v = view();
-        v.stable_live_pet = true;
-        v.stable.borrow_mut().current.entry = 3;
+        v.stable_live_pet = Some(5);
         let mut loan_v = v;
         crate::script::live::lending(&mut loan_v, || {
             let run = |pick: &str| {
-                s.eval::<()>(&format!(
-                    "{pick} SetPetStablePaperdoll(CreateFrame('PlayerModel'))"
-                ))
-                .unwrap();
-                crate::script::live::test_view(|tv| {
+                s.eval::<()>(&format!("{pick} SetPetStablePaperdoll(PaperdollPane)"))
+                    .unwrap();
+                let asks = crate::script::live::test_view(|tv| {
                     std::mem::take(&mut *tv.stable_asks.borrow_mut())
-                })
+                });
+                (asks, s.model_pane("PaperdollPane").and_then(|m| m.creature))
             };
-            assert!(run("").is_empty(), "nothing selected");
-            assert!(run("ClickStablePet(0)").is_empty(), "the live pet");
+            assert_eq!(run(""), (vec![], None), "nothing selected");
+            assert_eq!(run("ClickStablePet(0)"), (vec![], Some(5)), "the live pet");
             assert_eq!(
                 run("ClickStablePet(2)"),
-                vec![(3, StableCallback::Paperdoll)]
+                (vec![(3, StableCallback::Paperdoll)], Some(5)),
+                "a miss asks and leaves the pane"
             );
-            assert!(run("ClickStablePet(1)").is_empty(), "a cached record");
+            assert_eq!(
+                run("ClickStablePet(1)"),
+                (vec![], Some(1)),
+                "a cached record"
+            );
         });
 
         let v = view();
         v.stable.borrow_mut().current.entry = 3;
         let mut loan_v = v;
         crate::script::live::lending(&mut loan_v, || {
-            s.eval::<()>("ClickStablePet(0) SetPetStablePaperdoll(CreateFrame('PlayerModel'))")
+            s.eval::<()>("ClickStablePet(0) SetPetStablePaperdoll(PaperdollPane)")
                 .unwrap();
             crate::script::live::test_view(|tv| {
                 assert_eq!(

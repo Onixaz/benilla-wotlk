@@ -244,15 +244,13 @@ impl AttackPress<'_, '_> {
     }
 }
 
-/// Sends the queued GameObject openers through the cast ladder. The reference reaches its cast
-/// attempt from a right-click as from a button, so every rung applies: a second click on a chest
-/// mid-cast is the ladder's silent same-spell bail.
-pub(super) fn drain_go_openers(world: &mut World) {
-    let openers = std::mem::take(&mut world.resource_mut::<crate::ui_action::GoOpenerCasts>().0);
-    // Each opener is its own press, its raises fired before the next.
-    for opener in openers {
-        crate::script_calls::press_step(world, go_opener, opener);
-    }
+/// A world right-click's GameObject opener, cast in the click's own turn: the button-up's default
+/// action (`0x4f7880` at `0x5fa68d`, in the input pass at `0x47f12d`) reaches the object's use,
+/// which casts (`0x7118c8`). The reference reaches its cast attempt from a right-click as from a
+/// button, so every rung applies: a second click on a chest mid-cast is the ladder's silent
+/// same-spell bail.
+pub(crate) fn cast_go_opener(world: &mut World, opener: super::GoOpener) {
+    crate::script_calls::press_step(world, go_opener, opener);
 }
 
 /// One GameObject opener.

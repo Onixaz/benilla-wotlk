@@ -6,9 +6,10 @@
 //! - `$BWP` (LoadBow 105 at 0.434 s, LoadRifle 106 at 0.433 s): if the prop owns 160 BowPull (a
 //!   presence test it bails on), play it at a rate that fits its length into the body clip's
 //!   remaining time.
-//! - `$BWR` (AttackBow 46 at 0.033 s, AttackRifle 49 at 0.000 s) forks on the body clip's family: a
-//!   bow clip (46, 105, 109) arms 0 Stand, the drawn limbs relaxing; a rifle clip (49, 106, 110,
-//!   guns and crossbows) arms 161 BowRelease (`push 0xa1`).
+//! - `$BWR` (AttackBow 46 at 0.033 s, AttackRifle 49 at 0.000 s) forks on the BehaviorID of the
+//!   unit's torso anim ([`ranged_release`]): a bow anim (46, 105, 109) on a body with HandArrow
+//!   arms 0 Stand, the drawn limbs relaxing; a rifle anim (49, 106, 110, guns and crossbows) on a
+//!   body with Bullet arms 161 BowRelease (`push 0xa1`).
 //!
 //! The rifle arm is the gun's muzzle blast. A firearm M2 authors only Stand and BowRelease:
 //! `Firearm_2H_Rifle_A_01.m2`'s seven emitters hold a flat rate in every sequence and key only
@@ -39,10 +40,93 @@ pub(crate) const BOW_RELEASE: u16 = 161;
 /// reset re-arms.
 const STAND: u16 = 0;
 
-/// The body clips of a bow shooter.
+/// The BehaviorIDs of a bow shooter's torso (`0x71da84`..`0x71da8e`).
 const BOW_FAMILY: [u16; 3] = [46, 105, 109]; // AttackBow · LoadBow · HoldBow
-/// The body clips of a rifle shooter (guns and crossbows).
+/// The BehaviorIDs of a rifle shooter's torso, guns and crossbows (`0x71dac4`..`0x71dace`).
 const RIFLE_FAMILY: [u16; 3] = [49, 106, 110]; // AttackRifle · LoadRifle · HoldRifle
+
+/// The `$BWR` fork on the body with a projectile queued: the unit's torso anim (`0x717260` at
+/// `0x732e5e`) is a bow anim by its `AnimationData` BehaviorID (`0x71da60` at `0x732e63`) on a body
+/// with HandArrow (`0x732e74`), else a rifle anim (`0x71daa0` at `0x732ecd`) on one with Bullet
+/// (`0x732ede`), giving the attachment the release latches and the prop clip it arms; neither
+/// latches the key's own position and arms no prop (`0x732f2f`).
+pub(crate) fn ranged_release(
+    unit: Entity,
+    torsos: &TorsoQuery,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    bones: Option<&crate::entities::BoneAttach>,
+) -> Option<(u16, u16)> {
+    use crate::entities::attach_id::{BULLET, HAND_ARROW};
+    let torso = torsos
+        .get(unit)
+        .ok()
+        .and_then(|(drv, tr, anims)| drv.torso_anim(tr, anims))?;
+    // The row's BehaviorID (`[row+0x18]`, `0x71da81`); no row answers neither (`0x71da93`), and
+    // until `AnimationData.dbc` loads the id stands for itself.
+    let behavior = match catalog {
+        Some(c) => c.behavior(torso)?,
+        None => torso,
+    };
+    let has = |id: u16| bones.is_some_and(|b| b.points.contains_key(&id));
+    if BOW_FAMILY.contains(&behavior) && has(HAND_ARROW) {
+        Some((HAND_ARROW, STAND))
+    } else if RIFLE_FAMILY.contains(&behavior) && has(BULLET) {
+        Some((BULLET, BOW_RELEASE))
+    } else {
+        None
+    }
+}
+
+/// A unit's torso anim inputs, the driver's key bone and the main transition (`0x717260`).
+pub(crate) type TorsoQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static crate::creature_anim::AnimDriver,
+        &'static bevy::animation::transition::AnimationTransitions,
+        &'static ModelAnimations,
+    ),
+    Without<RangedProp>,
+>;
+
+/// A body whose key bone plays `id`, the torso [`ranged_release`] reads, for a reader's test.
+#[cfg(test)]
+pub(crate) fn torso_playing(id: u16) -> impl Bundle {
+    let node = bevy::animation::graph::AnimationNodeIndex::new(40);
+    let clip = benilla_assets::AnimClip {
+        anim_id: id,
+        seq_index: 0,
+        node,
+        looping: false,
+        duration: 1.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: true,
+    };
+    (
+        crate::creature_anim::AnimDriver::on_torso(node, id),
+        bevy::animation::transition::AnimationTransitions::default(),
+        ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![clip],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        },
+    )
+}
 
 /// The unit's equipped ranged weapon prop, benilla's unit `[+0xd24]`: on the prop root when the
 /// ranged display's model authors 160 or 161, absent for every other held item.
@@ -52,19 +136,24 @@ pub(crate) struct RangedProp {
     pub(crate) owner: Entity,
 }
 
-/// Arms the prop's clip from the wearer's `$BWP`/`$BWR` keys. Runs right after
-/// [`crate::creature_anim::drive_nock_latch`], the other half of the same reference handlers
-/// (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, then ammo detach), and before the rider
-/// lane composes the prop's palette rows.
+/// Arms the prop's clip from the wearer's `$BWP`/`$BWR` keys, in the scene walk's key handlers
+/// ahead of [`crate::creature_anim::drive_nock_latch`], the other half of the same reference
+/// handlers (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, release latch, then ammo
+/// detach).
+/// The prop's bones pose in the scene's animate after it, so the arm shows that frame; its batch
+/// alpha is sampled in the next world update (#1819).
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn flex_ranged_props(
     mut events: MessageReader<AnimSoundEvent>,
     props: Query<(Entity, &RangedProp)>,
     // Disjoint from `props_mut` by the filter: a unit is never its own ranged prop.
     wearers: Query<(&AnimationPlayer, &ModelAnimations), Without<RangedProp>>,
     mut props_mut: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
-    // The `[+0xac]` gate, drained by `entities::missile::spawn_missiles` on the same key. The
-    // creature-anim chain runs `.before(EntityVisualsSet)`, so this read precedes the drain as the
-    // reference's read precedes its own.
+    bones: Query<&crate::entities::BoneAttach>,
+    torsos: TorsoQuery,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    // The `[+0xac]` gate, drained by `entities::missile::release_missiles` in the next display
+    // update (`0x7343f7`), so this read sees the queue the key launches.
     pending: Res<crate::entities::PendingMissiles>,
 ) {
     for ev in events.read() {
@@ -73,17 +162,13 @@ pub(crate) fn flex_ranged_props(
             // No projectile waiting, no prop block. Only `$BWR` is gated; the nock-latch clear and
             // the ammo detach sit outside the skip, so `drive_nock_latch` stays ungated.
             b"$BWR" if !pending.releasing(ev.entity) => None,
-            b"$BWR" => {
-                if BOW_FAMILY.contains(&ev.anim_id) {
-                    Some(STAND)
-                } else if RIFLE_FAMILY.contains(&ev.anim_id) {
-                    Some(BOW_RELEASE)
-                } else {
-                    // Neither family: the reference falls through past both arms and touches no
-                    // prop. No shipped character model keys `$BWR` outside 46/49.
-                    None
-                }
-            }
+            b"$BWR" => ranged_release(
+                ev.entity,
+                &torsos,
+                anim_data.as_deref().map(|d| &d.0),
+                bones.get(ev.entity).ok(),
+            )
+            .map(|(_, clip)| clip),
             _ => continue,
         };
         let Some(want) = want else { continue };
@@ -170,8 +255,8 @@ pub(crate) fn flex_ranged_props(
 ///
 /// It sits in the un-nock, which `$BWR` reaches every shot after its arm, so the guard keeps a
 /// gun's blast alive. Here the un-nock is [`NockLatch`] leaving the wearer, on every `$BWR` and
-/// every cancel path, seen a frame later. Its real use is a cancel mid-draw: BowPull clamps, so
-/// this relaxes limbs at full draw.
+/// every cancel path, read in the key handlers after the latch's. Its real use is a cancel
+/// mid-draw: BowPull clamps, so this relaxes limbs at full draw.
 pub(crate) fn reset_ranged_props_on_unnock(
     mut unnocked: RemovedComponents<crate::creature_anim::NockLatch>,
     props: Query<(Entity, &RangedProp)>,
@@ -301,20 +386,65 @@ mod tests {
         body_clip: Option<(AnimClip, f32)>,
         tag: &[u8; 4],
     ) -> Option<(AnimationNodeIndex, f32)> {
+        fire_on(prop_anims, body, body_clip, tag, shooter())
+    }
+
+    /// A body with both ranged attachments, HandArrow and Bullet.
+    fn shooter() -> crate::entities::BoneAttach {
+        use crate::entities::attach_id::{BULLET, HAND_ARROW};
+        crate::entities::BoneAttach {
+            points: [(HAND_ARROW, (0, Vec3::ZERO)), (BULLET, (0, Vec3::ZERO))].into(),
+            markers: Default::default(),
+        }
+    }
+
+    /// [`fire`] on a wearer with `bones`.
+    fn fire_on(
+        prop_anims: ModelAnimations,
+        body: u16,
+        body_clip: Option<(AnimClip, f32)>,
+        tag: &[u8; 4],
+        bones: crate::entities::BoneAttach,
+    ) -> Option<(AnimationNodeIndex, f32)> {
+        key(prop_anims, body, body_clip, tag, bones, None, body)
+    }
+
+    /// Spawns a wearer whose torso plays `body` (from `body_clip` when given) and its prop, runs
+    /// one key carrying `key_anim` with `catalog` loaded, and returns the prop's playing node and
+    /// speed.
+    fn key(
+        prop_anims: ModelAnimations,
+        body: u16,
+        body_clip: Option<(AnimClip, f32)>,
+        tag: &[u8; 4],
+        bones: crate::entities::BoneAttach,
+        catalog: Option<benilla_formats::AnimDataCatalog>,
+        key_anim: u16,
+    ) -> Option<(AnimationNodeIndex, f32)> {
         let mut app = App::new();
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
+        if let Some(catalog) = catalog {
+            app.insert_resource(crate::creature_anim::AnimData(catalog));
+        }
         app.add_systems(Update, flex_ranged_props);
         let mut wearer_player = AnimationPlayer::default();
-        let wearer_anims = match &body_clip {
-            Some((c, seek)) => {
-                let active = wearer_player.play(c.node);
-                active.seek_to(*seek);
-                anims(vec![c.clone()])
-            }
-            None => anims(Vec::new()),
-        };
-        let wearer = app.world_mut().spawn((wearer_player, wearer_anims)).id();
+        let (body_clip, seek) =
+            body_clip.map_or((clip(body, 9, 1.0, false), None), |(c, t)| (c, Some(t)));
+        if let Some(seek) = seek {
+            wearer_player.play(body_clip.node).seek_to(seek);
+        }
+        let torso = crate::creature_anim::AnimDriver::on_torso(body_clip.node, body);
+        let wearer = app
+            .world_mut()
+            .spawn((
+                wearer_player,
+                anims(vec![body_clip]),
+                torso,
+                bevy::animation::transition::AnimationTransitions::default(),
+                bones,
+            ))
+            .id();
         let prop = app
             .world_mut()
             .spawn((
@@ -329,7 +459,7 @@ mod tests {
             entity: wearer,
             ident: *tag,
             data: 0,
-            anim_id: body,
+            anim_id: key_anim,
             pos: None,
         });
         app.update();
@@ -339,6 +469,65 @@ mod tests {
             .map(|(n, a)| (*n, a.speed()))
             .next();
         armed
+    }
+
+    /// `$BWR` reads the torso anim (`0x717260` at `0x732e5e`), not the clip the key fired from, and
+    /// tests its `AnimationData` BehaviorID (`[row+0x18]` at `0x71da81`, `0x71dac1`): a fly-tier row
+    /// arms as its base, and with the table loaded an id with no row arms nothing (`0x71da93`).
+    #[test]
+    fn bwr_forks_on_the_torso_anims_behavior() {
+        use benilla_formats::{AnimDataCatalog, AnimEntry};
+        let row = |behavior, tier| AnimEntry {
+            weapon_flags: 0,
+            fallback: 0,
+            flags: 0,
+            behavior,
+            tier,
+        };
+        let table = || {
+            AnimDataCatalog::from_rows([
+                (0, row(0, 0)),
+                (46, row(46, 0)),
+                (49, row(49, 0)),
+                (300, row(46, 3)),
+                (301, row(49, 3)),
+            ])
+        };
+        let gun_release = Some(AnimationNodeIndex::new(2));
+        let bow_stand = Some(AnimationNodeIndex::new(1));
+        let at = |prop, torso, catalog, key_anim| {
+            key(prop, torso, None, b"$BWR", shooter(), catalog, key_anim).map(|(n, _)| n)
+        };
+        assert_eq!(
+            at(gun(), 301, Some(table()), 301),
+            gun_release,
+            "rifle tier row"
+        );
+        assert_eq!(
+            at(bow(), 300, Some(table()), 300),
+            bow_stand,
+            "bow tier row"
+        );
+        assert_eq!(
+            at(gun(), 301, None, 301),
+            None,
+            "no table: 301 is its own id"
+        );
+        assert_eq!(
+            at(gun(), 49, Some(table()), 0),
+            gun_release,
+            "the torso's anim decides, not the key's clip"
+        );
+        assert_eq!(
+            at(gun(), 0, Some(table()), 49),
+            None,
+            "a Stand torso arms nothing"
+        );
+        assert_eq!(
+            at(gun(), 302, Some(table()), 302),
+            None,
+            "no row arms nothing"
+        );
     }
 
     /// `$BWR` forks on the body's weapon family: a gun plays BowRelease, a bow Stand.
@@ -370,6 +559,21 @@ mod tests {
         );
     }
 
+    /// A bow clip arms only on a body with HandArrow (`0x732e74`), a rifle clip only on one with
+    /// Bullet (`0x732ede`); a bow body without HandArrow fails the rifle test too (`0x732ecd`).
+    #[test]
+    fn bwr_arms_the_prop_only_on_a_body_with_its_attachment() {
+        use crate::entities::attach_id::{BULLET, HAND_ARROW};
+        let only = |id: u16| crate::entities::BoneAttach {
+            points: [(id, (0, Vec3::ZERO))].into(),
+            markers: Default::default(),
+        };
+        assert_eq!(fire_on(bow(), 46, None, b"$BWR", only(BULLET)), None);
+        assert_eq!(fire_on(gun(), 49, None, b"$BWR", only(HAND_ARROW)), None);
+        assert!(fire_on(bow(), 46, None, b"$BWR", only(HAND_ARROW)).is_some());
+        assert!(fire_on(gun(), 49, None, b"$BWR", only(BULLET)).is_some());
+    }
+
     /// No projectile queued, no arm: the same key and rifle body clip, with and without a queued
     /// shot.
     #[test]
@@ -378,7 +582,7 @@ mod tests {
         app.add_message::<AnimSoundEvent>();
         app.init_resource::<crate::entities::PendingMissiles>();
         app.add_systems(Update, flex_ranged_props);
-        let wearer = app.world_mut().spawn(anims(Vec::new())).id();
+        let wearer = app.world_mut().spawn((torso_playing(49), shooter())).id();
         let prop = app
             .world_mut()
             .spawn((

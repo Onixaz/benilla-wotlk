@@ -263,11 +263,17 @@ impl Plugin for WmoPortalPlugin {
         .add_systems(
             Update,
             (
+                // The viewer's locate (`0x795d40` at `0x783381`) claims the groups in the world's
+                // update; the portal flood runs from them in the scene render (`0x79a260` at
+                // `0x79ab2a`).
+                (
+                    track_current_interior,
+                    track_area_interior,
+                    track_unit_interiors,
+                ),
                 compute_wmo_pvs,
-                track_current_interior,
-                track_area_interior,
-                track_unit_interiors,
             )
+                .chain()
                 .in_set(WmoPvsSet)
                 // On this frame's camera pose: the flood, the claim and the windows key on the eye
                 // and decide what the frame may draw.

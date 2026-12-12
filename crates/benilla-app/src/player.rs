@@ -227,6 +227,10 @@ pub(crate) struct PlayerControlSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraSeatSet;
 
+/// The post-snap hold's release, after the stream that lands the ground under it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PostSnapRelease;
+
 /// The player and camera: spawns the camera and avatar resources, and runs the controller.
 pub(crate) struct PlayerPlugin;
 
@@ -241,14 +245,20 @@ impl Plugin for PlayerPlugin {
         // stream (`0x780860` at `0x783209`); the movement idle's snap ran before the paint.
         app.add_systems(
             Update,
+            // The viewer, then the focus the area of interest streams from (`0x780860` at
+            // `0x783209`), which may put the body the viewer read on the settle hold.
             (world_focus::publish_viewer, world_focus::publish_view_focus)
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .chain()
+                .in_set(crate::game_loop::StreamStep::Interest)
+                // The timers (`0x481100` at `0x47f113`) ahead of the world's update (`0x4faadf`).
+                .after(crate::area_trigger::check_area_triggers)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
             Update,
             world_focus::release_post_snap_hold
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .in_set(PostSnapRelease)
+                .in_set(crate::game_loop::StreamStep::Interest)
                 .after(benilla_world::schedule::WorldStage::Stream),
         );
         app.add_observer(camera::on_cvar);

@@ -5,9 +5,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 
-use crate::creature_anim::{
-    HandGrip, NockLatch, NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED,
-};
+use crate::creature_anim::{HandGrip, NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED};
 use crate::items::Items;
 use crate::net::{NetCommands, NetEntity, ObjectStore};
 
@@ -71,12 +69,13 @@ fn enchant_fold(
         .fold(0i32, |acc, e| acc.wrapping_mul(31).wrapping_add(e as i32))
 }
 
-/// The nocked ammo's attachment: HandArrow, once the `$BWP` latch is set (`[+0xd58] & 0x4000`,
-/// [`NockLatch`]). Only a bow gets there: gun and crossbow return early (`gunXbow`), thrown fails
-/// the `== 0x18` gate, and a wand's Shoot has no ammo item.
-fn ammo_attach(ranged_inv_type: Option<u32>, nock_latched: bool) -> Option<u16> {
+/// The nocked ammo's attachment: HandArrow, its model made at the ammo display update (`0x72076b`
+/// in `0x7206a0`) and shown while the `$BWP` latch holds ([`super::show_nocked_ammo`]). Only a bow
+/// gets there: gun and crossbow never attach (`gunXbow`), thrown fails the `== 0x18` gate, and a
+/// wand's Shoot has no ammo item.
+fn ammo_attach(ranged_inv_type: Option<u32>) -> Option<u16> {
     const INVTYPE_RANGED_BOW: u32 = 0x0f;
-    (ranged_inv_type == Some(INVTYPE_RANGED_BOW) && nock_latched).then_some(attach_id::HAND_ARROW)
+    (ranged_inv_type == Some(INVTYPE_RANGED_BOW)).then_some(attach_id::HAND_ARROW)
 }
 
 /// One item's glow id, requesting the glow's models; 0 when the glow DBCs are absent.
@@ -105,7 +104,6 @@ pub(in crate::entities) struct ResolveKey {
     committed_sheath: u8,
     visual_sheath: Option<[u8; 2]>,
     nocked: Option<u32>,
-    latched: bool,
 }
 
 /// The dress half of the resolve, one of a model widget's re-take triggers
@@ -297,7 +295,6 @@ pub(in crate::entities) fn resolve_equipment(
         Option<&VisualSheath>,
         Option<&crate::creature_anim::AnimDriver>,
         Option<&NockedAmmo>,
-        Has<NockLatch>,
         Option<&ResolveKey>,
         Option<&DressKey>,
         (Option<&DisarmFreeze>, Option<&mut ItemSwaps>),
@@ -360,7 +357,6 @@ pub(in crate::entities) fn resolve_equipment(
         visual_sheath,
         driver,
         nocked,
-        nock_latched,
         current_key,
         current_dress,
         (freeze, mut swaps),
@@ -396,7 +392,6 @@ pub(in crate::entities) fn resolve_equipment(
             committed_sheath: committed,
             visual_sheath: visual_sheath.map(|v| v.0),
             nocked: nocked.map(|n| n.display_id),
-            latched: nock_latched,
         };
         if !caches_moved && !store.is_changed() && current_key == Some(&key) && unit_edges.is_none()
         {
@@ -768,11 +763,9 @@ pub(in crate::entities) fn resolve_equipment(
             commands.entity(entity).insert(dress);
         }
         // The nocked ammo, per shot from `SMSG_SPELL_START` for any caster (`ammo_attach`).
-        if let (true, Some(ammo), Some(attach)) = (
-            char_component,
-            nocked,
-            ammo_attach(ranged_inv_type, nock_latched),
-        ) {
+        if let (true, Some(ammo), Some(attach)) =
+            (char_component, nocked, ammo_attach(ranged_inv_type))
+        {
             ensure_item_model_mut(
                 &mut held,
                 ammo.display_id,
@@ -1166,11 +1159,10 @@ mod tests {
 
     #[test]
     fn ammo_attach_hands_the_volleying_bow_arrow_and_nothing_else() {
-        assert_eq!(ammo_attach(Some(0x0f), true), Some(attach_id::HAND_ARROW)); // bow, nocked
-        assert_eq!(ammo_attach(Some(0x0f), false), None); // bow before its `$BWP`
-        assert_eq!(ammo_attach(Some(0x19), true), None); // thrown: fails the 0x18 gate
-        assert_eq!(ammo_attach(Some(0x1a), true), None); // gun, crossbow or wand
-        assert_eq!(ammo_attach(None, true), None); // no ranged record
+        assert_eq!(ammo_attach(Some(0x0f)), Some(attach_id::HAND_ARROW)); // bow
+        assert_eq!(ammo_attach(Some(0x19)), None); // thrown: fails the 0x18 gate
+        assert_eq!(ammo_attach(Some(0x1a)), None); // gun, crossbow or wand
+        assert_eq!(ammo_attach(None), None); // no ranged record
     }
 
     /// The fields a worn look reads: `PLAYER_FLAGS`, `UNIT_FIELD_BYTES_0` and each slot's

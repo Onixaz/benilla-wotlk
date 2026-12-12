@@ -28,7 +28,7 @@ use crate::query_cache::QueryCache;
 /// | `0x4` | [`BOSS`] |
 /// | `0x8` | [`DO_NOT_PLAY_WOUND_ANIM`] |
 /// | `0x10` | [`NO_FACTION_TOOLTIP`], its getter inverted |
-/// | `0x20` | [`MORE_AUDIBLE`] |
+/// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
 ///
@@ -45,8 +45,9 @@ pub(crate) mod type_flags {
     /// `0x10`: the unit tooltip drops its faction line (which returns it inverted).
     pub(crate) const NO_FACTION_TOOLTIP: u32 = 0x10;
 
-    /// `0x20`: the pass-2 election keeps an off-screen creature ticking so its combat stays
-    /// audible.
+    /// `0x20`: its one reader picks the exertion and injury sound group (`0x746b30`); it sets no
+    /// model animating.
+    #[cfg(test)]
     pub(crate) const MORE_AUDIBLE: u32 = 0x20;
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
@@ -351,8 +352,7 @@ impl NameCache {
 
     /// The cached template record. Key it by the descriptor's `OBJECT_FIELD_ENTRY`, never the
     /// guid's entry slot, as the reference does. On `None` each consumer picks its own default as
-    /// the reference's getters do: `MORE_AUDIBLE` fails closed, `DO_NOT_PLAY_WOUND_ANIM` fails
-    /// open.
+    /// the reference's getters do: `DO_NOT_PLAY_WOUND_ANIM` fails open.
     pub(crate) fn creature_record(&self, entry: u32) -> Option<&CreatureRecord> {
         self.creatures.get(entry)
     }

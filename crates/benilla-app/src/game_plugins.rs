@@ -872,6 +872,17 @@ pub(crate) mod schedule_tests {
                 "EffectQuads",
                 TypeId::of::<benilla_world::particles::buffer::EffectQuads>,
             ),
+            // Each art cache's sweep writes only its own slot's counts, so any order leaves one
+            // table.
+            (
+                "ArtCensus",
+                TypeId::of::<benilla_world::art_scope::ArtCensus>,
+            ),
+            // The stream's steps only add to its counters; the spike log reads the sums after them.
+            (
+                "StreamActivity",
+                TypeId::of::<benilla_world::terrain_stream::StreamActivity>,
+            ),
             // Exit requests append; the runner takes the first error, else success, in any order.
             (
                 "AppExit",
@@ -1174,6 +1185,32 @@ pub(crate) mod schedule_tests {
             Some(message) => eprintln!("warning (not enforced, #1333): {message}"),
             None => {}
         }
+    }
+
+    /// The world update's steps and the layer update leave no pair undeclared, in `Update` and
+    /// in `PostUpdate`'s world update and the render's scene, the engine's systems beside them
+    /// included: every one is ordered by 12340's calls, filtered apart, or classed.
+    #[test]
+    fn the_world_update_and_the_layer_update_have_no_undeclared_order() {
+        let mut app = headless_client();
+        let update = census(&mut app, Update, SyncPoints::Declared);
+        let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+        let mut left: Vec<String> = Vec::new();
+        for (label, c) in [("Update", &update), ("PostUpdate", &post)] {
+            left.extend(
+                actionable_pairs(label, c)
+                    .into_iter()
+                    .filter(|(a, b, _)| {
+                        let slots = pair_slots(c, *a, *b);
+                        slots.contains("World/")
+                            || slots.contains("Paint/LayerUpdate")
+                            || slots.contains("Post/WorldUpdate")
+                            || slots.contains("Post/Scene")
+                    })
+                    .map(|(a, b, _)| format!("{label}: {} <-> {}", c.name(a), c.name(b))),
+            );
+        }
+        assert!(left.is_empty(), "undeclared: {left:#?}");
     }
 
     /// A schedule's pairs no class explains; prints the class census and the per-slot counts,

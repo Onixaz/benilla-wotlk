@@ -2769,6 +2769,8 @@ mod tests {
 
         fn unlock_item(&mut self, _: u64) {}
 
+        fn ready_game_object(&mut self, _: u64) {}
+
         fn line(&mut self, line: UiError) {
             self.0.push(line.key.to_string());
         }

@@ -21,6 +21,7 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("World/Camera", WorldStep::Camera.intern()),
         ("World/Listener", WorldStep::Listener.intern()),
         ("World/Objects", WorldStep::Objects.intern()),
+        ("World/Lists", WorldStep::Lists.intern()),
         ("World/Stream", WorldStep::Stream.intern()),
         ("World/DayNight", WorldStep::DayNight.intern()),
         ("World/Weather", WorldStep::Weather.intern()),
@@ -35,6 +36,7 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("Render/Read", RenderStep::Read.intern()),
         ("Paint/Present", PaintStep::Present.intern()),
         ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
+        ("Post/Scene", PostPaint::Scene.intern()),
         ("Post/Render", PostPaint::Render.intern()),
     ]
 }
@@ -303,26 +305,19 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
     ("benilla_app::debug_panel::inspect::", "Paint/LayerUpdate"),
-    // A loot close (`0x5896b0`, the lid at `0x58971c`) and the interact target's GameObject legs
-    // (`0x51fdc2`, `0x5130c4`) set a game object's state inside their call (#1793).
-    ("benilla_app::go_anim::arm_closed_go", "Paint/LayerUpdate"),
-    ("benilla_app::go_anim::close_go_lid", "Paint/LayerUpdate"),
-    (
-        "benilla_app::go_anim::interaction_anim",
-        "Paint/LayerUpdate",
-    ),
     (
         "benilla_app::screenshot::ask_for_captures",
         "Paint/LayerUpdate",
     ),
     ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
     ("benilla_app::target::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_action::drain::", "Paint/LayerUpdate"),
+    (
+        "benilla_app::ui_action::drain::attack_nearest_probe",
+        "Paint/LayerUpdate",
+    ),
     ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
     ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
-    ("benilla_app::ui_movie::", "Paint/LayerUpdate"),
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_stable::", "Paint/LayerUpdate"),
     ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
     // The world update (`0x4fa5f0`), by its steps ([`WorldStep`]).
     // The far sight's leg (`0x4fa70d`-`0x4fa76c`), ahead of the passengers' walk.
@@ -371,10 +366,11 @@ const CENSUS: &[(&str, &str)] = &[
     // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
     ("benilla_app::go_difficulty::", "World/Objects"),
     ("benilla_app::quest_markers::", "World/Objects"),
-    ("benilla_app::ranged_flex::", "World/Objects"),
     ("benilla_app::ui_loot::resolve_loot_kneel", "World/Objects"),
     ("benilla_app::vehicle::", "World/Objects"),
     ("benilla_app::weapon_trail::", "World/Objects"),
+    // The effect and missile lists (`0x6fa450`, `0x703b00`): the missed arrivals' log.
+    ("benilla_app::combat_log::", "World/Lists"),
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
     ("benilla_app::area_trigger::", "World/Stream"),
@@ -383,6 +379,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::vocal::", "World/Stream"),
     ("benilla_app::ui_script::record_frame_time", "World/Stream"),
     ("benilla_world::model_forms::", "World/Stream"),
+    // The art scope follows the focus the stream publishes, ahead of every cache it sweeps.
+    ("benilla_world::art_scope::", "World/Stream"),
     ("benilla_world::terrain_stream::", "World/Stream"),
     ("benilla_world::wmo_portal::", "World/Stream"),
     // Its day and night (`0x7816f0`).
@@ -403,7 +401,6 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::player::camera::apply_self_model_fade",
         "World/World",
     ),
-    ("benilla_world::art_scope::", "World/World"),
     ("benilla_world::assets::", "World/World"),
     ("benilla_world::card_store::", "World/World"),
     ("benilla_world::clutter::", "World/World"),
@@ -416,10 +413,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::model_fade::", "World/World"),
     ("benilla_world::model_render::", "World/World"),
     ("benilla_world::straddle::", "World/World"),
-    (
-        "benilla_world::terrain_stream::merge::log_blob_vis",
-        "World/World",
-    ),
     (
         "benilla_world::terrain_stream::rescatter_clutter",
         "World/World",
@@ -435,9 +428,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::vehicle::targeting::", "World/Tail"),
     ("benilla_app::ui_notices::", "World/StateTimers"),
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
-    // #1795, #1796), and the font engine's build.
+    // #1796), and the font engine's build.
     ("benilla_app::area::feed_zone_events", "Render/Ahead"),
-    ("benilla_app::combat_log::", "Render/Ahead"),
     ("benilla_app::ui_chat::channels::", "Render/Ahead"),
     ("benilla_app::ui_text::", "Render/Ahead"),
     ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
@@ -453,6 +445,23 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::footprints::", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
     ("benilla_app::scene_keys::", "Render/World"),
+    // The units' keys' handlers inside the walk: the breath's pre-animate ahead of it (`0x71fa90`
+    // at `0x73dadc`), the ranged prop's flex, the release keys' latch, the nock latch, the
+    // breath's puff and the swing impacts behind it.
+    ("benilla_app::creature_anim::breath::", "Render/World"),
+    (
+        "benilla_app::creature_anim::drive_nock_latch",
+        "Render/World",
+    ),
+    (
+        "benilla_app::entities::missile::latch_release_keys",
+        "Render/World",
+    ),
+    (
+        "benilla_app::creature_anim::impact::route_swing_impacts",
+        "Render/World",
+    ),
+    ("benilla_app::ranged_flex::", "Render/World"),
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
     ("benilla_app::ui_title::", "Render/World"),
@@ -462,6 +471,24 @@ const CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     ("benilla_world::rig_palette::", "Render/World"),
+    // The scene render's animate (`0x821a20` at `0x79ac13`): the materials' animation, and the
+    // instruments that read the cull.
+    (
+        "benilla_world::doodad_anim::mat_anim::tick_anim_materials",
+        "Render/World",
+    ),
+    (
+        "benilla_world::doodad_anim::mat_anim::matanim_probe",
+        "Render/World",
+    ),
+    (
+        "benilla_world::model_render::visibility::trace_model_visibility",
+        "Render/World",
+    ),
+    (
+        "benilla_world::terrain_stream::merge::log_blob_vis",
+        "Render/World",
+    ),
     ("benilla_world::static_gx::", "Render/World"),
     ("benilla_world::water_fx::", "Render/World"),
     ("benilla_app::capture::pin_scene", "Render/World"),
@@ -501,6 +528,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_models::", "Render/UiRender"),
     ("benilla_app::ui_pass::", "Render/UiRender"),
     ("benilla_app::ui_pet_doll::", "Render/UiRender"),
+    ("benilla_app::ui_stable::", "Render/UiRender"),
     ("benilla_app::ui_script::glue_scene::", "Render/UiRender"),
     // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
     // (`0x4dacd1`), whose move is #1787.
@@ -509,6 +537,8 @@ const CENSUS: &[(&str, &str)] = &[
     // The layers over the UI's: the loading screen's (z 9.0) and its tip, the fading screen's
     // (z 10.0) with the cinematic's begin and edges (`0x5ed429`), then the camera's switch and the
     // cursor.
+    // The movie frame's render callback, the batches' last (`0x95f340` -> `0x95f2e0`).
+    ("benilla_app::ui_movie::", "Render/Layers"),
     ("benilla_app::loading_screen::", "Render/Layers"),
     ("benilla_app::game_tip::", "Render/Layers"),
     ("benilla_app::cinematic::feed_ui", "Render/Layers"),
@@ -597,31 +627,39 @@ const CENSUS: &[(&str, &str)] = &[
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
 /// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
-    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation, pose, fade and tilt,
-    // the cards and effects on its joints; the world at the camera (`0x7831a0`): the doodads, the
-    // cull, the camera-anchored sky.
-    ("benilla_app::aura_visual::", "Post/WorldUpdate"),
-    ("benilla_app::bowstring::", "Post/WorldUpdate"),
-    ("benilla_app::creature_anim::", "Post/WorldUpdate"),
-    ("benilla_app::entities::", "Post/WorldUpdate"),
-    ("benilla_app::fishing_line::", "Post/WorldUpdate"),
-    ("benilla_app::quest_markers::", "Post/WorldUpdate"),
-    ("benilla_app::target::highlight::", "Post/WorldUpdate"),
-    ("benilla_app::weapon_trail::", "Post/WorldUpdate"),
-    ("benilla_world::billboard::", "Post/WorldUpdate"),
-    ("benilla_world::clouds::", "Post/WorldUpdate"),
+    // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
     ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
-    ("benilla_world::exterior_cull::", "Post/WorldUpdate"),
-    ("benilla_world::ground_fx::", "Post/WorldUpdate"),
-    ("benilla_world::liquid::", "Post/WorldUpdate"),
-    ("benilla_world::model_fade::", "Post/WorldUpdate"),
     ("benilla_world::model_render::", "Post/WorldUpdate"),
-    ("benilla_world::particles::", "Post/WorldUpdate"),
-    ("benilla_world::ribbons::", "Post/WorldUpdate"),
-    ("benilla_world::rig_anim::", "Post/WorldUpdate"),
-    ("benilla_world::sky::", "Post/WorldUpdate"),
-    ("benilla_world::skybox::", "Post/WorldUpdate"),
-    ("benilla_world::sun::", "Post/WorldUpdate"),
+    // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
+    // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
+    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
+    // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
+    // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    ("benilla_app::entities::", "Post/Scene"),
+    ("benilla_world::model_fade::", "Post/Scene"),
+    ("benilla_app::aura_visual::", "Post/Scene"),
+    ("benilla_app::creature_anim::", "Post/Scene"),
+    ("benilla_app::quest_markers::", "Post/Scene"),
+    ("benilla_world::exterior_cull::", "Post/Scene"),
+    ("benilla_world::liquid::", "Post/Scene"),
+    ("benilla_world::rig_anim::", "Post/Scene"),
+    ("benilla_app::bowstring::", "Post/Scene"),
+    ("benilla_app::fishing_line::", "Post/Scene"),
+    ("benilla_app::target::highlight::", "Post/Scene"),
+    ("benilla_app::weapon_trail::", "Post/Scene"),
+    ("benilla_world::billboard::", "Post/Scene"),
+    ("benilla_world::clouds::", "Post/Scene"),
+    ("benilla_world::ground_fx::", "Post/Scene"),
+    ("benilla_world::particles::", "Post/Scene"),
+    ("benilla_world::ribbons::", "Post/Scene"),
+    ("benilla_world::sky::", "Post/Scene"),
+    ("benilla_world::skybox::", "Post/Scene"),
+    ("benilla_world::sun::", "Post/Scene"),
+    ("benilla_app::entities::chain_beam::", "Post/Scene"),
+    (
+        "benilla_world::rig_anim::compose::finalize_rig_worlds",
+        "Post/Scene",
+    ),
     // The shadow's light aimed along the sun (`0x7816f0`), and Bevy's text marks, both ahead of
     // the transform pass.
     (
@@ -967,6 +1005,7 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_app::ui_script::record_frame_time",
             "benilla_world::terrain_stream::stream_terrain",
             "benilla_world::terrain_stream::queries::update_current_area",
+            "benilla_world::art_scope::track_art_scope",
             "benilla_world::wmo_portal::compute_wmo_pvs",
         ],
         &[
@@ -980,7 +1019,6 @@ fn the_world_update_runs_in_its_call_order() {
         &[
             "benilla_app::area::follow_character_ambient",
             "benilla_world::model_render::visibility::apply_model_visibility",
-            "benilla_world::art_scope::track_art_scope",
             "benilla_app::entities::apply_unit_mat_alpha",
         ],
         &["benilla_app::vehicle::shot::send_trajectory_casts"],
@@ -1307,6 +1345,333 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
     ));
 }
 
+/// The world update's and the layer update's orders that 12340's calls set: the missed arrivals'
+/// log after the objects' display and ahead of the world state UI timers (`0x703b00` at
+/// `0x4faa88`, `0x5488f0` at `0x4fabbc`), the seat before the
+/// pose the projection reads (`0x607b00` at `0x4fa7bc`, `0x5fe880` at `0x4fa812`), the art scope
+/// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
+/// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
+/// the beams after the missiles (`0x703b00` at `0x4faa88`), the materials' animation after the
+/// alphas (`0x821a20` at `0x79ac13`), the loot sounds after the drain that writes them (`0x58907f`
+/// in `0x588f90`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at `0x73dc1a`) before
+/// the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
+/// list (`0x804c10` at `0x4faa9b`), the missiles' models before the dest casts' (`0x703b00` at
+/// `0x4faa88`, `0x804d20` at `0x4faa93`), a model's keys before its completion (`0x830fb0` at
+/// `0x8323bf`, `0x82e790` at `0x8323dc`), a ground effect's arming before its first tick (`0x704f60`
+/// at `0x70532d`), the shade before the detail doodads' refill (`0x7a06a0` at `0x7a1e44`, `0x7b2a80`
+/// at `0x79a946`) and the viewer before its focus (`0x780860` at `0x783209`).
+#[test]
+fn the_world_and_layer_updates_run_in_their_call_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::publish_camera_pose"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let order = [
+        // The missed arrivals log in the world update's missile lists, ahead of its world state UI
+        // timers (`0x703b00` at `0x4faa88`, `0x5488f0` at `0x4fabbc`); the render's time advance
+        // fires the units' keys after both, and their impacts raise `UNIT_COMBAT` in it (`0x4f8ea0`
+        // at `0x4fb03d`, `0x81c9c0` at `0x79ac08`).
+        (
+            "::combat_log::log_missile_misses",
+            "::ui_notices::world_state_ui_timers",
+        ),
+        (
+            "::ui_notices::world_state_ui_timers",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::impact::route_swing_impacts",
+        ),
+        // The pre-animate's breath (`0x71fa90` at `0x73dadc`) reads the area this frame's world
+        // update located (`0x795d40` at `0x783381`), ahead of the keys.
+        (
+            "::terrain_stream::queries::update_current_area",
+            "::creature_anim::breath::classify_breath",
+        ),
+        // A unit's keys fire on this frame's room walk (`0x793270` at `0x79a30b`), whose views the
+        // world update's locate set.
+        (
+            "::wmo_portal::compute_wmo_pvs",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::creature_anim::breath::classify_breath",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::drive_nock_latch",
+        ),
+        // The trajectory update (`0x6fe7e0` at `0x4fabb2`) sends on the release keys the last
+        // frame's render fired: it runs ahead of this frame's.
+        (
+            "::vehicle::shot::send_trajectory_casts",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::breath::fire_breath",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::ranged_flex::flex_ranged_props",
+        ),
+        // A release key latches its position inside its handler (`0x715a50` at `0x732e00`,
+        // `0x732f49`): after the `$BWR` prop arm (`0x732f28`), ahead of the ammo detach
+        // (`0x732f66`).
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::entities::missile::latch_release_keys",
+        ),
+        (
+            "::ranged_flex::flex_ranged_props",
+            "::entities::missile::latch_release_keys",
+        ),
+        (
+            "::entities::missile::latch_release_keys",
+            "::creature_anim::drive_nock_latch",
+        ),
+        // The unit's display update launches a latch from the frame before (`0x72df00` at
+        // `0x7343f7` in `0x734390`, from the objects pass `0x4d4b30` at `0x4faa74`), after the
+        // wire's queue.
+        (
+            "::entities::missile::spawn_missiles",
+            "::entities::missile::release_missiles",
+        ),
+        (
+            "::entities::missile::release_missiles",
+            "::scene_keys::fire_scene_anim_keys",
+        ),
+        (
+            "::area_trigger::check_area_triggers",
+            "::world_focus::publish_viewer",
+        ),
+        (
+            "::area_trigger::check_area_triggers",
+            "::terrain_stream::stream_terrain",
+        ),
+        ("::player::controller::seat", "::view::publish_camera_pose"),
+        (
+            "::ui_loot::drain_loot",
+            "::sound::ui::play_loot_pickup_sounds",
+        ),
+        (
+            "::art_scope::track_art_scope",
+            "::entities::scope_entity_art",
+        ),
+        (
+            "::wmo_portal::interior::track_current_interior",
+            "::wmo_portal::compute_wmo_pvs",
+        ),
+        (
+            "::model_render::visibility::apply_model_visibility",
+            "::entity_shade::update_ground_shade",
+        ),
+        (
+            "::aura_visual::apply_aura_alpha",
+            "::doodad_anim::mat_anim::tick_anim_materials",
+        ),
+        (
+            "::entities::live_display::refresh_live_display",
+            "::vehicle::ride::ride_seats",
+        ),
+        (
+            "::entities::missile::move_missiles",
+            "::entities::chain_beam::spawn_chain_beams",
+        ),
+        (
+            "::aura_visual::apply_aura_anim_rate",
+            "::aura_visual::apply_aura_tint",
+        ),
+        (
+            "::aura_visual::apply_aura_tint",
+            "::aura_visual::apply_aura_alpha",
+        ),
+        (
+            "::dest_fx::spawn_ground_bursts",
+            "::dest_fx::arm_ground_effects",
+        ),
+        (
+            "::dest_fx::arm_ground_effects",
+            "::dest_fx::tick_shard_emitters",
+        ),
+        (
+            "::missile::attach_missile_models",
+            "::dest_fx::attach_ground_fx_models",
+        ),
+        (
+            "::spell_fx::fire_fx_anim_events",
+            "::spell_fx::lifecycle::advance_fx_anim",
+        ),
+        (
+            "::entity_shade::update_ground_shade",
+            "::terrain_stream::rescatter_clutter",
+        ),
+        (
+            "::world_focus::publish_viewer",
+            "::world_focus::publish_view_focus",
+        ),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&update, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the world update's order: {missing:#?}");
+}
+
+/// `PostUpdate`'s world update and the render's scene run in 12340's order: the doodads' gate on
+/// the camera's projection (`0x5fe880` at `0x4fa812`) and the shadow's aim off day and night
+/// (`0x7816f0` at `0x783394`) in the world update, ahead of the scene render (`0x79a870`); there,
+/// the sorted models' update (`0x793450` at `0x79ab2f`), which models animate (`0x823f10` at
+/// `0x793551`), each object's fade (`0x744030` at `0x73dc4e`) and its unit's tilt (`0x7197d0` at
+/// `0x71fed0`), ahead of the time advance (`0x81c9c0` at `0x79ac08`); the bones' tracks
+/// (`0x828680` at `0x82f82a`) before the procedural turns (`0x8272f0`); the frustum (`0x984240` at
+/// `0x79a8d4`) and the cull (`0x79a790` at `0x79aa56`) before the joints, the seated marker
+/// (`0x82e550` at `0x830956`) before the faced cards, the bones before the emitters (`0x82d2f0` at
+/// `0x830943`); the sky (`0x7f09b0` at `0x79acbc`)
+/// in its draw order after it; and the models' draw callbacks and the spell visuals' lines
+/// (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`) last.
+#[test]
+fn the_scene_runs_in_its_render_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    // `Update`'s systems register the resources the class table names.
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::face_billboards"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let order = [
+        (
+            "::ext_shadow::aim_shadow_light",
+            "::creature_anim::lod::gate_rig_animation",
+        ),
+        (
+            "::doodad_anim::gate_doodad_anim",
+            "::model_fade::publish_model_alpha",
+        ),
+        (
+            "::ext_shadow::aim_shadow_light",
+            "::entities::conform::conform_units",
+        ),
+        (
+            "::creature_anim::lod::gate_rig_animation",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "::entities::conform::conform_units",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "bevy_render::camera::camera_system",
+            "::doodad_anim::gate_doodad_anim",
+        ),
+        (
+            "::doodad_anim::gate_doodad_anim",
+            "::ext_shadow::mute_world_casters",
+        ),
+        (
+            "::ext_shadow::aim_shadow_light",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "bevy_animation::transition::expire_completed_transitions",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::rig_anim::pose::evaluate_rig_poses",
+            "::aura_visual::release_frozen_clocks",
+        ),
+        (
+            "::rig_anim::global_seq::apply_global_sequences",
+            "::creature_anim::twist::apply_body_twist",
+        ),
+        (
+            "::rig_anim::global_seq::apply_global_sequences",
+            "::creature_anim::wheels::spin_wheels",
+        ),
+        (
+            "bevy_camera::visibility::update_frusta",
+            "::billboard::billboard_joint_palette",
+        ),
+        (
+            "::exterior_cull::apply_exterior_cull",
+            "::billboard::billboard_joint_palette",
+        ),
+        (
+            "::model_fade::publish_model_alpha",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::quest_markers::re_seat_cards",
+            "::billboard::face_billboards",
+        ),
+        (
+            "::billboard::face_billboards",
+            "::particles::sim::simulate_particles",
+        ),
+        (
+            "::billboard::face_billboards",
+            "::ribbons::simulate_ribbons",
+        ),
+        (
+            "::rig_anim::compose::finalize_rig_worlds",
+            "::ground_fx::update_ground_fx_decals",
+        ),
+        (
+            "::particles::model::update_model_particles",
+            "::sun::follow::follow_stars",
+        ),
+        ("::sun::follow::follow_stars", "::sun::follow::follow_sun"),
+        ("::sun::follow::follow_sun", "::sun::follow::follow_moons"),
+        ("::sun::follow::follow_moons", "::sky::follow_camera"),
+        ("::sky::follow_camera", "::clouds::layer::follow_cloud_dome"),
+        (
+            "::clouds::layer::follow_cloud_dome",
+            "::skybox::follow_camera",
+        ),
+        ("::skybox::follow_camera", "::bowstring::draw_bowstrings"),
+        (
+            "::skybox::follow_camera",
+            "::fishing_line::draw_fishing_lines",
+        ),
+        (
+            "::skybox::follow_camera",
+            "::weapon_trail::draw_weapon_trails",
+        ),
+        (
+            "::skybox::follow_camera",
+            "::chain_beam::simulate_chain_beams",
+        ),
+        (
+            "::particles::model::update_model_particles",
+            "::target::highlight::apply_highlight",
+        ),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&post, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the scene's order: {missing:#?}");
+}
+
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
 /// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it, the
 /// zone sounds' idle `0x4c9910`, registered before it at `0x4c9bd7`, after it); the kit play's
@@ -1339,10 +1704,6 @@ fn the_render_runs_in_its_sub_order() {
         (
             "::area::feed_zone_events",
             "::sound::liquid_loop::drive_liquid_loop",
-        ),
-        (
-            "::sound::liquid_loop::drive_liquid_loop",
-            "::combat_log::log_missile_misses",
         ),
         (
             "::scene_keys::fire_scene_anim_keys",
@@ -1405,6 +1766,12 @@ fn the_render_runs_in_its_sub_order() {
             "::chat_bubble::drive_bubbles",
         ),
         ("::chat_bubble::drive_bubbles", "::ui_models::compose_tiles"),
+        // The movie's timing in its frame's render callback, as the batches render (`0x95f340`
+        // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
+        (
+            "::ui_script::extract::paint_script",
+            "::ui_movie::player::drive_movie",
+        ),
         (
             "::ui_models::compose_tiles",
             "::pipe_warm::warm_ui_quad_lane",
@@ -1578,6 +1945,85 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
         cross_slot_orders(&frame(&mut app, Update)),
         Vec::<String>::new()
     );
+}
+
+/// The camera's update seats it (`0x607b00` at `0x4fa7bc`) before the world projection takes
+/// its pose (`0x5fe880` at `0x4fa812`): the pose reads this frame's seat. Unordered, the pose had
+/// sorted first and drawn last frame's seat, a frame behind; the fixture adds the pose first so
+/// only the steps' chain puts the seat ahead.
+#[test]
+fn the_pose_reads_this_frames_seat() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    #[derive(Resource, Default)]
+    struct Frame {
+        seat: u32,
+        posed: u32,
+    }
+    fn seat(mut f: ResMut<Frame>) {
+        f.seat += 1;
+    }
+    fn pose(mut f: ResMut<Frame>) {
+        f.posed = f.seat;
+    }
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Frame>().add_systems(
+            Update,
+            (
+                pose.in_set(benilla_world::view::CameraPoseSet),
+                seat.in_set(crate::player::CameraSeatSet),
+            ),
+        );
+    });
+    for frame in 1..=3 {
+        app.update();
+        let f = app.world().resource::<Frame>();
+        assert_eq!((f.seat, f.posed), (frame, frame), "the pose lags the seat");
+    }
+    // The client's own seat and pose, in that order.
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::publish_camera_pose"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(declared_before(
+        &update,
+        "::player::controller::seat",
+        "::view::publish_camera_pose"
+    ));
+}
+
+/// The loot drain's takes (`0x588f90`) play their pickup sounds (`0x58907f`) inside it: the
+/// sounds' reader runs after the drain in its frame. Unordered, the reader had sorted ahead and
+/// played a take's sound a frame after the take.
+#[test]
+fn the_takes_sound_in_the_drains_frame() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    let drain = update
+        .systems
+        .values()
+        .find(|s| s.name.ends_with("::ui_loot::drain_loot"));
+    let Some(drain) = drain else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    let sounds = update
+        .systems
+        .values()
+        .find(|s| s.name.ends_with("::sound::ui::play_loot_pickup_sounds"))
+        .expect("the pickup sounds' reader");
+    assert_eq!(drain.slot, sounds.slot, "one slot, one frame");
+    assert!(declared_before(
+        &update,
+        "::ui_loot::drain_loot",
+        "::sound::ui::play_loot_pickup_sounds"
+    ));
 }
 
 /// Every system in the world update sits in one of its steps ([`WorldStep`]), never in the update

@@ -880,6 +880,10 @@ impl crate::ui_action::signals::SignalSink for StepSink<'_> {
         crate::ui_action::signals::SignalSink::unlock_item(self.0, guid);
     }
 
+    fn ready_game_object(&mut self, guid: u64) {
+        crate::ui_action::signals::SignalSink::ready_game_object(self.0, guid);
+    }
+
     fn line(&mut self, line: crate::ui_action::UiError) {
         self.0
             .write(move |script| crate::ui_action::signals::SignalSink::line(script, line));

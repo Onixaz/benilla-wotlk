@@ -156,13 +156,17 @@ pub(crate) struct NockedAmmo {
     pub(crate) display_id: u32,
 }
 
-/// The nock latch `[+0xd58] & 0x4000`: set at `$BWP` (LoadBow ~0.6 s), cleared at `$BWR` (AttackBow
-/// ~0.067 s) and on un-nock; the arrow model shows only while set.
+/// The nock latch, the unit's `[+0xa38] & 0x4000`: set at `$BWP` (`0x75667a`), cleared at `$BWR`
+/// and on un-nock (`0x72afe3`); its edges attach and detach the arrow model.
 #[derive(Component)]
+#[component(
+    on_insert = crate::entities::show_nocked_ammo,
+    on_remove = crate::entities::hide_nocked_ammo
+)]
 pub(crate) struct NockLatch;
 
-/// `$BWP` latches a unit with `NockedAmmo` cached, `$BWR` clears; runs after `fire_anim_events`
-/// so a tag lands the frame it is crossed.
+/// `$BWP` latches a unit with `NockedAmmo` cached (`0x75667a`), `$BWR` clears, inside the scene
+/// walk's key handlers ([`UnitKeyHandlers`]), so the arrow changes in the frame the key fires.
 pub(crate) fn drive_nock_latch(
     mut events: MessageReader<AnimSoundEvent>,
     nocked: Query<Has<NockedAmmo>>,
@@ -1013,8 +1017,7 @@ use driver::{drive_animations, drive_hand_grip};
 pub(crate) use spline_tier::{PendingSplineTier, SplineTier};
 
 /// The model event-keyframe scanner.
-mod events;
-use events::fire_anim_events;
+pub(crate) mod events;
 pub(crate) use events::{
     advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
     EventFrame, TrackMemory,
@@ -1174,11 +1177,7 @@ impl AnimDriver {
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
     ) -> SwapReplay {
-        let node = self
-            .overlay
-            .map(|o| o.node)
-            .or_else(|| tr.get_main_animation());
-        let Some(clip) = node.and_then(|n| anims.clips.iter().find(|c| c.node == n)) else {
+        let Some(clip) = self.torso_clip(tr, anims) else {
             return SwapReplay::default();
         };
         let progress = player.animation(clip.node).map_or(1.0, |a| {
@@ -1193,6 +1192,28 @@ impl AnimDriver {
             restart: restart.then(|| select::behavior_of(clip.anim_id, catalog)),
             torso: Some(clip.anim_id),
         }
+    }
+
+    /// The torso's clip (`0x717260`): the key bone's sequence (`[+0xb84]`), else the main one.
+    fn torso_clip<'a>(
+        &self,
+        tr: &bevy::animation::transition::AnimationTransitions,
+        anims: &'a ModelAnimations,
+    ) -> Option<&'a AnimClip> {
+        let node = self
+            .overlay
+            .map(|o| o.node)
+            .or_else(|| tr.get_main_animation())?;
+        anims.clips.iter().find(|c| c.node == node)
+    }
+
+    /// The unit's current torso anim id (`0x717260`); `None` with no clip on either.
+    pub(crate) fn torso_anim(
+        &self,
+        tr: &bevy::animation::transition::AnimationTransitions,
+        anims: &ModelAnimations,
+    ) -> Option<u16> {
+        self.torso_clip(tr, anims).map(|c| c.anim_id)
     }
 
     /// The requested `(base, masked overlay)` ids, for the inspector.
@@ -1223,6 +1244,19 @@ impl AnimDriver {
     /// trajectory press of the same kit anim (`0x809f80`).
     pub(crate) fn special_idle(&self) -> Option<u16> {
         self.special_idle
+    }
+
+    /// A driver whose key bone plays `id` on `node`, for a reader's test.
+    #[cfg(test)]
+    pub(crate) fn on_torso(node: bevy::animation::graph::AnimationNodeIndex, id: u16) -> Self {
+        Self {
+            overlay: Some(Overlay {
+                node,
+                id,
+                looping: false,
+            }),
+            ..Self::default()
+        }
     }
 
     /// A driver with `anim` latched, for a reader's test.
@@ -1371,6 +1405,21 @@ impl AnimDriver {
     }
 }
 
+/// A unit's display in the objects' display update (`0x4d4b30` at `0x4faa74`): its gestures,
+/// emotes, driver and grip, which the objects' later legs read as its walk left it.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct UnitDisplaySet;
+
+/// A unit's pre-animate in the world render's sorted-models pass (`0x73dab0`, from `0x793450` at
+/// `0x79ab2f`), ahead of the time advance that fires its keys.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct UnitPreAnimate;
+
+/// The units' key handlers that run inside the time advance's walk (`0x81c9c0` at `0x79ac08`),
+/// behind the keys and ahead of the render's other readers.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct UnitKeyHandlers;
+
 /// Drives unit animation in the objects' display (`0x4d4b30`), after the frame's movement.
 pub(crate) struct CreatureAnimPlugin;
 
@@ -1381,12 +1430,34 @@ impl Plugin for CreatureAnimPlugin {
         wheels::plugin(app);
         lod::plugin(app);
         breath::register(app);
-        // The breath classifier runs at its own 10 s cadence, outside the chain.
+        // The world render's scene (`0x4f8ea0` at `0x4fb03d`): the unit's pre-animate classifies its
+        // breath (`0x71fa90` at `0x73dadc`, from the sorted-models pass `0x793450` at `0x79ab2f`) off
+        // the area this frame's world update located, ahead of the time advance that fires its
+        // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the ranged
+        // prop's flex, the release key's latch, the nock latch, the breath's puff and the swing
+        // impacts follow it.
         app.add_systems(
             Update,
-            // The objects' display (`0x4d4b30` at `0x4faa74`): the unit's breath, off the area the
-            // last world update located (`0x7831a0` runs after it, at `0x4faadf`).
-            classify_breath.in_set(crate::game_loop::WorldStep::Objects),
+            (
+                classify_breath.in_set(UnitPreAnimate),
+                (
+                    // The ranged prop's clip off the keys: the bow bends on `$BWP` (`0x756631`), ahead
+                    // of the ammo's attach (`0x756675`); `$BWR` relaxes a bow (`0x732ebf`) or plays a
+                    // gun's BowRelease (161) blast (`0x732f28`), ahead of the latch and the un-nock.
+                    crate::ranged_flex::flex_ranged_props,
+                    // `crate::entities`' release latch runs here (`0x715a50` at `0x732f49`).
+                    drive_nock_latch,
+                    // The un-nock reset, off the same `$BWR`: after the arm, or its
+                    // skip-while-releasing guard cancels a gun's blast on its first frame.
+                    crate::ranged_flex::reset_ranged_props_on_unnock,
+                    fire_breath,
+                    // The impact keys' round (`0x755e40` -> `0x755a60`), its `UNIT_COMBAT` raised
+                    // in the walk, after the world update's missile lists logged their misses.
+                    route_swing_impacts,
+                )
+                    .chain()
+                    .in_set(UnitKeyHandlers),
+            ),
         );
         app.add_message::<AnimSoundEvent>()
             .add_message::<SwingMessage>()
@@ -1471,23 +1542,11 @@ impl Plugin for CreatureAnimPlugin {
                     // Right after the driver, which rewrites `AnimDriver::started_anim` each pass.
                     crate::weapon_trail::fire_weapon_trails,
                     drive_hand_grip,
-                    fire_anim_events,
-                    // Before the entity visuals, so the arrow changes on the keyframe's frame.
-                    drive_nock_latch,
-                    // The ranged prop's clip off the same keys: the bow bends on `$BWP`, a gun's
-                    // BowRelease (161) blast plays on `$BWR`.
-                    crate::ranged_flex::flex_ranged_props
-                        // The material samplers must see the clip armed this frame.
-                        .before(benilla_world::model_render::ModelVisSet),
-                    // The un-nock reset, off the same `$BWR`: after the arm, or its
-                    // skip-while-releasing guard cancels a gun's blast on its first frame.
-                    crate::ranged_flex::reset_ranged_props_on_unnock
-                        .before(benilla_world::model_render::ModelVisSet),
-                    fire_breath,
                 )
                     .chain()
                     // The objects' display update (`0x4d4b30` at `0x4faa74`), after the frame's
                     // packets, presses, movement and `OnUpdate` calls.
+                    .in_set(UnitDisplaySet)
                     .in_set(crate::game_loop::WorldStep::Objects)
                     // Same frame as the loot kneel: the reference force-plays Loot 50 in the
                     // handler that arms the latch.
@@ -1496,14 +1555,6 @@ impl Plugin for CreatureAnimPlugin {
                     // change double-swaps the weapon placement for a frame.
                     .before(crate::entities::EntityVisualsSet),
             )
-            // The impact keys' round, in the objects' display update (`0x4d4b30` at `0x4faa74`),
-            // off the keys the frame's events crossed.
-            .add_systems(
-                Update,
-                route_swing_impacts
-                    .in_set(crate::game_loop::WorldStep::Objects)
-                    .after(fire_anim_events),
-            )
             // The CharProc 11 freeze marks after the driver; clocks hold only inside the chain. It
             // reads the aura layer, which runs after the model visibility, so both sit in the world's step.
             .add_systems(
@@ -1511,20 +1562,24 @@ impl Plugin for CreatureAnimPlugin {
                 crate::aura_visual::apply_aura_anim_rate
                     .in_set(crate::game_loop::WorldStep::World)
                     .after(drive_animations)
-                    .after(crate::aura_visual::tick_body_procs),
+                    .after(crate::aura_visual::tick_body_procs)
+                    // A freeze takes at its effect's start (`0x6f80b0`), ahead of the unit's
+                    // pre-animate that reads the same node list for its tint (`0x73dc1a`).
+                    .before(crate::aura_visual::apply_aura_tint),
             )
             .add_systems(
                 PostUpdate,
                 (
+                    // The scene's time advance (`0x81c9c0` at `0x79ac08`), held for a frozen rig.
                     crate::aura_visual::hold_frozen_clocks
+                        .in_set(crate::game_loop::PostPaint::Scene)
+                        .in_set(bevy::app::AnimationSystems)
                         .after(bevy::animation::transition::advance_transitions)
                         .before(bevy::animation::advance_animations),
+                    // Thawed after the animate posed off the held clock (`0x821a20` at `0x79ac13`).
                     crate::aura_visual::release_frozen_clocks
-                        .after(bevy::animation::transition::expire_completed_transitions),
-                )
-                    // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation.
-                    .in_set(crate::game_loop::PostPaint::WorldUpdate)
-                    .in_set(bevy::app::AnimationSystems),
+                        .in_set(benilla_world::rig_anim::PosePost),
+                ),
             );
     }
 }

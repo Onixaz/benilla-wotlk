@@ -1,6 +1,6 @@
 //! The engine-drawn bowstring: bow M2s have no string geometry. The reference's per-frame callback
 //! draws a two-segment line between the `$WTT`/`$WTB` limb-tip markers, its middle vertex at the
-//! HandArrow attach while the nock latch (`[+0xd58] & 0x4000`) holds, else the tip midpoint. Drawn
+//! HandArrow attach while the nock latch (`[+0xa38] & 0x4000`) holds, else the tip midpoint. Drawn
 //! here as gizmo lines; the color and width are inferred, since the reference's packed vertex color
 //! is not decoded.
 //!
@@ -76,7 +76,7 @@ impl Plugin for BowstringPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            draw_bowstrings.in_set(benilla_world::billboard::BillboardPlace),
+            draw_bowstrings.in_set(benilla_world::schedule::SceneStep::Draw),
         );
     }
 }

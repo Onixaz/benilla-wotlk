@@ -210,7 +210,6 @@ const PUBLISHED: &[(&str, &str)] = &[
 /// moves out of the engine. Closing a leak is deleting its row.
 const SORTED_LEAKS: &[(&str, &str)] = &[
     ("billboard::BillboardJointRig", "CLOSE/absorb"),
-    ("billboard::BillboardPlace", "CLOSE/absorb"),
     ("billboard::billboard_basis", "CLOSE/move-engine"),
     ("billboard::billboard_joint_palette", "CLOSE/absorb"),
     ("clutter::ClutterConfig", "CLOSE/absorb"),

@@ -178,7 +178,15 @@ pub(super) fn apply_cloud_visibility(
     debug: Res<DebugState>,
     skybox: Res<crate::skybox::SkyboxWeight>,
     underwater: Res<crate::liquid::Underwater>,
-    mut dome: Query<&mut Visibility, With<CloudDome>>,
+    // The cloud dome alone, never the sky dome or a sun, moon or star sprite beside it.
+    mut dome: Query<
+        &mut Visibility,
+        (
+            With<CloudDome>,
+            Without<crate::sky::Sky>,
+            crate::sun::NotCelestial,
+        ),
+    >,
 ) {
     if let Ok(mut vis) = dome.single_mut() {
         let want =
@@ -201,7 +209,7 @@ pub(super) fn follow_cloud_dome(
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     mut dome: Query<
         (&mut Transform, &mut GlobalTransform),
-        (With<CloudDome>, Without<WorldCamera>),
+        (With<CloudDome>, crate::view::SceneObject),
     >,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {

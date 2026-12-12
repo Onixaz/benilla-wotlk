@@ -380,7 +380,7 @@ impl Plugin for WeaponTrailPlugin {
             .add_systems(
                 PostUpdate,
                 draw_weapon_trails
-                    .in_set(benilla_world::billboard::BillboardPlace)
+                    .in_set(benilla_world::schedule::SceneStep::Draw)
                     .after(benilla_world::rig_anim::finalize_rig_worlds)
                     // A lane that writes before the frame's clear loses everything it pushed.
                     .after(benilla_world::particles::buffer::begin_effect_frame),

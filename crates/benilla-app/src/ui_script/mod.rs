@@ -505,7 +505,7 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<FrameTimeRing>()
             .add_systems(
                 Update,
-                record_frame_time.in_set(crate::game_loop::WorldStep::Stream),
+                record_frame_time.in_set(crate::game_loop::StreamStep::FrameTime),
             )
             // The UI idle (`0x52af40`): the reload, then the watch timers and the frame's unique
             // signals after every handler and feed (`0x52b229`, `0x52b247` -> `0x614760`); a signal

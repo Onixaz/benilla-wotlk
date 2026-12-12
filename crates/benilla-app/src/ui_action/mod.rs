@@ -10,7 +10,6 @@ use bevy::prelude::*;
 use benilla_formats::SpellCatalog;
 use benilla_protocol::messages::ActionButton;
 
-use crate::ui_script::UiDrain;
 use crate::ui_unit::UnitFeed;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
@@ -18,6 +17,7 @@ pub(crate) mod bonus;
 pub(crate) mod cast_fail;
 mod cast_refusal;
 mod drain;
+pub(crate) use drain::cast_go_opener;
 pub(crate) mod equipment_sets;
 // A `UseAction` press, applied in call order by `crate::script_calls`.
 pub(crate) use drain::{attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome};
@@ -171,12 +171,6 @@ impl ActionSlots {
         true
     }
 }
-
-/// The world right-click's GameObject openers, queued one frame for the cast ladder: the click
-/// system cannot also hold the ladder's resources, and only the ladder sends a cast, so a chest
-/// right-clicked mid-cast takes the reference's silent same-spell bail.
-#[derive(Resource, Default)]
-pub(crate) struct GoOpenerCasts(pub(crate) Vec<GoOpener>);
 
 /// A right-click's resolved opener ([`crate::target::click::resolve_go_action`]).
 #[derive(Clone, Copy, Debug)]
@@ -470,7 +464,6 @@ impl Plugin for UiActionPlugin {
             .init_resource::<usable_cache::UsableCaches>()
             .init_resource::<TempActionBar>()
             .init_resource::<LearnedAbilities>()
-            .init_resource::<GoOpenerCasts>()
             .add_systems(Startup, load_spells.after(AssetSet::Open))
             .add_systems(Startup, load_spell_mechanics.after(AssetSet::Open))
             .add_systems(
@@ -483,8 +476,6 @@ impl Plugin for UiActionPlugin {
                         .in_set(ActionRanks)
                         .after(benilla_world::schedule::WorldStage::Net)
                         .before(crate::ui_script::UiFeed),
-                    // The target chain queues the openers earlier in the frame.
-                    drain::drain_go_openers.in_set(UiDrain),
                     // The latches must be current before the target chain's cursor reads them.
                     track_learned_abilities.in_set(UnitFeed),
                 ),

@@ -158,6 +158,9 @@ pub(crate) fn plugin(app: &mut App) {
         Update,
         step_difficulty_objects
             .after(crate::entities::EntityVisualsSet)
+            // The walk visits each object once (`0x4f6970`): a unit's legs and a game object's
+            // touch different objects, so the type legs run one after another.
+            .in_set(crate::entities::DisplayReadSet)
             .in_set(crate::game_loop::WorldStep::Objects),
     );
 }

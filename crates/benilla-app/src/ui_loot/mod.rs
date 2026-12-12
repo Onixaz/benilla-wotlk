@@ -17,7 +17,6 @@ use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_items::KEYRING_CONTAINER;
 use crate::ui_party::{GroupState, GROUPTYPE_RAID, GROUP_MEMBER_SUBGROUP};
-use crate::ui_script::UiDrain;
 
 mod looters;
 mod net;
@@ -474,9 +473,16 @@ impl LootState {
         held && !self.is_empty()
     }
 
-    /// The table cleared by the set with no object (`0x5897b0`-`0x5897bb`): `LOOT_CLOSED`.
+    /// The table cleared by the set with no object (`0x5897b0`-`0x5897bb`): an outgoing game
+    /// object set ready (`0x58971c`), then `LOOT_CLOSED`.
     fn close_table(&mut self, sink: &mut dyn SignalSink) {
-        self.source = None;
+        if let Some(old) = self
+            .source
+            .take()
+            .filter(|&g| benilla_protocol::guid::is_gameobject(g))
+        {
+            sink.ready_game_object(old);
+        }
         self.gold = 0;
         self.coin_slot = false;
         self.items.clear();
@@ -1000,7 +1006,7 @@ impl Plugin for UiLootPlugin {
                     // The drain's deselect lands before the selection writers read it, and their
                     // teardown's close finds this frame's window.
                     drain_loot
-                        .in_set(UiDrain)
+                        .in_set(crate::game_loop::LayerDrain::Idle)
                         .before(crate::target::TargetUpdate),
                     // After the net drain and the selection writers, which arm and drop the
                     // latch; the anim driver orders after this.
@@ -1539,7 +1545,7 @@ pub(crate) fn close_on_move_start(
 
 /// The movement start's close (`0x72e653`) in its own step, then the pickup sounds of the sweeps
 /// made outside a window step (`0x58907f`).
-fn drain_loot(world: &mut World) {
+pub(crate) fn drain_loot(world: &mut World) {
     let moved = world
         .get_resource_mut::<LootMoveStart>()
         .is_some_and(|mut m| std::mem::take(&mut m.0));
@@ -1591,6 +1597,10 @@ mod tests {
 
         fn unlock_item(&mut self, guid: u64) {
             self.0.push(format!("<unlock {guid:#x}>"));
+        }
+
+        fn ready_game_object(&mut self, guid: u64) {
+            self.0.push(format!("<ready {guid:#x}>"));
         }
     }
 

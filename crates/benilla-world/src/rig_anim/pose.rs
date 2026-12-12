@@ -270,7 +270,7 @@ fn in_rig_subtree(parents: &[i16], mut bone: usize, root: usize) -> bool {
 }
 
 /// Pose every live rig where `animate_targets` runs, after `advance_animations`.
-fn evaluate_rig_poses(
+pub(super) fn evaluate_rig_poses(
     time: Res<Time>,
     mut rigs: Query<
         (
@@ -458,10 +458,13 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         evaluate_rig_poses
-            // The objects' display (`0x4d4b30` at `0x4faa74`): each model's animation.
-            .in_set(crate::schedule::WorldWork::Update)
+            // The scene render's animate (`0x821a20` at `0x79ac13`): each model's bones.
+            .in_set(crate::schedule::WorldWork::Scene)
             .in_set(AnimationSystems)
-            .after(bevy::animation::advance_animations)
+            // The scene's time advance (`0x81c9c0` at `0x79ac08`) ahead of the animate that samples
+            // the bones off it (`0x821a20` at `0x79ac13`): the clocks stepped and their ended blends
+            // dropped.
+            .after(bevy::animation::transition::expire_completed_transitions)
             .before(TransformSystems::Propagate),
     );
 }

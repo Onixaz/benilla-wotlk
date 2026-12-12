@@ -266,7 +266,7 @@ impl Plugin for SkyboxPlugin {
             // Camera-anchored placement runs after propagation, off this frame's camera pose.
             .add_systems(
                 PostUpdate,
-                follow_camera.in_set(crate::billboard::BillboardPlace),
+                follow_camera.in_set(crate::schedule::SkyDraw::Skybox),
             );
     }
 }
@@ -752,13 +752,17 @@ fn animate_skyboxes(
     mut rig_palettes: Option<ResMut<crate::rig_palette::RigPalettes>>,
     mut mat_anim: Option<ResMut<crate::mat_anim_table::MatAnimTable>>,
     mut mats: M2BatchMaterials,
-    mut parts: Query<(
-        Entity,
-        &mut SkyboxPart,
-        &mut Visibility,
-        Option<&mut MeshMaterial3d<WowModelMaterial>>,
-        &mut MeshTag,
-    )>,
+    // A sky model's batches, never a part the interior light writes.
+    mut parts: Query<
+        (
+            Entity,
+            &mut SkyboxPart,
+            &mut Visibility,
+            Option<&mut MeshMaterial3d<WowModelMaterial>>,
+            &mut MeshTag,
+        ),
+        Without<crate::interior::InteriorLit>,
+    >,
     mut commands: Commands,
 ) {
     // The sky render, and its scene clock, stop under liquid (`0x7f09b0`).
@@ -1011,7 +1015,7 @@ fn follow_camera(
     mut rig_palettes: Option<ResMut<crate::rig_palette::RigPalettes>>,
     mut parts: Query<
         (&mut Transform, &mut GlobalTransform),
-        (With<SkyboxPart>, Without<WorldCamera>),
+        (With<SkyboxPart>, crate::view::SceneObject),
     >,
 ) {
     let Some(cam_gt) = cam.iter().next() else {

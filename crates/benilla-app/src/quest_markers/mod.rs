@@ -496,8 +496,9 @@ fn bake_seat_scale(
     }
 }
 
-/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation and
-/// before [`benilla_world::billboard::BillboardPlace`], so a card rides the same frame's seat.
+/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation, in
+/// the world update ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
+/// rides the same frame's seat.
 fn re_seat_cards(
     seats: Query<&GlobalTransform, With<MarkerSeat>>,
     roots: Query<(&QuestMarkerRoot, &Children)>,
@@ -535,16 +536,21 @@ impl Plugin for QuestMarkersPlugin {
                 // the objects' display (`0x4d4b30` at `0x4faa74`).
                 (sync_markers, build_markers, pose_markers, bake_seat_scale)
                     .chain()
-                    .in_set(crate::game_loop::WorldStep::Objects),
+                    .in_set(crate::game_loop::WorldStep::Objects)
+                    // On the unit's display as its walk left it: its body, rig and pose, the
+                    // marker riding its attach joint as the unit's attached model (`0x745da0`).
+                    .in_set(crate::entities::DisplayReadSet)
+                    .after(crate::blob_shadow::BlobShadowSet),
             ),
         )
         .add_systems(
             PostUpdate,
-            // The objects' display (`0x4d4b30` at `0x4faa74`): the marker on its seat.
+            // The model animate's attachments (`0x82e550` at `0x830956`): the marker on its seat,
+            // ahead of the cards faced off it.
             re_seat_cards
-                .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                .in_set(crate::game_loop::PostPaint::Scene)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .before(benilla_world::billboard::BillboardPlace),
+                .before(benilla_world::schedule::SceneStep::Pose),
         );
     }
 }
