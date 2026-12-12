@@ -124,7 +124,7 @@ fn focus_look(s: &UiScript, slot: usize) -> (bool, bool, bool) {
     (glow, yellow, layer)
 }
 
-/// pfUI and ShaguTweaks walk only the children past a count they never reset, so the list must not
+/// Plate addons walk only `WorldFrame:GetChildren()` past a count they never reset, so the list must not
 /// shrink or reorder: a retired plate keeps its slot.
 #[test]
 fn the_worldframe_child_list_only_grows_and_keeps_its_order() {
@@ -651,7 +651,7 @@ fn the_shield_moves_the_bar_and_icon_and_the_stop_hides_all() {
         .unwrap());
 }
 
-/// `_Nameplates.lua:163` rejects a plate unless its name is anchored `BOTTOM` to `CENTER` and its
+/// The constructor (`0x98f790`) anchors the name `BOTTOM` to `CENTER` and the level `CENTER` to
 /// level `CENTER` to `BOTTOMRIGHT`, the reference's own anchors.
 #[test]
 fn the_two_fontstring_anchors_are_what_nameplates_validates() {
@@ -676,7 +676,7 @@ fn the_two_fontstring_anchors_are_what_nameplates_validates() {
 }
 
 /// `GetValue` is raw health, `[bar+0x320]`, not the fill fraction, and `GetMinMaxValues` is
-/// `(0, maxHealth)`; pfUI (`:595`) and CustomNameplates (`:471`) divide them.
+/// `(0, maxHealth)` (`0x990280`); plate addons divide them.
 #[test]
 fn the_healthbar_reports_raw_health_and_its_max() {
     let mut s = vm();
@@ -692,7 +692,7 @@ fn the_healthbar_reports_raw_health_and_its_max() {
         .unwrap());
 }
 
-/// `_Nameplates.lua:164` and pfUI's bubble filter skip any WorldFrame child with a name.
+/// Plate frames are born anonymous (`0x98f790`), and plate addons skip any named WorldFrame child.
 #[test]
 fn a_plate_is_anonymous() {
     let mut s = vm();
@@ -721,8 +721,8 @@ fn a_plate_and_a_quest_poi_frame_are_born_protected() {
     .unwrap();
 }
 
-/// Addons key per-plate state on the plate object: pfUI's `registry[plate]` (`:342`) and
-/// `_Nameplates.Frames[Nameplate]` (`:205`).
+/// Addons key per-plate state on the pooled plate frame (`[0xadaa94]`): a retired plate returns
+/// as the same Lua object when bound again.
 #[test]
 fn a_retired_plate_returns_as_the_same_lua_object() {
     let mut s = vm();
@@ -802,7 +802,7 @@ fn a_plate_belongs_to_its_unit_across_a_sort_order_swap() {
         .unwrap());
 }
 
-/// pfUI (`:879`) and CustomNameplates (`:287`) find the target plate as the one at alpha 1; with a
+/// The target's plate stays at alpha 1 (`0x98e9f0`), and addons find it by `GetAlpha() == 1`; with a
 /// target up, every other plate is dimmed.
 #[test]
 fn the_target_plate_is_the_opaque_one() {
@@ -819,7 +819,7 @@ fn the_target_plate_is_the_opaque_one() {
         .unwrap());
 }
 
-/// pfUI's bar `OnValueChanged` (`:393`) finds the plate by `this:GetParent()`; the reference sets
+/// The health bar's parent is the plate frame (`0x98f790`), so its `OnValueChanged` reaches the plate via `self:GetParent()`; the reference sets
 /// the bar from a GUID-watch callback that fires the handler, as the driver's write does here.
 #[test]
 fn an_engine_health_write_fires_onvaluechanged_with_the_plate_as_parent() {
@@ -1541,8 +1541,8 @@ fn a_plates_onshow_runs_ahead_of_the_frames_seat() {
     );
 }
 
-/// The driver writes a plate's static properties once, at creation, so an addon's takeover (pfUI
-/// blanks all six regions, ShaguTweaks reparents the raid icon) survives.
+/// The driver writes a plate's static properties once, at creation (`0x98f790`), so an addon's
+/// takeover (blanking regions or reparenting the raid icon) survives.
 #[test]
 fn the_driver_does_not_overwrite_an_addons_takeover() {
     let mut s = vm();
@@ -1690,7 +1690,7 @@ fn an_addon_that_retextures_the_glow_gets_its_art_painted() {
         .any(|p| p.contains("pfUI")));
 }
 
-/// pfUI reads `glow:IsShown()` as the mouseover signal (`:601`, `:880`), so the glow shows on hover
+/// The focus gain (`0x98e910`) shows the glow and the lose (`0x98e980`) hides it, so `glow:IsShown()` tracks mouseover
 /// though it paints nothing.
 #[test]
 fn the_glow_region_is_the_mouseover_signal() {
@@ -1709,8 +1709,8 @@ fn the_glow_region_is_the_mouseover_signal() {
         .unwrap());
 }
 
-/// The level and the skull (a world boss, or ten levels up) share one seat; pfUI reads
-/// `levelicon:IsShown()` and CustomNameplates `Boss:IsVisible()`.
+/// The level and the skull (the boss type flag `0x715d70`, or ten levels up `0x98efa7`) share one
+/// seat (`0x98ef10`), toggling the level text and skull region mutually exclusively.
 #[test]
 fn the_skull_replaces_the_level_number() {
     let mut s = vm();
@@ -1864,7 +1864,7 @@ fn a_plate_created_after_the_first_frame_is_laid_out() {
         .unwrap());
 }
 
-/// An addon's frame under `WorldFrame` (`pfUICombatScreen`, `_NameplatesFrame`) shares the list
+/// An addon's own frame parented to `WorldFrame` shares the child list
 /// with the plates, whose `GetName` is always nil.
 #[test]
 fn an_addon_frame_under_the_worldframe_is_not_a_plate() {
@@ -2202,4 +2202,149 @@ fn a_hit_on_a_unit_with_no_plate_writes_nothing() {
 
 fn name_colour(s: &UiScript, slot: usize) -> Option<[f32; 4]> {
     crate::script::nameplate::name_colour(s.lua(), slot)
+}
+
+/// The per-frame step (`0x98e9f0`) is the plate frame's layer update (`0x494a10`): while an addon
+/// hides the plate frame, its damage timer pauses and its frame level stays as set; showing the
+/// plate again resumes the step.
+#[test]
+fn a_hidden_plate_skips_its_per_frame_step() {
+    let mut s = vm();
+    let wolf = plate("Wolf", 30.0, 40.0);
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    s.nameplate_damage_feedback(wolf.key);
+    s.run("local p = WorldFrame:GetChildren(); p:SetFrameLevel(42); p:Hide()")
+        .unwrap();
+    drive_at(&mut s, 6.0, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), RED, "damage timer paused while hidden");
+    assert_eq!(
+        s.eval::<i64>("return WorldFrame:GetChildren():GetFrameLevel()")
+            .unwrap(),
+        42,
+        "frame level untouched while hidden"
+    );
+    s.run("WorldFrame:GetChildren():Show()").unwrap();
+    drive_at(&mut s, 12.0, std::slice::from_ref(&wolf));
+    assert_eq!(name_colour(&s, 0), WHITE, "timer expires once shown again");
+    assert_eq!(
+        s.eval::<i64>("return WorldFrame:GetChildren():GetFrameLevel()")
+            .unwrap(),
+        10
+    );
+}
+
+/// The cast setter (`0x98f040`) tints only the region it shows: the border when interruptible,
+/// the shield when non-interruptible (`0x98f17b`-`0x98f254`, `0x98f259`).
+#[test]
+fn a_cast_push_tints_only_the_shown_border_or_shield() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    wolf.target = true;
+    drive_at(&mut s, 0.0, std::slice::from_ref(&wolf));
+    s.run(
+        r#"local _, _, cb, cs = WorldFrame:GetChildren():GetRegions()
+           cb:SetVertexColor(0.2, 0.3, 0.4, 1)
+           cs:SetVertexColor(0.2, 0.3, 0.4, 1)"#,
+    )
+    .unwrap();
+    let mut cast = PlateCastSource {
+        spell_id: 133,
+        channel: false,
+        start_ms: 0.0,
+        end_ms: 2000.0,
+        not_interruptible: false,
+        spell: Some(PlateCastSpell { icon: None }),
+    };
+    wolf.cast = Some(cast.clone());
+    drive_at(&mut s, 0.5, std::slice::from_ref(&wolf));
+    let (br, sr): (f64, f64) = s
+        .eval(
+            r#"local _, _, cb, cs = WorldFrame:GetChildren():GetRegions()
+               return (select(1, cb:GetVertexColor())), (select(1, cs:GetVertexColor()))"#,
+        )
+        .unwrap();
+    assert!((br - 1.0).abs() < 1e-3, "shown border tinted white: {br}");
+    assert!(
+        (sr - 0.2).abs() < 1e-3,
+        "hidden shield kept addon tint: {sr}"
+    );
+
+    s.run("(select(3, WorldFrame:GetChildren():GetRegions())):SetVertexColor(0.5, 0.6, 0.7, 1)")
+        .unwrap();
+    cast.not_interruptible = true;
+    wolf.cast = Some(cast);
+    drive_at(&mut s, 0.6, std::slice::from_ref(&wolf));
+    let (br2, sr2): (f64, f64) = s
+        .eval(
+            r#"local _, _, cb, cs = WorldFrame:GetChildren():GetRegions()
+               return (select(1, cb:GetVertexColor())), (select(1, cs:GetVertexColor()))"#,
+        )
+        .unwrap();
+    assert!(
+        (br2 - 0.5).abs() < 1e-3,
+        "hidden border kept addon tint: {br2}"
+    );
+    assert!((sr2 - 1.0).abs() < 1e-3, "shown shield tinted white: {sr2}");
+}
+
+/// With `nameplateAllowOverlap` on, the seat writes each plate's frame depth (`0x72591b`-`0x72592c`),
+/// visible through child frames' `GetEffectiveDepth()` (the plate itself carries flag `0x40000`).
+/// With overlap off, the spread solver writes no depth (`0x7258c1`-`0x7258dd`).
+#[test]
+fn overlap_seat_writes_frame_depth_and_spread_leaves_it() {
+    let mut s = vm();
+    s.set_nameplate_overlap(true);
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    wolf.depth = 12.5;
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert!(s
+        .eval::<bool>("return WorldFrame:GetChildren():GetDepth() == nil")
+        .unwrap());
+    let eff: f64 = s
+        .eval("local bar = WorldFrame:GetChildren():GetChildren(); return bar:GetEffectiveDepth()")
+        .unwrap();
+    assert!((eff - 12.5).abs() < 1e-3, "expected 12.5, got {eff}");
+
+    s.set_nameplate_overlap(false);
+    wolf.depth = 25.0;
+    drive(&mut s, std::slice::from_ref(&wolf));
+    let eff2: f64 = s
+        .eval("local bar = WorldFrame:GetChildren():GetChildren(); return bar:GetEffectiveDepth()")
+        .unwrap();
+    assert!(
+        (eff2 - 12.5).abs() < 1e-3,
+        "spread mode leaves depth untouched, got {eff2}"
+    );
+}
+
+/// A held plate's bar colour holds between 12340's set points: a plain walk ignores a changed
+/// `bar_colour`, while a direct write (`0x98ee30`) and the colours flag (`0x7153c0`, bit `0x4`)
+/// rewrite it (`0x72577d` -> `0x72578d`).
+#[test]
+fn a_held_plates_bar_colour_holds_between_writes() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    wolf.bar_colour = [1.0, 0.0, 0.0];
+    drive(&mut s, std::slice::from_ref(&wolf));
+    let bar_rgb = |s: &UiScript| -> (f64, f64, f64) {
+        s.eval("local bar = WorldFrame:GetChildren():GetChildren(); return bar:GetStatusBarColor()")
+            .unwrap()
+    };
+    assert_eq!(bar_rgb(&s), (1.0, 0.0, 0.0));
+
+    // Walk without the colours flag keeps the held colour.
+    wolf.bar_colour = [0.0, 1.0, 0.0];
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_eq!(bar_rgb(&s), (1.0, 0.0, 0.0));
+
+    // Direct write (`0x98ee30`) updates the bar immediately.
+    s.update_nameplate_colour(wolf.key, [0.0, 1.0, 0.0]);
+    assert_eq!(bar_rgb(&s), (0.0, 1.0, 0.0));
+
+    // Deferred colours flag (`0x7153c0`) rewrites on the next walk.
+    wolf.bar_colour = [0.0, 0.0, 1.0];
+    s.set_nameplate_colours(true);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.set_nameplate_colours(false);
+    assert_eq!(bar_rgb(&s), (0.0, 0.0, 1.0));
 }

@@ -343,6 +343,8 @@ pub(crate) fn friend_status(world: &mut World, u: FriendStatusUpdate) {
                 deleted
             })
             .unwrap_or(false);
+            // `0x6b73a0` -> `0x715530` -> `0x71554d`: refresh the friend's nameplate bar colour.
+            crate::vplates::colour_watch(world, guid);
             if deleted {
                 return line(world, UiError::key("ERR_FRIEND_DELETED"));
             }
@@ -363,6 +365,8 @@ pub(crate) fn friend_status(world: &mut World, u: FriendStatusUpdate) {
                 }
                 s.set_connected(guid, u.result == R::ADDED_ONLINE);
             });
+            // `0x6b73a0` -> `0x715530` -> `0x71554d`: refresh the friend's nameplate bar colour.
+            crate::vplates::colour_watch(world, guid);
             NameWait::Friend(Some(key))
         }
         R::ALREADY => {

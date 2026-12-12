@@ -421,9 +421,12 @@ impl NameCache {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Files the answer's realm after [`Self::insert_player`]; an empty one is our own realm.
+    /// Files the answer's realm after [`Self::insert_player`]; an empty one is our own realm,
+    /// dropping any realm stored by an earlier answer (`0x72d7c4`, `0x4fd220`).
     pub(crate) fn set_player_realm(&mut self, guid: u64, realm: String) {
-        if !realm.is_empty() {
+        if realm.is_empty() {
+            self.player_realms.remove(&guid);
+        } else {
             self.player_realms.insert(guid, realm);
         }
     }
@@ -933,6 +936,12 @@ mod tests {
             Some("Aldric-Icecrown")
         );
         cache.insert_player(0x12, "Aldric".into(), None);
+        assert_eq!(cache.full_name(0x12, &cmds).as_deref(), Some("Aldric"));
+        // A later name answer with an empty realm clears a stored realm (`0x72d7c4`, `0x4fd220`).
+        cache.set_player_realm(0x12, "Icecrown".into());
+        assert_eq!(cache.player_realm(0x12), Some("Icecrown"));
+        cache.set_player_realm(0x12, String::new());
+        assert_eq!(cache.player_realm(0x12), None);
         assert_eq!(cache.full_name(0x12, &cmds).as_deref(), Some("Aldric"));
         assert_eq!(
             cache.full_name(0x13, &cmds),

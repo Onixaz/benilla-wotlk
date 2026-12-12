@@ -138,6 +138,8 @@ pub(crate) struct LiveView<'w, 's> {
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     /// `SummonProperties.dbc`, the dismiss's no-dismiss row (`0x5d484c`).
     summons: Option<Res<'w, crate::spell::SummonSlots>>,
+    /// Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     /// The active mover (`[0xca1238]`), the dismiss's controlled-vehicle test (`0x5d4744`).
     mover: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
@@ -565,12 +567,18 @@ impl LiveState for LiveView<'_, '_> {
             let &entity = self.index.as_ref()?.0.get(&g)?;
             self.stores.get(entity).ok().filter(|s| s.0.is_unit())
         };
+        let held_auras = |g: u64| {
+            let &entity = self.index.as_ref()?.0.get(&g)?;
+            self.auras.get(entity).ok()
+        };
         let (line, who) = crate::nameplates::unit_owner_line(
             store(guid)?,
             store,
+            held_auras,
             self.spells.as_deref(),
             self.summons.as_deref(),
             names,
+            self.go_templates.as_deref(),
             self.commands.as_deref(),
         )?;
         Some((line.title, who.text_or_none()))

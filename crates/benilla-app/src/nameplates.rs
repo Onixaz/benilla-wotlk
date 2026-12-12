@@ -154,11 +154,11 @@ pub(crate) fn image_casters(
 /// Unit name (`0x72a000`): with `follow` on and an applied aura-279 effect, names the unit by the
 /// first aura's caster (as a unit in view with `follow` off, else by guid); otherwise resolves
 /// `guid` off the name cache.
-pub(crate) fn resolve_unit_name<'a>(
+pub(crate) fn resolve_unit_name<'s, 'a>(
     guid: u64,
     follow: bool,
-    unit_store: impl Fn(u64) -> Option<&'a crate::net::ObjectStore>,
-    unit_auras: impl Fn(u64) -> Option<&'a crate::unit_auras::UnitAuras>,
+    unit_store: impl Fn(u64) -> Option<&'s crate::net::ObjectStore>,
+    unit_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
     names: &'a crate::names::NameCache,
     net: &crate::net::NetCommands,
@@ -227,15 +227,20 @@ pub(crate) fn owner_line<'a>(
 }
 
 /// [`owner_line`] and its owner's name for `unit`, off the live resources: `held` maps a guid to
-/// the object in view, the spell rows give the `SUMMON` effect's row, `SummonProperties.dbc` its
-/// title. The overhead name and the unit tooltip (`0x621610`) both read it. With no `net` the
-/// owner is not named, and the line reads `UNKNOWNOBJECT` as 12340 does for a name it lacks.
+/// the object in view, `held_auras` its auras for a creature owner under an image aura
+/// (`0x74d8a9`-`0x74d8b1` -> `0x72a000`), `go_templates` a gameobject owner's cache record
+/// (`0xF110`), the spell rows give the `SUMMON` effect's row, `SummonProperties.dbc` its title.
+/// The overhead name and the unit tooltip (`0x621610`) both read it. With no `net` the owner is
+/// not named, and the line reads `UNKNOWNOBJECT` as 12340 does for a name it lacks.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn unit_owner_line<'s, 'n>(
     unit: &'s ObjectStore,
     held: impl Fn(u64) -> Option<&'s ObjectStore>,
+    held_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
     spells: Option<&crate::ui_action::Spells>,
     summons: Option<&crate::spell::SummonSlots>,
     names: &'n NameCache,
+    go_templates: Option<&'n crate::go_templates::GameObjectTemplates>,
     net: Option<&NetCommands>,
 ) -> Option<(OwnerLine, OwnerName<'n>)> {
     let line = owner_line(
@@ -250,7 +255,19 @@ pub(crate) fn unit_owner_line<'s, 'n>(
         || crate::creature_type::CreatureTypeSources::of_resources(names, spells).of(unit),
     )?;
     let who = match net {
-        Some(net) => OwnerName::of(line.owner, held(line.owner), names, net),
+        Some(net) => OwnerName::resolve(
+            line.owner,
+            &held,
+            &held_auras,
+            |spell| {
+                spells
+                    .and_then(|s| s.catalog.get(spell))
+                    .map(|d| d.effect_apply_aura)
+            },
+            names,
+            go_templates,
+            net,
+        ),
         None => OwnerName {
             name: None,
             realm: None,
@@ -260,9 +277,9 @@ pub(crate) fn unit_owner_line<'s, 'n>(
 }
 
 /// The owner's name as the line reads it (`0x74d750`): a player's cached name and realm, joined
-/// `"%s-%s"` (`0x4fd220`), else the held unit's or the cached creature or pet name, asking once
-/// on a miss; `None` reads `UNKNOWNOBJECT`. A gameobject owner is not named: 12340 reads its
-/// gameobject cache name there, which this read does not reach.
+/// `"%s-%s"` (`0x4fd220`), else a creature/pet owner (following an applied aura-279 image caster
+/// when in view, `0x74d8a9`-`0x74d8b1`), else a gameobject owner (`0xF110`) from the gameobject
+/// cache; `None` reads `UNKNOWNOBJECT`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct OwnerName<'a> {
     pub(crate) name: Option<&'a str>,
@@ -270,15 +287,55 @@ pub(crate) struct OwnerName<'a> {
 }
 
 impl<'a> OwnerName<'a> {
+    #[cfg(test)]
     pub(crate) fn of(
         owner: u64,
         store: Option<&ObjectStore>,
         names: &'a NameCache,
         net: &NetCommands,
     ) -> Self {
+        Self::resolve(
+            owner,
+            |g| (g == owner).then_some(store).flatten(),
+            |_| None,
+            |_| None,
+            names,
+            None,
+            net,
+        )
+    }
+
+    pub(crate) fn resolve<'s>(
+        owner: u64,
+        held: impl Fn(u64) -> Option<&'s ObjectStore>,
+        held_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
+        effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
+        names: &'a NameCache,
+        go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
+        net: &NetCommands,
+    ) -> Self {
+        if benilla_protocol::guid::is_gameobject(owner) {
+            let name = benilla_protocol::guid::entry(owner)
+                .and_then(|entry| go_templates?.name_by_entry(entry, net))
+                .filter(|s| !s.is_empty());
+            return Self { name, realm: None };
+        }
         let player = benilla_protocol::guid::is_player(owner);
+        let name = if player {
+            names.resolve_unit(owner, held(owner).filter(|s| s.0.is_unit()), net)
+        } else {
+            resolve_unit_name(
+                owner,
+                true,
+                |g| held(g).filter(|s| s.0.is_unit()),
+                held_auras,
+                effect_auras,
+                names,
+                net,
+            )
+        };
         Self {
-            name: names.resolve_unit(owner, store.filter(|s| s.0.is_unit()), net),
+            name: name.filter(|s| !s.is_empty()),
             realm: player.then(|| names.player_realm(owner)).flatten(),
         }
     }
@@ -631,8 +688,8 @@ pub(crate) struct Nameplates {
 }
 
 impl Nameplates {
-    /// Whether `unit` shows an overhead name (the reference's `unit+0xc7c` name object is live);
-    /// the questgiver marker's raised (anim 190) bob keys on it.
+    /// Whether `unit` shows an overhead name (the reference's `[unit+0xb0]` name object is live,
+    /// `0x7e5150`); the questgiver marker's raised (anim 190) bob keys on it (`0x715560`).
     pub(crate) fn shows(&self, unit: Entity) -> bool {
         self.live.contains_key(&unit)
     }
@@ -810,6 +867,8 @@ pub(crate) fn drive_nameplates(
         Query<(), With<crate::entities::mount::MountChild>>,
         // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
         crate::far_sight::Viewer,
+        // Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
+        Option<Res<crate::go_templates::GameObjectTemplates>>,
     ),
 ) {
     let (
@@ -1037,13 +1096,16 @@ pub(crate) fn drive_nameplates(
                 .and_then(|&e| units.get(e).ok())
                 .and_then(|u| u.4)
         };
+        let held_auras = |g: u64| index.0.get(&g).and_then(|&e| auras.get(e).ok());
         let owner = match (line_net.kind, line_store) {
             (EntityKind::Unit, Some(line_fields)) => unit_owner_line(
                 line_fields,
                 held,
+                held_auras,
                 spells.as_deref(),
                 summons.as_deref(),
                 &names,
+                anchor_q.6.as_deref(),
                 Some(&net_commands),
             ),
             _ => None,
@@ -2160,5 +2222,53 @@ mod tests {
         assert!(!key.matches(Some((line, none)), true));
         assert!(!key.matches(None, false));
         assert!(TailKey::default().matches(None, false));
+    }
+
+    /// `0x74d750`: a creature owner holding an applied aura-279 image effect is named as that
+    /// effect's caster (`0x74d8a9`-`0x74d8b1`), and a gameobject owner (`0xF110`) is named from
+    /// the gameobject cache.
+    #[test]
+    fn owner_name_follows_image_aura_and_resolves_gameobject_owner() {
+        use crate::unit_auras::UnitAuras;
+        use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE};
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut names = NameCache::default();
+        const CASTER: u64 = 0x0000_0000_0000_0042;
+        const CREATURE_OWNER: u64 = 0xF130_0001_0000_0007;
+        const GO_ENTRY: u32 = 180_001;
+        const GO_OWNER: u64 = ((benilla_protocol::guid::HIGH_GAMEOBJECT as u64) << 48)
+            | ((GO_ENTRY as u64) << 24)
+            | 9;
+        names.insert_player(CASTER, "Jaina".into(), None);
+        let owner_store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x09),
+            (FIELD_OBJECT_ENTRY, 1),
+        ]));
+        let auras = UnitAuras::of(CASTER, &[(0, 55342, 0x1)]);
+        let who = OwnerName::resolve(
+            CREATURE_OWNER,
+            |g| (g == CREATURE_OWNER).then_some(&owner_store),
+            |g| (g == CREATURE_OWNER).then_some(&auras),
+            |id| (id == 55342).then_some([AURA_INITIALIZE_IMAGES, 0, 0]),
+            &names,
+            None,
+            &net,
+        );
+        assert_eq!(who.name, Some("Jaina"));
+
+        let mut gos = crate::go_templates::GameObjectTemplates::default();
+        gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
+        let go_who = OwnerName::resolve(
+            GO_OWNER,
+            |_| None,
+            |_| None,
+            |_| None,
+            &names,
+            Some(&gos),
+            &net,
+        );
+        assert_eq!(go_who.name, Some("Ritual Brazier"));
     }
 }

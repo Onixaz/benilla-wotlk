@@ -793,6 +793,12 @@ impl CameraControl {
         self.world_mouse.turn()
     }
 
+    /// The CameraOrSelectOrMove channel, `[input+4] & 2` (`0x5fc6f9`), set at the world's left
+    /// press before any drag: the nameplate focus pick holds while it stands (`0x7271db`).
+    pub(crate) fn camera_or_select_or_move(&self) -> bool {
+        self.world_mouse.held(LookButton::Left)
+    }
+
     /// Mouse-look is on, the facing syncing to the camera.
     pub(crate) fn freelook(&self) -> bool {
         self.freelook
@@ -995,12 +1001,9 @@ pub(super) fn latch_world_mouse(world: &mut World) {
 /// camera.
 fn latch_world_buttons(
     buttons: Res<ButtonInput<MouseButton>>,
-    // The raw flag: a press on a nameplate is the plate's, so dragging from a plate never turns the
-    // camera, as in 1.12. The reference hands a mouse-down to one frame, and a key binding executes
-    // only from the world frame's handlers; the release goes to the plate's click slot. Entering
-    // freelook disables plate input for a world drag across one. A plate's ground-targeting veto
-    // (`+0x3c`) arrives through `PointerOverUi` (`UiScript::set_nameplate_hit_test_veto`). The
-    // wheel still zooms over a plate.
+    // A mouse-disabled nameplate lets the world frame keep the mouse focus (`0x4fa091`), so a
+    // drag that starts over a plate is the world frame's drag and turns the camera, and its
+    // button-up default action reads the focused plate (`0x4f78be`).
     pointer_over_ui: Res<crate::ui_script::PointerOverUi>,
     mut rig: ResMut<CameraControl>,
     cameras: Query<&Camera, With<FlyCam>>,

@@ -220,9 +220,10 @@ pub(crate) enum TargetingWants {
     Glyph,
 }
 
-/// The unit-shaped bits of the flag_word, the first gate `SpellCanTargetUnit` tests before it runs
-/// the candidate through the unit arm's relation and liveness checks.
-const UNIT_WORD_BITS: u32 = 0x0002 | 0x0004 | 0x0008 | 0x0080 | 0x0100 | 0x0200 | 0x0400 | 0x8000;
+/// The unit-shaped bits of the flag_word (`0x1878e`, `0x7fd655`), the first gate `SpellCanTargetUnit`
+/// tests before it runs the candidate through the unit arm's relation and liveness checks.
+const UNIT_WORD_BITS: u32 =
+    0x0002 | 0x0004 | 0x0008 | 0x0080 | 0x0100 | 0x0200 | 0x0400 | 0x8000 | 0x1_0000;
 
 impl TargetingWants {
     fn matches(self, word: u32) -> bool {

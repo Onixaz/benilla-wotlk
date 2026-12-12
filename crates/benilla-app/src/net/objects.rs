@@ -2181,32 +2181,59 @@ fn run_watches(
     }
 }
 
-/// The reaction update's signals (`0x71f8f0`): `UNIT_FACTION` to every token naming the unit
-/// (`0x71f92e`); for our own unit, then to every other visible unit we do not own by charmer, else
-/// creator (`0x71f957` -> `0x718e50`).
+/// The reaction update's signals (`0x71f8f0`): nameplate bar colour (`0x71f915` -> `0x98ee30`),
+/// then `UNIT_FACTION` to every token naming the unit (`0x71f92e`); for our own unit, then to
+/// every other visible unit we do not own by charmer, else creator (`0x71f957` -> `0x718e50`,
+/// `0x718ed2`); for any other unit, its owned pets (`0x71f966` -> `0x718f00`, `0x718f7f`).
 fn reaction_update(sc: &mut Scene, guid: u64) {
+    sc.ui
+        .world(move |world| crate::vplates::colour_watch(world, guid));
     sc.ui.unit_signal(guid, "UNIT_FACTION", Vec::new());
-    let Some(me) = sc.self_guid.0.filter(|&me| me == guid) else {
+    if sc.self_guid.0 == Some(guid) {
+        let me = guid;
+        let mut others: Vec<u64> = sc
+            .index
+            .0
+            .iter()
+            .filter(|&(&g, _)| g != me)
+            .filter_map(|(&g, &e)| Some((g, sc.stores.get(e).ok()?)))
+            .filter(|(_, s)| {
+                s.0.is_unit()
+                    && s.0
+                        .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)
+                        != Some(me)
+            })
+            .map(|(g, _)| g)
+            .collect();
+        others.sort_unstable();
+        for other in others {
+            sc.ui
+                .world(move |world| crate::vplates::colour_watch(world, other));
+            sc.ui.unit_signal(other, "UNIT_FACTION", Vec::new());
+        }
         return;
-    };
-    let others: Vec<u64> = sc
+    }
+    let mut pets: Vec<u64> = sc
         .index
         .0
         .iter()
-        .filter(|&(&g, _)| g != me)
+        .filter(|&(&g, _)| g != guid)
         .filter_map(|(&g, &e)| Some((g, sc.stores.get(e).ok()?)))
         .filter(|(_, s)| {
             s.0.is_unit()
                 && s.0
                     .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)
-                    != Some(me)
+                    == Some(guid)
+                // `0x718f51`-`0x718f63`: skip pets with `UNIT_FIELD_FLAGS` bit `0x100`.
+                && s.0.unit_flags() & 0x100 == 0
         })
         .map(|(g, _)| g)
         .collect();
-    let mut others = others;
-    others.sort_unstable();
-    for other in others {
-        sc.ui.unit_signal(other, "UNIT_FACTION", Vec::new());
+    pets.sort_unstable();
+    for pet in pets {
+        sc.ui
+            .world(move |world| crate::vplates::colour_watch(world, pet));
+        sc.ui.unit_signal(pet, "UNIT_FACTION", Vec::new());
     }
 }
 
@@ -2634,6 +2661,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     };
     // `PLAYER_BYTES_2`'s rest state among the fields ahead of `PLAYER_BYTES_3`'s title byte.
     own_player_watches(sc, guid, &watched_in(0..FIELD_PLAYER_BYTES_3));
+    if merged.inebriation_moved {
+        // `0x6da6b0`: our inebriation or fake inebriation moved -> refresh plate levels (`0x7153a0`).
+        sc.ui.write(|script| script.set_nameplate_levels(true));
+    }
     own_field_steps(
         sc,
         guid,
@@ -2716,6 +2747,8 @@ fn dynamic_flags_head(sc: &mut Scene, guid: u64, merged: &Merged) {
         crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
     }
     if merged.dead_bit_moved {
+        sc.ui
+            .world(move |world| crate::vplates::colour_watch(world, guid));
         sc.ui.unit_signal(guid, "UNIT_HEALTH", Vec::new());
         let power = sc
             .index
@@ -3402,6 +3435,12 @@ fn merge_fields(
             merged.display_moved |=
                 own && e.unit_field(benilla_protocol::field::FIELD_UNIT_DISPLAYID);
             merged.level_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL);
+            merged.inebriation_moved |= own
+                && e.kind == benilla_protocol::messages::ObjectType::Player
+                && ((e.index == benilla_protocol::field::FIELD_PLAYER_BYTES_3
+                    && (e.old ^ e.new) & 0xff00 != 0)
+                    || (e.index == benilla_protocol::field::FIELD_PLAYER_FAKE_INEBRIATION
+                        && e.old != e.new));
             // Another unit's level handler, a type handler ahead of the field's script watch.
             if !own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL) {
                 merged.watches.push(FieldWatch::Level);
@@ -3650,6 +3689,8 @@ struct Merged {
     display_moved: bool,
     /// Our own `UNIT_FIELD_LEVEL` moved (`0x72e40c` -> `0x6d66e0`).
     level_moved: bool,
+    /// Our own `PLAYER_BYTES_3` byte 1 or `PLAYER_FAKE_INEBRIATION` moved (`0x6da6b0`).
+    inebriation_moved: bool,
     /// Our own `UNIT_FIELD_CHARM` or `UNIT_FIELD_SUMMON` moved (`0x6d1970`).
     pet_moved: bool,
     /// Our own `UNIT_FIELD_FLAGS_2` comprehend bit moved (`0x73c650`).
