@@ -60,6 +60,25 @@ impl GroupState {
                 }))
     }
 
+    /// The party test (`0x52d310`): a nonzero `guid` that is us (`me`), our `CHARM` else `SUMMON`
+    /// (`own_pet`), a party slot's member, or that member's pet: `CHARM` else `SUMMON` off its
+    /// descriptor while held, else its record's pet guid while the record reads online
+    /// (`0x52d3d4`). `held` is a member's live descriptor.
+    pub(crate) fn party_names_member_or_pet<'a>(
+        &self,
+        guid: u64,
+        me: Option<u64>,
+        own_pet: Option<u64>,
+        held: impl Fn(u64) -> Option<&'a ObjectFields>,
+    ) -> bool {
+        guid != 0
+            && (me == Some(guid)
+                || own_pet == Some(guid)
+                || self.party_slots().any(|m| {
+                    m.guid == guid || self.party_pet_guid(m.guid, held(m.guid)) == Some(guid)
+                }))
+    }
+
     fn pet_guid_of(
         &self,
         member: u64,

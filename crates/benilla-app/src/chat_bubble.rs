@@ -5,6 +5,7 @@
 //!   is on, the text is non-empty, the unit carries no V-plate (a live bubble in turn hides the
 //!   overhead name, [`BubblesActive`]), and the local player is within 25 yd (3-D). Self is not
 //!   excluded. A new line replaces the old bubble, never queues.
+//! - Removal: the plate's bind (`0x725739`) and the unit's disable (`0x7350ee`) drop the bubble.
 //! - Anchor: unit z + height × model scale + 0.7, bottom-seated, growing upward. The height is the
 //!   Stand sequence box's Z extent from the model header, not the posed attachment the overhead
 //!   name reads, latched once per chat line.
@@ -85,7 +86,8 @@ const Z_TAIL: u64 = 2;
 const Z_TEXT: u64 = 3;
 
 /// The z base for the bubble at `rank`, farthest first: the reference's per-frame
-/// `SetFrameLevel(2 + i)` walk, one level per bubble, under the V-plates.
+/// `SetFrameLevel(2 + i)` walk, one level per bubble, under the V-plates' 10 while there are at
+/// most eight.
 fn level_z(rank: usize) -> u64 {
     let level = (rank as u64).min(overlay_z::BUBBLE_MAX_LEVEL);
     overlay_z::BUBBLE + level * overlay_z::BUBBLE_STRIDE
@@ -223,7 +225,7 @@ impl BubbleQueue {
     }
 }
 
-/// One live bubble: the bubble frame and the unit's handle to it (unit `+0xe64`).
+/// One live bubble: the bubble frame and the unit's handle to it (`+0xc3c`, set at `0x7200fb`).
 struct Bubble {
     /// The [`sanitize`]d display text.
     text: String,
@@ -243,7 +245,8 @@ struct Bubble {
 #[derive(Resource, Default)]
 struct Bubbles(HashMap<u64, Bubble>);
 
-/// Units with a live bubble this frame, whose overhead name is suppressed (`+0xe64` ≠ 0).
+/// Units with a live bubble this frame, whose overhead name is suppressed (`+0xc3c` ≠ 0,
+/// `0x729d00`).
 #[derive(Resource, Default)]
 pub(crate) struct BubblesActive(pub(crate) EntityHashSet);
 
@@ -382,6 +385,12 @@ fn drive_bubbles(
             dead.push(*guid); // the speaker despawned, and its bubble with it
             continue;
         };
+        // The plate's bind removes the unit's bubble (`0x72572e`-`0x725742`); a plated speaker is
+        // refused a new one above, so a bubble under a live plate is one the bind found.
+        if vplates.0.contains(&entity) {
+            dead.push(*guid);
+            continue;
+        }
         if now >= b.born + b.duration + FADE_SECS {
             // The permanent fade-out; at 0 the frame recycles.
             b.alpha -= step;
@@ -399,7 +408,7 @@ fn drive_bubbles(
                 (b.alpha - step).max(0.0)
             };
         }
-        // The name stays suppressed while the bubble exists, faded or not (`+0xe64` ≠ 0).
+        // The name stays suppressed while the bubble exists, faded or not (`+0xc3c` ≠ 0).
         active.0.insert(entity);
         if b.alpha <= 0.0 {
             continue;
@@ -657,6 +666,14 @@ fn draw_bubble(
     quads.overlays.append(&mut text_quads);
 }
 
+/// The unit's disable removes its bubble (`0x7350e3`-`0x7350f6`), at once, so a same-tick revive
+/// under the same guid starts without one.
+pub(crate) fn unit_disabled(world: &mut World, guid: u64) {
+    if let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() {
+        bubbles.0.remove(&guid);
+    }
+}
+
 /// The bubble stage; [`crate::nameplates`] orders after it to read [`BubblesActive`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BubbleSet;
@@ -897,5 +914,80 @@ mod tests {
             b > 16.0 && b < 40.0,
             "damped growth between the native pin and the faithful 40 px, got {b}"
         );
+    }
+
+    /// A bare app running the drive, with the local player and one speaker 5 yd apart.
+    fn bubble_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<BubbleQueue>()
+            .init_resource::<Bubbles>()
+            .init_resource::<BubblesActive>()
+            .init_resource::<VPlates>()
+            .init_resource::<UiQuads>()
+            .insert_resource(SelfGuid(Some(1)))
+            .add_systems(Update, drive_bubbles);
+        app.world_mut().spawn((Embodied, Transform::default()));
+        let speaker = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(7),
+                Transform::from_xyz(5.0, 0.0, 0.0),
+            ))
+            .id();
+        (app, speaker)
+    }
+
+    fn say(app: &mut App, guid: u64) {
+        let cfg = BubbleConfig::default();
+        app.world_mut().resource_mut::<BubbleQueue>().push(
+            &cfg,
+            guid,
+            ChatEventKind::Say,
+            "hello there",
+        );
+        app.update();
+    }
+
+    /// The plate's bind removes a bubble already up (`0x72572e`-`0x725742`), and the plated
+    /// speaker's next line gets none.
+    #[test]
+    fn a_plate_bind_drops_the_live_bubble() {
+        let (mut app, speaker) = bubble_app();
+        say(&mut app, 7);
+        assert!(app.world().resource::<Bubbles>().0.contains_key(&7));
+        assert!(app.world().resource::<BubblesActive>().0.contains(&speaker));
+
+        app.world_mut().resource_mut::<VPlates>().0.insert(speaker);
+        app.update();
+        assert!(
+            !app.world().resource::<Bubbles>().0.contains_key(&7),
+            "the bind removed the bubble"
+        );
+        assert!(
+            !app.world().resource::<BubblesActive>().0.contains(&speaker),
+            "and with it the name suppression"
+        );
+
+        say(&mut app, 7);
+        assert!(
+            !app.world().resource::<Bubbles>().0.contains_key(&7),
+            "a plated speaker gets no bubble"
+        );
+    }
+
+    /// The unit's disable removes its bubble at once (`0x7350e3`-`0x7350f6`).
+    #[test]
+    fn the_unit_disable_drops_the_bubble() {
+        let (mut app, _) = bubble_app();
+        say(&mut app, 7);
+        assert!(app.world().resource::<Bubbles>().0.contains_key(&7));
+        unit_disabled(app.world_mut(), 7);
+        assert!(!app.world().resource::<Bubbles>().0.contains_key(&7));
     }
 }
