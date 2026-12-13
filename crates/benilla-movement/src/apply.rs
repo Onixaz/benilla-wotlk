@@ -18,6 +18,9 @@ use crate::x87::{fild_u32, store, MS_TO_S};
 pub const MAX_SPAN_MS: u32 = 250;
 /// The flags that run the movement at all: the plotted ones, the turns and pitches, and hover.
 const RUNS: u32 = 0x40c0_10ff;
+/// The flags that keep a pass of the move going: the plotted ones, the turns and pitches
+/// (`0x6eacdd`).
+const PASSES: u32 = 0x00c0_10ff;
 /// The block's internal bit with which the unit's movement does not run (`0x6f0ad9`).
 const HELD: u32 = 0x200;
 /// `MOVEMENTFLAG_HOVER`.
@@ -145,7 +148,8 @@ impl Resolve<'_, '_> {
         let mut done = 0u32;
         while done < ms {
             let f = self.block.flags;
-            if f & PLOTTED == 0 && (f & HOVER == 0 || f & ROOT != 0) {
+            // `0x6eacdd`: a turn or pitch alone still runs a pass, whose plot writes the facing.
+            if f & PASSES == 0 && (f & HOVER == 0 || f & ROOT != 0) {
                 break;
             }
             let left = ms - done;
@@ -435,6 +439,19 @@ mod tests {
         assert_eq!(unit.beats, [1040]);
         assert_eq!(unit.deadline, 1540);
         assert_eq!(b.anchor_elapsed_ms, 100);
+    }
+
+    #[test]
+    fn a_turn_in_place_turns_the_body_and_moves_it_nowhere() {
+        let mut b = runner();
+        b.force_stop_move();
+        b.flags |= crate::flags::LEFT;
+        let at = b.position;
+        let mut unit = Log::default();
+        run(&mut b, &mut unit, 1100, 1000);
+        assert_eq!(b.anchor_elapsed_ms, 100);
+        assert_eq!(b.position, at);
+        assert!((b.facing - 0.1 * b.turn_rate).abs() < 1e-5, "{}", b.facing);
     }
 
     #[test]
