@@ -211,8 +211,10 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 On macOS benilla answers as the Mac build of 12340: `IsMacClient()` is 1, the `platform="mac"` rows
 of a binding file register, and the Mac build's own 23 verbs and 12 CVars exist
 (`crates/benilla-ui/src/script/mac_client.rs`, `REGISTERED_MAC` in
-`crates/benilla-app/src/cvars/table.rs`). What those verbs drive is left out. The addresses in this
-table are the Mac build's.
+`crates/benilla-app/src/cvars/table.rs`). What those verbs drive is left out, and the UI layer
+(`crates/benilla-app/assets/ui/FrameXMLFixes.xml`) hides `GameMenuButtonMacOptions` and restores
+`GameMenuFrame`'s height and `GameMenuButtonUIOptions`'s anchor so the game menu is the same on
+every platform. The addresses in this table are the Mac build's.
 
 | Verbs | Mac 12340 | What benilla answers | Why |
 |---|---|---|---|

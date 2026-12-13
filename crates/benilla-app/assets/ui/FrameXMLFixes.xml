@@ -41,5 +41,15 @@
                 return not (_G["CHAT_" .. token .. "_NOTICE_BN"] or _G["CHAT_" .. token .. "_NOTICE"])
             end)
         end
+
+        -- Deviation: hides Mac Options on the game menu so every platform shows the same menu.
+        -- On macOS the stock OnLoad shows GameMenuButtonMacOptions, grows GameMenuFrame from 240
+        -- to 266 and anchors GameMenuButtonUIOptions under it (GameMenuFrame.xml:109-118), but
+        -- benilla has neither the movie recorder nor the music player remote (docs/DEVIATIONS.md).
+        if GameMenuButtonMacOptions and GameMenuButtonMacOptions:IsShown() then
+            GameMenuButtonMacOptions:Hide()
+            GameMenuFrame:SetHeight(GameMenuFrame:GetHeight() - 26)
+            GameMenuButtonUIOptions:SetPoint("TOP", GameMenuButtonSoundOptions, "BOTTOM", 0, -1)
+        end
     ]]></Script>
 </Ui>
