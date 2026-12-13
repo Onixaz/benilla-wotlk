@@ -134,7 +134,18 @@ impl Lifecycle<'_> {
 pub(crate) struct Scene<'w, 's> {
     commands: Commands<'w, 's>,
     casting: Query<'w, 's, &'static Casting>,
-    engaged_self: Query<'w, 's, (), (With<crate::creature_anim::Engaged>, With<SelfPlayer>)>,
+    /// Our attack-sent guid `[+0xa20]`'s two writers: the server's attack start and our swing sent.
+    attack_self: Query<
+        'w,
+        's,
+        (
+            Has<crate::creature_anim::Engaged>,
+            Has<crate::creature_anim::AttackSent>,
+        ),
+        With<SelfPlayer>,
+    >,
+    /// Our swing-sent and stop flags, which the deferred start's melee enter reads.
+    swing: Option<Res<'w, crate::creature_anim::SwingFlags>>,
     stores: Query<'w, 's, &'static mut ObjectStore>,
     items: ResMut<'w, crate::items::Items>,
     loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
@@ -870,7 +881,8 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
                 &format!("go spell={spell_id} wire={wire:?} dest={dest:?} here={here}"),
             );
         }
-        let engaged = !sc.engaged_self.is_empty();
+        let attacking = sc.attack_self.single().is_ok_and(|(e, sent)| e || sent);
+        let seen = sc.swing.as_deref().copied().unwrap_or_default();
         spell_go(
             caster,
             cast_count,
@@ -911,7 +923,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
                 &mut l.pet_bar,
                 &l.spell_mods,
             ),
-            (&mut l.auto_repeat, &mut sc.sheaths, engaged),
+            (&mut l.auto_repeat, &mut sc.sheaths, (attacking, seen)),
             l.play_seq.next(),
         );
         // After the chest arm, the effect loop arms the auto-loot flag (`0x80f780`).
@@ -1938,12 +1950,12 @@ fn spell_go(
         &mut crate::ui_pet::PetBar,
         &crate::spell::SpellModifiers,
     ),
-    // The GO-deferred auto-attack start's writes and the attack lock it gates on (`Engaged`, the
-    // reference's `[player+0xc48]`).
+    // The GO-deferred auto-attack start's writes, the attack-target test it gates on (`0x80f812`,
+    // the attack-sent guid `[+0xa20]`) and our flags.
     attack_ctx: (
         &mut crate::spell::AutoRepeatActive,
         &mut MessageWriter<crate::creature_anim::SheathRequest>,
-        bool,
+        (bool, crate::creature_anim::SwingFlags),
     ),
     seq: u64,
 ) {
@@ -2027,7 +2039,7 @@ fn spell_go(
     if let Some(go_guid) = go_target {
         go_lid.write(crate::go_anim::GoLidOpen { go_guid, spell_id });
     }
-    let (auto_repeat, sheath, engaged) = attack_ctx;
+    let (auto_repeat, sheath, (attacking, seen)) = attack_ctx;
     let now = Instant::now();
     let display = spells.and_then(|s| s.catalog.get(spell_id));
     // Our own OPEN_LOCK cast on a chest latches it here (the loot open's call, `0x80f6a0`).
@@ -2063,17 +2075,27 @@ fn spell_go(
         // 36 rows) starts the swing once the server confirms it. The target is `hits[0]`, else the
         // null pair, which the reference resolves to the selection or else the nearest hostile.
         // Deviation: the fallback is the packet's target guid, never the nearest-hostile acquire,
-        // because that would attack something the player never named. Gated on
-        // `[player+0xc48] == 0`.
-        if display.is_some_and(|d| d.initiates_auto_attack_at_go()) && !engaged {
+        // because that would attack something the player never named. Gated on the attack-sent
+        // guid `[+0xa20]` (`0x80f812`).
+        if display.is_some_and(|d| d.initiates_auto_attack_at_go()) && !attacking {
             if let (Some(&me), Some(guid)) =
                 (index.0.get(&caster), hits.first().copied().or(target))
             {
                 debug!("net: spell go {spell_id} — deferred auto-attack start at {guid:#x}");
+                let channel = stores.get(me).map_or(0, |s| s.0.unit_channel_spell());
+                let read = crate::creature_anim::MeleeRead {
+                    attacking,
+                    seen,
+                    cast_skip: crate::spell::cast_interrupted_by_combat(
+                        Some(&*pending),
+                        channel,
+                        spells,
+                    ),
+                };
                 crate::creature_anim::start_attack_local(
                     me,
                     guid,
-                    engaged,
+                    read,
                     None,
                     None,
                     false,
@@ -3526,7 +3548,7 @@ mod tests {
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
                                 &mut sheath,
-                                false,
+                                (false, Default::default()),
                             ),
                             1,
                         );
@@ -4063,7 +4085,7 @@ mod tests {
                         (
                             &mut crate::spell::AutoRepeatActive::default(),
                             &mut sheath,
-                            false,
+                            (false, Default::default()),
                         ),
                         1,
                     );
@@ -4274,7 +4296,7 @@ mod tests {
                         (
                             &mut crate::spell::AutoRepeatActive::default(),
                             &mut sheath,
-                            false,
+                            (false, Default::default()),
                         ),
                         1,
                     );
@@ -4670,7 +4692,7 @@ mod tests {
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
                                 &mut sheath,
-                                engaged,
+                                (engaged, Default::default()),
                             ),
                             1,
                         );

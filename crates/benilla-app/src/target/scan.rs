@@ -673,8 +673,9 @@ pub(super) fn commit_at(
     selection.guid = Some(guid);
     // The melee test (`0x524efc` -> `0x5140e0`), read ahead of the clear (`0x524f2b`).
     let melee = seam.in_melee(engaged);
-    // The clear's combat-mode teardown needs a held target (`0x5241d4`, `0x5242b4`).
-    if melee && had_old {
+    // The clear's combat-mode teardown runs for any held target, attacking or not (`0x5241d4`,
+    // `0x5242b4`): its stop gates itself (`0x6e167c`-`0x6e168c`), and the auto-ranged mode ends.
+    if had_old {
         // The real StopAttack, which also un-queues a next-swing strike.
         seam.stop(engaged, sink);
     }

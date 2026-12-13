@@ -105,13 +105,29 @@ pub(crate) enum Rung {
     AttackPick,
 }
 
+/// Our player as the cast send reads it: the entity and the attack-sent guid `[+0xa20]`'s two
+/// writers, the server's attack start and our swing sent.
+pub(crate) type SelfAttack = (
+    Entity,
+    Has<crate::creature_anim::Engaged>,
+    Has<crate::creature_anim::AttackSent>,
+);
+
+/// What the attempt's melee enter reads of us: the player, the pending list and our flags.
+type MeleeUs<'a, 'w, 's> = (
+    &'a Query<'w, 's, SelfAttack, With<SelfPlayer>>,
+    &'a crate::spell::PendingCast,
+    crate::creature_anim::SwingFlags,
+);
+
 /// Everything the cast-send path reads, as one [`SystemParam`]: [`CastLadder::send`] is the only
 /// way into [`send_spell_cast`], for every caster surface.
 #[derive(SystemParam)]
 pub(crate) struct CastLadder<'w, 's> {
     pub(crate) commands: Res<'w, NetCommands>,
-    pub(crate) self_player:
-        Query<'w, 's, (Entity, Has<crate::creature_anim::Engaged>), With<SelfPlayer>>,
+    pub(crate) self_player: Query<'w, 's, SelfAttack, With<SelfPlayer>>,
+    /// Our swing-sent and stop flags, which the attempt's melee enter reads (`0x6e27b5`).
+    pub(crate) swing: Option<Res<'w, crate::creature_anim::SwingFlags>>,
     pub(crate) spells: Option<Res<'w, Spells>>,
     pub(crate) items: Res<'w, Items>,
     /// `TotemCategory.dbc`, the pre-send check's tool leg; absent without client data.
@@ -378,11 +394,12 @@ impl CastLadder<'_, '_> {
 
     /// The cast send's tail after its `UNIT_SPELLCAST_SENT` ([`SendTail`]).
     pub(crate) fn finish_send(&mut self, tail: SendTail) {
+        let swing = self.swing.as_deref().copied().unwrap_or_default();
         finish_send(
             tail,
             self.spells.as_deref(),
             &self.objects,
-            &self.self_player,
+            (&self.self_player, &*self.pending, swing),
             &mut self.ecs,
             &self.commands,
             &mut self.sheath,
@@ -724,7 +741,10 @@ impl CastLadder<'_, '_> {
             ranks.as_deref(),
             (self.spell_enchant.as_deref_mut(), &bound_trade),
             &self.commands,
-            &self.self_player,
+            (
+                &self.self_player,
+                self.swing.as_deref().copied().unwrap_or_default(),
+            ),
             self.spells.as_deref(),
             &self.objects,
             &self.items,
@@ -790,7 +810,10 @@ fn send_spell_cast(
         &dyn Fn(u64) -> bool,
     ),
     commands: &NetCommands,
-    self_player: &Query<(Entity, Has<crate::creature_anim::Engaged>), With<SelfPlayer>>,
+    (self_player, swing): (
+        &Query<SelfAttack, With<SelfPlayer>>,
+        crate::creature_anim::SwingFlags,
+    ),
     spells: Option<&Spells>,
     objects: &Objects,
     items: &Items,
@@ -821,7 +844,7 @@ fn send_spell_cast(
     // this in the action-button handler, before the cast attempt is called.
     if top && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
         debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
-        let self_e = self_player.single().ok().map(|(e, _)| e);
+        let self_e = self_player.single().ok().map(|(e, ..)| e);
         crate::creature_anim::cancel_auto_repeat_local(
             self_e,
             auto_repeat,
@@ -928,7 +951,7 @@ fn send_spell_cast(
     // It sits above the bind and the range gate, so an acquired target out of reach reads "Out of
     // range.".
     if let Some(held) = hold.filter(|_| above_pick) {
-        let engaged = self_player.single().is_ok_and(|(_, engaged)| engaged);
+        let engaged = self_player.single().is_ok_and(|(_, engaged, _)| engaged);
         if def.is_some_and(|d| d.initiates_combat()) && !engaged {
             debug!("ui_action: cast {spell_id} holds for the attack pick");
             let held = HeldCast { count, ..held };
@@ -1057,7 +1080,7 @@ fn send_spell_cast(
                         spell_id: cached,
                         count: 0,
                     });
-                    let self_e = self_player.single().ok().map(|(e, _)| e);
+                    let self_e = self_player.single().ok().map(|(e, ..)| e);
                     crate::creature_anim::cancel_auto_repeat_local(
                         self_e,
                         auto_repeat,
@@ -1286,7 +1309,7 @@ fn send_spell_cast(
                 tail,
                 spells,
                 objects,
-                self_player,
+                (self_player, &*pending, swing),
                 ecs,
                 commands,
                 sheath,
@@ -1300,7 +1323,7 @@ fn send_spell_cast(
         return;
     }
     if let Some(d) = def {
-        if let Ok((e, _)) = self_player.single() {
+        if let Ok((e, ..)) = self_player.single() {
             if d.ranged_attack() {
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,
@@ -1389,7 +1412,7 @@ fn send_spell_cast(
             tail,
             spells,
             objects,
-            self_player,
+            (self_player, &*pending, swing),
             ecs,
             commands,
             sheath,
@@ -1719,7 +1742,7 @@ fn finish_send(
     tail: SendTail,
     spells: Option<&Spells>,
     objects: &Objects,
-    self_player: &Query<(Entity, Has<crate::creature_anim::Engaged>), With<SelfPlayer>>,
+    us: MeleeUs,
     ecs: &mut Commands,
     commands: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
@@ -1765,11 +1788,14 @@ fn finish_send(
             }
         }
     }
+    let channel = objects
+        .player_object()
+        .map_or(0, |f| f.unit_channel_spell());
     attempt_tail(
         tail,
         def,
         spells,
-        self_player,
+        (us, channel),
         ecs,
         commands,
         sheath,
@@ -1785,7 +1811,7 @@ fn attempt_tail(
     tail: SendTail,
     def: Option<&benilla_formats::SpellDisplay>,
     spells: Option<&Spells>,
-    self_player: &Query<(Entity, Has<crate::creature_anim::Engaged>), With<SelfPlayer>>,
+    (us, channel): (MeleeUs, u32),
     ecs: &mut Commands,
     commands: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
@@ -1799,21 +1825,32 @@ fn attempt_tail(
         attack_at,
         ..
     } = tail;
+    let (self_player, pending, swing) = us;
     // A spell that initiates auto-attack (`0x404` or `AttributesEx & 0x200`) starts the swing at its unit target (`0x80d8ef`-`0x80d97e`).
     if let (Some(d), Some(guid), None) = (def, attack_at, caster) {
         if d.initiates_auto_attack() {
-            if let Ok((e, engaged)) = self_player.single() {
-                // The tail's own gate (the attack lock `[player+0xc48]`, our `Engaged`) skips
-                // entirely, so a strike pressed mid-swing leaves a running repeat alone. The attack
-                // path's own test would still reach the repeat cancel; this route never gets there.
-                if !engaged {
+            if let Ok((e, engaged, sent)) = self_player.single() {
+                // The tail's gate is the attack-target test (`0x80d904` -> `0x71af90`): with an
+                // attack sent it skips entirely, so a strike pressed mid-swing leaves a running
+                // repeat alone.
+                let attacking = engaged || sent;
+                if !attacking {
                     debug!("ui_action: cast {spell_id} initiates auto-attack at {guid:#x}");
-                    // No stop is in flight: the gate above guarantees the lock is clear. The melee
-                    // enter itself (`0x80d940` -> `0x6e2610`), never the auto-ranged path.
+                    let read = crate::creature_anim::MeleeRead {
+                        attacking,
+                        seen: swing,
+                        cast_skip: crate::spell::cast_interrupted_by_combat(
+                            Some(pending),
+                            channel,
+                            spells,
+                        ),
+                    };
+                    // The melee enter itself (`0x80d940` -> `0x6e2610`), with our flags and the
+                    // pending list as they stand past this cast's send.
                     crate::creature_anim::start_attack_local(
                         e,
                         guid,
-                        engaged,
+                        read,
                         None,
                         None,
                         false,
@@ -1830,10 +1867,12 @@ fn attempt_tail(
     // `AttributesEx2 & 0x20` (`0x80d983`): the caster, when it is us, repeats this spell: `START_AUTOREPEAT_SPELL`, then the melee swing ends (`0x800a2e`, `0x800a5d`).
     if def.is_some_and(|d| d.auto_repeat()) {
         if caster.is_none() {
-            if let Ok((e, engaged)) = self_player.single() {
+            if let Ok((e, engaged, sent)) = self_player.single() {
                 ecs.entity(e).insert(crate::creature_anim::AutoRepeatArmed);
                 auto_repeat.set(spell_id, &mut *press);
-                crate::creature_anim::stop_attack_local(engaged, None, ecs, queued_melee, commands);
+                // The melee leave's gate: the attack-target test or the swing-sent flag (`0x6d5f8c`-`0x6d5f9c`).
+                let gate = engaged || sent || swing.sent;
+                crate::creature_anim::stop_attack_local(gate, None, ecs, queued_melee, commands);
             }
         }
         return;
@@ -1845,7 +1884,7 @@ fn attempt_tail(
             .is_some_and(|d| d.requires_wand())
         {
             debug!("ui_action: cast {spell_id} cancels the running wand repeat {cached}");
-            let self_e = self_player.single().ok().map(|(e, _)| e);
+            let self_e = self_player.single().ok().map(|(e, ..)| e);
             crate::creature_anim::cancel_auto_repeat_local(
                 self_e,
                 auto_repeat,

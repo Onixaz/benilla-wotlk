@@ -482,9 +482,11 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
             .iter(world)
             .next();
         if let Some(e) = mine {
-            world
-                .entity_mut(e)
-                .remove::<crate::creature_anim::AttackSent>();
+            // The one guid holds both writers: the server's attack start and our swing sent.
+            world.entity_mut(e).remove::<(
+                crate::creature_anim::Engaged,
+                crate::creature_anim::AttackSent,
+            )>();
         }
     });
     // The death anim (`0x72929d`), skipped seated without its flag (`0x729299` -> `0x7292a2`).

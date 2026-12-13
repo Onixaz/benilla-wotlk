@@ -2512,10 +2512,21 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
                 .and_then(|&e| sc.stores.get(e).ok())
                 .map_or(0, |s| s.0.unit_flags2()),
         );
-    let logs = sc.self_guid.0 != Some(guid) && anim;
+    let own_unit = sc.self_guid.0 == Some(guid);
+    let logs = !own_unit && anim;
     // One death run: the combat log's `UNIT_DIED`, then the interact target cleared with its guid,
     // ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
     let death = |sc: &mut Scene| {
+        // Every unit's death zeroes its attack-sent guid (`0x729241`); our own clears in the
+        // player's death ([`crate::death`]).
+        if !own_unit {
+            sc.ui.world(move |world| {
+                let e = world.resource::<super::GuidIndex>().0.get(&guid).copied();
+                if let Some(mut e) = e.and_then(|e| world.get_entity_mut(e).ok()) {
+                    e.remove::<crate::creature_anim::Engaged>();
+                }
+            });
+        }
         if logs {
             sc.ui
                 .world(move |world| crate::combat_log::unit_dead(world, guid));

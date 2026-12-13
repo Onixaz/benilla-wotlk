@@ -382,17 +382,18 @@ fn set_ranged(
     }
 }
 
-/// The melee enter at `target` (`0x6e2c8c` -> `0x6e2610`): not attacking, so the swing goes out.
+/// The melee enter at `target` (`0x6e2c8c` -> `0x6e2610`), reading us as it runs.
 fn melee_enter(
     In((me, target)): In<(Entity, u64)>,
     mut seam: crate::creature_anim::AttackSeam,
     mut ui: ResMut<UiEvents>,
 ) {
+    let read = seam.melee_read(false);
     let swing = seam.swing.as_deref_mut();
     crate::creature_anim::start_attack_local(
         me,
         target,
-        false,
+        read,
         swing,
         None,
         false,
