@@ -452,8 +452,8 @@ impl AutoRepeatActive {
 /// The per-spell movement gates of the local self-cancel, tested. The move keybinds' dispatcher
 /// cancels on mask `0x10f0` (forward, back, strafe, autorun; not turn or pitch) and the jump verb
 /// likewise, both calling the cast abort for `CMSG_CANCEL_CAST` and the cast's end events.
-pub(crate) const SPELL_INTERRUPT_MOVEMENT: u32 = 0x1; // SpellRec+0x54 InterruptFlags (SPELL_INTERRUPT_FLAG_MOVEMENT)
-const CHANNEL_INTERRUPT_MOVING: u32 = 0x8; // SpellRec+0x5c ChannelInterruptFlags (AURA_INTERRUPT_MOVING_CANCELS)
+pub(crate) const SPELL_INTERRUPT_MOVEMENT: u32 = 0x1; // SpellRec+0x7c InterruptFlags (SPELL_INTERRUPT_FLAG_MOVEMENT)
+const CHANNEL_INTERRUPT_MOVING: u32 = 0x8; // SpellRec+0x84 ChannelInterruptFlags (AURA_INTERRUPT_MOVING_CANCELS)
 
 /// The wire reason the movement cancel ends the cast with (`0x8066ce`): `INTERRUPTED`.
 const MOVE_CANCEL_REASON: u8 = 0x28;
