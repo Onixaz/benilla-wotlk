@@ -325,7 +325,9 @@ pub(crate) struct Player {
     /// leave by 0.1 rad (`0x71ae80`).
     pub(super) reported_angles: super::movement_net::ReportedAngles,
     /// A full-speed pitcher's deferred pitch report (`0x721ac0`).
-    pub(super) deferred_pitch: super::movement_net::DeferredPitch,
+    pub(super) deferred_pitch: super::movement_net::DeferredStart,
+    /// A full-speed turner's deferred turn report (`0x7219f0`).
+    pub(super) deferred_turn: super::movement_net::DeferredStart,
     /// The pitch keys' input latch (`0x80000`, `0x5fb1a0`).
     pub(super) key_pitch: super::vertical::KeyPitch,
     /// The exact position floats we last sent (WoW coords). vmangos interrupts a cast on any change

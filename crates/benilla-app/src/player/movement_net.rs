@@ -92,6 +92,10 @@ const ALWAYS_PITCHES: u16 = benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCH
 const FULL_SPEED_PITCHING: u16 = 0x10;
 /// How long a deferred pitch start waits before it goes out by itself, ms (`0x721be7`).
 const PITCH_DEFER_MS: u32 = 100;
+/// The second word's `FULL_SPEED_TURNING`, under which a turn report is deferred (`0x7414f0`).
+const FULL_SPEED_TURNING: u16 = 0x8;
+/// The turn bits, whose sent packets announce a turn (`0x71f1a7`).
+const TURN: MoveFlags = move_flags::LEFT.union(move_flags::RIGHT);
 
 /// Whether a status with `flags` and `flags2` carries and reports its pitch: swimming, flying or
 /// always pitching (`0x71aea5`, `0x7414cb`).
@@ -137,14 +141,16 @@ impl ReportedAngles {
     }
 }
 
-/// A full-speed pitcher's deferred pitch report (`0x721ac0`): a pitch start waits at `+0x954`
-/// with its time at `+0x94c`, and goes out after 100 ms (`0x721b90`) or behind the next
-/// reported command (`0x721c20`); its stop then sends `STOP_PITCH`, or a `SET_PITCH` (or nothing,
-/// inside 0.1 rad) in place of a start never sent.
+/// A full-speed pitcher's or turner's deferred start (`0x721ac0`, `0x7219f0`): a pitch start
+/// waits at `+0x954` with its time at `+0x94c`, a turn start at `+0x950` and `+0x948`, and goes
+/// out after 100 ms (`0x721b90`) or behind the next reported command (`0x721c20`); its stop then
+/// sends `STOP_PITCH` or `STOP_TURN`, or a `SET_PITCH` or `SET_FACING` (or nothing, inside
+/// 0.1 rad) in place of a start never sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct DeferredPitch {
+pub(crate) struct DeferredStart {
     pending: Option<(MoveKind, u32)>,
-    /// `[+0xa30] & 0x8000000`: a packet went out with a pitch bit set (`0x71f1b7`).
+    /// `[+0xa30] & 0x8000000` (pitch) or `0x4000000` (turn): a packet went out with one of the
+    /// axis's bits set (`0x71f1b7`, `0x71f1a7`).
     announced: bool,
 }
 
@@ -252,6 +258,7 @@ pub(super) fn stream_self_movement(
             .reported_angles
             .stamp(p.orientation, p.pitch, pitches(words.0, words.1));
         player.deferred_pitch.announced |= words.0.intersects(move_flags::PITCHES);
+        player.deferred_turn.announced |= words.0.intersects(TURN);
     }
     let prev = player.move_flags;
     let added = wire_flags & !prev;
@@ -291,6 +298,7 @@ pub(super) fn stream_self_movement(
                 .reported_angles
                 .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
             player.deferred_pitch.announced |= st.flags.intersects(move_flags::PITCHES);
+            player.deferred_turn.announced |= st.flags.intersects(TURN);
         }};
     }
     macro_rules! send_move {
@@ -298,9 +306,13 @@ pub(super) fn stream_self_movement(
             send_at!($kind, post)
         };
     }
-    // A command the move sender reports sends a deferred pitch start behind it (`0x741557`).
+    // A command the move sender reports sends a deferred turn, then pitch, start behind it
+    // (`0x741557` -> `0x721c20`).
     macro_rules! send_deferred {
         () => {
+            if let Some((kind, _)) = player.deferred_turn.pending.take() {
+                send_move!(kind);
+            }
             if let Some((kind, _)) = player.deferred_pitch.pending.take() {
                 send_move!(kind);
             }
@@ -308,7 +320,6 @@ pub(super) fn stream_self_movement(
     }
     const FB: MoveFlags = move_flags::FORWARD.union(move_flags::BACKWARD);
     const STRAFE: MoveFlags = move_flags::STRAFE_LEFT.union(move_flags::STRAFE_RIGHT);
-    const TURN: MoveFlags = move_flags::LEFT.union(move_flags::RIGHT);
     if !owed.is_empty() {
         send_deferred!();
     }
@@ -435,12 +446,36 @@ pub(super) fn stream_self_movement(
     // command runs, ahead of the plot that turns the body (`0x6f09f0`).
     if landed {
         // The landing's message already carries the turn bits.
-    } else if added.intersects(move_flags::LEFT) {
-        send_at!(MoveKind::StartTurnLeft, verb);
+    } else if let Some(kind) = if added.intersects(move_flags::LEFT) {
+        Some(MoveKind::StartTurnLeft)
     } else if added.intersects(move_flags::RIGHT) {
-        send_at!(MoveKind::StartTurnRight, verb);
+        Some(MoveKind::StartTurnRight)
     } else if removed.intersects(TURN) && !wire_flags.intersects(TURN) {
-        send_at!(MoveKind::StopTurn, verb);
+        Some(MoveKind::StopTurn)
+    } else {
+        None
+    } {
+        // A full-speed turner defers it (`0x7414f0` -> `0x7219f0`).
+        if flags2 & FULL_SPEED_TURNING == 0 {
+            send_at!(kind, verb);
+            send_deferred!();
+        } else if kind != MoveKind::StopTurn {
+            player.deferred_turn.pending = Some((kind, now_ms));
+        } else if player.deferred_turn.pending.is_some() && !player.deferred_turn.announced {
+            // The start never went out: the facing it made goes as a set, or nothing.
+            player.deferred_turn.pending = None;
+            if !player.reported_angles.within_step(
+                verb.facing,
+                verb.pitch,
+                pitches(verb.flags, flags2),
+            ) {
+                send_at!(MoveKind::SetFacing, verb);
+            }
+        } else {
+            send_at!(MoveKind::StopTurn, verb);
+            player.deferred_turn.announced = false;
+            player.deferred_turn.pending = None;
+        }
     }
     // The mouse's facing event runs ahead of its pitch event (`0x6025c5`, `0x6025f4`), so the
     // facing report carries the pitch from before this frame's set. Each goes out only once the
@@ -469,7 +504,14 @@ pub(super) fn stream_self_movement(
         send_at!(MoveKind::SetPitch, verb);
         send_deferred!();
     }
-    // A deferred pitch start past its wait goes out by itself (`0x721b90`, from `0x6f1490`).
+    // A deferred start past its wait goes out by itself, the turn's first (`0x721b90`, from
+    // `0x6f1490`).
+    if let Some((kind, at)) = player.deferred_turn.pending {
+        if now_ms.wrapping_sub(at) > PITCH_DEFER_MS {
+            player.deferred_turn.pending = None;
+            send_move!(kind);
+        }
+    }
     if let Some((kind, at)) = player.deferred_pitch.pending {
         if now_ms.wrapping_sub(at) > PITCH_DEFER_MS {
             player.deferred_pitch.pending = None;
@@ -2680,6 +2722,56 @@ mod tests {
             0.0
         )
         .is_empty());
+    }
+
+    /// A full-speed turner defers a turn start (`0x7219f0`): it goes out past 100 ms (`0x721b90`);
+    /// a stop inside the wait sends a `SET_FACING` for the turn made, or nothing under 0.1 rad.
+    #[test]
+    fn a_full_speed_turners_start_waits_and_a_quick_stop_reports_a_facing() {
+        let fresh = || {
+            let mut player = Player::default();
+            player.modes.flags2 = FULL_SPEED_TURNING;
+            player.reported_angles.stamp(0.0, 0.0, false);
+            player
+        };
+        let left = move_flags::LEFT;
+        let none = MoveFlags::empty();
+        let turn = |player: &mut Player, flags, facing: f32, now| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            player.face_yaw = facing;
+            frame_sends(&tx, &rx, player, flags, 0.0, ArcEdges::default(), now)
+        };
+        // Held past the wait: the start goes out by itself, then the stop.
+        let mut player = fresh();
+        assert!(turn(&mut player, left, 0.0, 0.0).is_empty());
+        assert!(turn(&mut player, left, 0.05, 0.05).is_empty());
+        assert_eq!(
+            kinds(&turn(&mut player, left, 0.15, 0.15)),
+            vec![MoveKind::StartTurnLeft]
+        );
+        assert_eq!(
+            kinds(&turn(&mut player, none, 0.2, 0.2)),
+            vec![MoveKind::StopTurn]
+        );
+        // Released inside the wait: the facing made goes as a set.
+        let mut player = fresh();
+        turn(&mut player, left, 0.0, 0.0);
+        assert_eq!(
+            kinds(&turn(&mut player, none, 0.3, 0.05)),
+            vec![MoveKind::SetFacing]
+        );
+        assert!(turn(&mut player, none, 0.3, 0.5).is_empty());
+        // Released inside the wait under 0.1 rad: nothing at all.
+        let mut player = fresh();
+        turn(&mut player, left, 0.0, 0.0);
+        assert!(turn(&mut player, none, 0.05, 0.05).is_empty());
+        assert!(turn(&mut player, none, 0.05, 0.5).is_empty());
+        // Without the second word's `0x8` the start goes at once.
+        let mut player = Player::default();
+        assert_eq!(
+            kinds(&turn(&mut player, left, 0.0, 0.0)),
+            vec![MoveKind::StartTurnLeft]
+        );
     }
 
     /// A full-speed pitcher defers a pitch start (`0x721ac0`): it goes out past 100 ms
