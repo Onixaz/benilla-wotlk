@@ -4569,7 +4569,8 @@ mod tests {
             })
             .unwrap();
             let modes = w.entity(mob).get::<UnitMoveModes>().copied();
-            let mv = crate::creature_anim::select::unify(None, None, None, None, false, modes.as_ref());
+            let mv =
+                crate::creature_anim::select::unify(None, None, None, None, false, modes.as_ref());
             assert_eq!(mv.flags, f::DISABLE_GRAVITY | f::CAN_FLY);
         }
 

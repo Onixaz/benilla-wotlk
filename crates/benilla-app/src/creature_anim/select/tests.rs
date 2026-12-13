@@ -1207,7 +1207,8 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
     let grounded = unify(
         None,
         None,
-        None, None,
+        None,
+        None,
         false,
         Some(&UnitMoveModes(move_flags::CAN_FLY)),
     );

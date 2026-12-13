@@ -42,7 +42,6 @@ use motion::{
     sample_splines,
 };
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
-pub(crate) use motion::{path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
 };
@@ -50,6 +49,7 @@ pub(crate) use motion::{
     grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline,
     SplineStopped, SwimFlyTransition, UnitMoveModes,
 };
+pub(crate) use motion::{path_gait, PathGait, UnitBody};
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
 pub(crate) struct NetPlugin {

@@ -734,7 +734,9 @@ fn drive_unit(
                 ),
                 host_body,
             ),
-            Err(_) => (None, None, None, None, None, false, None, 1.0, false, 0, None),
+            Err(_) => (
+                None, None, None, None, None, false, None, 1.0, false, 0, None,
+            ),
         },
         None => (
             spline,
@@ -803,7 +805,14 @@ fn drive_unit(
     // Nothing chosen yet: a corpse streamed in settles on its end pose.
     let first = drv.gait.is_none() && drv.mode == Mode::Gait;
     let path = body.and_then(crate::net::path_gait);
-    let mut mv = unify(movement, remote, spline, path, creature_swimming, move_modes);
+    let mut mv = unify(
+        movement,
+        remote,
+        spline,
+        path,
+        creature_swimming,
+        move_modes,
+    );
     // A unit without a controller poses from its `UNIT_FIELD_BYTES_1` stand-state byte; our own
     // avatar's controller overlays its in-flight request.
     if movement.is_none() {
