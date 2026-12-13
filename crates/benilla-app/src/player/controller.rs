@@ -642,7 +642,21 @@ fn control_body(
             let wow = benilla_assets::coords::bevy_to_wow(player.pos);
             move_trace::liquid_claim(&format!("{claim:?}"), wow, surface_y);
         }
-        let swimming = swim::decide(&mut player, surface_y, now, was_swimming, &mut commands);
+        // The mover's `UNIT_FIELD_FLAGS` for the swim gate (`0x730d6c`); a body whose fields have
+        // not landed is our own, and a player always carries `0x8`.
+        let unit_flags = body
+            .single()
+            .ok()
+            .and_then(|q| q.5)
+            .map_or(0x8, |s| s.0.unit_flags());
+        let swimming = swim::decide(
+            &mut player,
+            surface_y,
+            now,
+            unit_flags,
+            was_swimming,
+            &mut commands,
+        );
         if let Some(surface) = surface_y {
             move_trace::swim(player.pos.y, surface, swimming, player.collision_height.0);
         }
