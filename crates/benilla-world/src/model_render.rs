@@ -292,8 +292,8 @@ pub fn model_material(
                     // (DST_COLOR, ZERO) and 8 Mod2x (DST_COLOR, SRC_COLOR), exact because the
                     // framebuffer holds gamma as in the reference, 10 twin cutout (the source
                     // alpha-tests: 224/255 on the unfaded alpha; an Opaque source has no test), 12
-                    // env map, 13 sky depth, 15 opaque fade (single-stage opaque fade twin ignores
-                    // tex0.a as stage-0 op 0 does, `0x836980`, `0x821a20`).
+                    // env map, 13 sky depth, 15 opaque fade (a faded single-stage Opaque batch
+                    // takes its alpha from the primary colour alone, `0x836600`).
                     f32::from(
                         u16::from(no_depth_write)
                             | (u16::from(no_depth_test) << 1)
@@ -426,9 +426,11 @@ pub(crate) const ENV_MAP_MARKER: u16 = 1 << 12;
 /// vertex with no raster bias; a `WowModelKey` axis, so every other draw keeps its real depth.
 pub(crate) const SKY_DEPTH_MARKER: u16 = 1 << 13;
 
-/// `clutter_fade.z` marker bit 15: a single-stage `ModelBlend::Opaque` fade twin whose stage-0 op 0
-/// combiner was folded away (`0x836980`), so the fragment shader ignores `tex0.a` and outputs
-/// `obj_fade` alone (`0x821a20`). Fragment-only, not a `WowModelKey` axis.
+/// `clutter_fade.z` marker bit 15: a single-stage `ModelBlend::Opaque` fade twin. Blend 0 forces
+/// stage 0 to op 0 (`0x836980`), whose program samples only the texture's rgb and passes the
+/// primary alpha (`0x836600`, alpha-op table `0xaf59e8`); faded, the batch blends as Alpha
+/// (`0x81fe90`, table `0xa453b0`), so the fragment outputs `obj_fade` alone. Fragment-only, not a
+/// `WowModelKey` axis.
 pub(crate) const OPAQUE_FADE_MARKER: u16 = 1 << 15;
 
 /// Whether a material carries [`OPAQUE_FADE_MARKER`]: single-stage `ModelBlend::Opaque` fade twin,
@@ -1388,52 +1390,27 @@ mod tests {
         );
     }
 
-    /// Single-stage `ModelBlend::Opaque` fade twins ignore `tex0.a` and output `obj_fade` alone
-    /// (`0x836980`, `0x821a20`), while steady opaque outputs `1.0` and `ModelBlend::AlphaTest`
-    /// keeps its cutout and `tex0.a * obj_fade` path.
+    /// Only a single-stage `ModelBlend::Opaque` fade twin carries the marker (`0x836600`): a steady
+    /// batch is opaque anyway, a combiner resolves its own alpha, and AlphaTest and Blend keep
+    /// `tex0.a × fade` (`Combiners_Mod`). The shader tests the same bit.
     #[test]
-    fn opaque_fade_marker_distinguishes_opaque_fade_from_steady_and_alphatest() {
-        use super::{opaque_fade_marker, ModelBlend, OPAQUE_FADE_MARKER, TWIN_CUTOUT_MARKER};
-
-        // Shader alpha evaluation mirroring `wow_model.wgsl` lines 702 & 1056-1074.
-        let eval_alpha =
-            |blend: ModelBlend, fade_variant: bool, tex_a: f32, obj_fade: f32| -> f32 {
-                let opaque_intent =
-                    matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest) && !fade_variant;
-                let opaque_fade = opaque_fade_marker(blend, fade_variant, false, false);
-                let src_alpha = if opaque_fade { 1.0 } else { tex_a };
-                let faded_alpha = src_alpha * obj_fade;
-                if opaque_intent {
-                    1.0
-                } else {
-                    faded_alpha
-                }
-            };
-
-        // Opaque fade twin: ignores tex0.a == 0.0 and outputs obj_fade.
+    fn opaque_fade_marker_marks_only_single_stage_opaque_fade_twins() {
+        use super::{opaque_fade_marker, ModelBlend, OPAQUE_FADE_MARKER};
         assert!(opaque_fade_marker(ModelBlend::Opaque, true, false, false));
-        assert_eq!(eval_alpha(ModelBlend::Opaque, true, 0.0, 0.5), 0.5);
-        assert_eq!(eval_alpha(ModelBlend::Opaque, true, 1.0, 0.5), 0.5);
-
-        // Steady opaque: outputs 1.0 via opaque_intent, no OPAQUE_FADE_MARKER.
         assert!(!opaque_fade_marker(ModelBlend::Opaque, false, false, false));
-        assert_eq!(eval_alpha(ModelBlend::Opaque, false, 0.0, 0.5), 1.0);
-
-        // Two-stage combiner opaque fade: combiner itself governs alpha, not OPAQUE_FADE_MARKER.
         assert!(!opaque_fade_marker(ModelBlend::Opaque, true, false, true));
-
-        // AlphaTest fade twin: keeps cutout marker and multiplies tex0.a * obj_fade.
         assert!(!opaque_fade_marker(
             ModelBlend::AlphaTest,
             true,
             false,
             false
         ));
-        assert_eq!(eval_alpha(ModelBlend::AlphaTest, true, 0.9, 0.5), 0.45);
-        assert_ne!(OPAQUE_FADE_MARKER, TWIN_CUTOUT_MARKER);
-
-        // Blend fade twin (e.g. char_variants with ModelBlend::Blend): never ignores tex0.a.
         assert!(!opaque_fade_marker(ModelBlend::Blend, true, false, false));
-        assert_eq!(eval_alpha(ModelBlend::Blend, true, 0.0, 0.5), 0.0);
+        let shader = include_str!("../../benilla-assets/src/shaders/wow_model.wgsl");
+        let literal = format!("u32(m.clutter_fade.z) & {}u", OPAQUE_FADE_MARKER);
+        assert!(
+            shader.contains(&literal),
+            "wow_model.wgsl must test the marker as `{literal}`"
+        );
     }
 }
