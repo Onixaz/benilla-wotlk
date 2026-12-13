@@ -21,7 +21,7 @@ mod camera;
 mod control;
 pub(crate) mod facing;
 mod override_bar;
-pub(crate) use aim::MoveFlags2;
+pub(crate) use aim::{MoveFlags2, VehicleAim};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod ride;

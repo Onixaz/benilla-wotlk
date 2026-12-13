@@ -246,6 +246,9 @@ pub(super) fn drive(
             aim.target = None;
             (0, aim.pitch)
         }
+        // Off a vehicle the keys pitch the mover's own block (`0x6f1367`), which the controller
+        // runs.
+        None if rec.is_none() => (0, aim.pitch),
         None => match aim.keys {
             [true, false] => (1, max),
             [false, true] => (-1, min),

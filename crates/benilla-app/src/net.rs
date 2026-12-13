@@ -962,6 +962,12 @@ pub(crate) enum MoveKind {
     SetWalkMode,
     SetRunMode,
     SetFacing,
+    /// A pitch set while swimming, flying or always pitching (`0x6e9380`).
+    SetPitch,
+    /// The pitch keys' start and stop (`0x6ef860` events `0xe`, `0xf`, `0x10`).
+    StartPitchUp,
+    StartPitchDown,
+    StopPitch,
     Heartbeat,
     /// A fall's clock restarted on the ground (`0x6e9270`).
     FallReset,
@@ -993,6 +999,10 @@ impl MoveKind {
             MoveKind::SetWalkMode => op::MSG_MOVE_SET_WALK_MODE,
             MoveKind::SetRunMode => op::MSG_MOVE_SET_RUN_MODE,
             MoveKind::SetFacing => op::MSG_MOVE_SET_FACING,
+            MoveKind::SetPitch => op::MSG_MOVE_SET_PITCH,
+            MoveKind::StartPitchUp => op::MSG_MOVE_START_PITCH_UP,
+            MoveKind::StartPitchDown => op::MSG_MOVE_START_PITCH_DOWN,
+            MoveKind::StopPitch => op::MSG_MOVE_STOP_PITCH,
             MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
             MoveKind::FallReset => op::CMSG_MOVE_FALL_RESET,
             MoveKind::ChangeTransport => op::CMSG_MOVE_CHNG_TRANSPORT,

@@ -318,9 +318,13 @@ pub(crate) struct Player {
     /// The movement flags we last streamed; this frame's are diffed against them to emit a
     /// `MSG_MOVE_*` per axis transition.
     pub(super) move_flags: MoveFlags,
-    /// Last frame's facing: any change off the turn axis streams `MSG_MOVE_SET_FACING`, moving or
-    /// not (exact equality).
-    pub(super) last_facing: f32,
+    /// The facing and pitch of the last movement packet sent, which a facing or pitch report must
+    /// leave by 0.1 rad (`0x71ae80`).
+    pub(super) reported_angles: super::movement_net::ReportedAngles,
+    /// A full-speed pitcher's deferred pitch report (`0x721ac0`).
+    pub(super) deferred_pitch: super::movement_net::DeferredPitch,
+    /// The pitch keys' input latch (`0x80000`, `0x5fb1a0`).
+    pub(super) key_pitch: super::vertical::KeyPitch,
     /// The exact position floats we last sent (WoW coords). vmangos interrupts a cast on any change
     /// to its stored position (`Player.cpp:6092`), so the resolver's tiny settle after a reported
     /// rest is sent on its own ([`super::movement_net::stream_self_movement`]) before the next

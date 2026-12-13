@@ -366,6 +366,8 @@ pub(super) struct Intent {
     pub(super) can_fly: bool,
     /// The mover's second flags word, as its create block, server moves and grants set it.
     pub(super) flags2: u16,
+    /// The pitch command the input ran this frame (`0x72e900`, `0x72e9b0`).
+    pub(super) pitch_cmd: Option<super::vertical::PitchCmd>,
 }
 
 impl Driven {
@@ -448,6 +450,15 @@ impl Driven {
             } else {
                 b.start_turn(i.turn > 0);
             }
+        }
+        // The pitch keys' start (`0x989220`) or stop (`0x989450`), after the turn as the resync
+        // runs them (`0x5fbd48`, `0x5fbd6a`).
+        match i.pitch_cmd {
+            Some(super::vertical::PitchCmd::Start { up }) => b.start_pitch(up),
+            Some(super::vertical::PitchCmd::Stop) => {
+                b.stop_pitch();
+            }
+            None => {}
         }
         let vertical =
             i8::from(b.flags & mf::ASCENDING != 0) - i8::from(b.flags & mf::DESCENDING != 0);

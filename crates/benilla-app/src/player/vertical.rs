@@ -80,6 +80,46 @@ impl Vertical {
         }
     }
 
+    /// The vertical leg under the second word's `FULL_SPEED_PITCHING` (`0x5fad24`): the ascend and
+    /// descend keys pitch the mover up and down through the pitch start and stop (`0x72e900`,
+    /// `0x72e9b0`) on the same latch; a standing pitch restarts only over the opposite pitch bit.
+    /// A mover that may not move stops the channel as [`Self::resync`] does.
+    pub(super) fn resync_full_speed(
+        &mut self,
+        up: bool,
+        down: bool,
+        swim_or_fly: bool,
+        may_move: bool,
+        pitching: (bool, bool),
+    ) -> Option<PitchCmd> {
+        if !may_move {
+            self.resync(up, down, swim_or_fly, false, false);
+            return None;
+        }
+        if !swim_or_fly {
+            self.active = false;
+            return None;
+        }
+        let (pitching_up, pitching_down) = pitching;
+        match i8::from(up) - i8::from(down) {
+            // `0x5fad3b`: latched, only a running pitch down is turned up.
+            1 if !self.active || pitching_down => {
+                self.active = true;
+                Some(PitchCmd::Start { up: true })
+            }
+            // `0x5fad65`: latched, only a running pitch up is turned down.
+            -1 if !self.active || pitching_up => {
+                self.active = true;
+                Some(PitchCmd::Start { up: false })
+            }
+            0 if self.active => {
+                self.active = false;
+                Some(PitchCmd::Stop)
+            }
+            _ => None,
+        }
+    }
+
     /// StopAscend (`0x989940`): clears both flags and sends `STOP_ASCEND`, only while swimming or
     /// flying.
     fn stop(&mut self, swim_or_fly: bool) {
@@ -134,6 +174,84 @@ impl Vertical {
     /// `depth` at most `0.75·h + 1/3`, the mover jumps (`0x72eb80`).
     pub(super) fn surface_hop(&self, depth: f32, h: f32) -> bool {
         self.ascending && depth - super::swim::swim_enter_depth(h) <= SURFACE_HOP_BAND
+    }
+}
+
+/// A pitch command the input runs on the mover: a start (`0x72e900`) or the stop (`0x72e9b0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PitchCmd {
+    Start { up: bool },
+    Stop,
+}
+
+impl PitchCmd {
+    /// The report its event sends (`0x6eff60`, `0x6eff94`, `0x6f0025`).
+    pub(super) fn kind(self) -> MoveKind {
+        match self {
+            Self::Start { up: true } => MoveKind::StartPitchUp,
+            Self::Start { up: false } => MoveKind::StartPitchDown,
+            Self::Stop => MoveKind::StopPitch,
+        }
+    }
+}
+
+/// The pitch keys' half of the input: `PitchUpStart` and `PitchDownStart` hold the input control's
+/// `0x400` and `0x800`, and the resync's pitch step (`0x5fb1a0`) starts and stops the mover's
+/// pitch on its latch (`0x80000`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeyPitch {
+    /// The input control's `0x80000`: a pitch the keys started is standing.
+    latched: bool,
+    /// The two keys as the last resync saw them, up and down.
+    keys: [bool; 2],
+}
+
+impl KeyPitch {
+    /// Whether the keys changed since the last resync, which a key's set or clear resyncs on
+    /// (`0x5fc904`).
+    pub(super) fn changed(&self, keys: [bool; 2]) -> bool {
+        self.keys != keys
+    }
+
+    /// The keys a resync that runs neither arm still takes in.
+    pub(super) fn note(&mut self, keys: [bool; 2]) {
+        self.keys = keys;
+    }
+
+    /// The pitch step (`0x5fb1a0`), for a mover that may turn and swims, flies or always pitches
+    /// (`0x5fbd53`): nothing while the control word holds `0x2000001`, whose low bit is the mouse
+    /// turn (`0x5fb1a9`); the net direction starts a pitch only with none latched, and no
+    /// direction stops a latched one.
+    pub(super) fn step(&mut self, keys: [bool; 2], mouse_turns: bool) -> Option<PitchCmd> {
+        self.keys = keys;
+        if mouse_turns {
+            return None;
+        }
+        match i8::from(keys[0]) - i8::from(keys[1]) {
+            1 if !self.latched => {
+                self.latched = true;
+                Some(PitchCmd::Start { up: true })
+            }
+            -1 if !self.latched => {
+                self.latched = true;
+                Some(PitchCmd::Start { up: false })
+            }
+            0 if self.latched => {
+                self.latched = false;
+                Some(PitchCmd::Stop)
+            }
+            _ => None,
+        }
+    }
+
+    /// The resync's arm for a mover that may not turn (`0x5fbdc9`): a latched pitch drops its
+    /// latch and, while swimming or flying, stops.
+    pub(super) fn halt(&mut self, keys: [bool; 2], swim_or_fly: bool) -> Option<PitchCmd> {
+        self.keys = keys;
+        if !std::mem::take(&mut self.latched) {
+            return None;
+        }
+        swim_or_fly.then_some(PitchCmd::Stop)
     }
 }
 
@@ -338,5 +456,94 @@ mod tests {
         assert!(v.surface_hop(rest, h));
         assert!(v.surface_hop(rest + SURFACE_HOP_BAND - 0.001, h));
         assert!(!v.surface_hop(rest + SURFACE_HOP_BAND + 0.001, h));
+    }
+
+    /// The pitch keys start on their net direction, latch, and stop once neither is held; both
+    /// held is no direction and stops a standing pitch.
+    #[test]
+    fn the_pitch_keys_start_once_and_stop_on_release() {
+        let mut k = KeyPitch::default();
+        assert_eq!(
+            k.step([true, false], false),
+            Some(PitchCmd::Start { up: true })
+        );
+        assert_eq!(k.step([true, false], false), None, "the latch holds");
+        assert_eq!(
+            k.step([true, true], false),
+            Some(PitchCmd::Stop),
+            "both keys are no direction"
+        );
+        assert_eq!(
+            k.step([false, true], false),
+            Some(PitchCmd::Start { up: false })
+        );
+        assert_eq!(
+            k.step([true, false], false),
+            None,
+            "a latched pitch does not reverse"
+        );
+        assert_eq!(k.step([false, false], false), Some(PitchCmd::Stop));
+        assert_eq!(k.step([false, false], false), None, "nothing to stop");
+    }
+
+    /// The mouse turn holds the step off, and a mover that may not turn drops the latch, sending
+    /// the stop only while swimming or flying.
+    #[test]
+    fn the_pitch_step_waits_out_the_mouse_and_a_halt_drops_the_latch() {
+        let mut k = KeyPitch::default();
+        assert_eq!(k.step([true, false], true), None);
+        assert!(
+            !k.changed([true, false]),
+            "the keys are taken in all the same"
+        );
+        assert_eq!(
+            k.step([true, false], false),
+            Some(PitchCmd::Start { up: true })
+        );
+        assert_eq!(k.halt([true, false], true), Some(PitchCmd::Stop));
+        assert_eq!(k.halt([true, false], true), None);
+        k.step([false, false], false);
+        k.step([false, true], false);
+        assert_eq!(
+            k.halt([false, true], false),
+            None,
+            "on land the stop is silent"
+        );
+        assert_eq!(
+            k.step([false, true], false),
+            Some(PitchCmd::Start { up: false }),
+            "the latch went with the halt"
+        );
+    }
+
+    /// Under FULL_SPEED_PITCHING the ascend key pitches up; latched, it restarts only over a
+    /// running pitch down (`0x5fad3b`), and the release stops the pitch.
+    #[test]
+    fn full_speed_pitching_turns_the_ascend_keys_into_pitch() {
+        let mut v = Vertical::default();
+        let none = (false, false);
+        assert_eq!(
+            v.resync_full_speed(true, false, true, true, none),
+            Some(PitchCmd::Start { up: true })
+        );
+        assert_eq!(v.take_sent(), None, "no STOP_ASCEND or START_ASCEND");
+        assert_eq!(
+            v.resync_full_speed(true, false, true, true, (true, false)),
+            None
+        );
+        assert_eq!(
+            v.resync_full_speed(true, false, true, true, (false, true)),
+            Some(PitchCmd::Start { up: true }),
+            "a pitch down under the held key is turned back up"
+        );
+        assert_eq!(
+            v.resync_full_speed(false, false, true, true, (true, false)),
+            Some(PitchCmd::Stop)
+        );
+        assert_eq!(
+            v.resync_full_speed(false, true, false, true, none),
+            None,
+            "on land"
+        );
     }
 }

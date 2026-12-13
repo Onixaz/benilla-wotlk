@@ -6,6 +6,12 @@
 use super::*;
 use crate::creature_anim::move_flags::MoveFlags;
 
+/// The second word's `FULL_SPEED_PITCHING`, under which the vertical keys pitch (`0x5fad24`).
+const FULL_SPEED_PITCHING: u16 = 0x10;
+/// The block's internal hold (`+0x44` `0x200`), under which the executor drops movement events
+/// (`0x6ef927`).
+const BLOCK_HOLD: u32 = 0x200;
+
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly.
 pub(super) fn control(world: &mut World) {
@@ -32,6 +38,8 @@ fn control_body(
         Option<Res<crate::entities::Creatures>>,
         // A driven vehicle's `Vehicle.dbc` flags, for its always-forward run (`0x74bb90`).
         Option<Res<crate::vehicle::VehicleTables>>,
+        // The pitch keys, `PitchUpStart` and `PitchDownStart`'s `0x400` and `0x800`.
+        Option<Res<crate::vehicle::VehicleAim>>,
     ),
     mut net: (
         Res<NetCommands>,
@@ -466,7 +474,7 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
-            movement_net::ack_undriven(&net.0 .0, &player, &acks);
+            movement_net::ack_undriven(&net.0 .0, &mut player, &acks);
             return;
         }
         // After `apply_server_moves`, so this frame's root edge is already in `modes`.
@@ -590,11 +598,51 @@ fn control_body(
             binds.pressed(crate::bindings::Input::Descend),
         );
         // A held bit's change resyncs the vertical channel (`0x5fbbc0`) against the flags the
-        // mover had at the call.
+        // mover had at the call; under `FULL_SPEED_PITCHING` its keys pitch instead (`0x5fad24`).
+        let full_speed_pitching = player.move_flags2() & FULL_SPEED_PITCHING != 0;
+        let pitching = {
+            let f = player.driven.block.flags;
+            (
+                f & benilla_movement::flags::PITCH_UP != 0,
+                f & benilla_movement::flags::PITCH_DOWN != 0,
+            )
+        };
+        let mut pitch_cmd = None;
         if binds.control_changed() {
-            player
-                .vertical
-                .resync(ascend, descend, was_afloat, may_translate, no_strafe);
+            if full_speed_pitching {
+                pitch_cmd = player.vertical.resync_full_speed(
+                    ascend,
+                    descend,
+                    was_afloat,
+                    may_translate,
+                    pitching,
+                );
+            } else {
+                player
+                    .vertical
+                    .resync(ascend, descend, was_afloat, may_translate, no_strafe);
+            }
+        }
+        // The pitch keys resync with the rest of the word (`0x5fc904`): the pitch step for a mover
+        // that may turn and swims, flies or always pitches, else a latched pitch stops
+        // (`0x5fbd3e`). A vehicle takes them in its aim ([`crate::vehicle::VehicleAim`]).
+        let pitch_keys = pointer.9.as_deref().map_or([false; 2], |a| a.keys);
+        let always_pitches =
+            player.move_flags2() & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0;
+        let key_resync = |player: &mut Player, afloat: bool| {
+            if vehicle_flags.is_some() {
+                None
+            } else if !may_turn {
+                player.key_pitch.halt(pitch_keys, afloat)
+            } else if afloat || always_pitches {
+                player.key_pitch.step(pitch_keys, mouselook)
+            } else {
+                player.key_pitch.note(pitch_keys);
+                None
+            }
+        };
+        if binds.control_changed() || player.key_pitch.changed(pitch_keys) {
+            pitch_cmd = key_resync(&mut player, was_afloat).or(pitch_cmd);
         }
 
         // The flight status check, run beside the swim decision and ahead of it (`0x73ab20`); a
@@ -616,13 +664,19 @@ fn control_body(
                 || flight::height_above_ground(&collide, feet),
             )
         };
+        // The landing is a movement event, which the executor drops while rooted, while a root
+        // waits or under the block's hold (`0x6ef924`-`0x6ef9ad`); the status check asks again
+        // each frame (`0x73aa59`), so it lands the frame the root ends.
+        let land_dropped = player.modes.rooted
+            || player.modes.pending_root
+            || player.driven.block.flags & BLOCK_HOLD != 0;
         let flew = match edge {
             Some(flight::Edge::TakeOff) => flight::take_off(&mut player, now),
-            Some(flight::Edge::Land) => {
+            Some(flight::Edge::Land) if !land_dropped => {
                 flight::land(&mut player);
                 true
             }
-            None => false,
+            Some(flight::Edge::Land) | None => false,
         };
         if flew {
             player.set_fly_owed = true;
@@ -630,6 +684,8 @@ fn control_body(
             player
                 .vertical
                 .resync(ascend, descend, afloat, may_translate, no_strafe);
+            // The flight edge's report resyncs the pitch keys too (`0x7415ce`).
+            pitch_cmd = key_resync(&mut player, afloat).or(pitch_cmd);
             move_trace::flight(player.flying, feet);
         }
 
@@ -826,6 +882,7 @@ fn control_body(
             levitating: p.modes.levitating,
             can_fly: p.modes.can_fly,
             flags2: p.modes.flags2,
+            pitch_cmd,
         };
         {
             let b = &mut p.driven.block;
@@ -868,8 +925,36 @@ fn control_body(
                 ),
             }
         });
+        // The pitch before this frame's set, which the facing report ahead of it carries.
+        let pitch_set = intent.pitch.map(|_| p.driven.block.pitch);
         let jumped = p.driven.verbs(&intent, &decks);
         let facing_set = intent.facing.is_some();
+        // The status the input's commands left, which their reports carry: each runs ahead of the
+        // span the update then moves (`0x6f09f0`), so a turn's start goes out unturned.
+        let verb_status = {
+            use benilla_movement::flags as bf;
+            let b = &p.driven.block;
+            let flags =
+                movement_net::outbound_flags(b.flags, b.transport != 0 || p.seat_tail.is_some());
+            movement_net::WireStatus {
+                flags,
+                pos: benilla_assets::coords::bevy_to_wow(p.pos),
+                facing: p.face_yaw.rem_euclid(std::f32::consts::TAU),
+                pitch: if movement_net::pitches(flags, p.modes.flags2) {
+                    b.pitch
+                } else {
+                    0.0
+                },
+                fall_time: b.fall_time_ms,
+                jump: (b.flags & bf::FALLING != 0).then_some(benilla_protocol::JumpInfo {
+                    zspeed: b.fall_velocity,
+                    cos_angle: b.move_dir_2d.x,
+                    sin_angle: b.move_dir_2d.y,
+                    xy_speed: b.current_speed,
+                }),
+                transport: movement_net::wire_transport(p),
+            }
+        };
         let knocked = intent.knock.is_some();
         let after = p.driven.block.flags;
         // The standstill air nudge: a move started in a fall with none (`0x988a20`).
@@ -1132,6 +1217,9 @@ fn control_body(
                 fall_reset: asked.fall_reset,
                 change_transport: asked.transport.is_some(),
                 facing_set,
+                pitch_set,
+                pitch_key: intent.pitch_cmd.map(vertical::PitchCmd::kind),
+                verb: Some(verb_status),
             },
             now,
             &owed,

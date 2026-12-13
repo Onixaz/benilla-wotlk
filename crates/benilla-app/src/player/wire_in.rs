@@ -410,8 +410,10 @@ pub(super) fn apply_server_moves(
             }
             player.face_yaw = yaw;
             player.model_yaw = yaw;
-            // The first frame owes no `SET_FACING`: the reference sends none until a turn.
-            player.last_facing = yaw.rem_euclid(std::f32::consts::TAU);
+            // The new mover reports from its own unit's last-sent angles, a fresh unit's -10 and
+            // the float maximum (`0x73f8bc`), and with no deferred pitch.
+            player.reported_angles = Default::default();
+            player.deferred_pitch = Default::default();
             // `MovementState` comes with the `SelfPlayer` tag, not here: a worldport re-streams
             // the entity while `player.active` stays true.
             info!(
@@ -454,9 +456,9 @@ pub(super) fn apply_server_moves(
     // reference's drain applies an event and acks from the status it left (`0x6ed17d`). vmangos kicks a root apply-ack without `MOVEFLAG_ROOT`, or defers the root to
     // landing when the ack carries `FALLING` or `FALLING_FAR` (`MovementHandler.cpp:715-729`).
     //
-    // A root applied at once also parks the walk stream and ends the arc, as the reference's root
-    // clears the direction bits and stops the fall (`0x98c517`); moving bits beside ROOT freeze
-    // the reference and raise vmangos's `CHEAT_TYPE_ROOT_MOVE`. Turn bits are not moving bits.
+    // A root applied at once ends the arc; the block's root clears the direction bits
+    // (`0x98c4f0`), and the stream acks it and then sends one stop for a cleared direction
+    // (`0x6eb0b0`), with the rooted status. Turn bits are not moving bits.
     let mut owed: Vec<movement_net::OwedAck> = Vec::with_capacity(modes.len() + speeds.len());
     for m in modes {
         if Some(m.guid) == body {
@@ -500,7 +502,6 @@ pub(super) fn apply_server_moves(
         }
         // An acked hover grant only sets the bit (`0x6f0311`); the jump is the relay's (`0x6eefa0`).
         if m.mode == MoveMode::Root && m.apply && !held_off {
-            movement_net::park_mover(&net_cmds.0, player);
             player.airborne_since = None;
             player.vel_y = 0.0;
         }
@@ -1188,7 +1189,7 @@ mod handover_tests {
             .filter(|a| matches!(a, movement_net::OwedAck::Mode { .. }))
             .copied()
             .collect();
-        movement_net::ack_undriven(&net.0, &player, &modes);
+        movement_net::ack_undriven(&net.0, &mut player, &modes);
         out.0 = acks;
     }
 
