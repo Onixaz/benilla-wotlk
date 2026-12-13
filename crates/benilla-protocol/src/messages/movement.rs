@@ -248,9 +248,11 @@ impl SplineMode {
 /// The variants beyond `Pose` name the opcodes a receiver tells apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RelayVerb {
-    /// Every other relay (start, stop, strafe, jump, turn, swim, land, facing, modes, knockback).
+    /// Every other relay (start, stop, strafe, turn, swim, land, facing, modes, knockback).
     #[default]
     Pose,
+    /// `MSG_MOVE_JUMP`: the relay's jump (`0x6f0dd0`) starts the jump on the unit.
+    Jump,
     /// `MSG_MOVE_HEARTBEAT`, the periodic mid-move pulse. Both reference blends apply to it; the
     /// tag they skip, `0x26`, is only pushed for a teleport.
     Heartbeat,
@@ -285,6 +287,7 @@ impl RelayVerb {
         use super::opcode as op;
         match opcode {
             op::MSG_MOVE_HEARTBEAT => Self::Heartbeat,
+            op::MSG_MOVE_JUMP => Self::Jump,
             op::MSG_MOVE_TELEPORT => Self::Teleport,
             op::MSG_MOVE_ROOT => Self::Root(true),
             op::MSG_MOVE_UNROOT => Self::Root(false),

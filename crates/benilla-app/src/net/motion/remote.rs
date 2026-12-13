@@ -154,6 +154,10 @@ fn relayed_verb(b: &mut MoveBlock, verb: RelayVerb) {
             b.update_anchors(false);
             super::body::gravity_state_changed(b);
         }
+        // `0x6f0df5`: a jump taken at once starts after its status, refused while it falls.
+        RelayVerb::Jump => {
+            b.start_jump(true);
+        }
         // `0x6ef11b`: can-fly off ends a flight and clears the bit.
         RelayVerb::CanFly if b.flags & mf::CAN_FLY == 0 => {
             if b.flags & mf::FLYING != 0 {
@@ -226,6 +230,10 @@ impl Unit for RelayUnit<'_> {
     fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
         while self.pending.front().is_some_and(|p| fire_of(p) <= time) {
             let p = self.pending.pop_front().expect("front checked");
+            // `0x6efccf`: a queued jump starts before its status is written (`0x6f07d9`).
+            if p.mv.verb == RelayVerb::Jump {
+                b.start_jump(true);
+            }
             b.write_status(&status_of(&p.mv, fire_of(&p)));
             relayed_verb(b, p.mv.verb);
             let next = self.pending.front_mut().map(|n| {
@@ -300,6 +308,7 @@ pub(in crate::net) fn trace_relay(
         RelayVerb::Teleport => "tp",
         RelayVerb::Root(_) => "rt",
         RelayVerb::Pose => "tr",
+        RelayVerb::Jump => "jp",
         RelayVerb::Value => "vl",
         RelayVerb::SwimFlyTransition(_) => "sf",
         RelayVerb::Hover => "hv",
@@ -864,6 +873,24 @@ mod tests {
         assert!(q.is_empty());
         assert_eq!(b.flags & mf::MOVING, 0, "the stop's word");
         assert_eq!(b.position.x, 0.5, "stopped where the status put it");
+    }
+
+    /// A queued `MSG_MOVE_JUMP` starts the jump before its status is written (`0x6efccf`), so
+    /// the unit leaves the ground at the jump's speed and is still in the air 100 ms on.
+    #[test]
+    fn a_queued_jump_leaves_the_ground_at_the_jumps_speed() {
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(1000.0, mv(MoveFlags::empty(), 0.0, RelayVerb::Pose))]);
+        frame(&mut b, &mut q, 1000, 1000);
+        q.push_back(queued(
+            1050.0,
+            mv(move_flags::FALLING, 0.0, RelayVerb::Jump),
+        ));
+        frame(&mut b, &mut q, 1000, 1100);
+        assert!(q.is_empty());
+        assert_ne!(b.flags & mf::FALLING, 0, "still in the air");
+        assert_eq!(b.fall_velocity, benilla_movement::block::JUMP_VELOCITY);
+        assert!(b.position.z > 0.1, "{:?}", b.position);
     }
 
     /// A unit seen first mid-fall starts its fall from its fall time (`0x988990`): the start
