@@ -1251,9 +1251,12 @@ fn evict_kit_cache(
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_sound_kits.after(AssetSet::Open))
         .add_systems(
+            PostUpdate,
+            pump_channels.in_set(benilla_world::schedule::WorldStage::Present),
+        )
+        .add_systems(
             Update,
             (
-                pump_channels.in_set(benilla_world::schedule::WorldStage::Present),
                 // The panel's play request, an instrument with no 12340 counterpart, and the cache's
                 // drop on a map change, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`)
                 // behind the stream that announces the map.

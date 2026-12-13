@@ -1234,7 +1234,7 @@ impl Plugin for DeathPlugin {
             .init_resource::<ReleasePoi>()
             .init_resource::<CorpsePoi>()
             .add_systems(
-                Update,
+                PostUpdate,
                 // The ghost's screen effect, a parameter of the render's screen pass (`0x4f8f3d` ->
                 // `0x4f8770`).
                 drive_death_look

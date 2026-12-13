@@ -313,38 +313,40 @@ impl Plugin for CursorPlugin {
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (
-                    // In the UI drain, as on the other platforms: a handler's write after it
-                    // stands at the frame's end.
-                    park_displayed_cursor.in_set(crate::ui_script::UiDrain),
-                    macos::drive
-                        // After the tick, whose calls and world frame wrote the cell this frame.
-                        .in_set(crate::game_loop::RenderStep::Layers)
-                        // After the controller's look grab and the loading cover, as the other
-                        // platforms' software cursor: the frame's last word on the pointer.
-                        .after(crate::cinematic::FadeLayer),
-                ),
+                // In the UI drain, as on the other platforms: a handler's write after it stands at
+                // the frame's end.
+                park_displayed_cursor.in_set(crate::ui_script::UiDrain),
+            )
+            .add_systems(
+                PostUpdate,
+                macos::drive
+                    // After the tick, whose calls and world frame wrote the cell this frame.
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    // After the controller's look grab and the loading cover, as the other
+                    // platforms' software cursor: the frame's last word on the pointer.
+                    .after(crate::cinematic::FadeLayer),
             );
         #[cfg(not(target_os = "macos"))]
         app.init_resource::<other::PayloadCursorImages>()
             .add_systems(Startup, other::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (
-                    (
-                        park_displayed_cursor,
-                        other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
-                    )
-                        .chain()
-                        // After the tick, whose calls and world frame wrote the cell this frame.
-                        .in_set(crate::game_loop::LayerDrain::WorldFrame),
-                    // After the controller's look grab and the loading cover: the frame's last
-                    // word on where the pointer is and whether it shows.
-                    other::place_software_cursor
-                        .in_set(crate::game_loop::RenderStep::Layers)
-                        .run_if(resource_exists::<crate::video::VideoConfig>)
-                        .after(crate::cinematic::FadeLayer),
-                ),
+                ((
+                    park_displayed_cursor,
+                    other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
+                )
+                    .chain()
+                    // After the tick, whose calls and world frame wrote the cell this frame.
+                    .in_set(crate::game_loop::LayerDrain::WorldFrame),),
+            )
+            .add_systems(
+                PostUpdate,
+                // After the controller's look grab and the loading cover: the frame's last word on
+                // where the pointer is and whether it shows.
+                other::place_software_cursor
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    .run_if(resource_exists::<crate::video::VideoConfig>)
+                    .after(crate::cinematic::FadeLayer),
             );
     }
 }

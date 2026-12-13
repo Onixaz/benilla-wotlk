@@ -55,7 +55,7 @@ fn leave_world(mut current: ResMut<CurrentInterior>) {
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<CurrentInterior>()
         .add_systems(
-            Update,
+            PostUpdate,
             // The zone sounds read the interior the last render resolved.
             resolve_interior
                 .after(super::zone::zone_audio)

@@ -697,7 +697,7 @@ impl Plugin for MoviePlayerPlugin {
         .init_non_send_resource::<Player>()
         .init_resource::<MovieUpload>()
         .add_systems(
-            Update,
+            PostUpdate,
             // The movie frame's render queues its callback into the UI's batches (`0x95f340`
             // queues `0x95f2e0` at `0x95f362`), which runs the timing (`0x95ebf0` at `0x95f2f2`),
             // its finish's stop (`0x95eba0` at `0x95ed1a`) and its captions (`0x95dae0` at

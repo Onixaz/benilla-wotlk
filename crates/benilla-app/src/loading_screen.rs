@@ -446,7 +446,7 @@ impl Plugin for LoadingScreenPlugin {
             // screen's (z 10.0, `0x5ed53e`): a teleport snaps in the movement idle and the streamer
             // refocuses in the world update, so the cover lands on the same frame, never a flash.
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     pick_ship_route,
                     follow_ship_leg,

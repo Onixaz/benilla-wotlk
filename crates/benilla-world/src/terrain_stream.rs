@@ -444,10 +444,10 @@ impl Plugin for TerrainPlugin {
             )
             // `WOW_BLOB_VIS=1`: the blob-visibility dump.
             .add_systems(
-                Update,
+                PostUpdate,
                 merge::log_blob_vis
                     // An instrument with no 12340 counterpart, with the render that reads the cull.
-                    .in_set(crate::schedule::WorldWork::Scene)
+                    .in_set(crate::schedule::WorldWork::Render)
                     .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )

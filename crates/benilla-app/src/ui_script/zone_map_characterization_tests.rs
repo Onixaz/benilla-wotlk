@@ -81,7 +81,8 @@ fn the_first_selection_reads_the_zone_its_feedback_wrote() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
-    // The area lands where the world update writes it: after the layer update's Lua.
+    // The area lands where the world update writes it: after the layer update's Lua, ahead of the
+    // render's zone events in `PostUpdate`.
     rig.app.init_resource::<LateArea>().add_systems(
         Update,
         (|mut late: ResMut<LateArea>,
@@ -90,8 +91,7 @@ fn the_first_selection_reads_the_zone_its_feedback_wrote() {
                 area.0 = Some(id);
             }
         })
-        .after(crate::ui_script::UiDrain)
-        .before(crate::area::ZoneEventsSet),
+        .after(crate::ui_script::UiDrain),
     );
     rig.app
         .world_mut()

@@ -1109,7 +1109,7 @@ impl Plugin for VPlatesPlugin {
             .init_resource::<VPlates>()
             .init_resource::<PlateHover>()
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     // After the drain of the VM's `SetCVar`s (a binding body, the Names panel).
                     read_plate_cvars,

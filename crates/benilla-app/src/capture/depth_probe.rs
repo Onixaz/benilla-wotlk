@@ -36,7 +36,7 @@ use benilla_world::view::WorldCamera;
 
 /// The probe's main-world systems, in their slots; the slot census reads them through this.
 pub(crate) fn systems(app: &mut App) {
-    app.add_systems(Update, arm.in_set(crate::game_loop::Probe::Read))
+    app.add_systems(PostUpdate, arm.in_set(crate::game_loop::Probe::Read))
         .add_systems(
             PostUpdate,
             // After the billboard placement, which the loop page's world update runs ahead.

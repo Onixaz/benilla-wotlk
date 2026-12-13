@@ -1354,7 +1354,7 @@ impl Plugin for NameplatesPlugin {
         // After targeting, V-key plates and chat bubbles: the gate reads their verdicts, in the
         // render's nameplates (`0x4f8ea0`).
         .add_systems(
-            Update,
+            PostUpdate,
             drive_nameplates
                 .in_set(crate::game_loop::RenderStep::UiRender)
                 .after(crate::vplates::VPlateSet)
@@ -1371,8 +1371,9 @@ impl Plugin for NameplatesPlugin {
             // (`0x4f8ea0` at `0x4fb03d`).
             place_nameplates
                 .in_set(NameSeat)
-                .in_set(crate::game_loop::PostPaint::Render)
+                .in_set(crate::game_loop::RenderStep::World)
                 .after(bevy::transform::TransformSystems::Propagate)
+                .before(crate::creature_anim::UnitPreAnimate)
                 .before(benilla_world::schedule::WorldWork::Render)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );

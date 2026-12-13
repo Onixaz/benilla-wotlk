@@ -27,7 +27,7 @@ pub(crate) struct SameFramePlugin;
 
 impl Plugin for SameFramePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, read_frame.in_set(crate::game_loop::Probe::Read))
+        app.add_systems(PostUpdate, read_frame.in_set(crate::game_loop::Probe::Read))
             .add_systems(Last, pose_frame);
     }
 }

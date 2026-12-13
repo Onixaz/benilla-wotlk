@@ -210,7 +210,7 @@ fn start_loop(
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LiquidLoopState>().add_systems(
-        Update,
+        PostUpdate,
         // The water sounds' idle (`0x4d2390`, registered at `0x4d2747`), behind the client's idle
         // and ahead of the world render's channel pump, until the idle takes it (#1683).
         drive_liquid_loop

@@ -111,8 +111,8 @@ pub(crate) fn fire_scene_anim_keys(
     let AnimateList(list) = &mut *list;
     list.clear();
     for (entity, host, ..) in &doodads {
-        // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, written in
-        // `PostUpdate`, so it is one frame old here.
+        // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, this frame's,
+        // from the world update ahead of the render.
         if !host.active {
             continue;
         }
@@ -208,7 +208,7 @@ fn fire_doodad(
 pub(crate) fn plugin(app: &mut App) {
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     app.add_systems(
-        Update,
+        PostUpdate,
         fire_scene_anim_keys.in_set(crate::go_anim::AnimKeyFire),
     );
 }

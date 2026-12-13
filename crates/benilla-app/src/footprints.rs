@@ -81,7 +81,7 @@ impl Plugin for FootprintsPlugin {
             .add_systems(Startup, load_ink.after(AssetSet::Open))
             // Present: after animation and transforms settle the foot bones.
             .add_systems(
-                Update,
+                PostUpdate,
                 spawn_footprints
                     .after(crate::go_anim::AnimKeyFire)
                     .in_set(WorldStage::Present),
@@ -89,7 +89,9 @@ impl Plugin for FootprintsPlugin {
             // The render's effect stream (`0x4f8ea0`).
             .add_systems(
                 PostUpdate,
-                push_footprints.in_set(crate::game_loop::PostPaint::Render),
+                push_footprints
+                    .in_set(benilla_world::schedule::WorldWork::Render)
+                    .after(spawn_footprints),
             );
     }
 }

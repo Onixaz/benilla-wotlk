@@ -47,7 +47,7 @@ impl Plugin for PickProbePlugin {
             taken: 0,
             next_at: at,
         })
-        .add_systems(Update, fire_pick.in_set(crate::game_loop::Probe::Read));
+        .add_systems(PostUpdate, fire_pick.in_set(crate::game_loop::Probe::Read));
     }
 }
 

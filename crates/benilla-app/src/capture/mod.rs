@@ -407,7 +407,7 @@ pub(crate) struct CapturePlugin;
 pub(crate) fn capture_systems(app: &mut App) {
     // The `waterfx` dummy moves before the foam emitter reads its motion.
     app.add_systems(
-        Update,
+        PostUpdate,
         (waterfx::spawn, waterfx::drive)
             .chain()
             .before(benilla_world::water_fx::WaterFoamSet)
@@ -421,7 +421,7 @@ pub(crate) fn capture_systems(app: &mut App) {
             .in_set(crate::entities::EntityVisualsSet)
             .before(crate::entities::DisplayBuildSet),
     );
-    app.add_systems(Update, pin_scene.in_set(WorldStage::Present))
+    app.add_systems(PostUpdate, pin_scene.in_set(WorldStage::Present))
         .init_resource::<probes::ProbeChunks>()
         // A chunk runs as a typed line does, ahead of the frame's feeds.
         .add_systems(

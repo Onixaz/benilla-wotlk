@@ -178,7 +178,7 @@ impl Plugin for CinematicPlugin {
                 (load_catalog.after(AssetSet::Open), spawn_letterbox),
             )
             .add_systems(
-                Update,
+                PostUpdate,
                 // The start at its fade's end (`0x5283be` hands `0x527fe0` to the fading screen
                 // `0x5ed480`), whose layer (z 10.0, `0x5ed53e`) paints after the UI's (z 1.0,
                 // `0x495f97`), so after the frame's `OnUpdate`, world update and UI render

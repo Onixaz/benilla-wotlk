@@ -792,7 +792,7 @@ impl Plugin for PortraitPlugin {
             .add_systems(Startup, setup_booths)
             // The variant-cache reaper: booth twins die with their world source material.
             .add_systems(
-                Update,
+                PostUpdate,
                 // A cache drop and the window's aspect, no 12340 counterpart: the portraits' render
                 // inputs (`0x495410`), ahead of the booths that read them.
                 (light::reap_dead_variants, feed_gx_aspect)
@@ -802,7 +802,7 @@ impl Plugin for PortraitPlugin {
             // The test bake owns the booths when its env is set; the chain orders the shared
             // camera, booth and image access.
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     // First, so every pane reads one revision. A bump lands next frame, the
                     // reference's own latency (an event queued into the reference's per-frame
@@ -847,7 +847,7 @@ impl Plugin for PortraitPlugin {
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(
-                Update,
+                PostUpdate,
                 // The booths' own cards, drawn with the model frames (`0x495410`), facing the
                 // cameras the syncs placed.
                 booth::face_booth_billboards
@@ -856,13 +856,13 @@ impl Plugin for PortraitPlugin {
             )
             // Push each booth part's sampled `MatAnim` alpha, after the sampler.
             .add_systems(
-                Update,
+                PostUpdate,
                 // The booths' material fades, drawn with the model frames (`0x495410`).
                 booth::push_booth_mat_alpha.in_set(crate::game_loop::RenderStep::UiRender),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(
-                Update,
+                PostUpdate,
                 // An instrument with no 12340 counterpart that sets the preview as the create
                 // screen's calls do, ahead of the glue pane's read.
                 glue_booth::drive_create_test
@@ -871,13 +871,13 @@ impl Plugin for PortraitPlugin {
             )
             // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.
             .add_systems(
-                Update,
+                PostUpdate,
                 // An instrument with no 12340 counterpart: it reads the booths' draw.
                 test_bake::dump_booth_target.in_set(crate::game_loop::RenderStep::Read),
             )
             // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
             .add_systems(
-                Update,
+                PostUpdate,
                 // An instrument with no 12340 counterpart: it reads the booths' pose.
                 log_booth_pose
                     .before(test_bake::dump_booth_target)

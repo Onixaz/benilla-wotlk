@@ -539,7 +539,7 @@ impl Plugin for UiScriptPlugin {
             // After the plate driver seats this frame's nameplates, and before the append lane
             // fills the widget slot this pass parks.
             .add_systems(
-                Update,
+                PostUpdate,
                 extract::paint_script
                     .in_set(UiPaint)
                     .in_set(crate::game_loop::RenderStep::UiBatches)

@@ -72,7 +72,7 @@ fn dismount_sounds(
 pub(super) fn plugin(app: &mut App) {
     app.add_message::<crate::entities::MountDropped>()
         .add_systems(
-            Update,
+            PostUpdate,
             dismount_sounds
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),

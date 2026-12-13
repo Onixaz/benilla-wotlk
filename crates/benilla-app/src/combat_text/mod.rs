@@ -429,7 +429,7 @@ impl Plugin for CombatTextPlugin {
             .init_resource::<DamageTextGates>()
             .add_message::<CombatTextSpawn>()
             .add_systems(
-                Update,
+                PostUpdate,
                 // The world text render (`0x7e5140` at `0x4fb042`), the lane's bottom band, ahead of
                 // the bubbles' band.
                 (melee_impact_text, float_combat_text)

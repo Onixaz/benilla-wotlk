@@ -1552,7 +1552,7 @@ impl Plugin for MinimapPlugin {
             .add_systems(Startup, setup_minimap.after(AssetSet::Open))
             .add_systems(Startup, composite::setup_composite)
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     // The headless probe's synthetic widget, ahead of the draw that reads it.
                     probe_minimap_widget

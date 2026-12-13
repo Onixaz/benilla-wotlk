@@ -228,7 +228,7 @@ impl Plugin for GameTipPlugin {
             // After the loading screen's drive, which sets the edge this reads: the loading
             // screen's layer (z 9.0, `0x40aa83`), under the fading screen's.
             .add_systems(
-                Update,
+                PostUpdate,
                 drive_game_tip
                     .in_set(crate::game_loop::RenderStep::Layers)
                     .after(crate::loading_screen::LoadingCoverLayer)

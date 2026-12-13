@@ -61,7 +61,10 @@ impl Plugin for LiveShotPlugin {
             require,
             require_dist,
         })
-        .add_systems(Update, fire_live_shot.in_set(crate::game_loop::Probe::Read));
+        .add_systems(
+            PostUpdate,
+            fire_live_shot.in_set(crate::game_loop::Probe::Read),
+        );
     }
 }
 

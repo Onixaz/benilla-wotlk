@@ -121,10 +121,9 @@ pub(super) fn stamps(app: &mut App) {
             stamp("Update/LayerUpdate")
                 .after(PaintStep::LayerUpdate)
                 .before(PaintStep::WorldUpdate),
-            stamp("Update/WorldUpdate")
-                .after(PaintStep::WorldUpdate)
-                .before(PaintStep::Render),
-            stamp("Update/Render").after(PaintStep::Render),
+            // The world update, the loop's last slot in `Update`; the render's span is
+            // `PostUpdate`'s.
+            stamp("Update/WorldUpdate").after(PaintStep::WorldUpdate),
         ),
     );
 }

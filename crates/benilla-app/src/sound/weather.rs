@@ -30,7 +30,7 @@ pub(super) fn plugin(app: &mut App) {
         // The weather's update runs in the world's (`0x78d170` at `0x7833f5`, inside `0x7831a0`), behind
         // the zone sounds' idle that reads it.
         .add_systems(
-            Update,
+            PostUpdate,
             track_weather_kit
                 .after(super::zone::zone_audio)
                 .in_set(WorldStage::Present),

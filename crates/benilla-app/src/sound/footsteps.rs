@@ -219,7 +219,7 @@ fn footstep_sounds(
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_footsteps.after(AssetSet::Open))
         .add_systems(
-            Update,
+            PostUpdate,
             footstep_sounds
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),

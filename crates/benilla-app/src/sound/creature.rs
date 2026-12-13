@@ -619,7 +619,7 @@ fn fall_landing_vocals(
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_creature_voices.after(AssetSet::Open))
         .add_systems(
-            Update,
+            PostUpdate,
             (
                 death_vocals,
                 creature_anim_vocals,

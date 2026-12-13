@@ -253,7 +253,7 @@ impl Plugin for RaidMarksPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RaidMarks>()
             .add_systems(
-                Update,
+                PostUpdate,
                 // The render's overhead marks (`0x4f8ea0`), off the plates' verdicts.
                 drive_raid_marks
                     .in_set(crate::game_loop::RenderStep::UiRender)
@@ -265,8 +265,9 @@ impl Plugin for RaidMarksPlugin {
                 // The overhead marks, off the seated names, ahead of the world render (`0x4f8ea0` at
                 // `0x4fb03d`).
                 place_raid_marks
-                    .in_set(crate::game_loop::PostPaint::Render)
+                    .in_set(crate::game_loop::RenderStep::World)
                     .after(crate::nameplates::NameSeat)
+                    .before(crate::creature_anim::UnitPreAnimate)
                     .before(benilla_world::schedule::WorldWork::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),

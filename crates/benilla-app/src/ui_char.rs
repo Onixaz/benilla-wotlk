@@ -116,7 +116,7 @@ impl Plugin for UiCharPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SkillInfo>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(Update, sync_char_booth.in_set(RenderStep::UiRender))
+            .add_systems(PostUpdate, sync_char_booth.in_set(RenderStep::UiRender))
             // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT` (`0x529160`: `0x528f00`, then `0x5291c2`).
             .add_systems(
                 OnExit(crate::char_select::ClientState::InWorld),

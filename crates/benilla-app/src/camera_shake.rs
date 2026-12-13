@@ -165,7 +165,7 @@ impl Plugin for CameraShakePlugin {
             // Capture-gated with the applier (in `crate::player`), which is what retires
             // records: an emitter running without it would leak a record per footfall.
             .add_systems(
-                Update,
+                PostUpdate,
                 // The kit play appends its shakes (`0x73b140` at `0x73b4f7`) ahead of the scene's
                 // keys (`0x81c9c0` at `0x79ac08`), so a tie keeps the kit's.
                 (

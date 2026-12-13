@@ -1021,10 +1021,10 @@ pub fn plugin(app: &mut App) {
         app.insert_resource(trace);
     }
     app.add_systems(
-        Update,
+        PostUpdate,
         visibility::trace_model_visibility
             // An instrument with no 12340 counterpart, with the render that reads the cull.
-            .in_set(crate::schedule::WorldWork::Scene),
+            .in_set(crate::schedule::WorldWork::Render),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(

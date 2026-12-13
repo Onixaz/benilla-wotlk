@@ -74,21 +74,24 @@ pub(crate) fn plugin(app: &mut App) {
     // Pipeline warming, no 12340 counterpart, in the render; before Present, so the loading
     // screen reads this frame's gate.
     app.add_systems(
-        Update,
+        PostUpdate,
         run_warm_pass
+            // After the scene's animate, which writes the drawn parts' shows, and the units' keys.
             .in_set(crate::game_loop::RenderStep::World)
-            // Its rigs' shows after the scene's animate, which writes the drawn parts'.
-            .after(benilla_world::schedule::WorldWork::Scene)
-            .before(benilla_world::schedule::WorldStage::Present),
+            .after(crate::creature_anim::UnitKeyHandlers)
+            .before(benilla_world::schedule::WorldStage::Present)
+            .before(benilla_world::schedule::WorldWork::Render),
     );
     // Both warm writers push into streams cleared at the top of their sets, so they run after.
     // Pipeline warming, no 12340 counterpart: the render's effect stream.
     app.add_systems(
         PostUpdate,
-        warm_effect_lane.in_set(crate::game_loop::PostPaint::Render),
+        warm_effect_lane
+            .in_set(benilla_world::schedule::WorldWork::Render)
+            .after(run_warm_pass),
     );
     app.add_systems(
-        Update,
+        PostUpdate,
         // No 12340 counterpart: the warm quads append after every drawn one.
         warm_ui_quad_lane
             .after(crate::ui_models::compose_tiles)

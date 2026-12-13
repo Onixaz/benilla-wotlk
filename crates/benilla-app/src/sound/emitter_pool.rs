@@ -477,7 +477,7 @@ fn release_emitters_on_despawn(
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AmbientEmitterPool>().add_systems(
-        Update,
+        PostUpdate,
         (
             // The despawn release, then the plays and registrars, then the pump, then the frame
             // pump: an arbitrary order would cost a frame of latency on a stop.

@@ -143,7 +143,7 @@ impl Plugin for UiChatPlugin {
             // A dead socket ends the channel session; the zone update's walk runs in its callers'
             // steps (`0x520680`, `0x5093c3`, `0x51d915`, `0x729002`).
             .add_systems(
-                Update,
+                PostUpdate,
                 // In the paint, after the drains: a `/N` resolves against the roster the script's
                 // `GetChannelName` read this frame.
                 channels::end_session_channels_on_disconnect

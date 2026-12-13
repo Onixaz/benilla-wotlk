@@ -192,11 +192,9 @@ impl AttachPoints<'_, '_> {
 /// The unit's overhead anchor in world space: the posed PlayerName attachment (29 while a mount
 /// model is attached, else 18), else `feet + scale × bbox_z × 1.25`.
 ///
-/// When the rig root is the unit itself its frame comes from `tf`, not the `GlobalTransform` Bevy
-/// propagates in `PostUpdate`, which an `Update` reader sees a frame late (the chat bubble slid
-/// against the head). That is exact because a streamed unit is a world-root entity. A root
-/// elsewhere (a conform node, a mounted rider's seat) keeps its last propagated offset from the
-/// unit, re-seated on `tf`: only that offset's change, a tilt or a mount's stride, is a frame late.
+/// When the rig root is the unit itself its frame comes from `tf`, which is exact because a
+/// streamed unit is a world-root entity. A root elsewhere (a conform node, a mounted rider's seat)
+/// keeps its propagated offset from the unit, re-seated on `tf`.
 pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
     entity: Entity,
     tf: &Transform,
@@ -891,7 +889,7 @@ impl Plugin for EntitiesPlugin {
         // The release keys' latches, in the scene walk's key handlers: with a queue `$BWR` arms the
         // prop and latches its release point, then un-nocks (`0x732f28`, `0x732f49`, `0x732f66`).
         .add_systems(
-            Update,
+            PostUpdate,
             latch_release_keys
                 .run_if(on_message::<crate::creature_anim::AnimSoundEvent>)
                 .in_set(crate::creature_anim::UnitKeyHandlers)

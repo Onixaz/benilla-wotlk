@@ -265,7 +265,7 @@ impl Plugin for WorldBackdropPlugin {
         app.init_resource::<RenderScale>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
-                Update,
+                PostUpdate,
                 // The world render's target (`0x4f8ea0`).
                 (track_render_size, retarget_world_camera, claim_backdrop)
                     .chain()

@@ -35,7 +35,8 @@ use benilla_world::schedule::{WorldStage, WorldWork};
 
 /// One pass of 12340's main loop (`0x47eff0`), in its order. Bevy's `First` and `PreUpdate` run
 /// ahead of it (the OS input queue read into the key and button planes, as `0x869e00` hands the
-/// input pass its events), and `PostUpdate` and the render sub-app after it, as the paint's tail.
+/// input pass its events), and `PostUpdate` after it, as the paint's tail: the world update's
+/// engine half, the render and the present ([`PostPaint`]).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GameLoop {
     /// The event timers (`0x481100` at `0x47f113`): the client timers (`0x403370`) that came due,
@@ -53,12 +54,13 @@ pub(crate) enum GameLoop {
     /// The idle (`0x47dbc0` at `0x47f15b`): the registered handlers in their list order
     /// ([`run_idle`]).
     Idle,
-    /// The paint (`0x47dc50` at `0x47f163` -> `0x4a8720`): the layer update, the world update and
-    /// the render ([`PaintStep`]).
+    /// The paint (`0x47dc50` at `0x47f163` -> `0x4a8720`): the layer update and the world update
+    /// ([`PaintStep`]); the rest of it runs in `PostUpdate` ([`PostPaint`]).
     Paint,
 }
 
-/// The paint's steps (`0x4a8720`).
+/// The paint's steps (`0x4a8720`) in `Update`; its render and present follow the world update's
+/// engine half in `PostUpdate` ([`PostPaint`]).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PaintStep {
     /// The UI's layer update (`0x495810` -> `0x495320`), its strata walked from the lowest
@@ -68,12 +70,6 @@ pub(crate) enum PaintStep {
     /// The world update (`0x4fa5f0`, reached from the render `0x4fb080` -> `0x4faf90`), in its
     /// call order ([`WorldStep`]).
     WorldUpdate,
-    /// The world and UI render (`0x4f8ea0`, `0x495410`): the frames' quads, the nameplates, the
-    /// loading cover.
-    Render,
-    /// The present (`0x682a00`): Bevy's render sub-app presents after the main schedules, so no
-    /// `Update` system runs here.
-    Present,
 }
 
 /// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each standing
@@ -159,7 +155,7 @@ pub(crate) enum StreamStep {
     Locate,
 }
 
-/// The render's steps inside [`PaintStep::Render`], in the paint's order (`0x4a8720`): its layers
+/// The render's steps inside [`PostPaint::Render`], in the paint's order (`0x4a8720`): its layers
 /// from the lowest z, the UI's (z 1.0, `0x495f97`) first, in whose pass the world frame's render
 /// callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`) draws the world under the UI's frames,
 /// then the loading screen's (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`).
@@ -201,12 +197,11 @@ pub(crate) enum Probe {
     Read,
 }
 
-/// The paint's engine half, `PostUpdate`, which Bevy runs after every `Update` step and before the
-/// render sub-app draws: the world update's work on what Bevy propagates there, then the render's
-/// scene and inputs that read it. Its own chain keeps 12340's order inside it, the world at the
-/// camera (`0x7831a0` at `0x4faadf`) ahead of the render (`0x4f8ea0` at `0x4fb03d`). Deviation: `Update`'s render step runs ahead of this half, so a value it reads
-/// from here (a pose, a propagated transform) is a frame old; 12340's world update runs whole
-/// before its render (#1786).
+/// The paint's tail, `PostUpdate`, which Bevy runs after every `Update` step and before the render
+/// sub-app draws: the world update's work on what Bevy propagates there, the render's scene, then
+/// the render that reads both and the present. Its chain keeps 12340's order, the world at the
+/// camera (`0x7831a0` at `0x4faadf`) ahead of the render (`0x4f8ea0` at `0x4fb03d`): the world
+/// update runs whole before the render reads it, in the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PostPaint {
     /// The world at the camera: the doodads' sequences and the shadow's aim.
@@ -219,9 +214,11 @@ pub(crate) enum PostPaint {
     /// spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
     /// [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
-    /// The render's inputs: the effect streams, the plates and marks, the shadow, the lights, the
-    /// static pass, the fading screen, and the instruments that read the frame.
+    /// The render, in its steps ([`RenderStep`]).
     Render,
+    /// The present (`0x682a00`): Bevy's render sub-app presents after the main schedules, so no
+    /// system runs here.
+    Present,
 }
 
 /// The world frame's own update (`0x4fa040`), after its base layer update runs its `OnUpdate`
@@ -540,17 +537,29 @@ impl Plugin for GameLoopPlugin {
         );
         app.configure_sets(
             Update,
-            (
-                PaintStep::LayerUpdate,
-                PaintStep::WorldUpdate,
-                PaintStep::Render,
-                PaintStep::Present,
-            )
+            (PaintStep::LayerUpdate, PaintStep::WorldUpdate)
                 .chain()
                 .in_set(GameLoop::Paint),
         );
+        // The paint's tail, after every `Update` step.
         app.configure_sets(
-            Update,
+            PostUpdate,
+            (
+                PostPaint::WorldUpdate,
+                PostPaint::Scene,
+                PostPaint::Render,
+                PostPaint::Present,
+            )
+                .chain(),
+        );
+        // The scene's shows and hides land ahead of Bevy's visibility pass, which the render reads.
+        app.configure_sets(
+            PostUpdate,
+            PostPaint::Scene
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        );
+        app.configure_sets(
+            PostUpdate,
             (
                 RenderStep::Ahead,
                 RenderStep::World,
@@ -560,7 +569,7 @@ impl Plugin for GameLoopPlugin {
                 RenderStep::Read,
             )
                 .chain()
-                .in_set(PaintStep::Render),
+                .in_set(PostPaint::Render),
         );
         app.add_systems(
             Update,
@@ -573,6 +582,9 @@ impl Plugin for GameLoopPlugin {
         map_post_sets(app);
         app.edit_schedule(Update, |schedule| {
             schedule.add_build_pass(EngineAfterLoop);
+        });
+        app.edit_schedule(PostUpdate, |schedule| {
+            schedule.add_build_pass(EngineAroundRender);
         });
     }
 }
@@ -682,17 +694,168 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
     }
 }
 
-/// `PostUpdate`'s order, the paint's engine half after `Update`: the world update, then the
-/// render's scene, then the rest of the render ([`PostPaint`]), each with the world crate's own sets.
+/// Bevy's and its plugins' own `PostUpdate` systems against the render ([`PostPaint::Render`]),
+/// for each pair whose access conflicts and that no declared order places: a pass the render
+/// reads (an engine system some render system runs after: propagation, bounds, visibility) runs
+/// ahead of it, and the rest (the materials' and meshes' change marks, the asset events, the UI
+/// stack and clipping) after it, so the draw prepares what the render wrote this frame.
+#[derive(Debug)]
+struct EngineAroundRender;
+
+impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
+    type EdgeOptions = ();
+
+    fn add_dependency(
+        &mut self,
+        _from: bevy::ecs::schedule::NodeId,
+        _to: bevy::ecs::schedule::NodeId,
+        _options: Option<&()>,
+    ) {
+    }
+
+    fn collapse_set(
+        &mut self,
+        _set: bevy::ecs::schedule::SystemSetKey,
+        _systems: &indexmap::IndexSet<
+            bevy::ecs::schedule::SystemKey,
+            bevy::platform::hash::FixedHasher,
+        >,
+        _flattening: &bevy::ecs::schedule::graph::DiGraph<bevy::ecs::schedule::NodeId>,
+    ) -> impl Iterator<Item = (bevy::ecs::schedule::NodeId, bevy::ecs::schedule::NodeId)> {
+        std::iter::empty()
+    }
+
+    fn build(
+        &mut self,
+        _world: &mut World,
+        graph: &mut bevy::ecs::schedule::ScheduleGraph,
+        flat: &mut bevy::ecs::schedule::graph::Dag<bevy::ecs::schedule::SystemKey>,
+    ) -> Result<(), bevy::ecs::schedule::ScheduleBuildError> {
+        use bevy::ecs::schedule::graph::Direction;
+        use bevy::ecs::schedule::{ApplyDeferred, NodeId, SystemKey};
+        use bevy::ecs::system::System;
+        use std::collections::{HashMap, HashSet};
+        let ours: Vec<_> = [
+            PostPaint::WorldUpdate,
+            PostPaint::Scene,
+            PostPaint::Render,
+            PostPaint::Present,
+        ]
+        .into_iter()
+        .filter_map(|slot| graph.system_sets.get_key(slot.intern()))
+        .collect();
+        let Some(render) = graph.system_sets.get_key(PostPaint::Render.intern()) else {
+            return Ok(());
+        };
+        let hierarchy = graph.hierarchy().graph();
+        let above = |key: SystemKey| {
+            let (mut found, mut stack) = (HashSet::new(), vec![NodeId::System(key)]);
+            while let Some(n) = stack.pop() {
+                for parent in hierarchy.neighbors_directed(n, Direction::Incoming) {
+                    if let NodeId::Set(set) = parent {
+                        found.insert(set);
+                    }
+                    stack.push(parent);
+                }
+            }
+            found
+        };
+        let (mut renders, mut engine) = (Vec::new(), Vec::new());
+        for (key, system, _) in graph.systems.iter() {
+            if System::type_id(&**system) == std::any::TypeId::of::<ApplyDeferred>() {
+                continue;
+            }
+            let sets = above(key);
+            if sets.contains(&render) {
+                renders.push(key);
+            } else if !ours.iter().any(|s| sets.contains(s)) {
+                engine.push(key);
+            }
+        }
+        let conflict = |a: SystemKey, b: SystemKey| {
+            let (Some(x), Some(y)) = (graph.systems.get(a), graph.systems.get(b)) else {
+                return false;
+            };
+            x.system.is_exclusive() || y.system.is_exclusive() || !x.access.is_compatible(&y.access)
+        };
+        // Every node each system reaches, in the declared order.
+        let reach = |from: SystemKey| {
+            let edges = flat.graph();
+            let (mut seen, mut stack) = (HashSet::new(), vec![from]);
+            while let Some(n) = stack.pop() {
+                for m in edges.neighbors_directed(n, Direction::Outgoing) {
+                    if seen.insert(m) {
+                        stack.push(m);
+                    }
+                }
+            }
+            seen
+        };
+        let render_reach: HashMap<SystemKey, HashSet<SystemKey>> =
+            renders.iter().map(|&r| (r, reach(r))).collect();
+        let mut add = Vec::new();
+        for &e in &engine {
+            let from_engine = reach(e);
+            let read_by_render = renders.iter().any(|r| from_engine.contains(r));
+            for &r in &renders {
+                if from_engine.contains(&r) || render_reach[&r].contains(&e) || !conflict(e, r) {
+                    continue;
+                }
+                add.push(if read_by_render { (e, r) } else { (r, e) });
+            }
+        }
+        let edges = flat.graph_mut();
+        for (a, b) in add {
+            edges.add_edge(a, b);
+        }
+        Ok(())
+    }
+}
+
+/// `PostUpdate`'s sets into their steps: the world crate's world update and scene, then the
+/// render ([`RenderStep`]): the zone events at its head until they take their idle slot (#1683);
+/// the world render's keys, sounds, foam and draws, with what reads the frame's drawn set; the
+/// plates seated ahead of the UI's batches; the append lane and the glue pane's scene where the
+/// batches render; the loading cover and the fade; the instruments last.
 fn map_post_sets(app: &mut App) {
+    use benilla_world::water_fx;
     app.configure_sets(
         PostUpdate,
         (
-            (PostPaint::WorldUpdate, PostPaint::Scene, PostPaint::Render).chain(),
             WorldWork::Update.in_set(PostPaint::WorldUpdate),
             WorldWork::Scene.in_set(PostPaint::Scene),
-            (WorldWork::Render, benilla_assets::TexPolicySet, Probe::Read)
-                .in_set(PostPaint::Render),
+            crate::area::ZoneEventsSet.in_set(RenderStep::Ahead),
+            // The scene's time advance (`0x81c9c0` at `0x79ac08`): the units' pre-animate ahead of
+            // it, its keys' walk, the units' key handlers inside it, then what reads the keys and
+            // the world render's draws.
+            (
+                crate::creature_anim::UnitPreAnimate,
+                crate::go_anim::AnimKeyFire,
+                crate::creature_anim::UnitKeyHandlers,
+                (
+                    WorldStage::Present,
+                    water_fx::WaterFoamSet,
+                    WorldWork::Render,
+                    benilla_assets::TexPolicySet,
+                ),
+            )
+                .chain()
+                .in_set(RenderStep::World),
+            crate::vplates::VPlateSet.in_set(RenderStep::UiBatches),
+            (
+                crate::ui_pass::UiQuadAppend,
+                crate::chat_bubble::BubbleSet,
+                crate::portrait::GluePreviewFeed,
+            )
+                .in_set(RenderStep::UiRender),
+            // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
+            (
+                crate::loading_screen::LoadingCoverLayer,
+                crate::cinematic::FadeLayer,
+            )
+                .chain()
+                .in_set(RenderStep::Layers),
+            Probe::Read.in_set(RenderStep::Read),
         ),
     );
 }
@@ -701,7 +864,7 @@ fn map_post_sets(app: &mut App) {
 /// listed with it; `InWorldGated` is a run condition across slots, not a place.
 fn map_sets(app: &mut App) {
     use crate::ui_script::{UiDrain, UiFeed, UiInput, UiPress};
-    use benilla_world::{lighting, liquid, skybox, view, water_fx, weather};
+    use benilla_world::{lighting, liquid, skybox, view, weather};
     app.configure_sets(
         Update,
         (
@@ -816,42 +979,6 @@ fn map_sets(app: &mut App) {
                 WorldWork::Update,
             )
                 .in_set(WorldStep::World),
-            // The render ([`RenderStep`]): the zone events at its head until they take their idle
-            // slot (#1683); the world render's keys, sounds and foam, with what reads the frame's
-            // drawn set (the sprites nothing showed, the static pass's camera); the plates seated
-            // ahead of the UI's batches; the append lane and the glue pane's scene where the
-            // batches render; the instruments last.
-            crate::area::ZoneEventsSet.in_set(RenderStep::Ahead),
-            // The scene's time advance (`0x81c9c0` at `0x79ac08`): the units' pre-animate ahead of
-            // it, its keys' walk, the units' key handlers inside it, then what reads the keys.
-            (
-                crate::creature_anim::UnitPreAnimate,
-                crate::go_anim::AnimKeyFire,
-                crate::creature_anim::UnitKeyHandlers,
-                (
-                    WorldStage::Present,
-                    water_fx::WaterFoamSet,
-                    WorldWork::Scene,
-                    WorldWork::Render,
-                ),
-            )
-                .chain()
-                .in_set(RenderStep::World),
-            crate::vplates::VPlateSet.in_set(RenderStep::UiBatches),
-            (
-                crate::ui_pass::UiQuadAppend,
-                crate::chat_bubble::BubbleSet,
-                crate::portrait::GluePreviewFeed,
-            )
-                .in_set(RenderStep::UiRender),
-            // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
-            (
-                crate::loading_screen::LoadingCoverLayer,
-                crate::cinematic::FadeLayer,
-            )
-                .chain()
-                .in_set(RenderStep::Layers),
-            Probe::Read.in_set(RenderStep::Read),
         ),
     );
 }
