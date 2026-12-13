@@ -434,10 +434,11 @@ pub(super) fn apply_server_moves(
     // own word has them ([`crate::net::UnitMoveModes`]).
     let mover = player.foreign_mover.or(self_guid);
     let seated = !player.reseat && (!player.active || driven.map(|(g, ..)| g) == mover);
-    let (modes, speeds) = if seated {
+    let (modes, speeds, heights) = if seated {
         (
             std::mem::take(&mut player.held_modes),
             std::mem::take(&mut player.held_speeds),
+            std::mem::take(&mut player.held_heights),
         )
     } else {
         Default::default()
@@ -540,6 +541,27 @@ pub(super) fn apply_server_moves(
             owed.push(movement_net::OwedAck::Speed(s));
         }
     }
+    // A collision height is set on its unit as the drain runs its event (`0x6f075f` -> `0x6e9600`,
+    // the body's `0x6ed6e0`), then acked in wire order with the others; the mover's block takes it
+    // this frame. One naming a unit nothing drives is never drained (`0x6ee760` only queues).
+    for h in heights {
+        let drained = Some(h.guid) == body || ours(h.guid);
+        if !drained {
+            continue;
+        }
+        info!(
+            "collision height {:.3} on {:#x} (acked from the drain)",
+            h.height, h.guid
+        );
+        let (guid, height) = (h.guid, h.height);
+        commands.queue(move |world: &mut World| set_collision_height(world, guid, height));
+        if Some(h.guid) == body {
+            body_owed.push(movement_net::OwedAck::Height(h));
+        } else {
+            player.collision_height = crate::entities::CollisionHeight(h.height);
+            owed.push(movement_net::OwedAck::Height(h));
+        }
+    }
     owed.sort_by_key(movement_net::OwedAck::arrival);
     // Our body's acks go out from its own status, in wire order among its own changes, as its
     // block drains its own queue (`0x6ed5bd`, `0x6ed605`).
@@ -561,6 +583,17 @@ pub(super) fn apply_server_moves(
         return Vec::new();
     }
     owed
+}
+
+/// A unit's collision height becomes the granted one (`0x6e9600` writes the block's `+0xcc`).
+fn set_collision_height(world: &mut World, guid: u64, height: f32) {
+    let index = world.get_resource::<crate::net::GuidIndex>();
+    let Some(e) = index.and_then(|i| i.0.get(&guid).copied()) else {
+        return;
+    };
+    if let Ok(mut unit) = world.get_entity_mut(e) {
+        unit.insert(crate::entities::CollisionHeight(height));
+    }
 }
 
 /// A same-map teleport that keeps us aboard: the pose is deck-local, composed through the deck as
@@ -1471,6 +1504,7 @@ mod handover_tests {
                     skipped: 0.0,
                     held: false,
                     mover: Some(VEHICLE),
+                    refused: false,
                 },
             );
         }

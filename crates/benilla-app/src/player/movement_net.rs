@@ -30,6 +30,9 @@ pub(super) struct SkipClock {
     pub(super) held: bool,
     /// The active mover, a possessed unit or our own body; `None` until the server names one.
     pub(super) mover: Option<u64>,
+    /// The send refuses the mover: a spline without flag 0x400 moves it (`0x717da9`), or it rides
+    /// a transport (`0x717db6`).
+    pub(super) refused: bool,
 }
 
 /// This frame's airborne edges, as the send rules read them.
@@ -543,6 +546,11 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
 /// `[mgr+0x130] += lag` heartbeat push, because ours lasts seconds where the reference's lasts a
 /// substep.
 fn stream_skipped_time(sender: &Sender<ClientCommand>, player: &mut Player, skip: SkipClock) {
+    // A refused send drops its time (`0x717da9`, `0x717db6`).
+    if skip.refused {
+        player.skipped_ms = 0.0;
+        return;
+    }
     if skip.held {
         player.skipped_ms += skip.dt * 1000.0;
         return;
@@ -632,6 +640,8 @@ pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum OwedAck {
     Speed(crate::net::SpeedChangeMessage),
+    /// A collision height set from the drain (`0x6f075f`) and acked with it (`0x6f077d`).
+    Height(HeightGrant),
     /// A mode change, with the mode bits it flipped and their state before it, and the mover's
     /// second word before it.
     Mode {
@@ -649,10 +659,22 @@ impl OwedAck {
     pub(super) fn arrival(&self) -> u64 {
         match self {
             Self::Speed(s) => s.arrival,
+            Self::Height(h) => h.arrival,
             Self::Mode { msg, .. } => msg.arrival,
             Self::Knock(k) => k.arrival,
         }
     }
+}
+
+/// `SMSG_MOVE_SET_COLLISION_HGT` for a unit, queued as its own move event (`0x730be9` ->
+/// `0x6ee760`, event `0x3a`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeightGrant {
+    pub(crate) guid: u64,
+    pub(crate) counter: u32,
+    pub(crate) height: f32,
+    /// Its place among the frame's forced-move packets ([`crate::net::ForcedMoveArrivals`]).
+    pub(crate) arrival: u64,
 }
 
 /// Each ack's flags: the frame's final `flags` with the mode changes of every later packet taken
@@ -774,6 +796,19 @@ fn send_ack(
             jump: pose.jump,
             transport: pose.transport,
         },
+        OwedAck::Height(h) => ClientCommand::CollisionHeightAck {
+            guid: h.guid,
+            counter: h.counter,
+            height: h.height,
+            flags,
+            flags2,
+            pos: pose.pos,
+            orientation: pose.orientation,
+            pitch: pose.pitch,
+            fall_time: pose.fall_time,
+            jump: pose.jump,
+            transport: pose.transport,
+        },
         OwedAck::Mode { msg, .. } => ClientCommand::MoveModeAck {
             guid: msg.guid,
             counter: msg.counter,
@@ -879,6 +914,7 @@ mod tests {
             skipped: 0.0,
             held: false,
             mover: None,
+            refused: false,
         }
     }
 
@@ -896,6 +932,7 @@ mod tests {
             skipped: 3.75,
             held: false,
             mover: Some(MOVER),
+            refused: false,
         };
         // The update gives up the span past 250 ms whatever moves (`0x6f0a12`).
         stream_skipped_time(&tx, &mut player, long());
@@ -908,6 +945,26 @@ mod tests {
         ));
     }
 
+    /// `0x717d90` refuses a send while a spline runs without `0x400` (`0x717da9`) or on a
+    /// transport (`0x717db6`): the long frame's skipped time goes nowhere.
+    #[test]
+    fn a_refused_time_skip_sends_nothing() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player::default();
+        stream_skipped_time(
+            &tx,
+            &mut player,
+            SkipClock {
+                dt: 4.0,
+                skipped: 3.75,
+                held: false,
+                mover: Some(0x2a),
+                refused: true,
+            },
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn a_settle_hold_reports_its_skipped_milliseconds_once_on_release() {
         const MOVER: u64 = 0x0000_0000_0000_002a;
@@ -918,12 +975,14 @@ mod tests {
             skipped: 0.0,
             held: true,
             mover: Some(MOVER),
+            refused: false,
         };
         let released = || SkipClock {
             dt: 0.016,
             skipped: 0.0,
             held: false,
             mover: Some(MOVER),
+            refused: false,
         };
         // Four held frames, 0.5 s in all.
         for _ in 0..3 {
@@ -2008,6 +2067,7 @@ mod tests {
                 ClientCommand::ForceSpeedAck { flags, pos, .. } => Some(('s', flags, pos[0])),
                 ClientCommand::MoveModeAck { flags, pos, .. } => Some(('m', flags, pos[0])),
                 ClientCommand::KnockBackAck { flags, pos, .. } => Some(('k', flags, pos[0])),
+                ClientCommand::CollisionHeightAck { flags, pos, .. } => Some(('h', flags, pos[0])),
                 _ => None,
             })
             .collect()
@@ -2036,6 +2096,10 @@ mod tests {
                 before,
                 before2,
             },
+            OwedAck::Height(h) => OwedAck::Height(HeightGrant {
+                arrival: other_at,
+                ..h
+            }),
             k => k,
         };
         let knock = OwedAck::Knock(super::super::state::PendingKnockback {
@@ -2114,6 +2178,55 @@ mod tests {
             vec![('k', launched, 12.0), ('s', launched, 12.0)],
             "knockback first: the speed ack carries the launch"
         );
+    }
+
+    /// A collision height change is one event of the same drain (`0x6ed6e0`), acked with the full
+    /// status (`0x6f077d` -> `0x7413f0`) in its wire place beside a knockback.
+    #[test]
+    fn a_collision_height_acks_in_wire_order_with_the_full_status() {
+        let height = OwedAck::Height(HeightGrant {
+            guid: 7,
+            counter: 4,
+            height: 3.25,
+            arrival: 0,
+        });
+        let launched = move_flags::FALLING | move_flags::FORWARD;
+        assert_eq!(
+            knock_frame(false, height),
+            vec![('h', MoveFlags::empty(), 10.0), ('k', launched, 12.0)]
+        );
+        assert_eq!(
+            knock_frame(true, height),
+            vec![('k', launched, 12.0), ('h', launched, 12.0)]
+        );
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player::default();
+        stream_self_movement(
+            &tx,
+            &mut player,
+            move_flags::FORWARD,
+            0.0,
+            ArcEdges::default(),
+            0.0,
+            &[height],
+            None,
+            None,
+            no_skip(),
+        );
+        let ack = rx
+            .try_iter()
+            .find_map(|c| match c {
+                ClientCommand::CollisionHeightAck {
+                    guid,
+                    counter,
+                    height,
+                    flags,
+                    ..
+                } => Some((guid, counter, height, flags)),
+                _ => None,
+            })
+            .expect("the height ack");
+        assert_eq!(ack, (7, 4, 3.25, move_flags::FORWARD));
     }
 
     /// The same with a can-fly grant: each ack carries the mode bits as of its own event, the

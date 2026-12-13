@@ -8,6 +8,8 @@ use crate::creature_anim::move_flags::MoveFlags;
 
 /// The second word's `FULL_SPEED_PITCHING`, under which the vertical keys pitch (`0x5fad24`).
 const FULL_SPEED_PITCHING: u16 = 0x10;
+/// The spline flag under which the time-skipped send still goes (`0x717da9`).
+const SPLINE_TIME_SKIP: u32 = 0x400;
 /// The block's internal hold (`+0x44` `0x200`), under which the executor drops movement events
 /// (`0x6ef927`).
 const BLOCK_HOLD: u32 = 0x200;
@@ -1191,6 +1193,11 @@ fn control_body(
             skipped: asked.skipped as f32 / 1000.0,
             held: player.settling,
             mover: player.foreign_mover.or(self_guid),
+            refused: {
+                let b = &player.driven.block;
+                b.spline.is_some_and(|s| s.flags & SPLINE_TIME_SKIP == 0)
+                    || b.flags & benilla_movement::flags::ON_TRANSPORT != 0
+            },
         };
         // Each launched knockback takes its place among the frame's acks in wire order
         // (`0x6ed84e` drains one event at a time).

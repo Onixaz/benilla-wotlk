@@ -308,6 +308,9 @@ pub(crate) struct Player {
     /// acks carry its pose, which is still the last body's across a hand-over.
     pub(super) held_modes: Vec<crate::net::MoveModeMessage>,
     pub(super) held_speeds: Vec<crate::net::SpeedChangeMessage>,
+    /// Collision-height grants (`SMSG_MOVE_SET_COLLISION_HGT`), held with the rest: each is set
+    /// and acked from the drain (`0x6f075f`, `0x6ed6e0`).
+    pub(super) held_heights: Vec<super::movement_net::HeightGrant>,
     /// Feet position in Bevy coords, converted to WoW coords only for the wire.
     pub(crate) pos: Vec3,
     /// Vertical velocity (yd/s, Bevy +Y up), zeroed while grounded.

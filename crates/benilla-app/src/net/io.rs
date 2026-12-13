@@ -2209,6 +2209,9 @@ pub(super) fn writer_loop(
                         pos,
                         orientation,
                         pitch,
+                        fall_time,
+                        jump,
+                        transport,
                     } => w.collision_height_ack(
                         guid,
                         counter,
@@ -2217,6 +2220,9 @@ pub(super) fn writer_loop(
                         flags2,
                         (pos, orientation),
                         pitch,
+                        fall_time,
+                        jump,
+                        transport,
                     ),
                     ClientCommand::KnockBackAck {
                         guid,

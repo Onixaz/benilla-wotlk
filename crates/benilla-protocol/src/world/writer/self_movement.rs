@@ -238,7 +238,9 @@ impl WorldWriter {
         )
     }
 
-    /// `CMSG_MOVE_SET_COLLISION_HGT_ACK`: the grant's counter, our pose and the height it set.
+    /// `CMSG_MOVE_SET_COLLISION_HGT_ACK`: the grant's counter, our live status as the drain writes
+    /// it (`0x7413f0`), the flags, pose, pitch, fall time, jump tail and transport, and the height.
+    #[allow(clippy::too_many_arguments)] // the height beside the live status
     pub fn collision_height_ack(
         &mut self,
         guid: u64,
@@ -248,10 +250,16 @@ impl WorldWriter {
         flags2: u16,
         pose: ([f32; 3], f32),
         pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
     ) -> Result<()> {
         let mut info = movement_info(pose.0, pose.1, flags);
         info.flags2 = flags2;
         info.pitch = pitch;
+        info.fall_time = fall_time;
+        info.jump = jump;
+        info.transport = transport;
         self.send(
             opcode::CMSG_MOVE_SET_COLLISION_HGT_ACK,
             &messages::collision_height_ack(guid, counter, &info, height),

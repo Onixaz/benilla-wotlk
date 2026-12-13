@@ -2370,6 +2370,9 @@ pub(crate) enum ClientCommand {
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
     },
     /// `CMSG_MOVE_KNOCK_BACK_ACK`, `launch` echoed as the jump tail. Sent on the frame the mover
     /// takes off, never on receipt: the reference applies then sends in one call, so the wire pose
