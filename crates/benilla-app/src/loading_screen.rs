@@ -837,22 +837,36 @@ fn follow_ship_leg(
 }
 
 /// The route over the sheet (`0x408e10`): the dots up to the load's progress, then the two dock
-/// markers on top. Rebuilt when the route changes; each frame only the lit count moves.
+/// markers on top. Rebuilt when the route changes; each frame only the lit count moves. It runs
+/// after Bevy's passes, so the dots take their flags, and a rebuilt route its layout, themselves.
 #[allow(clippy::type_complexity)]
 fn draw_ship_route(
     mut commands: Commands,
     screen: Res<LoadingScreen>,
     data: Option<Res<ShipRouteData>>,
-    ship_root: Query<Entity, With<LoadingShip>>,
-    mut dots: Query<(Entity, &ShipDot, &mut Visibility)>,
+    ship_root: Query<(Entity, &InheritedVisibility), With<LoadingShip>>,
+    mut dots: Query<
+        (Entity, &ShipDot, &mut Visibility, &mut InheritedVisibility),
+        Without<LoadingShip>,
+    >,
     mut built: Local<u32>,
 ) {
-    let Ok(root) = ship_root.single() else {
+    let Ok((root, root_flag)) = ship_root.single() else {
         return;
+    };
+    let lit = |route: &ShipRoute, dot: &ShipDot| {
+        let shown = dot
+            .0
+            .is_none_or(|i| i < lit_dots(route.dots.len(), screen.displayed));
+        if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
     };
     if *built != screen.ship_revision {
         *built = screen.ship_revision;
-        for (entity, _, _) in &dots {
+        for (entity, ..) in &dots {
             commands.entity(entity).despawn();
         }
         let (Some(route), Some(data)) = (screen.ship.as_ref(), data.as_ref()) else {
@@ -870,12 +884,15 @@ fn draw_ship_route(
         };
         commands.entity(root).with_children(|ship| {
             for (i, &at) in route.dots.iter().enumerate() {
+                let dot = ShipDot(Some(i));
+                let vis = lit(route, &dot);
                 ship.spawn(route_sprite(
-                    ShipDot(Some(i)),
+                    dot,
                     at,
                     DOT_HALF,
                     sheet,
                     quarter(0.0, 0.5),
+                    vis,
                 ));
             }
             ship.spawn(route_sprite(
@@ -884,6 +901,7 @@ fn draw_ship_route(
                 DOCK_HALF,
                 sheet,
                 quarter(0.5, 0.0),
+                Visibility::Inherited,
             ));
             ship.spawn(route_sprite(
                 ShipDot(None),
@@ -891,22 +909,19 @@ fn draw_ship_route(
                 DOCK_HALF,
                 sheet,
                 quarter(0.0, 0.0),
+                Visibility::Inherited,
             ));
         });
-        // The new sprites appear next frame, lit by then.
+        // The new sprites' flags and layout, at the sync point that lands them.
+        commands.entity(root).queue(crate::pass_now::settle_ui);
         return;
     }
     let Some(route) = screen.ship.as_ref() else {
         return;
     };
-    let lit = lit_dots(route.dots.len(), screen.displayed);
-    for (_, dot, mut vis) in &mut dots {
-        let shown = dot.0.is_none_or(|i| i < lit);
-        vis.set_if_neq(if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    for (_, dot, mut vis, mut flag) in &mut dots {
+        vis.set_if_neq(lit(route, dot));
+        flag.set_if_neq(crate::pass_now::inherited(&vis, Some(*root_flag)));
     }
 }
 
@@ -917,6 +932,7 @@ fn route_sprite(
     half: Vec2,
     sheet: &Handle<Image>,
     rect: Rect,
+    vis: Visibility,
 ) -> impl Bundle {
     (
         dot,
@@ -934,7 +950,7 @@ fn route_sprite(
             rect: Some(rect),
             ..default()
         },
-        Visibility::Hidden,
+        vis,
     )
 }
 
@@ -958,25 +974,9 @@ fn drive_loading_screen(
     screens: Option<Res<LoadingScreenCatalogRes>>,
     mut assets: Option<ResMut<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
-    // The root, then the plain and ship containers.
-    mut covers: (
-        Query<&mut Visibility, (With<LoadingRoot>, Without<LoadingBackdrop>)>,
-        Query<&mut Visibility, (With<LoadingPlain>, Without<LoadingShip>, NotCoverPart)>,
-        Query<&mut Visibility, (With<LoadingShip>, Without<LoadingPlain>, NotCoverPart)>,
-    ),
-    mut backdrop: Query<(&mut ImageNode, &mut Visibility), With<LoadingBackdrop>>,
-    mut nodes: ParamSet<(
-        Query<&mut Node, With<LoadingArea>>,
-        Query<&mut Node, With<LoadingBarFill>>,
-    )>,
-    mut bar_vis: Query<
-        &mut Visibility,
-        (
-            Or<(With<LoadingBarFill>, With<LoadingBarBorder>)>,
-            Without<LoadingRoot>,
-            Without<LoadingBackdrop>,
-        ),
-    >,
+    // The cover's parts, then what Bevy's passes derive from them.
+    mut cover: ParamSet<(CoverParts, CoverDerived)>,
+    roots: Query<Entity, With<LoadingRoot>>,
     player: Option<Res<crate::player::Player>>,
     // Real time: a load's long frames count in full, whatever the paced clock does.
     time: Res<Time<Real>>,
@@ -1159,6 +1159,119 @@ fn drive_loading_screen(
         }
     }
 
+    let moved = {
+        let (mut covers, mut backdrop, mut nodes, mut bar_vis) = cover.p0();
+        paint_cover(
+            &mut screen,
+            &window,
+            (maps.as_deref(), screens.as_deref()),
+            &mut assets,
+            &mut images,
+            progress,
+            (&mut covers, &mut backdrop, &mut nodes, &mut bar_vis),
+        )
+    };
+    // The render runs after Bevy's passes: the cover takes this paint's flags and layout itself,
+    // drawn in its layer (z 9.0, `0x40aa83`) this frame.
+    if let Ok(root) = roots.single() {
+        let (mut flags, mut ui) = cover.p1();
+        crate::pass_now::inherit_subtree(&mut flags, root, None);
+        if !moved.is_empty() {
+            ui.lay_out(root, &moved, &[]);
+        }
+    }
+}
+
+/// The cover's parts the drive writes: the root, then the plain and ship containers; the
+/// backdrop; the art's area and the bar's fill; the bar's parts.
+type CoverParts = (
+    (
+        Query<
+            'static,
+            'static,
+            &'static mut Visibility,
+            (With<LoadingRoot>, Without<LoadingBackdrop>),
+        >,
+        Query<
+            'static,
+            'static,
+            &'static mut Visibility,
+            (With<LoadingPlain>, Without<LoadingShip>, NotCoverPart),
+        >,
+        Query<
+            'static,
+            'static,
+            &'static mut Visibility,
+            (With<LoadingShip>, Without<LoadingPlain>, NotCoverPart),
+        >,
+    ),
+    Query<
+        'static,
+        'static,
+        (&'static mut ImageNode, &'static mut Visibility),
+        With<LoadingBackdrop>,
+    >,
+    ParamSet<
+        'static,
+        'static,
+        (
+            Query<'static, 'static, (Entity, &'static mut Node), With<LoadingArea>>,
+            Query<'static, 'static, (Entity, &'static mut Node), With<LoadingBarFill>>,
+        ),
+    >,
+    Query<
+        'static,
+        'static,
+        &'static mut Visibility,
+        (
+            Or<(With<LoadingBarFill>, With<LoadingBarBorder>)>,
+            Without<LoadingRoot>,
+            Without<LoadingBackdrop>,
+        ),
+    >,
+);
+
+/// What Bevy's visibility propagation and UI layout derive from the cover's parts.
+type CoverDerived = (
+    Query<'static, 'static, crate::pass_now::ShowNode>,
+    crate::pass_now::UiNow<'static, 'static>,
+);
+
+/// The cover's paint: its flags, art and bar; returns the nodes whose style moved.
+#[allow(clippy::type_complexity)] // the drive's own queries, lent
+fn paint_cover(
+    screen: &mut LoadingScreen,
+    window: &Query<&Window, With<bevy::window::PrimaryWindow>>,
+    (maps, screens): (Option<&MapCatalogRes>, Option<&LoadingScreenCatalogRes>),
+    assets: &mut Option<ResMut<WorldAssets>>,
+    images: &mut Assets<Image>,
+    progress: &WorldLoadProgress,
+    (covers, backdrop, nodes, bar_vis): (
+        &mut (
+            Query<&mut Visibility, (With<LoadingRoot>, Without<LoadingBackdrop>)>,
+            Query<&mut Visibility, (With<LoadingPlain>, Without<LoadingShip>, NotCoverPart)>,
+            Query<&mut Visibility, (With<LoadingShip>, Without<LoadingPlain>, NotCoverPart)>,
+        ),
+        &mut Query<(&mut ImageNode, &mut Visibility), With<LoadingBackdrop>>,
+        &mut ParamSet<
+            '_,
+            '_,
+            (
+                Query<'static, 'static, (Entity, &'static mut Node), With<LoadingArea>>,
+                Query<'static, 'static, (Entity, &'static mut Node), With<LoadingBarFill>>,
+            ),
+        >,
+        &mut Query<
+            &mut Visibility,
+            (
+                Or<(With<LoadingBarFill>, With<LoadingBarBorder>)>,
+                Without<LoadingRoot>,
+                Without<LoadingBackdrop>,
+            ),
+        >,
+    ),
+) -> Vec<Entity> {
+    let mut moved = Vec::new();
     // --- Visibility: under blackout only the root's black shows. ---
     if let Ok(mut vis) = covers.0.single_mut() {
         let want = if screen.active {
@@ -1180,7 +1293,7 @@ fn drive_loading_screen(
             *vis = content_vis;
         }
     }
-    for mut vis in &mut bar_vis {
+    for mut vis in bar_vis.iter_mut() {
         if *vis != content_vis {
             *vis = content_vis;
         }
@@ -1199,7 +1312,7 @@ fn drive_loading_screen(
         vis.set_if_neq(ship_vis);
     }
     if !screen.active || screen.blackout {
-        return;
+        return moved;
     }
 
     // --- Backdrop art, the reference's gate: the map id is read once per screen to resolve the
@@ -1233,7 +1346,7 @@ fn drive_loading_screen(
             let handle = candidates.into_iter().find_map(|(path, is_wide)| {
                 let handle = match screen.art_cache.get(&path) {
                     Some(h) => Some(h.clone()),
-                    None => assets.sprite_texture(&path, &mut images).inspect(|h| {
+                    None => assets.sprite_texture(&path, images).inspect(|h| {
                         screen.art_cache.insert(path.clone(), h.clone());
                     }),
                 }?;
@@ -1241,13 +1354,14 @@ fn drive_loading_screen(
                 Some(handle)
             });
             // Each load starts at 4:3 (`0x409f5c` clears the wide flag before the pick).
-            if let Ok(mut node) = nodes.p0().single_mut() {
+            if let Ok((area, mut node)) = nodes.p0().single_mut() {
                 let aspect = if selected_wide {
                     WIDE_BACKDROP_ASPECT
                 } else {
                     BACKDROP_ASPECT
                 };
                 fit_area(&mut node, aspect);
+                moved.push(area);
             }
             match (handle, backdrop.single_mut()) {
                 (Some(handle), Ok((mut img, _))) => {
@@ -1272,9 +1386,14 @@ fn drive_loading_screen(
         screen.displayed = screen.displayed.max(progress.fraction());
     }
     let frac = screen.displayed;
-    if let Ok(mut node) = nodes.p1().single_mut() {
-        node.width = Val::Percent(frac * FILL_MAX_WIDTH * 100.0);
+    if let Ok((fill, mut node)) = nodes.p1().single_mut() {
+        let width = Val::Percent(frac * FILL_MAX_WIDTH * 100.0);
+        if node.width != width {
+            node.width = width;
+            moved.push(fill);
+        }
     }
+    moved
 }
 
 #[cfg(test)]

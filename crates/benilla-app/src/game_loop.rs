@@ -161,10 +161,10 @@ pub(crate) enum StreamStep {
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
 /// world update and the world render under every other frame, whose strata build after it; then
 /// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`).
-/// Deviation: Bevy runs its camera, animation, UI, propagation and visibility passes once per
-/// frame, ahead of the render, whose world half reads them, so what a later step writes into their
-/// inputs (a booth's camera, the loading cover's nodes) draws the next frame; the schedule test
-/// lists each such writer.
+/// Bevy runs its camera, animation, UI, propagation and visibility passes once per frame, ahead of
+/// the render, whose world half reads them; a later step that writes their inputs (a booth's
+/// camera, the loading cover's nodes) sets what they derive for its own entities (`pass_now`), so
+/// each strata's writes draw in its paint as 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at the render's head, so it

@@ -1190,8 +1190,11 @@ pub(crate) fn drive_nameplates(
                     rotation: facing,
                     scale: Vec3::splat(scale),
                 };
+                // The plate draws in this paint's world render (`0x4f8ea0` at `0x4fb03d`), after
+                // Bevy's passes: it takes its pose, bound and place in the view as it lands.
                 let plate = commands
                     .spawn((Mesh3d(mesh), MeshMaterial3d(material), place, NamePlate))
+                    .queue(crate::pass_now::settle)
                     .id();
                 plates.live.insert(
                     entity,

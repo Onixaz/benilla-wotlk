@@ -57,12 +57,16 @@ impl LiquidLoopState {
 }
 
 /// The per-frame driver: fades every frame, the query on its cadence.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn drive_liquid_loop(
     mut state: ResMut<LiquidLoopState>,
     tables: Option<Res<LiquidTables>>,
     world: benilla_world::world_point::WorldPoint,
     player: Query<&Transform, With<Embodied>>,
-    mut emitters: Query<&mut Transform, Without<Embodied>>,
+    mut emitters: Query<
+        (&mut Transform, &mut GlobalTransform),
+        (Without<Embodied>, Without<ChildOf>),
+    >,
     time: Res<Time>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -144,8 +148,10 @@ fn drive_liquid_loop(
             let d2: f32 = (0..3).map(|i| (l.at[i] - at[i]).powi(2)).sum();
             if d2 < MOVE_RADIUS * MOVE_RADIUS {
                 l.at = at;
-                if let Ok(mut tf) = emitters.get_mut(l.emitter) {
+                if let Ok((mut tf, mut global)) = emitters.get_mut(l.emitter) {
                     tf.translation = wow_to_bevy(at);
+                    // A root: its propagated pose, which Bevy's pass ran ahead of this.
+                    *global = crate::pass_now::propagated(None, &tf);
                 }
                 return;
             }
@@ -164,7 +170,11 @@ fn drive_liquid_loop(
 /// A new loop at `at`, started silent by the next frame's fade.
 fn spawn_loop(kit: u32, at: [f32; 3], commands: &mut Commands) -> Loop {
     let emitter = commands
-        .spawn(Transform::from_translation(wow_to_bevy(at)))
+        .spawn((
+            Transform::from_translation(wow_to_bevy(at)),
+            // Spawned after Bevy's transform pass: a root's pose is its own.
+            GlobalTransform::from_translation(wow_to_bevy(at)),
+        ))
         .id();
     Loop {
         emitter,

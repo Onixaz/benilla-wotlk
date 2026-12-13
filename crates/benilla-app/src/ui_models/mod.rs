@@ -749,6 +749,23 @@ fn sync_tiles(world: &mut World) {
         }
         Err(e) => warn!("model tiles: the pass did not run: {e}"),
     }
+    // The panes draw in this paint (`0x4a8720`), after Bevy's passes: the built tiles, drawing or
+    // parked, take their pose and flags here, and the live tile cameras their lens, target and
+    // seen set.
+    let trees: Vec<Entity> = world
+        .non_send_resource::<TileState>()
+        .tiles
+        .values()
+        .filter(|t| t.built)
+        .map(|t| t.root)
+        .collect();
+    let views: Vec<Entity> = world
+        .query_filtered::<(Entity, &Camera), Or<(With<TileCamera>, With<TilePerspectiveCamera>)>>()
+        .iter(world)
+        .filter(|(_, c)| c.is_active)
+        .map(|(e, _)| e)
+        .collect();
+    crate::pass_now::settle_scene_in(world, &trees, &views);
 }
 
 /// What [`keep_tiles`] hands [`place_tiles`]: the panes that draw, each with its request.

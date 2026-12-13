@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::booth::{spawn_booth_model, BoothInstance, BoothMotion, BoothPart, BoothTwins};
 use super::framing::{body_frame, frame, head_anchor, PortraitAnchors};
-use super::{aim, test_mode, BoothCam, BoothLight, Booths, PaperDollBooth, PAPERDOLL_SLOT, SLOTS};
+use super::{aim, test_mode, BoothCams, BoothLight, Booths, PaperDollBooth, PAPERDOLL_SLOT, SLOTS};
 use benilla_assets::m2_url;
 
 /// When `WOW_PORTRAIT_TEST` is set, bake the named model into every slot once it loads.
@@ -21,7 +21,7 @@ pub(super) fn sync_test_portraits(
     mut test_handle: Local<Option<Handle<M2Model>>>,
     mut test_done: Local<bool>,
     mut env_cache: Local<Option<bool>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut forms: ResMut<benilla_world::model_forms::ModelForms>,
@@ -64,7 +64,7 @@ fn bake_test(
     mats: &mut benilla_world::model_render::M2BatchMaterials,
     booth_light: &BoothLight,
     test_handle: &mut Option<Handle<M2Model>>,
-    cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    cams: &mut BoothCams,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
 ) -> bool {
     let handle = test_handle

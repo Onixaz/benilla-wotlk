@@ -154,8 +154,8 @@ fn spawn_dummy(commands: &mut Commands, view: &WaterFxView, cx: f32, cy: f32, su
             display_id: None,
             scale: 1.0,
         },
-        // Set here, not by `entities::publish_world_units`, which runs before this
-        // `WorldStage::Present` spawn and would cost the rig its first frame of foam.
+        // Set at the spawn, so the rig's first frame has its foam whatever the order against
+        // `entities::publish_world_units`.
         benilla_world::world_unit::WorldUnit {
             wades: true,
             character_light: true,

@@ -405,13 +405,13 @@ pub(crate) struct CapturePlugin;
 /// The capture's per-frame systems, each in its loop slot; the slot census reads them through
 /// this, with no scenario armed.
 pub(crate) fn capture_systems(app: &mut App) {
-    // The `waterfx` dummy moves before the foam emitter reads its motion.
+    // The `waterfx` dummy, a stand-in for the server's unit: spawned and moved where the poll's
+    // movement packets land, ahead of the world update and the foam that reads its motion.
     app.add_systems(
-        PostUpdate,
+        Update,
         (waterfx::spawn, waterfx::drive)
             .chain()
-            .before(benilla_world::water_fx::WaterFoamSet)
-            .in_set(benilla_world::schedule::WorldStage::Present),
+            .in_set(crate::game_loop::GameLoop::Net),
     );
     // The `fxview` driver creates the subject's display-cache entry, so it runs before the
     // frame's display build.
@@ -682,7 +682,8 @@ fn pin_scene(
     fx_state: Option<Res<FxViewState>>,
     mut player: ResMut<crate::player::Player>,
     roots: Query<&Transform, Without<WorldCamera>>,
-    mut cam: Query<&mut Transform, With<WorldCamera>>,
+    mut cam: Query<(Entity, &mut Transform), With<WorldCamera>>,
+    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
 ) {
     perf.visible = false;
     // A glue screen has no world, clock or camera to pin.
@@ -704,9 +705,8 @@ fn pin_scene(
         player.detached = false;
         // Off to the side: straight down degenerates `looking_at` with Y up.
         let eye = wow_to_bevy([p[0] - 25.0, p[1] - 25.0, p[2] + 40.0]);
-        for mut t in &mut cam {
-            *t = Transform::from_translation(eye).looking_at(wow_to_bevy(p), Vec3::Y);
-        }
+        let pinned = Transform::from_translation(eye).looking_at(wow_to_bevy(p), Vec3::Y);
+        pin_camera(&mut cam, &mut views, pinned);
         return;
     }
 
@@ -726,8 +726,22 @@ fn pin_scene(
         }
         _ => (wow_to_bevy(scenario.eye), wow_to_bevy(scenario.look)),
     };
-    for mut t in &mut cam {
-        *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+    let pinned = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+    pin_camera(&mut cam, &mut views, pinned);
+}
+
+/// Pins the world camera: the render draws after Bevy's passes, so a moved pin takes its pose,
+/// frustum and visible set here, drawn in this paint (`0x4a8720`).
+fn pin_camera(
+    cam: &mut Query<(Entity, &mut Transform), With<WorldCamera>>,
+    views: &mut crate::pass_now::ViewNow<With<WorldCamera>>,
+    pinned: Transform,
+) {
+    for (entity, mut t) in cam.iter_mut() {
+        if *t != pinned {
+            *t = pinned;
+            views.refresh(entity, Some(&pinned), None);
+        }
     }
 }
 

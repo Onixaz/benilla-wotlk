@@ -16,9 +16,10 @@ use benilla_assets::materials::WowModelMaterial;
 use super::light::BoothLight;
 use super::{
     aim, body_frame, booth_anchors, new_target_image, spawn_booth_effects, spawn_booth_model,
-    wake_booth, Booth, BoothBillboardSpec, BoothCam, BoothEffects, BoothInstance, BoothMotion,
-    BoothPart, BoothRider, BoothTwins, Booths, PortraitImages, PortraitSource, PreviewBillboard,
-    PreviewEffects, PreviewPart, PreviewRider, BOOTH_SETTLE_FRAMES, DRESSUP_LAYER, PAPERDOLL_SIZE,
+    wake_booth, Booth, BoothBillboardSpec, BoothCam, BoothCams, BoothEffects, BoothInstance,
+    BoothMotion, BoothPart, BoothRider, BoothTwins, Booths, PortraitImages, PortraitSource,
+    PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider, BOOTH_SETTLE_FRAMES,
+    DRESSUP_LAYER, PAPERDOLL_SIZE,
 };
 
 /// The dressing-room booth's key in [`PortraitImages`] and [`Booths`].
@@ -153,7 +154,7 @@ pub(super) fn sync_dressup_booth(
     mut materials: ResMut<Assets<WowModelMaterial>>,
     creatures: Option<Res<Creatures>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut env_cache: Local<Option<bool>>,
     mut last: Local<Option<(u64, f32)>>,

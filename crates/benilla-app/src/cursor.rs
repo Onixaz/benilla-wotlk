@@ -537,13 +537,19 @@ mod other {
 
     /// Keep the in-frame cursor at the pointer, 32 physical px square with its tip at the top-left
     /// as the OS cursor's hotspot `(0, 0)`, and shown only with `gxCursor` off, the pointer over
-    /// the window and the OS cursor not hidden by mouselook.
+    /// the window and the OS cursor not hidden by mouselook. It runs after Bevy's UI layout, so a
+    /// moved cursor lays its own root out, drawn in this paint (`0x4a8720`).
+    #[allow(clippy::type_complexity)] // one Bevy system's full input set
     pub(super) fn place_software_cursor(
         video: Res<crate::video::VideoConfig>,
         window: Option<Single<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>>,
-        mut sprite: Query<&mut Node, With<SoftwareCursor>>,
+        mut ui: ParamSet<(
+            Query<(Entity, &mut Node), With<SoftwareCursor>>,
+            crate::pass_now::UiNow,
+        )>,
     ) {
-        let Ok(mut node) = sprite.single_mut() else {
+        let mut sprite = ui.p0();
+        let Ok((entity, mut node)) = sprite.single_mut() else {
             return;
         };
         let at = window.as_ref().and_then(|w| {
@@ -556,6 +562,7 @@ mod other {
         let Some((p, scale)) = at else {
             if node.display != Display::None {
                 node.display = Display::None;
+                ui.p1().lay_out(entity, &[entity], &[]);
             }
             return;
         };
@@ -571,6 +578,7 @@ mod other {
             node.top = top;
             node.width = side;
             node.height = side;
+            ui.p1().lay_out(entity, &[entity], &[]);
         }
     }
 

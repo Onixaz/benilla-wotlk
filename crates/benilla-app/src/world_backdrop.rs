@@ -206,6 +206,7 @@ fn retarget_world_camera(
     windows: Query<&Window, With<PrimaryWindow>>,
     added: Query<(), Added<WorldCamera>>,
     mut cameras: Query<(Entity, &mut RenderTarget), With<WorldCamera>>,
+    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
 ) {
     let (px, window_factor) = windows.single().map_or((UVec2::ONE, 1.0), |w| {
         (window_physical_size(w), w.resolution.scale_factor())
@@ -226,6 +227,13 @@ fn retarget_world_camera(
             scale_factor,
         });
         commands.entity(entity).insert(bias.clone());
+        // The world draws in this paint (`0x4a8720`), after Bevy's camera pass: the view takes
+        // its new target's size, lens and visible set here.
+        let info = bevy::camera::RenderTargetInfo {
+            physical_size: backdrop.size,
+            scale_factor,
+        };
+        views.refresh(entity, None, Some(info));
     }
 }
 
