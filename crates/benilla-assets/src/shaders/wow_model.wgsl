@@ -699,7 +699,11 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         discard;
     }
 #endif
-    let faded_alpha = select(base_color.a * obj_fade, base_color.a, alpha_has_fade);
+    // A single-stage opaque fade twin (bit 15) has its stage-0 op 0 combiner folded away
+    // (`0x836980`): ignore tex0.a so it fades at `obj_fade` alone (`0x821a20`).
+    let opaque_fade = (u32(m.clutter_fade.z) & 32768u) != 0u;
+    let src_alpha = select(base_color.a, 1.0, opaque_fade && !combined);
+    let faded_alpha = select(src_alpha * obj_fade, base_color.a, alpha_has_fade);
     var base = base_color;
     if (m.alpha_params.x >= 0.0) {
         if (base.a < m.alpha_params.x) {
