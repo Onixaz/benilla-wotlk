@@ -488,18 +488,83 @@ fn ignore_flags(flags: u32) -> u32 {
 /// One group's face query (`0x7cb7b0`): the faces in `local` not of a kind `ignore` names, in the
 /// order the BSP walk meets them.
 fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
-    let mut q = Query {
-        group,
-        local,
-        ignore: (ignore | u32::from(FACE_MET)) as u16,
-        flags: group.face_flags.clone(),
-        tested: 0,
-        hits: Vec::new(),
-    };
-    if !group.nodes.is_empty() {
-        q.walk(0, local, &group.bounds);
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.fit(group.face_flags.len());
+        let mut q = Query {
+            group,
+            local,
+            ignore: (ignore | u32::from(FACE_MET)) as u16,
+            scratch,
+            tested: 0,
+            hits: Vec::new(),
+        };
+        if !group.nodes.is_empty() {
+            q.walk(0, local, &group.bounds);
+        }
+        q.scratch.clear_met();
+        q.hits
+    })
+}
+
+/// A face query's reused marks, the faces met and the digest's vertices, each listed for clearing.
+#[derive(Default)]
+struct Scratch {
+    met: Vec<u64>,
+    met_faces: Vec<u16>,
+    seen: Vec<u64>,
+    seen_vertices: Vec<u16>,
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
+}
+
+impl Scratch {
+    /// Room for `faces` faces' marks and any `u16` vertex index.
+    fn fit(&mut self, faces: usize) {
+        let words = faces.div_ceil(64);
+        if self.met.len() < words {
+            self.met.resize(words, 0);
+        }
+        if self.seen.is_empty() {
+            self.seen.resize(0x10000 / 64, 0);
+        }
     }
-    q.hits
+
+    fn met(&self, face: usize) -> bool {
+        self.met[face >> 6] >> (face & 63) & 1 != 0
+    }
+
+    fn meet(&mut self, face: u16) {
+        self.met[usize::from(face) >> 6] |= 1 << (face & 63);
+        self.met_faces.push(face);
+    }
+
+    fn clear_met(&mut self) {
+        for &f in &self.met_faces {
+            self.met[usize::from(f) >> 6] = 0;
+        }
+        self.met_faces.clear();
+    }
+
+    fn has_seen(&self, v: u16) -> bool {
+        self.seen[usize::from(v) >> 6] >> (v & 63) & 1 != 0
+    }
+
+    /// Marks vertex `v` seen, listing it the first time.
+    fn see(&mut self, v: u16) {
+        if !self.has_seen(v) {
+            self.seen[usize::from(v) >> 6] |= 1 << (v & 63);
+            self.seen_vertices.push(v);
+        }
+    }
+
+    fn clear_seen(&mut self) {
+        for &v in &self.seen_vertices {
+            self.seen[usize::from(v) >> 6] = 0;
+        }
+        self.seen_vertices.clear();
+    }
 }
 
 /// A group face query's state (`0x7cb7b0`'s locals and the lists at `0xd25bf8`, `0xd29bf8`).
@@ -509,8 +574,8 @@ struct Query<'a> {
     local: &'a Bounds,
     /// The skipped flags with [`FACE_MET`].
     ignore: u16,
-    /// The faces' MOPY flags, [`FACE_MET`] set on each face tested.
-    flags: Vec<u8>,
+    /// The faces tested, which count as [`FACE_MET`] on top of their MOPY flags.
+    scratch: &'a mut Scratch,
     tested: usize,
     hits: Vec<u16>,
 }
@@ -578,41 +643,48 @@ impl Query<'_> {
     /// is small enough for one, else face by face (`0x7c9b10`).
     fn leaf(&mut self, n: &BspNode) {
         let start = n.start as usize;
-        let faces: Vec<u16> = self
-            .group
+        let group = self.group;
+        let faces = group
             .refs
             .get(start..start + usize::from(n.count))
-            .map(<[u16]>::to_vec)
-            .unwrap_or_default();
-        if self.digest_fits(&faces) {
-            self.digest(&faces);
+            .unwrap_or(&[]);
+        if self.digest_fits(faces) {
+            self.digest(faces);
         } else {
-            for &face in &faces {
+            for &face in faces {
                 self.one_face(face);
             }
         }
     }
 
     /// Whether the node's digest builds (`0x79ae80`): at most 300 faces and 450 distinct vertices.
-    fn digest_fits(&self, faces: &[u16]) -> bool {
+    fn digest_fits(&mut self, faces: &[u16]) -> bool {
         if faces.len() > DIGEST_FACES {
             return false;
         }
-        let mut seen: Vec<u16> = Vec::new();
-        for &face in faces {
-            for j in 0..3 {
-                let Some(&v) = self.group.indices.get(3 * usize::from(face) + j) else {
-                    return false;
-                };
-                if !seen.contains(&v) {
-                    if seen.len() >= DIGEST_VERTICES {
-                        return false;
+        let fits = 'walk: {
+            for &face in faces {
+                for j in 0..3 {
+                    let Some(&v) = self.group.indices.get(3 * usize::from(face) + j) else {
+                        break 'walk false;
+                    };
+                    if self.scratch.seen_vertices.len() >= DIGEST_VERTICES
+                        && !self.scratch.has_seen(v)
+                    {
+                        break 'walk false;
                     }
-                    seen.push(v);
+                    self.scratch.see(v);
                 }
             }
-        }
-        true
+            true
+        };
+        self.scratch.clear_seen();
+        fits
+    }
+
+    /// Whether face `i` is of a skipped kind or met already.
+    fn skipped(&self, i: usize) -> bool {
+        (self.ignore as u8) & self.group.face_flags[i] != 0 || self.scratch.met(i)
     }
 
     fn vertex(&self, face: u16, j: usize) -> Vec3 {
@@ -626,7 +698,7 @@ impl Query<'_> {
             return false;
         }
         self.tested += 1;
-        self.flags[usize::from(face)] |= FACE_MET;
+        self.scratch.meet(face);
         true
     }
 
@@ -662,7 +734,7 @@ impl Query<'_> {
             if self.ignore & u16::from(original) != 0 {
                 continue;
             }
-            if (self.ignore as u8) & self.flags[i] != 0 {
+            if self.skipped(i) {
                 continue;
             }
             if !self.take(face) {
@@ -681,7 +753,7 @@ impl Query<'_> {
     /// the box (`0x7c7a00`).
     fn one_face(&mut self, face: u16) {
         let i = usize::from(face);
-        if (self.ignore as u8) & self.flags[i] != 0 {
+        if self.skipped(i) {
             return;
         }
         if !self.take(face) {

@@ -242,12 +242,29 @@ fn unit_rows(m: &Matrix) -> [[f32; 3]; 3] {
 /// lie outside one face skipped, its normal turned by the unit rows and its plane through its
 /// first vertex.
 pub fn model_facets(model: &Model, query: &Bounds, m: &Matrix, facets: &mut Vec<Facet>) {
-    let world: Vec<Vec3> = model
-        .vertices
-        .iter()
-        .map(|&v| matrix::transform(v, m))
-        .collect();
-    let codes: Vec<u32> = world.iter().map(|&v| outcode(query, v)).collect();
+    MODEL_SCRATCH.with_borrow_mut(|(world, codes)| {
+        world.clear();
+        world.extend(model.vertices.iter().map(|&v| matrix::transform(v, m)));
+        codes.clear();
+        codes.extend(world.iter().map(|&v| outcode(query, v)));
+        push_model_facets(model, world, codes, m, facets);
+    });
+}
+
+thread_local! {
+    /// [`model_facets`]' vertices through the matrix and their outcodes, reused across doodads.
+    static MODEL_SCRATCH: std::cell::RefCell<(Vec<Vec3>, Vec<u32>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// [`model_facets`]' triangles over the transformed `world` vertices and their `codes`.
+fn push_model_facets(
+    model: &Model,
+    world: &[Vec3],
+    codes: &[u32],
+    m: &Matrix,
+    facets: &mut Vec<Facet>,
+) {
     let r = unit_rows(m);
     let w = |i: usize, j: usize| f64::from(r[i][j]);
     for (n, t) in model.normals.iter().zip(model.indices.as_chunks::<3>().0) {
