@@ -688,6 +688,11 @@ pub(crate) struct Nameplates {
 }
 
 impl Nameplates {
+    /// The plate floating over `unit`, if it shows one.
+    pub(crate) fn plate_of(&self, unit: Entity) -> Option<Entity> {
+        self.live.get(&unit).map(|l| l.plate)
+    }
+
     /// Whether `unit` shows an overhead name (the reference's `[unit+0xb0]` name object is live,
     /// `0x7e5150`); the questgiver marker's raised (anim 190) bob keys on it (`0x715560`).
     pub(crate) fn shows(&self, unit: Entity) -> bool {

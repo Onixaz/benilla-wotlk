@@ -117,7 +117,8 @@ pub(crate) use probes::{
     JitterMeterPlugin, LiftCensusPlugin, LiveFpsPlugin, NodeProbePlugin, ParticleCensusPlugin,
     ProbeChatPlugin, ProbeClock, ProbeDragPlugin, ProbeExitPlugin, ProbeFocusPlugin,
     ProbeGlueLuaPlugin, ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin,
-    RevealAuditPlugin, SchedCensusPlugin, StallPlugin, TrailCensusPlugin, UnitVisualsPlugin,
+    RevealAuditPlugin, SameFramePlugin, SchedCensusPlugin, StallPlugin, TrailCensusPlugin,
+    UnitVisualsPlugin,
 };
 pub(crate) use realm_walk::RealmWalkPlugin;
 use scenarios::GlueScreen;

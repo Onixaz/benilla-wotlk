@@ -567,6 +567,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::depth_probe::", "Render/Read"),
     ("benilla_app::capture::live_shot::", "Render/Read"),
     ("benilla_app::capture::phase_probe::", "Render/Read"),
+    ("benilla_app::capture::probes::same_frame::", "Render/Read"),
     ("benilla_app::capture::pick_probe::", "Render/Read"),
     (
         "benilla_app::capture::probes::dress_census::",
@@ -1822,6 +1823,220 @@ fn the_render_runs_in_its_sub_order() {
         .collect();
     assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
 }
+
+/// One schedule's systems with their slot and their declared access, read off the graph before it
+/// builds, and whether it is exclusive (`&mut World`, no declared access).
+fn slotted_access(
+    app: &mut App,
+    label: impl ScheduleLabel,
+) -> Vec<(String, Option<&'static str>, bevy::ecs::query::Access, bool)> {
+    app.world_mut()
+        .schedule_scope(label.intern(), |world, schedule| {
+            schedule.graph_mut().systems.initialize(world);
+            let graph = schedule.graph();
+            let slot_of_set: HashMap<NodeId, &'static str> = slots()
+                .into_iter()
+                .filter_map(|(name, set)| {
+                    graph
+                        .system_sets
+                        .get_key(set)
+                        .map(|k| (NodeId::Set(k), name))
+                })
+                .collect();
+            let hierarchy = graph.hierarchy().graph();
+            graph
+                .systems
+                .iter()
+                .map(|(key, system, _)| {
+                    let mut slot = None;
+                    let (mut stack, mut seen) = (vec![NodeId::System(key)], BTreeSet::new());
+                    while let Some(n) = stack.pop() {
+                        if !seen.insert(n) {
+                            continue;
+                        }
+                        if let Some(s) = slot_of_set.get(&n) {
+                            slot = Some(*s);
+                        }
+                        stack.extend(hierarchy.neighbors_directed(n, Direction::Incoming));
+                    }
+                    let access = graph
+                        .systems
+                        .get(key)
+                        .map(|s| s.access.combined_access().clone())
+                        .unwrap_or_default();
+                    (
+                        system.name().to_string(),
+                        slot,
+                        access,
+                        system.is_exclusive(),
+                    )
+                })
+                .collect()
+        })
+}
+
+/// The render's systems that read what the world update or the scene writes, as `Update` runs them
+/// ahead of `PostUpdate`: each reads that value a frame old. 12340's paint runs the world update
+/// (`0x4fa5f0`) whole before the world render (`0x4f8ea0` at `0x4fb03d`), in the same frame.
+fn render_readers_of_the_world_update(app: &mut App) -> Vec<String> {
+    use bevy::ecs::query::ComponentAccessKind;
+    let post = slotted_access(app, PostUpdate);
+    let update = slotted_access(app, Update);
+    // What the world update's engine half writes: its steps, Bevy's propagation and animation.
+    let mut written: BTreeSet<bevy::ecs::component::ComponentId> = BTreeSet::new();
+    let mut writes_all = false;
+    for (name, slot, access, _) in &post {
+        let writer = matches!(slot, Some("Post/WorldUpdate" | "Post/Scene"))
+            || name.starts_with("bevy_transform::")
+            || name.starts_with("bevy_animation::");
+        if !writer {
+            continue;
+        }
+        match access.try_iter_component_access() {
+            Ok(kinds) => written.extend(kinds.filter_map(|k| match k {
+                ComponentAccessKind::Exclusive(id) => Some(id),
+                _ => None,
+            })),
+            Err(_) => writes_all = true,
+        }
+        written.extend(access.resource_writes());
+    }
+    let mut readers: Vec<String> = update
+        .into_iter()
+        .filter(|(_, slot, _, _)| {
+            slot.is_some_and(|s| s.starts_with("Render/") || s == "Paint/Present")
+        })
+        // An exclusive system lends the `World` to what it runs, which reads any of it.
+        .filter(|(_, _, access, exclusive)| {
+            writes_all
+                || *exclusive
+                || access.has_read_all_components()
+                || access.has_read_all_resources()
+                || written
+                    .iter()
+                    .any(|id| access.has_component_read(*id) || access.has_resource_read(*id))
+        })
+        .map(|(name, ..)| name)
+        .collect();
+    readers.sort();
+    readers.dedup();
+    readers
+}
+
+/// The render reads this frame's world update (#1786): no render system runs in `Update`, ahead of
+/// the world update's engine half in `PostUpdate`, reading what it writes. The known readers are
+/// today's, before the render moves behind the scene.
+#[test]
+fn no_render_system_reads_the_world_update_a_frame_old() {
+    let mut app = census_client();
+    let readers = render_readers_of_the_world_update(&mut app);
+    if !readers.iter().any(|n| n.contains("::")) && !readers.is_empty() {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let known: BTreeSet<&str> = RENDER_READERS_A_FRAME_OLD.iter().copied().collect();
+    let found: BTreeSet<&str> = readers.iter().map(String::as_str).collect();
+    let new: Vec<_> = found.difference(&known).collect();
+    let gone: Vec<_> = known.difference(&found).collect();
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "render readers of the world update a frame old: new {new:#?}, gone {gone:#?}"
+    );
+}
+
+/// The `Update` render systems that read a value the world update writes in `PostUpdate`, the
+/// frame before (#1786).
+const RENDER_READERS_A_FRAME_OLD: &[&str] = &[
+    "benilla_app::area::feed_zone_events",
+    "benilla_app::camera_shake::fire_kit_shakes",
+    "benilla_app::camera_shake::fire_shakes",
+    "benilla_app::capture::live_shot::fire_live_shot",
+    "benilla_app::capture::phase_probe::collect_batches",
+    "benilla_app::capture::phase_probe::collect_emitters",
+    "benilla_app::capture::pick_probe::fire_pick",
+    "benilla_app::capture::pin_scene",
+    "benilla_app::capture::probes::dress_census::fire_dress_census",
+    "benilla_app::capture::probes::ground_census::fire_ground_census",
+    "benilla_app::capture::probes::lift_census::fire_lift_census",
+    "benilla_app::capture::probes::live_fps::drive_live_fps",
+    "benilla_app::capture::probes::particle_census::fire_particle_census",
+    "benilla_app::capture::probes::same_frame::read_frame",
+    "benilla_app::capture::probes::sched_census::census_vantage::{{closure}}",
+    "benilla_app::capture::probes::trail_census::fire_trail_census",
+    "benilla_app::capture::probes::visual_census::fire_unit_visuals",
+    "benilla_app::capture::probes::world_census::fire_entity_census",
+    "benilla_app::capture::probes::world_census::fire_node_probe",
+    "benilla_app::capture::waterfx::drive",
+    "benilla_app::capture::waterfx::spawn",
+    "benilla_app::chat_bubble::drive_bubbles",
+    "benilla_app::cinematic::feed_ui",
+    "benilla_app::combat_text::float_combat_text",
+    "benilla_app::creature_anim::breath::classify_breath",
+    "benilla_app::creature_anim::impact::route_swing_impacts",
+    "benilla_app::entities::missile::latch_release_keys",
+    "benilla_app::footprints::spawn_footprints",
+    "benilla_app::game_tip::drive_game_tip",
+    "benilla_app::loading_screen::draw_ship_route",
+    "benilla_app::loading_screen::drive_loading_screen",
+    "benilla_app::minimap::draw_minimap",
+    "benilla_app::nameplates::drive_nameplates",
+    "benilla_app::perf::census::mesh_touch",
+    "benilla_app::perf::census::row_bloat",
+    "benilla_app::perf::hud::refresh_hud_snapshot",
+    "benilla_app::perf::journal::journal_fps",
+    "benilla_app::pipe_warm::run_warm_pass",
+    "benilla_app::portrait::booth::drive_booth_turn",
+    "benilla_app::portrait::booth::face_booth_billboards",
+    "benilla_app::portrait::booth::push_booth_mat_alpha",
+    "benilla_app::portrait::dressup::sync_dressup_booth",
+    "benilla_app::portrait::glue_booth::sync_glue_booth",
+    "benilla_app::portrait::glue_booth::sync_glue_pet",
+    "benilla_app::portrait::glue_booth::sync_glue_scene",
+    "benilla_app::portrait::log_booth_pose",
+    "benilla_app::portrait::sync_creature_booths",
+    "benilla_app::portrait::sync_inspect_booth",
+    "benilla_app::portrait::sync_paperdoll",
+    "benilla_app::portrait::sync_petdoll_booth",
+    "benilla_app::portrait::sync_portraits",
+    "benilla_app::portrait::test_bake::sync_test_portraits",
+    "benilla_app::preflight::report_session",
+    "benilla_app::raid_marks::drive_raid_marks",
+    "benilla_app::ranged_flex::flex_ranged_props",
+    "benilla_app::ranged_flex::reset_ranged_props_on_unnock",
+    "benilla_app::scene_keys::fire_scene_anim_keys",
+    "benilla_app::sound::anim_events::route_anim_events",
+    "benilla_app::sound::combat::combat_sounds",
+    "benilla_app::sound::creature::ai_reaction_vocals",
+    "benilla_app::sound::creature::creature_anim_vocals",
+    "benilla_app::sound::creature::creature_body_loops",
+    "benilla_app::sound::creature::death_vocals",
+    "benilla_app::sound::creature::fall_landing_vocals",
+    "benilla_app::sound::creature::pet_talk_vocals",
+    "benilla_app::sound::death_thud::death_thud_sounds",
+    "benilla_app::sound::emitter_pool::pump_emitters",
+    "benilla_app::sound::emote::emote_sounds",
+    "benilla_app::sound::footsteps::footstep_sounds",
+    "benilla_app::sound::greeting::play_select_greetings",
+    "benilla_app::sound::greeting::play_window_greetings",
+    "benilla_app::sound::kit::pump_channels",
+    "benilla_app::sound::liquid_loop::drive_liquid_loop",
+    "benilla_app::sound::mount::dismount_sounds",
+    "benilla_app::sound::object_effect::run_object_effects",
+    "benilla_app::sound::sheathe::sheathe_sounds",
+    "benilla_app::sound::spell::route_spell_kit_sounds",
+    "benilla_app::sound::water::water_splashes",
+    "benilla_app::sound::zone::server_sounds",
+    "benilla_app::ui_models::sync_tiles",
+    "benilla_app::ui_movie::player::drive_movie",
+    "benilla_app::ui_script::extract::paint_script",
+    "benilla_app::vplates::drive_vplates",
+    "benilla_world::doodad_anim::mat_anim::matanim_probe",
+    "benilla_world::doodad_anim::mat_anim::tick_anim_materials",
+    "benilla_world::model_render::visibility::trace_model_visibility",
+    "benilla_world::rig_palette::census_rig_palettes",
+    "benilla_world::terrain_stream::merge::log_blob_vis",
+    "benilla_world::water_fx::emit_water_foam",
+];
 
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
 /// (`0x4fa052` -> `0x490770`, then `0x4fa057` onward), with the `World` lent: a hooked
