@@ -896,8 +896,15 @@ fn fragment(in: WowVsOut) -> WowFragOut {
 #ifdef VERTEX_COLORS
     if (is_wmo) {
         let vc = in.color.rgb;
+        // WMO batch highlight (`0x7a9380`, `0x7ac8bc`, `0x7acbc2`): `saturate(ambient + SIDN)`
+        // halved, so a WMO brightens at half the ambient an M2 gets.
+        let wmo_em = select(
+            sidn_e,
+            0.5 * clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
+            highlighted,
+        );
         let primary = clamp(
-            vc * (lit + point_diffuse) + sidn_e + highlight,
+            vc * (lit + point_diffuse) + wmo_em,
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
@@ -924,8 +931,13 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     }
 #else
     // A WMO batch without MOCV lands here too; its tint slot is the identity slot 0.
+    let wmo_em = select(
+        sidn_e,
+        0.5 * clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
+        highlighted,
+    );
     let primary = clamp(
-        inst_tint * (lit + point_diffuse) + sidn_e + highlight,
+        inst_tint * (lit + point_diffuse) + select(sidn_e + highlight, wmo_em, is_wmo),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
@@ -959,7 +971,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         tex_u = tex0.rgb;
 #endif
         let k = 127.0 / 255.0;
-        let e = 0.5 * (m.sidn.rgb * wow_light.grade.x + highlight);
+        let e = 0.5 * clamp(m.sidn.rgb * wow_light.grade.x + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
         let lit_dn = clamp(lit_nl + point_diffuse, vec3<f32>(0.0), vec3<f32>(1.0));
         let lit_a = select(lit_dn, lit_window, m.sidn.w > 0.5);
         let v_unlit = clamp(mocv.rgb, vec3<f32>(0.0), vec3<f32>(1.0));

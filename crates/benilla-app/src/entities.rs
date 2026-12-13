@@ -91,6 +91,7 @@ pub(crate) use missile::{deck_local, deck_place, DeckPoint, ListedUnit, MissileS
 
 /// A WMO-display GameObject's doodad props (a ship's sails), parented under it to ride a transport.
 mod wmo_props;
+pub(crate) use wmo_props::WmoDoodadProp;
 use wmo_props::{resolve_wmo_gameobject_props, spawn_wmo_gameobject_props};
 pub(crate) mod spell_fx;
 use spell_fx::{attach_spell_fx, resolve_spell_fx};

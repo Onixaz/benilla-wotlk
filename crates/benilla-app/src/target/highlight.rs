@@ -25,6 +25,9 @@ pub(super) fn apply_highlight(
     hovered_go: Res<HoveredObject>,
     selection: Res<Selection>,
     stores: Query<&crate::net::ObjectStore>,
+    templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
+    destructibles: Option<Res<crate::entities::destructible::Destructibles>>,
+    doodad_props: Query<(), With<crate::entities::WmoDoodadProp>>,
     children: Query<&Children>,
     mut tags: Query<&mut MeshTag>,
     mut was_lit: Local<Vec<Entity>>,
@@ -32,7 +35,17 @@ pub(super) fn apply_highlight(
     // `any`, not `target`: a hovered corpse also holds the brighten off a farther GameObject.
     let go = hovered_go
         .target
-        .filter(|_| hovered.any().is_none() || go_is_nearest(&hovered, &hovered_go));
+        .filter(|_| hovered.any().is_none() || go_is_nearest(&hovered, &hovered_go))
+        .filter(|&e| {
+            stores.get(e).map_or(true, |store| {
+                let tmpl = hovered_go.guid.and_then(|g| templates.as_deref()?.get(g));
+                crate::entities::destructible::highlight_allowed(
+                    store,
+                    tmpl,
+                    destructibles.as_deref(),
+                )
+            })
+        });
     let unit_hover = hovered.target.filter(|_| go.is_none());
     // A hovered corpse brightens too: the mouseover brighten runs before the publisher's type
     // switch. Gated like its name plate: a bone pile with nothing to take publishes no mouseover.
@@ -51,19 +64,31 @@ pub(super) fn apply_highlight(
     }
     for &root in was_lit.iter() {
         if !want.contains(&root) {
-            set_bit(root, false, &children, &mut tags);
+            set_bit(root, false, &doodad_props, &children, &mut tags);
         }
     }
     // Every frame, not on change: the Update writers overwrite the whole tag without the bit.
     for &root in &want {
-        set_bit(root, true, &children, &mut tags);
+        set_bit(root, true, &doodad_props, &children, &mut tags);
     }
     *was_lit = want;
 }
 
-/// Sets or clears the bit on `root` and every descendant `MeshTag`, attachments included.
-fn set_bit(root: Entity, on: bool, children: &Query<&Children>, tags: &mut Query<&mut MeshTag>) {
-    for e in std::iter::once(root).chain(children.iter_descendants(root)) {
+/// Sets or clears the bit on `root` and every descendant `MeshTag`, attachments included, stopping
+/// at [`WmoDoodadProp`] subtrees so a hovered WMO GameObject brightens only its WMO groups
+/// (`0x7964a0`).
+fn set_bit(
+    root: Entity,
+    on: bool,
+    doodad_props: &Query<(), With<crate::entities::WmoDoodadProp>>,
+    children: &Query<&Children>,
+    tags: &mut Query<&mut MeshTag>,
+) {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if doodad_props.contains(e) {
+            continue;
+        }
         if let Ok(mut tag) = tags.get_mut(e) {
             let bits = if on {
                 tag.0 | HIGHLIGHT_BIT
@@ -73,6 +98,76 @@ fn set_bit(root: Entity, on: bool, children: &Query<&Children>, tags: &mut Query
             if tag.0 != bits {
                 tag.0 = bits;
             }
+        }
+        if let Ok(kids) = children.get(e) {
+            stack.extend(kids.iter());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::destructible::Destructibles;
+    use crate::entities::WmoDoodadProp;
+    use crate::net::ObjectStore;
+    use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
+    use benilla_protocol::ObjectFields;
+
+    /// A hovered WMO GameObject lights its WMO group parts and leaves its M2 doodad props
+    /// unhighlighted (`0x7964a0`), and a type-33 building lights only in GO state 1 (`0x70ca90`).
+    #[test]
+    fn wmo_go_highlight_skips_doodad_props_and_gates_type33_state() {
+        let mut app = App::new();
+        app.init_resource::<Hovered>()
+            .init_resource::<HoveredObject>()
+            .init_resource::<Selection>()
+            .init_resource::<Destructibles>()
+            .add_systems(Update, apply_highlight);
+
+        let go_root = app
+            .world_mut()
+            .spawn(ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_GAMEOBJECT_BYTES_1,
+                (33 << 8) | 1, // type 33, state 1
+            )])))
+            .id();
+        let wmo_group = app.world_mut().spawn((MeshTag(0), ChildOf(go_root))).id();
+        let prop_root = app
+            .world_mut()
+            .spawn((MeshTag(0), WmoDoodadProp, ChildOf(go_root)))
+            .id();
+        let prop_child = app.world_mut().spawn((MeshTag(0), ChildOf(prop_root))).id();
+
+        app.world_mut().resource_mut::<HoveredObject>().target = Some(go_root);
+        app.update();
+
+        assert_ne!(
+            app.world().get::<MeshTag>(wmo_group).unwrap().0 & HIGHLIGHT_BIT,
+            0,
+            "state-1 building WMO group must highlight"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(prop_root).unwrap().0 & HIGHLIGHT_BIT,
+            0,
+            "WMO doodad prop must not highlight"
+        );
+        assert_eq!(
+            app.world().get::<MeshTag>(prop_child).unwrap().0 & HIGHLIGHT_BIT,
+            0,
+            "child of WMO doodad prop must not highlight"
+        );
+
+        // State 0 or 2 suppresses highlight on a type-33 building.
+        for state in [0u32, 2u32] {
+            app.world_mut().get_mut::<ObjectStore>(go_root).unwrap().0 =
+                ObjectFields::from_pairs(&[(FIELD_GAMEOBJECT_BYTES_1, (33 << 8) | state)]);
+            app.update();
+            assert_eq!(
+                app.world().get::<MeshTag>(wmo_group).unwrap().0 & HIGHLIGHT_BIT,
+                0,
+                "state-{state} building must not highlight"
+            );
         }
     }
 }
