@@ -393,6 +393,7 @@ mod tests {
         ClientCommand::Move {
             kind: MoveKind::Heartbeat,
             flags,
+            flags2: 0,
             pos,
             orientation: 0.0,
             pitch: 0.0,
@@ -424,6 +425,7 @@ mod tests {
             mode,
             apply,
             flags,
+            flags2: 0,
             pos: [0.0; 3],
             orientation: 0.0,
             pitch: 0.0,

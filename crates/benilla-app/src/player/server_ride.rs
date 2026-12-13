@@ -206,8 +206,10 @@ pub(super) fn drive_self_ride(
             // The ride's end acks its id with our status (`0x6eae70`, `0x71f210`).
             let _ = net.0.send(ClientCommand::MoveSplineDone {
                 flags: MoveFlags::empty(),
+                flags2: player.move_flags2(),
                 pos: bevy_to_wow(player.pos),
                 orientation: player.face_yaw,
+                pitch: player.wire_pitch(),
                 spline_id,
             });
         }
@@ -218,8 +220,10 @@ pub(super) fn drive_self_ride(
             commands.entity(entity).remove::<SplineStopped>();
             let _ = net.0.send(ClientCommand::MoveSplineDone {
                 flags: MoveFlags::empty(),
+                flags2: player.move_flags2(),
                 pos: bevy_to_wow(transform.translation),
                 orientation: yaw_of(transform.rotation),
+                pitch: player.wire_pitch(),
                 spline_id: id,
             });
         }

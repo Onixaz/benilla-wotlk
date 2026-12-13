@@ -88,8 +88,10 @@ fn on_set_collision_height(
         counter,
         height,
         flags: player.modes.wire_flags() | flying,
+        flags2: player.move_flags2(),
         pos: benilla_assets::coords::bevy_to_wow(player.pos),
         orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
+        pitch: player.wire_pitch(),
     });
 }
 

@@ -21,6 +21,7 @@ mod camera;
 mod control;
 pub(crate) mod facing;
 mod override_bar;
+pub(crate) use aim::MoveFlags2;
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod ride;
@@ -706,15 +707,16 @@ fn request_step(
         .filter(|&g| g != 0)
         .and_then(|g| Some((g, *index.0.get(&g)?)))
         .filter(|&(_, e)| units.contains(e));
-    let (mover, mover_vehicle, flags2) = mover_entity.map_or((0, None, 0), |(g, e)| {
-        let (_, v, f, _) = units.get(e).expect("held");
-        (g, v.copied(), f.map_or(0, |f| f.0))
+    let (mover, mover_vehicle) = mover_entity.map_or((0, None), |(g, e)| {
+        let (_, v, ..) = units.get(e).expect("held");
+        (g, v.copied())
     });
     let mover_rec = mover_vehicle.and_then(|v| tables.vehicle(v.id));
+    // The mover's status, its second word the one it keeps (`0x987153`).
     let pose = player.as_deref().map(|p| aim::MoverPose {
         guid: mover,
         flags: p.move_flags(),
-        flags2,
+        flags2: p.move_flags2(),
         pos: benilla_assets::coords::bevy_to_wow(p.pos),
         orientation: p.facing().rem_euclid(std::f32::consts::TAU),
     });
@@ -729,7 +731,9 @@ fn request_step(
         Some(VehicleCommand::Controlled {
             mover,
             flags: p.move_flags(),
+            flags2: p.move_flags2(),
             pos: benilla_assets::coords::bevy_to_wow(p.pos),
+            pitch: p.wire_pitch(),
             orientation: p.facing().rem_euclid(std::f32::consts::TAU),
             seat,
         })
@@ -820,7 +824,6 @@ fn drive_vehicle_aim(
         (
             &crate::net::Guid,
             Option<&Vehicle>,
-            Option<&aim::MoveFlags2>,
             Option<&crate::net::UnitSpeeds>,
             Option<&crate::net::ObjectStore>,
             Option<&Passenger>,
@@ -848,13 +851,13 @@ fn drive_vehicle_aim(
     let (Some(net), Some(player)) = (net, player) else {
         return;
     };
-    let Ok((guid, vehicle, flags2, speeds, store, seat)) = mover.single() else {
+    let Ok((guid, vehicle, speeds, store, seat)) = mover.single() else {
         return;
     };
     let pose = aim::MoverPose {
         guid: guid.0,
         flags: player.move_flags(),
-        flags2: flags2.map_or(0, |f| f.0),
+        flags2: player.move_flags2(),
         pos: benilla_assets::coords::bevy_to_wow(player.pos),
         orientation: player.facing().rem_euclid(std::f32::consts::TAU),
     };

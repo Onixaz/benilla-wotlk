@@ -67,12 +67,13 @@ pub(super) struct ArcEdges {
 /// facing changes off the turn axis, and a heartbeat every 500 ms while moving. Airborne, the
 /// forward, back and strafe transitions go silent and their live bits ride the packets that do go
 /// out. Sends are fire-and-forget; updates `player`'s last-sent flags and facing. Whether anything
-/// went out, which re-arms the heartbeat's deadline (`0x6e9b70`).
+/// went out, which re-arms the heartbeat's deadline (`0x6e9b70`). Every packet carries the
+/// mover's second word (`0x987153`) and `pitch`, which the status write gates (`0x4f4ed0`).
 pub(super) fn stream_self_movement(
     sender: &Sender<ClientCommand>,
     player: &mut Player,
     move_flags_now: MoveFlags,
-    swim_pitch: f32,
+    pitch: f32,
     arc: ArcEdges,
     now: f32,
     owed: &[OwedAck],
@@ -98,6 +99,7 @@ pub(super) fn stream_self_movement(
     // `|o| > 4π` unrelayed (`VerifyMovementInfo`, `GridDefines.h:203`), a stop included.
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let wire_flags = move_flags_now & OUTBOUND_FLAG_MASK;
+    let flags2 = player.move_flags2();
     // The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
     // velocity frozen at take-off, in world XY.
     let wire_jump = wire_flags.intersects(move_flags::FALLING).then_some(jump);
@@ -110,7 +112,7 @@ pub(super) fn stream_self_movement(
     let pose = AckPose {
         pos: wow_pos,
         orientation: facing,
-        pitch: swim_pitch,
+        pitch,
         fall_time,
         jump: wire_jump,
         transport,
@@ -125,18 +127,17 @@ pub(super) fn stream_self_movement(
         .filter(|_| pre_launch.is_some())
         .unwrap_or(0);
     let pre = pre_launch.as_ref().map(|p| p.flags);
-    for (i, (ack, flags)) in owed
-        .iter()
-        .zip(ack_flags(owed, wire_flags, pre))
-        .enumerate()
-    {
+    let words = ack_flags(owed, wire_flags, pre)
+        .into_iter()
+        .zip(ack_flags2(owed, flags2));
+    for (i, (ack, words)) in owed.iter().zip(words).enumerate() {
         match &pre_launch {
             Some(p) if i < launched_at => {
-                send_ack(sender, ack, flags, &p.pose);
+                send_ack(sender, ack, words, &p.pose);
                 player.last_pos = p.pose.pos;
             }
             _ => {
-                send_ack(sender, ack, flags, &pose);
+                send_ack(sender, ack, words, &pose);
                 // The ack relocates us server-side, so it is a position report too.
                 player.last_pos = wow_pos;
             }
@@ -159,14 +160,14 @@ pub(super) fn stream_self_movement(
                     facing
                 );
             }
-            super::move_trace::sent($kind, wire_flags, facing, wow_pos);
+            super::move_trace::sent($kind, wire_flags, flags2, pitch, facing, wow_pos);
             let _ = sender.send(ClientCommand::Move {
                 kind: $kind,
                 flags: wire_flags,
+                flags2,
                 pos: wow_pos,
                 orientation: facing,
-                // Written only while SWIMMING is set.
-                pitch: swim_pitch,
+                pitch,
                 fall_time,
                 jump: wire_jump,
                 // Written only with ON_TRANSPORT: the rider's deck-local pose.
@@ -203,13 +204,14 @@ pub(super) fn stream_self_movement(
     // The update's own sends come first, in its order: the heartbeat at the deadline
     // (`0x6f0b4d`), then the step's events (`0x6eb0b0`): the landing, else a transport change.
     if let Some((pos, o)) = heartbeat {
-        super::move_trace::sent(MoveKind::Heartbeat, wire_flags, o, pos);
+        super::move_trace::sent(MoveKind::Heartbeat, wire_flags, flags2, pitch, o, pos);
         let _ = sender.send(ClientCommand::Move {
             kind: MoveKind::Heartbeat,
             flags: wire_flags,
+            flags2,
             pos,
             orientation: o,
-            pitch: swim_pitch,
+            pitch,
             fall_time,
             jump: wire_jump,
             transport,
@@ -289,7 +291,6 @@ pub(super) fn stream_self_movement(
     player.last_facing = facing;
     player.move_flags = wire_flags;
     player.wire_tail = WireTail {
-        pitch: swim_pitch,
         fall_time,
         jump: wire_jump,
         transport,
@@ -298,10 +299,9 @@ pub(super) fn stream_self_movement(
 }
 
 /// The parts of a `MSG_MOVE_*` payload the stream derives each frame beyond flags, position and
-/// facing: the swim pitch, the fall clock, the jump quad and the deck pose.
+/// facing: the fall clock, the jump quad and the deck pose.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WireTail {
-    pitch: f32,
     fall_time: u32,
     jump: Option<JumpInfo>,
     transport: Option<TransportPose>,
@@ -318,15 +318,24 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
     let pos = bevy_to_wow(player.pos);
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let WireTail {
-        pitch,
         fall_time,
         jump,
         transport,
     } = player.wire_tail;
-    super::move_trace::sent(MoveKind::Heartbeat, player.move_flags, facing, pos);
+    let pitch = player.wire_pitch();
+    let flags2 = player.move_flags2();
+    super::move_trace::sent(
+        MoveKind::Heartbeat,
+        player.move_flags,
+        flags2,
+        pitch,
+        facing,
+        pos,
+    );
     let _ = sender.send(ClientCommand::Move {
         kind: MoveKind::Heartbeat,
         flags: player.move_flags,
+        flags2,
         pos,
         orientation: facing,
         pitch,
@@ -375,13 +384,29 @@ pub(super) fn park_mover(sender: &Sender<ClientCommand>, player: &mut Player) {
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let pos = bevy_to_wow(player.pos);
     player.last_pos = pos; // the park is a position report too
-    super::move_trace::sent(MoveKind::Stop, MoveFlags::empty(), facing, pos);
+                           // The mover's second word goes out as held (`0x987153`), its pitch only where that word
+                           // writes one (`0x4f4ed0`), as the flags are cleared.
+    let flags2 = player.move_flags2();
+    let pitch = if flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0 {
+        player.mover_pitch
+    } else {
+        0.0
+    };
+    super::move_trace::sent(
+        MoveKind::Stop,
+        MoveFlags::empty(),
+        flags2,
+        pitch,
+        facing,
+        pos,
+    );
     let _ = sender.send(ClientCommand::Move {
         kind: MoveKind::Stop,
         flags: MoveFlags::empty(),
+        flags2,
         pos,
         orientation: facing,
-        pitch: 0.0, // flags cleared → not swimming → no pitch tail written
+        pitch,
         fall_time: 0,
         jump: None,
         transport: None, // flags cleared → no transport tail written
@@ -416,11 +441,13 @@ pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum OwedAck {
     Speed(crate::net::SpeedChangeMessage),
-    /// A mode change, with the mode bits it flipped and their state before it.
+    /// A mode change, with the mode bits it flipped and their state before it, and the mover's
+    /// second word before it.
     Mode {
         msg: crate::net::MoveModeMessage,
         flipped: MoveFlags,
         before: MoveFlags,
+        before2: u16,
     },
     /// A knockback the frame launched, acked from the status the launch left (`0x6ed17d`).
     Knock(super::state::PendingKnockback),
@@ -474,6 +501,21 @@ fn ack_flags(owed: &[OwedAck], flags: MoveFlags, pre_launch: Option<MoveFlags>) 
     out
 }
 
+/// Each ack's second word: the frame's final `flags2` with every later event's change taken back,
+/// as the swim-to-fly event sets or clears its bit (`0x6ed68d`, `0x6ed6b2`) and acks before the
+/// next event runs.
+fn ack_flags2(owed: &[OwedAck], flags2: u16) -> Vec<u16> {
+    let mut out = vec![0; owed.len()];
+    let mut live = flags2;
+    for (slot, ack) in out.iter_mut().zip(owed).rev() {
+        *slot = live;
+        if let OwedAck::Mode { before2, .. } = *ack {
+            live = before2;
+        }
+    }
+    out
+}
+
 /// The status an ack carries: the flags and the pose.
 pub(super) struct AckStatus {
     pub(super) flags: MoveFlags,
@@ -520,7 +562,12 @@ pub(super) fn outbound_flags(bits: u32, on_transport: bool) -> MoveFlags {
     f & OUTBOUND_FLAG_MASK
 }
 
-fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pose: &AckPose) {
+fn send_ack(
+    sender: &Sender<ClientCommand>,
+    ack: &OwedAck,
+    (flags, flags2): (MoveFlags, u16),
+    pose: &AckPose,
+) {
     let _ = sender.send(match *ack {
         OwedAck::Speed(s) => ClientCommand::ForceSpeedAck {
             kind: s.kind,
@@ -528,6 +575,7 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pos
             counter: s.counter,
             speed: s.speed,
             flags,
+            flags2,
             pos: pose.pos,
             orientation: pose.orientation,
             pitch: pose.pitch,
@@ -541,6 +589,7 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pos
             mode: msg.mode,
             apply: msg.apply,
             flags,
+            flags2,
             pos: pose.pos,
             orientation: pose.orientation,
             pitch: pose.pitch,
@@ -553,20 +602,24 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: MoveFlags, pos
             counter: k.counter,
             launch: k.launch,
             flags,
+            flags2,
             pos: pose.pos,
             orientation: pose.orientation,
+            pitch: pose.pitch,
             transport: pose.transport,
         },
     });
 }
 
 /// Acks changes to a body other than the mover, our own while a vehicle or a possessed unit
-/// moves, from that body's own status (`0x71eff7`): its `modes` word, its world pose and facing,
-/// and its passenger tail while seated. An ack skips the may-send gate (`0x71efc9`-`0x71efd4`).
+/// moves, from that body's own status (`0x71eff7`): its `modes` word and second word, its world
+/// pose and facing, and its passenger tail while seated. An ack skips the may-send gate
+/// (`0x71efc9`-`0x71efd4`).
 pub(super) fn ack_body(
     sender: &Sender<ClientCommand>,
     owed: &[OwedAck],
     modes: MoveFlags,
+    flags2: u16,
     pos: bevy::prelude::Vec3,
     yaw: f32,
     tail: Option<TransportPose>,
@@ -577,8 +630,11 @@ pub(super) fn ack_body(
         modes
     };
     let pose = AckPose::of(pos, yaw, 0.0, 0, None, tail);
-    for (ack, flags) in owed.iter().zip(ack_flags(owed, flags, None)) {
-        send_ack(sender, ack, flags, &pose);
+    let words = ack_flags(owed, flags, None)
+        .into_iter()
+        .zip(ack_flags2(owed, flags2));
+    for (ack, words) in owed.iter().zip(words) {
+        send_ack(sender, ack, words, &pose);
     }
 }
 
@@ -608,13 +664,16 @@ pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &Player, owed
     let pose = AckPose {
         pos: bevy_to_wow(player.pos),
         orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
-        pitch: 0.0,
+        pitch: player.wire_pitch(),
         fall_time: 0,
         jump: None,
         transport: transport.filter(|_| flags.intersects(move_flags::ON_TRANSPORT)),
     };
-    for (ack, flags) in owed.iter().zip(ack_flags(owed, flags, None)) {
-        send_ack(sender, ack, flags, &pose);
+    let words = ack_flags(owed, flags, None)
+        .into_iter()
+        .zip(ack_flags2(owed, player.move_flags2()));
+    for (ack, words) in owed.iter().zip(words) {
+        send_ack(sender, ack, words, &pose);
     }
 }
 
@@ -1540,6 +1599,7 @@ mod tests {
             },
             flipped: move_flags::CAN_FLY,
             before,
+            before2: 0,
         };
         let owed = if speed_first {
             vec![speed, mode]
@@ -1768,6 +1828,7 @@ mod tests {
                 msg,
                 flipped,
                 before,
+                before2,
             } => OwedAck::Mode {
                 msg: crate::net::MoveModeMessage {
                     arrival: other_at,
@@ -1775,6 +1836,7 @@ mod tests {
                 },
                 flipped,
                 before,
+                before2,
             },
             k => k,
         };
@@ -1870,6 +1932,7 @@ mod tests {
             },
             flipped: move_flags::CAN_FLY,
             before: MoveFlags::empty(),
+            before2: 0,
         };
         let launched = move_flags::FALLING | move_flags::FORWARD;
         assert_eq!(

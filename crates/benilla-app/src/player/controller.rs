@@ -71,8 +71,16 @@ fn control_body(
         Res<crate::loading_screen::LoadingScreen>,
         // Our body's create-block mover state, forced in as the reference's create does.
         MessageReader<crate::net::SelfCreateMover>,
-        // The driven body's guid and own modes, for the hand-over (`wire_in`).
-        Query<(&crate::net::Guid, Option<&crate::net::UnitMoveModes>), With<Embodied>>,
+        // The driven body's guid, own modes and second word, for the hand-over (`wire_in`).
+        Query<
+            (
+                &crate::net::Guid,
+                Option<&crate::net::UnitMoveModes>,
+                Option<&crate::vehicle::MoveFlags2>,
+                Has<crate::net::SwimFlyTransition>,
+            ),
+            With<Embodied>,
+        >,
         // The one auto-move cell, follow or a Click to Move walk, which a knockback clears.
         ResMut<super::follow::FollowState>,
         ResMut<super::approach::Approach>,
@@ -317,11 +325,19 @@ fn control_body(
         body.single()
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
-        speed_ui
-            .10
-            .single()
-            .ok()
-            .map(|(g, m)| (g.0, m.map_or(MoveFlags::empty(), |m| m.0))),
+        // The second word: the create block's, with the swim-to-fly bit its own grants keep.
+        speed_ui.10.single().ok().map(|(g, m, m2, swim_fly)| {
+            let swim_fly = if swim_fly {
+                benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
+            } else {
+                0
+            };
+            (
+                g.0,
+                m.map_or(MoveFlags::empty(), |m| m.0),
+                m2.map_or(0, |m| m.0) | swim_fly,
+            )
+        }),
         world_q
             .4
             .single()
@@ -776,6 +792,7 @@ fn control_body(
             hover: p.modes.hover,
             levitating: p.modes.levitating,
             can_fly: p.modes.can_fly,
+            flags2: p.modes.flags2,
         };
         {
             let b = &mut p.driven.block;
@@ -799,7 +816,10 @@ fn control_body(
                 pose: movement_net::AckPose::of(
                     p.pos,
                     p.face_yaw,
-                    if b.flags & (bf::SWIMMING | bf::FLYING) != 0 {
+                    if b.flags & (bf::SWIMMING | bf::FLYING) != 0
+                        || p.modes.flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING
+                            != 0
+                    {
                         b.pitch
                     } else {
                         0.0
@@ -1061,11 +1081,12 @@ fn control_body(
             owed.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
             owed.sort_by_key(movement_net::OwedAck::arrival);
         }
+        let wire_pitch = player.wire_pitch();
         let sent = movement_net::stream_self_movement(
             &net.0 .0,
             &mut player,
             move_flags_now,
-            swim_pitch,
+            wire_pitch,
             movement_net::ArcEdges {
                 jumped,
                 // A knockback sends its ack instead of `MSG_MOVE_JUMP`.

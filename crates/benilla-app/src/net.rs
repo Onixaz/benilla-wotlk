@@ -1147,7 +1147,9 @@ pub(crate) enum VehicleCommand {
     Controlled {
         mover: u64,
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
+        pitch: f32,
         orientation: f32,
         seat: Option<(u64, u8)>,
     },
@@ -1168,9 +1170,12 @@ pub(crate) enum ClientCommand {
     Move {
         kind: MoveKind,
         flags: MoveFlags,
+        /// The mover's second flags word, copied whole (`0x987153`).
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
-        /// Swim pitch (radians, up positive).
+        /// The mover's pitch (radians, up positive), written while swimming, flying or under
+        /// `ALWAYS_ALLOW_PITCHING`.
         pitch: f32,
         fall_time: u32,
         jump: Option<JumpInfo>,
@@ -1181,8 +1186,10 @@ pub(crate) enum ClientCommand {
     /// mover spline-pending until it arrives.
     MoveSplineDone {
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
         spline_id: u32,
     },
     /// `CMSG_FORCE_*_SPEED_CHANGE_ACK`: echoes guid, counter and exact speed with a live movement
@@ -1193,6 +1200,7 @@ pub(crate) enum ClientCommand {
         counter: u32,
         speed: f32,
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -1224,8 +1232,10 @@ pub(crate) enum ClientCommand {
     NotActiveMover {
         guid: u64,
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
         fall_time: u32,
     },
     /// `CMSG_FAR_SIGHT`: `true` on attach, `false` on release; neither names an object.
@@ -2332,6 +2342,7 @@ pub(crate) enum ClientCommand {
         mode: MoveMode,
         apply: bool,
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -2345,8 +2356,10 @@ pub(crate) enum ClientCommand {
         counter: u32,
         height: f32,
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
     },
     /// `CMSG_MOVE_KNOCK_BACK_ACK`, `launch` echoed as the jump tail. Sent on the frame the mover
     /// takes off, never on receipt: the reference applies then sends in one call, so the wire pose
@@ -2356,8 +2369,10 @@ pub(crate) enum ClientCommand {
         counter: u32,
         launch: JumpInfo,
         flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
         transport: Option<TransportPose>,
     },
     /// `CMSG_REPOP_REQUEST`: Release Spirit, or the world entry's own while dead.
@@ -2897,6 +2912,8 @@ pub(crate) struct SelfMoveMessage {
     pub(crate) orientation: f32,
     /// Merged under [`crate::creature_anim::move_flags::SERVER_AUTHORED`], never assigned.
     pub(crate) flags: MoveFlags,
+    /// The second flags word, which the status apply puts on our mover whole (`0x6eb904`).
+    pub(crate) flags2: u16,
     pub(crate) pitch: f32,
     pub(crate) fall_time: u32,
     pub(crate) jump: Option<benilla_protocol::JumpInfo>,
@@ -2911,6 +2928,8 @@ pub(crate) struct SelfMoveMessage {
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SelfCreateMover {
     pub(crate) flags: MoveFlags,
+    /// The second flags word, replacing our mover's whole (`0x6eb904`).
+    pub(crate) flags2: u16,
     pub(crate) pitch: f32,
 }
 

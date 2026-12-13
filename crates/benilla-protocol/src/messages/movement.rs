@@ -29,8 +29,8 @@ pub(super) fn read_move_time_skipped(r: &mut &[u8]) -> io::Result<(u64, u32)> {
 
 /// `MovementFlags2`: the transport tail carries a second time.
 const FLAG2_INTERPOLATED_MOVEMENT: u16 = 0x400;
-/// `MovementFlags2`: pitch is on the wire without swimming or flying.
-const FLAG2_ALWAYS_ALLOW_PITCHING: u16 = 0x20;
+/// `MovementFlags2`: pitch is on the wire without swimming or flying (`0x4f4ed0`).
+pub const FLAG2_ALWAYS_ALLOW_PITCHING: u16 = 0x20;
 /// `MovementFlags2`: a flyer may pass into swimming; without it the flight collision query adds
 /// facet flag `0x20000` (`0x75e441`). [`MovementInfo::flags2`] carries it.
 pub const FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY: u16 = 0x4000;
@@ -344,7 +344,8 @@ pub struct MovementInfo {
     pub orientation: f32,
     /// `Some` iff `ON_TRANSPORT` is set: the sender's pose in the transport's frame.
     pub transport: Option<TransportPose>,
-    /// Pitch in radians, up-positive; on the wire only while swimming or flying, else `0.0`.
+    /// Pitch in radians, up-positive; on the wire only while swimming or flying or under
+    /// `ALWAYS_ALLOW_PITCHING`, else `0.0`.
     pub pitch: f32,
     /// Milliseconds airborne, a `u32` (vmangos `MovementInfo::fallTime`): the jump arc's clock.
     pub fall_time: u32,
@@ -564,6 +565,22 @@ mod tests {
         assert_eq!(&tail[4..8], &0.6f32.to_le_bytes(), "cos before sin");
         let (_, back, _) = round_trip(&jumping);
         assert_eq!(back.jump, jumping.jump);
+    }
+
+    /// `0x4f4ed0`: `ALWAYS_ALLOW_PITCHING` writes the pitch for a mover neither swimming nor
+    /// flying, the extra flags go out as held, and a mover with none writes `0` and no pitch.
+    #[test]
+    fn always_allow_pitching_writes_the_pitch_on_the_ground() {
+        let mut aiming = info(mf::FORWARD);
+        aiming.flags2 = FLAG2_ALWAYS_ALLOW_PITCHING | 0x3;
+        let mut bytes = Vec::new();
+        aiming.write(MOVER, &mut bytes);
+        assert_eq!(&bytes[7..9], &0x23u16.to_le_bytes(), "the word as held");
+        let (_, back, len) = round_trip(&aiming);
+        let (_, plain, bare) = round_trip(&info(mf::FORWARD));
+        assert_eq!((back.flags2, back.pitch), (0x23, -0.7));
+        assert_eq!(len - bare, 4, "one f32 of pitch");
+        assert_eq!((plain.flags2, plain.pitch), (0, 0.0));
     }
 
     #[test]

@@ -261,7 +261,7 @@ pub use mirror_timer::{
 pub use move_flags::MoveFlags;
 pub use movement::{
     JumpInfo, MoveMode, MovementInfo, RelayVerb, SpeedKind, SplineMode, TransportPose,
-    FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY,
+    FLAG2_ALWAYS_ALLOW_PITCHING, FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY,
 };
 pub use notices::{
     accept_level_grant, realm_split, DanceRecord, InebriationThreshold, OverrideLight, RWhois,

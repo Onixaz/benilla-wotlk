@@ -97,19 +97,20 @@ pub(crate) struct MoveModes {
     /// 3.3.5a's `CAN_FLY` (`SMSG_MOVE_SET_CAN_FLY`, a flying mount or `.gm fly on`): the jump key
     /// takes flight and a fall off a ledge becomes one ([`super::flight`]).
     pub(crate) can_fly: bool,
-    /// The second flags word's swim-to-fly bit (`SMSG_MOVE_SET_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY`,
-    /// `0x6ed68d`). Held and acked; its one reader, the flight collision query's facet flag
-    /// `0x20000` (`0x75e441`), has no counterpart in our collision.
-    pub(crate) swim_fly_transition: bool,
+    /// The mover's second flags word (`+0x48`), which every status it sends carries whole
+    /// (`0x987153`): seeded by its create block (`0x6eb904`), replaced by a server move on it, and
+    /// its swim-to-fly bit `0x4000` set and cleared by that grant (`0x6ed68d`, `0x6ed6b2`).
+    pub(crate) flags2: u16,
 }
 
 impl MoveModes {
-    /// A unit's own modes when we take it over (`UnitMoveModes`): its movement state is per unit,
-    /// so a root it took while observed holds once it is ours.
-    pub(crate) fn of_unit(word: MoveFlags) -> Self {
+    /// A unit's own modes when we take it over (`UnitMoveModes`) and its second word: its movement
+    /// state is per unit, so a root it took while observed holds once it is ours.
+    pub(crate) fn of_unit(word: MoveFlags, flags2: u16) -> Self {
         let mut modes = Self {
             rooted: word.intersects(crate::creature_anim::move_flags::ROOT),
             pending_root: word.intersects(crate::creature_anim::move_flags::PENDING_ROOT),
+            flags2,
             ..Self::default()
         };
         modes.merge_from_wire(word);
@@ -132,7 +133,14 @@ impl MoveModes {
             MoveMode::FeatherFall => self.feather_fall = apply,
             MoveMode::Hover => self.hover = apply,
             MoveMode::CanFly => self.can_fly = apply,
-            MoveMode::SwimFlyTransition => self.swim_fly_transition = apply,
+            MoveMode::SwimFlyTransition => {
+                let bit = benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
+                self.flags2 = if apply {
+                    self.flags2 | bit
+                } else {
+                    self.flags2 & !bit
+                };
+            }
         }
     }
 
@@ -560,6 +568,24 @@ impl Player {
     /// (turning) on them, as the reference's ripple driver does.
     pub(crate) fn move_flags(&self) -> MoveFlags {
         self.move_flags
+    }
+
+    /// The mover's second flags word, which every status it sends carries (`0x987153`).
+    pub(crate) fn move_flags2(&self) -> u16 {
+        self.modes.flags2
+    }
+
+    /// The pitch a status of the mover carries: its own while swimming, flying or under
+    /// `ALWAYS_ALLOW_PITCHING`, the cases the status write puts it on the wire (`0x4f4ed0`).
+    pub(crate) fn wire_pitch(&self) -> f32 {
+        let pitches = self.swimming
+            || self.flying
+            || self.modes.flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0;
+        if pitches {
+            self.mover_pitch
+        } else {
+            0.0
+        }
     }
 
     /// Set the streamed flags word, as the mover does each frame.

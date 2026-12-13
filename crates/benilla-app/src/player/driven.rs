@@ -364,6 +364,8 @@ pub(super) struct Intent {
     pub(super) hover: bool,
     pub(super) levitating: bool,
     pub(super) can_fly: bool,
+    /// The mover's second flags word, as its create block, server moves and grants set it.
+    pub(super) flags2: u16,
 }
 
 impl Driven {
@@ -373,6 +375,8 @@ impl Driven {
         let deck_facing = self.deck_facing(decks);
         let b = &mut self.block;
         let hover_revoked = b.flags & mf::HOVER != 0 && !i.hover;
+        // The second word as the server's applies write it (`0x6eb904`, `0x6ed68d`).
+        b.flags2 = i.flags2;
         // The granted modes, as the server's merges write them into the flags.
         let modes = [
             (mf::WATER_WALKING, i.water_walking),
