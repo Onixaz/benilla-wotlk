@@ -25,7 +25,6 @@ const NOT_READ: &[(&str, &str)] = &[
     ("MailTemplate", "#245 templated mail text: GetInboxText"),
     ("NamesProfanity", "#242 character name checks"),
     ("NamesReserved", "#242 character name checks"),
-    ("ScreenEffect", "#243 screen effects"),
     ("SoundEntriesAdvanced", "#244 sound entry extensions"),
     ("Startup_Strings", "#245 the client's startup error text"),
     ("StringLookups", "#245 string lookups"),

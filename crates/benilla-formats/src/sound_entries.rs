@@ -53,17 +53,11 @@ pub struct SoundKit {
     pub advanced_id: u32,
 }
 
-/// The names finds the two forced ambience beds.
-const GHOST_BED_NAME: &str = "Ghost (DONOTRENAME)";
-const UNDERWATER_BED_NAME: &str = "Underwater (DONOTRENAME)";
-
 /// All kits, resolvable by id or, ignoring case, by name.
 pub struct SoundKitCatalog {
     kits: HashMap<u32, SoundKit>,
     /// Lowercased `Name` to id: the reference's name hash ignores case.
     by_name: HashMap<String, u32>,
-    ghost_bed: Option<u32>,
-    underwater_bed: Option<u32>,
 }
 
 impl SoundKitCatalog {
@@ -76,16 +70,6 @@ impl SoundKitCatalog {
         self.by_name
             .get(&name.to_ascii_lowercase())
             .and_then(|id| self.kits.get(id))
-    }
-
-    /// The ambience bed a ghost hears, the row named `"Ghost (DONOTRENAME)"`.
-    pub fn ghost_bed(&self) -> Option<u32> {
-        self.ghost_bed
-    }
-
-    /// The ambience bed under water, the row named `"Underwater (DONOTRENAME)"`.
-    pub fn underwater_bed(&self) -> Option<u32> {
-        self.underwater_bed
     }
 
     pub fn len(&self) -> usize {
@@ -121,10 +105,8 @@ impl SoundKitCatalog {
         )
     }
 
-    /// The catalog of `rows` in file order, with the two forced beds resolved once, as the
-    /// reference does at init.
+    /// The catalog of `rows` in file order.
     fn from_kits(rows: Vec<SoundKit>) -> Self {
-        let (ghost_bed, underwater_bed) = resolve_forced_beds(&rows);
         let mut kits = HashMap::with_capacity(rows.len());
         let mut by_name = HashMap::with_capacity(rows.len());
         for kit in rows {
@@ -133,33 +115,8 @@ impl SoundKitCatalog {
             }
             kits.insert(kit.id, kit);
         }
-        Self {
-            kits,
-            by_name,
-            ghost_bed,
-            underwater_bed,
-        }
+        Self { kits, by_name }
     }
-}
-
-/// The ghost and underwater ambience rows, `(ghost, underwater)`. It walks the table from the last
-/// row down, comparing each name at length `0x7fffffff`, which is `strncmp`: exact, case-sensitive,
-/// the whole string with its terminator, so neither a case variant nor a prefix matches (the
-/// ignore-case compare is not used here). A match stores the row's id, later rows down overwriting,
-/// and the walk ends when both are set.
-fn resolve_forced_beds(rows: &[SoundKit]) -> (Option<u32>, Option<u32>) {
-    let (mut ghost, mut underwater) = (None, None);
-    for kit in rows.iter().rev() {
-        if ghost.is_some() && underwater.is_some() {
-            break;
-        }
-        if kit.name == GHOST_BED_NAME {
-            ghost = Some(kit.id);
-        } else if kit.name == UNDERWATER_BED_NAME {
-            underwater = Some(kit.id);
-        }
-    }
-    (ghost, underwater)
 }
 
 pub(crate) fn sound_entries_schema() -> Schema {
@@ -284,86 +241,6 @@ mod tests {
             bytes.len() > 1000,
             "{path} is a real WAV ({} B)",
             bytes.len()
-        );
-    }
-
-    /// The two forced ambience rows, by the exact names compares: row 4160 and row 4209, where no
-    /// row is named plain `Ghost` and 4123 `UnderWaterLoop` is a different row of the same file.
-    #[test]
-    fn real_sound_entries_resolve_the_forced_ambience_beds() {
-        let data = crate::wow_data_or_skip!();
-        let mut chain = crate::open_chain(&data).expect("open chain");
-        let cat = load_sound_kit_catalog(&mut chain).expect("load sound kits");
-
-        assert_eq!(cat.ghost_bed(), Some(4160));
-        assert_eq!(cat.underwater_bed(), Some(4209));
-        let file = |id: u32| cat.get(id).expect("row").files[0].0.clone();
-        assert!(file(4160).ends_with("GhostState.wav"));
-        assert!(file(4209).ends_with("UndwaterLoop.wav"));
-        assert_eq!(cat.get(4123).expect("row").name, "UnderWaterLoop");
-        assert_eq!(file(4123), file(4209), "the same file, its own row");
-
-        // One row of each name, and none named plain `Ghost`.
-        let count = |name: &str| cat.kits.values().filter(|k| k.name == name).count();
-        assert_eq!(count("Ghost (DONOTRENAME)"), 1);
-        assert_eq!(count("Underwater (DONOTRENAME)"), 1);
-        assert!(cat.by_name("Ghost").is_none());
-    }
-
-    /// The reference's compare at length `0x7fffffff` is `strncmp` over the whole string: a case
-    /// variant, a prefix or an extension of the name is another row, and the ignore-case name
-    /// registry does not decide it.
-    #[test]
-    fn the_forced_beds_match_the_exact_name_only() {
-        let cat = SoundKitCatalog::named_for_tests(&[
-            (1, "ghost (donotrename)"),
-            (2, "Ghost (DONOTRENAME) "),
-            (3, "Ghost"),
-            (4, "Ghost (DONOTRENAM"),
-            (5, "UNDERWATER (DONOTRENAME)"),
-            (6, "Underwater (DONOTRENAME)x"),
-            (7, ""),
-        ]);
-        assert_eq!((cat.ghost_bed(), cat.underwater_bed()), (None, None));
-        assert_eq!(
-            cat.by_name("GHOST").map(|k| k.id),
-            Some(3),
-            "the by-name lookup folds case"
-        );
-
-        let cat = SoundKitCatalog::named_for_tests(&[
-            (1, "ghost (donotrename)"),
-            (9, "Ghost (DONOTRENAME)"),
-            (10, "Underwater (DONOTRENAME)"),
-        ]);
-        assert_eq!((cat.ghost_bed(), cat.underwater_bed()), (Some(9), Some(10)));
-    }
-
-    /// The walk runs from the last row down and stops once both are set: a duplicate name is
-    /// overwritten by earlier rows only while the other bed is still unfound.
-    #[test]
-    fn the_forced_bed_walk_runs_from_the_last_row_down() {
-        let cat = SoundKitCatalog::named_for_tests(&[
-            (1, "Ghost (DONOTRENAME)"),
-            (2, "Underwater (DONOTRENAME)"),
-            (3, "Ghost (DONOTRENAME)"),
-            (4, "Underwater (DONOTRENAME)"),
-        ]);
-        assert_eq!(
-            (cat.ghost_bed(), cat.underwater_bed()),
-            (Some(3), Some(4)),
-            "both set at rows 4 and 3, the walk ends"
-        );
-
-        let cat = SoundKitCatalog::named_for_tests(&[
-            (1, "Underwater (DONOTRENAME)"),
-            (2, "Ghost (DONOTRENAME)"),
-            (3, "Ghost (DONOTRENAME)"),
-        ]);
-        assert_eq!(
-            (cat.ghost_bed(), cat.underwater_bed()),
-            (Some(2), Some(1)),
-            "row 2 overwrites row 3 while the underwater bed is still unfound"
         );
     }
 
