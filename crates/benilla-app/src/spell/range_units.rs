@@ -92,7 +92,7 @@ impl RangeUnits<'_, '_> {
                 .as_deref()
                 .map_or(MoveFlags::empty(), Player::move_flags)
         } else {
-            unify(None, remote, spline, swimming, modes).flags
+            unify(None, remote, spline, None, swimming, modes).flags
         };
         Some(RangeUnit {
             reach: store.0.unit_combat_reach(),

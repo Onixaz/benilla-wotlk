@@ -510,7 +510,7 @@ fn run_object_effects(
         let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
         let display = mount.and_then(|(m, _)| m.display_id).or(net.display_id);
         let package = package_of(cat, display);
-        let flags = unify(movement, remote, spline, swim, modes).flags;
+        let flags = unify(movement, remote, spline, None, swim, modes).flags;
         cues.clear();
         if managers.get(&entity).is_some_and(|m| m.package != package) {
             if let Some(mut old) = managers.remove(&entity) {

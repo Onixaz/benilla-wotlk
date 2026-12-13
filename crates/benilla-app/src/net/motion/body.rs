@@ -108,6 +108,24 @@ impl UnitBody {
     }
 }
 
+/// A body's walk on its live path as the movement anim reads it: the block's speed (`0x987570`,
+/// the path's length over its capped duration) and its backward bit (`0x98c770`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PathGait {
+    pub(crate) speed: f32,
+    pub(crate) backward: bool,
+}
+
+/// The [`PathGait`] of a body on a live path; `None` off one.
+pub(crate) fn path_gait(body: &UnitBody) -> Option<PathGait> {
+    body.path.as_ref().filter(|p| p.live())?;
+    let b = &body.block;
+    Some(PathGait {
+        speed: b.move_speed(false) as f32,
+        backward: b.flags & mf::BACKWARD != 0,
+    })
+}
+
 /// The create's init sets the hover from the anim tier (`0x6e9920` -> `0x987460`): on at tier 2,
 /// off at any other; a movement block alone keeps it.
 pub(crate) fn init_hover(body: &mut UnitBody, tier: Option<u8>) {

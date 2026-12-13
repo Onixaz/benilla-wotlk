@@ -310,7 +310,7 @@ pub(super) fn conform_units(
             ups.remove(&node.unit);
             continue;
         }
-        let flags = unify(movement, remote, spline, swimming, modes).flags;
+        let flags = unify(movement, remote, spline, None, swimming, modes).flags;
         // The swim/fly matrix skips the tilt and keeps the ground normal as it was (`0x71fd80`).
         if in_swim_matrix(flags, unit_tf.rotation) {
             seen.insert(node.unit);

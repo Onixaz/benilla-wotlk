@@ -1077,11 +1077,13 @@ pub(super) fn scaled_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> Opti
 /// remote's relayed flags ([`RemoteMotion`]), a creature's spline, else still.
 /// `creature_swimming` supplies the `SWIMMING` the wire never sends for a creature; `modes`, the
 /// word a create or movement block seeds and the `SMSG_SPLINE_MOVE_*` grants change, join the
-/// remote and creature flags (one word in the reference).
+/// remote and creature flags (one word in the reference). `path` is a server-moved body's walk on
+/// its live path ([`crate::net::path_gait`]), which outranks the spline's own speed.
 pub(crate) fn unify(
     movement: Option<&MovementState>,
     remote: Option<&RemoteMotion>,
     spline: Option<&Spline>,
+    path: Option<crate::net::PathGait>,
     creature_swimming: bool,
     modes: Option<&crate::net::UnitMoveModes>,
 ) -> MovementState {
@@ -1152,15 +1154,19 @@ pub(crate) fn unify(
             };
         }
     }
-    let s = spline.map(|s| s.speed()).filter(|s| *s > MOVING_EPSILON);
+    // A body walks at its block's speed (`0x987570`), backward on a backward path (`0x98c770`).
+    let backward = spline.and(path).is_some_and(|p| p.backward);
+    let s = spline
+        .map(|s| path.map_or_else(|| s.speed(), |p| p.speed))
+        .filter(|s| *s > MOVING_EPSILON);
     MovementState {
         speed: s.unwrap_or(0.0),
         flags: granted
             | swim
-            | if s.is_some() {
-                move_flags::FORWARD
-            } else {
-                MoveFlags::empty()
+            | match (s.is_some(), backward) {
+                (false, _) => MoveFlags::empty(),
+                (true, false) => move_flags::FORWARD,
+                (true, true) => move_flags::BACKWARD,
             },
         flying,
         ..default()

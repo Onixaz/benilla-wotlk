@@ -1199,7 +1199,7 @@ fn a_flyer_strokes_and_idles_as_a_swimmer() {
 fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
     use crate::net::UnitMoveModes;
     let kept = UnitMoveModes(move_flags::FLYING | move_flags::CAN_FLY);
-    let still = unify(None, None, None, false, Some(&kept));
+    let still = unify(None, None, None, None, false, Some(&kept));
     assert!(matches!(
         base_candidates(&still, 2.5, None, None, None),
         BaseCands::Fixed(&[41, 0])
@@ -1207,7 +1207,7 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
     let grounded = unify(
         None,
         None,
-        None,
+        None, None,
         false,
         Some(&UnitMoveModes(move_flags::CAN_FLY)),
     );
@@ -1230,7 +1230,7 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
         run_mode: true,
         cycle: None,
     };
-    let travelling = unify(None, None, Some(&path), false, Some(&kept));
+    let travelling = unify(None, None, Some(&path), None, false, Some(&kept));
     assert_eq!(gait_candidates(&travelling, 2.5, None, None), &[42, 41, 0]);
 }
 
@@ -1276,12 +1276,51 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
     // Self leg: the live spline says flying, not the stored state, as the client reads the
     // spline flags at select time.
     let m = moving_forward(32.0);
-    assert!(unify(Some(&m), None, Some(&spline(false)), false, None).flying);
-    assert!(!unify(Some(&m), None, Some(&spline(true)), false, None).flying);
-    assert!(!unify(Some(&m), None, None, false, None).flying);
+    assert!(unify(Some(&m), None, Some(&spline(false)), None, false, None).flying);
+    assert!(!unify(Some(&m), None, Some(&spline(true)), None, false, None).flying);
+    assert!(!unify(Some(&m), None, None, None, false, None).flying);
     // Spline leg (a remote taxi): flying, FORWARD and a speed.
-    let v = unify(None, None, Some(&spline(false)), false, None);
+    let v = unify(None, None, Some(&spline(false)), None, false, None);
     assert!(v.flying && v.flags.intersects(move_flags::FORWARD) && v.speed > 0.0);
+}
+
+/// A server-moved body walks at its block's capped speed, not the packet's duration, and a
+/// backward path reads BACKWARD, which picks WalkBackwards (`0x987570`, `0x98c770`, `0x717050`).
+#[test]
+fn unify_takes_a_bodys_path_speed_and_backward_bit() {
+    use std::time::{Duration, Instant};
+    let walk = crate::net::Spline {
+        deck: None,
+        arc: None,
+        facing_fixed: false,
+        fall_from: None,
+        points: vec![[0.0, 0.0, 0.0], [42.0, 0.0, 0.0]],
+        start: Instant::now(),
+        duration: Duration::from_secs(1),
+        id: 1,
+        grounded: true,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        run_mode: true,
+        cycle: None,
+    };
+    let capped = crate::net::PathGait {
+        speed: 28.0,
+        backward: false,
+    };
+    let v = unify(None, None, Some(&walk), Some(capped), false, None);
+    assert_eq!(v.speed, 28.0, "the cap, not the server's 42 yd/s");
+    assert_eq!(v.flags & move_flags::DIRECTIONS, move_flags::FORWARD);
+    let back = crate::net::PathGait {
+        speed: 2.5,
+        backward: true,
+    };
+    let v = unify(None, None, Some(&walk), Some(back), false, None);
+    assert_eq!(v.flags & move_flags::DIRECTIONS, move_flags::BACKWARD);
+    assert_eq!(gait_candidates(&v, 2.5, None, None).first(), Some(&13));
+    // No walk, no move: the body's gait alone does not move the anim.
+    let v = unify(None, None, None, Some(back), false, None);
+    assert!(v.flags.is_empty());
 }
 
 /// A parabolic spline in flight falls: a knockback (fixed facing) in Fall, a jump launching up;
@@ -1307,14 +1346,14 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
         run_mode: true,
         cycle: None,
     };
-    let v = unify(None, None, Some(&arc(0.1, true)), false, None);
+    let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
     assert_eq!(v.flags, move_flags::FALLING | move_flags::FALLING_FAR);
     assert_eq!(current_special(&v, false), Some(Special::Fall));
-    let v = unify(None, None, Some(&arc(0.1, false)), false, None);
+    let v = unify(None, None, Some(&arc(0.1, false)), None, false, None);
     assert_eq!(v.flags, move_flags::FALLING);
     assert!(v.vertical_speed > 0.0);
     assert_eq!(current_special(&v, true), Some(Special::Jump));
-    let v = unify(None, None, Some(&arc(1.5, true)), false, None);
+    let v = unify(None, None, Some(&arc(1.5, true)), None, false, None);
     assert!(v.flags.is_empty());
     assert_eq!(jump_land_pick(v.flags), Some(39));
 }
@@ -1341,7 +1380,7 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
         cycle: None,
     };
     let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALKING);
-    let v = unify(None, None, Some(&fall(0.5)), false, Some(&word));
+    let v = unify(None, None, Some(&fall(0.5)), None, false, Some(&word));
     assert_eq!(v.flags, move_flags::FALLING | move_flags::WALKING);
     assert!(v.vertical_speed < -9.0, "{}", v.vertical_speed);
     assert_eq!(
@@ -1349,7 +1388,7 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
         Some(DEATH_START)
     );
     // 1.5 s in it has fallen 21.7 yd: on the floor, still and no longer falling.
-    let v = unify(None, None, Some(&fall(1.5)), false, None);
+    let v = unify(None, None, Some(&fall(1.5)), None, false, None);
     assert!(v.flags.is_empty());
     assert_eq!(v.vertical_speed, 0.0);
     assert_eq!(choose_death_pose(v.flags, None, true, None), Some(472));
@@ -1388,7 +1427,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
     let walking = UnitMoveModes(move_flags::WALKING);
 
     // Creature leg: a standing NPC the server rooted.
-    let v = unify(None, None, None, false, Some(&rooted));
+    let v = unify(None, None, None, None, false, Some(&rooted));
     assert_eq!(v.flags & move_flags::ROOT, move_flags::ROOT);
 
     // Creature leg on a path: the granted bit rides alongside the spline's own FORWARD.
@@ -1407,7 +1446,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         run_mode: true,
         cycle: None,
     };
-    let v = unify(None, None, Some(&spline), false, Some(&walking));
+    let v = unify(None, None, Some(&spline), None, false, Some(&walking));
     assert_eq!(
         v.flags,
         move_flags::WALKING | move_flags::FORWARD,
@@ -1429,13 +1468,13 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         last_apply_ms: 0.0,
         last_apply_pos: [0.0; 3],
     };
-    let v = unify(None, Some(&rm), None, false, Some(&walking));
+    let v = unify(None, Some(&rm), None, None, false, Some(&walking));
     assert_eq!(v.flags, move_flags::FORWARD | move_flags::WALKING);
 
     // Self leg: untouched.
     let m = moving_forward(32.0);
     assert_eq!(
-        unify(Some(&m), None, None, false, Some(&rooted)).flags,
+        unify(Some(&m), None, None, None, false, Some(&rooted)).flags,
         m.flags,
         "our own mover's modes are the ack'd family's; this word is the controller's"
     );

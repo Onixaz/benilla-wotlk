@@ -314,6 +314,8 @@ type UnitData = (
             Option<&'static super::SwapReplay>,
             Option<&'static super::SplineTier>,
             Has<super::SplineDrowns>,
+            // A server-moved body: its walk on its path is its block's.
+            Option<&'static crate::net::UnitBody>,
         ),
     ),
 );
@@ -336,6 +338,8 @@ type HostData = (
     Option<&'static ObjectStore>,
     // The tier the rider's monster move set, over the descriptor's.
     Option<&'static super::SplineTier>,
+    // The host's server-moved body.
+    Option<&'static crate::net::UnitBody>,
 );
 
 /// The per-unit animation state machine: death overrides; otherwise Specials as bracketed loops,
@@ -683,7 +687,7 @@ fn drive_unit(
             fresh_spawn,
             state_kits,
             kit_fx,
-            (swap_replay, spline_tier, spline_drowns),
+            (swap_replay, spline_tier, spline_drowns, body),
         ),
     ) = item;
     // A mount fades with its host, so it plays on with it too.
@@ -707,13 +711,14 @@ fn drive_unit(
         host_scale,
         ridden_by_self,
         anim_tier,
+        body,
     ) = match mount_body {
         // The mount model resolves on the rider's tier, the unit's own (`0x7176f0`): a fly-tier
         // rider's drake asks for FlyStand. Deviation: the reference resolves the request on the
         // rider's own model first and hands that result to the mount's resolve; this resolves once,
         // on the mount, which differs only where the rider's model folds the request elsewhere.
         Some(mb) => match mount_hosts.get(mb.host) {
-            Ok((s, r, m, sp, f, sw, md, t, host_self, _, host_store, host_tier)) => (
+            Ok((s, r, m, sp, f, sw, md, t, host_self, _, host_store, host_tier, host_body)) => (
                 s,
                 r,
                 m,
@@ -727,8 +732,9 @@ fn drive_unit(
                     host_tier,
                     host_store.map_or(0, |s| s.0.unit_anim_tier()),
                 ),
+                host_body,
             ),
-            Err(_) => (None, None, None, None, None, false, None, 1.0, false, 0),
+            Err(_) => (None, None, None, None, None, false, None, 1.0, false, 0, None),
         },
         None => (
             spline,
@@ -741,6 +747,7 @@ fn drive_unit(
             1.0,
             false,
             super::SplineTier::effective(spline_tier, store.map_or(0, |s| s.0.unit_anim_tier())),
+            body,
         ),
     };
     // The rate divisor's `|modelScale|`: a mount child's display column composes under the rider's
@@ -795,7 +802,8 @@ fn drive_unit(
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
     // Nothing chosen yet: a corpse streamed in settles on its end pose.
     let first = drv.gait.is_none() && drv.mode == Mode::Gait;
-    let mut mv = unify(movement, remote, spline, creature_swimming, move_modes);
+    let path = body.and_then(crate::net::path_gait);
+    let mut mv = unify(movement, remote, spline, path, creature_swimming, move_modes);
     // A unit without a controller poses from its `UNIT_FIELD_BYTES_1` stand-state byte; our own
     // avatar's controller overlays its in-flight request.
     if movement.is_none() {

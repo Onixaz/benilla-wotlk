@@ -167,7 +167,7 @@ pub(super) fn spin_wheels(
         else {
             continue;
         };
-        let mut mv = unify(movement, remote, spline, swimming, modes);
+        let mut mv = unify(movement, remote, spline, None, swimming, modes);
         // The active mover reads its streamed word, whose turn keys the body's word swaps for the
         // body chase, and has no facing velocity: the reference zeroes it (`0x735f60`).
         let facing_velocity = if movement.is_some() {
