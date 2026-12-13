@@ -21,11 +21,11 @@ impl Plugin for UiCompanionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CompanionLists>()
             .init_resource::<KnownSpellBuffer>()
-            // The model frame's scene (`0x960240` queues `0x95fc30`), after every `OnUpdate`, ahead of the passes that draw it.
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             .add_systems(
                 PostUpdate,
                 sync_companion_booth
-                    .in_set(crate::game_loop::RenderStep::Scenes)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
                     .run_if(crate::ui_script::ingame_ui_up),
             );
         net::register(app);

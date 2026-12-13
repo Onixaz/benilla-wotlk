@@ -230,7 +230,7 @@ impl Plugin for GameTipPlugin {
             .add_systems(
                 PostUpdate,
                 drive_game_tip
-                    .in_set(crate::game_loop::RenderStep::Covers)
+                    .in_set(crate::game_loop::RenderStep::Layers)
                     .after(crate::loading_screen::LoadingCoverLayer)
                     .before(crate::screen_fade::FadeCoverLayer),
             );

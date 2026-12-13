@@ -291,8 +291,8 @@ pub(crate) struct DressUpUiPlugin;
 impl Plugin for DressUpUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DressUpRooms>()
-            // The model frame's scene (`0x960240` queues `0x95fc30`), after every `OnUpdate`, ahead of the passes that draw it.
-            .add_systems(PostUpdate, sync_dressup_booth.in_set(RenderStep::Scenes))
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
+            .add_systems(PostUpdate, sync_dressup_booth.in_set(RenderStep::UiRender))
             .add_systems(OnExit(crate::char_select::ClientState::InWorld), drop_rooms);
     }
 }

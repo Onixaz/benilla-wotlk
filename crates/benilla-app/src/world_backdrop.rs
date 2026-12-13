@@ -266,12 +266,11 @@ impl Plugin for WorldBackdropPlugin {
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 PostUpdate,
-                // The world render's target (`0x4f8ea0`), ahead of the camera pass that sizes it.
+                // The world render's target (`0x4f8ea0`).
                 (track_render_size, retarget_world_camera, claim_backdrop)
                     .chain()
-                    .in_set(crate::game_loop::RenderStep::Scenes)
-                    // Ahead of the model frames' booths, as the world frame's render precedes them.
-                    .before(crate::portrait::GluePreviewFeed),
+                    .in_set(crate::game_loop::RenderStep::World)
+                    .after(crate::creature_anim::UnitKeyHandlers),
             );
     }
 }

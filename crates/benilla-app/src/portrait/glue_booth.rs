@@ -1266,6 +1266,12 @@ pub(super) fn pillarbox_glue_scene(
         if booth.0 != GLUE_SLOT {
             continue;
         }
+        // The render runs after Bevy's camera pass, which clamps a viewport to its target: a target
+        // resized this frame reaches the camera next frame, so the box takes the one it has.
+        let mut viewport = viewport.clone();
+        if let (Some(v), Some(size)) = (viewport.as_mut(), cam.physical_target_size()) {
+            v.clamp_to_size(size);
+        }
         let same = match (&cam.viewport, &viewport) {
             (None, None) => true,
             (Some(a), Some(b)) => {
@@ -1274,7 +1280,7 @@ pub(super) fn pillarbox_glue_scene(
             _ => false,
         };
         if !same {
-            cam.viewport = viewport.clone();
+            cam.viewport = viewport;
         }
     }
 }

@@ -28,9 +28,9 @@ impl Plugin for UiStablePlugin {
         net::register(app);
         app.init_resource::<StableOpen>().add_systems(
             PostUpdate,
-            // The model frame's scene (`0x960240` queues `0x95fc30`), after every `OnUpdate`, ahead of the passes that draw it.
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             sync_stable_booth
-                .in_set(crate::game_loop::RenderStep::Scenes)
+                .in_set(crate::game_loop::RenderStep::UiRender)
                 .run_if(crate::ui_script::ingame_ui_up)
                 // Gated: the read looks the pane up by name; one more run after the close empties it.
                 .run_if(

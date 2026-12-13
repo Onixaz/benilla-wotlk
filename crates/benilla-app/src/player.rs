@@ -301,8 +301,8 @@ impl Plugin for PlayerPlugin {
         .add_systems(
             PostUpdate,
             setup::gate_world_camera
-                .in_set(crate::game_loop::RenderStep::Covers)
-                .after(crate::screen_fade::FadeCoverLayer),
+                .in_set(crate::game_loop::RenderStep::Layers)
+                .after(crate::cinematic::FadeLayer),
         )
         // Off in capture mode, where the harness pins the camera, and in world only, so the glue
         // screens keep the cursor and send no movement.

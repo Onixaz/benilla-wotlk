@@ -71,8 +71,8 @@ pub(crate) fn plugin(app: &mut App) {
             census_view_classes,
         ),
     );
-    // Pipeline warming, no 12340 counterpart, in the render; the loading screen's cover, ahead of
-    // the world update, reads the gate it left.
+    // Pipeline warming, no 12340 counterpart, in the render; before Present, so the loading
+    // screen reads this frame's gate.
     app.add_systems(
         PostUpdate,
         run_warm_pass

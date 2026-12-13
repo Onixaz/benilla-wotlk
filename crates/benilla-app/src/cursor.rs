@@ -321,10 +321,10 @@ impl Plugin for CursorPlugin {
                 PostUpdate,
                 macos::drive
                     // After the tick, whose calls and world frame wrote the cell this frame.
-                    .in_set(crate::game_loop::RenderStep::Covers)
-                    // After the controller's look grab and the covers, as the other platforms'
-                    // software cursor: the frame's last word on the pointer.
-                    .after(crate::screen_fade::FadeCoverLayer),
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    // After the controller's look grab and the loading cover, as the other
+                    // platforms' software cursor: the frame's last word on the pointer.
+                    .after(crate::cinematic::FadeLayer),
             );
         #[cfg(not(target_os = "macos"))]
         app.init_resource::<other::PayloadCursorImages>()
@@ -341,12 +341,12 @@ impl Plugin for CursorPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // After the controller's look grab and the covers: the frame's last word on
+                // After the controller's look grab and the loading cover: the frame's last word on
                 // where the pointer is and whether it shows.
                 other::place_software_cursor
-                    .in_set(crate::game_loop::RenderStep::Covers)
+                    .in_set(crate::game_loop::RenderStep::Layers)
                     .run_if(resource_exists::<crate::video::VideoConfig>)
-                    .after(crate::screen_fade::FadeCoverLayer),
+                    .after(crate::cinematic::FadeLayer),
             );
     }
 }

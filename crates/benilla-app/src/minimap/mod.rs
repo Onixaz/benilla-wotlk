@@ -1570,8 +1570,8 @@ impl Plugin for MinimapPlugin {
                         .in_set(crate::game_loop::RenderStep::UiBatches)
                         .after(crate::ui_pass::OverlayClear),
                     // After the emit that fills it, so the blit never samples a frame-old target: the
-                    // minimap's camera (`0x495410`), ahead of the camera pass that draws it.
-                    composite::drive_composite.in_set(crate::game_loop::RenderStep::Scenes),
+                    // minimap's draw in the UI render (`0x495410`).
+                    composite::drive_composite.in_set(crate::game_loop::RenderStep::UiRender),
                 ),
             )
             // The client idle ticks the game time (`0x40334a` -> `0x7e27f0`).

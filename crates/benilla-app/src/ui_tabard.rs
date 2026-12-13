@@ -353,11 +353,11 @@ impl Plugin for TabardUiPlugin {
         net::register(app);
         app.init_resource::<TabardOpen>()
             .init_resource::<TabardDesign>()
-            // The model frame's scene (`0x960240` queues `0x95fc30`), after every `OnUpdate`, ahead of the passes that draw it; after the character pane's, which shares its booth until #1706 gives it its own.
+            // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`; after the character pane's, which shares its booth until #1706 gives it its own.
             .add_systems(
                 PostUpdate,
                 sync_tabard_booth
-                    .in_set(RenderStep::Scenes)
+                    .in_set(RenderStep::UiRender)
                     .after(crate::ui_char::sync_char_booth),
             );
     }

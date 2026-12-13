@@ -11,11 +11,11 @@ pub(crate) struct UiPetDollPlugin;
 
 impl Plugin for UiPetDollPlugin {
     fn build(&self, app: &mut App) {
-        // The model frame's scene (`0x960240` queues `0x95fc30`), after every `OnUpdate`, ahead of the passes that draw it.
+        // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
         app.add_systems(
             PostUpdate,
             sync_pet_booth
-                .in_set(RenderStep::Scenes)
+                .in_set(RenderStep::UiRender)
                 .run_if(crate::ui_script::ingame_ui_up),
         );
     }
