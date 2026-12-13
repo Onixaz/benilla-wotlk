@@ -7,11 +7,13 @@ use bevy::prelude::*;
 
 mod compose;
 mod global_seq;
+mod now;
 mod pose;
 
 pub(crate) use compose::seed_rig_rows;
 pub use compose::{finalize_rig_worlds, PosePost};
 pub use global_seq::GlobalSeqDrive;
+pub use now::RigNow;
 pub use pose::{KeyBoneAnim, KeyBoneAnims, RigAnchor, RigFrame, RigPose};
 
 /// Parks this rig's per-bone pose evaluation: the evaluator and the pose post-passes skip it,
@@ -20,6 +22,14 @@ pub use pose::{KeyBoneAnim, KeyBoneAnims, RigAnchor, RigFrame, RigPose};
 // Sparse: parking toggles it, and a table column would split every unit's table in two.
 #[component(storage = "SparseSet")]
 pub struct AnimParked;
+
+/// [`RigNow::repose`] on a `World`, for an exclusive writer or a queued command.
+pub fn repose_now(world: &mut World, holders: &[Entity]) -> bool {
+    let mut state = bevy::ecs::system::SystemState::<RigNow>::new(world);
+    let any = state.get_mut(world).repose(holders);
+    state.apply(world);
+    any
+}
 
 /// Registers the rig machinery; `WorldPlugins` adds it, so a program with no game still poses its
 /// rigs.
