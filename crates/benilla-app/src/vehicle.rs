@@ -862,6 +862,10 @@ fn drive_vehicle_aim(
         orientation: player.facing().rem_euclid(std::f32::consts::TAU),
     };
     let rec = vehicle.and_then(|v| tables.vehicle(v.id));
+    // Without `0x40` the keys pitch the block (`0x6f1367`): the aim starts from where it stands.
+    if rec.is_some_and(|r| r.flags & 0x40 == 0) && aim.turning == 0 {
+        aim.pitch = player.mover_pitch();
+    }
     let mut angles = Vec::new();
     if let Some(rig) = rig.as_deref_mut() {
         let in_motion = seat.is_some_and(|p| matches!(p.state, 2 | 5));

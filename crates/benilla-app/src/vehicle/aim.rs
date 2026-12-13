@@ -246,9 +246,9 @@ pub(super) fn drive(
             aim.target = None;
             (0, aim.pitch)
         }
-        // Off a vehicle the keys pitch the mover's own block (`0x6f1367`), which the controller
-        // runs.
-        None if rec.is_none() => (0, aim.pitch),
+        // Off a vehicle, or on one whose record lacks `0x40`, the keys pitch the mover's own block
+        // (`0x6f1310` -> `0x6f1367`), which the controller runs.
+        None if !rec.is_some_and(|r| r.flags & 0x40 != 0) => (0, aim.pitch),
         None => match aim.keys {
             [true, false] => (1, max),
             [false, true] => (-1, min),
@@ -344,6 +344,32 @@ mod tests {
             ops,
             [opcode::MSG_MOVE_START_PITCH_UP, opcode::MSG_MOVE_STOP_PITCH]
         );
+    }
+
+    /// A record without `0x40` leaves the keys to the mover's own block (`0x6f1367`): the aim
+    /// neither turns nor reports.
+    #[test]
+    fn the_keys_leave_a_record_without_its_pitch_flag_to_the_block() {
+        let (net, rx) = net_pair();
+        let mut aim = VehicleAim {
+            keys: [true, false],
+            ..Default::default()
+        };
+        let blockless = VehicleRec {
+            flags: 0x400,
+            ..rec()
+        };
+        drive(
+            &mut aim,
+            &pose(0),
+            Some(&blockless),
+            1.0,
+            1.0,
+            &net,
+            &mut Vec::new(),
+        );
+        assert_eq!(aim.pitch, 0.0);
+        assert!(sent(&rx).is_empty());
     }
 
     /// The down key turns down to the limit and its release stops the turn.

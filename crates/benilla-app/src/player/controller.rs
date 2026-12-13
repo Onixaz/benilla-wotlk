@@ -632,7 +632,8 @@ fn control_body(
         let always_pitches =
             player.move_flags2() & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0;
         let key_resync = |player: &mut Player, afloat: bool| {
-            if vehicle_flags.is_some() {
+            // A record with `0x40` pitches to its own limits (`0x6f1310`); any other, the block.
+            if vehicle_flags.is_some_and(|f| f & 0x40 != 0) {
                 None
             } else if !may_turn {
                 player.key_pitch.halt(pitch_keys, afloat)
