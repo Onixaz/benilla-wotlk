@@ -230,6 +230,8 @@ impl Unit for RelayUnit<'_> {
     fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
         while self.pending.front().is_some_and(|p| fire_of(p) <= time) {
             let p = self.pending.pop_front().expect("front checked");
+            // `0x6ef92d`: each node run clears the wait since the last status (`+0x134`).
+            b.start_delay_ms = 0;
             // `0x6efccf`: a queued jump starts before its status is written (`0x6f07d9`).
             if p.mv.verb == RelayVerb::Jump {
                 b.start_jump(true);
@@ -873,6 +875,28 @@ mod tests {
         assert!(q.is_empty());
         assert_eq!(b.flags & mf::MOVING, 0, "the stop's word");
         assert_eq!(b.position.x, 0.5, "stopped where the status put it");
+    }
+
+    /// A queued status clears the wait since the last one (`0x6ef92d`), so a runner fed on
+    /// queued heartbeats runs at full speed and never glides to rest.
+    #[test]
+    fn a_queued_status_clears_the_wait_and_the_runner_runs_on() {
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(
+            1000.0,
+            mv(move_flags::FORWARD, 0.0, RelayVerb::Pose),
+        )]);
+        frame(&mut b, &mut q, 1000, 1000);
+        q.push_back(queued(
+            1600.0,
+            mv(move_flags::FORWARD, 4.2, RelayVerb::Heartbeat),
+        ));
+        for t in (1000..2000).step_by(200) {
+            frame(&mut b, &mut q, t, t + 200);
+        }
+        assert!(q.is_empty());
+        assert_eq!(b.start_delay_ms, 400);
+        assert!((b.position.x - 7.0).abs() < 1e-3, "{:?}", b.position);
     }
 
     /// A queued `MSG_MOVE_JUMP` starts the jump before its status is written (`0x6efccf`), so
