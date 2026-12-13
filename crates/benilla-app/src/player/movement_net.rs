@@ -2004,7 +2004,7 @@ mod tests {
             ..Default::default()
         };
         let frame = |player: &mut Player, up: bool, now: f32| {
-            player.vertical.resync(up, false, true, true);
+            player.vertical.resync(up, false, true, true, false);
             let flags = move_flags::SWIMMING | player.vertical.flags();
             stream_self_movement(
                 &tx,
@@ -2052,7 +2052,7 @@ mod tests {
 
         // The surface hop: the ascent's start and the jump, and no STOP_SWIM beside them.
         player.jump_zspeed = 9.096_748;
-        player.vertical.resync(true, false, true, true);
+        player.vertical.resync(true, false, true, true, false);
         player.vertical.end();
         stream_self_movement(
             &tx,
@@ -2119,7 +2119,7 @@ mod tests {
         };
         assert!(crate::player::flight::take_off(&mut player, 0.0));
         player.set_fly_owed = true;
-        player.vertical.resync(true, false, true, true);
+        player.vertical.resync(true, false, true, true, false);
         let up = base | move_flags::FLYING | move_flags::ASCENDING;
         assert_eq!(
             frame(&mut player, up, 0.0),

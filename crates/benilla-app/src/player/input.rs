@@ -100,6 +100,17 @@ pub(super) struct MoveAxes {
     pub turn_right: bool,
 }
 
+/// The second word's `NO_STRAFE`, which the input path reads off the mover (`0x74b9a0`).
+pub(super) const NO_STRAFE: u16 = 0x1;
+
+/// The move channel forces forward whatever keys are held (`0x5fae70`): the mover's
+/// `UNIT_FIELD_FLAGS_2` has `0x40`, or its vehicle runs unstoppable, its `Vehicle.dbc` flags
+/// holding `0x100` while swimming or flying and `0x80` otherwise (`0x74bb90`).
+pub(super) fn forced_forward(unit_flags2: u32, vehicle_flags: Option<u32>, afloat: bool) -> bool {
+    let unstoppable = vehicle_flags.is_some_and(|f| f & if afloat { 0x100 } else { 0x80 } != 0);
+    unit_flags2 & 0x40 != 0 || unstoppable
+}
+
 /// Decodes the movement keys into [`MoveAxes`], running the autorun latch and its cancel set.
 pub(super) fn move_axes(
     binds: &crate::bindings::BindingsState,
@@ -111,6 +122,10 @@ pub(super) fn move_axes(
     // both down.
     may_translate: bool,
     may_turn: bool,
+    // The mover's second word has `NO_STRAFE` (`0x74b9a0`).
+    no_strafe: bool,
+    // Forward whatever keys are held ([`forced_forward`]).
+    forced_forward: bool,
 ) -> MoveAxes {
     // ── Autorun ── TOGGLEAUTORUN, a latch (1.12 defaults NUMLOCK and BUTTON4, winit's `Forward`).
     // The reference's window-deactivate handler (called only from the WM_ACTIVATE slot) releases
@@ -149,12 +164,17 @@ pub(super) fn move_axes(
     // toggled, keeps both (the toggle pushes `0x1000`, so `test cl,0x30` misses) and the
     // reference sends MSG_MOVE_STOP with S held; autorun, then S, clears the bit at key-down and
     // walks you backward. The auto-move's bit `0x200000` nets against S like W; no key trips it.
-    let fwd_axis = state::forward_axis(
-        binds.pressed(crate::bindings::Input::MoveForward) || player.auto_forward,
-        binds.pressed(crate::bindings::Input::MoveBackward),
-        both_buttons,
-        autorun,
-    );
+    let fwd_axis = if forced_forward {
+        // The move channel takes forward without reading a key (`0x5faeec`).
+        1
+    } else {
+        state::forward_axis(
+            binds.pressed(crate::bindings::Input::MoveForward) || player.auto_forward,
+            binds.pressed(crate::bindings::Input::MoveBackward),
+            both_buttons,
+            autorun,
+        )
+    };
     // The 1.12 control model: A/D turn the character unless right-mouse is held, when they strafe
     // and the facing tracks the camera; Q/E always strafe. W walks along the character's facing, so
     // a left-drag orbit does not change it.
@@ -174,8 +194,10 @@ pub(super) fn move_axes(
     // A keyboard turn yaws left-positive, like the mouse, and never while `may_turn` is down: the
     // reference skips its turn emitter, and stops one in flight, behind. A corpse fails the
     // precondition both predicates share, so it cannot turn either.
-    let turning = !mouselook && may_turn && (turn_left || turn_right);
-    let translating = fwd_axis != 0 || side_axis != 0;
+    // Under `NO_STRAFE` the turn keys turn even while mouse-looking (`0x5fb0df`).
+    let turning = (!mouselook || no_strafe) && may_turn && (turn_left || turn_right);
+    // The strafe start refuses under `NO_STRAFE` (`0x988b00`), so a strafe key moves nothing.
+    let translating = fwd_axis != 0 || (side_axis != 0 && !no_strafe);
 
     MoveAxes {
         fwd: fwd_axis,
@@ -236,5 +258,74 @@ mod tests {
             }),
             bit::TRACK | bit::TRACK_AS_MOVE
         );
+    }
+
+    fn axes(
+        held: &[crate::bindings::Input],
+        look: bool,
+        no_strafe: bool,
+        forced: bool,
+    ) -> MoveAxes {
+        let mut binds = crate::bindings::BindingsState::default();
+        for &i in held {
+            binds.hold_for_test(i);
+        }
+        let rig = CameraControl {
+            look: look.then_some(LookButton::Right),
+            ..CameraControl::default()
+        };
+        let buttons = ButtonInput::<MouseButton>::default();
+        move_axes(
+            &binds,
+            &buttons,
+            &mut Player::default(),
+            &rig,
+            false,
+            true,
+            true,
+            no_strafe,
+            forced,
+        )
+    }
+
+    /// Under mouselook a turn key strafes, unless the mover's second word has `NO_STRAFE`: then
+    /// it turns (`0x5fb0df`), and its refused strafe translates nothing (`0x988b00`).
+    #[test]
+    fn no_strafe_turns_the_turn_keys_under_mouselook() {
+        use crate::bindings::Input::TurnLeft;
+        let free = axes(&[TurnLeft], true, false, false);
+        assert!(!free.turning && free.translating);
+        let barred = axes(&[TurnLeft], true, true, false);
+        assert!(barred.turning && !barred.translating);
+        assert_eq!(
+            barred.side, free.side,
+            "the strafe is still asked, for the block to refuse"
+        );
+        // Without mouselook the turn keys turn either way.
+        assert!(axes(&[TurnLeft], false, false, false).turning);
+    }
+
+    /// A forced forward walks forward with no key, and through a held S (`0x5faeec`).
+    #[test]
+    fn a_forced_forward_walks_whatever_keys_are_held() {
+        use crate::bindings::Input::MoveBackward;
+        assert_eq!(axes(&[], false, false, true).fwd, 1);
+        assert_eq!(axes(&[MoveBackward], false, false, true).fwd, 1);
+        assert_eq!(axes(&[MoveBackward], false, false, false).fwd, -1);
+    }
+
+    /// `UNIT_FIELD_FLAGS_2` `0x40` forces forward; a vehicle's `0x80` on the ground and `0x100`
+    /// swimming or flying (`0x74bb90`).
+    #[test]
+    fn the_forced_forward_reads_the_unit_flag_and_the_vehicle_s_medium() {
+        assert!(forced_forward(0x40, None, false));
+        assert!(!forced_forward(0x20, None, true));
+        assert!(forced_forward(0, Some(0x80), false));
+        assert!(!forced_forward(0, Some(0x80), true));
+        assert!(forced_forward(0, Some(0x100), true));
+        assert!(!forced_forward(0, Some(0x100), false));
+        // The Rocket Propelled Warhead's flags hold both.
+        assert!(forced_forward(0, Some(0x4008_f1e7), false));
+        assert!(!forced_forward(0, Some(0x0008_f027), false));
     }
 }

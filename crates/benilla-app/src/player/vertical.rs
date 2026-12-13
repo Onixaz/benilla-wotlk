@@ -28,9 +28,19 @@ pub(crate) struct Vertical {
 
 impl Vertical {
     /// The vertical leg of the resync `0x5fbbc0`, run on a frame a held input bit changed: `up`
-    /// and `down` are the two held bits, `swim_or_fly` the mover's `SWIMMING | FLYING` at the call
-    /// and `may_move` its move predicate (`0x5fac90`: alive, unrooted, not stand state 7).
-    pub(super) fn resync(&mut self, up: bool, down: bool, swim_or_fly: bool, may_move: bool) {
+    /// and `down` are the two held bits, `swim_or_fly` the mover's `SWIMMING | FLYING` at the call,
+    /// `may_move` its move predicate (`0x5fac90`: alive, unrooted, not stand state 7) and
+    /// `no_strafe` its second word's `NO_STRAFE`, under which the start (`0x9898e0`) refuses, so
+    /// the command neither sets a flag nor sends (`0x6efbce`) while the latch still sets
+    /// (`0x5fae3b`).
+    pub(super) fn resync(
+        &mut self,
+        up: bool,
+        down: bool,
+        swim_or_fly: bool,
+        may_move: bool,
+        no_strafe: bool,
+    ) {
         if !may_move {
             // `0x5fbd2f`: a mover that may not move stops the channel (command 8).
             if self.active {
@@ -53,13 +63,17 @@ impl Vertical {
             }
             // A standing command is re-sent only over the opposite flag.
             1 if !self.active || self.descending => {
-                self.ascending = true;
-                self.sent = Some(MoveKind::StartAscend);
+                if !no_strafe {
+                    self.ascending = true;
+                    self.sent = Some(MoveKind::StartAscend);
+                }
                 self.active = true;
             }
             -1 if !self.active || self.ascending => {
-                self.descending = true;
-                self.sent = Some(MoveKind::StartDescend);
+                if !no_strafe {
+                    self.descending = true;
+                    self.sent = Some(MoveKind::StartDescend);
+                }
                 self.active = true;
             }
             _ => {}
@@ -227,7 +241,7 @@ mod tests {
     use crate::creature_anim::move_flags;
 
     fn resynced(v: &mut Vertical, up: bool, down: bool) -> Option<MoveKind> {
-        v.resync(up, down, true, true);
+        v.resync(up, down, true, true, false);
         v.take_sent()
     }
 
@@ -262,7 +276,7 @@ mod tests {
     #[test]
     fn on_land_the_channel_sends_nothing() {
         let mut v = Vertical::default();
-        v.resync(true, false, false, true);
+        v.resync(true, false, false, true, false);
         assert_eq!(v.take_sent(), None);
         assert!(v.flags().is_empty());
         // Into the water with Space still down: no resync, no ascent, until a held bit changes.
@@ -286,12 +300,29 @@ mod tests {
         assert_eq!(resynced(&mut v, true, false), Some(MoveKind::StartAscend));
     }
 
+    /// Under `NO_STRAFE` the start refuses (`0x9898e0`): no flag and no `START_ASCEND`
+    /// (`0x6efbce`), but the latch stands (`0x5fae3b`), so the release still sends the stop
+    /// (`0x989940` refuses only out of water and flight).
+    #[test]
+    fn no_strafe_refuses_the_ascent_but_keeps_the_latch() {
+        let mut v = Vertical::default();
+        v.resync(true, false, true, true, true);
+        assert_eq!(v.take_sent(), None);
+        assert!(v.flags().is_empty());
+        v.resync(true, false, true, true, true);
+        assert_eq!(v.take_sent(), None, "the latch holds");
+        v.resync(false, true, true, true, true);
+        assert_eq!(v.take_sent(), None, "a descent is refused the same");
+        v.resync(false, false, true, true, true);
+        assert_eq!(v.take_sent(), Some(MoveKind::StopAscend));
+    }
+
     /// A mover that may not move stops a standing command at its next resync.
     #[test]
     fn a_gated_mover_stops_the_channel() {
         let mut v = Vertical::default();
         resynced(&mut v, true, false);
-        v.resync(true, false, true, false);
+        v.resync(true, false, true, false, false);
         assert_eq!(v.take_sent(), Some(MoveKind::StopAscend));
         assert!(v.flags().is_empty());
     }

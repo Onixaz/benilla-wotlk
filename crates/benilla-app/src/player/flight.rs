@@ -165,7 +165,7 @@ mod tests {
             mover_pitch: 0.6,
             ..Default::default()
         };
-        p.vertical.resync(true, false, true, true);
+        p.vertical.resync(true, false, true, true, false);
         assert!(!p.vertical.flags().is_empty());
         land(&mut p);
         assert!(!p.flying);

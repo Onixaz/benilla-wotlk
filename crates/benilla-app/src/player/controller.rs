@@ -30,6 +30,8 @@ fn control_body(
         Res<camera_zoom::VehicleSeatZoom>,
         // The mount model's still-jump flag; absent without game data.
         Option<Res<crate::entities::Creatures>>,
+        // A driven vehicle's `Vehicle.dbc` flags, for its unstoppable run (`0x74bb90`).
+        Option<Res<crate::vehicle::VehicleTables>>,
     ),
     mut net: (
         Res<NetCommands>,
@@ -78,6 +80,7 @@ fn control_body(
                 Option<&crate::net::UnitMoveModes>,
                 Option<&crate::vehicle::MoveFlags2>,
                 Has<crate::net::SwimFlyTransition>,
+                Option<&crate::vehicle::Vehicle>,
             ),
             With<Embodied>,
         >,
@@ -326,7 +329,7 @@ fn control_body(
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
         // The second word: the create block's, with the swim-to-fly bit its own grants keep.
-        speed_ui.10.single().ok().map(|(g, m, m2, swim_fly)| {
+        speed_ui.10.single().ok().map(|(g, m, m2, swim_fly, _)| {
             let swim_fly = if swim_fly {
                 benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
             } else {
@@ -468,6 +471,20 @@ fn control_body(
         }
         // After `apply_server_moves`, so this frame's root edge is already in `modes`.
         let may_translate = mover.may_translate(player.modes.rooted);
+        // The mover's second word refuses strafes, and turns the turn keys under mouselook.
+        let no_strafe = player.move_flags2() & input::NO_STRAFE != 0;
+        let vehicle_flags = speed_ui.10.single().ok().and_then(|q| q.4).and_then(|v| {
+            let tables = pointer.8.as_deref()?;
+            Some(tables.vehicle(v.id)?.flags)
+        });
+        let forced_forward = input::forced_forward(
+            body.single()
+                .ok()
+                .and_then(|q| q.5)
+                .map_or(0, |s| s.0.unit_flags2()),
+            vehicle_flags,
+            player.swimming || player.flying,
+        );
         let axes = input::move_axes(
             binds,
             &buttons,
@@ -476,6 +493,8 @@ fn control_body(
             both_buttons,
             may_translate,
             may_turn,
+            no_strafe,
+            forced_forward,
         );
         let input::MoveAxes {
             fwd: fwd_axis,
@@ -575,7 +594,7 @@ fn control_body(
         if binds.control_changed() {
             player
                 .vertical
-                .resync(ascend, descend, was_afloat, may_translate);
+                .resync(ascend, descend, was_afloat, may_translate, no_strafe);
         }
 
         // The flight status check, run beside the swim decision and ahead of it (`0x73ab20`); a
@@ -610,7 +629,7 @@ fn control_body(
             let afloat = player.flying;
             player
                 .vertical
-                .resync(ascend, descend, afloat, may_translate);
+                .resync(ascend, descend, afloat, may_translate, no_strafe);
             move_trace::flight(player.flying, feet);
         }
 

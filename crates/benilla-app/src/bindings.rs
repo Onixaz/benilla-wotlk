@@ -163,6 +163,11 @@ impl BindingsState {
         self.fired.contains(&i)
     }
 
+    /// A held bit set, as its key's Start leaves it.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self, i: Input) {
+        self.held.push(i);
+    }
     /// A one-shot fired this frame, as its key's press dispatches it.
     #[cfg(test)]
     pub(crate) fn fire_for_test(&mut self, i: Input) {
