@@ -1689,7 +1689,7 @@ fn unit_move(
             .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
         debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
         trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
-        apply_move(e, &mv, &mut rm, now_ms, commands);
+        apply_move(e, &mv, &mut rm, now_ms, commands, None);
         write_pose(
             commands,
             transforms,

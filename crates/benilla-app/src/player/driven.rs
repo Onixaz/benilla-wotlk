@@ -82,7 +82,7 @@ pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
 
 /// A transport's matrix from its world pose: the turn about the vertical by its facing, then its
 /// position (`0x74b4c0` fills it from the object's own).
-pub(super) fn deck_matrix(t: &Transform) -> Matrix {
+pub(crate) fn deck_matrix(t: &Transform) -> Matrix {
     let [x, y, z] = bevy_to_wow(t.translation);
     let yaw = super::server_ride::yaw_of(t.rotation);
     let (s, c) = (yaw * 0.5).sin_cos();

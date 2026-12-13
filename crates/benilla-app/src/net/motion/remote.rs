@@ -9,7 +9,7 @@ use benilla_movement::block::MoveBlock;
 use benilla_movement::flags as mf;
 use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
-use benilla_movement::math::{Vec2 as MVec2, Vec3 as MVec3};
+use benilla_movement::math::{Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Resolve, StepEvents, Unit};
 use benilla_movement::world::FacetSource;
@@ -87,7 +87,9 @@ impl RemoteBody {
     /// started from its fall time (`0x988990`).
     pub(crate) fn seeded(mv: &RelayMove, now: u32) -> Self {
         let mut block = MoveBlock::default();
-        block.take_status(&status_of(mv, now), RELAYED);
+        let s = status_of(mv, now);
+        block.transport = s.transport;
+        block.take_status(&s, RELAYED);
         relayed_verb(&mut block, mv.verb);
         Self {
             block,
@@ -105,15 +107,23 @@ impl RemoteBody {
     }
 }
 
-/// A relayed move as the status the queue keeps, at `time` (`0x6eb730`).
+/// A relayed move as the status the queue keeps, at `time` (`0x6eb730`): on a transport, its
+/// transport-local position and facing (`0x9872c0`), which the body then moves in.
 fn status_of(mv: &RelayMove, time: u32) -> Status {
     let j = mv.jump.unwrap_or_default();
+    let (position, facing) = match &mv.transport {
+        Some(t) => (MVec3::new(t.pos.x, t.pos.y, t.pos.z), t.orientation),
+        None => (
+            MVec3::new(mv.position[0], mv.position[1], mv.position[2]),
+            mv.orientation,
+        ),
+    };
     Status {
         time,
         flags: mv.flags.bits(),
         flags2: mv.flags2,
-        position: MVec3::new(mv.position[0], mv.position[1], mv.position[2]),
-        facing: mv.orientation,
+        position,
+        facing,
         pitch: mv.pitch,
         fall_time_ms: mv.fall_time,
         fall_velocity: j.zspeed,
@@ -236,7 +246,10 @@ impl Unit for RelayUnit<'_> {
             if p.mv.verb == RelayVerb::Jump {
                 b.start_jump(true);
             }
-            b.write_status(&status_of(&p.mv, fire_of(&p)));
+            // The status's transport first, then the status in its frame (`0x6ea9b0`).
+            let s = status_of(&p.mv, fire_of(&p));
+            b.transport = s.transport;
+            b.write_status(&s);
             relayed_verb(b, p.mv.verb);
             let next = self.pending.front_mut().map(|n| {
                 n.armed = true;
@@ -401,20 +414,23 @@ fn trace_remote(e: Entity, guid: u64, rm: &RemoteMotion, dz: f32, now_ms: f64) {
 }
 
 /// What a taken relayed move does beyond the block: the rider tail, the swim-to-fly bit and the
-/// relayed arc's takeoff height.
+/// relayed arc's takeoff height. `rider` is the unit's rider tail as it stands.
 pub(in crate::net) fn apply_move(
     e: Entity,
     ev: &RelayMove,
     rm: &mut RemoteMotion,
     now_ms: f64,
     commands: &mut Commands,
+    rider: Option<&crate::transport::TransportRider>,
 ) {
     use crate::creature_anim::move_flags::FALLING;
     // A transport-local pose and seat (`0x9872c0`), re-anchored each frame by `compose_riders`; no
     // tail means off. A relayed move's transport change animates a vehicle seat's enter or exit
-    // (`0x6ef860`).
+    // (`0x6ef860`). A rider staying on its deck and seat keeps its tail, which its moving body
+    // writes ([`move_remote_units`]).
     commands.entity(e).insert(crate::vehicle::TransitionCue);
     match &ev.transport {
+        Some(t) if rider.is_some_and(|r| r.transport_guid == t.guid && r.seat == t.seat) => {}
         Some(t) => {
             commands.entity(e).insert(crate::transport::TransportRider {
                 transport_guid: t.guid,
@@ -451,18 +467,31 @@ pub(in crate::net) fn apply_move(
     rm.last_apply_pos = ev.position;
 }
 
+/// A streamed transport: its guid, its matrix and its facing.
+pub(in crate::net) type Deck = (u64, Matrix, f32);
+
+/// The frame a body on transport `guid` moves in: the world's, or its transport's matrix
+/// (`0x74b4c0`); `None` for a transport not streamed, which leaves the body where it is.
+fn frame_of(decks: &[Deck], guid: u64) -> Option<Option<Matrix>> {
+    if guid == 0 {
+        return Some(None);
+    }
+    decks.iter().find(|d| d.0 == guid).map(|d| Some(d.1))
+}
+
 /// One body's frame from `last` to `now` over `world`: each arrival not yet settled, in order, is
 /// taken at once when due by `last` and caught up to it (`0x6eb8ef`, `0x6ea550`), or else waits
 /// as the queue's head, which the blend turns toward (`0x6ec9f2`); then the update moves the body
-/// to `now`, taking each queued status at its time. A rider only takes its statuses. The moves
-/// taken, in order, and the drop of a fall that ended.
+/// to `now`, taking each queued status at its time. A rider moves in its transport's frame, as
+/// nothing in the step reads the transport but the frame (`0x6eac40`); one whose transport is not
+/// streamed only takes its statuses. The moves taken, in order, and the drop of a fall that ended.
 fn move_body(
     block: &mut MoveBlock,
     lists: &mut FacetLists,
     pending: &mut VecDeque<PendingMove>,
     last: u32,
     now: u32,
-    riding: bool,
+    decks: &[Deck],
     world: &mut dyn FacetSource,
     traced: Option<u64>,
 ) -> (Vec<RelayMove>, Option<f64>) {
@@ -478,9 +507,15 @@ fn move_body(
         }
         let p = pending.pop_front().expect("head checked");
         let from = block.fall_start_z;
-        // Taken now, and the wait since cleared (`+0x134`).
-        if block.take_status(&status_of(&p.mv, fire), RELAYED) {
-            landed = Some(f64::from(from) - f64::from(p.mv.position[2]));
+        // Taken now, and the wait since cleared (`+0x134`); its transport first, whose frame the
+        // cached facets then stand in.
+        let s = status_of(&p.mv, fire);
+        if block.transport != s.transport {
+            block.transport = s.transport;
+            *lists = FacetLists::default();
+        }
+        if block.take_status(&s, RELAYED) {
+            landed = Some(f64::from(from) - f64::from(s.position.z));
         }
         relayed_verb(block, p.mv.verb);
         block.start_delay_ms = 0;
@@ -491,17 +526,19 @@ fn move_body(
             traced,
             noted: String::new(),
         };
-        Resolve {
-            block: &mut *block,
-            lists: &mut *lists,
-            gather: Gather {
-                mover: Mover::default(),
-                transport: None,
-                world: &mut *world,
-            },
-            unit: &mut unit,
+        if let Some(transport) = frame_of(decks, block.transport) {
+            Resolve {
+                block: &mut *block,
+                lists: &mut *lists,
+                gather: Gather {
+                    mover: Mover::default(),
+                    transport,
+                    world: &mut *world,
+                },
+                unit: &mut unit,
+            }
+            .catch_up(fire, last.saturating_sub(fire));
         }
-        .catch_up(fire, last.saturating_sub(fire));
         taken.push(p.mv);
     }
     let mut unit = RelayUnit {
@@ -511,27 +548,31 @@ fn move_body(
         traced,
         noted: String::new(),
     };
-    if riding {
-        unit.run_commands(block, now);
-    } else {
-        Resolve {
-            block,
-            lists,
-            gather: Gather {
-                mover: Mover::default(),
-                transport: None,
-                world,
-            },
-            unit: &mut unit,
+    match frame_of(decks, block.transport) {
+        Some(transport) => {
+            Resolve {
+                block,
+                lists,
+                gather: Gather {
+                    mover: Mover::default(),
+                    transport,
+                    world,
+                },
+                unit: &mut unit,
+            }
+            .update(now, last);
         }
-        .update(now, last);
+        None => {
+            unit.run_commands(block, now);
+        }
     }
     (taken, landed)
 }
 
 /// Moves every other player through the frame's update on real time, the clock the fire times
 /// are on (`0x6f13e0`, which walks every mover the client does not drive), each by
-/// [`move_body`]. A rider's deck pose is `compose_riders`'.
+/// [`move_body`]. A rider's moved deck-local pose goes to its tail, which `compose_riders` turns
+/// into the world's.
 #[allow(clippy::type_complexity)]
 pub(in crate::net) fn move_remote_units(
     time: Res<Time<Real>>,
@@ -551,7 +592,7 @@ pub(in crate::net) fn move_remote_units(
             Option<&UnitSpeeds>,
             Option<&mut crate::creature_anim::BodyTwist>,
             Has<super::FacingStep>,
-            Has<crate::transport::TransportRider>,
+            Option<&mut crate::transport::TransportRider>,
             // Trace-only: joins a `rem` line to its `rly` lines.
             Option<&crate::net::Guid>,
             // The body's box (`+0xcc`, `+0xc8`) and its descriptors' scale and hover height.
@@ -559,17 +600,43 @@ pub(in crate::net) fn move_remote_units(
             Option<&crate::entities::CollisionRadius>,
             Option<&crate::net::ObjectStore>,
         ),
-        (Without<Spline>, Without<ActiveMover>),
+        (
+            Without<Spline>,
+            Without<ActiveMover>,
+            Without<crate::transport::Transport>,
+        ),
     >,
+    transports: Query<(&crate::net::Guid, &Transform), With<crate::transport::Transport>>,
 ) {
     use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     let now = now_ms as u32;
     let applies = crate::player::unit_applies_on();
-    for (e, mut t, mut rm, mut body, speeds, twist, latched, riding, guid, height, radius, store) in
-        &mut q
+    // Each transport's frame this frame, as the transport lookup fills it (`0x74b4c0`).
+    let decks: Vec<Deck> = transports
+        .iter()
+        .map(|(g, t)| {
+            let m = crate::player::deck_matrix(t);
+            (g.0, m, m.rows[0][1].atan2(m.rows[0][0]))
+        })
+        .collect();
+    for (
+        e,
+        mut t,
+        mut rm,
+        mut body,
+        speeds,
+        twist,
+        latched,
+        mut rider,
+        guid,
+        height,
+        radius,
+        store,
+    ) in &mut q
     {
+        let riding = rider.is_some();
         if benilla_assets::trace::enabled() {
             let silent = now_ms - rm.last_apply_ms;
             let moving = rm.flags.intersects(move_flags::ANY_MOVE);
@@ -597,7 +664,7 @@ pub(in crate::net) fn move_remote_units(
             // `UNIT_FIELD_HOVERHEIGHT` as is (`0x71ca3f`).
             b.hover_height = store.map_or(0.0, |s| s.0.unit_hover_height());
         }
-        if body.wrote.is_some_and(|w| w != t.translation) && !riding {
+        if body.wrote.is_some_and(|w| w != t.translation) && !riding && body.block.transport == 0 {
             body.relocate(t.translation);
         }
         let Some(last) = body.last_ms.replace(now) else {
@@ -613,13 +680,13 @@ pub(in crate::net) fn move_remote_units(
                 &mut rm.pending,
                 last,
                 now,
-                riding,
+                &decks,
                 &mut facets.source(),
                 applies.then(|| guid.map_or(0, |g| g.0)),
             )
         };
         for mv in &taken {
-            apply_move(e, mv, rm, now_ms, &mut commands);
+            apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref());
         }
         if let Some(descent) = landed
             .map(|d| d as f32)
@@ -632,12 +699,28 @@ pub(in crate::net) fn move_remote_units(
             });
         }
 
-        // The block into the animation's view.
+        // The block into the animation's view; a rider's into its tail and, through its deck, the
+        // world.
         let b = &body.block;
         let falling = b.flags & mf::FALLING != 0;
         let travels = falling || b.flags & mf::MOVING != 0;
-        rm.wow_pos = [b.position.x, b.position.y, b.position.z];
-        rm.orientation = b.facing;
+        if b.transport == 0 {
+            rm.wow_pos = [b.position.x, b.position.y, b.position.z];
+            rm.orientation = b.facing;
+        } else {
+            if let Some(&(_, m, yaw)) = decks.iter().find(|d| d.0 == b.transport) {
+                let w = benilla_movement::matrix::transform(b.position, &m);
+                rm.wow_pos = [w.x, w.y, w.z];
+                rm.orientation = b.facing + yaw;
+            }
+            if let Some(r) = rider
+                .as_deref_mut()
+                .filter(|r| r.transport_guid == b.transport)
+            {
+                r.local_pos = [b.position.x, b.position.y, b.position.z];
+                r.local_orientation = b.facing;
+            }
+        }
         rm.pitch = b.pitch;
         rm.flags = MoveFlags::from_bits(b.flags & !mf::ON_TRANSPORT)
             | (rm.flags & move_flags::ON_TRANSPORT);
@@ -837,7 +920,7 @@ mod tests {
         now: u32,
     ) -> (Vec<RelayMove>, Option<f64>) {
         let mut lists = FacetLists::default();
-        move_body(b, &mut lists, q, last, now, false, &mut floor, None)
+        move_body(b, &mut lists, q, last, now, &[], &mut floor, None)
     }
 
     /// A move due by the last update is taken at arrival (`0x6eb8ef`) and the update runs the
@@ -1017,13 +1100,75 @@ mod tests {
                 let mut lists = FacetLists::default();
                 let mut none =
                     |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
-                move_body(
-                    &mut b, &mut lists, &mut q, 1100, 1200, false, &mut none, None,
-                );
+                move_body(&mut b, &mut lists, &mut q, 1100, 1200, &[], &mut none, None);
             }
             tx.send(()).unwrap();
         });
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("the frame ends");
+    }
+
+    /// A rider runs on in its transport's frame from the deck spot its status gave (`0x9872c0`,
+    /// `0x74b4c0`); with its transport not streamed it only takes the status.
+    #[test]
+    fn a_rider_runs_on_in_its_decks_frame() {
+        let on_deck = || {
+            let mut m = mv(move_flags::FORWARD, 51.0, RelayVerb::Pose);
+            m.transport = Some(benilla_protocol::TransportPose {
+                guid: 7,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                orientation: 0.0,
+                seat: -1,
+            });
+            VecDeque::from([queued(1000.0, m)])
+        };
+        let deck: Deck = (
+            7,
+            Matrix {
+                rows: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [50.0, 0.0, 0.0, 1.0],
+                ],
+            },
+            0.0,
+        );
+        let mut b = runner_block();
+        let mut lists = FacetLists::default();
+        move_body(
+            &mut b,
+            &mut lists,
+            &mut on_deck(),
+            1000,
+            1200,
+            &[deck],
+            &mut floor,
+            None,
+        );
+        assert_eq!(b.transport, 7);
+        assert!(
+            (b.position.x - 2.4).abs() < 1e-3,
+            "deck-local: {:?}",
+            b.position
+        );
+
+        let mut held = runner_block();
+        let mut lists = FacetLists::default();
+        move_body(
+            &mut held,
+            &mut lists,
+            &mut on_deck(),
+            1000,
+            1200,
+            &[],
+            &mut floor,
+            None,
+        );
+        assert_eq!(held.position.x, 1.0, "no deck, no move");
     }
 }
