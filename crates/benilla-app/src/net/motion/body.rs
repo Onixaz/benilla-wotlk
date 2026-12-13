@@ -13,7 +13,7 @@ use benilla_movement::monster::{self, Built, Wire};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Resolve, StepEvents, Unit};
 use benilla_movement::spline::{
-    facing_to, Curve, FinalFacing, Path, ANIMATION, FALLS, FLIES, PARABOLIC, SNAPS,
+    facing_to, Curve, FinalFacing, Path, ANIMATING, ANIMATION, FALLS, FLIES, PARABOLIC, SNAPS,
 };
 use benilla_movement::world::FacetSource;
 use benilla_protocol::{CreateSpline, MonsterMoveFacing, MoveSpeeds, SplineMode};
@@ -378,6 +378,8 @@ pub(crate) fn monster_move(
     target: impl Fn(u64) -> Option<MVec3>,
     world: &mut dyn FacetSource,
 ) {
+    // `0x73c952`: every move clears the tier-started bit, so a later path's tier fires again.
+    body.block.flags2 &= !ANIMATING;
     let v = |p: [f32; 3]| MVec3::new(p[0], p[1], p[2]);
     let wire = if stop {
         Wire::Stop
@@ -1145,6 +1147,53 @@ mod tests {
         );
         assert_eq!(body.block.facing, 1.0, "the final angle");
         assert!(body.path.as_ref().is_some_and(|p| !p.live()));
+    }
+
+    /// Each move clears the tier-started bit (`0x73c952`): a take-off's tier set at once does not
+    /// keep a later landing's delayed tier from firing once its path passes the effect start.
+    #[test]
+    fn a_later_paths_delayed_tier_fires_after_an_immediate_one() {
+        let mut body = body_at(0.0, mf::DISABLE_GRAVITY);
+        let mut world = floor;
+        let mut fired = Vec::new();
+        for (from, to, tier, effect) in [(0.0, 10.0, 2u8, 0u32), (10.0, 0.0, 0, 300)] {
+            monster_move(
+                &mut body,
+                [0.0, 0.0, from],
+                1,
+                false,
+                ANIMATION,
+                1000,
+                &[[0.0, 0.0, to]],
+                MonsterMoveFacing::Angle(1.0),
+                None,
+                Some((tier, effect)),
+                0,
+                |_| None,
+                &mut world,
+            );
+            let (tier, effect) = body
+                .tier_owed
+                .take()
+                .expect("an animation path owes its tier");
+            let b = &mut body.block;
+            if body
+                .path
+                .as_mut()
+                .expect("started")
+                .set_animation(b, tier, effect)
+            {
+                fired.push((tier, 0));
+            }
+            let mut t = 0;
+            while t < 1200 {
+                if let Some(tier) = step(&mut body, t, t + 20, false).tier {
+                    fired.push((tier, t + 20));
+                }
+                t += 20;
+            }
+        }
+        assert_eq!(fired, [(2, 0), (0, 320)]);
     }
 
     /// A path across a step the curve cuts under keeps the body on the floor when drawn, and on
