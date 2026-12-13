@@ -365,11 +365,21 @@ pub(super) fn apply_server_moves(
                 }
                 // Flight is the body's own movement state: the reference keeps one per unit and the
                 // mover setter (`0x6ee870`) leaves it, so our body lands back in its own, not in the
-                // possessed unit's, and a taken unit starts from none.
+                // possessed unit's, and a taken unit keeps the `FLYING` its own block holds
+                // (`0x729010` hands that block the control).
+                let taken_flying = driven.is_some_and(|(_, w, _)| {
+                    w.intersects(crate::creature_anim::move_flags::FLYING)
+                });
+                if player.foreign_mover.is_some() && taken_flying {
+                    use benilla_movement::flags as bf;
+                    let b = &mut player.driven.block;
+                    b.flags =
+                        (b.flags & !(bf::FALLING | bf::FALLING_FAR | bf::SWIMMING)) | bf::FLYING;
+                }
                 match player.foreign_mover {
                     Some(_) if player.own_flying.is_none() => {
                         player.own_flying = Some(player.flying);
-                        player.flying = false;
+                        player.flying = taken_flying;
                     }
                     None => {
                         if let Some(own) = player.own_flying.take() {
@@ -1904,5 +1914,32 @@ mod handover_tests {
                 "our body comes back in its own flight state"
             );
         }
+    }
+
+    /// A unit taken over while flying keeps flying: its own block holds `FLYING`, and the take
+    /// hands that block the control (`0x729010`).
+    #[test]
+    fn a_unit_taken_over_in_flight_keeps_flying() {
+        let (mut app, me, eye, _rx) = harness();
+        app.world_mut()
+            .entity_mut(eye)
+            .insert(UnitMoveModes(move_flags::FLYING | move_flags::CAN_FLY));
+        app.world_mut().write_message(ClientControlMessage {
+            mover: EYE,
+            allow_move: true,
+        });
+        app.update();
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!(player.foreign_mover.is_some());
+        assert!(player.flying, "the taken unit flies on");
+        assert_ne!(
+            player.driven.block.flags & benilla_movement::flags::FLYING,
+            0,
+            "its block carries FLYING"
+        );
     }
 }
