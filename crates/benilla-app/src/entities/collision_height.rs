@@ -89,10 +89,114 @@ pub(crate) fn collision_radius_for(
     CollisionRadius(raw * prism_scale(scale, model_scale) * 0.5)
 }
 
+/// Whether a client drives the unit (`0x716710`): never one held still by `0x4`, `0x400000` or
+/// `0x800000` short of `0x2`; a possessed one (`0x1000000`) when its charmer (else creator) is a
+/// player the server does not control (`0x1`); else a player with no charmer, not `0x1` itself.
+pub(crate) fn client_controlled<'a>(
+    unit: &benilla_protocol::ObjectFields,
+    lookup: impl Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+) -> bool {
+    use benilla_protocol::messages::ObjectType::Player;
+    let flags = unit.unit_flags();
+    if flags & 0x2 == 0 && flags & 0xc0_0004 != 0 {
+        return false;
+    }
+    if flags & 0x100_0000 != 0 {
+        return unit
+            .unit_owner(benilla_protocol::OwnerFallback::CreatedBy)
+            .and_then(lookup)
+            .is_some_and(|c| c.object_type() == Some(Player) && c.unit_flags() & 0x1 == 0);
+    }
+    unit.object_type() == Some(Player) && unit.unit_charmed_by().is_none() && flags & 0x1 == 0
+}
+
+/// A mounted player's box height (`0x6d7720`): the mount display's `creatureModelScale` × its
+/// `MountHeight` plus half the rider's own height, never under that height, times the box scale.
+pub(crate) fn mounted_collision_height(
+    creatures: Option<&Creatures>,
+    display_id: Option<u32>,
+    mount_display: u32,
+    scale: f32,
+    model: Option<&ModelScale>,
+) -> CollisionHeight {
+    let own = collision_height_for(creatures, display_id, scale, model);
+    let Some(model_scale) = model.map_or(Some(1.0), |m| m.collision) else {
+        return own;
+    };
+    let box_scale = prism_scale(scale, model_scale);
+    let Some((mount_scale, mount_height)) = creatures.and_then(|c| {
+        Some((
+            c.catalog.display_scale(mount_display)?,
+            c.catalog.mount_height(mount_display)?,
+        ))
+    }) else {
+        return own;
+    };
+    CollisionHeight(seat_height(own.0 / box_scale, mount_scale, mount_height) * box_scale)
+}
+
+/// `0x6d77a4`-`0x6d77ca`: the mount's scale × its `MountHeight` plus half the rider's raw height;
+/// the rider's height wins when the seat sits lower.
+fn seat_height(raw: f32, mount_scale: f32, mount_height: f32) -> f32 {
+    let seat = mount_scale * mount_height + raw * 0.5;
+    if seat < raw {
+        raw
+    } else {
+        seat
+    }
+}
+
 /// `model scale × max(SCALE_X, 1)`, the box's scale (`0x726030`). Never 0, at which every depth
 /// line collapses.
 fn prism_scale(scale: f32, model_scale: f32) -> f32 {
     (model_scale * scale.max(1.0)).max(f32::MIN_POSITIVE)
+}
+
+/// What a unit's box was last derived from: a later box call fires only on a move of one of these
+/// (the scale `0x72a560`, a mount `0x7404dd` or dismount `0x73da5e`, a model `0x72ce56`).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[component(storage = "SparseSet")]
+pub(crate) struct BoxInputs {
+    pub(crate) display: Option<u32>,
+    pub(crate) scale: f32,
+    pub(crate) model: Option<f32>,
+    pub(crate) mount: u32,
+}
+
+impl BoxInputs {
+    pub(crate) fn of(
+        display: Option<u32>,
+        scale: f32,
+        model: Option<&ModelScale>,
+        mount: u32,
+    ) -> Self {
+        Self {
+            display,
+            scale,
+            model: model.and_then(|m| m.collision),
+            mount,
+        }
+    }
+}
+
+/// A unit's box height as its last box call computes it: a mounted player's rides the mount
+/// (`0x72a5e7` -> `0x6d7720`), any other's is its own (`0x725f50`).
+pub(crate) fn box_height(
+    creatures: Option<&Creatures>,
+    kind: benilla_protocol::EntityKind,
+    inputs: BoxInputs,
+    model: Option<&ModelScale>,
+) -> CollisionHeight {
+    if kind == benilla_protocol::EntityKind::Player && inputs.mount != 0 {
+        return mounted_collision_height(
+            creatures,
+            inputs.display,
+            inputs.mount,
+            inputs.scale,
+            model,
+        );
+    }
+    collision_height_for(creatures, inputs.display, inputs.scale, model)
 }
 
 /// Stamp each streamed unit's first [`CollisionHeight`], at the ctor default when its display
@@ -113,9 +217,13 @@ pub(super) fn stamp_collision_heights(
 ) {
     for (entity, net, store, model) in &units {
         let display = prism_display_id(store, net.display_id);
-        let h = collision_height_for(creatures.as_deref(), display, net.scale, model);
+        let mount = store.map_or(0, |s| s.0.unit_mount_display_id());
+        let inputs = BoxInputs::of(display, net.scale, model, mount);
+        // The create writes the height whoever drives the unit, a mounted player's over its mount
+        // (`0x73febf`, `0x73ff74` -> `0x73d8be`).
+        let h = box_height(creatures.as_deref(), net.kind, inputs, model);
         let r = collision_radius_for(creatures.as_deref(), display, net.scale, model);
-        commands.entity(entity).insert((h, r));
+        commands.entity(entity).insert((h, r, inputs));
     }
 }
 
@@ -187,5 +295,52 @@ mod prism {
         };
         let h = super::collision_height_for(None, None, 1.0, Some(&player));
         assert_eq!(h.0, crate::player::DEFAULT_COLLISION_HEIGHT);
+    }
+}
+
+#[cfg(test)]
+mod box_calls {
+    use super::{client_controlled, seat_height};
+    use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FLAGS};
+    use benilla_protocol::ObjectFields;
+
+    const PLAYER: u32 = 0x19;
+    const UNIT: u32 = 0x9;
+
+    fn unit(kind: u32, flags: u32, charmer: u64) -> ObjectFields {
+        ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, kind),
+            (FIELD_UNIT_FLAGS, flags),
+            (FIELD_UNIT_CHARMEDBY, charmer as u32),
+            (FIELD_UNIT_CHARMEDBY + 1, (charmer >> 32) as u32),
+        ])
+    }
+
+    /// `0x716710`: a free player is driven by its client, an NPC is not, a held one never; a
+    /// possessed unit is when its charmer is a player the server does not control.
+    #[test]
+    fn a_client_drives_free_players_and_what_they_possess() {
+        let none = |_| None;
+        assert!(client_controlled(&unit(PLAYER, 0, 0), none));
+        assert!(!client_controlled(&unit(PLAYER, 0x1, 0), none));
+        assert!(!client_controlled(&unit(PLAYER, 0x4, 0), none));
+        assert!(client_controlled(&unit(PLAYER, 0x6, 0), none));
+        assert!(!client_controlled(&unit(PLAYER, 0, 0x99), none));
+        assert!(!client_controlled(&unit(UNIT, 0, 0), none));
+        let me = unit(PLAYER, 0, 0);
+        let possessed = unit(UNIT, 0x100_0000, 0x99);
+        assert!(client_controlled(&possessed, |g| (g == 0x99).then_some(&me)));
+        let npc = unit(UNIT, 0, 0);
+        assert!(!client_controlled(&possessed, |g| (g == 0x99).then_some(&npc)));
+        assert!(!client_controlled(&possessed, none));
+    }
+
+    /// `0x6d7720`: the seat rides the mount's scaled height over half the rider; a low seat keeps
+    /// the rider's own height.
+    #[test]
+    fn a_mounted_box_rises_by_the_seat() {
+        assert_eq!(seat_height(2.0, 1.5, 2.0), 4.0);
+        assert_eq!(seat_height(2.0, 1.0, 0.25), 2.0);
+        assert_eq!(seat_height(2.0, 1.0, 1.0), 2.0);
     }
 }

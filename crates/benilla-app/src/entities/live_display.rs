@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use crate::net::{Guid, NetEntity, ObjectStore};
 
-use super::collision_height::{collision_height_for, CollisionHeight};
+use super::collision_height::{box_height, client_controlled, BoxInputs, CollisionHeight};
 use super::{Creatures, VisualAttached};
 
 /// The reference's scale-ease window: 2 s, cosine smoothstep.
@@ -91,6 +91,7 @@ pub(super) fn refresh_live_display(
             Ref<ObjectStore>,
             Ref<AppliedDisplay>,
             Option<Ref<CollisionHeight>>,
+            Option<&BoxInputs>,
             &Transform,
             Option<Ref<super::model_scale::ModelScale>>,
         ),
@@ -102,12 +103,13 @@ pub(super) fn refresh_live_display(
     >,
     mut swapped: MessageWriter<DisplaySwapped>,
     carry: crate::creature_anim::SwapCarry,
+    (index, stores): (Option<Res<crate::net::GuidIndex>>, Query<&ObjectStore>),
 ) {
     // The prism reads only the static catalog of `Creatures`, whose model cache changes often.
     let catalog_new = creatures.as_ref().is_some_and(|c| c.is_added());
     // A building's state model waits on its template.
     let templates_new = buildings.templates.as_ref().is_some_and(|t| t.is_changed());
-    for (entity, guid, mut net, store, applied, height, tf, model) in &mut entities {
+    for (entity, guid, mut net, store, applied, height, last_box, tf, model) in &mut entities {
         // Every answer below is a function of these rows and the catalog: with none changed since
         // the last pass, each diff would find what it found then.
         if !catalog_new
@@ -146,6 +148,7 @@ pub(super) fn refresh_live_display(
             EntityKind::Unit | EntityKind::Player | EntityKind::GameObject | EntityKind::Corpse
         );
         let mut scale_moved = false;
+        let old_scale = net.scale;
         if let Some(live) = store.0.object_scale_x().filter(|s| *s > 0.0 && scaled_kind) {
             if live != net.scale {
                 info!(
@@ -166,11 +169,14 @@ pub(super) fn refresh_live_display(
         }
 
         // ── The collision prism ──────────────────────────────────────────────────────────────
-        // From the native display and `SCALE_X`, not the rendered swap above; recomputed and
-        // diffed on any input's change, the gate at the top. It snaps to the target scale: easing
-        // it would drag the depth lines through two seconds of depths.
+        // From the native display and `SCALE_X`, not the rendered swap above; a box call fires on
+        // a move of its inputs alone, so a height the server set holds until one. It snaps to the
+        // target scale: easing it would drag the depth lines through two seconds of depths.
         let prism = super::collision_height::prism_display_id(Some(store), net.display_id);
-        let h = collision_height_for(creatures.as_deref(), prism, net.scale, model);
+        let inputs = BoxInputs::of(prism, net.scale, model, store.0.unit_mount_display_id());
+        if last_box == Some(&inputs) {
+            continue;
+        }
         commands
             .entity(entity)
             .insert(super::collision_height::collision_radius_for(
@@ -178,17 +184,36 @@ pub(super) fn refresh_live_display(
                 prism,
                 net.scale,
                 model,
-            ));
-        if height != Some(&h) {
+            ))
+            .insert(inputs);
+        // Unstamped, the server's height came first and stands.
+        if last_box.is_none() {
+            continue;
+        }
+        // The box writes the height of a unit no client drives (`0x6e95b7`-`0x6e95c6`); a mounted
+        // player's scale growth passes the write flag too (`0x72a571`-`0x72a584`, `0x72a5ea`).
+        let mounted = net.kind == EntityKind::Player && inputs.mount != 0;
+        let grew = scale_moved && old_scale <= net.scale;
+        let writes = (mounted && grew)
+            || !client_controlled(&store.0, |g| {
+                index
+                    .as_ref()
+                    .and_then(|i| i.0.get(&g))
+                    .and_then(|&e| stores.get(e).ok())
+                    .map(|s| &s.0)
+            });
+        let h = box_height(creatures.as_deref(), net.kind, inputs, model);
+        if writes && height != Some(&h) {
             debug!(
                 "collision height restamp: guid {:016x} {:?} -> {:.3} (native display {:?}, \
-                 rendered {:?}, scale {:.3})",
+                 rendered {:?}, scale {:.3}, mount {})",
                 guid.0,
                 height.map(|c| c.0),
                 h.0,
                 prism,
                 net.display_id,
-                net.scale
+                net.scale,
+                inputs.mount
             );
             commands.entity(entity).insert(h);
         }
