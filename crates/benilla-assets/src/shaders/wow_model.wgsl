@@ -699,8 +699,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         discard;
     }
 #endif
-    // A single-stage opaque fade twin (bit 15) has its stage-0 op 0 combiner folded away
-    // (`0x836980`): ignore tex0.a so it fades at `obj_fade` alone (`0x821a20`).
+    // A single-stage opaque fade twin (bit 15): stage-0 op 0 samples only the texture's rgb and
+    // passes the primary alpha (`0x836600`), so it fades at `obj_fade` alone.
     let opaque_fade = (u32(m.clutter_fade.z) & 32768u) != 0u;
     let src_alpha = select(base_color.a, 1.0, opaque_fade && !combined);
     let faded_alpha = select(src_alpha * obj_fade, base_color.a, alpha_has_fade);
@@ -896,15 +896,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
 #ifdef VERTEX_COLORS
     if (is_wmo) {
         let vc = in.color.rgb;
-        // WMO batch highlight (`0x7a9380`, `0x7ac8bc`, `0x7acbc2`): `saturate(ambient + SIDN)`
-        // halved, so a WMO brightens at half the ambient an M2 gets.
-        let wmo_em = select(
-            sidn_e,
-            0.5 * clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
-            highlighted,
-        );
+        // A WMO batch's emission is the byte-saturated `SIDN + highlight` (`0x7ac8bc`, `0x7acbc2`);
+        // its `>>1` is the drawer's half-range encoding (`0x7a8940`), so full scale here.
         let primary = clamp(
-            vc * (lit + point_diffuse) + wmo_em,
+            vc * (lit + point_diffuse) + clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
@@ -931,11 +926,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     }
 #else
     // A WMO batch without MOCV lands here too; its tint slot is the identity slot 0.
-    let wmo_em = select(
-        sidn_e,
-        0.5 * clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0)),
-        highlighted,
-    );
+    // A WMO's emission saturates before it joins the light (`0x7ac8bc`), as in the branch above.
+    let wmo_em = clamp(sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
     let primary = clamp(
         inst_tint * (lit + point_diffuse) + select(sidn_e + highlight, wmo_em, is_wmo),
         vec3<f32>(0.0),
@@ -971,6 +963,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         tex_u = tex0.rgb;
 #endif
         let k = 127.0 / 255.0;
+        // The emission byte-saturates before the drawer halves it (`0x7a9547`).
         let e = 0.5 * clamp(m.sidn.rgb * wow_light.grade.x + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
         let lit_dn = clamp(lit_nl + point_diffuse, vec3<f32>(0.0), vec3<f32>(1.0));
         let lit_a = select(lit_dn, lit_window, m.sidn.w > 0.5);

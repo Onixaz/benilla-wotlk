@@ -32,32 +32,36 @@ pub(super) fn apply_highlight(
     mut tags: Query<&mut MeshTag>,
     mut was_lit: Local<Vec<Entity>>,
 ) {
+    // A GameObject's own suppression check runs for the mouseover and the target reason alike, and
+    // a suppressed one sets no glow (`0x743c70`, `0x70ca90`); a unit or a corpse is never gated.
+    let allowed = |e: Entity, guid: Option<u64>| {
+        let Some(guid) = guid.filter(|&g| benilla_protocol::guid::is_gameobject(g)) else {
+            return true;
+        };
+        stores.get(e).map_or(true, |store| {
+            crate::entities::destructible::highlight_allowed(
+                store,
+                templates.as_deref().and_then(|t| t.get(guid)),
+                destructibles.as_deref(),
+            )
+        })
+    };
     // `any`, not `target`: a hovered corpse also holds the brighten off a farther GameObject.
-    let go = hovered_go
+    let go_pick = hovered_go
         .target
-        .filter(|_| hovered.any().is_none() || go_is_nearest(&hovered, &hovered_go))
-        .filter(|&e| {
-            stores.get(e).map_or(true, |store| {
-                let tmpl = hovered_go.guid.and_then(|g| templates.as_deref()?.get(g));
-                crate::entities::destructible::highlight_allowed(
-                    store,
-                    tmpl,
-                    destructibles.as_deref(),
-                )
-            })
-        });
-    let unit_hover = hovered.target.filter(|_| go.is_none());
+        .filter(|_| hovered.any().is_none() || go_is_nearest(&hovered, &hovered_go));
+    // A suppressed GameObject still holds the mouseover, so a unit behind it stays dark.
+    let unit_hover = hovered.target.filter(|_| go_pick.is_none());
     // A hovered corpse brightens too: the mouseover brighten runs before the publisher's type
     // switch. Gated like its name plate: a bone pile with nothing to take publishes no mouseover.
     let corpse_hover = hovered
         .corpse
-        .filter(|_| go.is_none())
+        .filter(|_| go_pick.is_none())
         .filter(|e| stores.get(*e).is_ok_and(super::corpse_mouseover_eligible));
+    let go = go_pick.filter(|&e| allowed(e, hovered_go.guid));
+    let target = selection.target.filter(|&e| allowed(e, selection.guid));
     let mut want: Vec<Entity> = Vec::new();
-    for root in [unit_hover, corpse_hover, go, selection.target]
-        .into_iter()
-        .flatten()
-    {
+    for root in [unit_hover, corpse_hover, go, target].into_iter().flatten() {
         if !want.contains(&root) {
             want.push(root);
         }
@@ -115,9 +119,10 @@ mod tests {
     use benilla_protocol::ObjectFields;
 
     /// A hovered WMO GameObject lights its WMO group parts and leaves its M2 doodad props
-    /// unhighlighted (`0x7964a0`), and a type-33 building lights only in GO state 1 (`0x70ca90`).
+    /// unhighlighted (`0x7964a0`), and a type-33 building lights only in GO state 1 (`0x70ca90`),
+    /// hovered or targeted, while still holding the mouseover off a unit behind it.
     #[test]
-    fn wmo_go_highlight_skips_doodad_props_and_gates_type33_state() {
+    fn wmo_go_highlight_skips_doodad_props_and_gates_type33_state_for_hover_and_target() {
         let mut app = App::new();
         app.init_resource::<Hovered>()
             .init_resource::<HoveredObject>()
@@ -139,7 +144,21 @@ mod tests {
             .id();
         let prop_child = app.world_mut().spawn((MeshTag(0), ChildOf(prop_root))).id();
 
-        app.world_mut().resource_mut::<HoveredObject>().target = Some(go_root);
+        // A GameObject guid: high word `HIGH_GAMEOBJECT`.
+        let go_guid = (u64::from(benilla_protocol::guid::HIGH_GAMEOBJECT) << 48) | 0x1234;
+        {
+            let mut hovered_go = app.world_mut().resource_mut::<HoveredObject>();
+            hovered_go.target = Some(go_root);
+            hovered_go.guid = Some(go_guid);
+            hovered_go.distance = 5.0;
+        }
+        // A unit behind the building: the nearer GameObject holds the mouseover.
+        let unit = app.world_mut().spawn(MeshTag(0)).id();
+        {
+            let mut hovered = app.world_mut().resource_mut::<Hovered>();
+            hovered.target = Some(unit);
+            hovered.distance = 10.0;
+        }
         app.update();
 
         assert_ne!(
@@ -168,6 +187,34 @@ mod tests {
                 0,
                 "state-{state} building must not highlight"
             );
+            assert_eq!(
+                app.world().get::<MeshTag>(unit).unwrap().0 & HIGHLIGHT_BIT,
+                0,
+                "a suppressed building still holds the mouseover off the unit behind it"
+            );
         }
+
+        // The target reason is gated the same way (`0x743c70`).
+        *app.world_mut().resource_mut::<HoveredObject>() = HoveredObject::default();
+        *app.world_mut().resource_mut::<Hovered>() = Hovered::default();
+        {
+            let mut selection = app.world_mut().resource_mut::<Selection>();
+            selection.target = Some(go_root);
+            selection.guid = Some(go_guid);
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<MeshTag>(wmo_group).unwrap().0 & HIGHLIGHT_BIT,
+            0,
+            "a targeted state-2 building must not highlight"
+        );
+        app.world_mut().get_mut::<ObjectStore>(go_root).unwrap().0 =
+            ObjectFields::from_pairs(&[(FIELD_GAMEOBJECT_BYTES_1, (33 << 8) | 1)]);
+        app.update();
+        assert_ne!(
+            app.world().get::<MeshTag>(wmo_group).unwrap().0 & HIGHLIGHT_BIT,
+            0,
+            "a targeted state-1 building highlights"
+        );
     }
 }
