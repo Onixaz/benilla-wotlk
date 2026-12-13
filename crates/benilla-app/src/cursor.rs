@@ -355,6 +355,10 @@ impl Plugin for CursorPlugin {
 /// `gxCursor` off the OS cursor is a transparent image and the cursor draws in the frame instead,
 /// at the pointer, as the reference's device draws its cursor texture over each frame it presents
 /// (`0x687a90`), so it moves at the frame rate.
+/// The in-frame cursor's node, for the same-frame trace.
+#[cfg(not(target_os = "macos"))]
+pub(crate) use other::SoftwareCursor;
+
 #[cfg(not(target_os = "macos"))]
 mod other {
     use super::{cursor_path, payload_icon, CURSOR_STEMS};
@@ -374,7 +378,7 @@ mod other {
     /// The in-frame cursor `gxCursor` off draws, and the transparent image the OS cursor shows
     /// meanwhile.
     #[derive(Component)]
-    pub(super) struct SoftwareCursor {
+    pub(crate) struct SoftwareCursor {
         blank: Handle<Image>,
     }
 

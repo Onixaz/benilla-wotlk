@@ -11,7 +11,19 @@
 //! - `SAME_FRAME pose f=<frame> e=<entity> root=(x,y,z) anchor=(x,y,z) plate=(x,y,z)`: in `Last`,
 //!   the same values as the frame's world update and scene left them, and the drawn plate.
 //!
-//! Traced: our player and the mount it rides.
+//! - `SAME_FRAME vplate f=<frame> e=<entity> seat=(x,y,z) anchor=(x,y,z) gap=<yd>`: in `Last`, each
+//!   V-plate's anchor as the plate step seated it against its unit's overhead anchor as the frame
+//!   left it; the gap is 0 when the plate step read the frame's own pose.
+//!
+//! - `SAME_FRAME cover f=<frame> up=<bool> drawn=<bool> size=(w,h)`: in `Last`, on a change, the
+//!   loading screen's state against its cover root's inherited flag and laid-out size, the values
+//!   the UI extract draws: a raise draws on its own frame when both flip on one `f`.
+//! - `SAME_FRAME cursor f=<frame> node=(left,top) drawn=(x,y) shown=<bool>`: on a change, the
+//!   software cursor's node against its laid-out centre.
+//! - `SAME_FRAME booth f=<frame> e=<entity> local=(x,y,z) global=(x,y,z) gap=<yd>`: on a change, a
+//!   booth camera's pose against its propagated one, which its frustum and the draw read.
+//!
+//! Traced: our player and the mount it rides, and every seated V-plate.
 
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
@@ -27,10 +39,16 @@ pub(crate) struct SameFramePlugin;
 
 impl Plugin for SameFramePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, read_frame.in_set(crate::game_loop::Probe::Read))
-            .add_systems(Last, pose_frame);
+        app.init_resource::<VPlateSeats>()
+            .add_systems(PostUpdate, read_frame.in_set(crate::game_loop::Probe::Read))
+            .add_systems(Last, (pose_frame, overlay_frame));
     }
 }
+
+/// Each V-plate's unit and the overhead anchor its seat projected, as the plate step left them
+/// this frame; present only with the trace on.
+#[derive(Resource, Default)]
+pub(crate) struct VPlateSeats(pub(crate) Vec<(Entity, Vec3)>);
 
 /// The overhead anchor's inputs.
 type AnchorQueries<'w, 's> = (
@@ -132,7 +150,21 @@ fn pose_frame(
     who: Who,
     q: AnchorQueries,
     plates: Option<Res<crate::nameplates::Nameplates>>,
+    mut seats: ResMut<VPlateSeats>,
 ) {
+    for (e, seat) in seats.0.drain(..) {
+        let Some((_, anchor)) = terms(e, &q) else {
+            continue;
+        };
+        info!(
+            "SAME_FRAME vplate f={} e={} seat={} anchor={} gap={:.4}",
+            frame.0,
+            e.to_bits(),
+            v(seat),
+            v(anchor),
+            seat.distance(anchor)
+        );
+    }
     for e in traced(&who.0, &who.1, &who.2) {
         let Some((root, anchor)) = terms(e, &q) else {
             continue;
@@ -149,6 +181,75 @@ fn pose_frame(
             v(root),
             v(anchor),
             plate
+        );
+    }
+}
+
+/// The UI overlays and booth cameras as the frame left them, each line on a change.
+#[allow(clippy::type_complexity)] // one probe's full input set
+fn overlay_frame(
+    frame: Res<FrameCount>,
+    screen: Option<Res<crate::loading_screen::LoadingScreen>>,
+    cover: Query<(&InheritedVisibility, &ComputedNode), With<crate::loading_screen::LoadingRoot>>,
+    #[cfg(not(target_os = "macos"))] cursor: Query<
+        (&Node, &UiGlobalTransform, &InheritedVisibility),
+        With<crate::cursor::SoftwareCursor>,
+    >,
+    booths: Query<(Entity, &Transform, &GlobalTransform), With<crate::portrait::BoothCam>>,
+    mut last: Local<std::collections::HashMap<u64, String>>,
+) {
+    let mut log = |key: u64, line: String| {
+        if last.get(&key) != Some(&line) {
+            info!(
+                "SAME_FRAME {line}",
+                line = line.replace("{f}", &frame.0.to_string())
+            );
+            last.insert(key, line);
+        }
+    };
+    if let (Some(screen), Ok((flag, node))) = (screen.as_deref(), cover.single()) {
+        let size = node.size();
+        log(
+            0,
+            format!(
+                "cover f={{f}} up={} drawn={} size=({:.0},{:.0})",
+                screen.covering(),
+                flag.get(),
+                size.x,
+                size.y
+            ),
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Ok((node, at, flag)) = cursor.single() {
+        let px = |v: Val| match v {
+            Val::Px(p) => p,
+            _ => f32::NAN,
+        };
+        let c = at.translation;
+        log(
+            1,
+            format!(
+                "cursor f={{f}} node=({:.1},{:.1}) drawn=({:.1},{:.1}) shown={}",
+                px(node.left),
+                px(node.top),
+                c.x,
+                c.y,
+                flag.get()
+            ),
+        );
+    }
+    for (e, local, global) in &booths {
+        let (l, g) = (local.translation, global.translation());
+        log(
+            e.to_bits(),
+            format!(
+                "booth f={{f}} e={} local={} global={} gap={:.4}",
+                e.to_bits(),
+                v(l),
+                v(g),
+                l.distance(g)
+            ),
         );
     }
 }

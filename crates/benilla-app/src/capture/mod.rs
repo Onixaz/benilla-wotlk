@@ -118,7 +118,7 @@ pub(crate) use probes::{
     ProbeChatPlugin, ProbeClock, ProbeDragPlugin, ProbeExitPlugin, ProbeFocusPlugin,
     ProbeGlueLuaPlugin, ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin,
     RevealAuditPlugin, SameFramePlugin, SchedCensusPlugin, StallPlugin, TrailCensusPlugin,
-    UnitVisualsPlugin,
+    UnitVisualsPlugin, VPlateSeats,
 };
 pub(crate) use realm_walk::RealmWalkPlugin;
 use scenarios::GlueScreen;

@@ -600,6 +600,8 @@ pub(crate) struct PlateDrive<'w, 's> {
     // and depth (`[plate+0x2e0..0x2e8]`, `0x725792`-`0x725827`).
     last_vp: Local<'s, Option<Mat4>>,
     stored_pos: Local<'s, std::collections::HashMap<u64, (Vec2, f32)>>,
+    // `WOW_SAME_FRAME=1`: each seat's anchor, for the same-frame trace.
+    seats: Option<ResMut<'w, crate::capture::VPlateSeats>>,
 }
 
 /// What the gate leaves the widget layer to do.
@@ -724,6 +726,7 @@ fn gate_plates(
         threat,
         mut last_vp,
         mut stored_pos,
+        mut seats,
     } = p;
     plates.0.clear();
     bucket.clear();
@@ -941,6 +944,9 @@ fn gate_plates(
         cands
     {
         plates.0.insert(entity);
+        if let Some(seats) = seats.as_deref_mut() {
+            seats.0.push((entity, anchor));
+        }
         let targeted = world.selection.target == Some(entity);
         // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
         walk[visit].state = Some(states.len() as u32);

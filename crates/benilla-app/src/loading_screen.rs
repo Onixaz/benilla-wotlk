@@ -399,7 +399,7 @@ impl LoadingScreen {
 
 // UI entity markers.
 #[derive(Component)]
-struct LoadingRoot;
+pub(crate) struct LoadingRoot;
 
 #[derive(Component)]
 struct LoadingArea;
