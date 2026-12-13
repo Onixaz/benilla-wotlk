@@ -61,6 +61,8 @@ pub trait FacetModels {
 pub struct FacetMap {
     /// The map is one WMO with no terrain (`0xcf08f4`).
     wmo_only: bool,
+    /// The one-WMO map's building has not joined yet.
+    building_pending: bool,
     /// The WDT's `MAIN` bits by `row * 64 + col`; all set until the WDT is read.
     exists: Vec<bool>,
     /// The loaded tiles by `row * 64 + col`.
@@ -80,6 +82,7 @@ impl Default for FacetMap {
     fn default() -> Self {
         Self {
             wmo_only: false,
+            building_pending: false,
             exists: vec![true; 64 * 64],
             tiles: (0..64 * 64).map(|_| None).collect(),
             doodads: HashMap::new(),
@@ -100,6 +103,7 @@ impl FacetMap {
     pub fn new(wmo_only: bool, exists: impl Fn(u32, u32) -> bool) -> Self {
         let mut map = Self {
             wmo_only,
+            building_pending: wmo_only,
             ..Self::default()
         };
         for row in 0..64 {
@@ -242,6 +246,7 @@ impl FacetMap {
             ..w.clone()
         };
         self.hold_wmo(&w, Vec3::default(), models);
+        self.building_pending = false;
         self.objects.mark_stale();
     }
 
@@ -324,6 +329,10 @@ impl FacetMap {
 impl MapData for FacetMap {
     fn wmo_only(&self) -> bool {
         self.wmo_only
+    }
+
+    fn building_pending(&self) -> bool {
+        self.building_pending
     }
 
     fn tile(&self, row: u32, col: u32) -> Tile<'_> {

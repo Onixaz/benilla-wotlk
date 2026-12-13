@@ -46,6 +46,11 @@ pub trait MapData {
     fn wmo_only(&self) -> bool;
     /// The tile at `row`, `col` of the 64×64 grid, rows counted from +x.
     fn tile(&self, row: u32, col: u32) -> Tile<'_>;
+    /// A one-WMO map whose building is not placed yet: every query fails, as one reaching a map
+    /// object whose root is not read fails (`0x7a57c6` -> `0x7a59f7`).
+    fn building_pending(&self) -> bool {
+        false
+    }
     /// The destructible buildings not built yet (`0xaeede8`), in the list's order.
     fn pending_buildings(&self) -> &[Sphere] {
         &[]
@@ -83,6 +88,10 @@ pub fn query_facets(
     ids: &mut Vec<u64>,
 ) -> bool {
     facets.clear();
+    // `0x7a57c6` -> `0x7a59f7`: the map's one building, its root not read, fails the query.
+    if map.wmo_only() && map.building_pending() {
+        return false;
+    }
     // `0x7a5f35`: a fresh stamp, so each doodad and object answers once however many lists hold it.
     let mut visited = Visited::default();
     if !wmo::map_object_facets(

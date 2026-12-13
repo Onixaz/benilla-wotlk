@@ -879,3 +879,44 @@ fn the_streamed_objects_link_and_answer_where_the_map_puts_them() {
         .sum();
     assert_eq!(chunk_objects, 0);
 }
+
+/// No model reads.
+struct NoModels;
+
+impl FacetModels for NoModels {
+    fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+        None
+    }
+    fn wmo(&self, _: &str) -> Option<&WmoModel> {
+        None
+    }
+}
+
+/// A one-WMO map fails every query until its building is placed (`0x7a57c6` -> `0x7a59f7`), so a
+/// unit created there does not fall through a floor not read yet; once placed it answers.
+#[test]
+fn a_one_wmo_map_fails_the_query_until_its_building_is_placed() {
+    let ask = |map: &FacetMap| {
+        let q = Bounds::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
+        let (mut f, mut i) = (Vec::new(), Vec::new());
+        query_facets(map, &q, &q, 0x0010_0111, &mut f, &mut i)
+    };
+    let mut map = FacetMap::new(true, |_, _| false);
+    assert!(!ask(&map), "the building is not placed");
+    let w = benilla_formats::WmoInstance {
+        model: "world\\wmo\\none.wmo".into(),
+        position: [0.0; 3],
+        rotation: [0.0; 3],
+        unique_id: 1,
+        doodad_set: 0,
+        name_set: 0,
+        flags: 0,
+        raw_position: [0.0; 3],
+    };
+    map.insert_global_wmo(&w, &NoModels);
+    assert!(ask(&map), "placed, the map answers");
+    assert!(
+        ask(&FacetMap::new(false, |_, _| false)),
+        "a terrain map has no building to wait on"
+    );
+}
