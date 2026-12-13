@@ -30,7 +30,7 @@ fn control_body(
         Res<camera_zoom::VehicleSeatZoom>,
         // The mount model's still-jump flag; absent without game data.
         Option<Res<crate::entities::Creatures>>,
-        // A driven vehicle's `Vehicle.dbc` flags, for its unstoppable run (`0x74bb90`).
+        // A driven vehicle's `Vehicle.dbc` flags, for its always-forward run (`0x74bb90`).
         Option<Res<crate::vehicle::VehicleTables>>,
     ),
     mut net: (

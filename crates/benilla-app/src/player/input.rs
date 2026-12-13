@@ -104,11 +104,11 @@ pub(super) struct MoveAxes {
 pub(super) const NO_STRAFE: u16 = 0x1;
 
 /// The move channel forces forward whatever keys are held (`0x5fae70`): the mover's
-/// `UNIT_FIELD_FLAGS_2` has `0x40`, or its vehicle runs unstoppable, its `Vehicle.dbc` flags
+/// `UNIT_FIELD_FLAGS_2` has `0x40`, or its vehicle always runs forward, its `Vehicle.dbc` flags
 /// holding `0x100` while swimming or flying and `0x80` otherwise (`0x74bb90`).
 pub(super) fn forced_forward(unit_flags2: u32, vehicle_flags: Option<u32>, afloat: bool) -> bool {
-    let unstoppable = vehicle_flags.is_some_and(|f| f & if afloat { 0x100 } else { 0x80 } != 0);
-    unit_flags2 & 0x40 != 0 || unstoppable
+    let runs_on = vehicle_flags.is_some_and(|f| f & if afloat { 0x100 } else { 0x80 } != 0);
+    unit_flags2 & 0x40 != 0 || runs_on
 }
 
 /// Decodes the movement keys into [`MoveAxes`], running the autorun latch and its cancel set.
