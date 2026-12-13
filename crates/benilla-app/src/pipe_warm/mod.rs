@@ -71,14 +71,16 @@ pub(crate) fn plugin(app: &mut App) {
             census_view_classes,
         ),
     );
-    // Pipeline warming, no 12340 counterpart, in the render; before Present, so the loading
-    // screen reads this frame's gate.
+    // Pipeline warming, no 12340 counterpart, in the render; the loading screen's cover, ahead of
+    // the world update, reads the gate it left.
     app.add_systems(
         PostUpdate,
         run_warm_pass
-            // After the scene's animate, which writes the drawn parts' shows, and the units' keys.
+            // After the scene's animate, which writes the drawn parts' shows, and the units' keys;
+            // its own shows ahead of Bevy's visibility pass, which draws them this frame.
             .in_set(crate::game_loop::RenderStep::World)
             .after(crate::creature_anim::UnitKeyHandlers)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
             .before(benilla_world::schedule::WorldStage::Present)
             .before(benilla_world::schedule::WorldWork::Render),
     );

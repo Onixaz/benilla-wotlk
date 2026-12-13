@@ -40,7 +40,6 @@ use benilla_assets::coords::wow_to_bevy;
 
 use crate::perf::PerfHud;
 use benilla_world::dev_state::DebugState;
-use benilla_world::schedule::WorldStage;
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::view::WorldCamera;
 
@@ -410,8 +409,7 @@ pub(crate) fn capture_systems(app: &mut App) {
         PostUpdate,
         (waterfx::spawn, waterfx::drive)
             .chain()
-            .before(benilla_world::water_fx::WaterFoamSet)
-            .in_set(benilla_world::schedule::WorldStage::Present),
+            .in_set(crate::game_loop::RenderStep::Scenes),
     );
     // The `fxview` driver creates the subject's display-cache entry, so it runs before the
     // frame's display build.
@@ -421,23 +419,26 @@ pub(crate) fn capture_systems(app: &mut App) {
             .in_set(crate::entities::EntityVisualsSet)
             .before(crate::entities::DisplayBuildSet),
     );
-    app.add_systems(PostUpdate, pin_scene.in_set(WorldStage::Present))
-        .init_resource::<probes::ProbeChunks>()
-        // A chunk runs as a typed line does, ahead of the frame's feeds.
-        .add_systems(
-            Update,
-            probes::run_probe_chunks.in_set(crate::game_loop::Probe::Act),
+    app.add_systems(
+        PostUpdate,
+        pin_scene.in_set(crate::game_loop::RenderStep::Scenes),
+    )
+    .init_resource::<probes::ProbeChunks>()
+    // A chunk runs as a typed line does, ahead of the frame's feeds.
+    .add_systems(
+        Update,
+        probes::run_probe_chunks.in_set(crate::game_loop::Probe::Act),
+    )
+    // The capture's stand-ins for the server write what the poll's packets would.
+    .add_systems(
+        Update,
+        (
+            subject::seed_subject,
+            realm_list::seed_realm_list,
+            glue_create::seed_char_create,
         )
-        // The capture's stand-ins for the server write what the poll's packets would.
-        .add_systems(
-            Update,
-            (
-                subject::seed_subject,
-                realm_list::seed_realm_list,
-                glue_create::seed_char_create,
-            )
-                .in_set(crate::game_loop::GameLoop::Net),
-        );
+            .in_set(crate::game_loop::GameLoop::Net),
+    );
 }
 
 impl Plugin for CapturePlugin {
@@ -673,7 +674,7 @@ impl Plugin for CapturePlugin {
 }
 
 /// Each frame, force the capture conditions: pinned time of day, no perf HUD, the fixed camera.
-/// Runs in `WorldStage::Present`, after terrain streaming reads the camera.
+/// Runs ahead of the camera and propagation passes, after terrain streaming reads the camera.
 fn pin_scene(
     ctx: Res<CaptureCtx>,
     mut debug: ResMut<DebugState>,

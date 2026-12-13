@@ -35,8 +35,8 @@ use benilla_world::schedule::{WorldStage, WorldWork};
 
 /// One pass of 12340's main loop (`0x47eff0`), in its order. Bevy's `First` and `PreUpdate` run
 /// ahead of it (the OS input queue read into the key and button planes, as `0x869e00` hands the
-/// input pass its events), and `PostUpdate` after it, as the paint's tail: the world update's
-/// engine half, the render and the present ([`PostPaint`]).
+/// input pass its events), and `PostUpdate` after it, as the paint's tail: the UI's batch build,
+/// the world update's engine half, the render and the present ([`PostPaint`]).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GameLoop {
     /// The event timers (`0x481100` at `0x47f113`): the client timers (`0x403370`) that came due,
@@ -155,10 +155,14 @@ pub(crate) enum StreamStep {
     Locate,
 }
 
-/// The render's steps inside [`PostPaint::Render`], in the paint's order (`0x4a8720`): its layers
-/// from the lowest z, the UI's (z 1.0, `0x495f97`) first, in whose pass the world frame's render
-/// callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`) draws the world under the UI's frames,
-/// then the loading screen's (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`).
+/// The render's steps, in the paint's order (`0x4a8720`): its layers from the lowest z, the UI's
+/// (z 1.0, `0x495f97`) first, whose batches are built (`0x494ee0` at `0x49544f`) before they render
+/// (`0x494f30` at `0x495456`), where the world frame's callback (`0x4fb080` queues `0x4faf90` at
+/// `0x4fb0a1`) runs the world update (`0x4fa5f0` at `0x4fb031`) and draws the world under the UI's
+/// frames; then the loading screen's (z 9.0, `0x40aa83`) and the fading screen's (z 10.0,
+/// `0x5ed53e`). Bevy's own passes (camera, animation, UI layout, propagation, visibility) are the
+/// draw of what a step writes, so a step that writes their inputs runs ahead of them
+/// ([`PostPaint::Build`]) and a step that reads their outputs after them ([`PostPaint::Render`]).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at the render's head, so it
@@ -167,20 +171,29 @@ pub(crate) enum RenderStep {
     /// (`0x4c9910`, #1683), a dead socket's channel teardown (the poll at `0x47f149`, #1796), and
     /// the font engine's build, which 12340 has up before any text draws.
     Ahead,
+    /// The UI's batches built (`0x494ee0` at `0x49544f`), ahead of the batch render that runs the
+    /// world update: the nameplates seated where the last world render put them (`0x725890` at
+    /// `0x4f90dd`), the frames' draws, the model panes' tiles and the minimap's, each lending the
+    /// `World` to its raises.
+    UiBatches,
+    /// The model frames' scenes, whose callbacks the build queues (`0x960240` queues `0x95fc30` at
+    /// `0x960264`): the booths' cameras, poses and parts, the minimap's composite camera and the
+    /// world render's target, set ahead of the passes that pose, place and cull them.
+    Scenes,
+    /// The layers' covers over the UI's, by z: the loading screen's (z 9.0, `0x40aa83`), the game
+    /// tip on it, then the fading screen's tick and draw (z 10.0, `0x5ed53e`; `0x5ed219`, `0x5ed3a4`);
+    /// then the world camera's switch and the software cursor, benilla's own, which read the cover.
+    Covers,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
     /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene time advance fires the
     /// models' keys and the sounds they play (`0x81c9c0` at `0x79ac08`), and the world text
     /// (`0x7e5140` at `0x4fb042`).
     World,
-    /// The UI's batches built (`0x494ee0` at `0x49544f`): the nameplates seated, the frames'
-    /// draws, the model panes' and the minimap's, each lending the `World` to its raises.
-    UiBatches,
-    /// The batches rendered (`0x494f30` at `0x495456`): the append lane's quads, the plates and
-    /// marks, the model booths, and the UI mesh they make.
+    /// The batches rendered (`0x494f30` at `0x495456`, each batch drawn at `0x494f62`): the append
+    /// lane's quads, the plates and marks, and the UI mesh they make.
     UiRender,
-    /// The layers over the UI's, in z order: the loading screen's cover (z 9.0, `0x40aa83`), then
-    /// the fading screen's paint (z 10.0, `0x5ed53e`) and the cinematic it starts (`0x5ed429`);
-    /// then the world camera's switch and the software cursor, benilla's own, which read the cover.
+    /// The layers' work after their draws: the movie's timing and the cinematic the fading screen
+    /// starts once its draw is done (`0x5ed429`).
     Layers,
     /// The instruments that read the drawn frame ([`Probe::Read`]), after everything they read.
     Read,
@@ -198,12 +211,17 @@ pub(crate) enum Probe {
 }
 
 /// The paint's tail, `PostUpdate`, which Bevy runs after every `Update` step and before the render
-/// sub-app draws: the world update's work on what Bevy propagates there, the render's scene, then
-/// the render that reads both and the present. Its chain keeps 12340's order, the world at the
-/// camera (`0x7831a0` at `0x4faadf`) ahead of the render (`0x4f8ea0` at `0x4fb03d`): the world
-/// update runs whole before the render reads it, in the same frame.
+/// sub-app draws: the UI's batch build and the draw state Bevy's passes take, the world update's
+/// work on what Bevy propagates there, the render's scene, then the render that reads both and the
+/// present. Its chain keeps 12340's order, the batches built (`0x494ee0` at `0x49544f`) ahead of
+/// the world at the camera (`0x7831a0` at `0x4faadf`), which runs whole before the render
+/// (`0x4f8ea0` at `0x4fb03d`) reads it, in the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PostPaint {
+    /// The render's steps that write what Bevy's passes draw: [`RenderStep::Ahead`],
+    /// [`RenderStep::UiBatches`], [`RenderStep::Scenes`] and [`RenderStep::Covers`], ahead of the
+    /// camera, animation, UI layout, propagation and visibility passes.
+    Build,
     /// The world at the camera: the doodads' sequences and the shadow's aim.
     WorldUpdate,
     /// The world render's scene (`0x4f8ea0` at `0x4fb03d`, its scene render `0x79a870` at
@@ -214,7 +232,8 @@ pub(crate) enum PostPaint {
     /// spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
     /// [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
-    /// The render, in its steps ([`RenderStep`]).
+    /// The render's steps that read what Bevy's passes leave: [`RenderStep::World`],
+    /// [`RenderStep::UiRender`], [`RenderStep::Layers`] and [`RenderStep::Read`].
     Render,
     /// The present (`0x682a00`): Bevy's render sub-app presents after the main schedules, so no
     /// system runs here.
@@ -545,6 +564,7 @@ impl Plugin for GameLoopPlugin {
         app.configure_sets(
             PostUpdate,
             (
+                PostPaint::Build,
                 PostPaint::WorldUpdate,
                 PostPaint::Scene,
                 PostPaint::Render,
@@ -552,6 +572,20 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain(),
         );
+        // What the build writes, Bevy's passes draw this frame.
+        {
+            use bevy::camera::visibility::VisibilitySystems;
+            app.configure_sets(
+                PostUpdate,
+                PostPaint::Build
+                    .before(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::app::AnimationSystems)
+                    .before(bevy::ui::UiSystems::Prepare)
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .before(VisibilitySystems::CalculateBounds)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            );
+        }
         // The scene's shows and hides land ahead of Bevy's visibility pass, which the render reads.
         app.configure_sets(
             PostUpdate,
@@ -562,8 +596,17 @@ impl Plugin for GameLoopPlugin {
             PostUpdate,
             (
                 RenderStep::Ahead,
-                RenderStep::World,
                 RenderStep::UiBatches,
+                RenderStep::Scenes,
+                RenderStep::Covers,
+            )
+                .chain()
+                .in_set(PostPaint::Build),
+        );
+        app.configure_sets(
+            PostUpdate,
+            (
+                RenderStep::World,
                 RenderStep::UiRender,
                 RenderStep::Layers,
                 RenderStep::Read,
@@ -694,11 +737,13 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
     }
 }
 
-/// Bevy's and its plugins' own `PostUpdate` systems against the render ([`PostPaint::Render`]),
-/// for each pair whose access conflicts and that no declared order places: a pass the render
-/// reads (an engine system some render system runs after: propagation, bounds, visibility) runs
-/// ahead of it, and the rest (the materials' and meshes' change marks, the asset events, the UI
-/// stack and clipping) after it, so the draw prepares what the render wrote this frame.
+/// Bevy's and its plugins' own `PostUpdate` systems against the render, for each pair whose access
+/// conflicts and that no declared order places: every one runs after the build
+/// ([`PostPaint::Build`]), whose writes it draws; against the rest of the render
+/// ([`PostPaint::Render`]), a pass it reads (an engine system some render system runs after:
+/// propagation, bounds, visibility) runs ahead of it, and the rest (the materials' and meshes'
+/// change marks, the asset events, the UI stack and clipping) after it, so the draw prepares what
+/// the render wrote this frame.
 #[derive(Debug)]
 struct EngineAroundRender;
 
@@ -736,6 +781,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
         use bevy::ecs::system::System;
         use std::collections::{HashMap, HashSet};
         let ours: Vec<_> = [
+            PostPaint::Build,
             PostPaint::WorldUpdate,
             PostPaint::Scene,
             PostPaint::Render,
@@ -747,6 +793,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
         let Some(render) = graph.system_sets.get_key(PostPaint::Render.intern()) else {
             return Ok(());
         };
+        let build = graph.system_sets.get_key(PostPaint::Build.intern());
         let hierarchy = graph.hierarchy().graph();
         let above = |key: SystemKey| {
             let (mut found, mut stack) = (HashSet::new(), vec![NodeId::System(key)]);
@@ -760,7 +807,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
             }
             found
         };
-        let (mut renders, mut engine) = (Vec::new(), Vec::new());
+        let (mut renders, mut builds, mut engine) = (Vec::new(), Vec::new(), Vec::new());
         for (key, system, _) in graph.systems.iter() {
             if System::type_id(&**system) == std::any::TypeId::of::<ApplyDeferred>() {
                 continue;
@@ -768,6 +815,8 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
             let sets = above(key);
             if sets.contains(&render) {
                 renders.push(key);
+            } else if build.is_some_and(|b| sets.contains(&b)) {
+                builds.push(key);
             } else if !ours.iter().any(|s| sets.contains(s)) {
                 engine.push(key);
             }
@@ -803,6 +852,12 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 }
                 add.push(if read_by_render { (e, r) } else { (r, e) });
             }
+            for &b in &builds {
+                if from_engine.contains(&b) || !conflict(e, b) || reach(b).contains(&e) {
+                    continue;
+                }
+                add.push((b, e));
+            }
         }
         let edges = flat.graph_mut();
         for (a, b) in add {
@@ -812,11 +867,11 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
     }
 }
 
-/// `PostUpdate`'s sets into their steps: the world crate's world update and scene, then the
-/// render ([`RenderStep`]): the zone events at its head until they take their idle slot (#1683);
-/// the world render's keys, sounds, foam and draws, with what reads the frame's drawn set; the
-/// plates seated ahead of the UI's batches; the append lane and the glue pane's scene where the
-/// batches render; the loading cover and the fade; the instruments last.
+/// `PostUpdate`'s sets into their steps: the zone events at the render's head until they take
+/// their idle slot (#1683); the plates seated ahead of the UI's batches; the glue pane's scene with
+/// the model frames'; the loading cover; the world crate's world update and scene; the world
+/// render's keys, sounds, foam and draws, with what reads the frame's drawn set; the append lane
+/// where the batches render; the fade's cinematic; the instruments last.
 fn map_post_sets(app: &mut App) {
     use benilla_world::water_fx;
     app.configure_sets(
@@ -842,19 +897,12 @@ fn map_post_sets(app: &mut App) {
                 .chain()
                 .in_set(RenderStep::World),
             crate::vplates::VPlateSet.in_set(RenderStep::UiBatches),
-            (
-                crate::ui_pass::UiQuadAppend,
-                crate::chat_bubble::BubbleSet,
-                crate::portrait::GluePreviewFeed,
-            )
+            crate::portrait::GluePreviewFeed.in_set(RenderStep::Scenes),
+            (crate::ui_pass::UiQuadAppend, crate::chat_bubble::BubbleSet)
                 .in_set(RenderStep::UiRender),
-            // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
-            (
-                crate::loading_screen::LoadingCoverLayer,
-                crate::cinematic::FadeLayer,
-            )
-                .chain()
-                .in_set(RenderStep::Layers),
+            // The loading screen's cover (z 9.0); the fading screen's start after its draw.
+            crate::loading_screen::LoadingCoverLayer.in_set(RenderStep::Covers),
+            crate::cinematic::FadeLayer.in_set(RenderStep::Layers),
             Probe::Read.in_set(RenderStep::Read),
         ),
     );

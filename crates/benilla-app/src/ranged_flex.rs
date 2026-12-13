@@ -140,7 +140,7 @@ pub(crate) struct RangedProp {
 /// ahead of [`crate::creature_anim::drive_nock_latch`], the other half of the same reference
 /// handlers (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, release latch, then ammo
 /// detach).
-/// The prop's bones pose in the scene's animate after it, so the arm shows that frame; its batch
+/// The key walk runs after Bevy's animate, so the arm is posed the next frame (#1899); its batch
 /// alpha is sampled in the next world update (#1819).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn flex_ranged_props(

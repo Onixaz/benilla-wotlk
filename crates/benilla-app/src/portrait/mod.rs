@@ -793,10 +793,10 @@ impl Plugin for PortraitPlugin {
             // The variant-cache reaper: booth twins die with their world source material.
             .add_systems(
                 PostUpdate,
-                // A cache drop and the window's aspect, no 12340 counterpart: the portraits' render
-                // inputs (`0x495410`), ahead of the booths that read them.
+                // A cache drop and the window's aspect, no 12340 counterpart: the portraits' scene
+                // inputs (`0x960240`), ahead of the booths that read them.
                 (light::reap_dead_variants, feed_gx_aspect)
-                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .in_set(crate::game_loop::RenderStep::Scenes)
                     .before(bump_model_revision),
             )
             // The test bake owns the booths when its env is set; the chain orders the shared
@@ -842,23 +842,24 @@ impl Plugin for PortraitPlugin {
                 )
                     .chain()
                     .after(GluePreviewFeed)
-                    // A model frame draws in the UI render (`0x495410` -> `0x960240`).
-                    .in_set(crate::game_loop::RenderStep::UiRender),
+                    // A model frame's scene (`0x960240` queues `0x95fc30`), ahead of the passes that draw it.
+                    .in_set(crate::game_loop::RenderStep::Scenes),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(
                 PostUpdate,
-                // The booths' own cards, drawn with the model frames (`0x495410`), facing the
+                // The booths' own cards, drawn with the model frames (`0x95fc30`), facing the
                 // cameras the syncs placed.
                 booth::face_booth_billboards
-                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .in_set(crate::game_loop::RenderStep::Scenes)
                     .after(gate_booth_cameras),
             )
-            // Push each booth part's sampled `MatAnim` alpha, after the sampler.
+            // Push each booth part's `MatAnim` alpha, sampled in the world update (`Update`).
             .add_systems(
                 PostUpdate,
-                // The booths' material fades, drawn with the model frames (`0x495410`).
-                booth::push_booth_mat_alpha.in_set(crate::game_loop::RenderStep::UiRender),
+                // The booths' material fades, drawn with the model frames (`0x95fc30`), ahead of Bevy's
+                // visibility pass.
+                booth::push_booth_mat_alpha.in_set(crate::game_loop::RenderStep::Scenes),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(
@@ -866,7 +867,7 @@ impl Plugin for PortraitPlugin {
                 // An instrument with no 12340 counterpart that sets the preview as the create
                 // screen's calls do, ahead of the glue pane's read.
                 glue_booth::drive_create_test
-                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .in_set(crate::game_loop::RenderStep::Scenes)
                     .before(GluePreviewFeed),
             )
             // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.

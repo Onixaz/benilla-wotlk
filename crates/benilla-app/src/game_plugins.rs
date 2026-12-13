@@ -981,14 +981,10 @@ pub(crate) mod schedule_tests {
         assert!(app.world().contains_resource::<Schedules>());
     }
 
-    /// `PostUpdate`'s actionable pairs on the declared graph, classed as `Update`'s are;
-    /// `GlobalTransform` is most of it. The exterior shadow maps (#563) add 7:
-    /// `place_cascades` reads the world camera's `GlobalTransform` after propagation against the
-    /// nameplate, raid-mark and model-particle writers of other entities', and
-    /// `mute_world_casters` reads new `Mesh3d`s against their writers, muting one a frame late.
-    /// The wheel spin adds 1: `spin_wheels` writes `RigPose` beside `apply_global_sequences`, which
-    /// keys no wheel bone on the vehicles that have them.
-    const POST_UPDATE_CEILING: usize = 385;
+    /// `PostUpdate`'s actionable pairs on the declared graph, classed as `Update`'s are: every pair
+    /// is ordered, by the paint's steps or by the build pass that places Bevy's own systems around
+    /// the render.
+    const POST_UPDATE_CEILING: usize = 0;
     const POST_UPDATE_SLACK: usize = 20;
     /// Whether the `PostUpdate` ratchet fails or only warns: off with every ceiling while #1245
     /// lands, which #1333 turns back on.
