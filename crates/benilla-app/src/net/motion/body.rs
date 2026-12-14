@@ -248,11 +248,14 @@ impl Unit for PathUnit<'_> {
         b.apply_pending().0 != 0
     }
 
-    /// `0x6eb0b0`: a path that ran out finishes; an ended one puts the body back on its end and
-    /// stops again; a fall that ended lands the unit (`0x73d4a0`).
+    /// `0x6eb0b0`: on the step that ends the move, a path that ran out finishes; an ended one
+    /// puts the body back on its end and stops again; a fall that ended lands the unit
+    /// (`0x73d4a0`).
     fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents) {
         if let Some(p) = self.path.as_mut() {
-            if p.finish(b, |g| (self.target)(g)).is_none() && !p.live() {
+            // `0x6eb0b6`: only a step with no ms left finishes the path.
+            let finished = e.left == 0 && p.finish(b, |g| (self.target)(g)).is_some();
+            if !finished && !p.live() {
                 p.sync(b);
                 b.put_on_spline(p.destination, false);
                 p.stop(b);
