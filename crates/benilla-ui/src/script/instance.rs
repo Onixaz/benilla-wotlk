@@ -528,7 +528,8 @@ mod tests {
         assert_eq!(view.taxi_benchmark_sends, [true, false, true, false]);
     }
 
-    /// `GetTaxiBenchmarkMode()` (`0x51d100`): 1 for `PLAYER_FLAGS` bit 0x20000, nil when clear or with no player object.
+    /// `GetTaxiBenchmarkMode()` (`0x51d100`): 1 for `PLAYER_FLAGS` bit 0x20000, nil when clear
+    /// or with no player object.
     #[test]
     fn the_taxi_benchmark_getter_reads_the_player_flag_at_the_call() {
         let mut s = UiScript::new().unwrap();

@@ -1511,7 +1511,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             )]))
         })?,
     )?;
-    // GetTaxiBenchmarkMode() (`0x51d100`): 1 for the active player's `PLAYER_FLAGS` bit 0x20000, else nil.
+    // GetTaxiBenchmarkMode() (`0x51d100`): 1 for the active player's `PLAYER_FLAGS` bit 0x20000,
+    // else nil.
     g.set(
         "GetTaxiBenchmarkMode",
         lua.create_function(|lua, ()| {
