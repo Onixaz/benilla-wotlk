@@ -150,6 +150,7 @@ pub(super) fn drive_self_ride(
         if let Some(mut motion) = motion {
             motion.speed = b.move_speed(false) as f32;
             motion.vertical_speed = p.vel_y;
+            motion.landed = false;
             motion.flags = p.move_flags;
             motion.stand_state = 0;
         }
