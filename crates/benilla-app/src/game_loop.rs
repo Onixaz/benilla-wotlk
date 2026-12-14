@@ -68,10 +68,8 @@ pub(crate) enum GameLoop {
 /// the poll, and its two run-time ones in the order they happened to register.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NetStep {
-    /// The last paint's callbacks, which benilla's render hands back after the paint, so they are
-    /// taken at the next frame's head: the present's (`0x4a8aaa` -> `0x4a8ab0`) with the capture's
-    /// outcome, and a model's animation completion (`[M2+0x70]`), fired in the scene's time
-    /// advance (`0x81c9c0` at `0x79ac08`).
+    /// The last paint's present callback (`0x4a8aaa` -> `0x4a8ab0`) with the capture's outcome,
+    /// which benilla's render hands back after the paint, so it is taken at the next frame's head.
     Present,
     /// The handlers registered at run time, ahead of the poll: the sound device change's
     /// (`0x4c66b0`, registered by the device callback at `0x4c6707`) and the glue music's update
@@ -929,6 +927,15 @@ fn map_post_sets(app: &mut App) {
                     .before(benilla_world::rig_anim::evaluate_rig_poses),
             )
                 .chain()
+                .in_set(WorldWork::Scene),
+            // A model's completion callback, queued behind its keys (`0x8323dc` after `0x8323bf`)
+            // and called inside the advance (`0x832415`), so ahead of the animate. A unit's and a
+            // GameObject's are called each at its model's place in the walk, on disjoint models;
+            // the impacts' raise lends the whole World, so the GameObject's take theirs after it.
+            crate::go_anim::GoCompletion
+                .after(crate::go_anim::AnimKeyFire)
+                .after(crate::creature_anim::route_swing_impacts)
+                .before(benilla_world::rig_anim::evaluate_rig_poses)
                 .in_set(WorldWork::Scene),
             // The world render's readers of the keys, the sounds and shakes the scene's keys play,
             // then its draws (`0x823cb0` at `0x4f911d`).

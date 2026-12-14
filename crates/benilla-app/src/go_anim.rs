@@ -93,8 +93,10 @@ pub(crate) struct GoStateDispatch(pub(crate) Entity);
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AnimKeyFire;
 
-/// The model's completion callback and the re-arm it runs, taken at the poll's head
-/// ([`crate::game_loop::NetStep::Present`]).
+/// The model's completion callback (`[M2+0x70]`) and the re-arm it runs, inside the scene's time
+/// advance (`0x81c9c0` at `0x79ac08`): queued after the model's keys (`0x82e790` at `0x8323dc`,
+/// behind `0x830fb0` at `0x8323bf`), called at `0x832415`, ahead of the animate (`0x821a20` at
+/// `0x79ac13`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GoCompletion;
 
@@ -723,19 +725,23 @@ fn trace_arm(
     );
 }
 
+/// What the arm writes per object: its state and its model's clocks.
+type ArmedGo = (
+    Entity,
+    &'static mut GoAnim,
+    &'static mut AnimationPlayer,
+    &'static mut AnimationTransitions,
+    &'static ModelAnimations,
+);
+
+/// The objects the arm acts on: a changed state, on a model that drives no unit's body
+/// (`AnimDriver`), whose torso the key handlers read.
+type ArmDue = (Changed<GoAnim>, Without<crate::creature_anim::AnimDriver>);
+
 /// Plays the sequence for a change of [`GoAnim::state`], first sight silent, as
 /// [`crate::sound::gameobject`] does for the audio.
 fn drive_go_anim(
-    mut gos: Query<
-        (
-            Entity,
-            &mut GoAnim,
-            &mut AnimationPlayer,
-            &mut AnimationTransitions,
-            &ModelAnimations,
-        ),
-        Changed<GoAnim>,
-    >,
+    mut gos: Query<ArmedGo, ArmDue>,
     mut dispatch: MessageWriter<GoStateDispatch>,
     // The client's single `_rand` stream; op4's variation roll draws from it.
     mut rng: ResMut<benilla_assets::AnimRng>,
@@ -1012,14 +1018,6 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                // The model's completion callback (`[M2+0x70]`), fired in the last paint's scene
-                // advance (`0x81c9c0` at `0x79ac08`): benilla's animation advance sets the
-                // finished flags after the paint, so the advance and the re-arm it runs are taken
-                // at the next frame's head, ahead of the packets that may arm over them.
-                (retire_transient_anim, drive_go_anim)
-                    .chain()
-                    .in_set(GoCompletion)
-                    .in_set(crate::game_loop::NetStep::Present),
                 // A door's solid bit, set on the state change's path (`0x70d8d0` -> `0x70d510` at
                 // `0x70d8da`), ahead of the movement idle that reads the door set; and the
                 // despawn pin's release, which reads what the packets armed.
@@ -1040,8 +1038,15 @@ pub(crate) fn plugin(app: &mut App) {
                     .in_set(WorldStep::Objects),
             ),
         );
+    // The completion and its re-arm, after the clocks' advance set the finished flags.
+    app.add_systems(
+        PostUpdate,
+        (retire_transient_anim, drive_go_anim)
+            .chain()
+            .in_set(GoCompletion),
+    );
     // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
-    // set inside the player controller, and `Present` would hand it the previous frame's doors.
+    // set inside the player controller, and a later step would hand it the previous frame's doors.
     app.add_systems(
         crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
         publish_ghost_door_exclusions
@@ -1153,6 +1158,13 @@ mod tests {
     /// One GameObject with a crate's animation set, real `AnimationClip`s and graph, so Bevy's
     /// `advance_animations` ticks the completions [`retire_transient_anim`] watches.
     fn crate_app(extra_ids: &[(u16, f32, u16)]) -> (App, Entity) {
+        crate_app_with(extra_ids, false)
+    }
+
+    /// [`crate_app`], with the completion and its re-arm where the scene's time advance calls them
+    /// when `in_advance` (between the clocks' advance and the animate, [`GoCompletion`]), else in
+    /// `Update` ahead of the next frame's advance.
+    fn crate_app_with(extra_ids: &[(u16, f32, u16)], in_advance: bool) -> (App, Entity) {
         use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
         use bevy::animation::AnimationClip;
 
@@ -1170,16 +1182,27 @@ mod tests {
         app.init_resource::<Dispatched>();
         app.init_resource::<GuidIndex>();
         app.add_systems(bevy::app::First, step_clock);
-        app.add_systems(
-            Update,
-            (
-                retire_transient_anim,
-                drive_go_anim,
-                release_despawn_pin,
-                record_dispatches,
-            )
-                .chain(),
-        );
+        if in_advance {
+            app.add_systems(
+                PostUpdate,
+                (retire_transient_anim, drive_go_anim)
+                    .chain()
+                    .after(bevy::animation::advance_animations)
+                    .before(bevy::animation::animate_targets),
+            );
+            app.add_systems(Update, (release_despawn_pin, record_dispatches).chain());
+        } else {
+            app.add_systems(
+                Update,
+                (
+                    retire_transient_anim,
+                    drive_go_anim,
+                    release_despawn_pin,
+                    record_dispatches,
+                )
+                    .chain(),
+            );
+        }
 
         let authored: Vec<(u16, f32, u16)> =
             CRATE_FAMILY.iter().chain(extra_ids).copied().collect();
@@ -1344,6 +1367,30 @@ mod tests {
                 "two seconds on — three Close windows — the crate is still shut"
             );
         }
+    }
+
+    /// The completion fires inside the time advance that ends the window (`0x82e790` at
+    /// `0x8323dc`, called at `0x832415` from `0x81c9c0` at `0x79ac08`), and its re-arm is in
+    /// before that paint's animate (`0x821a20` at `0x79ac13`): the frame whose advance ends Open
+    /// already holds Opened, with no frame on the ended swing.
+    #[test]
+    fn the_completion_re_arms_in_the_advance_that_ends_the_window() {
+        let (mut app, go) = crate_app_with(&[], true);
+        app.update();
+        app.world_mut()
+            .entity_mut(go)
+            .get_mut::<GoAnim>()
+            .unwrap()
+            .state = Some(GO_STATE_ACTIVE);
+        app.update();
+        app.update();
+        assert_eq!(armed(&app, go), Some((0x94, RepeatAnimation::Never)));
+        advance(&mut app, 700);
+        assert_eq!(
+            armed(&app, go),
+            Some((0x95, RepeatAnimation::Never)),
+            "the frame that ends Open re-arms Opened in its own advance"
+        );
     }
 
     /// The arm rolls a variation, not the id's head; the loader seed takes 0. Onyxia's lava traps

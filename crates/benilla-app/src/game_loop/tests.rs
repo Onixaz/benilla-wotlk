@@ -580,6 +580,9 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
     // (Their `creature_anim` and `entities` systems take those modules' rows.)
     ("benilla_app::scene_keys::", "Post/Scene"),
+    // A GameObject model's completion callback and its re-arm, called inside the time advance
+    // (`0x832415`).
+    ("benilla_app::go_anim::", "Post/Scene"),
     ("benilla_app::ranged_flex::", "Post/Scene"),
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
@@ -1110,22 +1113,17 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     let idle = at("benilla_app::game_loop::run_idle");
-    for system in [
-        "benilla_app::go_anim::retire_transient_anim",
-        "benilla_app::go_anim::drive_go_anim",
-        "benilla_app::go_anim::drive_go_collision",
-    ] {
-        assert!(
-            at(system) < idle,
-            "{system} runs after the movement idle that reads its door"
-        );
-        let key = f.order[at(system)];
-        assert_eq!(
-            f.slot.get(&NodeId::System(key)).copied(),
-            Some("Net"),
-            "{system} is the poll's"
-        );
-    }
+    let system = "benilla_app::go_anim::drive_go_collision";
+    assert!(
+        at(system) < idle,
+        "{system} runs after the movement idle that reads its door"
+    );
+    let key = f.order[at(system)];
+    assert_eq!(
+        f.slot.get(&NodeId::System(key)).copied(),
+        Some("Net"),
+        "{system} is the poll's"
+    );
 }
 
 /// A dead connection's channel session ends in the poll that sees the drop (`0x401fd0`, from
@@ -1804,6 +1802,17 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
         (
             "::creature_anim::drive_nock_latch",
             "::bowstring::draw_bowstrings",
+        ),
+        // A model's completion is queued behind its keys (`0x8323dc` after `0x8323bf`) and called
+        // in the advance (`0x832415`), the re-arm ahead of the animate.
+        (keys, "::go_anim::retire_transient_anim"),
+        (
+            "::go_anim::retire_transient_anim",
+            "::go_anim::drive_go_anim",
+        ),
+        (
+            "::go_anim::drive_go_anim",
+            "::rig_anim::pose::evaluate_rig_poses",
         ),
         (keys, "::bowstring::draw_bowstrings"),
         (keys, "::fishing_line::draw_fishing_lines"),
