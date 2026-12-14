@@ -20,9 +20,18 @@ pub(super) const TURN_RATE: f32 = std::f32::consts::PI;
 /// the pitch-key integrator, whose keys are unbound by default.
 pub(super) const MOUSELOOK_PITCH_CLAMP: f32 = 1.553_343;
 
-/// Once steering stops, the rendered body closes on the aim at `turnRate × 8` rad/s, clamped to the
-/// gap; while steering, only the 90° ceiling moves it.
+/// Once steering stops, the rendered body closes on the aim by `gap × turnRate × 8` radians a
+/// frame, clamped to the gap; while steering, only the 90° ceiling moves it.
 pub(super) const STATIONARY_CHASE_RATE: f32 = 8.0;
+
+/// The `gap` of [`STATIONARY_CHASE_RATE`]'s sweep, in seconds. `0x73dfa1` reads the millisecond
+/// clock against the stamp `0x735fc2` wrote earlier in the same frame (renewed every frame no turn
+/// key or mouse turn is held), so the step is the client's own work between the two, in whole
+/// milliseconds, never the frame's time: the ease lengthens as the frame rate drops.
+/// Deviation: that span depends on the machine, so a fixed gap stands in for it. A 90° lag settles
+/// once the spans sum to about 63 ms; the reference measured 0.28–0.43 ms a frame on a fast
+/// desktop (about 180 frames) and about 1.7 ms on a slower one (37 frames at 10 fps), kept here.
+pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 
 // ── Character controller ─────────────────────────────────────────────────────────
 
