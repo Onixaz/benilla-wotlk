@@ -42,8 +42,9 @@ see no change; the fragment flush therefore also runs whenever the vertex loop c
 
 ## Warning fix — `build.rs`
 
-`main` allows `semicolon_in_expressions_from_non_local_macros`, which the `cfg_aliases!` expansion
-raises in a path dependency; the build itself is unchanged.
+`main` allows `semicolon_in_expressions_from_macros` (the lint's name since rustc renamed
+`semicolon_in_expressions_from_non_local_macros`), which the `cfg_aliases!` expansion raises in a
+path dependency; the build itself is unchanged.
 
 ## How to check
 
