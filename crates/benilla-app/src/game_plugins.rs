@@ -1028,9 +1028,6 @@ pub(crate) mod schedule_tests {
     /// - `spell::multicast::run_refill` against the character and realm screens' `Cvars` writers
     ///   (`apply_roster_policy`, `persist_last_character`, `apply_realm_policy`): the refill acts
     ///   only on an in-world learn, they only before world entry;
-    /// - `area_trigger::check_area_triggers` against the readers of `Player`: its heartbeat
-    ///   writes only the stream's send bookkeeping (`last_pos`, `last_heartbeat`), which only the
-    ///   controller, ordered before it, reads.
     /// - `ui_petition::close_out_of_range` against the motion and booth writers of `Transform`:
     ///   it reads the registrar's and vendor's positions once per frame to close on a walk-away.
     ///
