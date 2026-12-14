@@ -815,7 +815,7 @@ pub(super) fn sync_glue_scene(
     m2s: Res<Assets<M2Model>>,
     booth_light: Res<BoothLight>,
     mut mats: benilla_world::model_render::M2BatchMaterials,
-    mut images: ResMut<Assets<Image>>,
+    mut images: crate::pass_now::ImagesNow,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut cams: BoothCams,
     window: Query<&Window, With<PrimaryWindow>>,
@@ -1328,14 +1328,15 @@ fn retarget_glue(cams: &mut BoothCams, size: UVec2) {
     }
 }
 
-/// Resize the booth's render target if it is not already `w`×`h`; whether it resized.
-fn resize_target(images: &mut Assets<Image>, target: &Handle<Image>, w: u32, h: u32) -> bool {
-    let resized = images
-        .get(target)
-        .is_some_and(|image| image.width() != w || image.height() != h);
-    // Gated: `Assets::get_mut` always marks the image modified, re-uploading the whole target.
-    benilla_assets::write_gated(
-        images,
+/// Resize the booth's render target if it is not already `w`×`h`; whether it resized. Published
+/// this frame, as the camera takes the new size this frame ([`retarget_glue`]).
+fn resize_target(
+    images: &mut crate::pass_now::ImagesNow,
+    target: &Handle<Image>,
+    w: u32,
+    h: u32,
+) -> bool {
+    images.write_gated(
         target,
         |image| image.width() != w || image.height() != h,
         |image| {
@@ -1345,8 +1346,7 @@ fn resize_target(images: &mut Assets<Image>, target: &Handle<Image>, w: u32, h: 
                 depth_or_array_layers: 1,
             });
         },
-    );
-    resized
+    )
 }
 
 /// Re-bake the glue booth when the parts or the scene's rig change, relit onto the scene's rig
@@ -2094,55 +2094,62 @@ mod tests {
     }
 
     #[test]
-    fn a_same_size_resize_does_not_mark_the_target_modified() {
-        use bevy::asset::AssetEvent;
+    fn a_resize_reaches_the_draw_the_frame_it_lands_and_a_same_size_one_never() {
+        use bevy::asset::{AssetEvent, AssetEventSystems};
         use bevy::image::Image;
+
+        #[derive(Resource)]
+        struct Want(Handle<Image>, UVec2);
+        #[derive(Resource, Default)]
+        struct Seen(Vec<AssetEvent<Image>>);
+
+        // The resize in the render, after Bevy's flush; the reader where the draw extracts, after
+        // `Last`.
+        fn resize(want: Res<Want>, mut images: crate::pass_now::ImagesNow) {
+            resize_target(&mut images, &want.0, want.1.x, want.1.y);
+        }
+        fn read(mut events: MessageReader<AssetEvent<Image>>, mut seen: ResMut<Seen>) {
+            seen.0.extend(events.read().copied());
+        }
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
-            .init_asset::<Image>();
-        let handle = {
-            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-            images.add(Image::new_target_texture(
-                64,
-                64,
-                bevy::render::render_resource::TextureFormat::bevy_default(),
-                None,
-            ))
-        };
-        // Drain the Added event from the insert above.
+            .init_asset::<Image>()
+            .init_resource::<Seen>()
+            .add_systems(PostUpdate, resize.after(AssetEventSystems))
+            .add_systems(Last, read);
+        let handle =
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(Image::new_target_texture(
+                    64,
+                    64,
+                    bevy::render::render_resource::TextureFormat::bevy_default(),
+                    None,
+                ));
+        app.insert_resource(Want(handle.clone(), UVec2::splat(64)));
         app.update();
-        let drain = |app: &mut App| {
-            let world = app.world_mut();
-            let mut events = world.resource_mut::<Messages<AssetEvent<Image>>>();
-            let n = events.drain().count();
-            n
-        };
-        drain(&mut app);
+        app.world_mut().resource_mut::<Seen>().0.clear();
 
-        // Same size, ten frames: silence.
+        // Same size, ten frames: silence, as every event re-uploads the whole target.
         for _ in 0..10 {
-            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-            resize_target(&mut images, &handle, 64, 64);
+            app.update();
         }
+        assert!(app.world().resource::<Seen>().0.is_empty());
+
+        // A real resize is published the frame it lands, once.
+        app.world_mut().resource_mut::<Want>().1 = UVec2::new(128, 96);
         app.update();
         assert_eq!(
-            drain(&mut app),
-            0,
-            "a no-op resize must not queue AssetEvent::Modified — every one of those re-uploads \
-             the whole target to the GPU"
+            app.world().resource::<Seen>().0,
+            vec![AssetEvent::Modified { id: handle.id() }]
         );
-
-        // A real size change still lands.
-        {
-            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-            resize_target(&mut images, &handle, 128, 96);
-        }
-        app.update();
-        assert!(drain(&mut app) > 0, "a real resize must still be published");
         let images = app.world().resource::<Assets<Image>>();
         let image = images.get(&handle).expect("target still there");
         assert_eq!((image.width(), image.height()), (128, 96));
+        app.world_mut().resource_mut::<Seen>().0.clear();
+        app.update();
+        assert!(app.world().resource::<Seen>().0.is_empty());
     }
 
     fn light(

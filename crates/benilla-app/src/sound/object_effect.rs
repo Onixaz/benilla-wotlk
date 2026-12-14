@@ -28,6 +28,7 @@
 //! - a loop always loops: the `SoundEntriesAdvanced` row itself is not read, so its usage, which
 //!   can make the kit play once now and then, and its change of take over time are missing.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::system::SystemParam;
@@ -261,7 +262,7 @@ struct EffectManager {
     slot_states: [u32; 3],
     /// The movement flags and walk-speed test last fed, and the played sequences, so a feed runs
     /// on a change.
-    fed_motion: (u32, bool),
+    fed_motion: (MoveFlags, bool),
     fed_slots: Option<[Option<Played>; 3]>,
     /// A GameObject's animation state (`[GO+0x214]`).
     go_state: u32,
@@ -279,7 +280,7 @@ impl EffectManager {
     fn start(
         cat: &ObjectEffectCatalog,
         package: u32,
-        (flags, fast): (u32, bool),
+        (flags, fast): (MoveFlags, bool),
         cues: &mut Vec<Cue>,
     ) -> Self {
         let mut m = Self::init(cat, package, cues);
@@ -296,7 +297,7 @@ impl EffectManager {
             states: 0,
             loops: Vec::new(),
             slot_states: [0; 3],
-            fed_motion: (0, false),
+            fed_motion: (MoveFlags::empty(), false),
             fed_slots: None,
             go_state: 0,
             fed_car: None,
@@ -385,19 +386,25 @@ impl EffectManager {
     /// (`0x71c8b0`): twice the walk speed below the base speed, or unordered; otherwise
     /// (`0x716fa0`) the slow gait states. A unit at rest has base speed 0, so it enters the slow
     /// gait state (55) and leaves it again in the same call, sound and all.
-    fn movement(&mut self, cat: &ObjectEffectCatalog, flags: u32, fast: bool, cues: &mut Vec<Cue>) {
+    fn movement(
+        &mut self,
+        cat: &ObjectEffectCatalog,
+        flags: MoveFlags,
+        fast: bool,
+        cues: &mut Vec<Cue>,
+    ) {
         use move_flags as f;
-        let moving = flags & (f::FORWARD | f::BACKWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
-        let turning = flags & (f::TURN_LEFT | f::TURN_RIGHT) != 0;
-        let flying = flags & f::FLYING != 0;
-        let ahead = flags & (f::FORWARD | f::BACKWARD) != 0;
-        let strafing = flags & (f::STRAFE_LEFT | f::STRAFE_RIGHT) != 0;
-        let forward = flags & f::FORWARD != 0;
-        let left = flags & f::STRAFE_LEFT != 0;
+        let moving = flags.intersects(f::FORWARD | f::BACKWARD | f::STRAFE_LEFT | f::STRAFE_RIGHT);
+        let turning = flags.intersects(f::LEFT | f::RIGHT);
+        let flying = flags.intersects(f::FLYING);
+        let ahead = flags.intersects(f::FORWARD | f::BACKWARD);
+        let strafing = flags.intersects(f::STRAFE_LEFT | f::STRAFE_RIGHT);
+        let forward = flags.intersects(f::FORWARD);
+        let left = flags.intersects(f::STRAFE_LEFT);
         self.enter(cat, if moving { state::MOVING } else { state::STILL }, cues);
-        if flags & f::ASCENDING != 0 {
+        if flags.intersects(f::ASCENDING) {
             self.enter(cat, state::ASCENDING, cues);
-        } else if flags & f::DESCENDING != 0 {
+        } else if flags.intersects(f::DESCENDING) {
             self.enter(cat, state::DESCENDING, cues);
         }
         let turn = if turning {
@@ -419,7 +426,7 @@ impl EffectManager {
         if forward {
             self.enter(cat, gait.forward(), cues);
         }
-        if flags & f::BACKWARD != 0 {
+        if flags.intersects(f::BACKWARD) {
             self.enter(cat, gait.back(), cues);
         }
         if strafing {
@@ -427,7 +434,7 @@ impl EffectManager {
             if left {
                 self.enter(cat, gait.left(), cues);
             }
-            if flags & f::STRAFE_RIGHT != 0 {
+            if flags.intersects(f::STRAFE_RIGHT) {
                 self.enter(cat, gait.right(), cues);
             }
         }
@@ -468,10 +475,10 @@ impl EffectManager {
             state::TURNING
         };
         self.exit(cat, turn, true, cues);
-        if flags & f::ASCENDING == 0 {
+        if !flags.intersects(f::ASCENDING) {
             self.exit(cat, state::ASCENDING, true, cues);
         }
-        if flags & f::DESCENDING == 0 {
+        if !flags.intersects(f::DESCENDING) {
             self.exit(cat, state::DESCENDING, true, cues);
         }
     }
@@ -611,10 +618,14 @@ fn ship_event_state(ident: &[u8; 4]) -> Option<u32> {
 /// else the flags' pick of the unit's speeds.
 // The negated compare is the reference's: an unordered speed counts as below.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-fn motion_of(state: MovementState, on_spline: bool, speeds: Option<&UnitSpeeds>) -> (u32, bool) {
+fn motion_of(
+    state: MovementState,
+    on_spline: bool,
+    speeds: Option<&UnitSpeeds>,
+) -> (MoveFlags, bool) {
     use move_flags as f;
     let flags = state.flags;
-    let base = if flags & (f::ANY_MOVE | f::ASCENDING | f::DESCENDING) == 0 {
+    let base = if !flags.intersects(f::ANY_MOVE | f::ASCENDING | f::DESCENDING) {
         0.0
     } else {
         match speeds {
@@ -809,7 +820,7 @@ fn run_object_effects(
         let package = package_of(cat, display);
         let on_spline = movement.is_none() && remote.is_none() && spline.is_some();
         let motion = motion_of(
-            unify(movement, remote, spline, swim, modes),
+            unify(movement, remote, spline, None, swim, modes),
             on_spline,
             speeds,
         );

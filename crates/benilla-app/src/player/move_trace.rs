@@ -1,8 +1,11 @@
 //! The mover's side of the `WOW_MOVE_TRACE` debug trace ([`benilla_assets::trace`]), one tag per
 //! question a live run answers in numbers:
 //!
-//! - `move`: an interesting frame of the player mover ([`frame`]): a step-down snap, a grounded
-//!   flip, an airborne frame or a sizeable vertical delta. The walk arm alone emits it.
+//! - `blk`: the movement block into and out of each frame's update ([`block`]), bit exact.
+//! - `mvf`: each frame of the move inside the update ([`frame`]), its block before and after in
+//!   full, as JSON.
+//! - `uap`: each move of a unit we watch ([`unit_apply`]), its block before and after in full and
+//!   its path or queued status, as JSON.
 //! - `swim`: a frame over liquid ([`swim`]): the depth against the two latch thresholds.
 //! - `liq`: the player's liquid claim when it changes ([`liquid_claim`]): which room's water answers.
 //! - `mvr`: a mover-claim packet ([`mover_claim`]), which decides whether the server accepts `snd`.
@@ -12,49 +15,230 @@
 //! - `snd`: an outbound `MSG_MOVE_*` ([`sent`]), diffable against a 1.12.1 capture's client
 //!   stream; `net::motion`'s `rly` is the receive side.
 //! - `sett`: how the settle hold ended ([`settle`]) and the time it skipped ([`skipped_time`]).
-//! - `rid`: a frame of a self-spline ride ([`ride`]).
+//! - `rid`: a path on the unit we drive: its build ([`ride_built`]), each frame ([`ride`]) and its
+//!   done ([`ride_done`]).
 //! - `sync`: a time-sync request answered ([`time_sync`]).
 //! - `auto`: an auto-move edge ([`auto_move`]); `ring`: a frame of its destination ring.
 //!
 //! The anim driver writes `anim` lines into the same file on the same clock, and
 //! [`super::ride`] writes the transport carry's `ride`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::creature_anim::move_flags::MoveFlags;
 
 use benilla_assets::trace;
 
-/// What the mover did this frame, filled at the end of the physics step in [`super`].
-pub(super) struct Frame {
-    /// Feet height entering the step (yd).
-    pub y_in: f32,
-    /// Feet height leaving the step (yd), after the slide and the step-down snap.
-    pub y_out: f32,
-    /// Horizontal distance this frame (yd). With the drop it is the descent slope, which the
-    /// reference bounds at [`super::STEP_SLOPE_RATIO`] per unit of travel.
-    pub dx: f32,
-    pub grounded: bool,
-    pub on_walkable: bool,
-    /// The keys asked for horizontal motion; travel without it is the resolve moving the body.
-    pub moving: bool,
-    pub vel_y: f32,
-    /// The step-down snap when it ran: `(probe reach, Some((hit distance, hit normal.y)))`, a steep
-    /// hit included.
-    pub snap: Option<(f32, Option<(f32, f32)>)>,
-    /// The atomic step-up's committed height gain this frame (yd), when the maneuver ran.
-    pub climb: Option<f32>,
-    /// The root's anchor ran (no gravity, slide or snap), telling a rooted hang from a stuck mover.
-    pub anchored: bool,
+/// One `blk` line: the block's position, facing, pitch, flags, second flags, fall clock and
+/// speeds as their bits, and its transport, with the frame's clock and whether it goes `in` or
+/// `out` of the update.
+pub(super) fn block(dir: &str, now_ms: u32, b: &benilla_movement::block::MoveBlock) {
+    if !trace::enabled_for("blk") {
+        return;
+    }
+    let x = |v: f32| v.to_bits();
+    trace::line(
+        "blk",
+        &format!(
+            "{dir} t={now_ms} pos=[{:08x},{:08x},{:08x}] o={:08x} p={:08x} flags={:#010x} \
+             flags2={:#06x} fall={} fallv={:08x} speed={:08x} speeds=[{:08x},{:08x},{:08x},\
+             {:08x},{:08x},{:08x},{:08x}] tr={:#x} ({:.3},{:.3},{:.3})",
+            x(b.position.x),
+            x(b.position.y),
+            x(b.position.z),
+            x(b.facing),
+            x(b.pitch),
+            b.flags,
+            b.flags2,
+            b.fall_time_ms,
+            x(b.fall_velocity),
+            x(b.current_speed),
+            x(b.walk_speed),
+            x(b.run_speed),
+            x(b.run_back_speed),
+            x(b.swim_speed),
+            x(b.swim_back_speed),
+            x(b.flight_speed),
+            x(b.flight_back_speed),
+            b.transport,
+            b.position.x,
+            b.position.y,
+            b.position.z,
+        ),
+    );
+}
+
+/// Whether `mvf` lines are on.
+pub(super) fn frames_on() -> bool {
+    trace::enabled_for("mvf")
+}
+
+/// One `mvf` line per frame of the move (`0x762e00`): its time, ms and delta, and every field of
+/// the block before and after as bits, as one JSON object.
+pub(super) fn frame(
+    before: &benilla_movement::block::MoveBlock,
+    time: u32,
+    ms: u32,
+    delta: benilla_movement::math::Vec3,
+    after: &benilla_movement::block::MoveBlock,
+    used: u32,
+) {
+    trace::line(
+        "mvf",
+        &format!(
+            "{{\"t\":{time},\"ms\":{ms},\"d\":[{}],\"in\":{},\"out\":{},\"used\":{used}}}",
+            bits(&[delta.x, delta.y, delta.z]),
+            block_json(before),
+            block_json(after),
+        ),
+    );
+}
+
+/// Whether `uap` lines are on.
+pub(crate) fn unit_applies_on() -> bool {
+    trace::enabled_for("uap")
+}
+
+/// One `uap` line per move of a watched unit (`0x6eac40`): its guid, time and ms, whether it was
+/// drawn, its block before and after, and `extra`, a JSON object of its path or queued status.
+pub(crate) fn unit_apply(
+    guid: u64,
+    time: u32,
+    ms: u32,
+    drawn: bool,
+    before: &benilla_movement::block::MoveBlock,
+    after: &benilla_movement::block::MoveBlock,
+    extra: &str,
+) {
+    trace::line(
+        "uap",
+        &format!(
+            "{{\"g\":\"{guid:#018x}\",\"t\":{time},\"ms\":{ms},\"drawn\":{},\"in\":{},\"out\":{},\"x\":{extra}}}",
+            u8::from(drawn),
+            block_json(before),
+            block_json(after),
+        ),
+    );
+}
+
+/// A path's fields as `uap` writes them.
+pub(crate) fn path_json(p: &benilla_movement::spline::Path) -> String {
+    let d = p.destination;
+    format!(
+        "{{\"flags\":{},\"start\":{},\"elapsed\":{},\"duration\":{},\"id\":{},\"dest\":[{}],\"dmod\":{},\"ndmod\":{},\"accel\":{},\"effect\":{},\"points\":{},\"pts\":[{}]}}",
+        p.flags,
+        p.start_ms,
+        p.elapsed_ms,
+        p.duration_ms,
+        p.id,
+        bits(&[d.x, d.y, d.z]),
+        bits(&[p.duration_mod]),
+        bits(&[p.next_duration_mod]),
+        bits(&[p.vertical_acceleration]),
+        p.effect_start_ms,
+        p.curve.points.len(),
+        bits(&p.curve.points.iter().flat_map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>()),
+    )
+}
+
+/// A queued status's fields as `uap` writes them.
+pub(crate) fn status_json(s: Option<&benilla_movement::blend::Status>) -> String {
+    s.map_or("null".to_string(), |s| {
+        let p = s.position;
+        format!(
+            "{{\"time\":{},\"flags\":{},\"flags2\":{},\"pos\":[{}],\"facing\":{},\"pitch\":{},\"blends\":{}}}",
+            s.time,
+            s.flags,
+            s.flags2,
+            bits(&[p.x, p.y, p.z]),
+            bits(&[s.facing]),
+            bits(&[s.pitch]),
+            u8::from(s.blends),
+        )
+    })
+}
+
+fn bits(v: &[f32]) -> String {
+    v.iter()
+        .map(|x| format!("\"{:#010x}\"", x.to_bits()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn block_json(b: &benilla_movement::block::MoveBlock) -> String {
+    let v = |p: benilla_movement::math::Vec3| bits(&[p.x, p.y, p.z]);
+    let one = |x: f32| bits(&[x]);
+    let sp = b.spline.map_or(String::new(), |s| {
+        format!(
+            ",\"sp\":{{\"flags\":{},\"time\":{},\"len\":{},\"accel\":{},\"start\":{}}}",
+            s.flags,
+            s.time_ms,
+            one(b.spline_length),
+            one(s.vertical_acceleration),
+            s.effect_start_ms
+        )
+    });
+    format!(
+        "{{\"tr\":\"{:#018x}\",\"pos\":[{}],\"facing\":{},\"pitch\":{},\"fn\":[{}],\"flags\":{},\
+         \"flags2\":{},\"anchor\":[{}],\"afacing\":{},\"apitch\":{},\"elapsed\":{},\"dir\":[{}],\
+         \"dir2\":[{}],\"pcos\":{},\"psin\":{},\"fall\":{},\"fallz\":{},\"climbz\":{},\"speed\":{},\
+         \"speeds\":[{}],\"turn\":{},\"prate\":{},\"hover\":{},\"fallv\":{},\"spline\":{},\"r\":{},\
+         \"h\":{},\"step\":{},\"b4\":{}{sp}}}",
+        b.transport,
+        v(b.position),
+        one(b.facing),
+        one(b.pitch),
+        v(b.floor_normal),
+        b.flags,
+        b.flags2,
+        v(b.anchor_position),
+        one(b.anchor_facing),
+        one(b.anchor_pitch),
+        b.anchor_elapsed_ms,
+        v(b.move_dir),
+        bits(&[b.move_dir_2d.x, b.move_dir_2d.y]),
+        one(b.pitch_cos),
+        one(b.pitch_sin),
+        b.fall_time_ms,
+        one(b.fall_start_z),
+        one(b.climb_start_z),
+        one(b.current_speed),
+        bits(&[
+            b.walk_speed,
+            b.run_speed,
+            b.run_back_speed,
+            b.swim_speed,
+            b.swim_back_speed,
+            b.flight_speed,
+            b.flight_back_speed,
+        ]),
+        one(b.turn_rate),
+        one(b.pitch_rate),
+        one(b.hover_height),
+        one(b.fall_velocity),
+        u8::from(b.spline.is_some()),
+        one(b.collision_radius),
+        one(b.collision_height),
+        one(b.step_height),
+        u8::from(b.boarded),
+    )
 }
 
 /// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position.
-pub(super) fn sent(kind: crate::net::MoveKind, flags: u32, facing: f32, pos: [f32; 3]) {
+pub(super) fn sent(
+    kind: crate::net::MoveKind,
+    flags: MoveFlags,
+    flags2: u16,
+    pitch: f32,
+    facing: f32,
+    pos: [f32; 3],
+) {
     if !trace::enabled() {
         return;
     }
     trace::line(
         "snd",
         &format!(
-            "{kind:?} flags={flags:#x} o={facing:.4} pos=[{:.2},{:.2},{:.2}]",
+            "{kind:?} flags={flags:#x} o={facing:.4} pos=[{:.2},{:.2},{:.2}] flags2={flags2:#06x} \
+             pitch={pitch:.4}",
             pos[0], pos[1], pos[2]
         ),
     );
@@ -63,8 +247,8 @@ pub(super) fn sent(kind: crate::net::MoveKind, flags: u32, facing: f32, pos: [f3
 /// One `sit` line per stand-state decision. `what` is `commit` or `REFUSED`, `state` the
 /// `UnitStandStateType` asked for (0 STAND, 1 SIT, 2 SIT_CHAIR, 3 SLEEP, 8 KNEEL), `from` the
 /// current one, and `flags` the movement-block word the reference's gate reads
-/// (`[[this+0x118]+0x40]`), its swim and move bits spelled out. The reference refuses silently.
-pub(super) fn posture(what: &str, state: u8, from: u8, flags: u32) {
+/// (`[[this+0xd8]+0x44]`), its swim and move bits spelled out. The reference refuses silently.
+pub(super) fn posture(what: &str, state: u8, from: u8, flags: MoveFlags) {
     if !trace::enabled() {
         return;
     }
@@ -73,8 +257,8 @@ pub(super) fn posture(what: &str, state: u8, from: u8, flags: u32) {
         "sit",
         &format!(
             "{what} state={state} from={from} flags={flags:#x} swim={} moving={}",
-            u8::from(flags & f::SWIMMING != 0),
-            u8::from(flags & f::ANY_MOVE != 0),
+            u8::from(flags.intersects(f::SWIMMING)),
+            u8::from(flags.intersects(f::ANY_MOVE)),
         ),
     );
 }
@@ -281,122 +465,94 @@ pub(super) fn settle(resident: bool, waited: f32, pos: bevy::prelude::Vec3) {
     );
 }
 
-/// One `rid` line per frame of a self-spline ride (Charge, knockback, fear, taxi), during which the
-/// controller and its `move` line are parked. `wire` is the Z the spline put us at, `ground` the
-/// walkable surface under it (`miss`: nothing in reach, and the ride keeps its own Z), `z` where
-/// the ride left us; `gap` is `z − ground` and `chord` is `wire − ground`.
+/// One `rid` line per frame of a path on the unit we drive: its clock, the block's position and
+/// facing, its floor normal (the bank a flying path writes) and its flags; `end` once it is gone.
 pub(super) fn ride(
-    spline_id: u32,
-    grounded: bool,
-    pos: bevy::prelude::Vec3,
-    wire_y: f32,
-    ground: Option<f32>,
+    now_ms: u32,
+    path: Option<&benilla_movement::spline::Path>,
+    b: &benilla_movement::block::MoveBlock,
 ) {
     if !trace::enabled_for("rid") {
         return;
     }
-    let wow = benilla_assets::coords::bevy_to_wow(pos);
+    let p = b.position;
+    let n = b.floor_normal;
     trace::line(
         "rid",
         &format!(
-            "{spline_id} {} pos=({:8.2},{:8.2},{:7.2}) z={:7.2} wire={wire_y:7.2} {}",
-            if grounded { "ground" } else { "flying" },
-            wow[0],
-            wow[1],
-            wow[2],
-            pos.y,
-            match ground {
-                Some(g) => format!(
-                    "ground={g:7.2} gap={:+7.3} chord={:+7.3}",
-                    pos.y - g,
-                    wire_y - g
-                ),
-                None => "ground=miss".to_string(),
-            },
+            "t={now_ms} {} pos=({:.3},{:.3},{:.3}) o={:.4} pitch={:.4} n=({:.4},{:.4},{:.4}) flags={:#x} speed={:.3}",
+            path.map_or("end".to_string(), |p| format!(
+                "id={} {}/{}ms sflags={:#x}",
+                p.id, p.elapsed_ms, p.duration_ms, p.flags
+            )),
+            p.x,
+            p.y,
+            p.z,
+            b.facing,
+            b.pitch,
+            n.x,
+            n.y,
+            n.z,
+            b.flags,
+            b.move_speed(false),
         ),
     );
 }
 
-static PREV_GROUNDED: AtomicBool = AtomicBool::new(true);
-
-pub(super) fn frame(f: Frame) {
-    if !trace::enabled() {
+/// One `rid` build line per monster move on the unit we drive: the packet's start, the drawn
+/// position it was built against, and the path's first walked point, length and capped duration
+/// against the packet's, or `none` when it did not start.
+pub(super) fn ride_built(
+    m: &crate::net::DrivenMove,
+    path: Option<&benilla_movement::spline::Path>,
+    b: &benilla_movement::block::MoveBlock,
+) {
+    if !trace::enabled_for("rid") {
         return;
     }
-    let dy = f.y_out - f.y_in;
-    let snap_dist = f
-        .snap
-        .and_then(|(_, hit)| hit)
-        .map_or(0.0, |(dist, _)| dist);
-    let flipped = f.grounded != PREV_GROUNDED.swap(f.grounded, Ordering::Relaxed);
-    // Travel with no input, the resolve moving the body; a chair push-out runs 1–2 mm a frame.
-    let creep = !f.moving && f.dx > 1.0e-4;
-    if !(flipped
-        || !f.grounded
-        || dy.abs() > 0.05
-        || snap_dist > 0.05
-        || f.climb.is_some()
-        || creep)
-    {
-        return;
-    }
-    let snap = match f.snap {
-        None => "snap -".to_string(),
-        Some((reach, None)) => format!("snap miss (reach {reach:.2})"),
-        Some((reach, Some((dist, ny)))) => format!(
-            "snap d={dist:.3} ny={ny:.3} (reach {reach:.2}){}",
-            if ny >= super::GROUND_COS {
-                ""
-            } else {
-                " STEEP"
-            }
-        ),
-    };
-    // While descending and moving, `>cone` marks a frame steeper than the foot cone allows.
-    let slope = if dy < -1.0e-4 && f.dx > 1.0e-4 {
-        let s = -dy / f.dx;
-        format!(
-            " dx={:.3} slope={s:.2}{}",
-            f.dx,
-            if s > super::STEP_SLOPE_RATIO {
-                " >cone"
-            } else {
-                ""
-            }
-        )
-    } else {
-        format!(" dx={:.3}", f.dx)
-    };
-    // A body leaving the surface travels forward with `dy ≈ 0` over a steep face below it; the
-    // arc that follows starts shallow (slope 0.05), so `>cone` misses the takeoff.
-    let left = f
-        .snap
-        .and_then(|(_, hit)| hit)
-        // The steep hit must be at a distance: `d = 0` is the body sliding flush along a bank.
-        .is_some_and(|(dist, ny)| ny < super::GROUND_COS && dist > 1.0e-3)
-        // Flat, not merely not descending: a window around zero keeps out step-ups and hill climbs.
-        && dy.abs() < 1.0e-3
-        && f.dx > 1.0e-4;
-    let left = if left { " LEFT-SURFACE" } else { "" };
-    let climb = f.climb.map_or(String::new(), |t| format!(" climb={t:+.3}"));
-    let anchored = if f.anchored { " ROOTED" } else { "" };
-    let creep = if creep { " CREEP" } else { "" };
+    let at = b.position;
+    let started = path.filter(|p| p.live());
     trace::line(
-        "move",
+        "rid",
         &format!(
-            "y {:9.3} -> {:9.3} dy={:+.3}{} grounded={} walk={} vy={:+7.2} {}{}{}{}{}",
-            f.y_in,
-            f.y_out,
-            dy,
-            slope,
-            f.grounded as u8,
-            f.on_walkable as u8,
-            f.vel_y,
-            snap,
-            left,
-            climb,
-            anchored,
-            creep
+            "build id={} stop={} sflags={:#x} start=({:.3},{:.3},{:.3}) at=({:.3},{:.3},{:.3}) wire={}ms {}",
+            m.spline_id,
+            m.stop,
+            m.flags,
+            m.start[0],
+            m.start[1],
+            m.start[2],
+            at.x,
+            at.y,
+            at.z,
+            m.duration_ms,
+            started.map_or("none".to_string(), |p| {
+                let first = p.curve.points.get(1).copied().unwrap_or_default();
+                format!(
+                    "first=({:.3},{:.3},{:.3}) len={:.3} built={}ms pts={}",
+                    first.x,
+                    first.y,
+                    first.z,
+                    p.curve.length,
+                    p.duration_ms,
+                    p.curve.points.len()
+                )
+            }),
+        ),
+    );
+}
+
+/// One `rid` line per `CMSG_MOVE_SPLINE_DONE` the mover sends: the id and the status it carries.
+pub(super) fn ride_done(id: u32, b: &benilla_movement::block::MoveBlock) {
+    if !trace::enabled_for("rid") {
+        return;
+    }
+    let p = b.position;
+    trace::line(
+        "rid",
+        &format!(
+            "done id={id} pos=({:.3},{:.3},{:.3}) o={:.4} flags={:#x} transport={:#x}",
+            p.x, p.y, p.z, b.facing, b.flags, b.transport
         ),
     );
 }

@@ -220,6 +220,8 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
     let bounding_triangles = get_n(b, ofs, n, 2)?.to_vec();
     let (n, ofs) = arr(b, h264::COLLISION_VERTICES)?;
     let bounding_vertices = get_n(b, ofs, n, 12)?.to_vec();
+    let (n, ofs) = arr(b, h264::COLLISION_NORMALS)?;
+    let bounding_normals = get_n(b, ofs, n, 12)?.to_vec();
 
     // Attachments: id `u32`, bone `u16`, position `+0x08`. A record whose id overflows `u16`, or
     // whose bone is out of range, is dropped; real ids stop at 36.
@@ -334,6 +336,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
             texture_lookup_table,
             bounding_triangles,
             bounding_vertices,
+            bounding_normals,
         },
         header,
         pivot_attach_z,

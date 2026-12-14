@@ -41,13 +41,13 @@ fn granted_modes(modes: Option<&crate::net::UnitMoveModes>) -> Option<String> {
     let named = [
         (f::ROOT, "rooted"),
         (f::HOVER, "hover"),
-        (f::WATER_WALKING, "waterwalk"),
-        (f::SAFE_FALL, "feather"),
-        (f::WALK_MODE, "walk-mode"),
+        (f::WATERWALKING, "waterwalk"),
+        (f::FALLING_SLOW, "feather"),
+        (f::WALKING, "walk-mode"),
         (f::SWIMMING, "swim"),
     ]
     .into_iter()
-    .filter(|(bit, _)| w & bit != 0)
+    .filter(|(bit, _)| w.intersects(*bit))
     .map(|(_, name)| name)
     .collect::<Vec<_>>();
     (!named.is_empty()).then(|| format!("granted {}", named.join("+")))
@@ -68,8 +68,8 @@ type MotionReadout = (
     Option<&'static crate::net::Spline>,
     Option<&'static crate::net::RemoteMotion>,
     Option<&'static crate::net::UnitMoveModes>,
-    // The ground clamp's memo, for the card's `ground` line.
-    Option<&'static crate::net::GroundClamped>,
+    // The unit's movement body, for the card's `ground` line.
+    Option<&'static crate::net::UnitBody>,
     // Where the unit stands now, which the `ground` line reads the terrain against.
     &'static Transform,
 );
@@ -553,25 +553,21 @@ pub(super) fn inspect_ui(
                 None => moving,
             }
         });
-    // The ground clamp's memo ([`crate::net::GroundClamped`]): `z` is drawn, `seat` the server's
-    // last pose, `drop` = `seat - z` the clamp's correction, `terrain` the MCNK height. `walk` is
-    // the swept step on a server path and `idle` the settle from the seat; an idle miss stays at
-    // the seat, a walk miss descends.
+    // The movement body ([`crate::net::UnitBody`]): `z` is drawn, `listed` whether it still
+    // steps each frame, `flags` its movement word, `terrain` the MCNK height under it.
     let ground_line = net_entity
         .filter(|_| is_unit)
         .and_then(|p| motion.get(p).ok())
-        .and_then(|(_, _, _, clamped, t)| clamped.map(|c| (c, t)))
-        .map(|(c, t)| {
+        .and_then(|(_, _, _, body, t)| body.map(|b| (b, t)))
+        .map(|(b, t)| {
             let z = t.translation.y;
             format!(
-                "ground z {z:.2} · seat {:.2} (drop {:+.2}) · terrain {} · {} {}",
-                c.seat_y,
-                c.seat_y - z,
+                "ground z {z:.2} · {} · flags {:#010x} · terrain {}",
+                if b.listed { "listed" } else { "still" },
+                b.block.flags,
                 points
                     .terrain_height_under(t.translation)
                     .map_or_else(|| "none".to_string(), |v| format!("{v:.2}")),
-                if c.walking() { "walk" } else { "idle" },
-                if c.hit { "hit" } else { "MISS" },
             )
         });
     // An `AnimationData` id by name, for both anim lines.

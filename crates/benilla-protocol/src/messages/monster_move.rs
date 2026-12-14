@@ -105,6 +105,8 @@ pub(super) fn read_monster_move_wotlk(
             falling: false,
             animation: None,
             cycle: None,
+            spline_flags: 0,
+            waypoints: Vec::new(),
         });
     }
     let spline_flags = read_u32_le(r)?;
@@ -127,8 +129,10 @@ pub(super) fn read_monster_move_wotlk(
     };
     let smooth = spline_flags & (wotlk_spline::FLYING | wotlk_spline::CATMULLROM) != 0;
     let cyclic = spline_flags & wotlk_spline::CYCLIC != 0;
+    let mut waypoints = Vec::new();
     let tail = if smooth {
         let mut points = read_monster_move_spline(r, true)?;
+        waypoints.clone_from(&points);
         if cyclic {
             // A ground path's fake point is a trailing zero (`WriteCatmullRomCyclicPath`).
             if spline_flags & wotlk_spline::FLYING == 0 {
@@ -145,7 +149,9 @@ pub(super) fn read_monster_move_wotlk(
         }
         points
     } else {
-        read_linear_path_wotlk(r, start)?
+        let points = read_linear_path_wotlk(r, start)?;
+        waypoints.clone_from(&points);
+        points
     };
     let cycle = cyclic.then(|| SplineCycle {
         enter: spline_flags & wotlk_spline::ENTER_CYCLE != 0,
@@ -173,6 +179,8 @@ pub(super) fn read_monster_move_wotlk(
         falling: spline_flags & wotlk_spline::FALLING != 0,
         animation,
         cycle,
+        spline_flags,
+        waypoints,
     })
 }
 
@@ -421,6 +429,32 @@ mod tests {
                 enter: true,
                 tail: Some([10.0, 10.0, 10.0])
             })
+        );
+    }
+
+    #[test]
+    fn a_3_3_5a_monster_move_keeps_its_flags_and_points_as_sent() {
+        let mut b = head_wotlk(0x55, None, [0.0, 0.0, 10.0], 0);
+        b.extend_from_slice(&(0x2000u32 | 0x8_0000).to_le_bytes());
+        b.extend_from_slice(&5_000u32.to_le_bytes());
+        b.extend_from_slice(&3u32.to_le_bytes());
+        for f in [0.0f32, 0.0, 10.0, 10.0, 0.0, 10.0, 10.0, 10.0, 10.0] {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+        let ServerPacket::MonsterMove {
+            spline_flags,
+            waypoints,
+            ..
+        } = parse_wotlk(opcode::SMSG_MONSTER_MOVE, &b)
+        else {
+            panic!("expected MonsterMove")
+        };
+        assert_eq!(spline_flags, 0x2000 | 0x8_0000);
+        let w: Vec<[f32; 3]> = waypoints.iter().map(|v| [v.x, v.y, v.z]).collect();
+        assert_eq!(
+            w,
+            [[0.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 10.0, 10.0]],
+            "the lead point a cyclic path repeats is kept"
         );
     }
 

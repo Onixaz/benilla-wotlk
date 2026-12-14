@@ -313,6 +313,9 @@ type UnitData = (
         (
             Option<&'static super::SwapReplay>,
             Option<&'static super::SplineTier>,
+            Has<super::SplineDrowns>,
+            // A server-moved body: its walk on its path is its block's.
+            Option<&'static crate::net::UnitBody>,
         ),
     ),
 );
@@ -335,6 +338,8 @@ type HostData = (
     Option<&'static ObjectStore>,
     // The tier the rider's monster move set, over the descriptor's.
     Option<&'static super::SplineTier>,
+    // The host's server-moved body.
+    Option<&'static crate::net::UnitBody>,
 );
 
 /// The per-unit animation state machine: death overrides; otherwise Specials as bracketed loops,
@@ -682,7 +687,7 @@ fn drive_unit(
             fresh_spawn,
             state_kits,
             kit_fx,
-            (swap_replay, spline_tier),
+            (swap_replay, spline_tier, spline_drowns, body),
         ),
     ) = item;
     // A mount fades with its host, so it plays on with it too.
@@ -706,13 +711,14 @@ fn drive_unit(
         host_scale,
         ridden_by_self,
         anim_tier,
+        body,
     ) = match mount_body {
         // The mount model resolves on the rider's tier, the unit's own (`0x7176f0`): a fly-tier
         // rider's drake asks for FlyStand. Deviation: the reference resolves the request on the
         // rider's own model first and hands that result to the mount's resolve; this resolves once,
         // on the mount, which differs only where the rider's model folds the request elsewhere.
         Some(mb) => match mount_hosts.get(mb.host) {
-            Ok((s, r, m, sp, f, sw, md, t, host_self, _, host_store, host_tier)) => (
+            Ok((s, r, m, sp, f, sw, md, t, host_self, _, host_store, host_tier, host_body)) => (
                 s,
                 r,
                 m,
@@ -726,8 +732,11 @@ fn drive_unit(
                     host_tier,
                     host_store.map_or(0, |s| s.0.unit_anim_tier()),
                 ),
+                host_body,
             ),
-            Err(_) => (None, None, None, None, None, false, None, 1.0, false, 0),
+            Err(_) => (
+                None, None, None, None, None, false, None, 1.0, false, 0, None,
+            ),
         },
         None => (
             spline,
@@ -740,6 +749,7 @@ fn drive_unit(
             1.0,
             false,
             super::SplineTier::effective(spline_tier, store.map_or(0, |s| s.0.unit_anim_tier())),
+            body,
         ),
     };
     // The rate divisor's `|modelScale|`: a mount child's display column composes under the rider's
@@ -794,7 +804,15 @@ fn drive_unit(
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
     // Nothing chosen yet: a corpse streamed in settles on its end pose.
     let first = drv.gait.is_none() && drv.mode == Mode::Gait;
-    let mut mv = unify(movement, remote, spline, creature_swimming, move_modes);
+    let path = body.and_then(crate::net::path_gait);
+    let mut mv = unify(
+        movement,
+        remote,
+        spline,
+        path,
+        creature_swimming,
+        move_modes,
+    );
     // A unit without a controller poses from its `UNIT_FIELD_BYTES_1` stand-state byte; our own
     // avatar's controller overlays its in-flight request.
     if movement.is_none() {
@@ -833,12 +851,12 @@ fn drive_unit(
         }
         drv.seat_end = match (seat, drv.seat) {
             (None, Some(last)) if !dead => {
-                let afloat = mv.flags
-                    & (move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING)
-                    != 0;
+                let afloat = mv
+                    .flags
+                    .intersects(move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING);
                 last.end.filter(|_| last.end_forced || !afloat).map(|e| {
                     // JumpEnd 39 and JumpLandRun 187.
-                    if e == 39 && mv.flags & move_flags::ANY_MOVE != 0 {
+                    if e == 39 && mv.flags.intersects(move_flags::ANY_MOVE) {
                         187
                     } else {
                         e
@@ -896,10 +914,10 @@ fn drive_unit(
     // The creep vis flag off the unit's own descriptor (`[[unit+0x110]+0x213] & 2`), never
     // predicted: the crouch lands with the server's aura.
     mv.stealthed = store.is_some_and(|s| s.0.unit_is_stealthed());
-    let moving = mv.flags & move_flags::ANY_MOVE != 0;
+    let moving = mv.flags.intersects(move_flags::ANY_MOVE);
     // An arc's launch vertical speed splits a jump (the JumpStart/Jump bracket) from a step-off
     // fall, which has no bracket and keeps the gait frozen while `airborne_frozen` holds.
-    let falling = mv.flags & move_flags::FALLING != 0;
+    let falling = mv.flags.intersects(move_flags::FALLING);
     let was_falling = std::mem::replace(&mut drv.was_falling, falling);
     // The arc starts at the launch, not only at FALLING's rising edge: on broken ground a jump
     // can land and relaunch within one frame with FALLING set throughout.
@@ -932,19 +950,19 @@ fn drive_unit(
     if falling && (!was_falling || launched) {
         drv.jump_arc = mv.vertical_speed > JUMP_ARC_MIN_UP;
     }
-    // The airborne freeze: keep the current clip iff `FALLING && (FALLINGFAR || vz ≠ 0)`; a
+    // The airborne freeze: keep the current clip iff `FALLING && (FALLING_FAR || vz ≠ 0)`; a
     // walk-off's first vz == 0 substep may re-pick. It also gates the deferred-cache consumer: a
     // parked clip never plays mid-air.
     let airborne_frozen =
-        falling && (mv.flags & move_flags::FALLING_FAR != 0 || mv.vertical_speed != 0.0);
+        falling && (mv.flags.intersects(move_flags::FALLING_FAR) || mv.vertical_speed != 0.0);
     // A stationary unit easing its yaw reads as turning, so it shuffles, and each return to Stand
     // re-rolls the fidget. Gated like the reference's shuffle: no combat or cast. A positive step
     // is counterclockwise, turning left.
     if let Some(step) = facing_step.filter(|_| !moving && !engaged && cast_hold.is_none()) {
         mv.flags |= if step.0 > 0.0 {
-            move_flags::TURN_LEFT
+            move_flags::LEFT
         } else {
-            move_flags::TURN_RIGHT
+            move_flags::RIGHT
         };
     }
     // Whether a looping base arm may roll its variation (`variationIdx = −1`) or takes the
@@ -990,7 +1008,14 @@ fn drive_unit(
             } else if lying {
                 None
             } else if store_dead {
-                Some((DEATH, AnimPlayFlags::default(), false))
+                // A witnessed death runs the death play (`0x73af80`); a unit streamed in dead
+                // settles on Death.
+                let id = if first {
+                    DEATH
+                } else {
+                    select::death_play(mv.flags, spline_drowns)
+                };
+                Some((id, AnimPlayFlags::default(), false))
             } else {
                 pose_after(torso).map(|id| (id, AnimPlayFlags::default(), false))
             };
@@ -1107,10 +1132,10 @@ fn drive_unit(
 
     // The loot kneel: self reads `LootKneel`, the open-session latch folded with the target-class
     // filter (which refuses a fishing bobber); a remote reads `UNIT_FLAG_LOOTING` (0x400) set with
-    // `0x10000000` clear. Never mounted (`[+0xdc]==0`); any direction bit (`[9e8]&0xf`) outranks
+    // `0x10000000` clear. Never mounted (`[+0xdc]==0`); any direction bit (`[+0x7cc]&0xf`) outranks
     // it, so a stationary swimmer kneels mid-tread.
     let looting = !mounted
-        && mv.flags & move_flags::ANY_MOVE == 0
+        && !mv.flags.intersects(move_flags::ANY_MOVE)
         && if is_self {
             loot_kneel.as_ref().is_some_and(|k| k.0)
         } else {
@@ -1201,7 +1226,7 @@ fn drive_unit(
         flags: mv.flags,
         stand_state: mv.stand_state,
         turn_latch: facing_step.is_some()
-            && mv.flags & move_flags::TURN_LATCH_VOID == 0
+            && !mv.flags.intersects(move_flags::TURN_LATCH_VOID)
             && mv.stand_state == 0,
         falling: airborne_frozen,
         cast_anim: cast_hold.is_some(),
@@ -1808,13 +1833,14 @@ fn drive_unit(
         }
     }
 
-    // ── The moving cast hold: a caster that translates or swims (`[9e8] & 0x20000f`) loops the
+    // ── The moving cast hold: a caster that translates, swims, flies or rises (`0x2e0000f`,
+    // `0x723fe0`) loops the
     // hold clip on its torso; a merely turning one stays pinned in the gait slot. A masked one-shot
     // wins while it plays. A jump does not cancel it: the reference's transplant sends locomotion
     // to bone 0 while the key bone is armed.
     let mut hold_played: Option<u16> = None;
     let masked_hold = kit_hold
-        .filter(|_| mv.flags & move_flags::CAST_PIN_MOVE != 0 && !casting_over_movement)
+        .filter(|_| mv.flags.intersects(move_flags::SPLIT_CAST_MOVE) && !casting_over_movement)
         .and_then(|h| {
             let id = h.play.special(h.anim_id, wielded);
             let dir = resolved(anims, id, catalog);
@@ -2037,7 +2063,11 @@ fn drive_unit(
     // move-start arm 0 runs on MSG_MOVE_START_{FORWARD, BACKWARD, STRAFE_LEFT, STRAFE_RIGHT, SWIM}
     // (181/182/184/185/202); turning and stopping do not. A level test matches the start edge,
     // since only the Load clips' `$BWP` re-latches.
-    if mv.flags & (move_flags::ANY_MOVE | move_flags::SWIMMING) != 0 && nock_latched {
+    if mv
+        .flags
+        .intersects(move_flags::ANY_MOVE | move_flags::SWIMMING)
+        && nock_latched
+    {
         commands.entity(entity).remove::<super::NockLatch>();
     }
 }

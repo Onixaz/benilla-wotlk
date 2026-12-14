@@ -329,6 +329,30 @@ pub(crate) fn inflight(
         .or_else(|| queued_melee.current().map(Inflight::Strike))
 }
 
+/// `InterruptFlags` bit 0x8 (`SpellRec+0x7c`): a combat start interrupts the cast (`0x80399b`).
+const INTERRUPT_COMBAT: u32 = 0x8;
+/// `ChannelInterruptFlags` bit 0x1000 (`SpellRec+0x84`): a combat start interrupts the channel (`0x803a25`).
+const CHANNEL_INTERRUPT_COMBAT: u32 = 0x1000;
+
+/// Whether a combat start interrupts our cast (`0x8038f0`): a pending record of ours whose spell
+/// holds `InterruptFlags & 0x8`, else our `UNIT_CHANNEL_SPELL` holding `ChannelInterruptFlags &
+/// 0x1000`. An uncataloged spell matches nothing, as a missing row does there.
+pub(crate) fn cast_interrupted_by_combat(
+    pending: Option<&PendingCast>,
+    channel_spell: u32,
+    spells: Option<&Spells>,
+) -> bool {
+    let row = |id: u32| spells.and_then(|s| s.catalog.get(id));
+    let cast = pending.is_some_and(|p| {
+        p.records().iter().any(|r| {
+            !r.pet && row(r.spell_id).is_some_and(|d| d.interrupt_flags & INTERRUPT_COMBAT != 0)
+        })
+    });
+    cast || (channel_spell != 0
+        && row(channel_spell)
+            .is_some_and(|d| d.channel_interrupt_flags & CHANNEL_INTERRUPT_COMBAT != 0))
+}
+
 /// Slack past the named channel end, so a lost `MSG_CHANNEL_UPDATE(0)` cannot pin the ring on.
 const CHANNEL_SLACK: Duration = Duration::from_secs(2);
 
@@ -428,8 +452,8 @@ impl AutoRepeatActive {
 /// The per-spell movement gates of the local self-cancel, tested. The move keybinds' dispatcher
 /// cancels on mask `0x10f0` (forward, back, strafe, autorun; not turn or pitch) and the jump verb
 /// likewise, both calling the cast abort for `CMSG_CANCEL_CAST` and the cast's end events.
-pub(crate) const SPELL_INTERRUPT_MOVEMENT: u32 = 0x1; // SpellRec+0x54 InterruptFlags (SPELL_INTERRUPT_FLAG_MOVEMENT)
-const CHANNEL_INTERRUPT_MOVING: u32 = 0x8; // SpellRec+0x5c ChannelInterruptFlags (AURA_INTERRUPT_MOVING_CANCELS)
+pub(crate) const SPELL_INTERRUPT_MOVEMENT: u32 = 0x1; // SpellRec+0x7c InterruptFlags (SPELL_INTERRUPT_FLAG_MOVEMENT)
+const CHANNEL_INTERRUPT_MOVING: u32 = 0x8; // SpellRec+0x84 ChannelInterruptFlags (AURA_INTERRUPT_MOVING_CANCELS)
 
 /// The wire reason the movement cancel ends the cast with (`0x8066ce`): `INTERRUPTED`.
 const MOVE_CANCEL_REASON: u8 = 0x28;
@@ -652,6 +676,45 @@ mod tests {
 
     const FIREBALL: u32 = 133;
     const ME: u64 = 0x10;
+
+    /// `0x8038f0`: our pending record whose row holds `InterruptFlags & 0x8` (`0x80399b`), or our
+    /// channel whose row holds `ChannelInterruptFlags & 0x1000` (`0x803a25`); a pet's record and
+    /// other bits match nothing.
+    #[test]
+    fn combat_interrupts_a_cast_by_its_rows_combat_bits() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        const CHANNEL: u32 = 5143;
+        let row = |interrupt_flags, channel_interrupt_flags| SpellDisplay {
+            interrupt_flags,
+            channel_interrupt_flags,
+            ..Default::default()
+        };
+        let spells = |cast: SpellDisplay, channel: SpellDisplay| crate::ui_action::Spells {
+            catalog: SpellCatalog::from_displays(std::collections::HashMap::from([
+                (FIREBALL, cast),
+                (CHANNEL, channel),
+            ])),
+            ..crate::ui_action::Spells::empty_for_tests()
+        };
+        let mut ours = PendingCast::default();
+        ours.file(PendingRecord::player(FIREBALL, 1, ME));
+        let combat = spells(row(0x8, 0), row(0, 0x1000));
+        assert!(cast_interrupted_by_combat(Some(&ours), 0, Some(&combat)));
+        assert!(cast_interrupted_by_combat(None, CHANNEL, Some(&combat)));
+        let other = spells(row(0x7, 0), row(0, 0x0fff));
+        assert!(!cast_interrupted_by_combat(
+            Some(&ours),
+            CHANNEL,
+            Some(&other)
+        ));
+        let mut pets = PendingCast::default();
+        pets.file(PendingRecord {
+            pet: true,
+            ..PendingRecord::player(FIREBALL, 1, ME)
+        });
+        assert!(!cast_interrupted_by_combat(Some(&pets), 0, Some(&combat)));
+        assert!(!cast_interrupted_by_combat(Some(&ours), CHANNEL, None));
+    }
 
     /// A channel whose bar is suppressed still arms [`ActiveChannel`]: the reference writes at cast
     /// send and the channel-start handler never touches it.

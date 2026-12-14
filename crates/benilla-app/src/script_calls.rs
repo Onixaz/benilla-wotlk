@@ -332,6 +332,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
             .is_some();
     }
+    // `Dismount()`'s send and the copy's drop or hold inside the call (`0x51d170` -> `0x7412e0`).
+    if let ScriptCall::Dismount = call {
+        return with_world(crate::ui_shapeshift::dismount).is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -685,7 +689,6 @@ fn apply_one(
                 }
             }
             ScriptCall::StopAttack => appliers.p7().stop_attack(ui),
-            ScriptCall::Dismount => crate::ui_shapeshift::dismount(&mut appliers.p3()),
             ScriptCall::CancelShapeshiftForm => {
                 crate::ui_shapeshift::cancel_form(&mut appliers.p3());
             }
@@ -754,6 +757,7 @@ fn apply_one(
             }
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::Press(_)
+            | ScriptCall::Dismount
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
             | ScriptCall::ItemPick(_)
@@ -1541,12 +1545,14 @@ mod tests {
         assert_eq!(selected(&f), Some(ME), "and back again");
     }
 
-    /// `AttackTarget` swings at the selection as the calls before it left it.
+    /// `AttackTarget` swings at the selection as the calls before it left it; a select after it
+    /// finds the swing sent (`0x524efc`), stops it in its clear and swings at the new unit, which
+    /// this fixture's missing faction data leaves attackable (`0x524f98`).
     #[test]
     fn attack_target_swings_at_the_selection_in_call_order() {
         let mut f = frame(true);
         run(&mut f, r#"AttackTarget() TargetUnit("party1")"#);
-        assert_eq!(swings(&f), (vec![OLD], false));
+        assert_eq!(swings(&f), (vec![OLD, NEW], true));
         let mut f = frame(true);
         run(&mut f, r#"TargetUnit("party1") AttackTarget()"#);
         assert_eq!(swings(&f), (vec![NEW], false));
@@ -1797,7 +1803,8 @@ mod tests {
 
     /// The cast attempt's attack pick: a strike pressed with no target selects the nearest enemy
     /// before its bind, so the selection goes out ahead of the cast and its swing, and the call
-    /// after it reads the selection only once the cast is done.
+    /// after it reads the selection only once the cast is done, its rest moving the sent swing
+    /// (`0x524f98`).
     #[test]
     fn a_strike_with_no_target_selects_the_nearest_enemy_and_casts_at_it() {
         let mut f = frame(false);
@@ -1810,7 +1817,8 @@ mod tests {
                 ("select", MOB),
                 ("cast", MOB),
                 ("swing", MOB),
-                ("select", NEW)
+                ("select", NEW),
+                ("swing", NEW)
             ]
         );
     }

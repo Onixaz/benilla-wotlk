@@ -300,6 +300,90 @@ mod tests {
         world
     }
 
+    /// `AssistUnit` runs the whole setter, its event and rest, before its attack leg (`0x525f25`,
+    /// then `0x525f5d`): inside the held step only the clear's stop and the select go out, the
+    /// rest's combat enter and then the assist's follow at the tail, one packet each.
+    #[test]
+    fn assist_unit_attacks_after_the_setter_rest() {
+        use crate::net::{ClientCommand, Guid, ObjectStore, SelfPlayer};
+        use bevy::ecs::system::RunSystemOnce;
+        const ME: u64 = 1;
+        const BASIS: u64 = 0xB0A2;
+        const VICTIM: u64 = 0xC0DE;
+        let store =
+            |pairs: &[(u16, u32)]| ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs));
+        let live = [
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+        ];
+        let mut world = script_world();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(super::super::AssistAttack(true));
+        world.init_resource::<super::super::SetterRestHold>();
+        world.init_resource::<crate::creature_anim::SwingFlags>();
+        world.spawn((
+            SelfPlayer,
+            Guid(ME),
+            store(&live),
+            crate::creature_anim::Engaged(BASIS),
+        ));
+        let basis = world
+            .spawn((
+                Guid(BASIS),
+                store(&[
+                    live[0],
+                    live[1],
+                    (benilla_protocol::field::FIELD_UNIT_TARGET, VICTIM as u32),
+                ]),
+            ))
+            .id();
+        let victim = world.spawn((Guid(VICTIM), store(&live))).id();
+        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        index.insert(BASIS, basis);
+        index.insert(VICTIM, victim);
+        {
+            let mut sel = world.resource_mut::<super::super::Selection>();
+            sel.target = Some(basis);
+            sel.guid = Some(BASIS);
+        }
+        let wire = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+            rx.try_iter()
+                .map(|c| match c {
+                    ClientCommand::SetSelection { .. } => "select",
+                    ClientCommand::AttackStop => "stop",
+                    ClientCommand::AttackSwing { .. } => "swing",
+                    _ => "other",
+                })
+                .collect::<Vec<_>>()
+        };
+        let (_, rest) = super::super::hold_setter_rest(&mut world, |world| {
+            world
+                .run_system_once(move |mut commit: SelectCommit, mut ui: ResMut<UiEvents>| {
+                    commit.assist(basis, "test", &mut *ui);
+                })
+                .expect("the assist runs as a one-shot system");
+        });
+        assert_eq!(wire(&rx), ["stop", "select"], "the setter's write alone");
+        assert_eq!(
+            world.resource::<super::super::SetterRestHold>().assist,
+            Some(VICTIM),
+            "the attack leg waits for the tail"
+        );
+        super::super::setter_tail(&mut world, rest);
+        let tail = wire(&rx);
+        assert_eq!(
+            tail.len(),
+            2,
+            "the rest's enter, then the assist's: {tail:?}"
+        );
+        assert_eq!(tail[0], tail[1], "both enter at the same unit: {tail:?}");
+        assert_eq!(
+            world.resource::<super::super::SetterRestHold>().assist,
+            None
+        );
+    }
+
     /// The UI sounds since the last take: those the host played inside a call, then those waiting on the VM.
     fn heard(world: &mut World) -> Vec<String> {
         let mut heard = crate::sound::ui::played::take();

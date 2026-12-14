@@ -388,13 +388,14 @@ pub fn knock_back_ack(guid: u64, counter: u32, info: &MovementInfo) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::move_flags as mf;
     use crate::wire::Vector3d;
 
     /// AzerothCore `HandleMoveSplineDoneOpcode` reads the packed guid, the info, then the id.
     #[test]
     fn move_spline_done_body_golden() {
         let info = MovementInfo {
-            flags: 0, // no conditional MovementInfo tails
+            flags: mf::NONE, // no conditional MovementInfo tails
             timestamp: 0x1122_3344,
             position: Vector3d {
                 x: 1.0,
@@ -407,6 +408,7 @@ mod tests {
             fall_time: 0x5566_7788,
             jump: None,
             flags2: 0,
+            spline_elevation: 0.0,
         };
         let body = move_spline_done(0x3e9, &info, 0xAABB_CCDD);
         #[rustfmt::skip]
@@ -429,7 +431,7 @@ mod tests {
     #[test]
     fn an_ack_packs_its_guid_once_before_the_counter() {
         let info = MovementInfo {
-            flags: 0,
+            flags: mf::NONE,
             timestamp: 0,
             position: Vector3d {
                 x: 0.0,
@@ -442,6 +444,7 @@ mod tests {
             fall_time: 0,
             jump: None,
             flags2: 0,
+            spline_elevation: 0.0,
         };
         let ack = move_flag_ack(0x3e9, 7, &info, Some(true));
         assert_eq!(&ack[..7], &[0x03, 0xE9, 0x03, 7, 0, 0, 0]);

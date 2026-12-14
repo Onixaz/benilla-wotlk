@@ -479,6 +479,7 @@ pub fn pet_rename(pet_guid: u64, name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::move_flags as mf;
 
     /// 12340 reads `SMSG_CAST_FAILED`'s body here (`0x806c30`): count, spell, reason, args.
     #[test]
@@ -631,7 +632,7 @@ mod tests {
             speed: 30.0,
         };
         let stop = crate::messages::MovementInfo {
-            flags: 0,
+            flags: mf::NONE,
             flags2: 0,
             timestamp: 9,
             position: Vector3d {
@@ -644,6 +645,7 @@ mod tests {
             pitch: 0.0,
             fall_time: 0,
             jump: None,
+            spline_elevation: 0.0,
         };
         let body = update_missile_trajectory(0xF150_0000_0000_0007, 47801, &shot, &stop);
         let mut want = 0xF150_0000_0000_0007u64.to_le_bytes().to_vec();
@@ -668,7 +670,7 @@ mod tests {
             speed: 30.0,
         };
         let stop = crate::messages::MovementInfo {
-            flags: 0,
+            flags: mf::NONE,
             flags2: 0,
             timestamp: 9,
             position: Vector3d {
@@ -681,6 +683,7 @@ mod tests {
             pitch: 0.0,
             fall_time: 0,
             jump: None,
+            spline_elevation: 0.0,
         };
         let body = pet_cast_trajectory(0xF150_0000_0000_0007, 3, 47801, &shot, &stop);
         let mut want = vec![0x07, 0, 0, 0, 0, 0, 0x50, 0xF1, 3];

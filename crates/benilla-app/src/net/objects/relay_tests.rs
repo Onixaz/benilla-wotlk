@@ -1,6 +1,7 @@
 //! The relayed `MSG_MOVE_*` values against the object layer: a speed or height relay naming the
 //! active mover, the observed collision height and swim-to-fly bit, and the flight spline sync.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::{RelayVerb, SessionEvent};
 use bevy::prelude::*;
 
@@ -18,13 +19,15 @@ fn relay(guid: u64, verb: RelayVerb) -> SessionEvent {
         guid,
         position: [1.0, 2.0, 3.0],
         orientation: 0.5,
-        flags: 0,
+        flags: MoveFlags::empty(),
         pitch: 0.0,
         time: 1_000,
         verb,
         fall_time: 0,
         jump: None,
         transport: None,
+        flags2: 0,
+        spline_elevation: 0.0,
     }
 }
 

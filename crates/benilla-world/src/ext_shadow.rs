@@ -36,7 +36,7 @@
 //! reference waits for its chunk rect to move.
 
 use bevy::camera::primitives::{Aabb, CascadesFrusta, Frustum, HalfSpace};
-use bevy::camera::visibility::CascadesVisibleEntities;
+use bevy::camera::visibility::{CascadesVisibleEntities, RenderLayers, SetViewVisibility};
 use bevy::light::cascade::{build_directional_light_cascades, Cascade};
 use bevy::light::{
     CascadeShadowConfig, Cascades, DirectionalLightShadowMap, NotShadowCaster,
@@ -270,6 +270,13 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
+            see_shadow_light
+                .in_set(crate::schedule::WorldWork::Render)
+                .run_if(light_exists)
+                .in_set(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        )
+        .add_systems(
+            PostUpdate,
             narrow_cascade_frusta
                 .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
@@ -282,7 +289,8 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
-        );
+        )
+        .add_observer(drop_gone_view);
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.add_systems(
             bevy::render::Render,
@@ -375,13 +383,17 @@ fn aim_shadow_light(
 
 /// Replace Bevy's frustum-fitted cascades with the reference's maps about the viewer, and decide
 /// which maps draw this frame.
+///
+/// The world camera holds the maps switched off too: they sit about the viewer, not the camera,
+/// and its gate switches it on in the render, after Bevy's light passes (`gate_world_camera`), so
+/// the frame it comes on draws with its maps, their casters gathered.
 #[allow(clippy::too_many_arguments)]
 fn place_cascades(
     quality: Res<ExtShadowQuality>,
     lighting: Res<crate::lighting::WowLighting>,
     viewer: Res<Viewer>,
     time: Res<Time<Real>>,
-    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    camera: Query<(Entity, &GlobalTransform), With<WorldCamera>>,
     mut held: ResMut<HeldBands>,
     mut plan: ResMut<ShadowPlan>,
     mut lights: Query<&mut Cascades, With<ShadowLight>>,
@@ -389,7 +401,7 @@ fn place_cascades(
     let mode = quality.0.min(SHADOW_MODE_MAX);
     let Some(at) = viewer
         .at
-        .or_else(|| camera.iter().next().map(GlobalTransform::translation))
+        .or_else(|| camera.iter().next().map(|(_, t)| t.translation()))
     else {
         return;
     };
@@ -432,6 +444,56 @@ fn place_cascades(
     for mut cascades in &mut lights {
         for view in cascades.cascades.values_mut() {
             view.clone_from(&maps);
+        }
+        for (view, _) in &camera {
+            cascades
+                .cascades
+                .entry(view)
+                .or_insert_with(|| maps.clone());
+        }
+    }
+}
+
+/// A view that goes leaves every light's maps with it. The render's steps spawn and despawn their
+/// booths' cameras after Bevy's light passes have keyed them, and Bevy's light extract stops at the
+/// first key with no render entity, dropping the keys after it, the world camera's among them.
+fn drop_gone_view(
+    gone: On<Remove, Camera>,
+    mut lights: Query<(
+        &mut Cascades,
+        &mut CascadesFrusta,
+        &mut CascadesVisibleEntities,
+    )>,
+) {
+    for (mut cascades, mut frusta, mut visible) in &mut lights {
+        cascades.cascades.remove(&gone.entity);
+        frusta.frusta.remove(&gone.entity);
+        visible.entities.remove(&gone.entity);
+    }
+}
+
+/// The world camera sees the light switched off too, as Bevy's visibility check finds it once on:
+/// the check counts a view only while it is on, and the camera comes on after the light passes, so
+/// unseen there the light would reach the draw with no frusta or casters for it.
+fn see_shadow_light(
+    cams: Query<Option<&RenderLayers>, With<WorldCamera>>,
+    mut lights: Query<
+        (
+            &mut ViewVisibility,
+            &InheritedVisibility,
+            Option<&RenderLayers>,
+        ),
+        With<ShadowLight>,
+    >,
+) {
+    for (mut seen, flag, layers) in &mut lights {
+        let layers = layers.cloned().unwrap_or_default();
+        if flag.get()
+            && cams
+                .iter()
+                .any(|cam| cam.cloned().unwrap_or_default().intersects(&layers))
+        {
+            seen.set_visible();
         }
     }
 }
@@ -793,6 +855,150 @@ mod tests {
         assert!(inside_map(&m, center + side * 30.0, Vec3::splat(2.0)));
         assert!(!inside_map(&m, center + side * 39.0, Vec3::splat(2.0)));
         assert!(!inside_map(&m, center, Vec3::splat(45.0)));
+    }
+
+    /// Switches the world camera on after Bevy's light passes, as its gate does in the render.
+    #[derive(Resource)]
+    struct SwitchOn(bool);
+
+    fn switch_on_late(on: Res<SwitchOn>, mut cams: Query<&mut Camera, With<WorldCamera>>) {
+        for mut cam in &mut cams {
+            cam.is_active = on.0;
+        }
+    }
+
+    /// The draw's light prepare unwraps a shadow light's cascades and frusta for every active
+    /// view: a world camera switched on after the light passes finds its maps there, and the
+    /// caster under the viewer in its dynamic map.
+    #[test]
+    fn a_world_camera_switched_on_after_the_light_passes_has_its_maps() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::light::LightPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(ExtShadowQuality(5))
+        .insert_resource(crate::lighting::WowLighting {
+            sun_dir: Vec3::new(0.3, -0.8, 0.2).normalize(),
+            ..default()
+        })
+        .insert_resource(Viewer {
+            at: Some(Vec3::ZERO),
+            ..default()
+        })
+        .insert_resource(SwitchOn(false))
+        .add_systems(
+            PostUpdate,
+            switch_on_late.after(SimulationLightSystems::CheckLightVisibility),
+        );
+        plugin(&mut app);
+        let cam = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera3d::default(),
+                Camera {
+                    is_active: false,
+                    ..default()
+                },
+                Transform::from_xyz(0.0, 2.0, 8.0),
+            ))
+            .id();
+        let caster = app
+            .world_mut()
+            .spawn((
+                Mesh3d(Handle::default()),
+                Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
+                Transform::default(),
+                Visibility::Visible,
+            ))
+            .id();
+        // The light comes up behind the glue screens, the world camera off.
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<SwitchOn>().0 = true;
+        app.update();
+
+        let world = app.world_mut();
+        assert!(world.get::<Camera>(cam).unwrap().is_active);
+        let mut lights = world.query_filtered::<(
+            &Cascades,
+            &CascadesFrusta,
+            &CascadesVisibleEntities,
+        ), With<ShadowLight>>();
+        let (cascades, frusta, visible) = lights.single(world).expect("one shadow light");
+        let maps = cascades.cascades.get(&cam).expect("the camera's cascades");
+        assert_eq!(maps.len(), cascade_count(5));
+        assert_eq!(frusta.frusta.get(&cam).map(Vec::len), Some(maps.len()));
+        let dyn_map = &visible.entities.get(&cam).expect("the camera's casters")[0];
+        assert!(dyn_map.entities.contains(&caster), "{:?}", dyn_map.entities);
+    }
+
+    #[derive(Resource)]
+    struct Booth(Entity);
+
+    fn drop_booth(booth: Res<Booth>, mut commands: Commands) {
+        commands.entity(booth.0).despawn();
+    }
+
+    /// A booth's camera despawned after the light passes leaves no key in the light's maps, which
+    /// would stop the render's light extract ahead of the world camera's.
+    #[test]
+    fn a_view_despawned_after_the_light_passes_leaves_the_light_maps() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::light::LightPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(ExtShadowQuality(5))
+        .insert_resource(crate::lighting::WowLighting {
+            sun_dir: Vec3::new(0.3, -0.8, 0.2).normalize(),
+            ..default()
+        })
+        .insert_resource(Viewer {
+            at: Some(Vec3::ZERO),
+            ..default()
+        });
+        plugin(&mut app);
+        let world_cam = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera3d::default(),
+                Transform::from_xyz(0.0, 2.0, 8.0),
+            ))
+            .id();
+        app.update();
+        let booth = app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::from_xyz(4.0, 2.0, 8.0)))
+            .id();
+        app.insert_resource(Booth(booth)).add_systems(
+            PostUpdate,
+            drop_booth.after(SimulationLightSystems::CheckLightVisibility),
+        );
+        app.update();
+
+        let world = app.world_mut();
+        assert!(world.get_entity(booth).is_err());
+        let mut lights = world.query_filtered::<(
+            &Cascades,
+            &CascadesFrusta,
+            &CascadesVisibleEntities,
+        ), With<ShadowLight>>();
+        let (cascades, frusta, visible) = lights.single(world).expect("one shadow light");
+        assert!(!cascades.cascades.contains_key(&booth));
+        assert!(!frusta.frusta.contains_key(&booth));
+        assert!(!visible.entities.contains_key(&booth));
+        assert!(cascades.cascades.contains_key(&world_cam));
     }
 
     #[test]

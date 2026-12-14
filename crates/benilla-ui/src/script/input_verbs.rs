@@ -398,17 +398,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
-    // Not built, so these answer and do nothing: the pitch pair (`0x400`/`0x800`), since the
-    // mover has no keyboard pitch axis, so PITCHUP and PITCHDOWN (INSERT, DELETE) do nothing.
-    inert(
-        lua,
-        &[
-            "PitchUpStart",
-            "PitchUpStop",
-            "PitchDownStart",
-            "PitchDownStop",
-        ],
-    )?;
+    // The pitch pair (`0x400`/`0x800`) shares the vehicle aim's four functions
+    // ([`super::vehicle`]).
 
     // ── The camera table ────────────────────────────────────────────────────────
     g.set(

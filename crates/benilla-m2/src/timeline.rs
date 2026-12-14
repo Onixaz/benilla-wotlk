@@ -87,6 +87,7 @@ pub mod h264 {
     pub const BOUNDS: usize = 0xa0;
     pub const COLLISION_TRIANGLES: usize = 0xd8;
     pub const COLLISION_VERTICES: usize = 0xe0;
+    pub const COLLISION_NORMALS: usize = 0xe8;
     pub const ATTACHMENTS: usize = 0xf0;
     pub const ATTACHMENT_LOOKUP: usize = 0xf8;
     pub const EVENTS: usize = 0x100;

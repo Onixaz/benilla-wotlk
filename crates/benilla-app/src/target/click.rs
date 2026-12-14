@@ -557,7 +557,9 @@ impl Dispatch<'_, '_> {
             }
             return false;
         }
-        crate::creature_anim::dismount_first(own, &self.seam.net);
+        if crate::creature_anim::dismount_first(own, &self.seam.net) {
+            crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+        }
         true
     }
 
@@ -578,7 +580,10 @@ impl Dispatch<'_, '_> {
                     .is_some_and(|flags| flags & 0x100 != 0),
             looting: self.seam.loot_latch.0.is_some(),
             dead_or_ghost: me.0.is_dead_or_ghost(),
-            falling: self.player.move_flags() & crate::creature_anim::move_flags::FALLING != 0,
+            falling: self
+                .player
+                .move_flags()
+                .intersects(crate::creature_anim::move_flags::FALLING),
             stunned: me.0.unit_flags() & crate::player::UNIT_FLAG_STUNNED != 0,
             not_in_control: self.player.control_lost,
         }
@@ -587,7 +592,9 @@ impl Dispatch<'_, '_> {
 
     /// Any `0xc010ff` bit in our last streamed movement word: a direction, turn, pitch or fall.
     fn moving(&self) -> bool {
-        self.player.move_flags() & crate::creature_anim::move_flags::INTEGRATED != 0
+        self.player
+            .move_flags()
+            .intersects(crate::creature_anim::move_flags::INTEGRATED)
     }
 
     /// The player's form byte and its `SpellShapeshiftForm.dbc` flags.
@@ -689,7 +696,9 @@ impl Dispatch<'_, '_> {
                 .line(crate::ui_action::UiError::key("ERR_NOT_WHILE_MOUNTED"));
             return false;
         }
-        crate::creature_anim::dismount_first(own, &self.seam.net);
+        if crate::creature_anim::dismount_first(own, &self.seam.net) {
+            crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+        }
         true
     }
 
@@ -931,8 +940,11 @@ impl Dispatch<'_, '_> {
                     );
                 }
                 // The use's dismount (`0x71190c`) leads the send.
-                if let Some(own) = self_store.filter(|_| !usable_mounted) {
-                    crate::creature_anim::dismount_first(own, &self.seam.net);
+                if self_store
+                    .filter(|_| !usable_mounted)
+                    .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
+                {
+                    crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
                 }
                 let use_go = ClientCommand::GameObjUse { guid };
                 if leaves_form {
@@ -1081,8 +1093,11 @@ impl Dispatch<'_, '_> {
                 .talk
                 .queue(crate::ui_script::live::fire_handler_events);
         } else {
-            if let Some(own) = own.filter(|_| needs_foot) {
-                crate::creature_anim::dismount_first(own, &self.seam.net);
+            if own
+                .filter(|_| needs_foot)
+                .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
+            {
+                crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
             }
             debug!("right-click skin: {guid:#x} (spell {spell_id})");
             let _ = self.seam.net.0.send(ClientCommand::CastSpell {
@@ -1518,9 +1533,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                             Some(script) => script,
                             None => &mut unheld,
                         };
-                    dispatch
-                        .seam
-                        .start(guid, engaged || outcome.swung, false, sink);
+                    dispatch.seam.start(guid, engaged || outcome.swung, sink);
                 }
             }
         }
@@ -2172,7 +2185,7 @@ fn arrival_step(
         true,
         &mut signals,
     );
-    seam.start(ask.guid, swinging || outcome.swung, false, &mut signals);
+    seam.start(ask.guid, swinging || outcome.swung, &mut signals);
     signals.flush(&mut seam.ecs);
     true
 }
@@ -2293,6 +2306,7 @@ pub(super) fn clear(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::creature_anim::move_flags::MoveFlags;
 
     /// The toast routing on real data: Peacebloom (lock 29: skill slot, LockType 2, Skill 0), a
     /// rank-155 vein (lock 42: LockType 3), a keyed door, a padlocked chest.
@@ -2890,6 +2904,7 @@ mod tests {
         world.init_resource::<crate::ui_trainer::TrainerAsked>();
         world.init_resource::<Messages<DeselectGuid>>();
         world.init_resource::<Messages<ArrivalAttack>>();
+        world.init_resource::<crate::creature_anim::SwingFlags>();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.spawn((SelfPlayer, Guid(ME)));
         let boar = world
@@ -3363,7 +3378,9 @@ mod tests {
         assert_eq!(world.resource::<Selection>().guid, Some(WOLF));
     }
 
-    /// Mid-combat on another target the select is the click's: stop, select, swing.
+    /// Mid-combat on another target the select is the click's: stop, select, then two swings, as
+    /// the clear's stop flag stands through the setter rest's enter (`0x524f98`) and the click's own
+    /// (`0x6e2780` returning to `0x6e27b5`).
     #[test]
     fn an_interaction_switching_targets_mid_combat_stops_selects_and_swings() {
         const OLD: u64 = 0xF130_0000_0000_0111;
@@ -3389,14 +3406,14 @@ mod tests {
                 _ => "other",
             })
             .collect();
-        assert_eq!(sent, ["stop", "select", "swing"]);
+        assert_eq!(sent, ["stop", "select", "swing", "swing"]);
         assert_eq!(world.resource::<Selection>().guid, Some(WOLF));
     }
 
     /// Beyond melee reach the walk comes first and nothing is looted yet.
     #[test]
     fn a_far_body_to_loot_is_walked_to_before_the_loot() {
-        let (mut world, body, corpse, rx) = loot_world(12.0, 0, true);
+        let (mut world, body, corpse, rx) = loot_world(12.0, MoveFlags::empty(), true);
         right_click_loot(&mut world, loot_hover(false, body, corpse, 12.0));
         assert!(world.resource::<crate::player::Approach>().active());
         assert!(!rx
@@ -3438,7 +3455,7 @@ mod tests {
             .expect("the unit walk starts");
         assert!((stop - 5.5).abs() < 1e-3, "{stop}");
         // The floor: a wolf's body of reach 1 stops at 5 less the offset.
-        let (mut world, body, corpse, _rx) = loot_world(12.0, 0, true);
+        let (mut world, body, corpse, _rx) = loot_world(12.0, MoveFlags::empty(), true);
         right_click_loot(&mut world, loot_hover(false, body, corpse, 12.0));
         let stop = world
             .resource::<crate::player::Approach>()
@@ -3759,7 +3776,8 @@ mod tests {
         }
     }
 
-    /// The arrival's combat enter: a swing stopped in the walk goes out again (`0x71b1e0`).
+    /// The arrival's combat enter: a swing the server stopped in the walk, its echo clearing the
+    /// attack-sent guid (`0x75677c`), goes out again (`0x71b1e0`).
     #[test]
     fn a_melee_arrival_swings_again_unless_a_swing_is_on() {
         use crate::player::ApproachVerb;
@@ -3787,7 +3805,10 @@ mod tests {
             if engaged {
                 world.entity_mut(me).insert(Engaged(WOLF));
             } else {
-                world.entity_mut(me).remove::<Engaged>();
+                world
+                    .entity_mut(me)
+                    .remove::<(Engaged, crate::creature_anim::AttackSent)>();
+                *world.resource_mut::<crate::creature_anim::SwingFlags>() = Default::default();
             }
             rx.try_iter().count();
             world.resource_mut::<crate::player::Approach>().arrived =
@@ -3953,9 +3974,20 @@ mod tests {
     /// The walk's arrival is a combat enter too (`0x71b234`): the dismount, then the owed swing.
     #[test]
     fn a_mounted_arrival_dismounts_and_owes_the_swing() {
+        const F_MOUNT: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         let (mut world, _, wolf) = mounted_click(3.0, true);
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
+        // The click's dismount dropped the copy (`0x741398`); one still mounted at the walk's end.
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (F_MOUNT, 14_337),
+        ]));
         world.resource_mut::<crate::player::Approach>().arrived =
             Some((crate::player::ApproachVerb::Attack, WOLF));
         world.run_system_once(act_on_arrival).unwrap();
@@ -4208,7 +4240,7 @@ mod tests {
     /// streamed movement word `flags` and Click to Move set as `walk`.
     fn loot_world(
         at: f32,
-        flags: u32,
+        flags: MoveFlags,
         walk: bool,
     ) -> (
         World,
@@ -4283,15 +4315,15 @@ mod tests {
     fn a_loot_click_while_moving_sends_nothing() {
         use crate::creature_anim::move_flags as f;
         for (flags, loots) in [
-            (0, true),
+            (MoveFlags::empty(), true),
             (f::FORWARD, false),
             (f::BACKWARD, false),
             (f::STRAFE_LEFT, false),
-            (f::TURN_RIGHT, false),
+            (f::RIGHT, false),
             (f::FALLING, false),
             (f::FORWARD | f::FALLING, false),
             (f::SWIMMING, true),
-            (f::WALK_MODE, true),
+            (f::WALKING, true),
         ] {
             for on_corpse in [false, true] {
                 let (mut world, body, corpse, rx) = loot_world(2.0, flags, false);
@@ -4314,7 +4346,7 @@ mod tests {
     fn a_loot_click_with_a_window_open_arms_auto_loot_and_sends_nothing() {
         const CHEST: u64 = 0xF110_0000_0000_0077;
         for (on_corpse, auto) in [(false, false), (false, true), (true, true)] {
-            let (mut world, body, corpse, rx) = loot_world(2.0, 0, false);
+            let (mut world, body, corpse, rx) = loot_world(2.0, MoveFlags::empty(), false);
             world.resource_mut::<crate::ui_loot::LootConfig>().auto_loot = auto;
             // A window still waiting on a row's record, so the arm's sweep (`0x6cde75`) has
             // nothing to take yet (`0x588f99`).
@@ -4351,8 +4383,8 @@ mod tests {
     fn a_far_loot_click_while_moving_walks_to_a_body_but_not_a_corpse() {
         use crate::creature_anim::move_flags as f;
         for (flags, on_corpse, walks) in [
-            (0, false, true),
-            (0, true, true),
+            (MoveFlags::empty(), false, true),
+            (MoveFlags::empty(), true, true),
             (f::FORWARD, false, true),
             (f::FORWARD, true, false),
             (f::FALLING, false, false),
@@ -4435,7 +4467,7 @@ mod tests {
     fn a_ghost_loots_nothing() {
         const F_PLAYER_FLAGS: u16 = benilla_protocol::field::FIELD_PLAYER_FLAGS;
         for on_corpse in [false, true] {
-            let (mut world, body, corpse, rx) = loot_world(2.0, 0, false);
+            let (mut world, body, corpse, rx) = loot_world(2.0, MoveFlags::empty(), false);
             let me = world
                 .query_filtered::<Entity, With<SelfPlayer>>()
                 .single(&world)
@@ -4474,7 +4506,7 @@ mod tests {
             "the select alone: {sent:?}"
         );
         // A body in reach.
-        let (mut world, body, corpse, rx) = loot_world(2.0, 0, false);
+        let (mut world, body, corpse, rx) = loot_world(2.0, MoveFlags::empty(), false);
         let me = world
             .query_filtered::<Entity, With<SelfPlayer>>()
             .single(&world)
@@ -4568,7 +4600,7 @@ mod tests {
     #[test]
     fn a_seated_loot_stands_first_or_says_why_not() {
         for stand in [true, false] {
-            let (mut world, body, _corpse, rx) = loot_world(2.0, 0, true);
+            let (mut world, body, _corpse, rx) = loot_world(2.0, MoveFlags::empty(), true);
             set_me(&mut world, (F_BYTES_1, 1));
             world.insert_resource(posture(stand, true));
             let hovered = Hovered {
@@ -4645,7 +4677,7 @@ mod tests {
     }
 
     /// Puts the player on a mount, `move_flags` its movement word.
-    fn mount_me(world: &mut World, move_flags: u32) {
+    fn mount_me(world: &mut World, move_flags: MoveFlags) {
         const F_MOUNT: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         world.insert_resource(crate::player::Player::with_move_flags(move_flags));
         let me = world
@@ -4668,7 +4700,7 @@ mod tests {
     #[test]
     fn a_mounted_loot_dismounts_or_says_why_not() {
         use crate::creature_anim::move_flags::FLYING;
-        for flags in [0, FLYING] {
+        for flags in [MoveFlags::empty(), FLYING] {
             let (mut world, body, _corpse, rx) = loot_world(2.0, flags, true);
             mount_me(&mut world, flags);
             let hovered = Hovered {
@@ -4688,7 +4720,7 @@ mod tests {
                     )
                 })
                 .collect();
-            if flags == 0 {
+            if flags.is_empty() {
                 assert!(matches!(
                     sent.as_slice(),
                     [
@@ -4707,7 +4739,7 @@ mod tests {
     #[test]
     fn a_mounted_object_use_dismounts_or_says_why_not() {
         use crate::creature_anim::move_flags::FLYING;
-        for flags in [0, FLYING] {
+        for flags in [MoveFlags::empty(), FLYING] {
             let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), false);
             mount_me(&mut world, flags);
             let object = spawn_chest(&mut world, Vec3::new(0.0, 0.0, -2.0));
@@ -4728,7 +4760,7 @@ mod tests {
                 .write(WorldRightClick);
             world.run_system_once(act_on_right_click).unwrap();
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
-            if flags == 0 {
+            if flags.is_empty() {
                 assert!(matches!(
                     sent.as_slice(),
                     [
@@ -4788,7 +4820,7 @@ mod tests {
                 Some((verb, guid)),
                 "{verb:?} stays owed"
             );
-            world.insert_resource(crate::player::Player::with_move_flags(0));
+            world.insert_resource(crate::player::Player::with_move_flags(MoveFlags::empty()));
             world.run_system_once(act_on_arrival).unwrap();
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
             assert!(

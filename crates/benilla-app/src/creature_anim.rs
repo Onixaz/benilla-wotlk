@@ -230,12 +230,17 @@ pub(crate) fn end_ranged_mode(entity: Entity, commands: &mut Commands) {
         .try_remove::<(AutoRepeatArmed, NockedAmmo, NockLatch)>();
 }
 
-/// The dismount ahead of a mounted swing, loot or use (`0x51a230`, `0x7412e0`): nothing on foot, held for passengers or on a taxi.
-pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::NetCommands) {
+/// The dismount ahead of a mounted swing, loot or use (`0x51a230`, `0x7412e0`): nothing on foot,
+/// held for passengers or on a taxi. Whether it sent; the sender then queues the copy's drop
+/// ([`crate::entities::queue_drop_own_mount`]), the local dismount's tail.
+#[must_use]
+pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::NetCommands) -> bool {
     if own.0.unit_is_mounted() && own.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0 {
         debug!("dismounts first (CMSG_CANCEL_MOUNT_AURA)");
         let _ = net.0.send(crate::net::ClientCommand::CancelMountAura);
+        return true;
     }
+    false
 }
 
 /// Our player's swing-sent target, `[unit+0xa20]`: written at the melee enter's swing send
@@ -244,21 +249,83 @@ pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::Ne
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct AttackSent;
 
-/// The melee leave (`0x6d5f70`), as in the reference: when attacking, `CMSG_ATTACKSTOP`, then the
-/// queued-cast cancel drops a queued on-next-swing spell with `CMSG_CANCEL_CAST`, which is why Auto
-/// Shot darkens a Raptor Strike ring. `Engaged` stays until the `SMSG_ATTACKSTOP` echo, as in the
-/// reference. The combat mode stays: [`set_combat_mode_local`] leaves it.
+/// Our player's attack block past its attack-sent guid: the swing-sent flag `[+0xa28]` and the
+/// stop flag `[+0xa2c]`.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SwingFlags {
+    /// `[+0xa28]`: set with the swing send (`0x98e54e`), cleared by our `SMSG_ATTACKSTART`
+    /// (`0x755009`), `SMSG_ATTACKSTOP` (`0x756788`) and our death (`0x72924d`).
+    pub(crate) sent: bool,
+    /// `[+0xa2c]`: set by the attack stop (`0x755a26`), cleared only by `SMSG_ATTACKSTOP` (`0x75678e`),
+    /// our death (`0x729253`) and the constructor (`0x73f87c`).
+    pub(crate) stop: bool,
+}
+
+impl SwingFlags {
+    /// The swing send's gate (`0x6e27b5`-`0x6e27d2`): a stop went out, or no swing is sent
+    /// (`attacking`, the attack-sent guid `[+0xa20]`) and the swing-sent flag is clear.
+    pub(crate) fn swing_goes(self, attacking: bool) -> bool {
+        self.stop || (!attacking && !self.sent)
+    }
+}
+
+/// What the melee enter (`0x6e2610`) reads of us besides its target, as its caller sees it now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MeleeRead {
+    /// The attack-target test (`0x71af90`): the attack-sent guid `[+0xa20]`.
+    pub(crate) attacking: bool,
+    /// Our flags, read where the caller does not hold them to write.
+    pub(crate) seen: SwingFlags,
+    /// A combat start interrupts our cast (`0x8038f0`).
+    pub(crate) cast_skip: bool,
+}
+
+#[cfg(test)]
+impl MeleeRead {
+    /// The attack-target test alone, no flag set and no cast running.
+    pub(crate) fn attacking(attacking: bool) -> Self {
+        Self {
+            attacking,
+            ..Self::default()
+        }
+    }
+}
+
+/// Write our [`SwingFlags`]: in place when the caller holds them, else once its commands apply.
+fn write_swing(
+    swing: Option<&mut SwingFlags>,
+    ecs: &mut Commands,
+    write: impl FnOnce(&mut SwingFlags) + Send + 'static,
+) {
+    match swing {
+        Some(flags) => write(flags),
+        None => ecs.queue(move |world: &mut World| {
+            if let Some(mut flags) = world.get_resource_mut::<SwingFlags>() {
+                write(&mut flags);
+            }
+        }),
+    }
+}
+
+/// The melee leave (`0x6d5f70`): with `gate`, its callers' test (`0x6d5f8c`-`0x6d5f9c`, the same in
+/// the teardown at `0x6e167c`-`0x6e168c`: the attack-target test `0x71af90` or the swing-sent flag
+/// `[+0xa28]`), the attack stop (`0x7559e0`): `CMSG_ATTACKSTOP` and the stop flag (`0x755a26`), then
+/// the queued-cast cancel (`0x806480`) drops a queued on-next-swing spell with `CMSG_CANCEL_CAST`,
+/// which is why Auto Shot darkens a Raptor Strike ring. `Engaged` stays until the
+/// `SMSG_ATTACKSTOP` echo. The combat mode stays: [`set_combat_mode_local`] leaves it.
 pub(crate) fn stop_attack_local(
-    engaged: bool,
+    gate: bool,
+    swing: Option<&mut SwingFlags>,
+    ecs: &mut Commands,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     net: &crate::net::NetCommands,
 ) {
-    if !engaged {
-        // The reference's callers gate the stop on the swing-sent bit (`[+0xa28]`, unmodelled, #1636):
-        // nothing sent, a queued strike survives.
+    if !gate {
+        // Nothing sent: a queued strike survives.
         return;
     }
     let _ = net.0.send(crate::net::ClientCommand::AttackStop);
+    write_swing(swing, ecs, |f| f.stop = true);
     if let (Some(spell_id), Some(count)) = (queued_melee.current(), queued_melee.count()) {
         // The queued strike's record names its own count (`0x8062de`).
         let _ = net
@@ -268,12 +335,13 @@ pub(crate) fn stop_attack_local(
     }
 }
 
-/// The combat-mode teardown (`0x6e1660`): the melee leave's stop (`0x6e167a`-`0x6e1695`), then the
-/// auto-ranged combat mode's end ([`crate::auto_combat::leave_mode`]). `modal` is the
+/// The combat-mode teardown (`0x6e1660`): the melee leave's stop under `gate` (`0x6e167a`-`0x6e1695`),
+/// then the auto-ranged combat mode's end ([`crate::auto_combat::leave_mode`]). `modal` is the
 /// auto-ranged spell `0x6d71e0` answers now.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn set_combat_mode_local(
-    engaged: bool,
+    gate: bool,
+    swing: Option<&mut SwingFlags>,
     modal: Option<u32>,
     entity: Option<Entity>,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
@@ -282,25 +350,26 @@ pub(crate) fn set_combat_mode_local(
     net: &crate::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
-    stop_attack_local(engaged, queued_melee, net);
+    stop_attack_local(gate, swing, ecs, queued_melee, net);
     crate::auto_combat::leave_mode(modal, entity, auto_repeat, ecs, net, sink);
 }
 
 /// The combat-mode enter (`0x6e4950`). With an auto-ranged spell (`modal`, `0x6e4995`-`0x6e49a3`)
 /// it takes the auto-ranged path (`0x6e4a94` -> `0x6e4aa7`): no stand, swing or sheath here, its
 /// idle handler decides each frame ([`crate::auto_combat::enter`]); `queue_ranged` is the attack
-/// icon's target-changed flag. Else the melee enter (`0x6e4a99` -> `0x6e2610`): the swing send is
-/// skipped while attacking unless a stop is in flight (`[unit+0xa2c]`, StopAttack's write at
-/// `0x755a26`, passed as `stop_in_flight`); the tail, melee sheath snap, the auto-ranged spell's
-/// clear, the auto-repeat cancel and the auto-ranged reason's clear, always runs, so melee and auto-shot are exclusive. Callers own
-/// the entry checks: no call from a cast press while engaged, the attackability walk and the world
-/// gate.
+/// icon's target-changed flag. Else the melee enter (`0x6e4a99` -> `0x6e2610`): past the stand, a
+/// cast a combat start interrupts ends it with no swing sent (`0x6e2797`-`0x6e27af`); the swing
+/// send is gated by [`SwingFlags::swing_goes`] on the attack-target test (`0x71af90`), our flags
+/// read from `swing` when held, else `read.seen`. The tail, melee sheath snap, the auto-ranged
+/// spell's clear, the auto-repeat cancel and the auto-ranged reason's clear, runs past the cast
+/// test, so melee and auto-shot are exclusive. Callers own the entry checks: the attackability walk
+/// and the world gate.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_attack_local(
     entity: Entity,
     target: u64,
-    engaged: bool,
-    stop_in_flight: bool,
+    read: MeleeRead,
+    swing: Option<&mut SwingFlags>,
     modal: Option<u32>,
     queue_ranged: bool,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
@@ -318,12 +387,22 @@ pub(crate) fn start_attack_local(
     // Starting an attack stands you up, after the attackability check but before the range logic
     // and the already-attacking skip, so a re-issued or out-of-reach attack stands you too.
     commands.write_message(crate::player::StandStateRequest { state: 0 });
-    if !engaged || stop_in_flight {
+    // Our cast a combat start interrupts, with no swing sent, ends the enter here (`0x6e2797`-`0x6e27af`).
+    if read.cast_skip && !read.attacking {
+        return;
+    }
+    if swing
+        .as_deref()
+        .copied()
+        .unwrap_or(read.seen)
+        .swing_goes(read.attacking)
+    {
         let _ = net
             .0
             .send(crate::net::ClientCommand::AttackSwing { guid: target });
-        // The swing-sent target (`0x6e281e` -> `0x98e540`).
+        // The swing-sent target and flag (`0x6e281e` -> `0x98e540`).
         commands.entity(entity).try_insert(AttackSent);
+        write_swing(swing, commands, |f| f.sent = true);
     }
     // Idempotent, matching the reference's unconditional call.
     sheath.write(SheathRequest {
@@ -346,13 +425,16 @@ pub(crate) fn start_attack_local(
 /// `0x5140e0`: the auto-ranged mode's bit or attacking) the teardown (`0x72c3f3` -> `0x6e1660`),
 /// else the combat-mode enter at `target` (`0x72c406`), `queue_ranged` when the icon's pick moved
 /// the selection (`0x72c2f0`-`0x72c2fa`). Only the enter cancels auto-repeat, so toggling melee
-/// off leaves Auto Shot running. The stop arm's world gate is not modelled.
+/// off leaves Auto Shot running. The stop arm's world gate is not modelled. `read` is what the
+/// enter reads; the teardown stops on the attack-target test or the swing-sent flag
+/// (`0x6e167c`-`0x6e168c`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn toggle_attack_local(
     entity: Entity,
     target: u64,
-    engaged: bool,
+    read: MeleeRead,
     in_mode: bool,
+    swing: Option<&mut SwingFlags>,
     modal: Option<u32>,
     queue_ranged: bool,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
@@ -363,8 +445,10 @@ pub(crate) fn toggle_attack_local(
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     if in_mode {
+        let sent = swing.as_deref().copied().unwrap_or(read.seen).sent;
         set_combat_mode_local(
-            engaged,
+            read.attacking || sent,
+            swing,
             modal,
             Some(entity),
             queued_melee,
@@ -377,8 +461,8 @@ pub(crate) fn toggle_attack_local(
         start_attack_local(
             entity,
             target,
-            engaged,
-            false,
+            read,
+            swing,
             modal,
             queue_ranged,
             auto_repeat,
@@ -415,6 +499,13 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) modal: crate::auto_combat::ModalNextSpell<'w>,
     /// The combat-mode bits (`[player+0x1858]`); a harness without them reads none set.
     pub(crate) mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+    /// Our swing-sent and stop flags (`[+0xa28]`, `[+0xa2c]`); a harness without them reads none set.
+    pub(crate) swing: Option<ResMut<'w, SwingFlags>>,
+    /// The server's attack start on us and our swing sent: the attack-sent guid `[+0xa20]`.
+    attack: Query<'w, 's, (Has<Engaged>, Has<AttackSent>), With<crate::net::SelfPlayer>>,
+    /// The spell rows and our channel the enter's cast test reads (`0x8038f0`).
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    own: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -466,11 +557,13 @@ impl AttackSeam<'_, '_> {
         }
     }
 
-    /// The setter's rest: held for the step's tail ([`crate::target::hold_setter_rest`]), else run now at `swing_at`; true when it swung.
+    /// The setter's rest: held for the step's tail ([`crate::target::hold_setter_rest`]), else run
+    /// now at `at`, the object at the selection with its attack check; true when it swung.
     pub(crate) fn setter_rest(
         &mut self,
         rest: crate::target::SetterRest,
-        swing_at: Option<u64>,
+        at: Option<(u64, bool)>,
+        engaged: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> bool {
         if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
@@ -478,25 +571,47 @@ impl AttackSeam<'_, '_> {
             hold.rest = Some(rest);
             return false;
         }
-        self.run_setter_rest(rest, swing_at, sink)
+        self.run_setter_rest(rest, at, engaged, sink)
     }
 
-    /// The setter's rest: the CVar read now (`0x524f59`), on the auto-repeat cancel (`0x524f76`), off and in melee the combat enter at `swing_at` (`0x524f98`); true when it swung.
+    /// The setter's rest: the CVar read now (`0x524f59`), on the auto-repeat cancel (`0x524f76`),
+    /// off and in melee the combat enter at the selection's object `at` (`0x524f98`); true when it
+    /// swung.
     pub(crate) fn run_setter_rest(
         &mut self,
         rest: crate::target::SetterRest,
-        swing_at: Option<u64>,
+        at: Option<(u64, bool)>,
+        engaged: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> bool {
         if self.stops_on_target_change() {
             self.cancel_auto_repeat(sink);
             return false;
         }
-        let Some(guid) = swing_at.filter(|_| rest.melee) else {
+        let Some((guid, attackable)) = at.filter(|_| rest.melee) else {
             return false;
         };
-        // The swing goes out despite the lock, the stop flag unmodelled (#1636), and cancels auto-repeat.
-        self.start(guid, rest.melee, true, sink);
+        self.enter(guid, attackable, engaged, sink)
+    }
+
+    /// The combat-mode enter (`0x6e4950`) at a held object, `attackable` its attack check
+    /// (`0x729a70`): the auto-ranged path checks it itself (`0x6e4b0f`); the melee enter's refusal
+    /// tears the mode down when attacking (`0x6e26a8`-`0x6e26c2`), else does nothing. True when it
+    /// went on to the swing.
+    pub(crate) fn enter(
+        &mut self,
+        guid: u64,
+        attackable: bool,
+        engaged: bool,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) -> bool {
+        if self.modal.get().is_none() && !attackable {
+            if self.attacking(engaged) {
+                self.stop(engaged, sink);
+            }
+            return false;
+        }
+        self.start(guid, engaged, sink);
         true
     }
 
@@ -506,15 +621,46 @@ impl AttackSeam<'_, '_> {
         self.mode.as_deref().is_some_and(|m| m.auto())
     }
 
-    /// The combat-mode teardown (`0x6e1660`), its signals fired into `sink`.
+    /// The attack-target test (`0x71af90`), the attack-sent guid `[+0xa20]`: written by the server's
+    /// attack start (`0x754ff0`; `engaged`, or our `Engaged`) and our swing send (`0x98e540`).
+    pub(crate) fn attacking(&self, engaged: bool) -> bool {
+        engaged
+            || self.swing.as_deref().is_some_and(|f| f.sent)
+            || self.attack.single().is_ok_and(|(e, sent)| e || sent)
+    }
+
+    /// What the melee enter reads of us now: the attack-target test, and whether a combat start
+    /// interrupts our cast (`0x8038f0`).
+    pub(crate) fn melee_read(&self, engaged: bool) -> MeleeRead {
+        let channel = self.own.single().map_or(0, |s| s.0.unit_channel_spell());
+        MeleeRead {
+            attacking: self.attacking(engaged),
+            seen: self.swing.as_deref().copied().unwrap_or_default(),
+            cast_skip: crate::spell::cast_interrupted_by_combat(
+                self.pending.as_deref(),
+                channel,
+                self.spells.as_deref(),
+            ),
+        }
+    }
+
+    /// The melee test (`0x5140e0`): the auto-ranged mode's bit, else [`Self::attacking`].
+    pub(crate) fn in_melee(&self, engaged: bool) -> bool {
+        self.in_auto_mode() || self.attacking(engaged)
+    }
+
+    /// The combat-mode teardown (`0x6e1660`), its stop gated on the attack-target test or the
+    /// swing-sent flag (`0x6e167c`-`0x6e168c`), its signals fired into `sink`.
     pub(crate) fn stop(
         &mut self,
         engaged: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) {
         let me = self.me.single().ok();
+        let gate = self.attacking(engaged);
         set_combat_mode_local(
-            engaged,
+            gate,
+            self.swing.as_deref_mut(),
             self.modal.get(),
             me,
             self.queued_melee.as_mut(),
@@ -525,21 +671,22 @@ impl AttackSeam<'_, '_> {
         );
     }
 
-    /// The combat-mode enter (`0x6e4950`); a no-op before our own entity streams in. Its
-    /// auto-repeat cancel fires into `sink`.
+    /// The combat-mode enter (`0x6e4950`); a no-op before our own entity streams in. The swing
+    /// reads the attack-target test and our flags now (`0x6e27b5`-`0x6e27d2`); its auto-repeat
+    /// cancel fires into `sink`.
     pub(crate) fn start(
         &mut self,
         target: u64,
         engaged: bool,
-        stop_in_flight: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) {
         let Ok(e) = self.me.single() else { return };
+        let read = self.melee_read(engaged);
         start_attack_local(
             e,
             target,
-            engaged,
-            stop_in_flight,
+            read,
+            self.swing.as_deref_mut(),
             self.modal.get(),
             false,
             self.auto_repeat.as_mut(),
@@ -1014,7 +1161,9 @@ mod driver;
 mod spline_tier;
 pub(crate) use driver::oneshot_is_live;
 use driver::{drive_animations, drive_hand_grip};
-pub(crate) use spline_tier::{PendingSplineTier, SplineTier};
+pub(crate) use spline_tier::{
+    fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
+};
 
 /// The model event-keyframe scanner.
 pub(crate) mod events;
@@ -1038,7 +1187,7 @@ pub(crate) mod net;
 pub(crate) mod spell_visual;
 use blood::{blood_spurts, load_blood_tables};
 use env_damage::{hard_landing_dust, load_env_damage_table};
-pub(crate) use env_damage::{EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
+pub(crate) use env_damage::{lands_hard, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
 pub(crate) use spell_visual::area_kit_models;
 use spell_visual::{
     arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch, arm_mount_poof_fx,
@@ -1084,7 +1233,7 @@ pub(crate) struct AnimDriver {
     gait: Option<u16>,
     /// The movement flags the base was last armed for: the reference has no per-one-shot latch,
     /// so a root landing with a cast one-shot (Ice Block) still lets the base overwrite bone 0.
-    gait_flags: u32,
+    gait_flags: move_flags::MoveFlags,
     /// The clear's re-pick runs while the reference's interact-NPC global still names the NPC, so
     /// it picks Stand; the global is zeroed after. The state returns at the next re-pick: the Stand
     /// window's end, a movement-flag edge, or leaving Gait.
@@ -1303,7 +1452,7 @@ impl Default for AnimDriver {
         Self {
             mode: Mode::Gait,
             gait: None,
-            gait_flags: 0,
+            gait_flags: move_flags::MoveFlags::empty(),
             interact_hold: false,
             base_lock: driver::play::BaseAnimLock::default(),
             sheath_cur: None,
@@ -1425,6 +1574,7 @@ pub(crate) struct CreatureAnimPlugin;
 
 impl Plugin for CreatureAnimPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<SwingFlags>();
         net::register(app);
         twist::plugin(app);
         wheels::plugin(app);
@@ -1651,8 +1801,8 @@ mod attack_stand_tests {
                 start_attack_local(
                     me,
                     0xdead_beef,
-                    true, // already engaged: the skip leg
-                    false,
+                    MeleeRead::attacking(true), // already engaged: the skip leg
+                    None,
                     None,
                     false,
                     &mut auto_repeat,
@@ -1676,6 +1826,61 @@ mod attack_stand_tests {
             vec![0],
             "StartAttack asks for stand state 0 exactly once, even on the leg that sends no swing"
         );
+    }
+
+    /// The melee enter past its stand (`0x6e2797`-`0x6e27af`): a cast that combat interrupts, with
+    /// no attack target, ends it before the swing; with none, the swing goes.
+    #[test]
+    fn a_cast_combat_interrupts_skips_the_swing_but_not_the_stand() {
+        let swings = |cast_skip: bool| {
+            let mut app = App::new();
+            app.add_message::<SheathRequest>()
+                .add_message::<crate::player::StandStateRequest>();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            app.insert_resource(crate::net::NetCommands(tx));
+            app.insert_resource(crate::spell::AutoRepeatActive(None, None));
+            let me = app.world_mut().spawn_empty().id();
+            app.add_systems(
+                Update,
+                move |mut commands: Commands,
+                      mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>,
+                      mut sheath: MessageWriter<SheathRequest>,
+                      net: Res<crate::net::NetCommands>| {
+                    let read = MeleeRead {
+                        cast_skip,
+                        ..MeleeRead::attacking(false)
+                    };
+                    start_attack_local(
+                        me,
+                        0xdead_beef,
+                        read,
+                        None,
+                        None,
+                        false,
+                        &mut auto_repeat,
+                        &mut sheath,
+                        &mut commands,
+                        &net,
+                        &mut Vec::new(),
+                    );
+                },
+            );
+            app.update();
+            let stood = app
+                .world_mut()
+                .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
+                .drain()
+                .count();
+            assert_eq!(stood, 1, "the stand runs ahead of the skip");
+            let sent = app.world().entity(me).contains::<AttackSent>();
+            let swung = rx
+                .try_iter()
+                .filter(|c| matches!(c, crate::net::ClientCommand::AttackSwing { .. }))
+                .count();
+            (swung, sent)
+        };
+        assert_eq!(swings(true), (0, false));
+        assert_eq!(swings(false), (1, true));
     }
 }
 

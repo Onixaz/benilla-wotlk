@@ -67,7 +67,7 @@ pub(super) fn update(
     // The reference stand-state setter's gate ([`state::stand_state_refused`]), silent and before
     // the packet: no sitting while translating or swimming, no change at all while dead. It covers
     // the posture emotes too, whose `Emotes.dbc` gate has no swim bit. The flags word is the live
-    // outbound one, a frame old, the `[[this+0x118]+0x40]` the cast gates read.
+    // outbound one, a frame old, the `[[this+0xd8]+0x44]` the cast gates read.
     if let Some(s) =
         request_stand.filter(|&s| state::stand_state_refused(reads_dead, player.move_flags(), s))
     {
@@ -236,7 +236,12 @@ fn change_stand_state_now(
     let stand_state = player.committed_stand_state(stand_byte);
     let s = match s {
         Some(s) => s,
-        None if player.move_flags() & crate::creature_anim::move_flags::FLYING != 0 => return,
+        None if player
+            .move_flags()
+            .intersects(crate::creature_anim::move_flags::FLYING) =>
+        {
+            return
+        }
         None => u8::from(stand_byte == 0),
     };
     if state::stand_state_refused(reads_dead, player.move_flags(), s) {

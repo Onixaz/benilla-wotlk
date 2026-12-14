@@ -281,7 +281,7 @@ pub enum SessionEvent {
         guid: u64,
         position: [f32; 3],
         orientation: f32,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         /// Swim pitch in radians, up positive, `0.0` unless `MOVEFLAG_SWIMMING`; the reference's
         /// swim velocity basis includes it.
         pitch: f32,
@@ -293,6 +293,10 @@ pub enum SessionEvent {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        /// The second flags word, raw.
+        flags2: u16,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
     },
     /// A descriptor `Values` delta, only the changed fields; never empty (the codec drops those).
     ObjectValues { guid: u64, fields: ObjectFields },
@@ -341,6 +345,11 @@ pub enum SessionEvent {
         animation: Option<crate::messages::SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
         cycle: Option<crate::messages::SplineCycle>,
+        /// The spline flags as sent; zero for a stop.
+        spline_flags: u32,
+        /// The points after `start` as the reference reads them, unaltered: a linear path's
+        /// waypoints then its end, a smooth path's points as sent; empty for a stop.
+        waypoints: Vec<[f32; 3]>,
     },
     /// Same-map teleport (`MSG_MOVE_TELEPORT_ACK`): the app snaps our player and echoes the ack.
     Teleport {

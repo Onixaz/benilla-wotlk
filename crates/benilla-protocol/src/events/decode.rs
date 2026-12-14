@@ -1066,6 +1066,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             falling,
             animation,
             cycle,
+            spline_flags,
+            waypoints,
         } => vec![SessionEvent::MonsterMove {
             guid,
             transport,
@@ -1073,6 +1075,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             start: v3(start),
             spline_id,
             path: path.into_iter().map(v3).collect(),
+            waypoints: waypoints.into_iter().map(v3).collect(),
+            spline_flags,
             facing,
             stop,
             duration_ms,
@@ -1096,6 +1100,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             fall_time,
             jump,
             transport,
+            spline_elevation,
         } => vec![SessionEvent::UnitMove {
             guid,
             position: v3(position),
@@ -1107,6 +1112,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             fall_time,
             jump,
             transport,
+            flags2,
+            spline_elevation,
         }],
         ServerPacket::Teleport {
             guid,
@@ -1473,6 +1480,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             jump,
             transport,
             speed,
+            flags2,
+            spline_elevation,
         } => vec![
             SessionEvent::UnitMove {
                 guid,
@@ -1486,6 +1495,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 fall_time,
                 jump,
                 transport,
+                flags2,
+                spline_elevation,
             },
             SessionEvent::SpeedChanged { guid, kind, speed },
         ],
@@ -1501,6 +1512,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
             jump,
             transport,
             height,
+            flags2,
+            spline_elevation,
         } => vec![
             SessionEvent::UnitMove {
                 guid,
@@ -1513,6 +1526,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 fall_time,
                 jump,
                 transport,
+                flags2,
+                spline_elevation,
             },
             SessionEvent::CollisionHeightChanged { guid, height },
         ],

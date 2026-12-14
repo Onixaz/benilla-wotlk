@@ -320,6 +320,12 @@ mod tests {
             area_id: 0,
             impassable,
             liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt: Vec::new(),
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
         }
     }
 

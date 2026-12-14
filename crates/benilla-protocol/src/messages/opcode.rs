@@ -230,6 +230,10 @@ pub const CMSG_MOVE_SPLINE_DONE: u16 = 0x02C9; // 713
 /// Our movement clock skipped (a stall, a long frame): the mover and the missing milliseconds.
 /// vmangos shifts its clock, and re-creates a just-boarded transport (`MovementHandler.cpp:989`).
 pub const CMSG_MOVE_TIME_SKIPPED: u16 = 0x02CE; // 718
+/// A fall's clock restarted on the ground, with the status (`0x71f2c0`, from `0x6e9270`).
+pub const CMSG_MOVE_FALL_RESET: u16 = 0x02CA; // 714
+/// The mover's transport changed under it, with the status (`0x6eb0b0`).
+pub const CMSG_MOVE_CHNG_TRANSPORT: u16 = 0x038D; // 909
 /// The server asks for our movement clock, `u32 counter` (`0x6dc010`).
 pub const SMSG_TIME_SYNC_REQ: u16 = 0x0390; // 912
 /// The answer: the echoed counter, then our movement clock when the request was handled
