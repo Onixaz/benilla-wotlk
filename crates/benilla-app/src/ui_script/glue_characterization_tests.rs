@@ -609,3 +609,61 @@ fn a_rename_answer_closes_its_dialog_before_it_enters_the_world() {
         .collect();
     assert_eq!(committed, [0x2A]);
 }
+
+/// The world server's authentication moves the glue at the glue idle's status poll (`0x4dab40`,
+/// `0x4dacd1` -> `0x6b1100`, shown at `0x4dacf6`): the idle (`0x47dbc0` at `0x47f15b`) runs ahead
+/// of the paint (`0x47f163`), so the frame that takes it raises the roster's teardown and the
+/// screen's `SET_GLUE_SCREEN` before its glue `OnUpdate`. The stock handler fades the login out
+/// first (`GlueScreenExit`), so that `OnUpdate` still sees the character screen hidden.
+#[test]
+fn the_authentications_frame_raises_the_character_screen_before_its_on_update() {
+    let _ = benilla_formats::wow_data_or_skip!();
+    let (mut app, _realmd, _world) = char_select_app(&roster3(), "1", true);
+    run(
+        &mut app,
+        r#"
+        FRAMENO = 0
+        Pin = {}
+        local f = CreateFrame("Frame", "GluePinFrames")
+        for _, e in ipairs({ "SET_GLUE_SCREEN", "CHARACTER_LIST_UPDATE", "UPDATE_SELECTED_CHARACTER" }) do
+            f:RegisterEvent(e)
+        end
+        f:SetScript("OnEvent", function()
+            table.insert(Pin, FRAMENO .. " " .. event .. " " .. tostring(arg1))
+        end)
+        f:SetScript("OnUpdate", function()
+            table.insert(Pin, FRAMENO .. " OnUpdate charselect=" .. tostring(CharacterSelect:IsShown() and true or false))
+        end)
+        "#,
+    );
+    let mut frame = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let lines = loop {
+        frame += 1;
+        run(&mut app, &format!("FRAMENO = {frame}"));
+        // The frame: the glue idle in the update, then the paint's layer update with the
+        // `OnUpdate`s, which the live loop runs after the idle (`0x47f15b`, `0x47f163`).
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .tick(0.01);
+        let lines = pins(&app);
+        if lines
+            .iter()
+            .any(|l| l.contains("SET_GLUE_SCREEN charselect"))
+        {
+            break lines;
+        }
+        assert!(std::time::Instant::now() < deadline, "no authentication");
+    };
+    assert_eq!(
+        lines,
+        [
+            format!("{frame} UPDATE_SELECTED_CHARACTER 1"),
+            format!("{frame} UPDATE_SELECTED_CHARACTER 1"),
+            format!("{frame} CHARACTER_LIST_UPDATE nil"),
+            format!("{frame} SET_GLUE_SCREEN charselect"),
+            format!("{frame} OnUpdate charselect=false"),
+        ]
+    );
+}
