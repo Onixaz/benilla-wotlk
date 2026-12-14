@@ -177,7 +177,6 @@ mod tests {
             grounded: true,
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
-            run_mode: true,
             deck: None,
             arc: None,
             facing_fixed: false,

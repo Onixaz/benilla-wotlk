@@ -704,7 +704,6 @@ mod tests {
             grounded,
             catmull_rom: !grounded,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
-            run_mode: true,
             cycle: None,
         };
 

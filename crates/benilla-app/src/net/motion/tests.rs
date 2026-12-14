@@ -193,7 +193,6 @@ fn spline_interpolates_constant_speed_and_faces_travel() {
         grounded: true,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.05);
@@ -244,7 +243,6 @@ fn lap(secs: u64, enter: bool, start: Instant) -> Spline {
         grounded: false,
         catmull_rom: true,
         end_facing: MonsterMoveFacing::None,
-        run_mode: true,
         cycle: Some(Cycle {
             enter,
             lead: None,
@@ -445,7 +443,6 @@ fn spline_travel_pitch_is_the_segment_climb_angle() {
         grounded: true,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let (_, f, pitch) = s.sample(start + Duration::from_secs(1));
@@ -470,7 +467,6 @@ fn monster_move_carries_every_waypoint() {
         false,
         2000,
         false,
-        true,
         None,
         None,
         false,
@@ -543,7 +539,6 @@ fn monster_move_flying_spline_is_not_grounded() {
         false,
         2000,
         true,
-        true,
         None,
         None,
         false,
@@ -567,7 +562,6 @@ fn monster_move_stop_clears_the_spline() {
             true,
             2000,
             false,
-            true,
             None,
             None,
             false,
@@ -589,7 +583,6 @@ fn monster_move_zero_duration_clears_the_spline() {
             false,
             0,
             false,
-            true,
             None,
             None,
             false,
@@ -611,7 +604,6 @@ fn monster_move_without_a_travelable_path_clears_the_spline() {
             false,
             2000,
             false,
-            true,
             None,
             None,
             false,

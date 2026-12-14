@@ -153,7 +153,7 @@ pub(crate) fn sync_next_lap(body: &mut UnitBody, progress: f32) {
 
 /// A create's path as the create copies it (`0x6f1240`): the flags, clock and points as sent,
 /// smooth on `0x42000`, ended at its last node.
-fn created_path(b: &mut MoveBlock, s: &CreateSpline, now: u32) -> Path {
+pub(crate) fn created_path(b: &mut MoveBlock, s: &CreateSpline, now: u32) -> Path {
     let v = |p: [f32; 3]| MVec3::new(p[0], p[1], p[2]);
     let mut points = Vec::with_capacity(s.path.len() + 2);
     points.push(v(s.phantoms[0]));

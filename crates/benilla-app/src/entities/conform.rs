@@ -276,11 +276,11 @@ pub(super) fn conform_units(
             Has<CreatureSwimming>,
             Option<&UnitMoveModes>,
             // The movement block whose floor normal tilts the unit: a server-moved unit's,
-            // another player's, or our own.
+            // another player's, or the one we drive.
             (
                 Option<&crate::net::UnitBody>,
                 Option<&crate::net::RemoteBody>,
-                Has<crate::net::SelfPlayer>,
+                Has<crate::net::Embodied>,
             ),
         ),
         Without<ConformNode>,

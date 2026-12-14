@@ -985,7 +985,7 @@ fn control_body(
             };
             let mut source = facets.source();
             p.driven
-                .update(now_ms, &mut source, mover, &decks, &mut asked);
+                .update(now_ms, &mut source, mover, &decks, &mut asked, &|_| None);
         }
         move_trace::block("out", now_ms, &p.driven.block);
         if let Some(k) = knockback {

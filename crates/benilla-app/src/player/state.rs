@@ -20,10 +20,6 @@ pub(super) const TURN_RATE: f32 = std::f32::consts::PI;
 /// the pitch-key integrator, whose keys are unbound by default.
 pub(super) const MOUSELOOK_PITCH_CLAMP: f32 = 1.553_343;
 
-/// Water walking sees the water only while the mover pitch is strictly above −37°; aiming lower
-/// sinks a water-walker in.
-pub(super) const WATER_WALK_PITCH_FLOOR: f32 = -0.645_771_8;
-
 /// Once steering stops, the rendered body closes on the aim at `turnRate × 8` rad/s, clamped to the
 /// gap; while steering, only the 90° ceiling moves it.
 pub(super) const STATIONARY_CHASE_RATE: f32 = 8.0;
@@ -51,9 +47,6 @@ pub(crate) const TERMINAL_VELOCITY: f32 = 60.148_003;
 /// integrators pick it over [`TERMINAL_VELOCITY`] while `MOVEFLAG_FALLING_SLOW` is set (vmangos's
 /// `terminalSavefallVelocity`).
 pub(crate) const FEATHER_TERMINAL_VELOCITY: f32 = 7.0;
-/// Hover's clearance (yd), the whole of Hover: the walk resolver probes further down and writes the
-/// body's z a yard clear of the floor.
-pub(crate) const HOVER_HEIGHT: f32 = 1.0;
 /// Seconds of stalled streaming before the post-snap hold gives up: the streamer pushes the
 /// deadline on while the world is stale or any load counter moves, so only a dead stream hits it.
 pub(crate) const SETTLE_TIMEOUT: f32 = 6.0;
@@ -87,7 +80,7 @@ pub(crate) struct MoveModes {
     /// Feather fall (`SMSG_MOVE_FEATHER_FALL`): the terminal velocity drops to
     /// [`FEATHER_TERMINAL_VELOCITY`], and nothing else changes.
     pub(crate) feather_fall: bool,
-    /// Hover (`SMSG_MOVE_SET_HOVER`): ground contact sits [`HOVER_HEIGHT`] up and the jump is
+    /// Hover (`SMSG_MOVE_SET_HOVER`): ground contact sits a yard up and the jump is
     /// refused (the first test in the mover's jump); the acked grant only sets the bit (`0x6f0311`).
     pub(crate) hover: bool,
     /// 3.3.5a's `DISABLE_GRAVITY` (`0x400`, 1.12.1's levitating), from `SMSG_MOVE_GRAVITY_DISABLE`
@@ -428,14 +421,11 @@ pub(crate) struct Player {
     pub(super) swim_body_roll: f32,
     /// Last frame's rendered yaw, the swim matrix's `m_smoothFacing` (`0x719b80`).
     pub(super) swim_smooth_facing: f32,
-    /// A server spline drives the body (`SMSG_MONSTER_MOVE` for our guid: a charge, a taxi):
-    /// input, physics and the movement stream yield, and its end sends `CMSG_MOVE_SPLINE_DONE`.
+    /// A server path drives the body (`SMSG_MONSTER_MOVE` for our mover: a charge, a taxi): the
+    /// input and the movement stream yield (`0x5fa060`), and its end sends `CMSG_MOVE_SPLINE_DONE`.
     pub(super) server_riding: bool,
-    /// The `splineId` of the ride in progress (echoed in `CMSG_MOVE_SPLINE_DONE` when it ends).
+    /// The `splineId` of a vehicle seat's path in progress (echoed in `CMSG_MOVE_SPLINE_DONE`).
     pub(super) ride_spline_id: u32,
-    /// Whether the ride is a ground path (no `FLYING`), kept because its last frame has lost the
-    /// spline and must still be grounded; a taxi's endpoint keeps its altitude.
-    pub(super) ride_grounded: bool,
     /// Standing on a transport, the mover in its frame: attached on a
     /// [`crate::transport::Transport`] support, kept through deck jumps, detached on world ground,
     /// in water or when the transport despawns.
@@ -930,8 +920,7 @@ mod autorun_tests {
 #[cfg(test)]
 mod move_mode_tests {
     use super::{
-        view_is_out, MoveModes, MoverInput, FEATHER_TERMINAL_VELOCITY, GRAVITY, HOVER_HEIGHT,
-        TERMINAL_VELOCITY,
+        view_is_out, MoveModes, MoverInput, FEATHER_TERMINAL_VELOCITY, GRAVITY, TERMINAL_VELOCITY,
     };
     use crate::creature_anim::move_flags as f;
     use benilla_protocol::MoveMode;
@@ -1035,7 +1024,6 @@ mod move_mode_tests {
     #[test]
     fn the_mode_constants_are_the_verified_ones() {
         assert_eq!(FEATHER_TERMINAL_VELOCITY, 7.0); //
-        assert_eq!(HOVER_HEIGHT, 1.0); //
         assert_eq!(TERMINAL_VELOCITY, 60.148_003); //
     }
 

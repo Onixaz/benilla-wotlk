@@ -17,8 +17,10 @@ mod spline;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use body::{
+    created_path, monster_move as body_monster_move, path_gait, PathGait, UnitBody,
+};
 pub(super) use body::{mark_spline_drowns, move_spline_units};
-pub(crate) use body::{path_gait, PathGait, UnitBody};
 pub(in crate::net) use facing::resolve_facing;
 pub(crate) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;
@@ -33,7 +35,6 @@ pub(crate) use remote::jump_seed;
 pub(super) use remote::move_remote_units;
 pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
 pub(crate) use remote::{RemoteBody, RemoteMotion};
-pub(crate) use spline::grounded_y;
 pub(super) use spline::{
     create_spline, mark_swimming_creatures, monster_move_spline, sample_splines,
     trace_create_spline, trace_move_snap,

@@ -99,11 +99,11 @@ pub(crate) use approach::{
 };
 use state::{
     MoveSpeed, PlayerRide, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO, STATIONARY_CHASE_RATE, TURN_RATE,
-    WALK_RATIO, WATER_WALK_PITCH_FLOOR,
+    WALK_RATIO,
 };
 pub(crate) use state::{
     Player, CAPSULE_HEIGHT, CAPSULE_RADIUS, DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY,
-    GRAVITY, HOVER_HEIGHT, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
+    GRAVITY, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.

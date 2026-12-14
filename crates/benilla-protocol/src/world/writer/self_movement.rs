@@ -175,8 +175,10 @@ impl WorldWriter {
         )
     }
 
-    /// `CMSG_MOVE_SPLINE_DONE`: owed, at rest, when an `SMSG_MONSTER_MOVE` on our own guid ends.
+    /// `CMSG_MOVE_SPLINE_DONE`: owed when an `SMSG_MONSTER_MOVE` on our mover ends, with the
+    /// mover's whole status (`0x71f210`), each tail under its flag as [`Self::send_movement`].
     /// The server checks `spline_id` against its newest, then relocates us and tells observers.
+    #[allow(clippy::too_many_arguments)] // the movement report's fields, one each
     pub fn move_spline_done(
         &mut self,
         flags: crate::messages::MoveFlags,
@@ -184,11 +186,17 @@ impl WorldWriter {
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
         spline_id: u32,
     ) -> Result<()> {
         let mut info = movement_info(pos, orientation, flags);
         info.flags2 = flags2;
         info.pitch = pitch;
+        info.fall_time = fall_time;
+        info.jump = jump;
+        info.transport = transport;
         self.send(
             opcode::CMSG_MOVE_SPLINE_DONE,
             &messages::move_spline_done(self.mover, &info, spline_id),

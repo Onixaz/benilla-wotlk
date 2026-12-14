@@ -114,6 +114,14 @@ pub(crate) struct Scene<'w, 's> {
     field_changes: MessageWriter<'w, FieldChanged>,
     speed_changes: MessageWriter<'w, SpeedChangeMessage>,
     self_moves: MessageWriter<'w, super::SelfMoveMessage>,
+    /// A monster move on the unit we drive, which the mover builds on its own block.
+    driven_moves: MessageWriter<'w, super::DrivenMove>,
+    /// The path our own create carries, for the mover's block.
+    driven_moves_created: MessageWriter<'w, super::DrivenCreate>,
+    /// The unit we drive.
+    embodied: Query<'w, 's, (), With<super::Embodied>>,
+    /// The transports whose decks a body may ride in their frame.
+    decks: Query<'w, 's, (), With<crate::transport::Transport>>,
     self_creates: MessageWriter<'w, super::SelfCreateMover>,
     control: ResMut<'w, super::ControlFlag>,
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
@@ -260,6 +268,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 flags2: m.flags2,
                 pitch: m.pitch,
             });
+            // The path our own create carries goes onto the mover's block (`0x6f1240`).
+            if let Some(s) = spline.clone() {
+                sc.driven_moves_created.write(super::DrivenCreate(s));
+            }
         }
         // A parked object revives with its fields replaced and, a unit, its movement and attack
         // target re-applied (`0x4d645d` → `0x73c260`); nothing else re-inits.
@@ -1128,7 +1140,7 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         stop,
         duration_ms,
         flying,
-        run_mode,
+        run_mode: _,
         arc,
         facing_fixed,
         falling,
@@ -1139,6 +1151,12 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
     } = ev
     {
         let entity = sc.index.0.get(&guid).copied();
+        // The unit we drive builds the path on its own block, on the ground or on a deck; a seat's
+        // path on a vehicle stays the rider's.
+        let deck = |t: u64| sc.index.0.get(&t).is_some_and(|&te| sc.decks.contains(te));
+        let driven = entity
+            .filter(|&e| sc.embodied.contains(e))
+            .filter(|_| transport.is_none_or(deck));
         // The movement layer moves any unit by its path but ours, and a deck path stays the
         // rider's.
         let bodied = entity.filter(|&e| {
@@ -1167,6 +1185,27 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                     duration_ms,
                 ));
             }
+        }
+        if let Some(e) = driven {
+            driven_move(
+                &mut sc,
+                e,
+                transport,
+                start,
+                spline_id,
+                path,
+                facing,
+                stop,
+                duration_ms,
+                flying,
+                arc,
+                facing_fixed,
+                falling,
+                cycle,
+                spline_flags,
+                waypoints,
+            );
+            return;
         }
         // Where the unit was drawn before the move, for the trace and a falling path's start.
         let drawn_at = entity
@@ -1232,7 +1271,6 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             stop,
             duration_ms,
             flying,
-            run_mode,
             arc,
             facing_fixed,
             falling,
@@ -1246,6 +1284,77 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.riders,
         );
     }
+}
+
+/// A monster move on the unit we drive: the mover builds it on its own block ([`DrivenMove`]);
+/// the walk beside it only tells the animation, and the un-nock tail runs as on every path.
+#[allow(clippy::too_many_arguments)]
+fn driven_move(
+    sc: &mut Scene,
+    e: Entity,
+    transport: Option<u64>,
+    start: [f32; 3],
+    spline_id: u32,
+    path: Vec<[f32; 3]>,
+    facing: MonsterMoveFacing,
+    stop: bool,
+    duration_ms: u32,
+    flying: bool,
+    arc: Option<benilla_protocol::SplineArc>,
+    facing_fixed: bool,
+    falling: bool,
+    cycle: Option<benilla_protocol::SplineCycle>,
+    spline_flags: u32,
+    waypoints: Vec<[f32; 3]>,
+) {
+    let target = match facing {
+        MonsterMoveFacing::Target(g) => sc
+            .index
+            .0
+            .get(&g)
+            .and_then(|&te| sc.transforms.get(te).ok())
+            .map(|t| bevy_to_wow(t.translation)),
+        _ => None,
+    };
+    let walk = monster_move_spline(
+        path,
+        spline_id,
+        stop,
+        duration_ms,
+        flying,
+        None,
+        arc,
+        facing_fixed,
+        falling.then_some(start[2]),
+        facing,
+        cycle,
+    );
+    let mut ec = sc.commands.entity(e);
+    ec.remove::<(
+        crate::creature_anim::NockLatch,
+        crate::creature_anim::RangedHold,
+        SplineStopped,
+    )>();
+    match walk {
+        Some(s) => {
+            ec.insert(s);
+        }
+        None => {
+            ec.remove::<Spline>();
+        }
+    }
+    sc.driven_moves.write(super::DrivenMove {
+        transport,
+        start,
+        spline_id,
+        stop,
+        flags: spline_flags,
+        duration_ms,
+        waypoints,
+        facing,
+        target,
+        arc: arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
+    });
 }
 
 /// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and
@@ -1805,7 +1914,6 @@ fn monster_move(
     stop: bool,
     duration_ms: u32,
     flying: bool,
-    run_mode: bool,
     arc: Option<benilla_protocol::SplineArc>,
     facing_fixed: bool,
     falling: bool,
@@ -1928,7 +2036,6 @@ fn monster_move(
                         stop,
                         duration_ms,
                         flying,
-                        run_mode,
                         None,
                         arc,
                         facing_fixed,
@@ -1969,7 +2076,6 @@ fn monster_move(
             stop,
             duration_ms,
             flying,
-            run_mode,
             transport,
             arc,
             facing_fixed,
@@ -4762,7 +4868,6 @@ mod tests {
                             false,
                             3000,
                             false,
-                            true,
                             None,
                             false,
                             false,
@@ -4840,7 +4945,6 @@ mod tests {
                         false,
                         3000,
                         false,
-                        true,
                         None,
                         false,
                         false,
@@ -4894,7 +4998,6 @@ mod tests {
                         false,
                         3000,
                         false,
-                        true,
                         None,
                         false,
                         false,

@@ -45,11 +45,11 @@ use motion::{
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
 };
+pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
-    grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline,
-    SplineStopped, SwimFlyTransition, UnitMoveModes,
+    jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline, SplineStopped,
+    SwimFlyTransition, UnitMoveModes,
 };
-pub(crate) use motion::{path_gait, PathGait, UnitBody};
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
 pub(crate) struct NetPlugin {
@@ -117,6 +117,8 @@ impl Plugin for NetPlugin {
             .add_message::<TeleportMessage>()
             .add_message::<FieldChanged>()
             .add_message::<SelfMoveMessage>()
+            .add_message::<DrivenMove>()
+            .add_message::<DrivenCreate>()
             .add_message::<SelfCreateMover>()
             .add_message::<SpeedChangeMessage>()
             .add_message::<ClientControlMessage>()
@@ -1200,6 +1202,10 @@ pub(crate) enum ClientCommand {
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        /// The rider's pose in the transport's local frame.
+        transport: Option<TransportPose>,
         spline_id: u32,
     },
     /// `CMSG_FORCE_*_SPEED_CHANGE_ACK`: echoes guid, counter and exact speed with a live movement
@@ -2914,6 +2920,27 @@ pub(crate) struct TeleportMessage {
     /// aboard: a transport's own same-map jump moves its passengers this way.
     pub(crate) transport: Option<(u64, [f32; 3], f32)>,
 }
+
+/// A monster move on the unit we drive, for the mover to build onto its own block at once
+/// (`0x73c8e0`): the packet's start, flags, duration, waypoints, final facing and arc as sent, in
+/// the transport's frame when `transport` names one. `target` is a target facing's position then.
+#[derive(Message, Clone, Debug)]
+pub(crate) struct DrivenMove {
+    pub(crate) transport: Option<u64>,
+    pub(crate) start: [f32; 3],
+    pub(crate) spline_id: u32,
+    pub(crate) stop: bool,
+    pub(crate) flags: u32,
+    pub(crate) duration_ms: u32,
+    pub(crate) waypoints: Vec<[f32; 3]>,
+    pub(crate) facing: benilla_protocol::MonsterMoveFacing,
+    pub(crate) target: Option<[f32; 3]>,
+    pub(crate) arc: Option<(f32, u32)>,
+}
+
+/// The path our own create block carries (`0x6f1240`), for the mover's block.
+#[derive(Message, Clone, Debug)]
+pub(crate) struct DrivenCreate(pub(crate) benilla_protocol::CreateSpline);
 
 /// An inbound `MSG_MOVE_*` for our own mover: always server-authored (vmangos
 /// `MovementInfo::SetAsServerSide`), from GM moves and the anticheat snap-back, with no ack owed.

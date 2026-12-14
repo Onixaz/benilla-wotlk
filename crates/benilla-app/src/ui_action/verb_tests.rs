@@ -363,7 +363,6 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
                 grounded: true,
                 catmull_rom: false,
                 end_facing: benilla_protocol::MonsterMoveFacing::None,
-                run_mode: true,
                 deck: None,
                 arc: None,
                 facing_fixed: false,

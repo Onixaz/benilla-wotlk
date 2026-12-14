@@ -27,10 +27,6 @@ pub(crate) struct Spline {
     pub(crate) id: u32,
     /// The `FLYING` bit was clear: a walk, drawn level; a flying path takes its attitude.
     pub(crate) grounded: bool,
-    /// `SPLINEFLAG_RUNMODE`: the 1.12 client's commit passes it to the run-mode setter, so a
-    /// spline without it sets `MOVEFLAG_WALKING`. Only the body we drive reads it
-    /// ([`crate::player::server_ride`]); a creature's gait comes from [`Spline::speed`].
-    pub(crate) run_mode: bool,
     /// The transport of a deck path (`SMSG_MONSTER_MOVE_TRANSPORT`), whose points are deck-local:
     /// sampled into the rider's [`crate::transport::TransportRider`] pose.
     pub(crate) deck: Option<u64>,
@@ -369,7 +365,6 @@ pub(in crate::net) fn monster_move_spline(
     stop: bool,
     duration_ms: u32,
     flying: bool,
-    run_mode: bool,
     deck: Option<u64>,
     arc: Option<SplineArc>,
     facing_fixed: bool,
@@ -389,7 +384,6 @@ pub(in crate::net) fn monster_move_spline(
         grounded: !flying,
         catmull_rom: flying,
         end_facing,
-        run_mode,
         deck,
         arc,
         facing_fixed,
@@ -429,7 +423,6 @@ pub(in crate::net) fn create_spline(spline: CreateSpline) -> Option<Spline> {
         grounded: !spline.flying,
         catmull_rom: spline.catmull_rom,
         end_facing: spline.final_facing,
-        run_mode: spline.run_mode,
         // The create block's spline tail names no transport; its path is in world coordinates.
         deck: None,
         arc: spline.arc,
@@ -541,6 +534,8 @@ pub(in crate::net) fn sample_splines(
         Option<&mut crate::transport::TransportRider>,
         // A unit the movement layer moves: its walk only tells the animation.
         Has<super::UnitBody>,
+        // The unit we drive, whose path off a vehicle is the mover's own block's.
+        Has<crate::net::Embodied>,
     )>,
     mut trace_next: Local<f32>,
     time: Res<Time>,
@@ -552,8 +547,8 @@ pub(in crate::net) fn sample_splines(
     if tick {
         *trace_next = time.elapsed_secs() + SPL_TRACE_SECS;
     }
-    for (entity, mut spline, mut t, swimming, guid, rider, bodied) in &mut q {
-        if bodied && spline.deck.is_none() {
+    for (entity, mut spline, mut t, swimming, guid, rider, bodied, driven) in &mut q {
+        if (bodied || driven) && spline.deck.is_none() {
             continue;
         }
         // Written only on a wrap: `Mut` stays clean for a walker.
@@ -711,29 +706,6 @@ pub(crate) fn ground_derived(
         EntityKind::Player => !relayed && (splined || derived_before),
         _ => false,
     }
-}
-
-/// The Y a grounded mover ends its frame at (the reference's walk resolve), for
-/// [`crate::player::server_ride`]; a probe miss returns `seat_y`.
-///
-/// - `water_floor`: only under `MOVEFLAG_WATERWALKING`; the reference ORs the liquid layers into
-///   one walk trace, which the `max` reproduces.
-/// - `hover`: the reference ends at `z_before_snap − max(L − 1.0, 0)`, here
-///   `(y + 1.0).min(seat_y)`.
-pub(crate) fn grounded_y(
-    seat_y: f32,
-    floor: Option<f32>,
-    water_floor: Option<f32>,
-    hover: bool,
-) -> f32 {
-    let mut y = floor.unwrap_or(seat_y);
-    if let Some(w) = water_floor {
-        y = y.max(w);
-    }
-    if hover {
-        y = (y + crate::player::HOVER_HEIGHT).min(seat_y);
-    }
-    y
 }
 
 type SwimMarkQuery = (
@@ -916,7 +888,6 @@ mod tests {
             grounded,
             catmull_rom: !grounded,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
-            run_mode: true,
             cycle: None,
         };
         let now = Instant::now();
@@ -1552,7 +1523,6 @@ mod server_moved_players {
             grounded: true,
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
-            run_mode: true,
             cycle: None,
         });
     }

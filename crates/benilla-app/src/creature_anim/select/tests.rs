@@ -1228,7 +1228,6 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
         grounded: false,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let travelling = unify(None, None, Some(&path), None, false, Some(&kept));
@@ -1271,7 +1270,6 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
         grounded,
         catmull_rom: !grounded,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     // Self leg: the live spline says flying, not the stored state, as the client reads the
@@ -1302,7 +1300,6 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
         grounded: true,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let capped = crate::net::PathGait {
@@ -1344,7 +1341,6 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
         grounded: true,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
@@ -1377,7 +1373,6 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
         grounded: true,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALKING);
@@ -1444,7 +1439,6 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         grounded: true,
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
-        run_mode: true,
         cycle: None,
     };
     let v = unify(None, None, Some(&spline), None, false, Some(&walking));

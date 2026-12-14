@@ -15,7 +15,8 @@
 //! - `snd`: an outbound `MSG_MOVE_*` ([`sent`]), diffable against a 1.12.1 capture's client
 //!   stream; `net::motion`'s `rly` is the receive side.
 //! - `sett`: how the settle hold ended ([`settle`]) and the time it skipped ([`skipped_time`]).
-//! - `rid`: a frame of a self-spline ride ([`ride`]).
+//! - `rid`: a path on the unit we drive: its build ([`ride_built`]), each frame ([`ride`]) and its
+//!   done ([`ride_done`]).
 //! - `sync`: a time-sync request answered ([`time_sync`]).
 //! - `auto`: an auto-move edge ([`auto_move`]); `ring`: a frame of its destination ring.
 //!
@@ -464,38 +465,94 @@ pub(super) fn settle(resident: bool, waited: f32, pos: bevy::prelude::Vec3) {
     );
 }
 
-/// One `rid` line per frame of a self-spline ride (Charge, knockback, fear, taxi), during which the
-/// controller and its `move` line are parked. `wire` is the Z the spline put us at, `ground` the
-/// walkable surface under it (`miss`: nothing in reach, and the ride keeps its own Z), `z` where
-/// the ride left us; `gap` is `z − ground` and `chord` is `wire − ground`.
+/// One `rid` line per frame of a path on the unit we drive: its clock, the block's position and
+/// facing, its floor normal (the bank a flying path writes) and its flags; `end` once it is gone.
 pub(super) fn ride(
-    spline_id: u32,
-    grounded: bool,
-    pos: bevy::prelude::Vec3,
-    wire_y: f32,
-    ground: Option<f32>,
+    now_ms: u32,
+    path: Option<&benilla_movement::spline::Path>,
+    b: &benilla_movement::block::MoveBlock,
 ) {
     if !trace::enabled_for("rid") {
         return;
     }
-    let wow = benilla_assets::coords::bevy_to_wow(pos);
+    let p = b.position;
+    let n = b.floor_normal;
     trace::line(
         "rid",
         &format!(
-            "{spline_id} {} pos=({:8.2},{:8.2},{:7.2}) z={:7.2} wire={wire_y:7.2} {}",
-            if grounded { "ground" } else { "flying" },
-            wow[0],
-            wow[1],
-            wow[2],
-            pos.y,
-            match ground {
-                Some(g) => format!(
-                    "ground={g:7.2} gap={:+7.3} chord={:+7.3}",
-                    pos.y - g,
-                    wire_y - g
-                ),
-                None => "ground=miss".to_string(),
-            },
+            "t={now_ms} {} pos=({:.3},{:.3},{:.3}) o={:.4} pitch={:.4} n=({:.4},{:.4},{:.4}) flags={:#x} speed={:.3}",
+            path.map_or("end".to_string(), |p| format!(
+                "id={} {}/{}ms sflags={:#x}",
+                p.id, p.elapsed_ms, p.duration_ms, p.flags
+            )),
+            p.x,
+            p.y,
+            p.z,
+            b.facing,
+            b.pitch,
+            n.x,
+            n.y,
+            n.z,
+            b.flags,
+            b.move_speed(false),
+        ),
+    );
+}
+
+/// One `rid` build line per monster move on the unit we drive: the packet's start, the drawn
+/// position it was built against, and the path's first walked point, length and capped duration
+/// against the packet's, or `none` when it did not start.
+pub(super) fn ride_built(
+    m: &crate::net::DrivenMove,
+    path: Option<&benilla_movement::spline::Path>,
+    b: &benilla_movement::block::MoveBlock,
+) {
+    if !trace::enabled_for("rid") {
+        return;
+    }
+    let at = b.position;
+    let started = path.filter(|p| p.live());
+    trace::line(
+        "rid",
+        &format!(
+            "build id={} stop={} sflags={:#x} start=({:.3},{:.3},{:.3}) at=({:.3},{:.3},{:.3}) wire={}ms {}",
+            m.spline_id,
+            m.stop,
+            m.flags,
+            m.start[0],
+            m.start[1],
+            m.start[2],
+            at.x,
+            at.y,
+            at.z,
+            m.duration_ms,
+            started.map_or("none".to_string(), |p| {
+                let first = p.curve.points.get(1).copied().unwrap_or_default();
+                format!(
+                    "first=({:.3},{:.3},{:.3}) len={:.3} built={}ms pts={}",
+                    first.x,
+                    first.y,
+                    first.z,
+                    p.curve.length,
+                    p.duration_ms,
+                    p.curve.points.len()
+                )
+            }),
+        ),
+    );
+}
+
+/// One `rid` line per `CMSG_MOVE_SPLINE_DONE` the mover sends: the id and the status it carries.
+pub(super) fn ride_done(id: u32, b: &benilla_movement::block::MoveBlock) {
+    if !trace::enabled_for("rid") {
+        return;
+    }
+    let p = b.position;
+    trace::line(
+        "rid",
+        &format!(
+            "done id={id} pos=({:.3},{:.3},{:.3}) o={:.4} flags={:#x} transport={:#x}",
+            p.x, p.y, p.z, b.facing, b.flags, b.transport
         ),
     );
 }

@@ -35,6 +35,9 @@ pub(crate) struct Driven {
     pub(super) wrote: Option<(Vec3, f32)>,
     /// The input the verbs last saw: the forward and strafe axes, the turn, the run mode.
     pub(super) input: VerbInput,
+    /// The server's path on the body (`+0xbc`), `None` once it ends: the unit we drive drops it
+    /// with its end (`0x6eae70` -> `0x98b730`).
+    pub(crate) path: Option<benilla_movement::spline::Path>,
 }
 
 /// The input state the verbs last saw.
@@ -107,6 +110,9 @@ pub(super) struct Asked {
     pub(super) fall_land: bool,
     /// A step started a fall or its far latch (`0x6eb311`).
     pub(super) fell: bool,
+    /// The path ran out and was dropped: its id, owed back in `CMSG_MOVE_SPLINE_DONE` with the
+    /// block it left (`0x6eae70` -> `0x71f210`).
+    pub(super) spline_done: Option<(u32, MoveBlock)>,
 }
 
 /// The unit's side of the player's move.
@@ -114,6 +120,10 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) asked: &'a mut Asked,
     pub(super) deadline: &'a mut u32,
     pub(super) decks: &'a [Deck],
+    /// The server's path on the body.
+    pub(super) path: &'a mut Option<benilla_movement::spline::Path>,
+    /// Where a final facing's target stands.
+    pub(super) target: &'a dyn Fn(u64) -> Option<MVec3>,
 }
 
 impl PlayerUnit<'_> {
@@ -187,6 +197,10 @@ impl Unit for PlayerUnit<'_> {
         super::move_trace::frames_on()
     }
 
+    fn spline_point(&mut self, b: &mut MoveBlock, time: u32, _ms: u32) -> Option<MVec3> {
+        self.path.as_mut()?.plot(b, time)
+    }
+
     fn framed(
         &mut self,
         before: &MoveBlock,
@@ -199,9 +213,18 @@ impl Unit for PlayerUnit<'_> {
         super::move_trace::frame(before, time, ms, delta, after, f.used);
     }
 
-    /// `0x6eb0b0` for the unit the client moves with no spline: a fall's end, a transport change
-    /// and a start of a fall are recorded for the stream and the animation.
+    /// `0x6eb0b0` for the unit the client moves: a path that ran out finishes and, ours, is
+    /// dropped with its done owed; a fall's end, a transport change and a start of a fall are
+    /// recorded for the stream and the animation.
     fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents) {
+        // `0x6eb0b6`: only a step with no ms left finishes the path.
+        if let Some(p) = self.path.as_mut().filter(|_| e.left == 0) {
+            if p.finish(b, |g| (self.target)(g)).is_some() {
+                let id = p.id;
+                *self.path = None;
+                self.asked.spline_done = Some((id, drop_path(b)));
+            }
+        }
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
@@ -213,6 +236,14 @@ impl Unit for PlayerUnit<'_> {
             self.asked.fell = true;
         }
     }
+}
+
+/// The tail of a stopped path on the unit we drive (`0x6eae70` at `0x6eaefe`): the spline is
+/// dropped (`0x98b730`) and a fall tried (`0x98b710`); the block the done reports.
+pub(super) fn drop_path(b: &mut MoveBlock) -> MoveBlock {
+    b.release_path();
+    b.start_falling_unless_free();
+    *b
 }
 
 /// A block's world position in Bevy space.
@@ -268,6 +299,28 @@ impl Driven {
         self.lists = FacetLists::default();
     }
 
+    /// Puts the body on the transport `guid` names, or off any for zero, whatever it stands in
+    /// (`0x6f0c70` -> `0x6ec400`): off the old deck's frame, onto the new one's, the position, the
+    /// facing and the move's state carried between them. A deck not streamed is none.
+    pub(super) fn take_transport(&mut self, guid: u64, decks: &[Deck]) {
+        let target = decks.iter().find(|d| d.guid == guid).map_or(0, |d| d.guid);
+        let b = &mut self.block;
+        if target == b.transport {
+            return;
+        }
+        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
+        if let Some(d) = decks.iter().find(|d| d.guid == b.transport) {
+            b.change_frame(&d.matrix, yaw(d));
+        }
+        if let Some(d) = decks.iter().find(|d| d.guid == target) {
+            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
+        }
+        b.transport = target;
+        b.boarded = target != 0;
+        b.update_anchors(false);
+        self.lists = FacetLists::default();
+    }
+
     /// The deck's facing under the body, 0 off one.
     pub(super) fn deck_facing(&self, decks: &[Deck]) -> f32 {
         decks
@@ -303,6 +356,7 @@ impl Driven {
         mover: Mover,
         decks: &[Deck],
         asked: &mut Asked,
+        target: &dyn Fn(u64) -> Option<MVec3>,
     ) -> Update {
         let Some(last) = self.last_ms.replace(now_ms) else {
             self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
@@ -316,12 +370,15 @@ impl Driven {
             block,
             lists,
             deadline,
+            path,
             ..
         } = self;
         let mut unit = PlayerUnit {
             asked,
             deadline,
             decks,
+            path,
+            target,
         };
         let mut r = Resolve {
             block,

@@ -1438,8 +1438,21 @@ pub(super) fn writer_loop(
                         pos,
                         orientation,
                         pitch,
+                        fall_time,
+                        jump,
+                        transport,
                         spline_id,
-                    } => w.move_spline_done(flags, flags2, pos, orientation, pitch, spline_id),
+                    } => w.move_spline_done(
+                        flags,
+                        flags2,
+                        pos,
+                        orientation,
+                        pitch,
+                        fall_time,
+                        jump,
+                        transport,
+                        spline_id,
+                    ),
                     ClientCommand::MoveTimeSkipped { guid, lag_ms } => {
                         w.move_time_skipped(guid, lag_ms)
                     }
