@@ -1246,3 +1246,35 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         w.get_resource::<crate::screen_fade::ScreenFade>().map(|f| f.is_black()),
     );
 }
+
+/// The area-trigger check is a client timer (`0x6dbe30`), run by the event timers at the loop's
+/// head (`0x481100` at `0x47f113`): a claim due this frame is on the wire before the answer the
+/// same frame's packet handler sends in the poll (`0x47dc20` at `0x47f149`).
+#[test]
+fn a_due_area_trigger_claim_goes_out_before_the_frames_packet_answers() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    let world = rig.app.world_mut();
+    world.insert_resource(benilla_world::world_map::CurrentMap(0));
+    world.insert_resource(crate::area_trigger::InsideTrigger::default());
+    {
+        let mut player = world.resource_mut::<crate::player::Player>();
+        player.active = true;
+        // Inside the Stockades door (101).
+        player.pos = benilla_assets::coords::wow_to_bevy([-8763.73, 847.11, 86.97]);
+    }
+    world.insert_resource(crate::area_trigger::AreaTriggerTimer::due_at(0.0));
+    let _ = rx.try_iter().count();
+    rig.packets(vec![SessionEvent::TimeSyncReq { counter: 9 }], 1);
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AreaTrigger { trigger_id } => Some(format!("claim {trigger_id}")),
+            ClientCommand::TimeSyncResp { counter, .. } => Some(format!("time sync {counter}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["claim 101", "time sync 9"]);
+}

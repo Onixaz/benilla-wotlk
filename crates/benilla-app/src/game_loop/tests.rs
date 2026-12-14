@@ -3042,28 +3042,6 @@ fn frame_map() {
     std::fs::write(path, out).expect("the frame map is written");
 }
 
-/// The timers' head is the one due first, whichever was armed first (`0x481163`): the area-trigger
-/// check and an account-data save, in both orders.
-#[test]
-fn the_client_timers_run_earliest_first_in_either_arm_order() {
-    use ClientTimer::{AccountData, AreaTrigger, DuelCountdown, ReadyCheck};
-    for (check, save) in [(1.0, 2.0), (2.0, 1.0)] {
-        let head = earliest([
-            (ReadyCheck, None),
-            (DuelCountdown, None),
-            (AreaTrigger, Some(check)),
-            (AccountData, Some(save)),
-        ]);
-        let want = if check < save {
-            AreaTrigger
-        } else {
-            AccountData
-        };
-        assert_eq!(head.map(|h| h.1), Some(want));
-    }
-    assert_eq!(earliest([(ReadyCheck, None); 4]), None);
-}
-
 /// The area-trigger check and the account-data save run from the timers' dispatch at the loop's
 /// head (`0x481100` at `0x47f113`), ahead of the same frame's packets (`0x47f149`): no polled
 /// system of either is left in the frame.

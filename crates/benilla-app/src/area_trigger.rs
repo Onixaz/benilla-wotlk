@@ -91,6 +91,14 @@ const CHECK_INTERVAL: f64 = 0.1;
 #[derive(Resource, Default)]
 pub(crate) struct AreaTriggerTimer(Option<f64>);
 
+#[cfg(test)]
+impl AreaTriggerTimer {
+    /// A timer armed to come due at `due`.
+    pub(crate) fn due_at(due: f64) -> Self {
+        Self(Some(due))
+    }
+}
+
 /// When the check's timer comes due.
 pub(crate) fn area_trigger_timer_due(world: &World) -> Option<f64> {
     world.get_resource::<AreaTriggerTimer>()?.0
@@ -247,5 +255,65 @@ mod tests {
             other => panic!("expected CMSG_AREATRIGGER, got {other:?}"),
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    /// The client timers' dispatch (`0x481100`) runs the due timers earliest first (`0x481163`):
+    /// the check (`0x6dbe30`) and a slot's account-data save (`0x6b9340`), armed in either order,
+    /// send the claim and the upload in their due order. Skips without client data.
+    #[test]
+    fn the_check_and_a_save_run_earliest_first_in_either_arm_order() {
+        for check_first in [true, false] {
+            let Some(cat) = real_catalog() else { return };
+            let dir = std::env::temp_dir().join(format!(
+                "benilla-acct-timers-{check_first}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (check_due, save_due) = if check_first {
+                (-2.0, -1.0)
+            } else {
+                (-1.0, -2.0)
+            };
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut world = World::new();
+            world.insert_resource(AreaTriggers(cat));
+            world.insert_resource(CurrentMap(0));
+            world.insert_resource(InsideTrigger::default());
+            world.insert_resource(NetCommands(tx));
+            world.insert_resource(Time::<()>::default());
+            // The timer clock reads 0.
+            world.insert_resource(Time::<bevy::time::Real>::default());
+            world.insert_resource(State::new(ClientState::InWorld));
+            let mut player = Player::default();
+            player.active = true;
+            // Inside the Stockades door (101).
+            player.pos = benilla_assets::coords::wow_to_bevy([-8763.73, 847.11, 86.97]);
+            world.insert_resource(player);
+            world.insert_resource(AreaTriggerTimer(Some(check_due)));
+            world.insert_resource(crate::account_data::armed_for_test(dir.clone(), save_due));
+
+            crate::game_loop::run_timers(&mut world);
+
+            let sent: Vec<&str> = rx
+                .try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::AreaTrigger { .. } => Some("claim"),
+                    ClientCommand::AccountData(_) => Some("upload"),
+                    _ => None,
+                })
+                .collect();
+            let want = if check_first {
+                ["claim", "upload"]
+            } else {
+                ["upload", "claim"]
+            };
+            assert_eq!(sent, want, "check due {check_due}, save due {save_due}");
+            assert_eq!(
+                area_trigger_timer_due(&world),
+                Some(CHECK_INTERVAL),
+                "the check re-armed itself 100 ms out"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
