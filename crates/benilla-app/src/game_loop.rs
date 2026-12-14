@@ -60,8 +60,12 @@ pub(crate) enum GameLoop {
 }
 
 /// The poll's steps (`0x47dc20` at `0x47f149`), in [`GameLoop::Net`]: its event's handlers run
-/// last-registered-first (`0x47d770`), so the ones registered at run time come ahead of the network
-/// poll (`0x401fd0`, registered last at startup, `0x4042b3`) and the startup ones after it.
+/// last-registered-first (`0x47d770`), so their order is the registration history's. The network
+/// poll (`0x401fd0`) registers at startup (`0x4042b3`) after the sound's two handlers, and the
+/// run-time ones after it; benilla keeps that first order as fixed steps, because the handlers
+/// whose place moves are the sound's (its device, music, volume and voice work), which hold no
+/// state a handler or the UI reads in the frame. 12340 re-registers the sound's two on every sound restart, which then runs them ahead of
+/// the poll, and its two run-time ones in the order they happened to register.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NetStep {
     /// The last paint's callbacks, which benilla's render hands back after the paint, so they are
@@ -69,9 +73,10 @@ pub(crate) enum NetStep {
     /// outcome, and a model's animation completion (`[M2+0x70]`), fired in the scene's time
     /// advance (`0x81c9c0` at `0x79ac08`).
     Present,
-    /// The handlers registered at run time, the last first: the sound device change's
-    /// (`0x4c66b0`, registered by the device callback at `0x4c6707`), then the glue music's update
-    /// (`0x986080`, registered at `0x9862b0` when the music starts).
+    /// The handlers registered at run time, ahead of the poll: the sound device change's
+    /// (`0x4c66b0`, registered by the device callback at `0x4c6707`) and the glue music's update
+    /// (`0x986080`, registered at `0x9862b0` when the music starts), each ahead of the other when
+    /// it registered last; benilla runs the device change first.
     Runtime,
     /// The network poll (`0x401fd0`): the packet stream ([`WorldStage::Net`]).
     Packets,
@@ -81,8 +86,12 @@ pub(crate) enum NetStep {
     Handlers,
     /// The passes of [`NetStep::Handlers`] that raise events.
     Raise,
-    /// The handlers registered at startup ahead of the network poll: the sound interface's update
-    /// (`0x4ca7b0`, `0x4c84eb`) and the sound engine's heartbeat (`0x87c4b0`, `0x87c9c5`).
+    /// The sound's two handlers as startup registers them, ahead of the network poll so behind it
+    /// in the run: the sound interface's update (`0x4ca7b0`, `0x4c84eb`) and the sound engine's
+    /// heartbeat (`0x87c4b0`, `0x87c9c5`). A sound restart unregisters both (`0x4c7c2c`,
+    /// `0x87e017` from `0x4c7c3d`) and its init (`0x4c82e0`, from `0x4c7c50`, `0x4c7dc7`,
+    /// `0x4c7f55`, the device check's `0x4c6692` and the panel's restart `0x985d43`) registers
+    /// them again, after the poll; benilla keeps them behind it.
     Startup,
 }
 
