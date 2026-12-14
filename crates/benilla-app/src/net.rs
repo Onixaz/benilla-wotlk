@@ -2971,6 +2971,8 @@ pub(crate) struct SelfMoveMessage {
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SelfCreateMover {
     pub(crate) flags: MoveFlags,
+    /// The create's `ON_TRANSPORT` tail: the deck and our pose in its frame (`0x6f1520`).
+    pub(crate) transport: Option<benilla_protocol::TransportPose>,
     /// The second flags word, replacing our mover's whole (`0x6eb904`).
     pub(crate) flags2: u16,
     pub(crate) pitch: f32,

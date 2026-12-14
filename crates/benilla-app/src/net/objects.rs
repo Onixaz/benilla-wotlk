@@ -273,6 +273,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if let Some(m) = mover.filter(|_| sc.self_guid.0 == Some(guid)) {
             sc.self_creates.write(super::SelfCreateMover {
                 flags: m.flags,
+                transport,
                 flags2: m.flags2,
                 pitch: m.pitch,
             });

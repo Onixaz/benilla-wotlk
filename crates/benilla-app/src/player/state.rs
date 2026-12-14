@@ -354,6 +354,9 @@ pub(crate) struct Player {
     /// The paths named on us before we drive, with their arrival time: 12340 builds a path on
     /// arrival (`0x73c8e0`), so a taxi the server resumes at login is built as of then.
     pub(super) held_rides: Vec<(u32, super::server_ride::HeldRide)>,
+    /// The deck our create put us on, taken at the login seat: the block starts on it, in its
+    /// frame, rather than waiting for its floor to board us (`0x6f1520`).
+    pub(super) create_deck: Option<benilla_protocol::TransportPose>,
     /// A `MSG_MOVE_WORLDPORT_ACK` owed at the settle release: the reference sends it only after its
     /// blocking load returns, and vmangos has no load timeout. A riding crossing never settles and
     /// acks at once.

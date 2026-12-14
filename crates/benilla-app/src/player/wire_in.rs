@@ -392,6 +392,10 @@ pub(super) fn apply_server_moves(
             }
             player.pos = pos;
             player.active = true;
+            // Our create's deck carries us from the seat on, the pose its own frame's.
+            if let Some(t) = player.create_deck.take().filter(|_| first) {
+                seat_on_create_deck(player, transports, t);
+            }
             if first {
                 player.settling = true; // settle once the initial ground loads
                 player.settle_since = time.elapsed_secs();
@@ -597,6 +601,40 @@ fn set_collision_height(world: &mut World, guid: u64, height: f32) {
     }
 }
 
+/// Puts us aboard the deck our create named, at its deck-local pose (`0x6f1520` copies the
+/// transport guid and the local position into the block); a deck not streamed leaves us where the
+/// world pose put us.
+fn seat_on_create_deck(
+    player: &mut Player,
+    transports: &super::TransportQuery,
+    t: benilla_protocol::TransportPose,
+) {
+    let Some((boat, guid, _, _, entity)) = transports.iter().find(|(_, g, ..)| g.0 == t.guid)
+    else {
+        return;
+    };
+    board_at(player, boat, entity, guid.0, t);
+    info!("login: aboard {:#x} at deck-local {:?}", guid.0, t.pos);
+}
+
+/// Aboard `boat` at the deck-local pose `t`: the ride, and the world position it composes to.
+fn board_at(
+    player: &mut Player,
+    boat: &Transform,
+    entity: Entity,
+    guid: u64,
+    t: benilla_protocol::TransportPose,
+) {
+    let local_pos = wow_to_bevy([t.pos.x, t.pos.y, t.pos.z]);
+    player.ride = Some(super::state::PlayerRide {
+        entity,
+        guid,
+        local_pos,
+        boat_yaw: boat.rotation.to_euler(EulerRot::YXZ).0,
+    });
+    player.pos = boat.translation + boat.rotation * local_pos;
+}
+
 /// A same-map teleport that keeps us aboard: the pose is deck-local, composed through the deck as
 /// the riding worldport does, with no settle hold, which would drop `ON_TRANSPORT` from the next
 /// move and read as a deboard.
@@ -653,6 +691,7 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
     player.flying = c.flags.intersects(move_flags::FLYING);
     player.walking = c.flags.intersects(move_flags::WALKING);
     player.mover_pitch = c.pitch;
+    player.create_deck = c.transport;
 }
 
 /// The reference's masked merge of a server-authored `MOVEMENTFLAGS` (`old ^ ((old ^ wire) &
@@ -947,6 +986,7 @@ mod self_move_tests {
         super::apply_self_create(
             &mut p,
             &crate::net::SelfCreateMover {
+                transport: None,
                 flags: f::CAN_FLY | f::FLYING | f::HOVER | f::ROOT,
                 flags2: 0x2,
                 pitch: 0.4,
@@ -958,6 +998,7 @@ mod self_move_tests {
         super::apply_self_create(
             &mut p,
             &crate::net::SelfCreateMover {
+                transport: None,
                 flags: MoveFlags::empty(),
                 flags2: 0,
                 pitch: 0.0,
@@ -1091,6 +1132,33 @@ mod teleport_tests {
 
     /// A transport's same-map jump keeps its rider: the deck-local pose composes through the deck,
     /// with no settle hold and the ride kept.
+    /// A login aboard starts on the create's deck at its deck-local pose (`0x6f1520`), composed
+    /// through the deck's pose, not in the world waiting for its floor.
+    #[test]
+    fn a_create_on_a_deck_seats_us_aboard() {
+        let mut player = Player::default();
+        let boat = Transform::from_translation(Vec3::new(10.0, 5.0, -3.0))
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let deck = Entity::from_raw_u32(7).expect("a valid index");
+        let t = benilla_protocol::TransportPose {
+            guid: 0xf120_0000_0000_0007,
+            pos: benilla_protocol::wire::Vector3d {
+                x: 2.0,
+                y: 0.0,
+                z: 1.5,
+            },
+            orientation: 0.0,
+            seat: -1,
+        };
+        board_at(&mut player, &boat, deck, t.guid, t);
+        let ride = player.ride.as_ref().expect("aboard");
+        assert_eq!((ride.entity, ride.guid), (deck, t.guid));
+        assert_eq!(ride.local_pos, wow_to_bevy([2.0, 0.0, 1.5]));
+        let want = boat.translation + boat.rotation * wow_to_bevy([2.0, 0.0, 1.5]);
+        assert!(player.pos.distance(want) < 1e-5, "{:?}", player.pos);
+        assert!((ride.boat_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+
     #[test]
     fn a_teleport_naming_our_deck_keeps_us_aboard() {
         let mut player = Player {
@@ -1447,6 +1515,7 @@ mod handover_tests {
     fn our_create_block_s_second_word_round_trips_into_our_next_packet() {
         let (mut app, _, _, rx) = harness();
         app.world_mut().write_message(SelfCreateMover {
+            transport: None,
             flags: MoveFlags::empty(),
             flags2: 0x2,
             pitch: 0.3,
