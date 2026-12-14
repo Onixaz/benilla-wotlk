@@ -519,22 +519,27 @@ impl Plugin for UiModelsPlugin {
                 Update,
                 sync_tiles
                     .in_set(crate::ui_script::UiPaint)
+                    .in_set(crate::game_loop::RenderStep::UiBatches)
                     .after(crate::ui_script::extract::paint_script)
-                    .before(UiQuadAppend),
+                    .before(crate::ui_pass::OverlayClear),
             )
             // The composite, in the minimap fill's lane: after packing, before the mesh rebuild.
-            .add_systems(Update, compose_tiles.in_set(UiQuadAppend))
+            // The model panes' cells after the bubbles, in the lane's paint order.
+            .add_systems(
+                Update,
+                compose_tiles
+                    .after(crate::chat_bubble::BubbleSet)
+                    .in_set(UiQuadAppend),
+            )
             .add_systems(
                 Update,
                 // A cache drop, no 12340 counterpart, beside the model panes' draw (`0x495410`).
-                reap_tile_variants.in_set(crate::game_loop::PaintStep::Render),
+                reap_tile_variants.in_set(crate::game_loop::RenderStep::UiRender),
             )
             .add_systems(
                 Update,
                 // An instrument with no 12340 counterpart: it reads the panes' draw.
-                dump_atlas
-                    .after(sync_tiles)
-                    .in_set(crate::game_loop::PaintStep::Render),
+                dump_atlas.in_set(crate::game_loop::RenderStep::Read),
             );
     }
 }

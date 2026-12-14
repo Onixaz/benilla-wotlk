@@ -7623,9 +7623,9 @@ fn the_guild_bank_fires_from_its_handlers_with_the_bank_read_at_the_call() {
     );
 }
 
-/// 12340 runs every callback on a name record in one list, in registration order (`0x67d880` appends, `0x680d03`-`0x680d2c` runs); benilla runs the guild bank's before the chat's whichever registered first (#1487): today's order, pinned for both registrations.
+/// 12340 runs every callback on a name record in one list, in registration order (`0x67d880` appends, `0x680d03`-`0x680d2c` runs): an unnamed speaker's chat line and a guild bank log row naming them fire in the order they asked, either way round.
 #[test]
-fn a_name_answer_runs_the_bank_log_before_the_chat_line_whichever_asked_first() {
+fn a_name_answer_runs_the_chat_line_and_the_bank_log_in_the_order_they_asked() {
     use benilla_protocol::messages::{GuildBankLog, GuildBankLogEntry};
     const EVENTS: &[&str] = &["CHAT_MSG_SAY", "GUILDBANKLOG_UPDATE"];
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -7656,12 +7656,71 @@ fn a_name_answer_runs_the_bank_log_before_the_chat_line_whichever_asked_first() 
             fired(&seen, EVENTS)
         );
         let seen = rig.packets(vec![name_answer(guid, name)], 2);
-        assert_eq!(
-            fired(&seen, EVENTS),
-            ["GUILDBANKLOG_UPDATE", "CHAT_MSG_SAY"],
-            "chat registered first: {chat_first}"
-        );
+        let want = if chat_first {
+            ["CHAT_MSG_SAY", "GUILDBANKLOG_UPDATE"]
+        } else {
+            ["GUILDBANKLOG_UPDATE", "CHAT_MSG_SAY"]
+        };
+        assert_eq!(fired(&seen, EVENTS), want, "chat asked first: {chat_first}");
     }
+}
+
+/// The same one list across two other modules: the guild event log's count-down (`0x5ca460`) and the level grant offer's (`0x513f70`) fire in the order they asked, either way round; a denial runs the list not found (`0x67a2d0`, `0x67a322`), so the log's count-down fires and the offer's shows nothing.
+#[test]
+fn a_name_answer_runs_the_event_log_and_the_level_grant_in_the_order_they_asked() {
+    use benilla_protocol::messages::{GuildEventLogEntry, NameQueryMiss};
+    const EVENTS: &[&str] = &["GUILD_EVENT_LOG_UPDATE", "LEVEL_GRANT_PROPOSED"];
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let log = |player1: u64| {
+        SessionEvent::GuildEventLog(vec![GuildEventLogEntry {
+            kind: 2,
+            player1,
+            player2: 0,
+            rank: 0,
+            age: 0,
+        }])
+    };
+    let offer = |granter: u64| SessionEvent::ProposeLevelGrant { granter };
+    // An offer is held until answered, and a second one meanwhile is ignored (`0x513fde`).
+    let forget_offer = |rig: &mut Rig| {
+        crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run("DeclineLevelGrant()").unwrap();
+        });
+    };
+    for (log_first, guid, name) in [(true, 0x61, "Cid"), (false, 0x62, "Dot")] {
+        forget_offer(&mut rig);
+        let asks = if log_first {
+            vec![log(guid), offer(guid)]
+        } else {
+            vec![offer(guid), log(guid)]
+        };
+        let seen = rig.packets(asks, 2);
+        assert!(
+            fired(&seen, EVENTS).is_empty(),
+            "{:?}",
+            fired(&seen, EVENTS)
+        );
+        let seen = rig.packets(vec![name_answer(guid, name)], 2);
+        let want = if log_first {
+            ["GUILD_EVENT_LOG_UPDATE", "LEVEL_GRANT_PROPOSED"]
+        } else {
+            ["LEVEL_GRANT_PROPOSED", "GUILD_EVENT_LOG_UPDATE"]
+        };
+        assert_eq!(fired(&seen, EVENTS), want, "log asked first: {log_first}");
+    }
+    forget_offer(&mut rig);
+    let seen = rig.packets(vec![offer(0x63), log(0x63)], 2);
+    assert!(fired(&seen, EVENTS).is_empty());
+    let deny = SessionEvent::PlayerNameMiss {
+        guid: 0x63,
+        miss: NameQueryMiss::Deny,
+    };
+    let seen = rig.packets(vec![deny], 2);
+    assert_eq!(fired(&seen, EVENTS), ["GUILD_EVENT_LOG_UPDATE"]);
 }
 
 /// One record's callbacks run in ask order across subsystems, as 12340 links every ask to the tail of the record's one list (`0x67ca82`, `0x67cab1`): our bag item's post-init (`0x70af17`) and an open guild bank's list (`0x5a7664`) wait on the same entry, and its answer runs them in the order they asked, the post-init's `BAG_UPDATE`s (`0x70ae0b`) and `GUILDBANKBAGSLOTS_CHANGED` (`0x5a47a0`) either way round; a verb's callback, the currency build's (`0x5b01d7`), joins the same list.
@@ -7846,7 +7905,7 @@ fn the_walk_away_watchdog_closes_both_banks_with_their_events() {
     );
 }
 
-/// An item record is read from the item cache at each call (`0x67ca30`): a miss asks the cache once (`CMSG_ITEM_QUERY_SINGLE`) and answers nothing; the answer's handler stores it and runs the UI's callbacks on it, so a tooltip waiting on it repaints in the packet's frame, and the next `GetItemInfo` and `GetItemStats` read it with no feed between.
+/// An item record is read from the item cache at each call (`0x67ca30`): `GetItemInfo`'s miss passes no callback and asks nothing (`0x67ca5d`), a tooltip's leaves its callback and asks once (`CMSG_ITEM_QUERY_SINGLE`); the answer's handler stores it and runs the UI's callbacks on it, so a tooltip waiting on it repaints in the packet's frame, and the next `GetItemInfo` and `GetItemStats` read it with no feed between.
 #[test]
 fn an_item_record_reads_at_the_call_and_its_answer_repaints_from_the_handler() {
     use crate::net::ClientCommand;
@@ -7863,6 +7922,11 @@ fn an_item_record_reads_at_the_call_and_its_answer_repaints_from_the_handler() {
     };
     let info = r#"return tostring((GetItemInfo(2589)))"#;
     assert_eq!(eval(&mut rig, info), "nil", "a miss answers nothing");
+    assert!(
+        !rx.try_iter()
+            .any(|c| matches!(c, ClientCommand::ItemQuery { .. })),
+        "and asks nothing"
+    );
     eval(
         &mut rig,
         r#"GameTooltip:SetOwner(UIParent, "ANCHOR_NONE") GameTooltip:SetHyperlink("item:2589") return tostring(GameTooltipTextLeft1:GetText())"#,
@@ -10195,6 +10259,90 @@ fn the_faction_list_answers_at_the_logout_events() {
         "store zeroed: {:?}",
         store.0[stormwind]
     );
+}
+
+/// The loot's object set lets go of a looted chest inside the close's call: its display state
+/// is ready (`0x5896b0` -> `0x70f7d0` at `0x58971c`) before `LOOT_CLOSED` (`0x5897bb`), so the
+/// close's own listener and the code after `CloseLoot()` in the same chunk read the chest shut.
+#[test]
+fn a_loot_close_sets_its_chest_ready_inside_the_call() {
+    const CHEST: u64 = 0xF110_0000_0300_0031;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    let chest = SessionEvent::ObjectCreate {
+        guid: CHEST,
+        kind: EntityKind::GameObject,
+        display_id: None,
+        position: [-8949.0, -130.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        // `OBJECT_FIELD_TYPE`: OBJECT | GAMEOBJECT; `GAMEOBJECT_BYTES_1`: a chest (3), open.
+        fields: ObjectFields::from_pairs(&[
+            (2, 0x21),
+            (3, 0x300),
+            (
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                3 << 8 | crate::go_anim::GO_STATE_ACTIVE,
+            ),
+        ])
+        .into_created(ObjectType::GameObject),
+    };
+    rig.packets(vec![chest], 2);
+    let e = rig.app.world().resource::<crate::net::GuidIndex>().0[&CHEST];
+    rig.app
+        .world_mut()
+        .entity_mut(e)
+        .insert(crate::go_anim::GoAnim::seen_in(
+            crate::go_anim::GO_STATE_ACTIVE,
+        ));
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_loot::LootLatch>()
+        .0 = Some(CHEST);
+    rig.packets(
+        vec![SessionEvent::LootResponse {
+            guid: CHEST,
+            loot_type: 1,
+            gold: 120,
+            items: vec![],
+        }],
+        3,
+    );
+    let state = super::live::with_live_world(rig.app.world_mut(), |s| {
+        let read = s
+            .lua()
+            .create_function(move |_, ()| {
+                Ok(crate::ui_script::safe_world::with_world(|w| {
+                    let go = w.entity(e);
+                    crate::go_anim::go_state(
+                        go.get::<crate::go_anim::GoAnim>(),
+                        go.get::<crate::net::ObjectStore>().expect("a store"),
+                    )
+                }))
+            })
+            .expect("the reader");
+        s.lua().globals().set("CHARZ_GOSTATE", read).expect("set");
+        s.eval::<Vec<String>>(
+            "local log = {} local f = CreateFrame('Frame') f:RegisterEvent('LOOT_CLOSED') \
+             f:SetScript('OnEvent', function() log[#log + 1] = 'LOOT_CLOSED ' .. CHARZ_GOSTATE() end) \
+             log[#log + 1] = 'before ' .. CHARZ_GOSTATE() CloseLoot() \
+             log[#log + 1] = 'after ' .. CHARZ_GOSTATE() f:UnregisterAllEvents() return log",
+        )
+        .expect("the chunk runs")
+    })
+    .expect("a VM");
+    assert_eq!(state, ["before 0", "LOOT_CLOSED 1", "after 1"]);
 }
 
 /// Two group loot rolls from start to their end: one whose record is cached, one whose record lands
@@ -15734,6 +15882,47 @@ fn each_missile_miss_fires_at_its_arrival() {
     );
 }
 
+/// The world update's missile lists log a miss (`0x703b00` at `0x4faa88`) before the world render
+/// (`0x4f8ea0` at `0x4fb03d`), whose time advance fires the units' keys (`0x81c9c0` at
+/// `0x79ac08`): a miss and a held round's impact key in one frame raise the miss's `UNIT_COMBAT`,
+/// then the round's.
+#[test]
+fn a_frames_missile_miss_logs_ahead_of_its_impact_keys_unit_combat() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.packets(vec![mob_create(MOB)], 2);
+    rig.packets(vec![swing_by(MOB, ME, 5)], 2);
+    rig.take();
+    let world = rig.app.world_mut();
+    let (me, mob) = {
+        let index = &world.resource::<crate::net::GuidIndex>().0;
+        (index[&ME], index[&MOB])
+    };
+    world.write_message(crate::creature_anim::AnimSoundEvent {
+        entity: mob,
+        ident: *b"$CAH",
+        data: 0,
+        anim_id: 0,
+        pos: None,
+    });
+    world.write_message(crate::entities::MissileMiss {
+        caster: me,
+        anchor: me,
+        spell_id: 133,
+        code: 1,
+    });
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), &["UNIT_COMBAT"], &[]),
+        vec![
+            "UNIT_COMBAT player MISS  0 1",
+            "UNIT_COMBAT player WOUND  5 1"
+        ]
+    );
+}
+
 /// Another unit's death logs `UNIT_DIED` in its death anim inside the update's handler, once per
 /// watch that ran it (health `0x73f3fa`, the dead bit `0x740623`), before the next packet's.
 #[test]
@@ -16780,6 +16969,7 @@ fn spawn_building_under_us(rig: &mut Rig) -> Entity {
             visible: vec![true],
             interior_fog: vec![false],
             liquid_visited: vec![false],
+            views: Vec::new(),
             flooded: vec![None],
         })
         .id()

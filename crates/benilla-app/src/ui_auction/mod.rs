@@ -25,7 +25,7 @@ use crate::ui_session::NpcSession;
 
 mod net;
 
-pub(crate) use net::{record_callback, Callback};
+pub(crate) use net::{name_callback, record_callback, Callback};
 
 /// The query delay until a list result says otherwise (`[0xacf628]`, 5000 ms).
 const DEFAULT_QUERY_DELAY_SECS: f64 = 5.0;
@@ -145,8 +145,6 @@ pub(crate) struct AuctionOpen {
     /// the owner list's sold rows' (`[0xc0f42c]`).
     pending_items: [u32; 3],
     pending_sold: u32,
-    /// The names a row read left its list's callback on, `(guid, list)` (`0x59d5e0`'s once asks).
-    name_waits: Vec<(u64, usize)>,
     /// The last query's time per list, on `Time::elapsed_secs_f64` (`[0xc0e728]`).
     last_query: [Option<f64>; 3],
     /// Sends not yet answered (`[0xc0e734]`).
@@ -466,7 +464,13 @@ impl AuctionLive<'_, '_> {
 
     /// Row `index` (0-based) of `list` resolved now; `info` is `GetAuctionItemInfo`'s read, whose
     /// name misses leave the list's callback once (`0x59d8dd`, `0x59d946`).
-    pub(crate) fn row(&mut self, list: usize, index: usize, info: bool) -> Option<AuctionItemRow> {
+    pub(crate) fn row(
+        &mut self,
+        list: usize,
+        index: usize,
+        info: bool,
+        name_waits: Option<&mut crate::names::NameWaits>,
+    ) -> Option<AuctionItemRow> {
         let entry = self.auction.lists[list].entries.get(index)?;
         let row = self.look.resolve(list, entry);
         if info && row.name.is_some() {
@@ -479,9 +483,13 @@ impl AuctionLive<'_, '_> {
             if owned && bidder != 0 && row.high_bidder == AuctionHighBidder::Nil {
                 misses.push(bidder);
             }
-            for guid in misses {
-                if !self.auction.name_waits.contains(&(guid, list)) {
-                    self.auction.name_waits.push((guid, list));
+            if let Some(waits) = name_waits {
+                for guid in misses {
+                    // The list's callback, linked once on the record (`0x59d5e0`'s once asks).
+                    waits.wait_once(
+                        crate::names::NameKey::Player(guid),
+                        crate::names::NameWait::Auction(list),
+                    );
                 }
             }
         }

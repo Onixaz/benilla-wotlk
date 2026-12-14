@@ -18,13 +18,15 @@
 //!   from `CharTitles.dbc` with the name in its `%s`, gendered, and the `PVP_MEDAL<n>` line under
 //!   it for a set `PLAYER_BYTES_3` byte 2; never a creature's.
 //!
-//! Not built: the owner line, the pet-subname rule and the foreign-realm tag.
+//! - A unit with a pet number shows no subname (`0x72d85d`); under it, the owner line
+//!   (`0x61e830`, [`owner_line`]), which the unit tooltip shares. Another realm's player has
+//!   `FOREIGN_SERVER_LABEL` at the block's end (`0x72d7f6`), after the guild line.
 
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use benilla_protocol::EntityKind;
+use benilla_protocol::{EntityKind, OwnerFallback};
 use benilla_ui::script::{JustifyH, JustifyV, Outline, TitleRow};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
@@ -152,11 +154,11 @@ pub(crate) fn image_casters(
 /// Unit name (`0x72a000`): with `follow` on and an applied aura-279 effect, names the unit by the
 /// first aura's caster (as a unit in view with `follow` off, else by guid); otherwise resolves
 /// `guid` off the name cache.
-pub(crate) fn resolve_unit_name<'a>(
+pub(crate) fn resolve_unit_name<'s, 'a>(
     guid: u64,
     follow: bool,
-    unit_store: impl Fn(u64) -> Option<&'a crate::net::ObjectStore>,
-    unit_auras: impl Fn(u64) -> Option<&'a crate::unit_auras::UnitAuras>,
+    unit_store: impl Fn(u64) -> Option<&'s crate::net::ObjectStore>,
+    unit_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
     names: &'a crate::names::NameCache,
     net: &crate::net::NetCommands,
@@ -178,6 +180,280 @@ pub(crate) fn resolve_unit_name<'a>(
 /// move, so a steady frame reads no spell rows.
 #[derive(Default)]
 pub(crate) struct ImageCasters(bevy::ecs::entity::EntityHashMap<((u64, bool), Vec<u64>)>);
+
+/// Titles 1 and 3 (`UNITNAME_SUMMON_TITLE1` `"%s's Pet"`, `TITLE3` `"%s's Minion"`), the owner
+/// line's picks by creature type (`0x61e94a`) for a `-1` title, a missing row or a spell with no
+/// summon effect.
+const SUMMON_TITLE_BEAST: i32 = 1;
+const SUMMON_TITLE_OTHER: i32 = 3;
+/// `CreatureType` 1, Beast.
+const CREATURE_TYPE_BEAST: u32 = 1;
+
+/// The owner line's pick (`0x61e830`): whose name fills `UNITNAME_SUMMON_TITLE<title>`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OwnerLine {
+    pub(crate) owner: u64,
+    pub(crate) title: i32,
+}
+
+/// The owner line of a unit with descriptor `fields` (`0x61e830`): its owner is `CHARMEDBY` else
+/// `CREATEDBY`, one hop further when that owner is held (`unit`) and has one itself (`0x61e8b7`).
+/// The title is the `SummonProperties` row (`summon_title`) named by the first `SUMMON` effect of
+/// the unit's `UNIT_CREATED_BY_SPELL` (`summon_row`); `0` is no line, and a `-1`, a missing row
+/// or no such effect picks by `creature_type` (`0x61e943`). `None` with no owner.
+pub(crate) fn owner_line<'a>(
+    fields: &benilla_protocol::ObjectFields,
+    unit: impl Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+    summon_row: impl Fn(u32) -> Option<u32>,
+    summon_title: impl Fn(u32) -> Option<i32>,
+    creature_type: impl FnOnce() -> u32,
+) -> Option<OwnerLine> {
+    let controller = |f: &benilla_protocol::ObjectFields| f.unit_owner(OwnerFallback::CreatedBy);
+    let first = controller(fields)?;
+    let owner = unit(first).and_then(controller).unwrap_or(first);
+    let title = fields
+        .unit_created_by_spell()
+        .and_then(summon_row)
+        .and_then(summon_title)
+        .filter(|&t| t != -1)
+        .unwrap_or_else(|| {
+            if creature_type() == CREATURE_TYPE_BEAST {
+                SUMMON_TITLE_BEAST
+            } else {
+                SUMMON_TITLE_OTHER
+            }
+        });
+    (title != 0).then_some(OwnerLine { owner, title })
+}
+
+/// [`owner_line`] and its owner's name for `unit`, off the live resources: `held` maps a guid to
+/// the object in view, `held_auras` its auras for a creature owner under an image aura
+/// (`0x74d8a9`-`0x74d8b1` -> `0x72a000`), `go_templates` a gameobject owner's cache record
+/// (`0xF110`), the spell rows give the `SUMMON` effect's row, `SummonProperties.dbc` its title.
+/// The overhead name and the unit tooltip (`0x621610`) both read it. With no `net` the owner is
+/// not named, and the line reads `UNKNOWNOBJECT` as 12340 does for a name it lacks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn unit_owner_line<'s, 'n>(
+    unit: &'s ObjectStore,
+    held: impl Fn(u64) -> Option<&'s ObjectStore>,
+    held_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
+    spells: Option<&crate::ui_action::Spells>,
+    summons: Option<&crate::spell::SummonSlots>,
+    names: &'n NameCache,
+    go_templates: Option<&'n crate::go_templates::GameObjectTemplates>,
+    net: Option<&NetCommands>,
+) -> Option<(OwnerLine, OwnerName<'n>)> {
+    let line = owner_line(
+        &unit.0,
+        |g| held(g).map(|s| &s.0).filter(|f| f.is_unit()),
+        |spell| {
+            spells
+                .and_then(|s| s.catalog.get(spell))
+                .and_then(|d| d.summon_properties_row())
+        },
+        |row| summons.and_then(|s| s.0.title(row)),
+        || crate::creature_type::CreatureTypeSources::of_resources(names, spells).of(unit),
+    )?;
+    let who = match net {
+        Some(net) => OwnerName::resolve(
+            line.owner,
+            &held,
+            &held_auras,
+            |spell| {
+                spells
+                    .and_then(|s| s.catalog.get(spell))
+                    .map(|d| d.effect_apply_aura)
+            },
+            names,
+            go_templates,
+            net,
+        ),
+        None => OwnerName {
+            name: None,
+            realm: None,
+        },
+    };
+    Some((line, who))
+}
+
+/// The owner's name as the line reads it (`0x74d750`): a player's cached name and realm, joined
+/// `"%s-%s"` (`0x4fd220`), else a creature/pet owner (following an applied aura-279 image caster
+/// when in view, `0x74d8a9`-`0x74d8b1`), else a gameobject owner (`0xF110`) from the gameobject
+/// cache; `None` reads `UNKNOWNOBJECT`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OwnerName<'a> {
+    pub(crate) name: Option<&'a str>,
+    pub(crate) realm: Option<&'a str>,
+}
+
+impl<'a> OwnerName<'a> {
+    #[cfg(test)]
+    pub(crate) fn of(
+        owner: u64,
+        store: Option<&ObjectStore>,
+        names: &'a NameCache,
+        net: &NetCommands,
+    ) -> Self {
+        Self::resolve(
+            owner,
+            |g| (g == owner).then_some(store).flatten(),
+            |_| None,
+            |_| None,
+            names,
+            None,
+            net,
+        )
+    }
+
+    pub(crate) fn resolve<'s>(
+        owner: u64,
+        held: impl Fn(u64) -> Option<&'s ObjectStore>,
+        held_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
+        effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
+        names: &'a NameCache,
+        go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
+        net: &NetCommands,
+    ) -> Self {
+        if benilla_protocol::guid::is_gameobject(owner) {
+            let name = benilla_protocol::guid::entry(owner)
+                .and_then(|entry| go_templates?.name_by_entry(entry, net))
+                .filter(|s| !s.is_empty());
+            return Self { name, realm: None };
+        }
+        let player = benilla_protocol::guid::is_player(owner);
+        let name = if player {
+            names.resolve_unit(owner, held(owner).filter(|s| s.0.is_unit()), net)
+        } else {
+            resolve_unit_name(
+                owner,
+                true,
+                |g| held(g).filter(|s| s.0.is_unit()),
+                held_auras,
+                effect_auras,
+                names,
+                net,
+            )
+        };
+        Self {
+            name: name.filter(|s| !s.is_empty()),
+            realm: player.then(|| names.player_realm(owner)).flatten(),
+        }
+    }
+
+    /// The text, with `unknown` (`UNKNOWNOBJECT`) for no name.
+    pub(crate) fn text(self, unknown: impl FnOnce() -> String) -> String {
+        self.text_or_none().unwrap_or_else(unknown)
+    }
+
+    /// The text, `None` for no name.
+    pub(crate) fn text_or_none(self) -> Option<String> {
+        let name = self.name?;
+        Some(match self.realm {
+            Some(realm) => format!("{name}-{realm}"),
+            None => name.to_owned(),
+        })
+    }
+}
+
+/// `GetText("UNKNOWNOBJECT")`, else the name read's own literal (`0x74d90b`).
+fn unknown_object(global: NameGlobal) -> String {
+    global("UNKNOWNOBJECT").unwrap_or_else(|| "UKNOWNOBJECT".to_owned())
+}
+
+/// Whether a player's block takes the realm tag: its name record holds a realm (`0x72d7c4`) and it
+/// is not the active player (`0x72d7e5`).
+fn foreign_player(names: &NameCache, guid: u64, is_self: bool) -> bool {
+    !is_self && names.player_realm(guid).is_some()
+}
+
+/// `FOREIGN_SERVER_LABEL`, printed into the name build's 8-byte slot (`0x72d80b`), so at most
+/// seven bytes.
+fn foreign_server_label(global: NameGlobal) -> Option<String> {
+    let mut label = global("FOREIGN_SERVER_LABEL")?;
+    truncate_bytes(&mut label, 7);
+    Some(label)
+}
+
+/// Cut `text` to at most `max` bytes on a char boundary, as a fixed buffer's print leaves it.
+fn truncate_bytes(text: &mut String, max: usize) {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
+/// The a6 slot: the creature record's subname, for a unit with no pet number (`0x72d85d`); an
+/// empty one is no line (`0x72d852`).
+fn unit_subname<'a>(
+    names: &'a NameCache,
+    guid: u64,
+    store: Option<&ObjectStore>,
+) -> Option<&'a str> {
+    if store.is_some_and(|s| s.0.unit_pet_number() != 0) {
+        return None;
+    }
+    crate::ui_unit::record_entry(guid, store)
+        .and_then(|e| names.creature_subname(e))
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// The block's last two slots: the owner line as its own `"\n<%s>"` line (`0x72d8c7`), then the
+/// realm tag glued onto whatever line ends the block (the last `%s`, `0x72d91d`).
+fn push_tail(
+    lines: &mut Vec<String>,
+    owner: Option<(OwnerLine, OwnerName)>,
+    foreign: bool,
+    global: NameGlobal,
+) {
+    if let Some((line, who)) = owner {
+        let text = who.text(|| unknown_object(global));
+        // The name build prints the line into a 0x80 buffer (`0x72d8a2`), so 127 bytes.
+        if let Some(mut text) = benilla_ui::script::summon_title_line(line.title, &text, global) {
+            truncate_bytes(&mut text, 127);
+            lines.push(format!("<{text}>"));
+        }
+    }
+    if let Some(label) = foreign.then(|| foreign_server_label(global)).flatten() {
+        if let Some(last) = lines.last_mut() {
+            last.push_str(&label);
+        }
+    }
+}
+
+/// What the owner line and the realm tag were built from, compared in place on a steady frame.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+struct TailKey {
+    owner: Option<(OwnerLine, Option<String>, Option<String>)>,
+    /// Another realm's player (`0x72d7c4`-`0x72d7f0`).
+    foreign: bool,
+}
+
+impl TailKey {
+    fn matches(&self, owner: Option<(OwnerLine, OwnerName)>, foreign: bool) -> bool {
+        self.foreign == foreign
+            && match (&self.owner, owner) {
+                (None, None) => true,
+                (Some((line, name, realm)), Some((now, who))) => {
+                    *line == now && name.as_deref() == who.name && realm.as_deref() == who.realm
+                }
+                _ => false,
+            }
+    }
+
+    fn of(owner: Option<(OwnerLine, OwnerName)>, foreign: bool) -> Self {
+        Self {
+            owner: owner.map(|(line, who)| {
+                (
+                    line,
+                    who.name.map(str::to_owned),
+                    who.realm.map(str::to_owned),
+                )
+            }),
+            foreign,
+        }
+    }
+}
 
 /// The name gate's answer for a unit past its targetable, plate/bubble and own-unit legs.
 pub(crate) fn name_shown(cfg: NameConfig, s: &NameSubject) -> bool {
@@ -363,6 +639,7 @@ struct LiveName {
     name: String,
     bracketed: Option<String>,
     key: Option<TitleKey>,
+    tail: TailKey,
 }
 
 /// The name's world scale for a unit whose overhead anchor sits `d` world units above its feet.
@@ -411,8 +688,8 @@ pub(crate) struct Nameplates {
 }
 
 impl Nameplates {
-    /// Whether `unit` shows an overhead name (the reference's `unit+0xc7c` name object is live);
-    /// the questgiver marker's raised (anim 190) bob keys on it.
+    /// Whether `unit` shows an overhead name (the reference's `[unit+0xb0]` name object is live,
+    /// `0x7e5150`); the questgiver marker's raised (anim 190) bob keys on it (`0x715560`).
     pub(crate) fn shows(&self, unit: Entity) -> bool {
         self.live.contains_key(&unit)
     }
@@ -525,17 +802,20 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String]) -> Mesh {
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn drive_nameplates(
     mut commands: Commands,
-    units: Query<(
-        Entity,
-        &NetEntity,
-        &Guid,
-        &Transform,
-        Option<&ObjectStore>,
-        // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
-        (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
-        // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
-        Option<&InheritedVisibility>,
-    )>,
+    units: Query<
+        (
+            Entity,
+            &NetEntity,
+            &Guid,
+            &Transform,
+            Option<&ObjectStore>,
+            // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
+            (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
+            // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
+            Option<&InheritedVisibility>,
+        ),
+        crate::portrait::NotBooth,
+    >,
     self_store: Query<(&Guid, &ObjectStore), With<SelfPlayer>>,
     // The optimistic AFK mirror, the own player's `<AFK>` override.
     mirror: Res<crate::ui_chat::AfkMirror>,
@@ -564,6 +844,8 @@ pub(crate) fn drive_nameplates(
         Query<&crate::unit_auras::UnitAuras>,
         Option<Res<crate::ui_action::Spells>>,
         Local<ImageCasters>,
+        // `SummonProperties.dbc`, the owner line's titles.
+        Option<Res<crate::spell::SummonSlots>>,
     ),
     names: Res<NameCache>,
     // The guild cache, the a5 line's text; a miss sends `CMSG_GUILD_QUERY`.
@@ -571,7 +853,7 @@ pub(crate) fn drive_nameplates(
     net_commands: Res<NetCommands>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
-    camera: Query<&Transform, With<WorldCamera>>,
+    camera: Query<&Transform, (With<WorldCamera>, crate::portrait::NotBooth)>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut plates: ResMut<Nameplates>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -583,6 +865,10 @@ pub(crate) fn drive_nameplates(
         Query<&OverheadFallback>,
         Query<&GlobalTransform>,
         Query<(), With<crate::entities::mount::MountChild>>,
+        // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
+        crate::far_sight::Viewer,
+        // Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
+        Option<Res<crate::go_templates::GameObjectTemplates>>,
     ),
 ) {
     let (
@@ -601,6 +887,7 @@ pub(crate) fn drive_nameplates(
         auras,
         spells,
         mut image_cache,
+        summons,
     ) = gates;
     let (self_guid, own_store) = self_store
         .single()
@@ -795,14 +1082,36 @@ pub(crate) fn drive_nameplates(
         };
         // The one `"\n<%s>"` slot: a6 subtitle for an NPC, a5 guild for a player (CVar-gated).
         let bracketed = match line_net.kind {
-            EntityKind::Unit => crate::ui_unit::record_entry(line_guid, line_store)
-                .and_then(|e| names.creature_subname(e))
-                // An empty subname is no line (`0x72d852`).
-                .filter(|s| !s.trim().is_empty()),
+            EntityKind::Unit => unit_subname(&names, line_guid, line_store),
             EntityKind::Player if name_cfg.has(name_bit::PLAYER_GUILD) => line_store
                 .and_then(|s| crate::ui_guild::unit_guild_name(&s.0, &guilds, &net_commands)),
             _ => None,
         };
+        // A unit's owner line under the subname (`0x72d8af`), and another realm's player's tag at
+        // the block's end (`0x72d7f6`).
+        let held = |g: u64| {
+            index
+                .0
+                .get(&g)
+                .and_then(|&e| units.get(e).ok())
+                .and_then(|u| u.4)
+        };
+        let held_auras = |g: u64| index.0.get(&g).and_then(|&e| auras.get(e).ok());
+        let owner = match (line_net.kind, line_store) {
+            (EntityKind::Unit, Some(line_fields)) => unit_owner_line(
+                line_fields,
+                held,
+                held_auras,
+                spells.as_deref(),
+                summons.as_deref(),
+                &names,
+                anchor_q.6.as_deref(),
+                Some(&net_commands),
+            ),
+            _ => None,
+        };
+        let foreign =
+            line_net.kind == EntityKind::Player && foreign_player(&names, line_guid, line_self);
         // The highlight colour (`0x718ac0`), the ring's own: the combat flash first, while we
         // melee this unit, then the resolver. A unit whose fields have not streamed reads neutral.
         let color = if flash.unit == Some(entity) {
@@ -814,9 +1123,11 @@ pub(crate) fn drive_nameplates(
                     factions.as_deref(),
                     &reputations,
                     &group,
-                    own_store,
+                    anchor_q.5.colour_store(),
                     in_arena,
+                    anchor_q.5.player_store(),
                     |g| social.is_friend(g),
+                    held,
                 )
             }))
         };
@@ -831,7 +1142,8 @@ pub(crate) fn drive_nameplates(
                     && live.flags == flags
                     && live.key == key
                     && live.name == name
-                    && live.bracketed.as_deref() == bracketed => {}
+                    && live.bracketed.as_deref() == bracketed
+                    && live.tail.matches(owner, foreign) => {}
             stale => {
                 if let Some(live) = stale {
                     if let Ok(mut e) = commands.get_entity(live.plate) {
@@ -843,6 +1155,7 @@ pub(crate) fn drive_nameplates(
                 if let Some(bracketed) = bracketed {
                     lines.push(format!("<{bracketed}>"));
                 }
+                push_tail(&mut lines, owner, foreign, &global);
                 // The language pass over the whole block (`0x7e57ca`).
                 let block = lines.join("\n");
                 if let std::borrow::Cow::Owned(done) = benilla_ui::language::process(&block) {
@@ -885,6 +1198,7 @@ pub(crate) fn drive_nameplates(
                         name: name.to_owned(),
                         bracketed: bracketed.map(str::to_owned),
                         key,
+                        tail: TailKey::of(owner, foreign),
                     },
                 );
             }
@@ -905,6 +1219,19 @@ pub(crate) fn drive_nameplates(
     });
 }
 
+/// The names' seat in the paint's engine half, which the overhead marks follow.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct NameSeat;
+
+/// A billboard's pose write, proven off the views and lights whose `GlobalTransform` Bevy's frusta,
+/// cascades and light gizmos read in the same step.
+pub(crate) type NotViewOrLight = (
+    Without<bevy::camera::Projection>,
+    Without<PointLight>,
+    Without<SpotLight>,
+    Without<DirectionalLight>,
+);
+
 /// Seat every live plate from this frame's propagated pose, so a moving name does not trail;
 /// plates are roots, so writing `GlobalTransform` directly is exact.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -912,7 +1239,7 @@ fn place_nameplates(
     plates: Res<Nameplates>,
     camera: Query<&Transform, (With<WorldCamera>, Without<NamePlate>)>,
     units: Query<&Transform, (Without<NamePlate>, Without<WorldCamera>)>,
-    mut plate_tfs: Query<(&mut Transform, &mut GlobalTransform), With<NamePlate>>,
+    mut plate_tfs: Query<(&mut Transform, &mut GlobalTransform), (With<NamePlate>, NotViewOrLight)>,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,
@@ -1024,7 +1351,7 @@ impl Plugin for NameplatesPlugin {
         .add_systems(
             Update,
             drive_nameplates
-                .in_set(crate::game_loop::PaintStep::Render)
+                .in_set(crate::game_loop::RenderStep::UiRender)
                 .after(crate::vplates::VPlateSet)
                 .after(crate::chat_bubble::BubbleSet),
         )
@@ -1035,10 +1362,13 @@ impl Plugin for NameplatesPlugin {
         )
         .add_systems(
             PostUpdate,
-            // The render's nameplates (`0x4f8ea0`).
+            // The names' world text update (`0x7e6480` at `0x4fb036`), ahead of the world render
+            // (`0x4f8ea0` at `0x4fb03d`).
             place_nameplates
+                .in_set(NameSeat)
                 .in_set(crate::game_loop::PostPaint::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
+                .before(benilla_world::schedule::WorldWork::Render)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );
     }
@@ -1435,6 +1765,7 @@ mod tests {
                 name: "Bob".into(),
                 bracketed: None,
                 key: None,
+                tail: TailKey::default(),
             },
         );
         world.insert_resource(plates);
@@ -1491,6 +1822,7 @@ mod tests {
                 name: "Young Wolf".into(),
                 bracketed: None,
                 key: None,
+                tail: TailKey::default(),
             },
         );
         plates
@@ -1663,5 +1995,280 @@ mod tests {
             !name_shown(NameConfig::default(), &npc),
             "UnitNameNPC boots off"
         );
+    }
+
+    /// The owner line's stand-in strings, marked so the key reached shows.
+    fn owner_strings() -> HashMap<String, String> {
+        set_of(&[
+            ("UNITNAME_SUMMON_TITLE1", "[T1 %s]"),
+            ("UNITNAME_SUMMON_TITLE3", "[T3 %s]"),
+            ("UNITNAME_SUMMON_TITLE5", "[T5 %s]"),
+            ("UNKNOWNOBJECT", "[UNKNOWN]"),
+            ("FOREIGN_SERVER_LABEL", " (*)"),
+        ])
+    }
+
+    const OWNER: u64 = 0x0000_0000_0000_0042;
+    const TOTEM: u64 = 0xF130_0000_0FA0_0001;
+    /// A spell whose second effect is a `SUMMON` (28) through `SummonProperties` row 64.
+    const SUMMON_SPELL: u32 = 1000;
+    /// Call Pet: no `SUMMON` effect.
+    const CALL_PET: u32 = 883;
+
+    /// A unit descriptor: type unit, `CHARMEDBY`, `CREATEDBY` and `UNIT_CREATED_BY_SPELL`.
+    fn owned(charmed_by: u64, created_by: u64, spell: u32) -> benilla_protocol::ObjectFields {
+        use benilla_protocol::field::*;
+        benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_UNIT_CHARMEDBY, charmed_by as u32),
+            (FIELD_UNIT_CHARMEDBY + 1, (charmed_by >> 32) as u32),
+            (FIELD_UNIT_CREATEDBY, created_by as u32),
+            (FIELD_UNIT_CREATEDBY + 1, (created_by >> 32) as u32),
+            (FIELD_UNIT_CREATED_BY_SPELL, spell),
+        ])
+    }
+
+    /// `0x61e830` over one unit: row 64's title is `title` (`None` for a row the file lacks),
+    /// `held` the units in view, `ty` the creature type.
+    fn line_of(
+        fields: &benilla_protocol::ObjectFields,
+        held: &[(u64, &benilla_protocol::ObjectFields)],
+        title: Option<i32>,
+        ty: u32,
+    ) -> Option<OwnerLine> {
+        owner_line(
+            fields,
+            |g| held.iter().find(|(h, _)| *h == g).map(|(_, f)| *f),
+            |spell| (spell == SUMMON_SPELL).then_some(64),
+            |row| title.filter(|_| row == 64),
+            || ty,
+        )
+    }
+
+    /// A hunter pet's spell has no `SUMMON` effect, so a beast reads title 1 with its owner's name
+    /// (`0x61e94a`), the line under the name in its own brackets (`0x72d8c7`).
+    #[test]
+    fn a_hunter_pet_reads_the_beast_title_with_its_owners_name() {
+        let pet = owned(0, OWNER, CALL_PET);
+        let line = line_of(&pet, &[], None, 1).expect("a line");
+        assert_eq!(
+            line,
+            OwnerLine {
+                owner: OWNER,
+                title: 1
+            }
+        );
+        let strings = owner_strings();
+        let mut names = NameCache::default();
+        names.insert_player(OWNER, "Juozas".into(), None);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let who = OwnerName::of(OWNER, None, &names, &net);
+        let mut lines = vec!["Wolf".to_string()];
+        push_tail(&mut lines, Some((line, who)), false, &lookup(&strings));
+        assert_eq!(lines, ["Wolf", "<[T1 Juozas]>"]);
+    }
+
+    /// The row's title picks the string: `0` is no line, `-1` and a missing row pick by type, 1
+    /// for a beast and 3 otherwise (`0x61e939`-`0x61e962`).
+    #[test]
+    fn the_summon_row_title_picks_the_line() {
+        let totem = owned(0, OWNER, SUMMON_SPELL);
+        assert_eq!(line_of(&totem, &[], Some(0), 1), None, "title 0");
+        assert_eq!(line_of(&totem, &[], Some(5), 1).map(|l| l.title), Some(5));
+        for (title, ty, want) in [
+            (Some(-1), 1, 1),
+            (Some(-1), 11, 3),
+            (None, 1, 1),
+            (None, 7, 3),
+        ] {
+            assert_eq!(
+                line_of(&totem, &[], title, ty).map(|l| l.title),
+                Some(want),
+                "title {title:?}, type {ty}"
+            );
+        }
+        // No owner, no line, whatever the row.
+        assert_eq!(line_of(&owned(0, 0, SUMMON_SPELL), &[], Some(5), 1), None);
+    }
+
+    /// `CHARMEDBY` wins over `CREATEDBY`, and a held owner with its own charmer or creator hands
+    /// the line to it, one hop only (`0x61e8b7`); an owner out of view is named itself.
+    #[test]
+    fn the_owner_is_the_charmer_then_one_hop_up() {
+        const MIDDLE: u64 = 0xF130_0000_0FA1_0001;
+        let charmed = owned(OWNER, TOTEM, 0);
+        assert_eq!(line_of(&charmed, &[], None, 7).unwrap().owner, OWNER);
+        let unit = owned(0, TOTEM, 0);
+        assert_eq!(line_of(&unit, &[], None, 7).unwrap().owner, TOTEM);
+        let totem = owned(0, MIDDLE, 0);
+        let middle = owned(0, OWNER, 0);
+        let me = owned(0, 0, 0);
+        let held = [(TOTEM, &totem), (MIDDLE, &middle), (OWNER, &me)];
+        assert_eq!(line_of(&unit, &held, None, 7).unwrap().owner, MIDDLE);
+        let held = [(TOTEM, &middle)];
+        assert_eq!(line_of(&unit, &held, None, 7).unwrap().owner, OWNER);
+        // A held owner with neither field keeps the line.
+        let held = [(TOTEM, &me)];
+        assert_eq!(line_of(&unit, &held, None, 7).unwrap().owner, TOTEM);
+    }
+
+    /// The owner's name is a player's `name-realm` (`0x4fd220`) or `UNKNOWNOBJECT` on a miss
+    /// (`0x74d8f3`); a string the VM lacks prints no line.
+    #[test]
+    fn the_owner_name_carries_the_realm_and_falls_to_unknown() {
+        let strings = owner_strings();
+        let mut names = NameCache::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let line = OwnerLine {
+            owner: OWNER,
+            title: 3,
+        };
+        let block = |names: &NameCache, title: i32| {
+            let mut lines = vec!["Totem".to_string()];
+            let who = OwnerName::of(OWNER, None, names, &net);
+            push_tail(
+                &mut lines,
+                Some((OwnerLine { title, ..line }, who)),
+                false,
+                &lookup(&strings),
+            );
+            lines
+        };
+        assert_eq!(block(&names, 3), ["Totem", "<[T3 [UNKNOWN]]>"]);
+        names.insert_player(OWNER, "Juozas".into(), Some((1, 0, 1)));
+        names.set_player_realm(OWNER, "Far".into());
+        assert_eq!(block(&names, 3), ["Totem", "<[T3 Juozas-Far]>"]);
+        assert_eq!(block(&names, 9), ["Totem"], "no UNITNAME_SUMMON_TITLE9");
+        // The line fills a 0x80 buffer (`0x72d8a2`): 127 bytes, cut on a char boundary.
+        names.set_player_realm(OWNER, format!("x{}", "é".repeat(80)));
+        let long = block(&names, 3);
+        let text = long[1].trim_start_matches('<').trim_end_matches('>');
+        assert_eq!(text.len(), 126, "the 127th byte splits an 'é'");
+        assert!(text.starts_with("[T3 Juozas-xé"));
+    }
+
+    /// A unit with a pet number shows no subname (`0x72d85d`); one without shows its record's.
+    #[test]
+    fn a_pet_numbered_unit_shows_no_subname() {
+        use benilla_protocol::field::*;
+        const MOB: u64 = 0xF130_0000_4500_0001;
+        let mut names = NameCache::default();
+        names.insert_creature(
+            0x4500,
+            Some(crate::names::CreatureRecord {
+                name: "Mob".into(),
+                subname: Some("Alpha".into()),
+                ..Default::default()
+            }),
+        );
+        let plain = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_OBJECT_ENTRY, 0x4500),
+        ]));
+        assert_eq!(unit_subname(&names, MOB, Some(&plain)), Some("Alpha"));
+        let pet = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_OBJECT_ENTRY, 0x4500),
+            (FIELD_UNIT_PETNUMBER, 7),
+        ]));
+        assert_eq!(unit_subname(&names, MOB, Some(&pet)), None);
+    }
+
+    /// Another realm's player gets `FOREIGN_SERVER_LABEL` glued onto the block's last line, after
+    /// the guild (`0x72d91d`); our own realm's and the active player get none (`0x72d7e5`), and the
+    /// label is cut to its 8-byte slot (`0x72d808`).
+    #[test]
+    fn another_realms_player_carries_the_foreign_label() {
+        let strings = owner_strings();
+        let mut names = NameCache::default();
+        names.insert_player(OWNER, "Juozas".into(), Some((1, 0, 1)));
+        assert!(!foreign_player(&names, OWNER, false), "our realm");
+        names.set_player_realm(OWNER, "Far".into());
+        assert!(foreign_player(&names, OWNER, false));
+        assert!(!foreign_player(&names, OWNER, true), "the active player");
+        let mut lines = vec!["Juozas".to_string(), "<Guild>".to_string()];
+        push_tail(&mut lines, None, true, &lookup(&strings));
+        assert_eq!(lines, ["Juozas", "<Guild> (*)"]);
+        let mut lines = vec!["Juozas".to_string()];
+        push_tail(&mut lines, None, false, &lookup(&strings));
+        assert_eq!(lines, ["Juozas"]);
+        let long = set_of(&[("FOREIGN_SERVER_LABEL", " (realm)")]);
+        assert_eq!(
+            foreign_server_label(&lookup(&long)).as_deref(),
+            Some(" (realm")
+        );
+    }
+
+    /// The steady frame's compare sees an owner's name land and the realm tag move.
+    #[test]
+    fn the_tail_key_sees_the_owner_name_and_the_tag() {
+        let line = OwnerLine {
+            owner: OWNER,
+            title: 1,
+        };
+        let none = OwnerName {
+            name: None,
+            realm: None,
+        };
+        let named = OwnerName {
+            name: Some("Juozas"),
+            realm: None,
+        };
+        let key = TailKey::of(Some((line, none)), false);
+        assert!(key.matches(Some((line, none)), false));
+        assert!(!key.matches(Some((line, named)), false));
+        assert!(!key.matches(Some((line, none)), true));
+        assert!(!key.matches(None, false));
+        assert!(TailKey::default().matches(None, false));
+    }
+
+    /// `0x74d750`: a creature owner holding an applied aura-279 image effect is named as that
+    /// effect's caster (`0x74d8a9`-`0x74d8b1`), and a gameobject owner (`0xF110`) is named from
+    /// the gameobject cache.
+    #[test]
+    fn owner_name_follows_image_aura_and_resolves_gameobject_owner() {
+        use crate::unit_auras::UnitAuras;
+        use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE};
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut names = NameCache::default();
+        const CASTER: u64 = 0x0000_0000_0000_0042;
+        const CREATURE_OWNER: u64 = 0xF130_0001_0000_0007;
+        const GO_ENTRY: u32 = 180_001;
+        const GO_OWNER: u64 = ((benilla_protocol::guid::HIGH_GAMEOBJECT as u64) << 48)
+            | ((GO_ENTRY as u64) << 24)
+            | 9;
+        names.insert_player(CASTER, "Jaina".into(), None);
+        let owner_store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x09),
+            (FIELD_OBJECT_ENTRY, 1),
+        ]));
+        let auras = UnitAuras::of(CASTER, &[(0, 55342, 0x1)]);
+        let who = OwnerName::resolve(
+            CREATURE_OWNER,
+            |g| (g == CREATURE_OWNER).then_some(&owner_store),
+            |g| (g == CREATURE_OWNER).then_some(&auras),
+            |id| (id == 55342).then_some([AURA_INITIALIZE_IMAGES, 0, 0]),
+            &names,
+            None,
+            &net,
+        );
+        assert_eq!(who.name, Some("Jaina"));
+
+        let mut gos = crate::go_templates::GameObjectTemplates::default();
+        gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
+        let go_who = OwnerName::resolve(
+            GO_OWNER,
+            |_| None,
+            |_| None,
+            |_| None,
+            &names,
+            Some(&gos),
+            &net,
+        );
+        assert_eq!(go_who.name, Some("Ritual Brazier"));
     }
 }

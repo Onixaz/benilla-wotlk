@@ -273,6 +273,7 @@ mod tests {
         let model = WmoModel {
             wmo_id: 1,
             root_bbox: None,
+            convex_volume: Vec::new(),
             submeshes: Vec::new(),
             submesh_group: Vec::new(),
             portal_vertices,
@@ -362,6 +363,7 @@ mod tests {
         let model = WmoModel {
             wmo_id: 1,
             root_bbox: None,
+            convex_volume: Vec::new(),
             submeshes: Vec::new(),
             submesh_group: Vec::new(),
             portal_vertices: vec![

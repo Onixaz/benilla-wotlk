@@ -190,7 +190,7 @@ pub(crate) fn simulate_ribbons(
     time: Res<Time>,
     mut commands: Commands,
     // Owners only, disjoint from the trail query's `&mut GlobalTransform`.
-    transforms: Query<&GlobalTransform, Without<RibbonTrail>>,
+    transforms: Query<&GlobalTransform, crate::particles::NoEffect>,
     // The enable gate's clock for a `RibbonSeq::Host`.
     hosts: Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
     images: Res<Assets<Image>>,
@@ -210,8 +210,9 @@ pub(crate) fn simulate_ribbons(
             &mut Transform,
             &mut GlobalTransform,
         ),
-        // Keeps the camera's `&GlobalTransform` read disjoint from these writes.
-        Without<WorldCamera>,
+        // Keeps the camera's `&GlobalTransform` read disjoint from these writes, and the
+        // particles' emitters and draws, which the sim beside it writes.
+        crate::particles::EffectWrite,
     >,
 ) {
     *verdict = RibbonVerdict::default();
@@ -508,7 +509,7 @@ impl Plugin for RibbonPlugin {
         app.init_resource::<RibbonVerdict>().add_systems(
             PostUpdate,
             simulate_ribbons
-                .in_set(crate::billboard::BillboardPlace)
+                .in_set(crate::schedule::SceneStep::Effects)
                 .after(crate::billboard::billboard_joint_palette)
                 .after(crate::rig_anim::finalize_rig_worlds),
         );

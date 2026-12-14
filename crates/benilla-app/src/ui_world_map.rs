@@ -28,7 +28,7 @@ use benilla_ui::script::{
 
 use crate::net::{ObjectStore, SelfPlayer};
 use crate::player::Player;
-use crate::ui_script::UiDrain;
+
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_world::world_map::CurrentMap;
@@ -496,12 +496,13 @@ impl Plugin for WorldMapUiPlugin {
         app.add_systems(
             Update,
             (
-                feed_world_map.in_set(UiDrain),
+                feed_world_map.in_set(crate::game_loop::LayerDrain::Map),
                 // benilla's own dev affordance, with no 12340 counterpart: after the script tick,
                 // so the jump hit-tests this tick's frame rects; gated at run time.
                 dev_map_jump
                     .run_if(crate::run_mode::dev_affordances)
-                    .in_set(UiDrain),
+                    .in_set(crate::game_loop::LayerDrain::Map)
+                    .after(feed_world_map),
             ),
         );
     }

@@ -306,7 +306,7 @@ pub fn billboard_joint_palette(
     hosts: Query<&BillboardJointRig>,
     // A parked host (frozen off-frustum) is not re-faced but stays in the do-not-enter set.
     parked: Query<Has<crate::rig_anim::AnimParked>>,
-    mut joints: Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+    mut joints: Query<(&Transform, &mut GlobalTransform), crate::view::SceneObject>,
     children: Query<&Children>,
 ) {
     let Ok(cam_tf) = cam.single() else {
@@ -427,7 +427,7 @@ pub(crate) fn face_billboards(
             // This frame's draw verdict: the model `Visibility` authority runs in `Update`.
             Ref<Visibility>,
         ),
-        Without<WorldCamera>,
+        crate::view::SceneObject,
     >,
 ) {
     let Ok(cam_tf) = cam.single() else {
@@ -531,14 +531,40 @@ pub struct BillboardPlugin;
 impl Plugin for BillboardPlugin {
     fn build(&self, app: &mut App) {
         // The set holds the ordering, so the particle and ribbon sims other plugins add get it too.
+        use crate::schedule::{SceneStep, SkyDraw};
+        use bevy::camera::visibility::VisibilitySystems;
         app.configure_sets(
             PostUpdate,
-            BillboardPlace
-                // The objects' display at the camera (`0x4d4b30` at `0x4faa74`): the faced cards,
-                // the effects on the joints, the camera-anchored sky.
-                .in_set(crate::schedule::WorldWork::Update)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            (
+                BillboardPlace
+                    // The scene render's animate (`0x821a20` at `0x79ac13`): the faced cards, the
+                    // effects on the joints, the camera-anchored sky.
+                    .in_set(crate::schedule::WorldWork::Scene)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    // The view's frustum (`0x984240` at `0x79a8d4`) and the scene's cull
+                    // (`0x79a790` at `0x79aa56`) come first in the scene render.
+                    .after(VisibilitySystems::UpdateFrusta)
+                    .after(crate::exterior_cull::ExteriorCullSet)
+                    .before(VisibilitySystems::CheckVisibility),
+                (
+                    SceneStep::Pose,
+                    SceneStep::Effects,
+                    SceneStep::Sky,
+                    SceneStep::Draw,
+                )
+                    .chain()
+                    .in_set(BillboardPlace),
+                (
+                    SkyDraw::Stars,
+                    SkyDraw::Sun,
+                    SkyDraw::Moons,
+                    SkyDraw::Dome,
+                    SkyDraw::Clouds,
+                    SkyDraw::Skybox,
+                )
+                    .chain()
+                    .in_set(SceneStep::Sky),
+            ),
         )
         .add_systems(
             PostUpdate,
@@ -550,7 +576,7 @@ impl Plugin for BillboardPlugin {
                 face_billboards,
             )
                 .chain()
-                .in_set(BillboardPlace),
+                .in_set(SceneStep::Pose),
         );
     }
 }

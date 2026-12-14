@@ -127,10 +127,10 @@ pub(crate) fn float_combat_text(
     mut spawns: MessageReader<CombatTextSpawn>,
     mut texts: ResMut<WorldTexts>,
     time: Res<Time>,
-    transforms: Query<&Transform>,
+    transforms: Query<&Transform, crate::portrait::NotBooth>,
     // This frame's Transform, not last frame's propagated GlobalTransform, so the text does not
     // lag a moving camera; the world camera is a root entity, so `GlobalTransform::from` is exact.
-    camera: Query<(&Camera, &Transform), With<WorldCamera>>,
+    camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
     // The overhead anchor: the PlayerName attachment, else the bbox fallback.
@@ -430,8 +430,11 @@ impl Plugin for CombatTextPlugin {
             .add_message::<CombatTextSpawn>()
             .add_systems(
                 Update,
+                // The world text render (`0x7e5140` at `0x4fb042`), the lane's bottom band, ahead of
+                // the bubbles' band.
                 (melee_impact_text, float_combat_text)
                     .chain()
+                    .before(crate::chat_bubble::BubbleSet)
                     .in_set(UiQuadAppend),
             );
     }

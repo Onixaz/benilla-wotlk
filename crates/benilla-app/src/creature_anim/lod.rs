@@ -1,9 +1,11 @@
 //! The animation-LOD gate: a rig off the frustum, or in a room the portal PVS does not reach, parks
 //! its pose evaluation ([`AnimParked`]) while its clocks run on; every [`RigPose`] is covered,
-//! GameObject rigs included. The reference elects every scene object each frame: a pass-2 unit is
-//! neither drawn, animated nor event-ticked, except a `MORE_AUDIBLE` creature, re-linked for the
-//! tick. So a parked rig fires no event keys unless flagged, and wakes to the pose its absolute
-//! clock dictates (samples the world clock). Unlike the doodad gate
+//! GameObject rigs included. A rig within 33.3 yd of the camera never parks, as the reference sets
+//! its model animating (`0x793450`). A parked rig wakes to the pose its absolute clock dictates (samples
+//! the world clock). The park does not decide the keys: the reference fires a model's keys while
+//! its scene sets it animating, by the culls' sphere tests or within 33.3 yd of the camera
+//! (`0x793450`), so a unit's follow [`super::events`]' scene test and a GameObject's
+//! [`crate::scene_keys`]. Unlike the doodad gate
 //! ([`benilla_world::doodad_anim`]) this never stops the [`AnimationPlayer`], whose clock the
 //! driver and the event scan still use.
 //!
@@ -11,7 +13,6 @@
 //! are outside the PVS: a body pokes out of its room only through a portal. The PVS is built in
 //! `Update`, before this gate, so a reveal wakes the same frame; every lookup seam fails open.
 
-use bevy::app::AnimationSystems;
 use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -25,6 +26,7 @@ use benilla_world::view::WorldCamera;
 use benilla_world::wmo_portal::{room_pvs_visible, UnitWmoRoom, WmoPortalInstance};
 
 use benilla_world::rig_anim::{AnimParked, RigPose};
+use benilla_world::scene_list::{self, Placed, SceneBounds};
 
 use crate::portrait::StageRig;
 
@@ -38,14 +40,14 @@ const RADIUS_SCALE: f32 = 2.0;
 const RADIUS_PAD: f32 = 4.0;
 const FALLBACK_RADIUS: f32 = 6.0;
 
-/// Park or wake each rig by its padded frustum sphere and its room, before [`AnimationSystems`] so
+/// Park or wake each rig by its padded frustum sphere and its room, before [`bevy::app::AnimationSystems`] so
 /// a wake samples the same frame. The body we drive and its mount never park: the camera rides its
 /// attachment 17 and it animates faded out in first person. `WOW_NO_ANIM_LOD=1` never parks and
 /// `WOW_NO_ROOM_LOD=1` drops the room leg.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn gate_rig_animation(
     time: Res<Time>,
-    cam: Query<&Frustum, With<WorldCamera>>,
+    cam: Query<(&Frustum, Option<&GlobalTransform>), With<WorldCamera>>,
     rigs: Query<
         (
             Entity,
@@ -55,6 +57,7 @@ pub(super) fn gate_rig_animation(
             Has<Embodied>,
             Option<&MountBody>,
             Option<&UnitWmoRoom>,
+            Option<&SceneBounds>,
         ),
         // Every rig, driver or not: a GameObject rig's looping player is its whole animation.
         // Doodads and booth stages are left out: their own gates own their `AnimParked`, and two
@@ -83,13 +86,20 @@ pub(super) fn gate_rig_animation(
     // the PVS rejects, even under `WOW_NO_ROOM_LOD`.
     let cost_on = benilla_world::rig_palette::rig_cost_enabled();
     let (mut n_rigs, mut n_parked, mut room_out) = (0u32, 0u32, 0u32);
-    let Ok(frustum) = cam.single() else {
+    let Ok((frustum, eye)) = cam.single() else {
         return;
     };
+    let eye = eye.map(GlobalTransform::translation);
     let now = time.elapsed_secs();
-    for (entity, tf, radius, parked, is_self, mount, room) in &rigs {
-        let exempt =
-            disabled || is_self || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
+    for (entity, tf, radius, parked, is_self, mount, room, bounds) in &rigs {
+        // A model within 33.3 yd of the camera is set animating whatever the culls say
+        // (`0x793450`, `0x793510`), so its rig never parks.
+        let near =
+            eye.is_some_and(|eye| scene_list::within_reach(eye, Placed::of(bounds, tf).centre));
+        let exempt = disabled
+            || near
+            || is_self
+            || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
         let visible = exempt
             || !park_all && {
                 let scale = tf.to_scale_rotation_translation().0.max_element();
@@ -137,12 +147,10 @@ pub(super) fn gate_rig_animation(
 
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
-    // The objects' display (`0x4d4b30` at `0x4faa74`): which models animate this frame.
+    // The sorted models' update (`0x823f10` at `0x793551`): which models animate this frame.
     app.add_systems(
         PostUpdate,
-        gate_rig_animation
-            .in_set(crate::game_loop::PostPaint::WorldUpdate)
-            .before(AnimationSystems),
+        gate_rig_animation.in_set(benilla_world::schedule::SceneModels),
     );
 }
 
@@ -279,7 +287,25 @@ mod tests {
             .spawn((WorldCamera, Frustum::from_clip_from_world(&clip_from_world)));
     }
 
-    fn app() -> App {
+    /// [`spawn_camera`] placed in the world, so the key scan runs the scene's culls.
+    fn spawn_placed_camera(app: &mut App) {
+        let clip_from_world = Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0);
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Frustum::from_clip_from_world(&clip_from_world),
+            bevy::camera::Projection::Perspective(bevy::camera::PerspectiveProjection {
+                fov: 1.2,
+                aspect_ratio: 1.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
+        ));
+    }
+
+    /// The gate and the pose evaluation, with no key scan.
+    fn bare_app() -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -287,13 +313,33 @@ mod tests {
             bevy::animation::AnimationPlugin,
         ));
         app.init_asset::<WmoModel>();
+        app.init_resource::<benilla_world::view::ViewDistance>();
         app.add_message::<AnimSoundEvent>();
-        // Empty: every parked rig reads unflagged.
-        app.init_resource::<crate::names::NameCache>();
         // The live order: the gate, the pose evaluation, then the event scan.
-        app.add_systems(PostUpdate, gate_rig_animation.before(AnimationSystems));
+        app.add_systems(
+            PostUpdate,
+            gate_rig_animation.before(bevy::app::AnimationSystems),
+        );
         benilla_world::rig_anim::plugin(&mut app);
-        app.add_systems(PostUpdate, fire_anim_events.after(AnimationSystems));
+        app
+    }
+
+    fn app() -> App {
+        let mut app = bare_app();
+        app.add_systems(
+            PostUpdate,
+            fire_anim_events.after(bevy::app::AnimationSystems),
+        );
+        app
+    }
+
+    /// [`app`] with the scene walk's key scan (`crate::scene_keys`) in place of the harness's.
+    fn scene_app() -> App {
+        let mut app = bare_app();
+        app.add_systems(
+            PostUpdate,
+            crate::scene_keys::fire_scene_anim_keys.after(bevy::app::AnimationSystems),
+        );
         app
     }
 
@@ -397,15 +443,51 @@ mod tests {
         );
     }
 
-    /// A parked creature whose template carries `MORE_AUDIBLE` (`0x20`) keeps firing: the
-    /// reference's pass-2 re-link.
+    /// Behind the camera, a unit within 33.3 yd stays live and keeps firing its keys, as the
+    /// sorted-models pass sets it animating (`0x793510`, `0x793551`); one farther off parks and
+    /// falls silent.
     #[test]
-    fn a_more_audible_parked_rig_keeps_firing() {
+    fn a_unit_within_a_third_of_a_hundred_yards_behind_the_camera_keeps_firing() {
         let mut app = app();
-        spawn_camera(&mut app);
+        spawn_placed_camera(&mut app);
+        let (near, _) = spawn_rig(&mut app, Vec3::Z * 20.0);
+        let (far, _) = spawn_rig(&mut app, Vec3::Z * 50.0);
+        app.update();
+        advance(&mut app, PARK_AFTER_SECS + 0.2, 4);
+        assert!(
+            !app.world().entity(near).contains::<AnimParked>(),
+            "20 yd behind ⇒ live"
+        );
+        assert!(
+            app.world().entity(far).contains::<AnimParked>(),
+            "50 yd behind ⇒ parked"
+        );
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let (mut fired_near, mut fired_far) = (0usize, 0usize);
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_secs_f32(DUR * 0.3));
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            for ev in cursor.read(messages).filter(|ev| &ev.ident == b"$TST") {
+                fired_near += usize::from(ev.entity == near);
+                fired_far += usize::from(ev.entity == far);
+            }
+        }
+        assert!(fired_near > 0, "20 yd behind: set animating, its keys fire");
+        assert_eq!(fired_far, 0, "50 yd behind: nothing sets it");
+    }
+
+    /// A creature whose template carries `MORE_AUDIBLE` (`0x20`) fires no key while nothing sets it
+    /// animating: only the culls and the sorted-models pass set a map object's model animating
+    /// (`0x823f10`'s callers), and the flag's one reader picks a sound group (`0x746b30`).
+    #[test]
+    fn a_more_audible_unit_outside_the_animate_list_fires_nothing() {
+        let mut app = scene_app();
+        spawn_placed_camera(&mut app);
         let (behind, _) = spawn_rig(&mut app, Vec3::Z * 50.0);
-        // The gate keys on `OBJECT_FIELD_ENTRY` (field 3), as the reference keys its
-        // creature-query record, not on the guid's entry.
         const ENTRY: u32 = 69;
         app.world_mut()
             .entity_mut(behind)
@@ -415,30 +497,17 @@ mod tests {
                     ENTRY,
                 )]),
             ));
-        app.world_mut()
-            .resource_mut::<crate::names::NameCache>()
-            .insert_creature(
-                ENTRY,
-                Some(crate::names::CreatureRecord {
-                    cursor_name: None,
-                    name: "Growler".into(),
-                    subname: None,
-                    creature_type: 1,
-                    pet_family: 0,
-                    rank: 0,
-                    type_flags: crate::names::type_flags::MORE_AUDIBLE,
-                    civilian: false,
-                    racial_leader: false,
-                    display_id: 0,
-                    ..Default::default()
-                }),
-            );
-        app.update();
-        advance(&mut app, PARK_AFTER_SECS + 0.2, 4);
-        assert!(
-            app.world().entity(behind).contains::<AnimParked>(),
-            "flagged or not, the POSE still parks — the flag is tick-only"
+        let mut names = crate::names::NameCache::default();
+        names.insert_creature(
+            ENTRY,
+            Some(crate::names::CreatureRecord {
+                name: "Growler".into(),
+                creature_type: 1,
+                type_flags: crate::names::type_flags::MORE_AUDIBLE,
+                ..Default::default()
+            }),
         );
+        app.insert_resource(names);
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
@@ -453,9 +522,113 @@ mod tests {
                 .filter(|ev| ev.entity == behind && &ev.ident == b"$TST")
                 .count();
         }
-        assert!(
-            fired > 0,
-            "MORE_AUDIBLE keeps the off-screen event track scanned"
+        assert_eq!(
+            fired, 0,
+            "50 yd behind the camera, flagged: nothing sets it"
+        );
+    }
+
+    /// The room walk's views for the doorway test, written by a system that stands for the frame's
+    /// room walk: `views[frame]` is the one view carried into group 0 on that update.
+    #[derive(Resource)]
+    struct DoorwayViews {
+        frame: usize,
+        views: Vec<Frustum>,
+    }
+
+    fn walk_rooms(mut doorway: ResMut<DoorwayViews>, mut rooms: Query<&mut WmoPortalInstance>) {
+        let at = doorway.frame.min(doorway.views.len() - 1);
+        let view = doorway.views[at];
+        for mut room in &mut rooms {
+            room.views = vec![(0, view)];
+        }
+        doorway.frame += 1;
+    }
+
+    /// A unit in a room is set animating on the frame the room walk's view first holds it (the
+    /// room walk's cull `0x793270` at `0x79a30b`, ahead of the time advance at `0x79ac08`), so its
+    /// key fires on the next frame it crosses one; a walk ahead of the frame's room walk would
+    /// arm it a frame late and miss that key.
+    #[test]
+    fn a_unit_is_set_animating_on_the_frame_a_doorways_view_first_holds_it() {
+        let mut app = scene_app();
+        spawn_placed_camera(&mut app);
+        // 50 yd ahead: past the sorted-models pass's 33.3 yd, so only the room walk sets it.
+        let (unit, _) = spawn_rig(&mut app, -Vec3::Z * 50.0);
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(WmoModel {
+                wmo_id: 1,
+                // An interior group (no `0x8`): the room walk sets what it holds.
+                group_nav: vec![nav(0, 0)],
+                ..Default::default()
+            });
+        let room = app
+            .world_mut()
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(UnitWmoRoom::claimed(WmoRoom {
+                instance: room,
+                group: 0,
+            }));
+        // The doorway's view turned away from the unit, then the camera's own.
+        let lens = Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0);
+        let away =
+            Frustum::from_clip_from_world(&(lens * Mat4::look_to_rh(Vec3::ZERO, Vec3::X, Vec3::Y)));
+        let holds = Frustum::from_clip_from_world(&lens);
+        app.insert_resource(DoorwayViews {
+            frame: 0,
+            views: vec![away, holds],
+        });
+        app.add_systems(
+            PostUpdate,
+            walk_rooms.before(crate::scene_keys::fire_scene_anim_keys),
+        );
+        // The clip held still, its seek set by hand: the key sits at half the loop.
+        let node = app
+            .world()
+            .entity(unit)
+            .get::<ModelAnimations>()
+            .unwrap()
+            .clips[0]
+            .node;
+        let seek = |app: &mut App, t: f32| {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(unit).unwrap();
+            player.animation_mut(node).unwrap().pause().seek_to(t);
+        };
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let mut fired = Vec::new();
+        // Frame 0 the view is away; frame 1 it first holds the unit; frame 2 crosses the key.
+        for (frame, t) in [DUR * 0.1, DUR * 0.25, DUR * 0.75].into_iter().enumerate() {
+            seek(&mut app, t);
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            if cursor
+                .read(messages)
+                .any(|ev| ev.entity == unit && &ev.ident == b"$TST")
+            {
+                fired.push(frame);
+            }
+        }
+        assert_eq!(
+            fired,
+            [2],
+            "armed on the doorway's frame, its key fires the next"
         );
     }
 
@@ -525,6 +698,7 @@ mod tests {
                 visible: vec![false, false],
                 interior_fog: vec![false, false],
                 liquid_visited: vec![false, false],
+                views: Vec::new(),
                 flooded: vec![None, None],
             })
             .id();

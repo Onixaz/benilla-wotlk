@@ -221,7 +221,18 @@ pub(crate) struct LiquidSurface;
 /// `WOW_NO_LIQUID`: hide every liquid surface and only the surface, since the swim grid, foam and
 /// sound ride sibling components. An override run after both per-frame `Visibility` owners (the
 /// exterior cull for ADT surfaces, `apply_model_visibility` for WMO pools), so it wins the frame.
-pub(super) fn hide_liquid_surfaces(mut surfaces: Query<&mut Visibility, With<LiquidSurface>>) {
+#[allow(clippy::type_complexity)]
+pub(super) fn hide_liquid_surfaces(
+    // A surface is never a card or a particle draw, whose `Visibility` the scene's animate touches.
+    mut surfaces: Query<
+        &mut Visibility,
+        (
+            With<LiquidSurface>,
+            Without<crate::billboard::BillboardCard>,
+            Without<crate::particles::ChildDraw>,
+        ),
+    >,
+) {
     for mut vis in &mut surfaces {
         if *vis != Visibility::Hidden {
             *vis = Visibility::Hidden;

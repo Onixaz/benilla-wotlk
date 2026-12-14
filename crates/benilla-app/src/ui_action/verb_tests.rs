@@ -815,9 +815,18 @@ fn bar_app() -> App {
             ..Default::default()
         },
     )]);
-    app.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+    let mut icons = crate::entities::ItemDisplays::icons_for_tests(
         benilla_formats::ItemDisplayCatalog::from_displays(displays),
-    ));
+    );
+    // The bar reads an item's art off its Item.dbc row (`0x5a97f0`).
+    icons.item_dbc.insert(
+        FOOD_ITEM,
+        benilla_formats::ItemDbcRow {
+            display,
+            ..Default::default()
+        },
+    );
+    app.insert_resource(icons);
     let reagent = SpellDisplay {
         reagents: [
             (FOOD_ITEM, 2),

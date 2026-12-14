@@ -131,7 +131,8 @@ pub(crate) fn update_ground_fx_decals(
     time: Res<Time>,
     cam: Query<Entity, With<WorldCamera>>,
     surfaces: Query<&Collider, With<GroundDecalSurface>>,
-    joints: Query<&GlobalTransform, Without<GroundFxDecal>>,
+    // The anchors, never an emitter, a draw or a strip the effect sims beside it write.
+    joints: Query<&GlobalTransform, (Without<GroundFxDecal>, crate::particles::NoEffect)>,
     mut quads: ResMut<EffectQuads>,
     mut decals: Query<(
         Entity,
@@ -222,7 +223,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         bevy::app::PostUpdate,
         update_ground_fx_decals
-            .in_set(crate::billboard::BillboardPlace)
+            .in_set(crate::schedule::SceneStep::Effects)
             .after(crate::particles::buffer::begin_effect_frame),
     );
 }

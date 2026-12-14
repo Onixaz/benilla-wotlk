@@ -277,8 +277,8 @@ mod tests {
             )
             .unwrap());
         assert!(
-            s.take_item_stat_asks().contains(&9999),
-            "an uncached product asks, so the next click finds it"
+            s.take_item_stat_asks().is_empty(),
+            "both reads pass no callback (`0x517530`): a miss asks nothing"
         );
     }
 }

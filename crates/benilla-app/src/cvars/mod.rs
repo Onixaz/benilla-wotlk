@@ -694,7 +694,7 @@ impl Plugin for CvarPlugin {
                 Update,
                 (fire_cvar_changes.in_set(CvarSync), follow_filter_policy)
                     .chain()
-                    .in_set(crate::ui_script::UiDrain),
+                    .in_set(crate::game_loop::LayerDrain::Cvars),
             )
             // Enter World's save (`0x4d9ed8`), in `Last`, after every `Update` writer of the
             // registry.

@@ -159,7 +159,7 @@ pub(super) struct BoothBillboardSpec {
 /// A spawned booth billboard card, faced to its own booth's camera every frame by
 /// [`face_booth_billboards`].
 #[derive(Component)]
-pub(super) struct BoothBillboard {
+pub(crate) struct BoothBillboard {
     kind: BillboardKind,
 }
 

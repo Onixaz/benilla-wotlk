@@ -664,7 +664,12 @@ pub(super) fn plugin(app: &mut App) {
         Startup,
         (load_weapon_impacts, load_weapon_swings).after(AssetSet::Open),
     )
-    .add_systems(Update, combat_sounds.in_set(WorldStage::Present));
+    .add_systems(
+        Update,
+        combat_sounds
+            .in_set(super::SoundPlays)
+            .in_set(WorldStage::Present),
+    );
 }
 
 #[cfg(test)]

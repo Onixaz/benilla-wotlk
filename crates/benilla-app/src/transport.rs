@@ -31,10 +31,13 @@ use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
 use crate::net::{Guid, ObjectStore};
+
+mod car_sequence;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_world::ride_frame::RideFrame;
 use benilla_world::vis_chain::VisChainOnly;
 use benilla_world::world_map::CurrentMap;
+pub(crate) use car_sequence::CarSequence;
 
 pub(crate) struct TransportPlugin;
 
@@ -57,10 +60,12 @@ impl Plugin for TransportPlugin {
                 // collider's box current.
                 (
                     arm_transports,
+                    stamp_transport_hulls,
                     follow_lift_states,
                     reseek_ridden_transport_at_worldport,
                     tick_transports,
                     drive_ship_props,
+                    car_sequence::drive_car_sequences,
                     watch_ridden_transport_map,
                     refit_changed_collider_aabbs::<With<Transport>>,
                     compose_riders,
@@ -123,6 +128,65 @@ pub(crate) struct Transport {
     drive: Drive,
     /// Last frame's `moving`, for the dock and depart log lines.
     was_moving: bool,
+}
+
+/// A transport's hull volume, the root WMO's `MCVP` planes in WoW model axes, stamped once its
+/// visual lands: while a passenger's deck-local position is inside it, leaving the deck (a fall, a
+/// take-off, a swim) keeps them aboard (`0x6ec7b0` refuses the clear through `0x74b5e0`).
+/// `planes: None` is a transport whose hull is not read (an M2 car), which keeps the old rule.
+#[derive(Component, Clone, Debug)]
+#[component(storage = "SparseSet")]
+pub(crate) struct TransportHull {
+    planes: Option<Arc<[[f32; 4]]>>,
+}
+
+impl TransportHull {
+    /// A hull of these planes, or an unread one (`None`), for the ride tests.
+    #[cfg(test)]
+    pub(crate) fn of(planes: Option<Vec<[f32; 4]>>) -> Self {
+        Self {
+            planes: planes.map(Arc::from),
+        }
+    }
+
+    /// Whether a deck-local point (WoW model axes) is inside the hull: outside when any plane
+    /// gives `n·p + d > 0`, and a WMO with no planes holds everything, as `0x7aea10` reads.
+    /// `None` when the hull is unknown.
+    pub(crate) fn contains(&self, p: [f32; 3]) -> Option<bool> {
+        let planes = self.planes.as_ref()?;
+        Some(
+            planes
+                .iter()
+                .all(|n| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3] <= 0.0),
+        )
+    }
+}
+
+/// Stamp [`TransportHull`] on each armed transport whose visual has landed.
+#[allow(clippy::type_complexity)] // one visit-once filter
+fn stamp_transport_hulls(
+    mut commands: Commands,
+    gameobjects: Option<Res<crate::entities::GameObjects>>,
+    wmos: Res<Assets<benilla_assets::WmoModel>>,
+    pending: Query<
+        (Entity, &crate::net::NetEntity),
+        (
+            With<Transport>,
+            With<crate::entities::VisualAttached>,
+            Without<TransportHull>,
+        ),
+    >,
+) {
+    let Some(gameobjects) = gameobjects else {
+        return;
+    };
+    for (entity, net) in &pending {
+        let planes = net
+            .display_id
+            .and_then(|d| gameobjects.wmo(d, &wmos))
+            .map(|w| Arc::from(w.convex_volume.as_slice()));
+        commands.entity(entity).insert(TransportHull { planes });
+    }
 }
 
 /// The two cycle evaluators; consumers key on [`Transport`], never on the drive.
@@ -284,12 +348,21 @@ impl Transport {
 
     /// The ship state a boat hands its props this frame (`0x7134a0`), `None` for a lift or a boat
     /// on another map's leg, where the reference returns before setting it.
-    fn ship_sequence(&self, anchor: &TransportAnchor, here: u32) -> Option<u16> {
+    pub(crate) fn ship_sequence(&self, anchor: &TransportAnchor, here: u32) -> Option<u16> {
         let Drive::Taxi(t, _) = &self.drive else {
             return None;
         };
         let sample = t.sample(self.cycle_ms(anchor));
         (sample.map == here).then_some(sample.sequence)
+    }
+
+    /// The sequence a type-11 car's model plays at the cycle's span (`0x70daa0`), `None` for a
+    /// boat or a path of one keyframe.
+    pub(crate) fn car_sequence(&self, anchor: &TransportAnchor) -> Option<u16> {
+        let Drive::Lift(lift) = &self.drive else {
+            return None;
+        };
+        benilla_formats::elevator_sequence(&lift.frames, self.cycle_ms(anchor))
     }
 
     /// The reference's ship-path leg the cycle is on, for a type 15 (`0x7f82b0`); a lift has none.
@@ -1404,10 +1477,12 @@ mod tests {
             ElevatorKeyframe {
                 time_ms: 0,
                 pos: [0.0; 3],
+                sequence: 0,
             },
             ElevatorKeyframe {
                 time_ms: 1000,
                 pos: [0.0, -100.0, 0.0],
+                sequence: 0,
             },
         ]);
         lift.parent = half_turn;
@@ -1456,10 +1531,12 @@ mod tests {
                 ElevatorKeyframe {
                     time_ms: 0,
                     pos: [0.0; 3],
+                    sequence: 0,
                 },
                 ElevatorKeyframe {
                     time_ms: 1000,
                     pos: [0.0; 3],
+                    sequence: 0,
                 },
             ]),
             rotations: Arc::new(Vec::new()),
@@ -1479,6 +1556,7 @@ mod tests {
         let frame = |time_ms, z| ElevatorKeyframe {
             time_ms,
             pos: [0.0, 0.0, z],
+            sequence: 0,
         };
         Lift {
             frames: Arc::new(vec![frame(0, 0.0), frame(20_000, 20.0), frame(40_000, 0.0)]),

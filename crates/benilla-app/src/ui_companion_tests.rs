@@ -105,6 +105,7 @@ fn init(pending: Option<u32>) -> (CompanionLists, Vec<&'static str>) {
         catalog: &catalog,
         summons: &summons,
         names: &names,
+        name_waits: None,
         commands: &commands,
         ui: &mut ui,
     };
@@ -147,6 +148,7 @@ fn a_pending_record_holds_the_sort_until_its_answer() {
         catalog: &catalog,
         summons: &summons,
         names: &names,
+        name_waits: None,
         commands: &commands,
         ui: &mut ui,
     };
@@ -170,6 +172,7 @@ fn a_live_learn_and_unlearn_fire_from_their_handlers() {
         catalog: &catalog,
         summons: &summons,
         names: &names,
+        name_waits: None,
         commands: &commands,
         ui: &mut ui,
     };

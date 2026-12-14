@@ -3,7 +3,7 @@
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-use crate::game_loop::PaintStep;
+use crate::game_loop::RenderStep;
 use crate::portrait::PetDollBooth;
 use crate::ui_pet::PetUnit;
 
@@ -15,7 +15,7 @@ impl Plugin for UiPetDollPlugin {
         app.add_systems(
             Update,
             sync_pet_booth
-                .in_set(PaintStep::Render)
+                .in_set(RenderStep::UiRender)
                 .run_if(crate::ui_script::ingame_ui_up),
         );
     }

@@ -38,6 +38,8 @@ pub use characters::{
 mod camera_shakes;
 mod cinematics;
 mod creatures;
+mod screen_effect;
+pub use screen_effect::{load_screen_effects, ScreenEffectCatalog, ScreenEffectEntry};
 mod dbc;
 mod dbc_layout;
 mod dbc_tables;
@@ -155,7 +157,8 @@ mod creature_movement_info;
 mod object_effects;
 pub use creature_movement_info::{load_creature_movement_info, CreatureMovementInfo};
 pub use object_effects::{
-    load_object_effects, EffectGroup, ObjectEffect, ObjectEffectCatalog, EFFECT_SOUND,
+    load_object_effects, EffectGroup, EffectModifier, ObjectEffect, ObjectEffectCatalog,
+    EFFECT_SOUND,
 };
 mod currency;
 pub use bank_bag_slot_prices::{load_bank_bag_slot_prices, BankBagSlotPrices};
@@ -362,18 +365,18 @@ pub use models::{
     skin_point, sky_band_time, sync_sky_anim, uv_transform, wmo_group_doodad_refs,
     wmo_group_fixed_colors, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
     wmo_group_light_refs, wmo_group_liquid_mesh, wmo_group_raw_colors, wmo_group_submeshes,
-    wmo_root_bbox, wmo_root_id, AlphaAnim, AlphaMap, AlphaSeq, AnimEvent, AnimFiles, ArtExtent,
-    BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys, BoneMatrix, BoneScaleAnim,
-    CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader, Coverage, CoverageReader,
-    EmitterBoneLink, EventMarker, FogPolicy, FootprintTris, GlobalSeqBone, GlobalSeqChannel,
-    GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds, M2CameraTracks, M2Light, M2Model,
-    M2PaneCamera, M2PortraitCamera, ModelAnimation, ModelBlend, ParentArm, ParentBasis,
-    PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops, ShippedGlueScene, Skeleton,
-    SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim, UvRotAnim, WmoBatchClass,
-    WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupHeader, WmoGroupInfo, WmoLight, WmoLightLaw,
-    WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals, WmoRoot, ALPHA_KEY_REF,
-    DEGENERATE_RING_FOOTPRINT, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
-    SHIPPED_GLUE_SCENES, VERSION_264,
+    wmo_root_bbox, wmo_root_convex_volume, wmo_root_id, AlphaAnim, AlphaMap, AlphaSeq, AnimEvent,
+    AnimFiles, ArtExtent, BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys,
+    BoneMatrix, BoneScaleAnim, CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader,
+    Coverage, CoverageReader, EmitterBoneLink, EventMarker, FogPolicy, FootprintTris,
+    GlobalSeqBone, GlobalSeqChannel, GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds,
+    M2CameraTracks, M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation, ModelBlend,
+    ParentArm, ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops,
+    ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim,
+    UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupHeader, WmoGroupInfo,
+    WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals, WmoRoot,
+    ALPHA_KEY_REF, DEGENERATE_RING_FOOTPRINT, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID,
+    OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES, VERSION_264,
 };
 mod terrain;
 pub use terrain::{
@@ -464,7 +467,7 @@ pub use transports::{
 // Type-11 elevator and tram keyframe paths and orientation keys.
 mod elevators;
 pub use elevators::{
-    elevator_period_ms, elevator_rotation, elevator_sample, load_elevator_paths,
+    elevator_period_ms, elevator_rotation, elevator_sample, elevator_sequence, load_elevator_paths,
     load_rotation_paths, ElevatorKeyframe, ElevatorPaths, LiftStops, RotationKey, RotationPaths,
 };
 

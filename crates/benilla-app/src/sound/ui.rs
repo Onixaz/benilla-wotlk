@@ -243,7 +243,10 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_item_sounds.after(AssetSet::Open))
         .add_systems(
             Update,
-            play_loot_pickup_sounds.in_set(crate::ui_script::UiDrain),
+            // After the drain that writes them, the takes' sounds the same frame (`0x58907f`).
+            play_loot_pickup_sounds
+                .in_set(crate::game_loop::LayerDrain::Idle)
+                .after(crate::ui_loot::drain_loot),
         );
 }
 

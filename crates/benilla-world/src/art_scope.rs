@@ -222,9 +222,11 @@ impl Plugin for ArtScopePlugin {
             .add_systems(Startup, configure_art_scope)
             .add_systems(
                 Update,
-                // Art streaming, no 12340 counterpart: the art the world's update (`0x7831a0`)
-                // reads.
-                track_art_scope.in_set(crate::schedule::WorldWork::Update),
+                // Art streaming, no 12340 counterpart: the scope follows the focus the stream
+                // publishes, ahead of every cache it sweeps and of the stream's own chain.
+                track_art_scope
+                    .in_set(crate::schedule::WorldStage::Stream)
+                    .before(crate::terrain_stream::finish_colliders),
             );
     }
 }

@@ -109,6 +109,15 @@ fn free_seat_mask(seat_ids: &[u32], riders: impl Iterator<Item = u8>) -> u8 {
 }
 
 impl VehicleTables {
+    /// Tables holding `catalog` alone, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn of_catalog(catalog: VehicleCatalog) -> Self {
+        Self {
+            catalog: Arc::new(catalog),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn vehicle(&self, id: u32) -> Option<&VehicleRec> {
         self.catalog.vehicle(id)
     }
@@ -172,17 +181,18 @@ impl Plugin for VehiclePlugin {
                         .after(benilla_world::schedule::WorldStage::Net),
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
-                    passenger::advance_transits.in_set(crate::game_loop::WorldStep::Passengers),
+                    // Behind the far sight's leg (`0x4fa76c`).
+                    passenger::advance_transits
+                        .in_set(crate::game_loop::WorldStep::Passengers)
+                        .after(crate::far_sight::world_update_leg),
                     // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
                     // here in the unit feed: #1685).
                     drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
-                    // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's,
-                    // after the objects' display (`0x4faa74`) whose release keys it reads, and
-                    // ahead of the UI render (`0x495410`).
-                    shot::send_trajectory_casts
-                        .in_set(crate::game_loop::WorldStep::Tail)
-                        .after(crate::creature_anim::route_swing_impacts),
+                    // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's: it
+                    // reads the release keys the last frame's render fired (`0x81c9c0` at
+                    // `0x79ac08`), ahead of this frame's.
+                    shot::send_trajectory_casts.in_set(crate::game_loop::WorldStep::Tail),
                     // After the frame's sends, which name the spell it draws, and its pose.
                     targeting::update_trajectory_targeting
                         .in_set(crate::game_loop::WorldStep::Tail)
@@ -204,7 +214,10 @@ impl Plugin for VehiclePlugin {
                     )
                         .chain()
                         .in_set(crate::entities::EntityVisualsSet)
-                        .after(crate::entities::MountReseatSet),
+                        .after(crate::entities::MountReseatSet)
+                        // On the rig the frame's display swap rebuilt, which 12340 swapped in the
+                        // poll, ahead of its passengers' walk (`0x74b130` at `0x4fa7ae`).
+                        .after(crate::entities::DisplaySwapSet),
                 ),
             )
             // The aim preview's strip and decal, after the frame's stream clear.

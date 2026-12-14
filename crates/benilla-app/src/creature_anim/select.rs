@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use crate::net::{RemoteMotion, Spline};
 
 /// Walk speed (yd/s) for a unit whose movement block has none; Run starts above 2×.
-pub(super) const DEFAULT_WALK_SPEED: f32 = 2.5;
+pub(crate) const DEFAULT_WALK_SPEED: f32 = 2.5;
 
 /// At or above this speed (yd/s) a unit plays Sprint (143) over Run.
 const FAST_RUN_SPEED: f32 = 11.0;

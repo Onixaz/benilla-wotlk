@@ -12,8 +12,8 @@
 //!   `marker+0xfc = marker+0xbc × parentAttachMatrix`, so `1/L` cancels the whole attach basis,
 //!   model scale included. [`bake_seat_scale`] has the reference's race.
 //! - Animation: the marker's own looping bob, anim 0 at the attach point (WoW z 0 to −0.089), anim
-//!   190 raised (+0.517 to +0.427) while the unit has a live overhead name (`unit+0xc7c`), clear of
-//!   the text.
+//!   190 raised (+0.517 to +0.427) while the unit has a live overhead name (`[unit+0xb0]`,
+//!   `0x7e5150`) or holds a nameplate (`[unit+0xc38] != 0`, `0x715560`), clear of the text.
 //!
 //! Every marker M2 is one bone with a three-key translation bob. A seat entity under the unit's
 //! overhead joint carries the `1/L`. The `!` models (a plain bone) animate through the doodad rail
@@ -398,12 +398,9 @@ fn build_markers(
 }
 
 /// Swaps each built marker between the low (anim 0) and raised (anim 190) bob, the reference's
-/// selector: raised while the unit's name object (`unit+0xc7c`) is live. The reference arms at
-/// attach and re-arms on the frame the name's shown state flips, never per frame.
-///
-/// Deviation: a live V-plate ([`VPlates`](crate::vplates::VPlates)) raises the marker too, because
-/// the reference's marker sits low behind the plate: it arms anim 0 under a plate, whose name
-/// suppression nulls the `desc+0x8` handle the name test reads.
+/// selector (`0x715560`, vtable `+0xc8`, called at bind `0x72575c` and release `0x725887`,
+/// `0x7350e1`): raised (`0x7155bb`) while the unit's name record (`[unit+0xb0]`) is showing
+/// (`0x7e5150`) or the unit holds a plate (`[unit+0xc38] != 0`, `0x71557f`); otherwise anim 0.
 #[allow(clippy::type_complexity)] // a Bevy system: each param is one resource, the app's convention
 fn pose_markers(
     plates: Res<Nameplates>,
@@ -496,8 +493,9 @@ fn bake_seat_scale(
     }
 }
 
-/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation and
-/// before [`benilla_world::billboard::BillboardPlace`], so a card rides the same frame's seat.
+/// Re-seats every card from its seat's world placement. Runs in PostUpdate after propagation, in
+/// the world update ahead of the scene's [`benilla_world::billboard::BillboardPlace`], so a card
+/// rides the same frame's seat.
 fn re_seat_cards(
     seats: Query<&GlobalTransform, With<MarkerSeat>>,
     roots: Query<(&QuestMarkerRoot, &Children)>,
@@ -535,16 +533,21 @@ impl Plugin for QuestMarkersPlugin {
                 // the objects' display (`0x4d4b30` at `0x4faa74`).
                 (sync_markers, build_markers, pose_markers, bake_seat_scale)
                     .chain()
-                    .in_set(crate::game_loop::WorldStep::Objects),
+                    .in_set(crate::game_loop::WorldStep::Objects)
+                    // On the unit's display as its walk left it: its body, rig and pose, the
+                    // marker riding its attach joint as the unit's attached model (`0x745da0`).
+                    .in_set(crate::entities::DisplayReadSet)
+                    .after(crate::blob_shadow::BlobShadowSet),
             ),
         )
         .add_systems(
             PostUpdate,
-            // The objects' display (`0x4d4b30` at `0x4faa74`): the marker on its seat.
+            // The model animate's attachments (`0x82e550` at `0x830956`): the marker on its seat,
+            // ahead of the cards faced off it.
             re_seat_cards
-                .in_set(crate::game_loop::PostPaint::WorldUpdate)
+                .in_set(crate::game_loop::PostPaint::Scene)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .before(benilla_world::billboard::BillboardPlace),
+                .before(benilla_world::schedule::SceneStep::Pose),
         );
     }
 }

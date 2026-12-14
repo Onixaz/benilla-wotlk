@@ -559,6 +559,7 @@ pub(super) fn spawn_loaded_placements(
                                 // Fogged only once a flood puts the group on the chain.
                                 interior_fog: vec![false; m.group_nav.len()],
                                 liquid_visited: vec![false; m.group_nav.len()],
+                                views: Vec::new(),
                                 // MOGP `groupLiquid`: a room wholly submerged, with no liquid grid.
                                 flooded: m
                                     .group_nav

@@ -126,7 +126,7 @@ pub(crate) fn flush_swing(pending: &mut PendingImpacts, attacker: Entity) -> Opt
 }
 
 /// Fire the cached swings on their impact keys, the victim's `UNIT_COMBAT` at the key
-/// (`0x755e40` -> `0x755a60`). Runs after [`super::events::fire_anim_events`] so a key fires the
+/// (`0x755e40` -> `0x755a60`). Runs after the scene walk's keys ([`crate::scene_keys`]) so a key fires the
 /// frame it is crossed. The keys' `UNIT_COMBAT` fire inside the step, in key order, as the victim
 /// round raises them (`0x755a60`).
 pub(crate) fn route_swing_impacts(world: &mut World) {

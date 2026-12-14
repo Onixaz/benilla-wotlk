@@ -29,6 +29,10 @@ pub(crate) trait SignalSink {
     /// Unlock the held item `guid` here, in turn with the rest (`0x513770`).
     fn unlock_item(&mut self, guid: u64);
 
+    /// Set the looted game object `guid` ready here, in turn with the rest (`0x70f7d0` at
+    /// `0x58971c`).
+    fn ready_game_object(&mut self, guid: u64);
+
     /// Show `line` here: its sound, then its event or its chat line.
     fn line(&mut self, line: UiError);
 
@@ -51,6 +55,10 @@ impl SignalSink for UiEvents {
 
     fn unlock_item(&mut self, guid: u64) {
         self.world(move |world| crate::ui_loot::unlock_item_now(world, guid));
+    }
+
+    fn ready_game_object(&mut self, guid: u64) {
+        self.world(move |world| crate::go_anim::ready_looted_go(world, guid));
     }
 
     fn line(&mut self, line: UiError) {
@@ -85,6 +93,12 @@ impl SignalSink for UiScript {
         crate::ui_items::watch::lock_moved_now(self, false, moved);
     }
 
+    fn ready_game_object(&mut self, guid: u64) {
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::go_anim::ready_looted_go(world, guid)
+        });
+    }
+
     fn line(&mut self, line: UiError) {
         // The sound goes first whatever the text (`0x52172d`), so an unresolved line still sounds.
         let text = super::ui_error_text(&line, &|key| self.lua().globals().get::<String>(key).ok())
@@ -116,6 +130,12 @@ impl SignalSink for QueuedSignals<'_> {
     fn unlock_item(&mut self, guid: u64) {
         if let Some(ui) = self.ui.as_mut() {
             SignalSink::unlock_item(&mut **ui, guid);
+        }
+    }
+
+    fn ready_game_object(&mut self, guid: u64) {
+        if let Some(ui) = self.ui.as_mut() {
+            SignalSink::ready_game_object(&mut **ui, guid);
         }
     }
 
@@ -155,6 +175,10 @@ impl SignalSink for Vec<&'static str> {
         self.push("<unlock>");
     }
 
+    fn ready_game_object(&mut self, _: u64) {
+        self.push("<go ready>");
+    }
+
     fn line(&mut self, line: UiError) {
         self.push(line.key);
     }
@@ -172,6 +196,8 @@ impl SignalSink for LinesSeen {
     fn fire(&mut self, _: &'static str, _: Vec<ScriptValue>) {}
 
     fn unlock_item(&mut self, _: u64) {}
+
+    fn ready_game_object(&mut self, _: u64) {}
 
     fn line(&mut self, line: UiError) {
         self.0.push(line);

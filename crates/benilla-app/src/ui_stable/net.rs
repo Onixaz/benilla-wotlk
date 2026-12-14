@@ -12,12 +12,11 @@ use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use crate::unit_auras::UnitAuras;
 
-/// Register the stable handlers, the creature answer's callbacks and the session-end listener.
+/// Register the stable handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.net_handler(K::ListStabledPets, on_list)
         .net_handler(K::StableResult, on_result)
-        .net_handler(K::CreatureName, on_creature_answer)
         .net_handler(K::Disconnected, on_session_end);
 }
 
@@ -25,13 +24,16 @@ pub(super) fn register(app: &mut App) {
 fn on_session_end(
     In(_): In<SessionEvent>,
     mut stable_open: ResMut<StableOpen>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     ui: Option<ResMut<UiEvents>>,
 ) {
     // Its close re-enters through the stable leg of the interaction close it runs (`0x5a0f2c`, `0x513065`).
     let closed = stable_open.close();
     let Some(mut ui) = ui.filter(|_| closed) else {
         stable_open.clear();
-        stable_open.drop_asks();
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| matches!(w, crate::names::NameWait::Stable(_)));
+        }
         return;
     };
     ui.fire("PET_STABLE_CLOSED", vec![]);
@@ -40,27 +42,21 @@ fn on_session_end(
     ui.world(|world| {
         if let Some(mut stable_open) = world.get_resource_mut::<StableOpen>() {
             stable_open.clear();
-            stable_open.drop_asks();
+        }
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+            waits.cancel(|w| matches!(w, crate::names::NameWait::Stable(_)));
         }
     });
 }
 
-/// A creature record's answer runs the stable verbs' callbacks queued on it, in order; an unknown entry fails them, which fires nothing (`0x5a0e80`, `0x5a0ea0`).
-fn on_creature_answer(
-    In(ev): In<SessionEvent>,
-    mut stable_open: ResMut<StableOpen>,
-    names: Res<NameCache>,
-    ui: Option<ResMut<UiEvents>>,
+/// A creature record's callback for a stable verb: an unknown entry fails it, which fires nothing (`0x5a0e80`, `0x5a0ea0`).
+pub(crate) fn creature_callback(
+    world: &mut World,
+    callback: benilla_ui::script::StableCallback,
+    found: bool,
 ) {
-    let SessionEvent::CreatureName { entry, .. } = ev else {
-        return;
-    };
-    let callbacks = stable_open.take_asks(entry);
-    let (Some(mut ui), true) = (ui, names.creature_record(entry).is_some()) else {
-        return;
-    };
-    for callback in callbacks {
-        ui.fire(callback.event(), vec![]);
+    if found {
+        crate::ui_script::safe_world::raise(world, callback.event(), vec![]);
     }
 }
 

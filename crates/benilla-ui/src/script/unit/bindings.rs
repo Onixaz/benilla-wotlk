@@ -1319,7 +1319,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetThreatStatusColor",
         lua.create_function(|lua, status: Option<Value>| {
-            const COLORS: [u32; 5] = [0xffffff, 0xb0b0b0, 0xffff77, 0xff9900, 0xff0000];
+            const COLORS: [u32; 5] = crate::script::threat::THREAT_STATUS_COLORS;
             const SCALE: f32 = 0.003_921_56;
             let status = crate::script::binding_abi::coerced_number(lua, status) + 1.0;
             let index = if status.is_finite() {

@@ -207,6 +207,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             own_flags_watch(&mut sc, guid, merged);
             return;
         }
+        // Our player's construction zeroes the far-sight bit's word (`0x6e6b97`).
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui.world(crate::far_sight::at_construct);
+        }
         // Our own player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`) before the active player's init (`0x6e8378`).
         if sc.self_guid.0 == Some(guid) && kind == EntityKind::Player {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
@@ -243,6 +247,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if sc.self_guid.0 == Some(guid) {
             sc.ui
                 .world(move |world| crate::vehicle::init_active_mover(world, guid));
+        }
+        // The far-sight toggle on a possessed charm, ahead of the world entry (`0x6e8181`).
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui.world(crate::far_sight::at_active_player_init);
         }
         // The UI's world entry runs inside our create (`0x6e8186`).
         if sc.self_guid.0 == Some(guid) {
@@ -1080,9 +1088,11 @@ fn on_object_destroyed(In(ev): In<SessionEvent>, mut sc: Scene) {
             }
         });
         crate::death::net::forget_corpse(guid, &mut sc.death_net);
-        // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`).
+        // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`), then releases its
+        // plate (`0x7350a3`-`0x7350e1`).
         sc.ui
             .world(move |world| crate::ui_threat::unit_disabled(world, guid));
+        sc.ui.write(move |script| script.release_nameplate(guid));
         let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
         if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
             sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
@@ -1103,9 +1113,11 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             item_disable_watch(&mut sc, guid);
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
-            // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`).
+            // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`), then releases
+            // its plate (`0x7350a3`-`0x7350e1`).
             sc.ui
                 .world(move |world| crate::ui_threat::unit_disabled(world, guid));
+            sc.ui.write(move |script| script.release_nameplate(guid));
             let held = crate::ui_party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
             if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
                 sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
@@ -1421,7 +1433,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             .world(move |world| crate::ui_item_text::go_template_landed(world, entry));
         // The combat log's callbacks on the template (`0x74fe90`), after the item text's by module (#1487).
         sc.ui.world(move |world| {
-            crate::combat_log::name_landed(world, crate::combat_log::Landed::GameObject(entry));
+            crate::combat_log::gameobject_landed(world, entry);
         });
     }
 }
@@ -1873,6 +1885,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     // The disable destroys the totem slot the unit holds (`0x73574a`).
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
         ent.world_scope(|world| crate::ui_totem::unit_disabled(world, guid));
+        // The disable removes the unit's chat bubble (`0x7350e3`).
+        ent.world_scope(|world| crate::chat_bubble::unit_disabled(world, guid));
         // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
         ent.world_scope(|world| crate::vehicle::mover_disabled(world, guid));
     }
@@ -2233,6 +2247,8 @@ enum FieldWatch {
     VisibleEntry(u16),
     /// Another player's visible slot range, on its first moved field: the inventory script watch (`0x614190` on `+0x21c`).
     Inventory(u16),
+    /// Another unit's `UNIT_FIELD_LEVEL` moved: its level handler's plate refresh (`0x72e3a0` -> `0x98ef10`).
+    Level,
 }
 
 impl FieldWatch {
@@ -2256,6 +2272,7 @@ impl FieldWatch {
             Self::Attack(_) | Self::Skinnable | Self::Unselectable => FIELD_UNIT_FLAGS,
             Self::Renamed => FIELD_UNIT_PET_NAME_TIMESTAMP,
             Self::Number => FIELD_UNIT_PETNUMBER,
+            Self::Level => benilla_protocol::field::FIELD_UNIT_LEVEL,
         }
     }
 }
@@ -2471,6 +2488,9 @@ fn run_watches(
             FieldWatch::Unselectable => crate::ui_focus::unselectable_watch(&mut sc.ui, guid),
             FieldWatch::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
             FieldWatch::Number => pet_number_watch(sc, guid),
+            FieldWatch::Level => sc
+                .ui
+                .world(move |world| crate::vplates::level_watch(world, guid)),
             // The guild change's event, then its unit signal (`0x6e1bd9` -> `0x6df7a0`, `0x6df7d2`).
             FieldWatch::Guild => {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
@@ -2493,32 +2513,59 @@ fn run_watches(
     }
 }
 
-/// The reaction update's signals (`0x71f8f0`): `UNIT_FACTION` to every token naming the unit
-/// (`0x71f92e`); for our own unit, then to every other visible unit we do not own by charmer, else
-/// creator (`0x71f957` -> `0x718e50`).
+/// The reaction update's signals (`0x71f8f0`): nameplate bar colour (`0x71f915` -> `0x98ee30`),
+/// then `UNIT_FACTION` to every token naming the unit (`0x71f92e`); for our own unit, then to
+/// every other visible unit we do not own by charmer, else creator (`0x71f957` -> `0x718e50`,
+/// `0x718ed2`); for any other unit, its owned pets (`0x71f966` -> `0x718f00`, `0x718f7f`).
 fn reaction_update(sc: &mut Scene, guid: u64) {
+    sc.ui
+        .world(move |world| crate::vplates::colour_watch(world, guid));
     sc.ui.unit_signal(guid, "UNIT_FACTION", Vec::new());
-    let Some(me) = sc.self_guid.0.filter(|&me| me == guid) else {
+    if sc.self_guid.0 == Some(guid) {
+        let me = guid;
+        let mut others: Vec<u64> = sc
+            .index
+            .0
+            .iter()
+            .filter(|&(&g, _)| g != me)
+            .filter_map(|(&g, &e)| Some((g, sc.stores.get(e).ok()?)))
+            .filter(|(_, s)| {
+                s.0.is_unit()
+                    && s.0
+                        .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)
+                        != Some(me)
+            })
+            .map(|(g, _)| g)
+            .collect();
+        others.sort_unstable();
+        for other in others {
+            sc.ui
+                .world(move |world| crate::vplates::colour_watch(world, other));
+            sc.ui.unit_signal(other, "UNIT_FACTION", Vec::new());
+        }
         return;
-    };
-    let others: Vec<u64> = sc
+    }
+    let mut pets: Vec<u64> = sc
         .index
         .0
         .iter()
-        .filter(|&(&g, _)| g != me)
+        .filter(|&(&g, _)| g != guid)
         .filter_map(|(&g, &e)| Some((g, sc.stores.get(e).ok()?)))
         .filter(|(_, s)| {
             s.0.is_unit()
                 && s.0
                     .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)
-                    != Some(me)
+                    == Some(guid)
+                // `0x718f51`-`0x718f63`: skip pets with `UNIT_FIELD_FLAGS` bit `0x100`.
+                && s.0.unit_flags() & 0x100 == 0
         })
         .map(|(g, _)| g)
         .collect();
-    let mut others = others;
-    others.sort_unstable();
-    for other in others {
-        sc.ui.unit_signal(other, "UNIT_FACTION", Vec::new());
+    pets.sort_unstable();
+    for pet in pets {
+        sc.ui
+            .world(move |world| crate::vplates::colour_watch(world, pet));
+        sc.ui.unit_signal(pet, "UNIT_FACTION", Vec::new());
     }
 }
 
@@ -2651,7 +2698,12 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         field_watches(sc, guid, &merged, ..FIELD_UNIT_HEALTH);
     }
     // A field's type handlers are linked ahead of its object's own (`0x4d5661`, `0x4d567b`): health's
-    // death (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field.
+    // type handler (`0x73f330`, `0x741d5e`) before a plate's watcher on the same field. A fall
+    // reddens the unit's plate (`0x73f3bb`) ahead of its death leg.
+    if merged.health_fell {
+        sc.ui
+            .write(move |script| script.nameplate_damage_feedback(guid));
+    }
     for _ in 0..merged.deaths - u8::from(merged.flag_died) {
         death(sc);
     }
@@ -2817,10 +2869,12 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         );
     }
     // Our level's watch, a type handler ahead of the field's script watch: the book update, no
-    // re-sort (`0x6d66fd`), the trainer's re-evaluation (`0x6d6702`), then its battleground event (`0x6d6715`); the plates' level refresh between them (`0x6d6709`) is #1671.
+    // re-sort (`0x6d66fd`), the trainer's re-evaluation (`0x6d6702`), the plates' levels flag set
+    // for the next walk (`0x6d6709` -> `0x7153a0`), then its battleground event (`0x6d6715`).
     if merged.level_moved {
         sc.ui.fire("SPELLS_CHANGED", Vec::new());
         sc.ui.world(crate::ui_trainer::refresh);
+        sc.ui.write(|script| script.set_nameplate_levels(true));
         sc.ui.fire("PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE", Vec::new());
     }
     own_field_steps(
@@ -2950,6 +3004,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     };
     // `PLAYER_BYTES_2`'s rest state among the fields ahead of `PLAYER_BYTES_3`'s title byte.
     own_player_watches(sc, guid, &watched_in(0..FIELD_PLAYER_BYTES_3));
+    if merged.inebriation_moved {
+        // `0x6da6b0`: our inebriation or fake inebriation moved -> refresh plate levels (`0x7153a0`).
+        sc.ui.write(|script| script.set_nameplate_levels(true));
+    }
     own_field_steps(
         sc,
         guid,
@@ -3032,6 +3090,8 @@ fn dynamic_flags_head(sc: &mut Scene, guid: u64, merged: &Merged) {
         crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::LOOTING);
     }
     if merged.dead_bit_moved {
+        sc.ui
+            .world(move |world| crate::vplates::colour_watch(world, guid));
         sc.ui.unit_signal(guid, "UNIT_HEALTH", Vec::new());
         let power = sc
             .index
@@ -3149,7 +3209,7 @@ fn possess_lookup(sc: &mut Scene, guid: u64) {
     );
 }
 
-/// Our far-sight watch's possess half: a subject held as an object looks the spell up (`0x6e5034`), any other clears it (`0x6e5042`).
+/// Our far-sight watch: a subject held as an object takes the toggle and looks the spell up (`0x6e502f`, `0x6e5034`), any other the immediate clear and clears it (`0x6e503b`, `0x6e5042`).
 fn farsight_possess(sc: &mut Scene, guid: u64) {
     let subject = sc
         .index
@@ -3157,9 +3217,16 @@ fn farsight_possess(sc: &mut Scene, guid: u64) {
         .get(&guid)
         .and_then(|&e| sc.stores.get(e).ok())
         .and_then(|s| s.0.player_farsight());
+    debug!("far-sight: PLAYER_FARSIGHT now {subject:?}");
     if subject.is_some_and(|g| sc.index.0.contains_key(&g)) {
+        // The toggle with the object (`0x6e502f`).
+        sc.ui.world(|world| {
+            crate::far_sight::switch_view(world, true);
+        });
         possess_lookup(sc, guid);
     } else {
+        // The immediate clear (`0x6e503b`).
+        sc.ui.world(crate::far_sight::release_if_engaged);
         crate::ui_pet::possess::set_possess_spell(&mut sc.possess.0, 0, &mut sc.ui);
     }
 }
@@ -3711,6 +3778,16 @@ fn merge_fields(
             merged.display_moved |=
                 own && e.unit_field(benilla_protocol::field::FIELD_UNIT_DISPLAYID);
             merged.level_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL);
+            merged.inebriation_moved |= own
+                && e.kind == benilla_protocol::messages::ObjectType::Player
+                && ((e.index == benilla_protocol::field::FIELD_PLAYER_BYTES_3
+                    && (e.old ^ e.new) & 0xff00 != 0)
+                    || (e.index == benilla_protocol::field::FIELD_PLAYER_FAKE_INEBRIATION
+                        && e.old != e.new));
+            // Another unit's level handler, a type handler ahead of the field's script watch.
+            if !own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL) {
+                merged.watches.push(FieldWatch::Level);
+            }
             if e.unit_field(benilla_protocol::field::FIELD_UNIT_NPC_FLAGS) {
                 merged.npc_flags = Some((e.old, e.new));
             }
@@ -3786,6 +3863,8 @@ fn merge_fields(
                 merged.looting |= !e.old & e.new & 0x1 != 0;
                 merged.flag_died |= !e.old & e.new & 0x20 != 0;
             }
+            merged.health_fell |=
+                e.unit_field(FIELD_UNIT_HEALTH) && (e.new as i32) < (e.old as i32);
             // A unit's death: health crossing zero (`0x73f3fa`) or the dead bit set (`0x740623`).
             merged.deaths += u8::from(
                 (e.unit_field(FIELD_UNIT_HEALTH) && (e.old as i32) > 0 && (e.new as i32) < 1)
@@ -3953,6 +4032,8 @@ struct Merged {
     display_moved: bool,
     /// Our own `UNIT_FIELD_LEVEL` moved (`0x72e40c` -> `0x6d66e0`).
     level_moved: bool,
+    /// Our own `PLAYER_BYTES_3` byte 1 or `PLAYER_FAKE_INEBRIATION` moved (`0x6da6b0`).
+    inebriation_moved: bool,
     /// Our own `UNIT_FIELD_CHARM` or `UNIT_FIELD_SUMMON` moved (`0x6d1970`).
     pet_moved: bool,
     /// Our own `UNIT_FIELD_FLAGS_2` comprehend bit moved (`0x73c650`).
@@ -3993,6 +4074,8 @@ struct Merged {
     /// How many deaths the update ran (`0x729220`): one per watch that saw it, health and the dead
     /// bit each.
     deaths: u8,
+    /// The unit's health fell (`0x73f3ac`): its plate's damage feedback, ahead of the death.
+    health_fell: bool,
     /// A unit's `UNIT_DYNAMIC_FLAGS` bit 0 rose: the Looting tutorial (`0x7405af`).
     looting: bool,
     /// A unit's `UNIT_DYNAMIC_FLAGS` dead bit rose: the last of [`Merged::deaths`] (`0x740623`).

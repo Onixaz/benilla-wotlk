@@ -80,7 +80,12 @@ impl Plugin for FootprintsPlugin {
         app.init_resource::<Footprints>()
             .add_systems(Startup, load_ink.after(AssetSet::Open))
             // Present: after animation and transforms settle the foot bones.
-            .add_systems(Update, spawn_footprints.in_set(WorldStage::Present))
+            .add_systems(
+                Update,
+                spawn_footprints
+                    .after(crate::go_anim::AnimKeyFire)
+                    .in_set(WorldStage::Present),
+            )
             // The render's effect stream (`0x4f8ea0`).
             .add_systems(
                 PostUpdate,

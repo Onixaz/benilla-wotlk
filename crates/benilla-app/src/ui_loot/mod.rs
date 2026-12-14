@@ -17,14 +17,13 @@ use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_items::KEYRING_CONTAINER;
 use crate::ui_party::{GroupState, GROUPTYPE_RAID, GROUP_MEMBER_SUBGROUP};
-use crate::ui_script::UiDrain;
 
 mod looters;
 mod net;
 mod push;
 
 pub(crate) use looters::{apply_looters, LootLists};
-pub(crate) use net::leave_world;
+pub(crate) use net::{candidate_name_callback, leave_world};
 pub(crate) use push::push_callback;
 
 /// `ItemBondingType::BIND_WHEN_PICKED_UP`, the first conjunct of the `LOOT_BIND` confirm: the take
@@ -99,9 +98,6 @@ pub(crate) struct LootState {
     /// (`0x589140`), and `ConfirmLootSlot` turns its slot into the item index the same way
     /// (`0x589300`), so the two compare alike; the event carries the display row.
     pending_bind_confirm: Option<u32>,
-    /// The candidates whose name a `GetMasterLootCandidate` asked for, one per miss, each owing
-    /// `UPDATE_MASTER_LOOT_LIST` when its name lands (`0x588981` -> `0x588150`).
-    name_waits: Vec<u64>,
     /// The player's auto-loot flag (`[player+0x18e8]`), armed at the interact, spent by the sweep.
     auto_loot: bool,
     /// Wire slots whose take raises `LOOT_BIND_CONFIRM`, judged as their records land.
@@ -474,9 +470,16 @@ impl LootState {
         held && !self.is_empty()
     }
 
-    /// The table cleared by the set with no object (`0x5897b0`-`0x5897bb`): `LOOT_CLOSED`.
+    /// The table cleared by the set with no object (`0x5897b0`-`0x5897bb`): an outgoing game
+    /// object set ready (`0x58971c`), then `LOOT_CLOSED`.
     fn close_table(&mut self, sink: &mut dyn SignalSink) {
-        self.source = None;
+        if let Some(old) = self
+            .source
+            .take()
+            .filter(|&g| benilla_protocol::guid::is_gameobject(g))
+        {
+            sink.ready_game_object(old);
+        }
         self.gold = 0;
         self.coin_slot = false;
         self.items.clear();
@@ -494,7 +497,6 @@ impl LootState {
         self.loot_type = 0;
         self.master_candidates.clear();
         self.receives.clear();
-        self.name_waits.clear();
         self.auto_loot = false;
         self.pickups.clear();
     }
@@ -745,18 +747,6 @@ impl LootState {
             .collect();
     }
 
-    /// A `GetMasterLootCandidate` miss on `guid`'s name: its callback waits (`0x588981`).
-    fn wait_candidate_name(&mut self, guid: u64) {
-        self.name_waits.push(guid);
-    }
-
-    /// The name callbacks left on `guid`, unlinked.
-    pub(crate) fn take_name_waits(&mut self, guid: u64) -> usize {
-        let before = self.name_waits.len();
-        self.name_waits.retain(|&g| g != guid);
-        before - self.name_waits.len()
-    }
-
     fn take_pickups(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.pickups)
     }
@@ -1000,7 +990,7 @@ impl Plugin for UiLootPlugin {
                     // The drain's deselect lands before the selection writers read it, and their
                     // teardown's close finds this frame's window.
                     drain_loot
-                        .in_set(UiDrain)
+                        .in_set(crate::game_loop::LayerDrain::Idle)
                         .before(crate::target::TargetUpdate),
                     // After the net drain and the selection writers, which arm and drop the
                     // latch; the anim driver orders after this.
@@ -1141,13 +1131,23 @@ impl LootLive<'_, '_> {
 
     /// The candidate at 0-based `index` named off the name cache; a miss asks the name and leaves
     /// the list's callback (`0x58899d`).
-    pub(crate) fn master_candidate(&mut self, index: u32) -> Option<String> {
+    pub(crate) fn master_candidate(
+        &mut self,
+        index: u32,
+        name_waits: Option<&mut crate::names::NameWaits>,
+    ) -> Option<String> {
         let guid = self.loot.master_candidate(index + 1)?;
         if let Some(name) = self.names.peek(guid).filter(|n| !n.is_empty()) {
             return Some(name.to_string());
         }
         let _ = self.names.resolve(guid, &self.commands);
-        self.loot.wait_candidate_name(guid);
+        // The list's callback on the record, one per miss (`0x588981`).
+        if let Some(waits) = name_waits {
+            waits.wait(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::MasterLoot,
+            );
+        }
         None
     }
 }
@@ -1539,7 +1539,7 @@ pub(crate) fn close_on_move_start(
 
 /// The movement start's close (`0x72e653`) in its own step, then the pickup sounds of the sweeps
 /// made outside a window step (`0x58907f`).
-fn drain_loot(world: &mut World) {
+pub(crate) fn drain_loot(world: &mut World) {
     let moved = world
         .get_resource_mut::<LootMoveStart>()
         .is_some_and(|mut m| std::mem::take(&mut m.0));
@@ -1591,6 +1591,10 @@ mod tests {
 
         fn unlock_item(&mut self, guid: u64) {
             self.0.push(format!("<unlock {guid:#x}>"));
+        }
+
+        fn ready_game_object(&mut self, guid: u64) {
+            self.0.push(format!("<ready {guid:#x}>"));
         }
     }
 

@@ -267,7 +267,7 @@ pub(super) fn apply_server_moves(
                 transports
                     .iter()
                     .find(|(_, g, ..)| g.0 == guid)
-                    .map(|(boat, _, _, entity)| (*boat, entity, guid, local, yaw))
+                    .map(|(boat, _, _, _, entity)| (*boat, entity, guid, local, yaw))
             });
         match (deck, boat, board) {
             (Some((_, local, local_yaw)), Some(boat), _) => {

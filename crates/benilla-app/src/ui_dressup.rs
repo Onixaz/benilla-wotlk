@@ -15,7 +15,7 @@ use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
 
 use crate::entities::equip_slot;
-use crate::game_loop::PaintStep;
+use crate::game_loop::RenderStep;
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::portrait::{DressUpLook, DressUpPreview};
@@ -292,7 +292,7 @@ impl Plugin for DressUpUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DressUpRooms>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(Update, sync_dressup_booth.in_set(PaintStep::Render))
+            .add_systems(Update, sync_dressup_booth.in_set(RenderStep::UiRender))
             .add_systems(OnExit(crate::char_select::ClientState::InWorld), drop_rooms);
     }
 }

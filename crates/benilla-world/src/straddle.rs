@@ -446,7 +446,10 @@ pub fn plugin(app: &mut App) {
             // The render's draw set (`0x4f8ea0`).
             sync_straddle_twins
                 .in_set(crate::schedule::WorldWork::Render)
-                .after(crate::zfill::sync_zfill_twins),
+                .after(crate::zfill::sync_zfill_twins)
+                // Ahead of Bevy's bounds and mesh-change marks, which take the twin's mesh this frame.
+                .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+                .before(bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed),
         );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(

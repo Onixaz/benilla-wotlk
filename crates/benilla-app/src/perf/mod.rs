@@ -92,7 +92,7 @@ impl Plugin for PerfPlugin {
                     hud::refresh_hud_snapshot,
                     stats::sample_frame_time,
                 )
-                    .in_set(crate::game_loop::PaintStep::Render),
+                    .in_set(crate::game_loop::RenderStep::Read),
             )
             .add_systems(Update, hud::pill_quads.in_set(crate::ui_pass::UiQuadAppend))
             // `Last`, so a row carries all of this frame's Stream chain; it runs untraced too, to

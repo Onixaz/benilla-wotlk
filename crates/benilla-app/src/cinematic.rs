@@ -160,6 +160,11 @@ struct Takeover {
 
 pub(crate) struct CinematicPlugin;
 
+/// The fading screen's paint (`0x5ed120`), its layer over the loading screen's (z 10.0,
+/// `0x5ed53e`): the cinematic's start at its fade's end and its edges.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FadeLayer;
+
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
         use crate::net::NetHandlerApp;
@@ -178,15 +183,14 @@ impl Plugin for CinematicPlugin {
                 // `0x5ed480`), whose layer (z 10.0, `0x5ed53e`) paints after the UI's (z 1.0,
                 // `0x495f97`), so after the frame's `OnUpdate`, world update and UI render
                 // (`0x5ed120` calls it at `0x5ed429`); its edges fire there, behind it.
-                // `UiPaint` sits inside the render step already, so only the start is put there.
                 (
-                    start_pending.in_set(crate::game_loop::PaintStep::Render),
+                    start_pending,
                     feed_ui
                         .run_if(crate::ui_script::ingame_ui_up)
                         .in_set(crate::ui_script::UiPaint),
                 )
                     .chain()
-                    .after(crate::ui_script::extract::paint_script),
+                    .in_set(FadeLayer),
             )
             // The pose in the camera update after the seat and the shake (`0x607b00`), so no
             // follow-camera frame shows and this pose is the last word on it.

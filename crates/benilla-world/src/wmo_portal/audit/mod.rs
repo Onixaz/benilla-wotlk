@@ -260,6 +260,7 @@ fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
     let model = WmoModel {
         wmo_id: wmo_root_id(&root_bytes),
         root_bbox: None,
+        convex_volume: Vec::new(),
         submeshes: Vec::new(),
         submesh_group: Vec::new(),
         portal_vertices: portals.vertices.clone(),

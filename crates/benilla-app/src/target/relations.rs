@@ -66,19 +66,26 @@ pub(crate) fn can_interact(
 /// refusal and one of the attack check's.
 const UNIT_FLAG_NOT_SELECTABLE: u32 = 1 << 25;
 
-/// The selectable test, the unit object's vtable slot 21: `UNIT_FLAG_NOT_SELECTABLE` clear, or the
-/// unit's `UNIT_FIELD_CREATEDBY` is the active player, so your own flagged totems and traps stay
-/// selectable. Every vtable but the unit object's and the player object's has the `xor eax,eax`
-/// stub there, so a GameObject, item or corpse never becomes the selection.
+/// The selectable test, the unit's highlight test (`0x71a390`) that the setter's test (`0x6e6ec0`,
+/// vtable `+0xa8`) forwards to and the world frame's object track asks (`0x4f8274`, vtable `+0xa4`):
+/// `UNIT_FLAG_NOT_SELECTABLE` clear (`0x71a3a5`), or the unit's `UNIT_FIELD_CREATEDBY` is the active
+/// player (`0x71a3b1`, `0x71a3b8`) and its guid is the pet list's head (`0x71a3c4` -> `0x5d3390`,
+/// `0x71a3ce`, `0x71a3d2`), so only our own flagged pet stays selectable. Every vtable but the unit
+/// object's and the player object's has the `xor eax,eax` stub there, so a GameObject, item or
+/// corpse never becomes the selection.
 ///
 /// `None` passes: the selection set makes the call only on an object the manager resolved, which
 /// keeps an out-of-range party member selectable. A store whose `OBJECT_FIELD_TYPE` has not
 /// streamed passes the same way.
-pub(crate) fn is_selectable(store: Option<&ObjectStore>, self_guid: Option<u64>) -> bool {
+pub(crate) fn is_selectable(
+    store: Option<&ObjectStore>,
+    self_guid: Option<u64>,
+    pet: Option<u64>,
+) -> bool {
     let Some(store) = store else {
         return true; // no resolved object: the reference skips the call
     };
-    // Only the unit object and the player object override slot 21.
+    // Only the unit object and the player object override the test.
     if !matches!(
         store.0.object_type(),
         None | Some(ObjectType::Unit) | Some(ObjectType::Player)
@@ -86,7 +93,10 @@ pub(crate) fn is_selectable(store: Option<&ObjectStore>, self_guid: Option<u64>)
         return false;
     }
     store.0.unit_flags() & UNIT_FLAG_NOT_SELECTABLE == 0
-        || (self_guid.is_some() && store.0.unit_created_by() == self_guid)
+        || (self_guid.is_some()
+            && store.0.unit_created_by() == self_guid
+            && pet.is_some()
+            && store.0.object_guid() == pet)
 }
 
 /// `UNIT_FLAG_POSSESSED`, `UNIT_FIELD_FLAGS` bit 24 (vmangos `UnitDefines.h:569`), which the
@@ -348,9 +358,10 @@ fn attack_matrix(
 /// the attack check (`0x729740`) both ways: it can attack us and we it, red; it us only, blue; we
 /// it only, yellow (`0x521e45`-`0x521e9e`). Else a PvP-flagged unit, neither side in a sanctuary,
 /// takes its reaction's entry, and any other blue; inside an arena (`arena`, `0x521ec2`) none is
-/// flagged. `self_store` is the player's own descriptor; passing it as `store` reads the player's
-/// own colour, whose reaction toward itself is 4 (`0x7251c0`). Not applied: the viewer being the
-/// possessed unit or the vehicle (`0x6dd060`, `0x5140a0`).
+/// flagged. `self_store` is the viewer's descriptor ([`crate::far_sight::Viewer::colour_store`]:
+/// the possessed unit, else the player, or the vehicle a flagged seat names, `0x6dd060`,
+/// `0x5140a0`); passing it as `store` reads the viewer's own colour, whose reaction toward itself
+/// is 4 (`0x7251c0`).
 pub(crate) fn selection_color(
     store: &ObjectStore,
     factions: Option<&Factions>,
@@ -393,21 +404,26 @@ pub(crate) fn selection_color_unheld(pvp: bool) -> u32 {
 /// 1, as the unit's highlight colour `0x718ac0` asks it for the ring draw and the name string
 /// (`0x725980`). It runs the same matrix as [`selection_color`], and differs in four places:
 /// - a dead unit that is not player-controlled is grey (`0x521f6b`);
-/// - an unattackable player-controlled unit in our party (our subgroup, in a raid), or its pet,
-///   takes the party colour, pale green when PvP-flagged (`0xbd0c84`) and pale blue when not (`0xbd0c88`);
+/// - an unattackable player-controlled unit the party test names (us, a party slot, or either's
+///   pet; `held` reads a member's descriptor) while we have a real party takes the party colour,
+///   pale green when PvP-flagged (`0xbd0c84`) and pale blue when not (`0xbd0c88`);
 /// - else one on our friend list takes the friend colour (`0xbd0c80`);
 /// - the blue entry is the second of `0xbd0c8c`, a soft blue.
 ///
-/// The combat flash, which `0x718ac0` checks before the resolver, is the callers'. Not applied, as
-/// in [`selection_color`]: the viewer being the possessed unit or the vehicle.
-pub(crate) fn highlight_variant(
+/// The combat flash, which `0x718ac0` checks before the resolver, is the callers'. `self_store` is
+/// the viewer's descriptor, as in [`selection_color`]; the party test reads the active player
+/// (`player`) and its pet, not the viewer (`0x52d321`, `0x52d33b`).
+#[allow(clippy::too_many_arguments)] // the resolver's inputs, each a different world read
+pub(crate) fn highlight_variant<'a>(
     store: &ObjectStore,
     factions: Option<&Factions>,
     reputations: &Reputations,
     party: &GroupState,
     self_store: Option<&ObjectStore>,
     arena: bool,
+    player: Option<&ObjectStore>,
     is_friend: impl Fn(u64) -> bool,
+    held: impl Fn(u64) -> Option<&'a ObjectStore>,
 ) -> super::RingVariant {
     use super::RingVariant as V;
     let Some(own) = self_store else {
@@ -432,14 +448,18 @@ pub(crate) fn highlight_variant(
         Matrix::WeOnly => return V::Neutral,
         Matrix::Neither { pvp } => pvp,
     };
-    // The party test: the unit, or the owner of a pet, in the party slots, which in a raid hold
-    // our own subgroup; none once a leave or a kick emptied them.
+    // The party test (`0x52d310`) behind a real party count (`[0xbd1998]`, `0x521ee7`): us, our
+    // pet, a party slot (in a raid, our own subgroup) or its pet.
     let guid = store.0.object_guid();
-    let owner = store.0.unit_owner(OwnerFallback::CreatedBy);
-    let grouped = [guid, owner]
-        .into_iter()
-        .flatten()
-        .any(|g| party.party_slots().any(|m| m.guid == g));
+    let grouped = party.real_party_members != 0
+        && guid.is_some_and(|g| {
+            party.party_names_member_or_pet(
+                g,
+                player.and_then(|p| p.0.object_guid()),
+                player.and_then(|p| p.0.unit_pet_guid()),
+                |m| held(m).map(|s| &s.0),
+            )
+        });
     if grouped {
         return if pvp { V::PartyPvp } else { V::Party };
     }
@@ -513,6 +533,17 @@ mod tests {
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
         }
 
+        /// `UNIT_FIELD_SUMMON` (8-9) naming `pet`, the pet the party test reads (`0x52d310`).
+        fn summon(pet: u64) -> [(u16, u32); 2] {
+            [
+                (benilla_protocol::field::FIELD_UNIT_SUMMON, pet as u32),
+                (
+                    benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
+                    (pet >> 32) as u32,
+                ),
+            ]
+        }
+
         /// `UNIT_FIELD_CREATEDBY` (14-15) naming `owner`.
         fn pet(guid: u64, owner: u64) -> ObjectStore {
             unit(
@@ -542,6 +573,8 @@ mod tests {
                 in_group: true,
                 group_type: 1,
                 members: vec![member(MEMBER, 0), member(RAIDER, 1)],
+                // The list's real count, its seated slots (`0x6d8d42`).
+                real_party_members: 1,
                 ..GroupState::default()
             }
             .reseated()
@@ -557,6 +590,16 @@ mod tests {
         }
 
         fn seen(them: &ObjectStore, me: &ObjectStore, party: &GroupState) -> Seen {
+            seen_with(them, me, party, &[])
+        }
+
+        /// [`seen`] with `held` the stores the object manager holds besides `them` and `me`.
+        fn seen_with(
+            them: &ObjectStore,
+            me: &ObjectStore,
+            party: &GroupState,
+            held: &[&ObjectStore],
+        ) -> Seen {
             let f = factions();
             let reps = Reputations::default();
             Seen {
@@ -571,9 +614,17 @@ mod tests {
                     Some(them),
                     true,
                 ),
-                ring: highlight_variant(them, Some(&f), &reps, party, Some(me), false, |g| {
-                    g == FRIEND
-                }),
+                ring: highlight_variant(
+                    them,
+                    Some(&f),
+                    &reps,
+                    party,
+                    Some(me),
+                    false,
+                    Some(me),
+                    |g| g == FRIEND,
+                    |g| held.iter().copied().find(|s| s.0.object_guid() == Some(g)),
+                ),
             }
         }
 
@@ -588,7 +639,13 @@ mod tests {
                 let s = seen(them, &me, &group());
                 assert_eq!((s.toward_us, s.from_us), (FRIENDLY, FRIENDLY));
                 assert!(!s.we_attack && !s.attacks_us, "nobody attacks himself");
-                assert_eq!(s.ring, RingVariant::Player, "the soft blue, not red");
+                // 0x52d310 names the active player: grouped, we take the party colour.
+                assert_eq!(s.ring, RingVariant::Party, "pale blue in a party, not red");
+                assert_eq!(
+                    seen(them, &me, &GroupState::default()).ring,
+                    RingVariant::Player,
+                    "the soft blue solo"
+                );
                 assert_eq!(
                     selection_color(
                         them,
@@ -638,16 +695,82 @@ mod tests {
                 &group(),
                 Some(&me),
                 true,
+                Some(&me),
                 |_| false,
+                |_| None,
             );
             assert_eq!(in_arena, RingVariant::Party, "an arena drops the flag");
 
-            let s = seen(&pet(MEMBER_PET, MEMBER), &me, &group());
+            let member = unit(MEMBER, true, 0, &summon(MEMBER_PET));
+            let s = seen_with(&pet(MEMBER_PET, MEMBER), &me, &group(), &[&member]);
             assert_eq!((s.toward_us, s.from_us), (FRIENDLY, FRIENDLY));
             assert_eq!(
                 s.ring,
                 RingVariant::Party,
                 "a member's pet takes the party colour"
+            );
+        }
+
+        /// 0x52d310 reads a member's `CHARM` else `SUMMON`, not `CREATEDBY`: a totem the member
+        /// created but does not hold as its pet is no party unit.
+        #[test]
+        fn a_members_totem_is_not_party_coloured() {
+            let me = unit(ME, true, 0, &[]);
+            let member = unit(MEMBER, true, 0, &summon(MEMBER_PET));
+            let totem = pet(0xF130_0000_0000_0003, MEMBER);
+            let s = seen_with(&totem, &me, &group(), &[&member]);
+            assert_eq!((s.toward_us, s.from_us), (FRIENDLY, FRIENDLY));
+            assert_eq!(s.ring, RingVariant::Player);
+        }
+
+        /// Our own `SUMMON` is party-coloured once grouped (0x52d33b), and no longer solo: the
+        /// party colour waits on a real party count (`[0xbd1998]`, 0x521ee7).
+        #[test]
+        fn our_pet_takes_the_party_colour_only_in_a_party() {
+            let me = unit(ME, true, 0, &summon(OUR_PET));
+            let our_pet = pet(OUR_PET, ME);
+            assert_eq!(seen(&our_pet, &me, &group()).ring, RingVariant::Party);
+            assert_eq!(
+                seen(&our_pet, &me, &GroupState::default()).ring,
+                RingVariant::Player
+            );
+            let mut emptied = group();
+            emptied.real_party_members = 0;
+            assert_eq!(
+                seen(&unit(MEMBER, true, 0, &[]), &me, &emptied).ring,
+                RingVariant::Player,
+                "a slot with no real party count is not a party"
+            );
+        }
+
+        /// A member out of view: its record's pet guid names the pet only while the record's
+        /// status carries the online bit 0x1 (0x52d3d4).
+        #[test]
+        fn an_unheld_members_pet_is_read_off_an_online_record() {
+            use benilla_protocol::messages::{member_status, PartyMemberStatsInfo};
+            let me = unit(ME, true, 0, &[]);
+            let them = pet(MEMBER_PET, MEMBER);
+            let with_record = |status: u8| {
+                let mut g = group();
+                g.stats.insert(
+                    MEMBER,
+                    PartyMemberStatsInfo {
+                        status: Some(u16::from(status)),
+                        pet_guid: Some(MEMBER_PET),
+                        ..PartyMemberStatsInfo::default()
+                    },
+                );
+                g
+            };
+            let online = with_record(member_status::ONLINE);
+            assert_eq!(seen(&them, &me, &online).ring, RingVariant::Party);
+            let offline = with_record(member_status::OFFLINE);
+            assert_eq!(seen(&them, &me, &offline).ring, RingVariant::Player);
+            // A held member is read off its descriptor, never its record.
+            let member = unit(MEMBER, true, 0, &[]);
+            assert_eq!(
+                seen_with(&them, &me, &online, &[&member]).ring,
+                RingVariant::Player
             );
         }
 
@@ -754,7 +877,9 @@ mod tests {
                     &group(),
                     Some(&me),
                     false,
-                    |_| false
+                    Some(&me),
+                    |_| false,
+                    |_| None
                 ),
                 RingVariant::Dead
             );
@@ -1230,6 +1355,46 @@ mod tests {
             assert!(!gate(race), "Horde race {race}");
         }
         assert!(!gate(0) && !gate(10), "a race with no row");
+    }
+
+    /// The highlight test (`0x71a390`), a branch each: the flag clear passes (`0x71a3a5`); set, it
+    /// passes only our own creation (`0x71a3b1`, `0x71a3b8`) that is the pet list's head
+    /// (`0x71a3ce`, `0x71a3d2`).
+    #[test]
+    fn a_flagged_unit_is_selectable_only_as_our_own_pet() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_GUID, FIELD_OBJECT_TYPE, FIELD_UNIT_CREATEDBY, FIELD_UNIT_FLAGS,
+        };
+        const ME: u32 = 0x77;
+        const PET: u32 = 0x50;
+        let unit = |guid: u32, flags: u32, created_by: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_GUID, guid),
+                (FIELD_OBJECT_GUID + 1, 0),
+                (FIELD_OBJECT_TYPE, 0x8),
+                (FIELD_UNIT_FLAGS, flags),
+                (FIELD_UNIT_CREATEDBY, created_by),
+                (FIELD_UNIT_CREATEDBY + 1, 0),
+            ]))
+        };
+        let me = Some(u64::from(ME));
+        let pet = Some(u64::from(PET));
+        let test = |store: &ObjectStore| is_selectable(Some(store), me, pet);
+        assert!(test(&unit(0x51, 0, 0x99)), "the flag clear");
+        let flag = UNIT_FLAG_NOT_SELECTABLE;
+        assert!(test(&unit(PET, flag, ME)), "our flagged pet");
+        assert!(
+            !test(&unit(0x52, flag, ME)),
+            "a flagged unit we created that is not our pet"
+        );
+        assert!(
+            !test(&unit(PET, flag, 0x99)),
+            "the pet's guid created by another"
+        );
+        assert!(
+            !is_selectable(Some(&unit(PET, flag, ME)), me, None),
+            "no pet list"
+        );
     }
 
     /// The flag, then the charmer if there is one, else the creator; an unset owner or an unknown

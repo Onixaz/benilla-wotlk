@@ -2,7 +2,7 @@
 //! resolve (`0x5650c0`) at each of its callers, the parse itself, the book's pass (`0x566160`), the
 //! item update's (`0x5aa5c0`) and the dynamic macros' each frame (`0x566660`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bevy::prelude::*;
 
@@ -33,15 +33,92 @@ const ITEM_FIELD_FLAG_WRAPPED: u32 = 0x8;
 pub(crate) struct MacroParses {
     /// Each macro's parsed commands, by 1-based index.
     programs: HashMap<u32, Program>,
-    /// The item-by-name table (`0x709de0`), lowercased: each item object of ours seen since the
-    /// world began, kept after the item goes. The first item to take a name keeps it.
-    item_names: HashMap<String, u32>,
+    /// The item-by-name table (`0x709de0`), which the macro resolve and the item verbs share.
+    item_names: ItemByName,
 }
 
 impl MacroParses {
     pub(crate) fn forget_items(&mut self) {
         self.item_names.clear();
     }
+
+    /// The item-by-name table.
+    pub(crate) fn item_names(&self) -> &ItemByName {
+        &self.item_names
+    }
+}
+
+/// The item-by-name table (`0x709de0`): each item object's full name, random suffix included,
+/// noted once its record is in, as its post-init does (`0x70aa40`), and kept after the item goes
+/// until the world ends; a name a book spell takes is dropped (`0x541df0` -> `0x709e20`). The
+/// first item to take a name keeps it, and names compare without case (`0x76ea40`). An item is
+/// noted at the next read after it appears, behind a lock, so a `&self` reader can note.
+#[derive(Default)]
+pub(crate) struct ItemByName(std::sync::Mutex<NameTable>);
+
+#[derive(Default)]
+struct NameTable {
+    names: HashMap<String, u32>,
+    /// The item objects already noted, each once.
+    noted: HashSet<u64>,
+}
+
+impl ItemByName {
+    fn table(&self) -> std::sync::MutexGuard<'_, NameTable> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Note `held`'s items not yet noted, then read `name`: its entry, 0 for none.
+    pub(crate) fn find(&self, name: &str, held: Option<&Held>) -> u32 {
+        let mut table = self.table();
+        if let Some(held) = held {
+            held.note_names(&mut table);
+        }
+        table.names.get(&name.to_lowercase()).copied().unwrap_or(0)
+    }
+
+    /// The book's name add drops each item name a spell takes (`0x541df0` -> `0x709e20`).
+    pub(crate) fn drop_names<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        let mut table = self.table();
+        for name in names {
+            table.names.remove(&name.to_lowercase());
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.table() = NameTable::default();
+    }
+}
+
+/// The book's name adds over `world` (`0x541df0`): our items already in are noted first, as
+/// their post-init ran before, then each spell name drops the item name it shares (`0x709e20`).
+pub(crate) fn drop_spell_names(world: &World, names: &[String]) {
+    let Some(bound) = world.get_resource::<MacroBoundSpells>() else {
+        return;
+    };
+    let objects = crate::ui_items::WorldObjects(world);
+    let me = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|s| s.0)
+        .and_then(|guid| objects.object(guid));
+    if let (Some(me), Some(items), Some(commands)) = (
+        me,
+        world.get_resource::<Items>(),
+        world.get_resource::<NetCommands>(),
+    ) {
+        let held = Held {
+            me,
+            objects: &objects,
+            items,
+            commands,
+            props: world.get_resource::<RandomProperties>(),
+        };
+        held.note_names(&mut bound.1.item_names.table());
+    }
+    bound
+        .1
+        .item_names
+        .drop_names(names.iter().map(String::as_str));
 }
 
 /// The player's items as a resolve reads them.
@@ -54,9 +131,13 @@ pub(crate) struct Held<'a> {
 }
 
 impl Held<'_> {
-    /// Add every held item's name to the table; an item whose record is not in is asked for.
-    fn note_names(&self, names: &mut HashMap<String, u32>) {
+    /// Add each held item not yet noted to the table, once its record is in (`0x70aa40`); an item
+    /// whose record is not in is asked for and noted at a later read.
+    fn note_names(&self, table: &mut NameTable) {
         for guid in crate::ui_items::held_guids(self.me, self.objects) {
+            if table.noted.contains(&guid) {
+                continue;
+            }
             let Some(fields) = self.objects.object(guid) else {
                 continue;
             };
@@ -72,7 +153,8 @@ impl Held<'_> {
                 0
             };
             let name = crate::items::item_display_name(&template.name, roll, self.props);
-            names.entry(name.to_lowercase()).or_insert(entry);
+            table.noted.insert(guid);
+            table.names.entry(name.to_lowercase()).or_insert(entry);
         }
     }
 
@@ -97,7 +179,7 @@ impl Held<'_> {
 }
 
 struct Lookups<'a> {
-    names: &'a mut HashMap<String, u32>,
+    names: &'a ItemByName,
     book: &'a SpellBookState,
     held: Option<&'a Held<'a>>,
 }
@@ -113,10 +195,7 @@ impl MacroLookups for Lookups<'_> {
                 });
             return id;
         }
-        if let Some(held) = self.held {
-            held.note_names(self.names);
-        }
-        self.names.get(&name.to_lowercase()).copied().unwrap_or(0)
+        self.names.find(name, self.held)
     }
 
     fn spell_by_name(&mut self, name: &str) -> Option<u32> {
@@ -142,7 +221,7 @@ impl MacroBoundSpells {
             return false;
         };
         let mut lookups = Lookups {
-            names: &mut self.1.item_names,
+            names: &self.1.item_names,
             book,
             held,
         };
@@ -421,5 +500,40 @@ pub(crate) fn update_dynamic(world: &mut World) {
     }
     if any {
         crate::ui_script::live::fire_handler_events(world);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    fn noted(names: &ItemByName, guid: u64, name: &str, entry: u32) {
+        let mut table = names.table();
+        table.noted.insert(guid);
+        table.names.entry(name.to_lowercase()).or_insert(entry);
+    }
+
+    /// A noted name answers without case, the first item keeps it, and it stays after the item
+    /// goes until the world ends (`0x709de0`).
+    #[test]
+    fn a_noted_name_answers_without_case_and_outlives_its_item() {
+        let names = ItemByName::default();
+        noted(&names, 1, "Probe Stone", 6948);
+        noted(&names, 2, "probe stone", 25);
+        assert_eq!(names.find("PROBE STONE", None), 6948);
+        assert_eq!(names.find("Probe Charm", None), 0);
+        names.clear();
+        assert_eq!(names.find("Probe Stone", None), 0);
+    }
+
+    /// A book spell's name drops the item name it shares (`0x541df0` -> `0x709e20`).
+    #[test]
+    fn a_spell_name_drops_the_item_name() {
+        let names = ItemByName::default();
+        noted(&names, 1, "Hearthstone", 6948);
+        noted(&names, 2, "Probe Stone", 25);
+        names.drop_names(["hearthstone"]);
+        assert_eq!(names.find("Hearthstone", None), 0);
+        assert_eq!(names.find("Probe Stone", None), 25);
     }
 }

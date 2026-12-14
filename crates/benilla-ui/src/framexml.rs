@@ -485,10 +485,27 @@ fn expand_inner(
     }
 }
 
+/// A StatusBar node's `defaultValue` loads only with that node's own non-empty `minValue` and
+/// `maxValue` (`0x961f13`-`0x961f42` jump past it), as the XML load runs once per node of the
+/// chain: a node without them neither overrides nor carries a `defaultValue` into the merge.
+fn statusbar_drops_default_value(tag: &str, node: &Element) -> bool {
+    tag.eq_ignore_ascii_case("StatusBar")
+        && !["minValue", "maxValue"]
+            .iter()
+            .all(|a| node.attr(a).is_some_and(|v| !v.is_empty()))
+}
+
 /// [`expand`]'s merge; `over`'s tag wins, and its body when it has one.
 fn merge(base: &Element, over: &Element) -> Element {
     let mut attrs = base.attrs.clone();
+    if statusbar_drops_default_value(&over.tag, base) {
+        attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("defaultValue"));
+    }
+    let drop_over_default = statusbar_drops_default_value(&over.tag, over);
     for (k, v) in &over.attrs {
+        if drop_over_default && k.eq_ignore_ascii_case("defaultValue") {
+            continue;
+        }
         if let Some(slot) = attrs.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
             slot.1 = v.clone();
         } else {

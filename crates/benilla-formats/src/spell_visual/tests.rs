@@ -947,3 +947,31 @@ fn an_attached_effect_is_held_to_its_bounds_by_its_world_size() {
     assert_eq!(row.attached(1.0, 4.0), 0.5 * 2.0);
     assert_eq!(row.attached(1.0, 0.25), 1.0 / 0.5 * 2.0);
 }
+
+/// No missile targeting kit swaps an item: the 17 visuals that author one carry no CharProc 17, so
+/// a launch that plays one inside the render's key handlers has nothing for the dress to resolve.
+#[test]
+fn no_missile_targeting_kit_swaps_an_item() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let catalog = crate::load_spell_visual_catalog(&mut chain).expect("spell visuals");
+    let (mut targeting, mut swaps) = (0usize, Vec::new());
+    for (id, stages) in catalog.visuals() {
+        if stages.missile_targeting_kit == 0 {
+            continue;
+        }
+        targeting += 1;
+        let swapping = catalog.kit(stages.missile_targeting_kit).is_some_and(|k| {
+            k.char_procs()
+                .any(|p| p.ty == crate::char_proc_type::ITEM_SWAP)
+        });
+        if swapping {
+            swaps.push(id);
+        }
+    }
+    assert!(targeting >= 17, "the targeting visuals: {targeting}");
+    assert!(
+        swaps.is_empty(),
+        "targeting kits swapping an item: {swaps:?}"
+    );
+}

@@ -140,7 +140,7 @@ impl Plugin for DebugPanelPlugin {
             .add_systems(
                 Update,
                 // The cast journal has no 12340 counterpart: it reads the frame's cast edges.
-                journal::record_casts.in_set(crate::game_loop::PaintStep::Render),
+                journal::record_casts.in_set(crate::game_loop::RenderStep::Read),
             )
             .add_systems(
                 EguiPrimaryContextPass,

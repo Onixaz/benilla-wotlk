@@ -383,6 +383,11 @@ impl Material2d for UiQuadMaterial {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiQuadAppend;
 
+/// The append lane's clear, in the batches' build after the model panes and before the minimap's
+/// batch, the first appender.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct OverlayClear;
+
 /// Project a world point for a world-anchored overlay, with the reference projector's verdict:
 /// `None` does not draw. The reference rejects a point behind the near plane or outside the
 /// WorldFrame's region, which its projection mirrors ÷G44/÷G48 so the aspect cancels: exactly the
@@ -433,10 +438,13 @@ impl Plugin for PlayerUiPlugin {
                 Update,
                 // The UI render's quads (`0x495410`).
                 (
-                    clear_ui_overlays.before(UiQuadAppend),
-                    rebuild_ui_mesh.after(UiQuadAppend),
-                )
-                    .in_set(crate::game_loop::PaintStep::Render),
+                    clear_ui_overlays
+                        .in_set(OverlayClear)
+                        .in_set(crate::game_loop::RenderStep::UiBatches),
+                    rebuild_ui_mesh
+                        .after(UiQuadAppend)
+                        .in_set(crate::game_loop::RenderStep::UiRender),
+                ),
             )
             .add_systems(Last, count_material_events);
     }

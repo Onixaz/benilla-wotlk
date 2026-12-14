@@ -23,7 +23,7 @@ pub(crate) mod live;
 pub(crate) mod request;
 mod sort;
 
-pub(crate) use event_log::name_landed as event_log_name_landed;
+pub(crate) use event_log::name_callback as event_log_callback;
 use sort::{SortField, SortStack};
 
 /// `GuildRoster()`'s silence after a request: the reference's 10 000 ms (`0x5ca9b0`).

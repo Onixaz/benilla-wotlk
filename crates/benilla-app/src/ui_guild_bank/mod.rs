@@ -22,7 +22,7 @@ use crate::ui_script::live::UiEvents;
 
 mod net;
 
-pub(crate) use net::{disbanded, guild_id_changed, name_landed, record_callback};
+pub(crate) use net::{disbanded, guild_id_changed, record_callback};
 
 /// One slot as the reference keeps it (`0xc1dc40`, `0x2c` bytes): the wire fields and the lock (`+0x24`).
 #[derive(Clone, Debug, Default)]
@@ -98,8 +98,6 @@ pub(crate) struct GuildBankState {
     log_waits: u32,
     /// The log tab last answered (`0xacf8c8`).
     log_tab: Option<u8>,
-    /// The name cache's callbacks registered, in ask order; the item cache's wait on [`crate::items::RecordWaits`].
-    name_callbacks: Vec<(u64, Callback)>,
 }
 
 impl GuildBankState {
@@ -340,10 +338,9 @@ pub(crate) struct BankCatalogs<'w> {
 }
 
 impl BankCatalogs<'_> {
-    /// One item's icon, `None` while its template is in flight.
+    /// One item's icon off its `Item.dbc` row, no template read (`0x5a6000`); `None` with no row.
     pub(crate) fn texture(&self, item_id: u32) -> Option<String> {
-        let t = self.items.template_cached(item_id)?;
-        crate::ui_items::item_icon(self.icons.as_deref(), t.display_info_id)
+        self.icons.as_deref()?.dbc_icon(item_id)
     }
 
     /// One slot's view. The template asks once while in flight.
@@ -363,6 +360,7 @@ impl BankCatalogs<'_> {
         let Some(t) = self.items.template(s.item_id, 0, commands) else {
             return Some(GuildBankSlotView {
                 item_id: s.item_id,
+                texture: self.texture(s.item_id),
                 count: s.count,
                 flags: s.flags,
                 ..Default::default()
@@ -387,7 +385,7 @@ impl BankCatalogs<'_> {
         let name = rolls.name(&t.name, roll);
         Some(GuildBankSlotView {
             item_id: s.item_id,
-            texture: crate::ui_items::item_icon(self.icons.as_deref(), t.display_info_id),
+            texture: self.texture(s.item_id),
             count: s.count,
             link: Some(crate::ui_items::item_link_full(
                 s.item_id,
@@ -833,6 +831,7 @@ mod swap_tests {
             .init_resource::<Items>()
             .init_resource::<GuildState>()
             .init_resource::<crate::names::NameCache>()
+            .init_resource::<crate::names::NameWaits>()
             .init_resource::<crate::net::GuidIndex>()
             .insert_resource(crate::net::SelfGuid(Some(0x42)))
             .insert_resource(NetCommands(tx));

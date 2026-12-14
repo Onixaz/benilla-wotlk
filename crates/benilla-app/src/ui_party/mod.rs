@@ -91,9 +91,6 @@ pub struct GroupState {
     pub own_roles: u8,
     /// The other members in wire order; the list never contains the recipient.
     pub members: Vec<GroupMemberEntry>,
-    /// The name callbacks registered on a missed lookup, in registration order: each is linked at
-    /// its name's tail (`0x67d7df` -> `0x66ccb0`), so an answer runs them in this order.
-    pub name_waits: Vec<(u64, NameWait)>,
     /// The rebuild's pending name count (`[0xbeb618]`): each raid answer counts it down and the one
     /// that finds it zero or empties it signals (`0x572d60`); the roster clear leaves it.
     pub raid_names_pending: u32,
@@ -794,7 +791,6 @@ impl GroupState {
             // nothing on a disband (`Group::RemoveAllInvites`).
             pending_invite,
             // Session state: kept until the next game init (`initialize_game`).
-            name_waits: _,
             raid_names_pending: _,
             roster_battleground: _,
             // The loot reset's (`0x52d8a0`), which the list runs at its own step.

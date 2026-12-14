@@ -283,11 +283,16 @@ pub(super) fn conform_units(
                 Has<crate::net::Embodied>,
             ),
         ),
-        Without<ConformNode>,
+        (Without<ConformNode>, Without<bevy::light::DirectionalLight>),
+    >,
+    // Neither a unit nor a node is a light, which the shadow's aim writes.
+    mut nodes: Query<(&ConformNode, &mut Transform), Without<bevy::light::DirectionalLight>>,
+    // A unit's clocks, never a doodad's, which the doodads' gate writes.
+    clocks: Query<
+        (&AnimationPlayer, &AnimationTransitions, &ModelAnimations),
+        Without<benilla_world::doodad_anim::DoodadAnimHost>,
     >,
     player: Option<Res<crate::player::Player>>,
-    mut nodes: Query<(&ConformNode, &mut Transform)>,
-    clocks: Query<(&AnimationPlayer, &AnimationTransitions, &ModelAnimations)>,
     mut ups: Local<EntityHashMap<Vec3>>,
     mut disabled: Local<Option<bool>>,
     mut census_at: Local<f32>,

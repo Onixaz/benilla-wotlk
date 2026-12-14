@@ -36,7 +36,7 @@ use interior::{interior_group_selection, wmo_minimap_mode, wmo_minimap_stem, Wmo
 use benilla_ui::widget::MINIMAP_DEFAULT_ZOOM;
 
 use crate::player::Player;
-use crate::ui_pass::{UiQuad, UiQuadAppend, UiQuadMask, UiQuads, UvRect};
+use crate::ui_pass::{UiQuad, UiQuadMask, UiQuads, UvRect};
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::wmo_portal::{
@@ -1556,20 +1556,22 @@ impl Plugin for MinimapPlugin {
                 (
                     // The headless probe's synthetic widget, ahead of the draw that reads it.
                     probe_minimap_widget
-                        .in_set(UiQuadAppend)
+                        .in_set(crate::game_loop::RenderStep::UiBatches)
+                        .after(crate::ui_pass::OverlayClear)
                         .before(draw_minimap),
                     // Not in `LightingConsumeSet` though it reads `WowLighting`: at most one frame
                     // of late tint on a 140 px map, not worth a world API item.
                     // The draw, in the paint phase after the tick: it lends the `World` to its
                     // zoom event.
+                    // The minimap's batch, the last of the build: it fills the append lane the
+                    // build opened.
                     draw_minimap
                         .in_set(crate::ui_script::UiPaint)
-                        .in_set(UiQuadAppend),
+                        .in_set(crate::game_loop::RenderStep::UiBatches)
+                        .after(crate::ui_pass::OverlayClear),
                     // After the emit that fills it, so the blit never samples a frame-old target: the
                     // minimap's draw in the UI render (`0x495410`).
-                    composite::drive_composite
-                        .in_set(crate::game_loop::PaintStep::Render)
-                        .after(UiQuadAppend),
+                    composite::drive_composite.in_set(crate::game_loop::RenderStep::UiRender),
                 ),
             )
             // The client idle ticks the game time (`0x40334a` -> `0x7e27f0`).

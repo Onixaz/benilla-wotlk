@@ -26,8 +26,8 @@ pub(crate) struct MacroBoundSpells(
 );
 
 pub(crate) use bind::{
-    apply_change, book_rebind, dynamic_on_bar, find_unresolved_on_bar, parse_all, update_dynamic,
-    Held, MacroParses,
+    apply_change, book_rebind, drop_spell_names, dynamic_on_bar, find_unresolved_on_bar, parse_all,
+    update_dynamic, Held, MacroParses,
 };
 pub(crate) use run::BoundSpell;
 

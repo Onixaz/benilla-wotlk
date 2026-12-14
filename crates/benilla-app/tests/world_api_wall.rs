@@ -161,6 +161,12 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("rig_palette::RigPalettes", "record"),
     ("rig_palette::RigSkin", "record"),
     ("rig_rider::RigRider", "record"),
+    ("scene_list::Placed", "record"),
+    ("scene_list::SceneBounds", "record"),
+    ("scene_list::SceneCull", "record"),
+    ("scene_list::SceneRooms", "record"),
+    ("scene_list::SetStep", "record"),
+    ("scene_list::SortView", "record"),
     ("schedule::WorldLive", "record"),
     ("schedule::WorldStage", "record"),
     ("schedule::WorldWork", "record"),
@@ -204,7 +210,6 @@ const PUBLISHED: &[(&str, &str)] = &[
 /// moves out of the engine. Closing a leak is deleting its row.
 const SORTED_LEAKS: &[(&str, &str)] = &[
     ("billboard::BillboardJointRig", "CLOSE/absorb"),
-    ("billboard::BillboardPlace", "CLOSE/absorb"),
     ("billboard::billboard_basis", "CLOSE/move-engine"),
     ("billboard::billboard_joint_palette", "CLOSE/absorb"),
     ("clutter::ClutterConfig", "CLOSE/absorb"),

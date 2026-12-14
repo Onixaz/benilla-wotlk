@@ -46,7 +46,7 @@ impl Plugin for LoginPlugin {
                     // edge lands wherever it lands.
                     (answer_glue, drive_policy, to_select_on_auth, drive_quit)
                         .chain()
-                        .in_set(crate::game_loop::PaintStep::Render),
+                        .in_set(crate::game_loop::RenderStep::UiRender),
                 )
                     .chain(),
             );

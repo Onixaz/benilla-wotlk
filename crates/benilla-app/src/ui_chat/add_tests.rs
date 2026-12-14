@@ -1304,7 +1304,7 @@ fn a_name_answer_runs_its_callbacks_in_registration_order() {
     world
         .resource_mut::<crate::names::NameCache>()
         .insert_player(BOB, "Bob".into(), None);
-    super::feed::name_landed(&mut world, crate::names::NameKey::Player(BOB));
+    crate::names::run_waits_now(&mut world, crate::names::NameKey::Player(BOB));
     let order: Vec<String> = lines(&world)
         .iter()
         .map(|l| l.split('|').take(2).collect::<Vec<_>>().join("|"))
@@ -1354,7 +1354,7 @@ fn an_unnamed_roll_queues_at_its_answer_outside_the_world() {
     world
         .resource_mut::<crate::names::NameCache>()
         .insert_player(BOB, "Bob".into(), None);
-    super::feed::name_landed(&mut world, crate::names::NameKey::Player(BOB));
+    crate::names::run_waits_now(&mut world, crate::names::NameKey::Player(BOB));
     assert!(
         seen(&world).is_empty(),
         "nothing is added outside the world"

@@ -77,6 +77,13 @@ pub trait LiveState {
         None
     }
 
+    /// The unit tooltip's owner line for the held unit `guid` (`0x621610` -> `0x61e830`): the
+    /// `UNITNAME_SUMMON_TITLE<n>` number and the owner's name, `None` inside for `UNKNOWNOBJECT`;
+    /// `None` for no line or where the view holds no units.
+    fn tooltip_owner_line(&self, _guid: u64) -> Option<(i32, Option<String>)> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {
@@ -739,7 +746,7 @@ pub trait LiveState {
     }
 
     /// The `index`th entry outside our party and raid (`0x54c2e0`), its name asked on a miss.
-    fn battlefield_position(&self, _index: usize) -> Option<super::BattlefieldPositionLive> {
+    fn battlefield_position(&mut self, _index: usize) -> Option<super::BattlefieldPositionLive> {
         None
     }
 
@@ -874,9 +881,10 @@ pub trait LiveState {
         None
     }
 
-    /// The pet held as a hunter's unit with its creature record, the paperdoll's live arm (`0x5a15df`-`0x5a160a`).
-    fn stable_live_pet(&self) -> bool {
-        false
+    /// The creature entry of the pet held as a hunter's unit with its creature record, the
+    /// paperdoll's live arm (`0x5a15df`-`0x5a160a`).
+    fn stable_live_pet(&self) -> Option<u32> {
+        None
     }
 
     /// `StableSlotPrices.dbc` row `slot`'s price (`0x5a14d0`).
@@ -1395,6 +1403,41 @@ pub trait LiveState {
         None
     }
 
+    /// The item-by-name table's entry for `name` (`0x709de0`), 0 for none; `None` without a view.
+    fn item_id_by_name(&self, _name: &str) -> Option<u32> {
+        None
+    }
+
+    /// `GetItemCount`'s answer (`0x51c2e0`) through our player's own inventory fields and item
+    /// objects at the call (`0x754d00`); `None` without a view.
+    fn item_count(&self, _item_id: u32, _bank: bool, _charges: bool) -> Option<u32> {
+        None
+    }
+
+    /// The player's cooldown history for `spell_id` used by item `item_id` (`0x807980`), as
+    /// `GetItemCooldown` reads it: the inner `None` with nothing running; `None` without a view.
+    fn item_spell_cooldown(
+        &self,
+        _spell_id: u32,
+        _item_id: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        None
+    }
+
+    /// The art of `item_id`'s `Item.dbc` display (`0x517020`), the inner `None` with no row; `None`
+    /// without a view.
+    fn item_dbc_icon(&self, _item_id: u32) -> Option<Option<String>> {
+        None
+    }
+
+    /// The art of `item_id`'s `Item.dbc` display, display 0 with no row (`0x523019`); `None`
+    /// without a view.
+    fn item_dbc_art(&self, _item_id: u32) -> Option<String> {
+        None
+    }
+
     /// The stance bar as `GetShapeshiftFormInfo` reads it at the call (`0x53de90`): the cached list
     /// in bar order, each entry's active test and icon read now, castable off its cache; `None`
     /// without a view. The cooldown is read apart, as the spell's.
@@ -1702,6 +1745,16 @@ pub trait LiveState {
     /// A player's name-cache record read with a callback: the name, or `None` with the query sent (`0x627220`).
     fn player_name_or_ask(&mut self, _guid: u64) -> Option<String> {
         None
+    }
+
+    /// Link the achievement tooltip `tooltip`'s callback on `guid`'s name record, at the tail of every module's, once per tooltip (`0x67d84a`-`0x67d876`); whether a view took it.
+    fn wait_achievement_name(&mut self, _guid: u64, _tooltip: crate::widget::FrameHandle) -> bool {
+        false
+    }
+
+    /// Link a quest tooltip's creature callback on `entry`'s record (`0x622a62`); whether a wait list took it.
+    fn wait_quest_creature(&mut self, _entry: u32, _tooltip: crate::widget::FrameHandle) -> bool {
+        false
     }
 
     /// `CMSG_QUERY_INSPECT_ACHIEVEMENTS` for `guid`, sent in the call (`0x5b1ab0`).
@@ -2776,8 +2829,8 @@ pub(crate) struct TestView {
     pub open_stable_aura: bool,
     /// The player's cooldown history by spell, as `(start_ms, duration_ms, enabled)`.
     pub cooldowns: std::collections::HashMap<u32, (i64, u32, bool)>,
-    /// The pet is out as a hunter's unit with its creature record.
-    pub stable_live_pet: bool,
+    /// The entry of the pet out as a hunter's unit with its creature record.
+    pub stable_live_pet: Option<u32>,
     /// The pet bar's bar-wide state.
     pub pet_bar: Option<super::PetBarLive>,
     /// The pet bar's slots, which the drag writes.
@@ -3962,7 +4015,7 @@ impl LiveState for TestView {
         found
     }
 
-    fn stable_live_pet(&self) -> bool {
+    fn stable_live_pet(&self) -> Option<u32> {
         self.stable_live_pet
     }
 

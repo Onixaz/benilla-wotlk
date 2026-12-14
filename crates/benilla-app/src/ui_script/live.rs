@@ -17,7 +17,8 @@ pub(crate) struct LiveView<'w, 's> {
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     control: Option<Res<'w, crate::net::ControlFlag>>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
-    far_sight_clear: Option<Res<'w, crate::player::view_subject::FarSightClear>>,
+    /// The far-sight bit's word (`[player+0x1858]`).
+    combat_mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
     sound_out: Option<NonSend<'w, crate::sound::SoundOutput>>,
     sound_drivers: Option<Res<'w, crate::sound::engine::OutputDrivers>>,
     death: crate::death::DeathView<'w, 's>,
@@ -58,6 +59,8 @@ pub(crate) struct LiveView<'w, 's> {
     limits: Option<Res<'w, crate::ui_trade::ItemLimitCategories>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
+    /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
     /// The main-thread state a verb writes inside its call.
     pub(crate) lent: MainState<'w>,
     /// The cursor's mode cell (`[0xc26de8]`), which the cursor verbs write in their call.
@@ -137,6 +140,8 @@ pub(crate) struct LiveView<'w, 's> {
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     /// `SummonProperties.dbc`, the dismiss's no-dismiss row (`0x5d484c`).
     summons: Option<Res<'w, crate::spell::SummonSlots>>,
+    /// Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     /// The active mover (`[0xca1238]`), the dismiss's controlled-vehicle test (`0x5d4744`).
     mover: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
@@ -558,6 +563,29 @@ impl LiveState for LiveView<'_, '_> {
         self.guild.tooltip_guild(guild_id, tooltip)
     }
 
+    fn tooltip_owner_line(&self, guid: u64) -> Option<(i32, Option<String>)> {
+        let names = self.names.as_deref()?;
+        let store = |g: u64| {
+            let &entity = self.index.as_ref()?.0.get(&g)?;
+            self.stores.get(entity).ok().filter(|s| s.0.is_unit())
+        };
+        let held_auras = |g: u64| {
+            let &entity = self.index.as_ref()?.0.get(&g)?;
+            self.auras.get(entity).ok()
+        };
+        let (line, who) = crate::nameplates::unit_owner_line(
+            store(guid)?,
+            store,
+            held_auras,
+            self.spells.as_deref(),
+            self.summons.as_deref(),
+            names,
+            self.go_templates.as_deref(),
+            self.commands.as_deref(),
+        )?;
+        Some((line.title, who.text_or_none()))
+    }
+
     fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
         self.unit_live.reach(guid)
     }
@@ -700,8 +728,13 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn refer_a_friend_name(&mut self, code: u8, guid: u64) -> Option<String> {
-        self.notices
-            .refusal_name(code, guid, self.names.as_deref(), self.net.as_deref())
+        self.notices.refusal_name(
+            code,
+            guid,
+            self.names.as_deref(),
+            self.name_waits.as_deref_mut(),
+            self.net.as_deref(),
+        )
     }
 
     fn report_pvp_afk_send(&mut self, guid: u64) {
@@ -854,24 +887,16 @@ impl LiveState for LiveView<'_, '_> {
         Some(self.sound_drivers.as_ref()?.0.clone())
     }
 
-    /// Our `PLAYER_FARSIGHT` naming a held object, as the bit needs (`0x6e28c6`-`0x6e28ff`), and
-    /// no immediate clear ending it (`0x6e2b00`).
+    /// The far-sight bit (`0x611622`), with our player held (`0x611616`).
     fn far_sight(&self) -> bool {
-        let Some(index) = self.index.as_ref() else {
-            return false;
-        };
-        let field = self
+        let held = self
             .active_player()
-            .and_then(|me| index.0.get(&me))
-            .and_then(|&e| self.stores.get(e).ok())
-            .and_then(|store| store.0.player_farsight());
-        field.is_some_and(|subject| {
-            index.0.contains_key(&subject)
-                && self
-                    .far_sight_clear
-                    .as_ref()
-                    .is_none_or(|c| !c.cuts(subject))
-        })
+            .zip(self.index.as_ref())
+            .is_some_and(|(me, index)| index.0.contains_key(&me));
+        held && self
+            .combat_mode
+            .as_deref()
+            .is_some_and(|f| f.0 & crate::auto_combat::MODE_FAR_SIGHT != 0)
     }
 
     fn release_time_left_ms(&self) -> Option<u32> {
@@ -1065,10 +1090,15 @@ impl LiveState for LiveView<'_, '_> {
             quest_rows,
             lent,
             record_waits,
+            name_waits,
             ..
         } = self;
         let MainState { asks, expiries, .. } = lent;
-        let lists = (asks.as_deref_mut(), record_waits.as_deref_mut());
+        let lists = (
+            asks.as_deref_mut(),
+            record_waits.as_deref_mut(),
+            name_waits.as_deref_mut(),
+        );
         quest_rows.row(quest_id, slot, get, expiries.as_deref(), lists)
     }
 
@@ -1081,9 +1111,14 @@ impl LiveState for LiveView<'_, '_> {
             quest_rows,
             lent,
             record_waits,
+            name_waits,
             ..
         } = self;
-        let lists = (lent.asks.as_deref_mut(), record_waits.as_deref_mut());
+        let lists = (
+            lent.asks.as_deref_mut(),
+            record_waits.as_deref_mut(),
+            name_waits.as_deref_mut(),
+        );
         quest_rows.detail(quest_id, slot, lists)
     }
 
@@ -1290,11 +1325,17 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn battlefield_position(
-        &self,
+        &mut self,
         index: usize,
     ) -> Option<benilla_ui::script::BattlefieldPositionLive> {
-        self.positions
-            .position(self.active_player(), index, |g| self.player_entity(g))
+        let me = self.active_player();
+        let name_waits = self.name_waits.as_deref_mut();
+        self.positions.position(
+            me,
+            index,
+            |g| self.index.as_deref().and_then(|i| i.0.get(&g).copied()),
+            name_waits,
+        )
     }
 
     fn battlefield_flag_count(&self) -> usize {
@@ -1437,23 +1478,19 @@ impl LiveState for LiveView<'_, '_> {
         callback: Option<benilla_ui::script::StableCallback>,
     ) -> Option<benilla_ui::script::StableFamily> {
         let me = self.active_player().unwrap_or(0);
-        self.stable.family(entry, callback, me)
+        let waits = self.name_waits.as_deref_mut();
+        self.stable.family(entry, callback, me, waits)
     }
 
-    /// The pet list's head held as a unit with a pet number and a hunter creator held as a player (`0x71b630`), and its creature record cached (`0x5a1602`).
-    fn stable_live_pet(&self) -> bool {
-        let Some(pet) = self.pets.head().and_then(|g| self.unit(g)) else {
-            return false;
-        };
+    /// The pet list's head held as a unit with a pet number and a hunter creator held as a player (`0x71b630`), and its creature record cached (`0x5a1602`): its entry.
+    fn stable_live_pet(&self) -> Option<u32> {
+        let pet = self.pets.head().and_then(|g| self.unit(g))?;
         let hunter = pet
             .unit_created_by()
             .and_then(|g| self.player_class(g))
             .is_some_and(|(_, class)| class == 3);
-        pet.unit_pet_number() != 0
-            && hunter
-            && pet
-                .object_entry()
-                .is_some_and(|entry| self.stable.has_record(entry))
+        let entry = pet.object_entry()?;
+        (pet.unit_pet_number() != 0 && hunter && self.stable.has_record(entry)).then_some(entry)
     }
 
     fn stable_slot_price(&self, slot: u32) -> Option<u32> {
@@ -2148,6 +2185,59 @@ impl LiveState for LiveView<'_, '_> {
         Some(self.item_usable_now(item_id))
     }
 
+    fn item_id_by_name(&self, name: &str) -> Option<u32> {
+        let bound = self.bound.as_deref()?;
+        let containers = self.containers.as_ref()?;
+        let (objects, items, commands) = containers.item_reads();
+        let held = self.me().map(|(_, me)| crate::ui_macro::Held {
+            me: &me.0,
+            objects,
+            items,
+            commands,
+            props: containers.props(),
+        });
+        Some(bound.1.item_names().find(name, held.as_ref()))
+    }
+
+    fn item_count(&self, item_id: u32, bank: bool, charges: bool) -> Option<u32> {
+        let (_, me) = self.me()?;
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        let catalog = self.spells.as_deref().map(|s| &s.catalog);
+        Some(crate::ui_items::item_count(
+            &me.0,
+            objects,
+            items.template_cached(item_id),
+            |spell| catalog?.get(spell).map(|d| d.reagents),
+            item_id,
+            bank,
+            charges,
+        ))
+    }
+
+    fn item_spell_cooldown(
+        &self,
+        spell_id: u32,
+        item_id: u32,
+        anchor: std::time::Instant,
+        ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
+        Some(
+            self.cooldowns
+                .as_deref()?
+                .info(spell_id, item_id, d, std::time::Instant::now())
+                .ui_triple(anchor, ui_now),
+        )
+    }
+
+    fn item_dbc_icon(&self, item_id: u32) -> Option<Option<String>> {
+        Some(self.containers.as_ref()?.icons()?.dbc_icon(item_id))
+    }
+
+    fn item_dbc_art(&self, item_id: u32) -> Option<String> {
+        Some(self.containers.as_ref()?.icons()?.carried_icon(item_id))
+    }
+
     fn temp_action_bar(&self) -> Option<u32> {
         Some(self.pages.as_deref().map_or(0, |p| p.flags))
     }
@@ -2229,8 +2319,13 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn ask_player_info(&mut self, guid: u64) {
-        let (names, commands) = (self.names.as_deref(), self.commands.as_deref());
-        self.player_state.ask_player_info(guid, names, commands);
+        let (names, waits, commands) = (
+            self.names.as_deref(),
+            self.name_waits.as_deref_mut(),
+            self.commands.as_deref(),
+        );
+        self.player_state
+            .ask_player_info(guid, names, waits, commands);
     }
     fn action_word(&self, slot: u32) -> Option<u32> {
         self.slot_word(slot)
@@ -2867,7 +2962,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn master_loot_candidate(&mut self, index: u32) -> Option<Option<String>> {
-        Some(self.loot.as_mut()?.master_candidate(index))
+        let waits = self.name_waits.as_deref_mut();
+        Some(self.loot.as_mut()?.master_candidate(index, waits))
     }
 
     fn achievement_db(&self) -> Option<std::sync::Arc<benilla_ui::script::AchievementDb>> {
@@ -2892,6 +2988,30 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_name_or_ask(&mut self, guid: u64) -> Option<String> {
         self.achievements.name_or_ask(guid)
+    }
+
+    fn wait_achievement_name(
+        &mut self,
+        guid: u64,
+        tooltip: benilla_ui::widget::FrameHandle,
+    ) -> bool {
+        self.achievements
+            .wait_name(guid, tooltip, self.name_waits.as_deref_mut())
+    }
+
+    fn wait_quest_creature(
+        &mut self,
+        entry: u32,
+        tooltip: benilla_ui::widget::FrameHandle,
+    ) -> bool {
+        let Some(waits) = self.name_waits.as_deref_mut() else {
+            return false;
+        };
+        waits.wait(
+            crate::names::NameKey::Creature(entry),
+            crate::names::NameWait::QuestTooltip(tooltip),
+        );
+        true
     }
 
     fn query_inspect_achievements(&mut self, guid: u64) {
@@ -3141,7 +3261,11 @@ impl LiveState for LiveView<'_, '_> {
 
     fn cancel_combat_log_waits(&mut self, gone: &[u64]) {
         if let Some(log) = self.combat_log.as_deref_mut() {
-            crate::combat_log::cancel_waits(log, self.record_waits.as_deref_mut(), gone);
+            let waits = (
+                self.record_waits.as_deref_mut(),
+                self.name_waits.as_deref_mut(),
+            );
+            let _ = crate::combat_log::cancel_waits(log, waits, gone);
         }
     }
 
@@ -3196,11 +3320,12 @@ impl LiveState for LiveView<'_, '_> {
         military: bool,
     ) -> Option<Option<benilla_ui::script::MailInboxRow>> {
         let waits = self.record_waits.as_deref_mut();
+        let name_waits = self.name_waits.as_deref_mut();
         let social = self.social.state();
         Some(
             self.mail
                 .as_mut()?
-                .row(index, read, text, military, waits, social),
+                .row(index, read, text, military, waits, name_waits, social),
         )
     }
 
@@ -3257,7 +3382,8 @@ impl LiveState for LiveView<'_, '_> {
         index: usize,
         info: bool,
     ) -> Option<Option<benilla_ui::script::AuctionItemRow>> {
-        Some(self.auction.as_mut()?.row(list, index, info))
+        let waits = self.name_waits.as_deref_mut();
+        Some(self.auction.as_mut()?.row(list, index, info, waits))
     }
 
     fn auction_find(&self, list: usize, auction_id: u32) -> Option<Option<usize>> {
@@ -3334,7 +3460,8 @@ impl LiveState for LiveView<'_, '_> {
         &mut self,
         text: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Vec<Option<String>>> {
-        Some(self.mail.as_mut()?.latest_senders(text))
+        let waits = self.name_waits.as_deref_mut();
+        Some(self.mail.as_mut()?.latest_senders(text, waits))
     }
 
     fn mail_stationeries(
@@ -3514,7 +3641,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn item_text_creator(&mut self) -> Option<String> {
-        self.item_text.creator()
+        self.item_text.creator(self.name_waits.as_deref_mut())
     }
 
     fn item_text_turn(&mut self, next: bool) -> bool {
@@ -4038,6 +4165,17 @@ impl UiEvents {
             _ => true,
         });
         out
+    }
+
+    /// Every queued VM write applied to `script` in order, taken; the rest stays.
+    #[cfg(test)]
+    pub(crate) fn apply_writes(&mut self, script: &mut UiScript) {
+        for event in std::mem::take(&mut self.0) {
+            match event {
+                UiEvent::Write(write) => write(script),
+                other => self.0.push(other),
+            }
+        }
     }
 
     /// The fired event names, in order.

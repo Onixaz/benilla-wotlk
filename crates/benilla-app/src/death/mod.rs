@@ -14,6 +14,7 @@ use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 
 pub(crate) mod net;
+pub(crate) use net::resurrect_name_callback;
 
 /// Where our corpse is, the `MSG_CORPSE_QUERY` answer, in raw WoW coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1242,7 +1243,9 @@ impl Plugin for DeathPlugin {
                 Update,
                 // The ghost's screen effect, a parameter of the render's screen pass (`0x4f8f3d` ->
                 // `0x4f8770`).
-                drive_death_look.in_set(crate::game_loop::PaintStep::Render),
+                drive_death_look
+                    .in_set(crate::game_loop::RenderStep::World)
+                    .after(crate::creature_anim::UnitKeyHandlers),
             )
             // The world frame's update, after the interact target (`0x4fa34a`): the corpse
             // distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first (`0x51f606` ->

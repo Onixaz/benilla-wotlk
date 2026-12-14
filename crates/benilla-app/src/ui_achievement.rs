@@ -226,10 +226,14 @@ fn end_session(mut held: ResMut<PlayerAchievements>) {
     *held = PlayerAchievements::default();
 }
 
-/// A player name's answer: the achievement tooltips waiting on it run their callback, which
-/// rebuilds only on a name (`0x61de50`).
-pub(crate) fn name_landed(world: &mut World, guid: u64, named: bool) {
-    crate::ui_script::live::with_live_world(world, |s| s.achievement_name_landed(guid, named));
+/// An achievement tooltip's callback at its turn on the name record's list, which rebuilds only
+/// on a name (`0x61de50`).
+pub(crate) fn name_callback(
+    world: &mut World,
+    tooltip: benilla_ui::widget::FrameHandle,
+    named: bool,
+) {
+    crate::ui_script::live::with_live_world(world, |s| s.achievement_name_callback(tooltip, named));
 }
 
 /// What the achievement bindings read and write at the call.
@@ -263,6 +267,24 @@ impl AchievementLive<'_> {
     pub(crate) fn name_or_ask(&self, guid: u64) -> Option<String> {
         let (names, commands) = (self.names.as_ref()?, self.commands.as_ref()?);
         names.resolve(guid, commands).map(str::to_owned)
+    }
+
+    /// The tooltip's callback linked once on `guid`'s record (`0x67d84a`-`0x67d876`); whether a
+    /// name wait list took it.
+    pub(crate) fn wait_name(
+        &self,
+        guid: u64,
+        tooltip: benilla_ui::widget::FrameHandle,
+        waits: Option<&mut crate::names::NameWaits>,
+    ) -> bool {
+        let Some(waits) = waits else {
+            return false;
+        };
+        waits.wait_once(
+            crate::names::NameKey::Player(guid),
+            crate::names::NameWait::Achievement(tooltip),
+        );
+        true
     }
 
     /// `CMSG_QUERY_INSPECT_ACHIEVEMENTS` (`0x5b1ab0`).

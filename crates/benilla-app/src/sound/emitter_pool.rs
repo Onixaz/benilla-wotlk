@@ -249,7 +249,14 @@ const fn cap_step(entitled: bool, sounding_so_far: usize) -> CapStep {
 /// a channel where there is none and otherwise only moving it.
 fn pump_emitters(
     mut pool: ResMut<AmbientEmitterPool>,
-    mut emitters: Query<&mut Transform, With<PoolEmitter>>,
+    // An emitter is never a unit, which the foam reads.
+    mut emitters: Query<
+        &mut Transform,
+        (
+            With<PoolEmitter>,
+            Without<benilla_world::world_unit::WorldUnit>,
+        ),
+    >,
     time: Res<Time>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -459,9 +466,11 @@ pub(super) fn release(pool: &mut AmbientEmitterPool, owner: Entity) {
 fn release_emitters_on_despawn(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
+    // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
+    mut transports: RemovedComponents<crate::transport::Transport>,
     mut pool: ResMut<AmbientEmitterPool>,
 ) {
-    for entity in doodads.read().chain(gos.read()) {
+    for entity in doodads.read().chain(gos.read()).chain(transports.read()) {
         pool.release(entity);
     }
 }
@@ -470,12 +479,11 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AmbientEmitterPool>().add_systems(
         Update,
         (
-            // Registrars and the despawn release, then the pump, then the frame pump: an
-            // arbitrary order would cost a frame of latency on a stop.
-            release_emitters_on_despawn.before(pump_emitters),
+            // The despawn release, then the plays and registrars, then the pump, then the frame
+            // pump: an arbitrary order would cost a frame of latency on a stop.
+            release_emitters_on_despawn.before(super::SoundPlays),
             pump_emitters
-                .after(super::anim_events::route_anim_events)
-                .after(super::gameobject::go_display_sounds)
+                .after(super::SoundPlays)
                 .before(kit::pump_channels),
         )
             .in_set(WorldStage::Present),

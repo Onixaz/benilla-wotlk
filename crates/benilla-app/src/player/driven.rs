@@ -51,7 +51,7 @@ pub(super) struct VerbInput {
 
 /// One transport the body may ride: its guid, its matrix in world space, and its collision box in
 /// its own frame.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Deck {
     pub(super) guid: u64,
     pub(super) entity: Entity,
@@ -60,13 +60,15 @@ pub(super) struct Deck {
     pub(super) matrix: Matrix,
     /// Its broad-phase box in world space, the box the body stands inside (`0x74b5e0`).
     pub(super) world_box: Option<Bounds>,
+    /// Its WMO's hull volume, deck-local, which `0x74b5e0` tests through `0x7aea10`.
+    pub(super) hull: Option<crate::transport::TransportHull>,
 }
 
 /// The transports in the world this frame.
 pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
     transports
         .iter()
-        .map(|(t, guid, aabb, entity)| Deck {
+        .map(|(t, guid, aabb, hull, entity)| Deck {
             guid: guid.0,
             entity,
             yaw: t.rotation.to_euler(EulerRot::YXZ).0,
@@ -79,6 +81,7 @@ pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
                     max: MVec3::new(lo[0].max(hi[0]), lo[1].max(hi[1]), lo[2].max(hi[2])),
                 }
             }),
+            hull: hull.cloned(),
         })
         .collect()
 }
@@ -133,8 +136,8 @@ impl PlayerUnit<'_> {
 }
 
 impl Unit for PlayerUnit<'_> {
-    /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's box
-    /// (`0x74b5e0`); a facet of a transport boards it, any other leaves (`0x6f0c70`), the
+    /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
+    /// (`0x74b5e0`), its box for a hull not read; a facet of a transport boards it, any other leaves (`0x6f0c70`), the
     /// position carried between the two frames.
     fn set_transport(&mut self, b: &mut MoveBlock, id: u64) -> bool {
         let target = if self.deck(id).is_some() { id } else { 0 };
@@ -143,8 +146,14 @@ impl Unit for PlayerUnit<'_> {
         }
         if target == 0 {
             if let Some(d) = self.deck(b.transport) {
-                let world = transform(b.position, &d.matrix);
-                if d.world_box.is_some_and(|bx| inside(&bx, world)) {
+                let p = b.position;
+                let kept = match d.hull.as_ref().and_then(|h| h.contains([p.x, p.y, p.z])) {
+                    Some(held) => held,
+                    None => d
+                        .world_box
+                        .is_some_and(|bx| inside(&bx, transform(p, &d.matrix))),
+                };
+                if kept {
                     return false;
                 }
             }
@@ -545,8 +554,9 @@ impl Driven {
 
 #[cfg(test)]
 mod tests {
-    use super::{Driven, Intent};
+    use super::{deck_matrix, Asked, Deck, Driven, Intent, MVec3, MoveBlock, PlayerUnit, Unit};
     use benilla_movement::flags as mf;
+    use bevy::prelude::*;
 
     /// A hover revoke starts the fall and latches it far at once (`0x6e9934`, `0x6e994c`).
     #[test]
@@ -566,5 +576,52 @@ mod tests {
             f & (mf::HOVER | mf::FALLING | mf::FALLING_FAR),
             mf::FALLING | mf::FALLING_FAR
         );
+    }
+
+    /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
+    fn kept(hull: Option<Vec<[f32; 4]>>, at: MVec3) -> bool {
+        let guid = 0xB0A7;
+        let decks = [Deck {
+            guid,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: deck_matrix(&Transform::default()),
+            world_box: None,
+            hull: Some(crate::transport::TransportHull::of(hull)),
+        }];
+        let mut b = MoveBlock {
+            transport: guid,
+            position: at,
+            ..Default::default()
+        };
+        let (mut asked, mut deadline, mut path) = (Asked::default(), 0, None);
+        let mut unit = PlayerUnit {
+            asked: &mut asked,
+            deadline: &mut deadline,
+            decks: &decks,
+            path: &mut path,
+            target: &|_| None,
+        };
+        !unit.set_transport(&mut b, 0) && b.transport == guid
+    }
+
+    /// Leaving is refused inside the WMO's hull and taken outside it; a hull with no planes holds
+    /// every point (`0x7aea10`), and an unread one with no box lets the body go.
+    #[test]
+    fn the_hull_holds_a_rider_aboard() {
+        let cube = vec![
+            [1.0, 0.0, 0.0, -5.0],
+            [-1.0, 0.0, 0.0, -5.0],
+            [0.0, 1.0, 0.0, -5.0],
+            [0.0, -1.0, 0.0, -5.0],
+            [0.0, 0.0, 1.0, -5.0],
+            [0.0, 0.0, -1.0, -5.0],
+        ];
+        let inside = MVec3::new(1.0, -3.0, 2.0);
+        let outside = MVec3::new(0.0, 9.0, 0.0);
+        assert!(kept(Some(cube.clone()), inside));
+        assert!(!kept(Some(cube), outside));
+        assert!(kept(Some(Vec::new()), outside));
+        assert!(!kept(None, inside));
     }
 }

@@ -25,7 +25,7 @@ pub(crate) struct InteriorAudio {
 }
 
 /// Resolve the listener's interior keys to the audio row; log transitions by interior name.
-fn resolve_interior(
+pub(super) fn resolve_interior(
     world: benilla_world::world_point::WorldPoint,
     mut current: ResMut<CurrentInterior>,
 ) {
@@ -56,7 +56,9 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<CurrentInterior>()
         .add_systems(
             Update,
+            // The zone sounds read the interior the last render resolved.
             resolve_interior
+                .after(super::zone::zone_audio)
                 .run_if(super::world_audio_live)
                 .in_set(WorldStage::Present),
         )

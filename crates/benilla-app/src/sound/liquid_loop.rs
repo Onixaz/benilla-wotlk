@@ -9,13 +9,12 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{LiquidTables, WorldAssets};
-use benilla_world::schedule::WorldStage;
 
 use crate::net::Embodied;
 
 use super::kit::{
-    self, play_kit_ext, set_source_kit_gain, source_kit_playing, stop_source_kit, KitRef,
-    PlayExtras, SoundCategory, SoundKits,
+    play_kit_ext, set_source_kit_gain, source_kit_playing, stop_source_kit, KitRef, PlayExtras,
+    SoundCategory, SoundKits,
 };
 use super::{SoundConfig, SoundOutput};
 
@@ -212,9 +211,11 @@ fn start_loop(
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LiquidLoopState>().add_systems(
         Update,
-        // Before the channel pump, which applies this frame's gains and positions.
+        // The water sounds' idle (`0x4d2390`, registered at `0x4d2747`), behind the client's idle
+        // and ahead of the world render's channel pump, until the idle takes it (#1683).
         drive_liquid_loop
-            .in_set(WorldStage::Present)
-            .before(kit::pump_channels),
+            .after(crate::area::ZoneEventsSet)
+            .in_set(super::LiquidLoopSet)
+            .in_set(crate::game_loop::RenderStep::Ahead),
     );
 }

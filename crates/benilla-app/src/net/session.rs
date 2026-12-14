@@ -175,7 +175,12 @@ fn on_character_list(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
     }
 }
 
-fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
+fn on_connected(
+    In(ev): In<SessionEvent>,
+    mut e: Edges,
+    mut b: Bridge,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+) {
     if let SessionEvent::Connected {
         self_guid: guid,
         name,
@@ -188,6 +193,9 @@ fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
         e.account_expansion.0 = expansion;
         if let Some(billing) = e.billing_time_rested.as_mut() {
             billing.0 = billing_time_rested;
+        }
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.clear_world_session();
         }
         connected(
             guid,

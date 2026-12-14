@@ -343,7 +343,7 @@ impl Plugin for UiGammaPlugin {
                 )
                     .chain()
                     // The window's state, for the render's lane.
-                    .in_set(crate::game_loop::PaintStep::Render),
+                    .in_set(crate::game_loop::RenderStep::UiRender),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

@@ -211,8 +211,10 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 On macOS benilla answers as the Mac build of 12340: `IsMacClient()` is 1, the `platform="mac"` rows
 of a binding file register, and the Mac build's own 23 verbs and 12 CVars exist
 (`crates/benilla-ui/src/script/mac_client.rs`, `REGISTERED_MAC` in
-`crates/benilla-app/src/cvars/table.rs`). What those verbs drive is left out. The addresses in this
-table are the Mac build's.
+`crates/benilla-app/src/cvars/table.rs`). What those verbs drive is left out, and the UI layer
+(`crates/benilla-app/assets/ui/FrameXMLFixes.xml`) hides `GameMenuButtonMacOptions` and restores
+`GameMenuFrame`'s height and `GameMenuButtonUIOptions`'s anchor so the game menu is the same on
+every platform. The addresses in this table are the Mac build's.
 
 | Verbs | Mac 12340 | What benilla answers | Why |
 |---|---|---|---|
@@ -453,6 +455,19 @@ means and records the difference here.
 - **benilla:** clears the word at the stop all the same, firing no `UNIT_SPELLCAST_FAILED_QUIET`
   and no selection update; the repeat stop still runs (`0x806375`).
 
+### Targeting cursor: a stop inside a stop's end
+
+- **12340:** A targeting stop's cancel (`0x806200`) ends the cursor's cast (`0x806358` ->
+  `0x7fecc0`), which signals `UNIT_SPELLCAST_FAILED_QUIET` (`0x7fee2c`) before it clears
+  `[0xd3f4e4]` (`0x7fee85`). A listener's stop finds the same record there, `SpellStopTargeting`
+  (`0x809e41`, `0x809e5b`) or `UseInventoryItem` with a cursor that takes no item (`0x5e8ab2` ->
+  `0x5e8ac4` -> `0x809a60`), and cancels it again (`0x806200`), whose end signals again: a
+  listener that stops on every `UNIT_SPELLCAST_FAILED_QUIET` recurses without bound.
+- **benilla:** runs the nested stop of the record whose end is signalling without its signal: the
+  word is cleared, the item release, the finish's chain and selection update and the repeat stop
+  run as in 12340's nested stop (`0x806258`, `0x806366`, `0x806375`), and `SpellStopTargeting`
+  still answers 1 (`0x809e7c`). A stop of a record a listener armed is signalled as any other.
+
 ### Screenshots: the outcome and a second capture in one second
 
 - **12340:** The capture (`0x4a8570`) answers success when it read the frame's pixels
@@ -516,3 +531,15 @@ means and records the difference here.
   panel.
 - **benilla:** refuses a row past the last as it refuses every other one out of range: nothing is
   sent and the latch stays clear.
+
+### Nameplate cast bar: feeding a newly selected target
+
+- **12340:** The target setter (`0x524bf0`) returns early when the new guid already matches the
+  current target (`[0xbd07b0]`), then calls the nameplate cast feed (`0x524dc9` → `0x720e50`) on
+  the newly selected unit before writing the new guid into `[0xbd07b0]` (`0x524f38`, after the
+  clear at `0x524f2b`). Because `0x720e50` gates on `unit->guid == [0xbd07b0]` (`0x720e6d`–`0x720e82`),
+  the call at `0x524dc9` can never succeed: targeting a unit that is already mid-cast leaves its
+  nameplate cast bar hidden until the next cast write (delay, channel update, aura read, or plate
+  re-bind).
+- **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
+  so targeting a unit mid-cast shows its cast bar at once.

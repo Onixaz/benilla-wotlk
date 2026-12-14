@@ -78,5 +78,10 @@ fn sheathe_sounds(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, sheathe_sounds.in_set(WorldStage::Present));
+    app.add_systems(
+        Update,
+        sheathe_sounds
+            .in_set(super::SoundPlays)
+            .in_set(WorldStage::Present),
+    );
 }

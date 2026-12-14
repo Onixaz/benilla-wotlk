@@ -1033,6 +1033,7 @@ mod tests {
     fn bare_model() -> WmoModel {
         WmoModel {
             root_bbox: None,
+            convex_volume: Vec::new(),
             wmo_id: 0,
             submeshes: Vec::new(),
             submesh_group: Vec::new(),
@@ -1250,6 +1251,7 @@ mod tests {
             visible: vec![true; 2],
             interior_fog: vec![false; 2],
             liquid_visited: vec![false; 2],
+            views: Vec::new(),
             flooded: vec![None; 2],
         });
         let mut stand = |wow: [f32; 3]| {
@@ -1328,6 +1330,7 @@ mod tests {
                     visible: vec![true],
                     interior_fog: vec![false],
                     liquid_visited: vec![false],
+                    views: Vec::new(),
                     flooded: vec![None],
                 });
             }
@@ -1535,6 +1538,7 @@ mod tests {
                 visible,
                 interior_fog: vec![false; n],
                 liquid_visited: vec![false; n],
+                views: Vec::new(),
                 flooded: vec![None; n],
             })
             .id();

@@ -498,9 +498,10 @@ impl Material for WowModelMaterial {
         }
         if key.bind_group_data.zfill {
             // The reference's `M2UseZFill` pre-pass: depth only, so a translucent model shows one
-            // blended layer. The colour is computed and masked, not skipped by an early return,
-            // which naga's MSL backend miscompiles.
+            // blended layer. The colour is masked and `WOW_ZFILL` ends the fragment at its
+            // discards, so the prime pays for no lighting or fog.
             if let Some(frag) = descriptor.fragment.as_mut() {
+                frag.shader_defs.push("WOW_ZFILL".into());
                 if let Some(target) = frag.targets.get_mut(0).and_then(|t| t.as_mut()) {
                     target.blend = None;
                     target.write_mask = ColorWrites::empty();

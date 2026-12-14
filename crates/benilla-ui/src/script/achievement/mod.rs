@@ -907,6 +907,17 @@ impl super::UiScript {
         super::cvars::set_from_engine(&mut model, "trackedAchievements", value);
     }
 
+    /// One tooltip's callback at its turn on the name record's list (`0x61de50`): on a name it
+    /// rebuilds the link the tooltip still shows; a miss spends the callback.
+    pub fn achievement_name_callback(&mut self, tooltip: crate::widget::FrameHandle, named: bool) {
+        if !named {
+            return;
+        }
+        if let Err(e) = tooltip::rebuild(&self.lua, tooltip) {
+            self.push_error(e);
+        }
+    }
+
     /// A player name's answer: each achievement tooltip whose name read waited on `guid` runs its
     /// callback (`0x61de50`), which on a name rebuilds the link the tooltip still shows; a miss
     /// spends the callback.

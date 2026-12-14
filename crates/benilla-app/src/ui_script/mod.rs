@@ -242,9 +242,9 @@ pub(crate) struct UiPassState {
     pub(crate) epoch_tick: u64,
 }
 
-/// UI chrome under the pointer: [`PointerOverUi`] minus the nameplates, which take the mouse but
-/// not the wheel. The reference has no such bit: a wheel notch walks the strata and falls through
-/// any frame without `OnMouseWheel` to the world frame.
+/// UI chrome under the pointer, the wheel's gate. A nameplate takes no mouse (`0x98ffb9`), so
+/// this is [`PointerOverUi`]. The reference has no such bit: a wheel notch walks the strata and
+/// falls through any frame without `OnMouseWheel` to the world frame.
 #[derive(Resource, Default)]
 pub(crate) struct PointerOverUiPanel(pub(crate) bool);
 
@@ -266,7 +266,7 @@ pub(crate) struct PointerArbiter;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiFeed;
 
-/// The player-UI paint pass, after the camera so world-anchored widgets use this frame's view.
+/// The VM's holders in the paint's render, each in its [`crate::game_loop::RenderStep`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiPaint;
 
@@ -505,7 +505,7 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<FrameTimeRing>()
             .add_systems(
                 Update,
-                record_frame_time.in_set(crate::game_loop::WorldStep::Stream),
+                record_frame_time.in_set(crate::game_loop::StreamStep::FrameTime),
             )
             // The UI idle (`0x52af40`): the reload, then the watch timers and the frame's unique
             // signals after every handler and feed (`0x52b229`, `0x52b247` -> `0x614760`); a signal
@@ -542,8 +542,8 @@ impl Plugin for UiScriptPlugin {
                 Update,
                 extract::paint_script
                     .in_set(UiPaint)
-                    .after(crate::vplates::VPlateSet)
-                    .before(crate::ui_pass::UiQuadAppend),
+                    .in_set(crate::game_loop::RenderStep::UiBatches)
+                    .after(crate::vplates::VPlateSet),
             )
             // After the hover is known and before the world mouse latch reads `PointerOverUi`.
             .add_systems(
@@ -560,14 +560,12 @@ impl Plugin for UiScriptPlugin {
 fn arbitrate_pointer_over_ui(
     egui: Option<Res<EguiPointerOver>>,
     hover: Res<PlayerUiHover>,
-    plate_hover: Res<crate::vplates::PlateHover>,
     mut over: ResMut<PointerOverUi>,
     mut panel: ResMut<PointerOverUiPanel>,
 ) {
     // No cinematic term: the hit test finds the full-screen, mouse-enabled `CinematicFrame`.
     over.0 = egui.is_some_and(|e| e.0) || hover.0.is_some();
-    // Chrome excludes the plates; the plate hover is last frame's, as the plate driver runs later.
-    panel.0 = over.0 && plate_hover.0.is_none();
+    panel.0 = over.0;
 }
 
 /// The session lifecycle: the VM's birth, identity, death and reload.
@@ -1089,54 +1087,10 @@ mod pointer_arbiter_tests {
     fn app() -> App {
         let mut app = App::new();
         app.init_resource::<PlayerUiHover>()
-            .init_resource::<crate::vplates::PlateHover>()
             .init_resource::<PointerOverUi>()
             .init_resource::<PointerOverUiPanel>()
             .add_systems(Update, arbitrate_pointer_over_ui);
         app
-    }
-
-    #[test]
-    fn a_hovered_plate_is_ui_but_not_chrome() {
-        let mut app = app();
-        let plate = app.world_mut().spawn_empty().id();
-        app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
-        app.world_mut()
-            .resource_mut::<crate::vplates::PlateHover>()
-            .0 = Some(plate);
-        app.update();
-        assert!(
-            app.world().resource::<PointerOverUi>().0,
-            "the plate takes the pointer"
-        );
-        assert!(
-            !app.world().resource::<PointerOverUiPanel>().0,
-            "…and the WHEEL looks straight through it"
-        );
-    }
-
-    /// The camera reads the raw flag (the reference's mouse dispatch gives a mouse-down to exactly
-    /// one frame, the plate); the wheel reads chrome, walking past a frame that only takes the
-    /// mouse.
-    #[test]
-    fn the_camera_yields_to_a_plate_and_the_wheel_does_not() {
-        let mut app = app();
-        let plate = app.world_mut().spawn_empty().id();
-        app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
-        app.world_mut()
-            .resource_mut::<crate::vplates::PlateHover>()
-            .0 = Some(plate);
-        app.update();
-        // `latch_world_mouse` reads this one: the press is not the world's, so no look starts.
-        assert!(
-            app.world().resource::<PointerOverUi>().0,
-            "the camera must yield the press to the plate"
-        );
-        // …and `bindings`' wheel branch reads this one.
-        assert!(
-            !app.world().resource::<PointerOverUiPanel>().0,
-            "the wheel must still reach the world over a plate"
-        );
     }
 
     #[test]

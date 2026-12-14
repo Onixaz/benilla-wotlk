@@ -848,7 +848,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 model.frame_id(h)
             };
             let btn = button.unwrap_or_else(|| "LeftButton".to_string());
-            click_button(lua, id, &btn, false, false);
+            click_button(lua, id, &btn, false);
             Ok(())
         })?,
     )?;
@@ -940,7 +940,7 @@ pub(super) fn binding_click(
     let name = Value::String(lua.create_string(button)?);
     super::event::fire_widget_handler(lua, id, script, vec![name])?;
     if wants {
-        click_button(lua, id, button, down, false);
+        click_button(lua, id, button, down);
     }
     Ok(())
 }
@@ -950,7 +950,7 @@ pub(super) fn binding_click(
 /// reference fires it with the format `"%s"`); `down`, true only for a click a `…ButtonDown`
 /// registration fired, and `pointer`, true only for the pointer's own click, reach the nameplate's
 /// click alone.
-pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool, pointer: bool) {
+pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool) {
     let fire = {
         let mut model = crate::script::model_mut_of(lua);
         let Some(&h) = model.id_to_frame.get(&id) else {
@@ -997,9 +997,4 @@ pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool, pointer
         }
     }
     crate::script::model_mut_of(lua).click_button = outer;
-    // A nameplate click acts on its unit after the handler, so an erroring hook cannot eat it. A
-    // press does nothing: the plate registers Up clicks only.
-    if !down {
-        super::nameplate::note_click(lua, id, button, pointer);
-    }
 }

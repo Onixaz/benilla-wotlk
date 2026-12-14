@@ -55,6 +55,15 @@ pub(crate) struct Threat {
     lists: HashMap<u64, Held>,
 }
 
+impl Threat {
+    /// `guid`'s status on `mob`'s list as `0x7374c0` answers it, 0 for a mob holding no list.
+    pub(crate) fn status(&self, mob: u64, guid: u64) -> u8 {
+        self.lists
+            .get(&mob)
+            .map_or(0, |held| held.list.calculate(guid).1.status)
+    }
+}
+
 /// What an update runs at its step besides its writes: the sound (`threatPlaySounds` read at the
 /// call), the unique signal, the tooltip's rebuild, and the tutorial when the player joins a list.
 trait Steps {
@@ -592,6 +601,18 @@ mod tests {
         );
         assert_eq!(t.joins, 1, "the player joined a list");
         assert!(t.sounds.is_empty());
+    }
+
+    /// The plate flash's read (`0x98eb13` -> `0x7374c0`): the entry's status, 0 off the list and for
+    /// a mob holding none.
+    #[test]
+    fn the_plate_reads_the_players_status_on_the_mobs_list() {
+        let mut t = Steps0::default();
+        assert_eq!(t.threat.status(MOB, ME), 0);
+        t.update(MOB, Some(TANK), &[(TANK, 20_000), (ME, 13_000)], ME);
+        assert_eq!(t.threat.status(MOB, TANK), 4);
+        assert_eq!(t.threat.status(MOB, ME), 1);
+        assert_eq!(t.threat.status(MOB, 0x99), 0);
     }
 
     /// The player passes the tank: 2 with the at-highest sound, the tank to 3 with no sound,

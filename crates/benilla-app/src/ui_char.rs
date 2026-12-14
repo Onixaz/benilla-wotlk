@@ -16,7 +16,7 @@ use benilla_ui::script::{
 };
 
 use crate::entities::ItemDisplays;
-use crate::game_loop::PaintStep;
+use crate::game_loop::RenderStep;
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::pending_item_ops::PendingItemOps;
@@ -116,7 +116,7 @@ impl Plugin for UiCharPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SkillInfo>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(Update, sync_char_booth.in_set(PaintStep::Render))
+            .add_systems(Update, sync_char_booth.in_set(RenderStep::UiRender))
             // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT` (`0x529160`: `0x528f00`, then `0x5291c2`).
             .add_systems(
                 OnExit(crate::char_select::ClientState::InWorld),

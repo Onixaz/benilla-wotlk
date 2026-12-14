@@ -1476,18 +1476,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             else {
                 return Ok(MultiValue::new());
             };
+            // Read with no callback (`0x557d60`): an uncached reward asks nothing.
             let link = {
-                let mut model = crate::script::model_mut_of(lua);
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
                 let level = crate::script::item_stats::player_level();
-                match crate::script::item_stats::item_record(&model, item.item) {
-                    Some(t) => Some(crate::script::item_stats::item_link(
-                        item.item, &t.name, t.quality, level,
-                    )),
-                    None => {
-                        crate::script::item_stats::ask_item_record(&mut model, item.item);
-                        None
-                    }
-                }
+                crate::script::item_stats::item_record(&model, item.item).map(|t| {
+                    crate::script::item_stats::item_link(item.item, &t.name, t.quality, level)
+                })
             };
             Ok(match link {
                 Some(link) => values(vec![text(lua, &link)?]),

@@ -11,6 +11,7 @@ fn world() -> World {
     let mut world = World::new();
     world.init_resource::<SocialState>();
     world.init_resource::<NameCache>();
+    world.init_resource::<crate::names::NameWaits>();
     world
 }
 
@@ -105,7 +106,7 @@ fn a_pending_name_holds_the_sort_until_it_lands() {
     assert_eq!(social(&w).pending_friends, 1);
     assert_eq!(guids(social(&w)), [7, 8], "unsorted while pending");
     named(&mut w, 8, "Abe");
-    net::name_landed(&mut w, 8, true);
+    crate::names::run_waits_now(&mut w, crate::names::NameKey::Player(8));
     let s = social(&w);
     assert_eq!(s.pending_friends, 0);
     assert_eq!(guids(s), [8, 7], "sorted by name once named");

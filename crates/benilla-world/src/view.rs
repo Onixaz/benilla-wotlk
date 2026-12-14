@@ -349,6 +349,16 @@ pub fn within_farclip(
 #[derive(Component)]
 pub struct WorldCamera;
 
+/// A scene object whose `GlobalTransform` the scene writes after propagation: never a camera or a
+/// light, so Bevy's light cascades and light gizmos, which read only those, are provably apart.
+pub(crate) type SceneObject = (
+    Without<WorldCamera>,
+    Without<Camera>,
+    Without<bevy::light::DirectionalLight>,
+    Without<bevy::light::PointLight>,
+    Without<bevy::light::SpotLight>,
+);
+
 /// The `$WOW_MSAA` knob as a Bevy `Msaa` level, 4x when unset. `8` falls back to 4x:
 /// `Rgba16Float` is only guaranteed `[1, 4]` samples, and there is no adapter to ask here.
 pub fn msaa_from_env() -> bevy::render::view::Msaa {

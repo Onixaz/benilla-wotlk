@@ -57,6 +57,7 @@ impl Feed {
         world.insert_resource(super::frames::ChatWindows::default());
         world.insert_resource(channels);
         world.insert_resource(crate::names::NameCache::default());
+        world.init_resource::<crate::names::NameWaits>();
         world.insert_resource(crate::chat_bubble::BubbleQueue::default());
         world.insert_resource(crate::chat_bubble::BubbleConfig::default());
         world.insert_resource(crate::creature_anim::GestureQueue::default());

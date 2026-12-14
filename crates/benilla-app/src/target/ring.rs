@@ -214,6 +214,8 @@ fn ring_step(
         Res<crate::ui_social::SocialState>,
         // The active battlefield's arena test, which drops the highlight's PvP flag.
         crate::ui_arena::ArenaInstance,
+        // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
+        crate::far_sight::Viewer,
     ),
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     // Our auto-attack; both clear paths end it, as the reference's death and teardown edges do.
@@ -283,9 +285,11 @@ fn ring_step(
                         factions.as_deref(),
                         &reputations,
                         &targets.2,
-                        self_store.single().ok(),
+                        targets.5.colour_store(),
                         targets.4.active(),
+                        targets.5.player_store(),
                         |g| targets.3.is_friend(g),
+                        |g| roster.held(g),
                     )
                 });
                 let is_player = net.is_some_and(|n| n.kind == EntityKind::Player);

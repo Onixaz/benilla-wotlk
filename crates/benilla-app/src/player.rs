@@ -194,7 +194,8 @@ pub(super) type BodyQuery<'w, 's> = Query<
     (With<Embodied>, Without<FlyCam>),
 >;
 
-/// The armed transports, for the deck carry ([`ride`]). `ColliderAabb` is for the ride trace:
+/// The armed transports, for the deck carry ([`ride`]) and its hull test. `ColliderAabb` is for
+/// the ride trace:
 /// avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the deck in `Update`, so
 /// the broad-phase box lags its deck by a frame.
 pub(super) type TransportQuery<'w, 's> = Query<
@@ -204,6 +205,7 @@ pub(super) type TransportQuery<'w, 's> = Query<
         &'static Transform,
         &'static crate::net::Guid,
         Option<&'static avian3d::prelude::ColliderAabb>,
+        Option<&'static crate::transport::TransportHull>,
         Entity,
     ),
     (
@@ -223,6 +225,10 @@ pub(crate) struct PlayerControlSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraSeatSet;
 
+/// The post-snap hold's release, after the stream that lands the ground under it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PostSnapRelease;
+
 /// The player and camera: spawns the camera and avatar resources, and runs the controller.
 pub(crate) struct PlayerPlugin;
 
@@ -237,14 +243,20 @@ impl Plugin for PlayerPlugin {
         // stream (`0x780860` at `0x783209`); the movement idle's snap ran before the paint.
         app.add_systems(
             Update,
+            // The viewer, then the focus the area of interest streams from (`0x780860` at
+            // `0x783209`), which may put the body the viewer read on the settle hold.
             (world_focus::publish_viewer, world_focus::publish_view_focus)
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .chain()
+                .in_set(crate::game_loop::StreamStep::Interest)
+                // The timers (`0x481100` at `0x47f113`) ahead of the world's update (`0x4faadf`).
+                .after(crate::area_trigger::check_area_triggers)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
             Update,
             world_focus::release_post_snap_hold
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .in_set(PostSnapRelease)
+                .in_set(crate::game_loop::StreamStep::Interest)
                 .after(benilla_world::schedule::WorldStage::Stream),
         );
         // `WOW_FACET_PROBE`: the map's facet query asked about our feet, after our move.
@@ -291,11 +303,13 @@ impl Plugin for PlayerPlugin {
                 .after(crate::cvars::CvarLoad),
         )
         // The world camera renders only in world or under the loading screen, whose covered
-        // render compiles the world's pipelines before the first visible frame: the render's camera
-        // (`0x4f8ea0`).
+        // render compiles the world's pipelines before the first visible frame: benilla's switch
+        // for the render that follows the frame, after the layers decided the cover.
         .add_systems(
             Update,
-            setup::gate_world_camera.in_set(crate::game_loop::PaintStep::Render),
+            setup::gate_world_camera
+                .in_set(crate::game_loop::RenderStep::Layers)
+                .after(crate::cinematic::FadeLayer),
         )
         // Off in capture mode, where the harness pins the camera, and in world only, so the glue
         // screens keep the cursor and send no movement.
@@ -436,6 +450,14 @@ impl Plugin for PlayerPlugin {
                 .after(benilla_world::interior::classify_entity_interior)
                 .after(benilla_world::model_fade::apply_render_fade)
                 .after(benilla_world::model_render::ModelVisSet)
+                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
+        );
+        #[cfg(target_os = "macos")]
+        app.add_systems(
+            PreUpdate,
+            camera::poll_macos_mouse_delta
+                .after(bevy::input::InputSystems)
+                .before(crate::loading_screen::CoverInput)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         );
     }

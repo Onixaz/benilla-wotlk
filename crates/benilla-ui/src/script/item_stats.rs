@@ -891,12 +891,14 @@ fn parse_item_arg(v: &Value) -> mlua::Result<(i64, ItemLinkFields)> {
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     super::item_verbs::install(lua)?;
     // IsDressableItem(itemID | "name" | "link") (`0x517530`): 1 for a cached template with an
-    // InventoryType, or a recipe whose product has one; nil otherwise. Each cache miss, the
-    // product's too, asks and answers nil, so the next click finds it.
+    // InventoryType, or a recipe whose product has one; nil otherwise. A cache miss, the
+    // product's too, answers nil.
     lua.globals().set(
         "IsDressableItem",
         lua.create_function(|lua, arg: Value| {
-            let mut model = crate::script::model_mut_of(lua);
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
             let id = match &arg {
                 Value::Integer(i) => *i as u32,
                 Value::Number(n) => *n as i64 as u32,
@@ -905,19 +907,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 _ => 0,
             };
+            // Both reads pass no callback (`0x517530`): a miss answers nil and asks nothing.
             let Some((wearable, product)) =
                 item_record(&model, id).map(|v| (v.inventory_type != 0, v.recipe_creates))
             else {
-                ask_item_record(&mut model, id);
                 return Ok(super::binding_abi::flag(false));
             };
             if wearable || product == 0 {
                 return Ok(super::binding_abi::flag(wearable));
             }
             let makes = item_record(&model, product).map(|v| v.inventory_type != 0);
-            if makes.is_none() {
-                ask_item_record(&mut model, product);
-            }
             Ok(super::binding_abi::flag(makes == Some(true)))
         })?,
     )?;
@@ -967,11 +966,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(MultiValue::new()); // no record holds a negative or past-u32 id
             };
             let (view, suffix, level) = {
-                let mut model = crate::script::model_mut_of(lua);
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                // Read with no callback (`0x516cec`-`0x516d01`): a miss asks nothing.
                 let v = item_record(&model, item_id);
-                if v.is_none() {
-                    ask_item_record(&mut model, item_id);
-                }
                 // The name takes the link's random property (`0x706d70`): a positive id's
                 // non-empty suffix, a negative id's `ItemRandomSuffix` name, empty for a missing row.
                 let suffix = roll_suffix(fields.random_property);
@@ -1284,10 +1283,13 @@ mod tests {
     }
 
     #[test]
-    fn miss_records_ask_and_push_serves_the_stats() {
+    fn a_miss_asks_nothing_and_a_push_serves_the_stats() {
         let mut s = UiScript::new().unwrap();
         assert!(s.eval::<bool>("return GetItemInfo(25) == nil").unwrap());
-        assert_eq!(s.take_item_stat_asks(), vec![25]);
+        assert!(
+            s.take_item_stat_asks().is_empty(),
+            "read with no callback (`0x516d01`)"
+        );
 
         s.set_item_template(
             25,
@@ -1306,7 +1308,6 @@ mod tests {
             .eval("local n, _, q = GetItemInfo(25) return n, q")
             .unwrap();
         assert_eq!((name.as_str(), quality), ("Worn Shortsword", 1));
-        assert!(s.take_item_stat_asks().is_empty(), "push cleared the ask");
         // Id 0 records no ask.
         assert!(s.eval::<bool>("return GetItemInfo(0) == nil").unwrap());
         assert!(s.take_item_stat_asks().is_empty());
@@ -1449,7 +1450,7 @@ mod get_item_info_tests {
     }
 
     #[test]
-    fn an_uncached_id_returns_nothing_and_records_the_ask() {
+    fn an_uncached_id_returns_nothing_and_asks_nothing() {
         let mut s = UiScript::new().unwrap();
         assert_eq!(
             s.arity("GetItemInfo(2589)").unwrap(),
@@ -1457,7 +1458,10 @@ mod get_item_info_tests {
             "an unseen template returns NO values"
         );
         assert!(s.eval::<bool>("return (GetItemInfo(2589)) == nil").unwrap());
-        assert_eq!(s.take_item_stat_asks(), vec![2589], "the ask was recorded");
+        assert!(
+            s.take_item_stat_asks().is_empty(),
+            "no callback, no query (`0x67ca5d`)"
+        );
 
         s.set_item_template(
             2589,
@@ -1472,7 +1476,6 @@ mod get_item_info_tests {
             "Linen Cloth",
             "the app's push answers the next read"
         );
-        assert!(s.take_item_stat_asks().is_empty(), "the push cleared it");
 
         // Id 0 and a negative id record no ask.
         assert_eq!(s.arity("GetItemInfo(0)").unwrap(), 0);

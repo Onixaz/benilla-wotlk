@@ -224,6 +224,123 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
     );
 }
 
+/// A right click on a locked chest in reach casts its opener in the input pass: the button-up's
+/// default action (`0x4f7880` at `0x5fa68d`) reaches the object's right click (`0x5277b0` at
+/// `0x4f78ea`, then `0x711140`), whose use casts (`0x7118c8`) inside the click, so the cast's send
+/// and its raises land before the same frame's `OnUpdate`.
+#[test]
+fn a_right_click_on_a_locked_chest_casts_its_opener_against_the_frames_on_update() {
+    use benilla_protocol::messages::ObjectType;
+    use benilla_protocol::{EntityKind, ObjectFields};
+    const CHEST: u64 = 0xF110_0000_0400_0031;
+    const ENTRY: u32 = 0x400;
+    const LOCK: u32 = 77;
+    // Opening, a spell whose effect opens a lock.
+    const OPENING: u32 = 3365;
+    let known = SessionEvent::SpellBook {
+        spell_ids: vec![OPENING],
+        cooldowns: Vec::new(),
+    };
+    let Some((mut rig, rx)) = Rig::login_tapped(vec![known], &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let chest = SessionEvent::ObjectCreate {
+        guid: CHEST,
+        kind: EntityKind::GameObject,
+        display_id: None,
+        position: [0.0, 0.0, 0.0],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        // `OBJECT_FIELD_TYPE`: OBJECT | GAMEOBJECT; `OBJECT_FIELD_ENTRY`; a ready (1) chest (3).
+        fields: ObjectFields::from_pairs(&[
+            (2, 0x21),
+            (3, ENTRY),
+            (
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                3 << 8 | 1,
+            ),
+        ])
+        .into_created(ObjectType::GameObject),
+    };
+    rig.packets(vec![chest], 2);
+    let mut data = [0i32; 24];
+    data[0] = LOCK as i32;
+    let world = rig.app.world_mut();
+    world
+        .resource_mut::<crate::go_templates::GameObjectTemplates>()
+        .insert(ENTRY, 3, 0, "Chest".into(), &data);
+    let mut slots = [benilla_formats::LockSlot::default(); benilla_formats::MAX_LOCK_SLOTS];
+    slots[0] = benilla_formats::LockSlot {
+        key_type: benilla_formats::LOCK_KEY_SPELL,
+        index: OPENING,
+        skill: 0,
+        action: 0,
+    };
+    world.insert_resource(crate::go_templates::Locks(
+        benilla_formats::LockCatalog::from_rows([(LOCK, slots)]),
+    ));
+    let entity = world.resource::<crate::net::GuidIndex>().0[&CHEST];
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_TICK then
+                   CHARZ_TICK = nil
+                   CHARZ_LOG[#CHARZ_LOG + 1] = "ONUPDATE\t\t"
+               end
+           end)"#,
+    );
+    rig.run(1);
+    rig.take();
+    rx.try_iter().for_each(drop);
+    lua(&mut rig, "CHARZ_TICK = true");
+    *rig.app
+        .world_mut()
+        .resource_mut::<crate::target::PressPick>() = crate::target::PressPick {
+        object: crate::target::HoveredObject {
+            target: Some(entity),
+            guid: Some(CHEST),
+            distance: 3.0,
+        },
+        cursor: crate::target::WorldCursor {
+            kind: crate::target::cursor_mode::CursorKind::Interact,
+            unable: false,
+        },
+        ..Default::default()
+    };
+    rig.app
+        .world_mut()
+        .write_message(benilla_world::interact::WorldRightClick);
+    rig.run(1);
+    let seen = rig.take();
+    let casts: Vec<(u32, u64)> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::CastSpellGameObject {
+                spell_id, go_guid, ..
+            } => Some((spell_id, go_guid)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        casts,
+        [(OPENING, CHEST)],
+        "the opener's cast goes out in the click's frame"
+    );
+    assert_eq!(
+        pin(&seen, &["ONUPDATE", "UNIT_SPELLCAST_SENT"], &[]),
+        ["UNIT_SPELLCAST_SENT player Opening  ", "ONUPDATE"]
+    );
+}
+
 /// With Click to Move on and an empty cursor, a right click on the sky walks along the ray
 /// (`0x527951`) and returns before the clear: no `CURSOR_UPDATE`. A held payload refuses the walk
 /// (`0x5278d5`, `0x52791b`) and the clear runs (`0x527990`), before the frame's `OnUpdate`.

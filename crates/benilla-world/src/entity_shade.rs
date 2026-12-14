@@ -231,6 +231,11 @@ impl Plugin for EntityShadePlugin {
             )
                 .chain()
                 .after(classify_entity_interior)
+                // A unit's world-object update samples its shade (`0x7a1bc0` at `0x7804e9`, the
+                // sample `0x7a06a0` at `0x7a1e44`) ahead of its pre-animate's tint and fade (`0x73dc1a`,
+                // `0x73dc4e`), each a byte of the one tag: in the visibility authority's set, whose
+                // verdict benilla's own election of drawn roots reads, ahead of every alpha writer.
+                .in_set(crate::model_render::ModelVisSet)
                 // The objects' display (`0x4d4b30` at `0x4faa74`).
                 .in_set(crate::schedule::WorldWork::Update),
         );

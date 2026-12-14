@@ -316,10 +316,13 @@ pub(super) fn equipped_gem_counts(model: &Model) -> [i32; 4] {
     counts
 }
 
-/// The item-by-name table (`0x709de0`): an item object the player holds whose full name matches,
-/// case-insensitively; filled as items are created (`0x70aa40`) and emptied as they go
-/// (`0x709e20`), so only held items answer.
+/// The item-by-name table (`0x709de0`), the app's at the call: every item object's full name since
+/// the world began, worn, carried, banked or gone, less the names a book spell took (`0x709e20`).
+/// Without a live view, a held item's whose full name matches, case-insensitively.
 pub(super) fn item_id_by_name(model: &Model, name: &str) -> Option<u32> {
+    if let Some(id) = super::read_live(|l| l.item_id_by_name(name)).flatten() {
+        return (id != 0).then_some(id);
+    }
     // The table compares in UTF-8 without case (`0x76ea40`).
     let name = name.to_lowercase();
     let matches = |n: &str| n.to_lowercase() == name;

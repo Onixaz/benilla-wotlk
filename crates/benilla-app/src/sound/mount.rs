@@ -71,5 +71,10 @@ fn dismount_sounds(
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_message::<crate::entities::MountDropped>()
-        .add_systems(Update, dismount_sounds.in_set(WorldStage::Present));
+        .add_systems(
+            Update,
+            dismount_sounds
+                .in_set(super::SoundPlays)
+                .in_set(WorldStage::Present),
+        );
 }

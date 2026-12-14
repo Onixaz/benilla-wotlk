@@ -5,8 +5,8 @@
 //! keyframes around `(anchor + elapsed) % period`, lerp their offsets, turn them by
 //! `GAMEOBJECT_PARENTROTATION` and add the spawn position (`0x70daa0`); with two or more
 //! orientation keys, slerp them and turn the result by the same parent rotation (`0x70dc10`).
-//! `TransportID` and `GameObjectsID` are the `gameobject_template` entry; `SequenceID`, the car's
-//! animation per span, is not read.
+//! `TransportID` and `GameObjectsID` are the `gameobject_template` entry; `SequenceID` is the car's
+//! animation over each span ([`elevator_sequence`]).
 //!
 //! A car with a non-zero `GAMEOBJECT_LEVEL` does not loop: the level is a stop on its path and its
 //! GO state picks which side of the stop it runs ([`LiftStops`]).
@@ -29,6 +29,8 @@ pub struct ElevatorKeyframe {
     pub time_ms: u32,
     /// Offset from the spawn point in WoW axes, before the spawn rotation.
     pub pos: [f32; 3],
+    /// `SequenceID`: the animation the car's model plays from this keyframe to the next.
+    pub sequence: u16,
 }
 
 /// `TransportAnimation.dbc` grouped by `TransportID`, each path's frames sorted by `TimeIndex`.
@@ -40,6 +42,11 @@ impl ElevatorPaths {
     /// A template entry's keyframes in time order: at least two, the first at `time_ms == 0`.
     pub fn entry(&self, template_entry: u32) -> Option<&[ElevatorKeyframe]> {
         self.by_entry.get(&template_entry).map(Vec::as_slice)
+    }
+
+    /// Every car's path, in no order.
+    pub fn paths(&self) -> impl Iterator<Item = &[ElevatorKeyframe]> {
+        self.by_entry.values().map(Vec::as_slice)
     }
 
     /// The number of transport entries with a path.
@@ -84,6 +91,7 @@ pub fn load_elevator_paths(chain: &mut Chain) -> Result<ElevatorPaths> {
         by_entry.entry(entry).or_default().push(ElevatorKeyframe {
             time_ms,
             pos: [x, y, z],
+            sequence: u32_at(r, 6).unwrap_or(0) as u16,
         });
     }
     for frames in by_entry.values_mut() {
@@ -91,6 +99,19 @@ pub fn load_elevator_paths(chain: &mut Chain) -> Result<ElevatorPaths> {
     }
     by_entry.retain(|_, f| f.len() >= 2 && f[0].time_ms == 0 && f[f.len() - 1].time_ms > 0);
     Ok(ElevatorPaths { by_entry })
+}
+
+/// The sequence a car plays at `cycle_ms` (`0x70daa0`): the `SequenceID` of the keyframe its span
+/// starts at; `None` for a path of one keyframe or none, which the reference leaves unposed.
+pub fn elevator_sequence(frames: &[ElevatorKeyframe], cycle_ms: u32) -> Option<u16> {
+    if frames.len() < 2 {
+        return None;
+    }
+    let span = frames[..frames.len() - 1]
+        .iter()
+        .rposition(|f| f.time_ms <= cycle_ms)
+        .unwrap_or(0);
+    Some(frames[span].sequence)
 }
 
 /// The cycle period in ms, the last keyframe's time.
@@ -471,23 +492,55 @@ mod tests {
             ElevatorKeyframe {
                 time_ms: 0,
                 pos: [0.0, 0.0, 0.0],
+                sequence: 0,
             },
             ElevatorKeyframe {
                 time_ms: 5000,
                 pos: [0.0, 0.0, 0.0],
+                sequence: 0,
             },
             ElevatorKeyframe {
                 time_ms: 10000,
                 pos: [0.0, 0.0, -10.0],
+                sequence: 0,
             },
             ElevatorKeyframe {
                 time_ms: 30000,
                 pos: [0.0, 0.0, 0.0],
+                sequence: 0,
             },
         ]
     }
 
     const IDENT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+    #[test]
+    fn a_car_plays_the_sequence_of_the_keyframe_its_span_starts_at() {
+        let mut f = frames();
+        for (k, seq) in f.iter_mut().zip([162, 163, 164, 0]) {
+            k.sequence = seq;
+        }
+        assert_eq!(elevator_sequence(&f, 0), Some(162));
+        assert_eq!(elevator_sequence(&f, 4999), Some(162));
+        assert_eq!(elevator_sequence(&f, 5000), Some(163));
+        // The last span starts at the third keyframe; the last keyframe's own id is never played.
+        assert_eq!(elevator_sequence(&f, 29_999), Some(164));
+        assert_eq!(elevator_sequence(&f[..1], 0), None);
+    }
+
+    /// Every install path's sequences are ids the car models author: Stand or the ship states.
+    #[test]
+    fn real_car_paths_name_their_sequences() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = Chain::open(&data).expect("open patch chain");
+        let paths = load_elevator_paths(&mut chain).expect("TransportAnimation");
+        let sequenced = paths
+            .by_entry
+            .values()
+            .filter(|f| f.iter().any(|k| k.sequence != 0))
+            .count();
+        assert!(sequenced > 0, "some car animates by its path");
+    }
 
     #[test]
     fn dwell_then_lerp_then_wrap() {
@@ -517,10 +570,12 @@ mod tests {
             ElevatorKeyframe {
                 time_ms: 0,
                 pos: [10.0, 0.0, 0.0],
+                sequence: 0,
             },
             ElevatorKeyframe {
                 time_ms: 1000,
                 pos: [10.0, 0.0, 0.0],
+                sequence: 0,
             },
         ];
         let (p, _) = elevator_sample(&f, [0.0; 3], q, 500);

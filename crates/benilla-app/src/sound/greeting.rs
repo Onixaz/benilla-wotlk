@@ -287,6 +287,7 @@ pub(super) fn plugin(app: &mut App) {
                 play_window_greetings,
                 stop_on_despawn,
             )
+                .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         );
 }

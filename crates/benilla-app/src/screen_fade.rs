@@ -160,7 +160,10 @@ impl Plugin for ScreenFadePlugin {
             // The fading screen's draw, a layer of the paint (`0x5ed480` arms it).
             .add_systems(
                 PostUpdate,
-                drive_cover.in_set(crate::game_loop::PostPaint::Render),
+                // Ahead of Bevy's visibility pass, so the cover the paint set shows this frame.
+                drive_cover
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .in_set(crate::game_loop::PostPaint::Render),
             );
     }
 }

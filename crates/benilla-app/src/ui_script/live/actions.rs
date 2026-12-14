@@ -364,8 +364,7 @@ impl<'w, 's> LiveView<'w, 's> {
     }
 
     /// `GetActionTexture`'s icon for a spell, item or pet-action slot (`0x5a97f0`): the spell's
-    /// resolver ([`crate::ui_action::slots::spell_icon`]); an item's art, the question mark while
-    /// its template or display row is missing; a pet action's spell icon or mode or order global.
+    /// resolver ([`crate::ui_action::slots::spell_icon`]); an item's `Item.dbc` art; a pet action's spell icon or mode or order global.
     pub(super) fn slot_icon(&self, slot: u32) -> Option<Option<benilla_ui::script::ActionIcon>> {
         use benilla_ui::script::ActionIcon;
         let bar = self.slots.as_deref()?;
@@ -390,7 +389,11 @@ impl<'w, 's> LiveView<'w, 's> {
                 )
                 .map(ActionIcon::Path)
             }),
-            ACTION_KIND_ITEM => Some(ActionIcon::Path(self.item_art(button.action)?)),
+            // The `Item.dbc` row's display, else display 0 (`0x5a988e`): no template is read.
+            ACTION_KIND_ITEM => Some(ActionIcon::Path(match containers.icons() {
+                Some(icons) => icons.carried_icon(button.action),
+                None => crate::ui_action::slots::MISSING_ITEM_ICON.to_string(),
+            })),
             // A macro's slot shows the weapon faces its bound spell would (`0x5a97f0`); its own
             // icon is the VM's.
             ACTION_KIND_MACRO => self
@@ -421,14 +424,14 @@ impl<'w, 's> LiveView<'w, 's> {
         Some(icon)
     }
 
-    /// An item's art, the question mark while its template or display row is missing.
+    /// A macro's bound item's art (`0x566ac0`): the cached record's display, read with no callback,
+    /// else display 0, through the art lookup; the question mark without the display table.
     fn item_art(&self, item: u32) -> Option<String> {
         let containers = self.containers.as_ref()?;
-        let (_, items, commands) = containers.item_reads();
+        let (_, items, _) = containers.item_reads();
+        let display = items.template_cached(item).map_or(0, |t| t.display_info_id);
         Some(
-            items
-                .template(item, 0, commands)
-                .and_then(|t| crate::ui_items::item_icon(containers.icons(), t.display_info_id))
+            crate::ui_items::item_icon(containers.icons(), display)
                 .unwrap_or_else(|| crate::ui_action::slots::MISSING_ITEM_ICON.to_string()),
         )
     }

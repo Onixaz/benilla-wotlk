@@ -464,6 +464,23 @@ pub(super) fn attach_entity_visuals(
             commands
                 .entity(entity)
                 .insert(benilla_world::interior::BodyBakeCenter(bake_center));
+            // The box and sphere the object update places in the scene (`0x780240`); without a
+            // model, a point at the origin.
+            match dm {
+                Some(d) => {
+                    commands
+                        .entity(entity)
+                        .insert(benilla_world::scene_list::SceneBounds {
+                            bbox: d.bbox_local,
+                            radius: d.sphere_radius_local,
+                        });
+                }
+                None => {
+                    commands
+                        .entity(entity)
+                        .remove::<benilla_world::scene_list::SceneBounds>();
+                }
+            }
             // The light node's attach mode (`[node+0x90]` bit 13): a GameObject by containment at
             // its bounds centre, a unit by down-ray at its position.
             match net.kind {

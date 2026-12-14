@@ -25,7 +25,7 @@ pub(crate) const REQUEST_THROTTLE: Duration = Duration::from_millis(5000);
 /// Eye of the Storm's `Map.dbc` row, whose one flag reverses the token (`0x54d0b5`).
 const EYE_OF_THE_STORM: u32 = 566;
 
-/// The positions the handler wrote, locked so the verbs can clear, stamp and file name asks while lent.
+/// The positions the handler wrote, locked so the verbs can clear and stamp while lent.
 #[derive(Resource, Default)]
 pub(crate) struct BattlefieldPositions(Mutex<Board>);
 
@@ -37,8 +37,6 @@ struct Board {
     carriers: [BattlefieldPosition; 2],
     /// The request stamp (`0xbea5b4`): no send before it.
     next_request: Option<Instant>,
-    /// One guid per name ask the getter filed, each answered by its own event.
-    name_asks: Vec<u64>,
 }
 
 impl BattlefieldPositions {
@@ -67,14 +65,6 @@ impl BattlefieldPositions {
         board.players.clear();
         board.carriers = Default::default();
         board.next_request = None;
-    }
-
-    /// The asks a name answer settles, each one `WORLD_MAP_NAME_UPDATE`.
-    fn take_asks(&mut self, guid: u64) -> usize {
-        let asks = &mut self.board().name_asks;
-        let before = asks.len();
-        asks.retain(|&g| g != guid);
-        before - asks.len()
     }
 
     /// The request (`0x54cf60`): no active slot clears the list (`0x54cf7d`), else a send at most every 5000 ms.
@@ -156,6 +146,7 @@ impl PositionsView<'_, '_> {
         me: Option<u64>,
         index: usize,
         player: impl Fn(u64) -> Option<Entity>,
+        name_waits: Option<&mut crate::names::NameWaits>,
     ) -> Option<BattlefieldPositionLive> {
         let p = *self.visible(me).get(index)?;
         let map = self.active_map();
@@ -171,10 +162,12 @@ impl PositionsView<'_, '_> {
             .as_deref()
             .zip(self.net.as_deref())
             .and_then(|(names, net)| names.full_name_record(p.guid, net));
-        if name.is_none() {
-            if let Some(mut board) = self.board() {
-                board.name_asks.push(p.guid);
-            }
+        if let (None, Some(waits)) = (&name, name_waits) {
+            // The world map's callback on the record, one per ask (`0x5496c0`).
+            waits.wait(
+                crate::names::NameKey::Player(p.guid),
+                crate::names::NameWait::BattlefieldPosition,
+            );
         }
         Some(BattlefieldPositionLive { at, name })
     }
@@ -267,6 +260,14 @@ impl PositionsView<'_, '_> {
     }
 }
 
+/// The world map's callback at its turn on a name record, named or denied: `WORLD_MAP_NAME_UPDATE`
+/// (`0x5496c0`).
+pub(crate) fn name_callback(world: &mut World) {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        ui.fire("WORLD_MAP_NAME_UPDATE", Vec::new());
+    }
+}
+
 /// The battlefield map's packet handlers.
 mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -274,13 +275,10 @@ mod net {
 
     use super::BattlefieldPositions;
     use crate::net::NetHandlerApp;
-    use crate::ui_script::live::UiEvents;
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;
         app.net_handler(K::BattlefieldPositions, on_positions)
-            .net_handler(K::PlayerName, on_name_answer)
-            .net_handler(K::PlayerNameMiss, on_name_answer)
             .net_handler(K::Disconnected, on_session_end);
     }
 
@@ -290,30 +288,16 @@ mod net {
         }
     }
 
-    /// A name answer runs each world-map callback filed for it, named or denied (`0x67a2d0`).
-    fn on_name_answer(
-        In(ev): In<SessionEvent>,
-        mut positions: ResMut<BattlefieldPositions>,
-        mut ui: ResMut<UiEvents>,
-    ) {
-        use benilla_protocol::messages::NameQueryMiss;
-        let guid = match ev {
-            SessionEvent::PlayerName { guid, .. } => guid,
-            SessionEvent::PlayerNameMiss {
-                miss: NameQueryMiss::Retry,
-                ..
-            } => return,
-            SessionEvent::PlayerNameMiss { guid, .. } => guid,
-            _ => return,
-        };
-        for _ in 0..positions.take_asks(guid) {
-            ui.fire("WORLD_MAP_NAME_UPDATE", Vec::new());
-        }
-    }
-
     /// The list and its stamp end with the session.
-    fn on_session_end(In(_): In<SessionEvent>, mut positions: ResMut<BattlefieldPositions>) {
+    fn on_session_end(
+        In(_): In<SessionEvent>,
+        mut positions: ResMut<BattlefieldPositions>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+    ) {
         *positions = BattlefieldPositions::default();
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| w == crate::names::NameWait::BattlefieldPosition);
+        }
     }
 }
 
@@ -372,17 +356,6 @@ mod tests {
         });
         let board = s.board();
         assert_eq!((board.carriers[0].guid, board.carriers[1].guid), (5, 0));
-    }
-
-    /// Each ask the getter filed answers with its own event; another guid's answer settles none.
-    #[test]
-    fn each_name_ask_takes_its_own_answer() {
-        let mut s = BattlefieldPositions::default();
-        s.board().name_asks = vec![7, 8, 7];
-        assert_eq!(s.take_asks(9), 0);
-        assert_eq!(s.take_asks(7), 2);
-        assert_eq!(s.take_asks(7), 0);
-        assert_eq!(s.take_asks(8), 1);
     }
 
     #[test]

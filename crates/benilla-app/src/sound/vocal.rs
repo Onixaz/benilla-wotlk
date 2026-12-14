@@ -258,7 +258,12 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<VocalSpeech>()
         .add_systems(Startup, load_vocal_ui_sounds.after(AssetSet::Open))
         // The world entry's table build, a state watch with no step of its own, with the stream.
-        .add_systems(Update, build_vocal_table.in_set(WorldStage::Stream));
+        .add_systems(
+            Update,
+            build_vocal_table
+                .in_set(crate::game_loop::StreamStep::Interest)
+                .after(WorldStage::Stream),
+        );
 }
 
 #[cfg(test)]

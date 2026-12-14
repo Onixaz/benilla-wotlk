@@ -78,8 +78,6 @@ impl Plugin for UiTotemPlugin {
             .init_resource::<TotemCategories>()
             .net_handler(SessionEventKind::TotemCreated, on_totem_created)
             .net_handler(SessionEventKind::ObjectCreate, on_unit_create)
-            .net_handler(SessionEventKind::CreatureName, on_record_answer)
-            .net_handler(SessionEventKind::PlayerName, on_record_answer)
             .add_systems(Startup, load_totem_categories.after(AssetSet::Open));
     }
 }
@@ -137,6 +135,7 @@ fn name_slot(
     guid: u64,
     totems: &mut Totems,
     names: &NameCache,
+    name_waits: Option<&mut crate::names::NameWaits>,
     store: Option<&ObjectStore>,
     commands: &NetCommands,
     ui: &mut UiEvents,
@@ -145,6 +144,11 @@ fn name_slot(
         return;
     };
     let name = names.resolve_unit(guid, store, commands).map(str::to_owned);
+    if name.is_none() {
+        if let (Some(key), Some(waits)) = (crate::names::NameKey::of(guid, store), name_waits) {
+            waits.wait_once(key, crate::names::NameWait::Totem(guid));
+        }
+    }
     if let Some(t) = totems.slots[slot].as_mut() {
         t.name = name;
     }
@@ -162,6 +166,7 @@ fn on_unit_create(
     index: Res<GuidIndex>,
     units: Query<&ObjectStore>,
     names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     commands: Res<NetCommands>,
     mut ui: ResMut<UiEvents>,
 ) {
@@ -169,41 +174,57 @@ fn on_unit_create(
         return;
     };
     let store = index.0.get(&guid).and_then(|&e| units.get(e).ok());
-    name_slot(guid, &mut totems, &names, store, &commands, &mut ui);
+    name_slot(
+        guid,
+        &mut totems,
+        &names,
+        name_waits.as_deref_mut(),
+        store,
+        &commands,
+        &mut ui,
+    );
 }
 
-/// A name or creature record answered: each held unit's callback re-names the slot holding it
+/// A name or creature record answered: the held unit's callback re-names the slot holding it
 /// and fires `PLAYER_TOTEM_UPDATE` (`0x728ce3`, `0x72ce73`).
-fn on_record_answer(
-    In(ev): In<SessionEvent>,
+pub(crate) fn name_callback(world: &mut World, guid: u64, found: bool) {
+    if !found {
+        return;
+    }
+    if let Err(e) = world.run_system_cached_with(on_name_landed, guid) {
+        warn!("ui_totem: the name callback did not run: {e}");
+    }
+}
+
+fn on_name_landed(
+    In(guid): In<u64>,
     mut totems: ResMut<Totems>,
     index: Res<GuidIndex>,
     units: Query<&ObjectStore>,
     names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     commands: Res<NetCommands>,
     mut ui: ResMut<UiEvents>,
 ) {
-    if !matches!(
-        ev,
-        SessionEvent::CreatureName { .. } | SessionEvent::PlayerName { .. }
-    ) {
+    let Some(slot) = totems.slot_of(guid) else {
+        return;
+    };
+    let Some(store) = index.0.get(&guid).and_then(|&e| units.get(e).ok()) else {
+        return;
+    };
+    let name = names.resolve_unit(guid, Some(store), &commands);
+    if name.is_none() || name == totems.slots[slot].as_ref().and_then(|t| t.name.as_deref()) {
         return;
     }
-    for slot in 0..MAX_TOTEM_SLOTS {
-        let Some(t) = totems.slots[slot].as_ref() else {
-            continue;
-        };
-        let guid = t.guid;
-        let Some(store) = index.0.get(&guid).and_then(|&e| units.get(e).ok()) else {
-            continue;
-        };
-        // A callback fires only for the record its unit waited on, which this answer settled.
-        let name = names.resolve_unit(guid, Some(store), &commands);
-        if name.is_none() || name == totems.slots[slot].as_ref().and_then(|t| t.name.as_deref()) {
-            continue;
-        }
-        name_slot(guid, &mut totems, &names, Some(store), &commands, &mut ui);
-    }
+    name_slot(
+        guid,
+        &mut totems,
+        &names,
+        name_waits.as_deref_mut(),
+        Some(store),
+        &commands,
+        &mut ui,
+    );
 }
 
 /// A unit's entry watch (`0x72ceb0`): with its new creature record cached, the slot holding it is
@@ -220,6 +241,7 @@ fn entry_rename(
     index: Res<GuidIndex>,
     units: Query<&ObjectStore>,
     names: Res<NameCache>,
+    mut name_waits: Option<ResMut<crate::names::NameWaits>>,
     commands: Res<NetCommands>,
     mut ui: ResMut<UiEvents>,
 ) {
@@ -228,7 +250,20 @@ fn entry_rename(
     }
     let store = index.0.get(&guid).and_then(|&e| units.get(e).ok());
     if names.resolve_unit(guid, store, &commands).is_some() {
-        name_slot(guid, &mut totems, &names, store, &commands, &mut ui);
+        name_slot(
+            guid,
+            &mut totems,
+            &names,
+            name_waits.as_deref_mut(),
+            store,
+            &commands,
+            &mut ui,
+        );
+    } else if let (Some(key), Some(waits)) = (
+        crate::names::NameKey::of(guid, store),
+        name_waits.as_deref_mut(),
+    ) {
+        waits.wait_once(key, crate::names::NameWait::Totem(guid));
     }
 }
 
@@ -236,6 +271,9 @@ fn entry_rename(
 /// announced in the turn of the handler that removed it, on DESTROY, OUT_OF_RANGE and the world
 /// leave alike.
 pub(crate) fn unit_disabled(world: &mut World, guid: u64) {
+    if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+        waits.cancel(|w| w == crate::names::NameWait::Totem(guid));
+    }
     if !world.contains_resource::<Totems>() {
         return;
     }

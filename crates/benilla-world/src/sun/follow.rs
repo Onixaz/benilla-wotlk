@@ -50,7 +50,7 @@ type BodySprites<'w, 's, T> = Query<
         &'static MeshMaterial3d<CelestialMaterial>,
     ),
     // Statically disjoint from the camera query in the same system (both touch GlobalTransform).
-    Without<WorldCamera>,
+    crate::view::SceneObject,
 >;
 
 /// The lens flare's view lerp, growing as the view swings onto the body.
@@ -493,7 +493,7 @@ pub(super) fn follow_stars(
             &MeshMaterial3d<StarMaterial>,
             &StarDome,
         ),
-        Without<WorldCamera>,
+        crate::view::SceneObject,
     >,
 ) {
     let Some((cam_gt, proj)) = cam.iter().next() else {

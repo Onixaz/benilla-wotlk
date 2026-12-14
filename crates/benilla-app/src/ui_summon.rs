@@ -160,6 +160,25 @@ pub(crate) fn answer(world: &mut World, agree: bool) {
     }
 }
 
+/// The summoner's name callback on its record: the getter's next read finds it.
+pub(crate) fn name_callback(world: &mut World, guid: u64, found: bool) {
+    if !found {
+        return;
+    }
+    let Some(name) = world
+        .get_resource::<crate::names::NameCache>()
+        .and_then(|n| n.peek(guid))
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if let Some(mut summon) = world.get_resource_mut::<SummonState>() {
+        if summon.pending() == Some(guid) {
+            summon.name = name;
+        }
+    }
+}
+
 /// The summon's packet handlers.
 pub(crate) mod net {
     use bevy::prelude::*;
@@ -174,23 +193,20 @@ pub(crate) mod net {
     pub(super) fn register(app: &mut App) {
         app.net_handler(SessionEventKind::SummonRequest, on_request)
             .net_handler(SessionEventKind::SummonCancel, on_cancel)
-            .net_handler(SessionEventKind::PlayerName, on_summoner_name)
             .net_handler(SessionEventKind::Disconnected, on_session_end);
-    }
-
-    /// The summoner's name landing in the cache: the getter's next read finds it.
-    fn on_summoner_name(In(ev): In<SessionEvent>, mut summon: ResMut<SummonState>) {
-        if let SessionEvent::PlayerName { guid, name, .. } = ev {
-            if summon.pending() == Some(guid) {
-                summon.name = name;
-            }
-        }
     }
 
     /// The latch dies with the session (the module's deviation); a `/reload` keeps the summoner
     /// and zone and zeroes the deadline (`0x52aa20`), so the time left reads 0.
-    fn on_session_end(In(_): In<SessionEvent>, mut summon: ResMut<SummonState>) {
+    fn on_session_end(
+        In(_): In<SessionEvent>,
+        mut summon: ResMut<SummonState>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
+    ) {
         *summon = SummonState::default();
+        if let Some(waits) = name_waits.as_deref_mut() {
+            waits.cancel(|w| w == crate::names::NameWait::Summon);
+        }
     }
 
     /// The reference's dead test over the self object, not `unit_reads_dead`.
@@ -204,6 +220,7 @@ pub(crate) mod net {
         commands: Res<NetCommands>,
         mut ui: ResMut<UiEvents>,
         names: Res<crate::names::NameCache>,
+        mut name_waits: Option<ResMut<crate::names::NameWaits>>,
         areas: Option<Res<crate::area::AreaTableRes>>,
     ) {
         if let SessionEvent::SummonRequest {
@@ -234,13 +251,19 @@ pub(crate) mod net {
                 }
                 // The latch's bare signal (`0x513c21`); a cache miss asks for the name.
                 Some(false) => {
-                    summon.name = match summoner {
-                        0 => String::new(),
-                        guid => names
-                            .resolve(guid, &commands)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    };
+                    let resolved = (summoner != 0)
+                        .then(|| names.resolve(summoner, &commands).map(str::to_owned))
+                        .flatten();
+                    if let Some(waits) = name_waits.as_deref_mut() {
+                        waits.cancel(|w| w == crate::names::NameWait::Summon);
+                        if summoner != 0 && resolved.is_none() {
+                            waits.wait(
+                                crate::names::NameKey::Player(summoner),
+                                crate::names::NameWait::Summon,
+                            );
+                        }
+                    }
+                    summon.name = resolved.unwrap_or_default();
                     summon.area = super::area_name(zone, areas.as_deref());
                     super::trace_fire("CONFIRM_SUMMON");
                     ui.fire("CONFIRM_SUMMON", Vec::new());

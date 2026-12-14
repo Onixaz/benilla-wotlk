@@ -1719,6 +1719,37 @@ fn cursor_stop_with(
     call: Option<&str>,
     setup: impl FnOnce(&mut World),
 ) -> Option<Vec<String>> {
+    let act = |rig: &mut Rig| match call {
+        Some(call) => {
+            rig.lua(&format!("TICK_DO = function() {call} TICK_DO = nil end"));
+            rig.frame();
+        }
+        None => {
+            let world = rig.app.world_mut();
+            world.write_message(benilla_world::interact::WorldRightPress);
+            world
+                .run_system_cached(crate::spell::targeting::cancel_targeting_on_right_press)
+                .expect("the right press runs");
+            world.flush();
+        }
+    };
+    let (order, up, _) = cursor_run(spell, commit, setup, act)?;
+    assert!(!up, "the stop clears the word");
+    let sent = order
+        .iter()
+        .position(|e| e.starts_with("UNIT_SPELLCAST_SENT"))
+        .map_or(order.len(), |at| at + 1);
+    Some(order[..sent].to_vec())
+}
+
+/// A cursor cast by `commit` raised, the world set up by `setup`, then `act`: the events in order
+/// with `SpellIsTargeting()` at each, whether the cursor is still up, and the sends.
+fn cursor_run(
+    spell: u32,
+    commit: crate::spell::CastCommit,
+    setup: impl FnOnce(&mut World),
+    act: impl FnOnce(&mut Rig),
+) -> Option<(Vec<String>, bool, Vec<ClientCommand>)> {
     let mut rig = Rig::new(&[Step::Tick])?;
     let world = rig.app.world_mut();
     setup(world);
@@ -1743,35 +1774,19 @@ fn cursor_stop_with(
             ORDER[#ORDER + 1] = e .. "@" .. tostring(SpellIsTargeting())
         end)"#,
     );
-    match call {
-        Some(call) => {
-            rig.lua(&format!("TICK_DO = function() {call} TICK_DO = nil end"));
-            rig.frame();
-        }
-        None => {
-            let world = rig.app.world_mut();
-            world.write_message(benilla_world::interact::WorldRightPress);
-            world
-                .run_system_cached(crate::spell::targeting::cancel_targeting_on_right_press)
-                .expect("the right press runs");
-            world.flush();
-        }
+    rig.sent();
+    act(&mut rig);
+    let up = rig
+        .app
+        .world()
+        .resource::<crate::spell::SpellTargeting>()
+        .active();
+    if !up {
+        let after: Option<i64> = rig.vm().eval("return SpellIsTargeting()").expect("a read");
+        assert_eq!(after, None, "the VM reads the word cleared after the stop");
     }
-    assert!(
-        !rig.app
-            .world()
-            .resource::<crate::spell::SpellTargeting>()
-            .active(),
-        "the stop clears the word"
-    );
-    let after: Option<i64> = rig.vm().eval("return SpellIsTargeting()").expect("a read");
-    assert_eq!(after, None, "the VM reads the word cleared after the stop");
     let order: Vec<String> = rig.vm().eval("return ORDER").expect("the order");
-    let sent = order
-        .iter()
-        .position(|e| e.starts_with("UNIT_SPELLCAST_SENT"))
-        .map_or(order.len(), |at| at + 1);
-    Some(order[..sent].to_vec())
+    Some((order, up, rig.sent()))
 }
 
 /// Every targeting stop is the cursor's cancel (`0x809a60` -> `0x806200`, reason `0x1b`): the end's `UNIT_SPELLCAST_FAILED_QUIET` to "player" with the record's count, the word still up (`0x806358` -> `0x7fee2c`), the word cleared (`0x7fee85`) ahead of the finish's selection update (`0x806366` -> `0x8055b5`), then the repeat stop (`0x806375` -> `0x5d9ff0`). The ESC verb (`0x809e5b`), the bar's re-press (`0x80db83`), the right press (`0x51fb25`) and another spell's press, whose rungs below run after (`0x80d3ce`).
@@ -1847,6 +1862,522 @@ fn a_pet_cursors_stop_updates_the_selection_for_our_pet_alone() {
         cursor_stop_with(NOVA, pet, Some("SpellStopTargeting()"), gone).expect("a rig"),
         ["UPDATE_TRADESKILL_RECAST@nil"],
         "a caster gone"
+    );
+}
+
+/// The stop every caller of the targeting stop pins: the end's `UNIT_SPELLCAST_FAILED_QUIET` with
+/// the word up, then the selection update with it down (`0x806358`, `0x7fee85`, `0x8055b5`).
+const STOPPED: [&str; 4] = [
+    "UNIT_SPELLCAST_FAILED_QUIET:player:5@1",
+    "ACTIONBAR_UPDATE_STATE@nil",
+    "CURRENT_SPELL_CAST_CHANGED@nil",
+    "UPDATE_TRADESKILL_RECAST@nil",
+];
+
+/// Our player's `PLAYER_FARSIGHT` set to `guid`, and the far-sight bit as `engaged`.
+fn far_sight_on(world: &mut World, guid: u64, engaged: bool) {
+    let farsight = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    let mut q = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+    q.single_mut(world)
+        .expect("our player")
+        .0
+        .merge(benilla_protocol::ObjectFields::from_pairs(&[
+            (farsight, guid as u32),
+            (farsight + 1, (guid >> 32) as u32),
+        ]));
+    world
+        .get_resource_or_init::<crate::auto_combat::CombatModeFlags>()
+        .0 = u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT;
+}
+
+fn far_sight_bit(world: &World) -> bool {
+    crate::far_sight::engaged(world)
+}
+
+fn far_sight_votes(sent: &[ClientCommand]) -> Vec<bool> {
+    sent.iter()
+        .filter_map(|c| match c {
+            ClientCommand::FarSight { engage } => Some(*engage),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The far sight's release legs stop the cursor from each caller of the toggle (`0x6e2880`): the
+/// `PLAYER_FARSIGHT` watch's gate (`0x6e503b` -> `0x6e2b00`), `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE`
+/// (`0x6e38e3`), the world update on a camera subject gone (`0x4fa76c`) and the aura cancel's
+/// toggle with 0 (`0x803274`): the bit cleared and `CMSG_FAR_SIGHT` 0 sent (`0x6e2a65`,
+/// `0x6e2a92`), then the stop (`0x6e2aab`).
+#[test]
+fn every_far_sight_release_stops_the_cursor_and_clears_the_bit() {
+    let spell = crate::spell::CastCommit::Spell;
+    let watch = |rig: &mut Rig| crate::far_sight::release_if_engaged(rig.app.world_mut());
+    let packet = |rig: &mut Rig| {
+        crate::net::handlers::dispatch(
+            rig.app.world_mut(),
+            vec![benilla_protocol::SessionEvent::ClearFarSight],
+        );
+    };
+    let gone = |rig: &mut Rig| {
+        let world = rig.app.world_mut();
+        world.insert_resource(crate::far_sight::FarSightCamera(Some(0x99)));
+        crate::far_sight::world_update_leg(world);
+    };
+    let cancel = |rig: &mut Rig| {
+        assert!(crate::far_sight::switch_view(rig.app.world_mut(), false));
+    };
+    for (what, act) in [
+        ("the watch", &watch as &dyn Fn(&mut Rig)),
+        ("the packet", &packet),
+        ("the world update", &gone),
+        ("the aura cancel", &cancel),
+    ] {
+        let mut bit = None;
+        let Some((order, up, sent)) = cursor_run(
+            NOVA,
+            spell,
+            |w| far_sight_on(w, NEW, true),
+            |rig| {
+                act(rig);
+                bit = Some(far_sight_bit(rig.app.world()));
+            },
+        ) else {
+            eprintln!("skipped: this build carries no system names");
+            return;
+        };
+        assert_eq!(order, STOPPED, "{what}");
+        assert!(!up, "{what}: the cursor is down");
+        assert_eq!(bit, Some(false), "{what}: the bit is cleared");
+        assert_eq!(far_sight_votes(&sent), [false], "{what}: the vote of 0");
+    }
+}
+
+/// The watch's gate returns on a view never engaged (`0x6e2b03`-`0x6e2b0a`): no stop, no vote. The
+/// unheld leg (`0x6e28e6`-`0x6e290a`) stops the cursor and keeps the bit, with no vote.
+#[test]
+fn a_view_never_engaged_keeps_the_cursor_and_the_unheld_leg_keeps_the_bit() {
+    let spell = crate::spell::CastCommit::Spell;
+    let Some((order, up, sent)) = cursor_run(
+        NOVA,
+        spell,
+        |w| far_sight_on(w, NEW, false),
+        |rig| crate::far_sight::release_if_engaged(rig.app.world_mut()),
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(order.is_empty() && up, "a view never engaged: {order:?}");
+    assert!(far_sight_votes(&sent).is_empty());
+    let mut bit = None;
+    let (order, up, sent) = cursor_run(
+        NOVA,
+        spell,
+        |w| far_sight_on(w, 0x99, true),
+        |rig| {
+            assert!(!crate::far_sight::switch_view(rig.app.world_mut(), true));
+            bit = Some(far_sight_bit(rig.app.world()));
+        },
+    )
+    .expect("a rig");
+    assert_eq!(order, STOPPED, "the unheld leg");
+    assert!(!up);
+    assert_eq!(bit, Some(true), "the unheld leg keeps the bit");
+    assert!(far_sight_votes(&sent).is_empty());
+}
+
+/// The watch's engage on a held subject (`0x6e502f`): the vote of 1 and the bit (`0x6e298e`-
+/// `0x6e29b5`), the cursor left up; a second engage votes nothing.
+#[test]
+fn the_engage_votes_once_and_leaves_the_cursor() {
+    let spell = crate::spell::CastCommit::Spell;
+    let Some((order, up, sent)) = cursor_run(
+        NOVA,
+        spell,
+        |w| far_sight_on(w, NEW, false),
+        |rig| {
+            let world = rig.app.world_mut();
+            assert!(crate::far_sight::switch_view(world, true));
+            assert!(crate::far_sight::switch_view(world, true));
+            assert!(far_sight_bit(world));
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert!(order.is_empty() && up, "{order:?}");
+    assert_eq!(far_sight_votes(&sent), [true]);
+}
+
+/// `TargetUnit` on a held unit under a targeting cursor is the cursor's click on that unit
+/// (`0x524cdd`-`0x524ce9` -> `0x80bc80`): no `CMSG_SET_SELECTION`, the target kept, and the bind's
+/// cast sent at the unit.
+#[test]
+fn a_selection_under_a_cursor_is_the_cursors_click() {
+    let spell = crate::spell::CastCommit::Spell;
+    let mut selected = None;
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        spell,
+        |_| {},
+        |rig| {
+            // A unit cursor (the word's `0x2`), whose click binds the unit.
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, spell, 0x2);
+            targeting.count_at_commit(5);
+            rig.lua("TICK_DO = function() TargetUnit(\"party1\") TICK_DO = nil end");
+            rig.frame();
+            selected = Some(rig.selected());
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(selected, Some(Some(OLD)), "the target is kept");
+    assert!(
+        !sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::SetSelection { .. })),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: BOLT, .. })),
+        "the cursor's cast at the unit: {sent:?} {order:?}"
+    );
+    assert!(!up, "the click's send takes the cursor down");
+}
+
+/// The active player's init (`0x6e80ef`-`0x6e8181`): a held charm carrying `UNIT_FLAG_POSSESSED`
+/// that our `PLAYER_FARSIGHT` names takes the toggle with it, the engage's vote; a charm without
+/// the flag takes nothing.
+#[test]
+fn the_active_players_init_engages_a_possessed_charm() {
+    for (flags, votes) in [
+        (crate::target::UNIT_FLAG_POSSESSED, vec![true]),
+        (0, vec![]),
+    ] {
+        let charmed = move |world: &mut World| {
+            far_sight_on(world, NEW, false);
+            let charm = benilla_protocol::field::FIELD_UNIT_CHARM;
+            let mut q = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+            q.single_mut(world).expect("our player").0.merge(
+                benilla_protocol::ObjectFields::from_pairs(&[(charm, NEW as u32), (charm + 1, 0)]),
+            );
+            let new = world.resource::<GuidIndex>().0[&NEW];
+            world.get_mut::<ObjectStore>(new).expect("NEW").0.merge(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                    (benilla_protocol::field::FIELD_UNIT_FLAGS, flags),
+                ]),
+            );
+        };
+        let Some((order, up, sent)) =
+            cursor_run(NOVA, crate::spell::CastCommit::Spell, charmed, |rig| {
+                crate::far_sight::at_active_player_init(rig.app.world_mut())
+            })
+        else {
+            eprintln!("skipped: this build carries no system names");
+            return;
+        };
+        assert!(order.is_empty() && up, "{order:?}");
+        assert_eq!(far_sight_votes(&sent), votes, "flags {flags:#x}");
+    }
+}
+
+/// A worn item in the head slot (inventory id 1).
+fn worn_head(world: &mut World) {
+    let head = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD;
+    let mut q = world.query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+    q.single_mut(world)
+        .expect("our player")
+        .0
+        .merge(benilla_protocol::ObjectFields::from_pairs(&[
+            (head, WATER_GUID as u32),
+            (head + 1, (WATER_GUID >> 32) as u32),
+        ]));
+}
+
+/// `UseInventoryItem` on a worn item stops a cursor that takes no item, inside the call
+/// (`0x5e8ab2`-`0x5e8ac4`); an empty slot returns first (`0x5e8aac`), and `UseItemByName` reaches
+/// the use with no stop (`0x51cd9d` -> `0x708c20`).
+#[test]
+fn a_worn_items_use_stops_a_spell_cursor() {
+    let spell = crate::spell::CastCommit::Spell;
+    let call = |lua: &'static str| {
+        move |rig: &mut Rig| {
+            rig.lua(&format!("TICK_DO = function() {lua} TICK_DO = nil end"));
+            rig.frame();
+        }
+    };
+    let Some((order, up, _)) = cursor_run(NOVA, spell, worn_head, call("UseInventoryItem(1)"))
+    else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(order[..4], STOPPED, "a worn item: {order:?}");
+    assert!(!up);
+    let (order, up, _) =
+        cursor_run(NOVA, spell, |_| {}, call("UseInventoryItem(1)")).expect("a rig");
+    assert!(order.is_empty() && up, "an empty slot: {order:?}");
+    let (order, up, _) =
+        cursor_run(NOVA, spell, worn_head, call("UseItemByName(\"Water\")")).expect("a rig");
+    assert!(
+        order
+            .iter()
+            .all(|e| !e.starts_with("UNIT_SPELLCAST_FAILED_QUIET")),
+        "UseItemByName: {order:?}"
+    );
+    assert!(up, "UseItemByName keeps the cursor");
+}
+
+/// A cursor at `word` raised, the world set up by `setup`, then the cursor stopped by
+/// `SpellStopTargeting()` with a `UNIT_SPELLCAST_FAILED_QUIET` listener that runs `verb` (its
+/// first three signals): the events in order, as [`cursor_run`] records them and `verb` appends,
+/// whether the cursor is still up, and the sends.
+fn verb_in_the_end(
+    word: u32,
+    setup: impl FnOnce(&mut World),
+    verb: &str,
+) -> Option<(Vec<String>, bool, Vec<ClientCommand>)> {
+    cursor_run(BOLT, crate::spell::CastCommit::Spell, setup, |rig| {
+        let world = rig.app.world_mut();
+        let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+        targeting.enter(BOLT, crate::spell::CastCommit::Spell, word);
+        targeting.count_at_commit(5);
+        rig.lua(&format!(
+            r#"local quiet = 0
+            local g = CreateFrame("Frame")
+            g:RegisterEvent("UNIT_SPELLCAST_FAILED_QUIET")
+            g:SetScript("OnEvent", function()
+                quiet = quiet + 1
+                if quiet > 3 then return end
+                {verb}
+            end)
+            TICK_DO = function() SpellStopTargeting() TICK_DO = nil end"#
+        ));
+        rig.frame();
+    })
+}
+
+/// How many times the cursor's end signalled.
+fn quiet_count(order: &[String]) -> usize {
+    order
+        .iter()
+        .filter(|e| e.starts_with("UNIT_SPELLCAST_FAILED_QUIET"))
+        .count()
+}
+
+/// The guard on a stop inside a stopped cursor's end: 12340's stop finds the same record still
+/// set (`0x809e41`) and cancels it again (`0x809e5b` -> `0x806200`), whose end signals again
+/// (`0x7fee2c`) and recurses without bound; benilla runs that nested stop unsignalled
+/// (docs/DEVIATIONS.md). The end signals once, the nested call still answers 1 (`0x809e7c`), the
+/// nested stop clears the word (`0x7fee85`) and runs its finish and repeat stop
+/// (`0x806366`, `0x806375`).
+#[test]
+fn a_stop_inside_a_stops_end_is_not_signalled_again() {
+    let verb = r#"local r = SpellStopTargeting()
+        ORDER[#ORDER + 1] = "stop=" .. tostring(r) .. "@" .. tostring(SpellIsTargeting())"#;
+    let Some((order, up, _)) = verb_in_the_end(0x40, |_| {}, verb) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert_eq!(
+        order[..4],
+        STOPPED,
+        "the nested stop's finish and repeat stop, inside the call"
+    );
+    assert_eq!(
+        order[4..],
+        [
+            "stop=1@nil",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+        ],
+        "then the outer finish, its repeat stop finding none: {order:?}"
+    );
+    assert!(!up, "the cursor is down");
+}
+
+/// `UseInventoryItem` on a worn item inside a stopped cursor's end with a cursor that takes no
+/// item stops the record still set (`0x5e8ab2`-`0x5e8ac4` -> `0x809a60`): the same guard, one
+/// signal, the word cleared before the item's use (`0x5e8ac9`).
+#[test]
+fn a_worn_items_use_inside_a_stops_end_is_not_signalled_again() {
+    let verb = r#"UseInventoryItem(1)
+        ORDER[#ORDER + 1] = "use@" .. tostring(SpellIsTargeting())"#;
+    let Some((order, up, _)) = verb_in_the_end(0x40, worn_head, verb) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert_eq!(
+        order[..4],
+        STOPPED,
+        "the nested stop's finish and repeat stop, inside the call"
+    );
+    assert_eq!(
+        order[4..],
+        [
+            "use@nil",
+            "ACTIONBAR_UPDATE_STATE@nil",
+            "CURRENT_SPELL_CAST_CHANGED@nil",
+        ],
+        "then the outer finish, its repeat stop finding none: {order:?}"
+    );
+    assert!(!up);
+}
+
+/// `SpellTargetUnit` inside a stopped cursor's end acts on the record still set (`0x80dc43`): the
+/// unit binds and the cast goes out at it (`0x80dc84` -> `0x80bc80`), its `UNIT_SPELLCAST_SENT`
+/// inside the listener; the end then finds the record gone and leaves the word alone (`0x7fee74`).
+#[test]
+fn a_unit_pick_inside_a_stops_end_casts_the_held_record() {
+    let Some((order, up, sent)) = verb_in_the_end(0x2, |_| {}, r#"SpellTargetUnit("party1")"#)
+    else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { spell_id: BOLT, .. })),
+        "the held record's cast went out: {sent:?} {order:?}"
+    );
+    assert!(
+        order.iter().any(|e| e.starts_with("UNIT_SPELLCAST_SENT")),
+        "{order:?}"
+    );
+    assert!(!up);
+}
+
+/// `SpellTargetItem` inside a stopped cursor's end acts on the record still set (`0x8007f5`): the
+/// item is bound and the cast goes out at it (`0x8008a5` -> `0x5210d0`).
+#[test]
+fn an_item_pick_inside_a_stops_end_casts_the_held_record() {
+    let verb = format!("SpellTargetItem({WATER})");
+    let Some((order, up, sent)) = cursor_run(
+        BOLT,
+        crate::spell::CastCommit::Spell,
+        |_| {},
+        |rig| {
+            rig.water_in_the_backpack();
+            rig.vm().set_container(
+                0,
+                Some(benilla_ui::script::ContainerState {
+                    bag_family: 0,
+                    name: Some("Backpack".into()),
+                    num_slots: 16,
+                    slots: HashMap::from([(
+                        1,
+                        benilla_ui::script::ContainerSlot {
+                            item_id: WATER,
+                            count: 5,
+                            ..Default::default()
+                        },
+                    )]),
+                }),
+            );
+            let world = rig.app.world_mut();
+            let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
+            targeting.enter(BOLT, crate::spell::CastCommit::Spell, 0x10);
+            targeting.count_at_commit(5);
+            rig.lua(&format!(
+                r#"local g = CreateFrame("Frame")
+            g:RegisterEvent("UNIT_SPELLCAST_FAILED_QUIET")
+            g:SetScript("OnEvent", function() {verb} end)
+            TICK_DO = function() SpellStopTargeting() TICK_DO = nil end"#
+            ));
+            rig.frame();
+        },
+    ) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the held record's cast went out at the water: {sent:?} {order:?}"
+    );
+    assert!(!up);
+}
+
+/// `UseInventoryItem` on a worn item inside a stopped cursor's end, the cursor taking an item,
+/// binds the worn item to the record still set (`0x5e8ac9` -> `0x5e8ade` -> `0x5210d0`).
+#[test]
+fn a_worn_items_use_inside_a_stops_end_casts_the_held_record_at_it() {
+    let Some((order, up, sent)) = verb_in_the_end(0x10, worn_head, "UseInventoryItem(1)") else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(quiet_count(&order), 1, "{order:?}");
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem {
+                spell_id: BOLT,
+                item_guid: WATER_GUID,
+                ..
+            }
+        )),
+        "the held record's cast went out at the worn item: {sent:?} {order:?}"
+    );
+    assert!(!up);
+}
+
+/// A cursor's stop runs the finish's `modalNextSpell` chain for the caster its gate takes (`0x806366` -> `0x80551e`-`0x80559a`): the chained cast's `UNIT_SPELLCAST_SENT` after the stop's `UNIT_SPELLCAST_FAILED_QUIET` and ahead of the selection update (`0x8055b5`); a spell with no next spell chains nothing.
+#[test]
+fn a_cursors_stop_chains_its_next_spell_before_the_selection_update() {
+    let chained = |world: &mut World| {
+        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+        spells.catalog = SpellCatalog::from_displays(HashMap::from([
+            (
+                BOLT,
+                SpellDisplay {
+                    name: "Bolt".into(),
+                    implicit_target_a1: 6,
+                    start_recovery_category: 133,
+                    start_recovery_ms: 1500,
+                    ..Default::default()
+                },
+            ),
+            (
+                NOVA,
+                SpellDisplay {
+                    name: "Nova".into(),
+                    modal_next_spell: BOLT,
+                    ..Default::default()
+                },
+            ),
+        ]));
+    };
+    let commit = crate::spell::CastCommit::Spell;
+    let Some(order) = cursor_stop_with(NOVA, commit, Some("SpellStopTargeting()"), chained) else {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    };
+    assert_eq!(
+        order,
+        [
+            "UNIT_SPELLCAST_FAILED_QUIET:player:5@1",
+            "UNIT_SPELLCAST_SENT@nil",
+        ],
+        "the chain's send between the end and the selection update"
+    );
+    assert!(
+        cursor_stop_order(NOVA, Some("SpellStopTargeting()"))
+            .expect("a rig")
+            .iter()
+            .all(|e| !e.starts_with("UNIT_SPELLCAST_SENT")),
+        "no next spell, no chain"
     );
 }
 

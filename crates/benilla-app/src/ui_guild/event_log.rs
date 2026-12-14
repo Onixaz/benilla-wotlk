@@ -9,7 +9,7 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::GuildEventRow;
 use bevy::prelude::*;
 
-use crate::names::NameCache;
+use crate::names::{NameCache, NameKey, NameWait};
 use crate::net::{NetCommands, NetHandlerApp};
 use crate::ui_script::live::UiEvents;
 
@@ -27,14 +27,13 @@ struct Row {
     time: u32,
 }
 
-/// The log, its pending-name count and the name callbacks it left, one per missed name.
+/// The log and its pending-name count; its name callbacks (`0x5ca460`), one per missed name, wait
+/// on the name records.
 #[derive(Resource, Default)]
 pub(crate) struct GuildEventLog {
     rows: Vec<Row>,
     /// `[0xc22ad0]`.
     pending: u32,
-    /// The guids whose name callback (`0x5ca460`) is linked, one entry per link.
-    waits: Vec<u64>,
 }
 
 impl GuildEventLog {
@@ -46,13 +45,17 @@ impl GuildEventLog {
         rows: Vec<GuildEventLogEntry>,
         now: u32,
         names: &NameCache,
+        waits: Option<&mut crate::names::NameWaits>,
         commands: &NetCommands,
     ) -> bool {
-        self.waits.clear();
+        let mut waits = waits;
+        if let Some(waits) = waits.as_deref_mut() {
+            waits.cancel(|w| w == NameWait::GuildEventLog);
+        }
         self.pending = 0;
         self.rows.clear();
         for e in rows.into_iter().take(MAX_ROWS) {
-            self.look_up(e.player1, names, commands);
+            self.look_up(e.player1, names, waits.as_deref_mut(), commands);
             // A join and a quit carry no second player.
             let player2 = if matches!(e.kind, 2 | 6) {
                 0
@@ -60,7 +63,7 @@ impl GuildEventLog {
                 e.player2
             };
             if player2 != 0 {
-                self.look_up(player2, names, commands);
+                self.look_up(player2, names, waits.as_deref_mut(), commands);
             }
             self.rows.push(Row {
                 kind: e.kind,
@@ -76,33 +79,32 @@ impl GuildEventLog {
     /// The name record with the log's callback (`0x67d770`): a held name counts nothing; a miss
     /// asks and links the callback. Guid 0 has no record and links nothing, yet counts, so that
     /// answer's update never fires, as in 12340.
-    fn look_up(&mut self, guid: u64, names: &NameCache, commands: &NetCommands) {
+    fn look_up(
+        &mut self,
+        guid: u64,
+        names: &NameCache,
+        waits: Option<&mut crate::names::NameWaits>,
+        commands: &NetCommands,
+    ) {
         if guid != 0 && names.full_name_record(guid, commands).is_some() {
             return;
         }
         self.pending += 1;
         if guid != 0 {
-            self.waits.push(guid);
+            if let Some(waits) = waits {
+                waits.wait(NameKey::Player(guid), NameWait::GuildEventLog);
+            }
         }
     }
 
-    /// The name callbacks linked to `guid`, taken; each fires the update when the count was
-    /// already 0 or reaches 0 now (`0x5ca469`), named or denied alike.
-    fn name_landed(&mut self, guid: u64) -> usize {
-        let before = self.waits.len();
-        self.waits.retain(|g| *g != guid);
-        let mut fires = 0;
-        for _ in 0..before - self.waits.len() {
-            if self.pending == 0 {
-                fires += 1;
-            } else {
-                self.pending -= 1;
-                if self.pending == 0 {
-                    fires += 1;
-                }
-            }
+    /// One name callback: it fires the update when the count was already 0 or reaches 0 now
+    /// (`0x5ca469`), named or denied alike.
+    fn count_down(&mut self) -> bool {
+        if self.pending == 0 {
+            return true;
         }
-        fires
+        self.pending -= 1;
+        self.pending == 0
     }
 
     /// The row count (`[0xc22acc]`).
@@ -134,30 +136,37 @@ fn on_log(
     In(ev): In<SessionEvent>,
     mut log: ResMut<GuildEventLog>,
     names: Res<NameCache>,
+    mut waits: Option<ResMut<crate::names::NameWaits>>,
     commands: Res<NetCommands>,
     mut ui: ResMut<UiEvents>,
 ) {
     if let SessionEvent::GuildEventLog(rows) = ev {
         debug!("guild: event log, {} row(s)", rows.len());
-        if log.apply(rows, unix_now(), &names, &commands) {
+        if log.apply(rows, unix_now(), &names, waits.as_deref_mut(), &commands) {
             ui.fire("GUILD_EVENT_LOG_UPDATE", Vec::new());
         }
     }
 }
 
-/// A player's name answer, named or denied: the log's callbacks linked to it run in the answer's
-/// step, in turn with the other modules' (`0x5ca460`).
-pub(crate) fn name_landed(world: &mut World, guid: u64) {
-    let fires = world
+/// One of the log's callbacks at its turn on a name record, named or denied (`0x5ca460`).
+pub(crate) fn name_callback(world: &mut World) {
+    let fire = world
         .get_resource_mut::<GuildEventLog>()
-        .map_or(0, |mut log| log.name_landed(guid));
-    for _ in 0..fires {
+        .is_some_and(|mut log| log.count_down());
+    if fire {
         crate::ui_script::safe_world::raise(world, "GUILD_EVENT_LOG_UPDATE", Vec::new());
     }
 }
 
-fn on_session_end(In(_): In<SessionEvent>, mut log: ResMut<GuildEventLog>) {
+fn on_session_end(
+    In(_): In<SessionEvent>,
+    mut log: ResMut<GuildEventLog>,
+    mut waits: Option<ResMut<crate::names::NameWaits>>,
+) {
     *log = GuildEventLog::default();
+    if let Some(waits) = waits.as_deref_mut() {
+        waits.cancel(|w| w == NameWait::GuildEventLog);
+    }
 }
 
 fn unix_now() -> u32 {
@@ -180,6 +189,15 @@ mod tests {
         }
     }
 
+    /// `guid`'s record answered: the log's callbacks on it, the updates they fire.
+    fn land(log: &mut GuildEventLog, waits: &mut crate::names::NameWaits, guid: u64) -> usize {
+        waits
+            .take(NameKey::Player(guid))
+            .into_iter()
+            .filter(|&w| w == NameWait::GuildEventLog && log.count_down())
+            .count()
+    }
+
     fn net() -> (
         NetCommands,
         crossbeam_channel::Receiver<crate::net::ClientCommand>,
@@ -192,6 +210,7 @@ mod tests {
     fn a_row_happened_its_age_before_arrival_and_keeps_what_its_kind_carries() {
         let (commands, _rx) = net();
         let mut names = NameCache::default();
+        let mut waits = crate::names::NameWaits::default();
         names.insert_player(1, "Alice".into(), None);
         names.insert_player(2, "Bob".into(), None);
         let mut log = GuildEventLog::default();
@@ -200,6 +219,7 @@ mod tests {
                 vec![row(3, 1, 2, 60), row(2, 2, 1, 3600)],
                 10_000,
                 &names,
+                Some(&mut waits),
                 &commands
             ),
             "every name cached: the update fires in the handler"
@@ -220,37 +240,68 @@ mod tests {
     fn the_update_waits_for_every_name_and_each_link_counts() {
         let (commands, rx) = net();
         let names = NameCache::default();
+        let mut waits = crate::names::NameWaits::default();
         let mut log = GuildEventLog::default();
         // Alice twice: two links on one guid, both counted.
-        assert!(!log.apply(vec![row(1, 1, 2, 0), row(5, 1, 0, 0)], 0, &names, &commands));
+        assert!(!log.apply(
+            vec![row(1, 1, 2, 0), row(5, 1, 0, 0)],
+            0,
+            &names,
+            Some(&mut waits),
+            &commands
+        ));
         assert_eq!(log.pending, 3);
         assert!(rx.try_iter().count() >= 2, "each missed name asked");
-        assert_eq!(log.name_landed(2), 0, "Bob's one link: 2 left");
+        assert_eq!(land(&mut log, &mut waits, 2), 0, "Bob's one link: 2 left");
         assert_eq!(
-            log.name_landed(1),
+            land(&mut log, &mut waits, 1),
             1,
             "Alice's two links: the second reaches 0"
         );
-        assert_eq!(log.name_landed(1), 0, "nothing linked any more");
+        assert_eq!(land(&mut log, &mut waits, 1), 0, "nothing linked any more");
     }
 
     #[test]
     fn a_new_answer_cancels_the_old_links() {
         let (commands, _rx) = net();
         let mut names = NameCache::default();
+        let mut waits = crate::names::NameWaits::default();
         let mut log = GuildEventLog::default();
-        assert!(!log.apply(vec![row(1, 1, 2, 0)], 0, &names, &commands));
+        assert!(!log.apply(
+            vec![row(1, 1, 2, 0)],
+            0,
+            &names,
+            Some(&mut waits),
+            &commands
+        ));
         names.insert_player(3, "Cara".into(), None);
-        assert!(log.apply(vec![row(2, 3, 0, 0)], 0, &names, &commands));
-        assert_eq!(log.name_landed(1), 0, "the old row's link went with it");
+        assert!(log.apply(
+            vec![row(2, 3, 0, 0)],
+            0,
+            &names,
+            Some(&mut waits),
+            &commands
+        ));
+        assert_eq!(
+            land(&mut log, &mut waits, 1),
+            0,
+            "the old row's link went with it"
+        );
     }
 
     #[test]
     fn a_zero_first_player_counts_with_no_link() {
         let (commands, _rx) = net();
         let names = NameCache::default();
+        let mut waits = crate::names::NameWaits::default();
         let mut log = GuildEventLog::default();
-        assert!(!log.apply(vec![row(2, 0, 0, 0)], 0, &names, &commands));
-        assert_eq!((log.pending, log.waits.len()), (1, 0));
+        assert!(!log.apply(
+            vec![row(2, 0, 0, 0)],
+            0,
+            &names,
+            Some(&mut waits),
+            &commands
+        ));
+        assert_eq!((log.pending, waits.waiting().len()), (1, 0));
     }
 }

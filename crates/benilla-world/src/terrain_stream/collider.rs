@@ -61,7 +61,7 @@ impl PendingCollider {
 
 /// Attaches off-thread-built colliders, at most [`ATTACH_BUDGET`] worth per frame. Exclusive, so
 /// the deadline can stop mid-burst where deferred commands would all apply in one block.
-pub(super) fn finish_colliders(
+pub(crate) fn finish_colliders(
     world: &mut World,
     state: &mut SystemState<Query<'static, 'static, (Entity, &mut PendingCollider)>>,
 ) {

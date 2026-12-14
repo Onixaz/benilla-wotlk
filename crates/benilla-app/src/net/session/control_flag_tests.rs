@@ -80,8 +80,8 @@ fn our_own_control_update_writes_the_flag_and_fires_its_edge() {
     assert!(app.world().resource::<ControlFlag>().0);
 }
 
-/// `HasFullControl` refuses while our `PLAYER_FARSIGHT` names a held object (`0x611622`), and
-/// answers again once the field clears, the subject is not held, or an immediate clear ends it.
+/// `HasFullControl` refuses while the far-sight bit is set (`0x611622`), which the toggle sets only
+/// on a held subject (`0x6e28ff`, `0x6e29b5`) and the immediate clear's release clears (`0x6e2a65`).
 #[test]
 fn far_sight_through_a_held_subject_takes_full_control() {
     use benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
@@ -89,8 +89,17 @@ fn far_sight_through_a_held_subject_takes_full_control() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<ControlFlag>()
-        .init_resource::<crate::player::view_subject::FarSightClear>()
+        .init_resource::<crate::auto_combat::CombatModeFlags>()
         .insert_resource(SelfGuid(Some(ME)));
+    // The engage's combat-mode teardown (`0x6e29c9`) runs on the seam.
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    app.insert_resource(crate::net::NetCommands(tx))
+        .init_resource::<crate::spell::QueuedMeleeSpell>()
+        .init_resource::<crate::spell::AutoRepeatActive>()
+        .init_resource::<crate::ui_loot::LootState>()
+        .init_resource::<crate::ui_loot::LootLatch>()
+        .init_resource::<crate::ui_script::live::UiEvents>()
+        .add_message::<crate::creature_anim::SheathRequest>();
     let me = app
         .world_mut()
         .spawn((
@@ -122,32 +131,18 @@ fn far_sight_through_a_held_subject_takes_full_control() {
 
     assert_eq!(ask(&mut app), "1");
     look(&mut app, EYE);
+    crate::far_sight::switch_view(app.world_mut(), true);
     assert_eq!(ask(&mut app), "1", "a subject not held sets no bit");
     app.world_mut()
         .resource_mut::<GuidIndex>()
         .0
         .insert(EYE, eye);
+    crate::far_sight::switch_view(app.world_mut(), true);
     assert_eq!(ask(&mut app), "nil");
-    app.world_mut()
-        .run_system_cached_with(
-            crate::player::view_subject::on_clear_far_sight,
-            SessionEvent::ClearFarSight,
-        )
-        .unwrap();
+    crate::far_sight::release_if_engaged(app.world_mut());
     assert_eq!(ask(&mut app), "1", "the immediate clear ends it");
-    app.world_mut()
-        .run_system_cached_with(
-            crate::player::view_subject::on_far_sight_field,
-            SessionEvent::ObjectValues {
-                guid: ME,
-                fields: benilla_protocol::ObjectFields::from_pairs(&[(FIELD_PLAYER_FARSIGHT, 0)]),
-            },
-        )
-        .unwrap();
-    look(&mut app, 0);
-    assert_eq!(ask(&mut app), "1");
-    look(&mut app, EYE);
-    assert_eq!(ask(&mut app), "nil", "a fresh set looks again");
+    crate::far_sight::switch_view(app.world_mut(), true);
+    assert_eq!(ask(&mut app), "nil", "a fresh engage looks again");
 }
 
 /// Our own create after a control loss gives control back with `PLAYER_CONTROL_GAINED`

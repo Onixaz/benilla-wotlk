@@ -16,6 +16,11 @@ pub(super) struct RosterTarget<'w, 's> {
 }
 
 impl RosterTarget<'_, '_> {
+    /// The descriptor of the held object `guid`, if any.
+    pub(super) fn held(&self, guid: u64) -> Option<&ObjectStore> {
+        self.stores.get(*self.index.as_ref()?.0.get(&guid)?).ok()
+    }
+
     /// Follow the selection's entity across the member's streaming: a held target that leaves the
     /// object manager stays selected by guid while the group names it and it is not dueling us
     /// (`0x734fd0`'s gate at `0x735127`); a guid-only target that streams in is bound to its

@@ -26,14 +26,15 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         let Ok(b) = chain.read(&e.name) else { continue };
-        if b.len() < 0x11c || &b[0..4] != b"MD20" {
+        if b.len() < 0x108 || &b[0..4] != b"MD20" {
             continue;
         }
         scanned += 1;
-        let (count, ofs) = (le_u32(&b, 0x114) as usize, le_u32(&b, 0x118) as usize);
+        // The 3.3.5a (v264) header's event array, 36-byte records.
+        let (count, ofs) = (le_u32(&b, 0x100) as usize, le_u32(&b, 0x104) as usize);
         for i in 0..count {
-            let rec = ofs + i * 44;
-            if rec + 44 > b.len() {
+            let rec = ofs + i * 36;
+            if rec + 36 > b.len() {
                 break;
             }
             if &b[rec..rec + 4] == ident.as_bytes() {

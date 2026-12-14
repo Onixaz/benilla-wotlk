@@ -22,7 +22,6 @@ impl Plugin for UiTooltipPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MouseoverTrack>()
             .init_resource::<MouseoverGuid>()
-            .init_resource::<CorpseNameAsks>()
             // The world frame's object track (`0x4fa329` -> `0x4f5980`), after its hit test.
             .add_systems(
                 crate::game_loop::WorldFrameWork,
@@ -70,19 +69,14 @@ fn track_moves(last: &mut LastHover, next: LastHover, calls: &mut PlateCalls) {
 #[derive(Resource, Default)]
 pub(crate) struct MouseoverTrack(crate::ui_script::VmMemo<LastHover>);
 
-/// The owners whose name records the corpse plate asked with its callback (`0x622491`, callback
-/// `0x61dd20`), once each: the ask is unique (`0x62246f`), so a repeat while the record is pending
-/// adds nothing (`0x67d84a`-`0x67d876`) and the callback runs once when it lands or is refused.
-#[derive(Resource, Default)]
-pub(crate) struct CorpseNameAsks(Vec<u64>);
-
-impl CorpseNameAsks {
-    /// The unique ask on `owner`'s record (`0x62246f`): queued once while pending (`0x67d876`).
-    fn ask(&mut self, owner: u64) {
-        if !self.0.contains(&owner) {
-            self.0.push(owner);
-        }
-    }
+/// The corpse plate's unique ask on `owner`'s record (`0x622491`, `0x62246f`): its callback
+/// (`0x61dd20`) linked once while the record is pending (`0x67d84a`-`0x67d876`), run once when it
+/// lands or is refused.
+fn ask_corpse_name(waits: &mut crate::names::NameWaits, owner: u64) {
+    waits.wait_once(
+        crate::names::NameKey::Player(owner),
+        crate::names::NameWait::Corpse,
+    );
 }
 
 /// The world-hover driver's memory, one `SystemParam` because the driver is at Bevy's 16-param
@@ -94,13 +88,13 @@ pub(crate) struct HoverMemo<'w, 's> {
     published: ResMut<'w, MouseoverGuid>,
     /// The hover probe's last trace line, so a stationary probe logs it once.
     trace: Local<'s, String>,
-    /// The corpse plate's pending name asks.
-    corpse_asks: ResMut<'w, CorpseNameAsks>,
     /// The mouse focus's unit; `Option`, as a harness without the target plugin holds none.
     focus: Option<Res<'w, crate::target::FocusFrameUnit>>,
     over_ui: Option<Res<'w, crate::ui_script::PointerOverUi>>,
     /// The published unit came from the mouse focus's lookup, not from a world pick.
     from_focus: Local<'s, bool>,
+    /// The name records' callback list, for a corpse plate whose owner name missed.
+    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
 }
 
 /// The target break's track leg (`0x5243d8`-`0x5243f4`): where the published mouseover is `guid`,
@@ -144,8 +138,8 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
     let tracked = crate::ui_script::safe_world::with_world(|world| {
-        // Off the world frame no nameplate is picked (`0x4fa094` -> `0x4fa147`): last frame's plate
-        // hover, which the plate driver resets only in the render step (#1685), names nobody.
+        // Off the world frame there is no kind-2 hit (`0x4fa094` -> `0x4fa147`): the plate hover
+        // the last pass's pick left names nobody.
         if let Some(mut plate) = world.get_resource_mut::<crate::vplates::PlateHover>() {
             plate.0 = None;
         }
@@ -174,12 +168,13 @@ fn refresh_held(ui: &mut crate::ui_script::live::UiEvents, guid: u64) {
     ui.write(move |script| script.refresh_unit_tooltip(guid));
 }
 
-/// A held unit's name callback on a success (`0x728ca3`, unit lookup `0x728cc1`), its unit-name
-/// update (`0x728cd7` -> `0x512b00`): the tooltip leg (`0x512b2a`), then `UNIT_NAME_UPDATE` to every
-/// token naming the unit (`0x512b3f`).
+/// A held unit's name callback on a success (`0x728ca3`, unit lookup `0x728cc1`): its nameplate
+/// released (`0x728cd1`), then its unit-name update (`0x728cd7` -> `0x512b00`): the tooltip leg
+/// (`0x512b2a`), then `UNIT_NAME_UPDATE` to every token naming the unit (`0x512b3f`).
 pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
     if held_unit(world, guid).is_some() {
         let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+        ui.write(move |script| script.release_nameplate(guid));
         refresh_held(&mut ui, guid);
         ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
     }
@@ -192,12 +187,13 @@ pub(crate) fn unit_name_update(ui: &mut crate::ui_script::live::UiEvents, guid: 
     ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
 }
 
-/// The creature record's callback on each unit that asked (`0x72cde0`, unit lookup `0x72ce26`),
-/// its unit-name update's tooltip leg (`0x72ce5c` -> `0x512b2a`): the plate's held unit of
-/// `entry`.
+/// The creature record's callback on each unit that asked (`0x72cde0`, unit lookup `0x72ce26`):
+/// its nameplate released (`0x72ce36`), and its unit-name update's tooltip leg (`0x72ce5c` ->
+/// `0x512b2a`) on the tooltip's held unit of `entry`.
 pub(crate) fn creature_landed(world: &mut World, entry: u32) {
-    // Each held unit of the entry, the units that asked: the unit-name update's signal and
-    // `UNIT_CLASSIFICATION_CHANGED` to every token naming it (`0x72ce5c` -> `0x512b3f`, `0x72ce67`).
+    // Each held unit of the entry, the units that asked: its plate released (`0x72ce36`), then the
+    // unit-name update's signal and `UNIT_CLASSIFICATION_CHANGED` to every token naming it
+    // (`0x72ce5c` -> `0x512b3f`, `0x72ce67`).
     let mut askers: Vec<u64> = world
         .query::<(&crate::net::Guid, &ObjectStore)>()
         .iter(world)
@@ -208,6 +204,7 @@ pub(crate) fn creature_landed(world: &mut World, entry: u32) {
     if !askers.is_empty() {
         let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
         for guid in askers {
+            ui.write(move |script| script.release_nameplate(guid));
             ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
             ui.unit_signal(guid, "UNIT_CLASSIFICATION_CHANGED", Vec::new());
         }
@@ -252,19 +249,11 @@ pub(crate) fn object_health_watch(
     ui.write(move |script| script.object_health(guid, health));
 }
 
-/// The corpse plate's name callback (`0x61dd20`) on `owner`'s record, queued once (`0x67d876`): on
-/// a success (`0x61dd26`), a tooltip still holding a corpse (`0x61dd30`-`0x61dd40`) builds it again
+/// The corpse plate's name callback (`0x61dd20`) at its turn on its owner's record: on a success
+/// (`0x61dd26`), a tooltip still holding a corpse (`0x61dd30`-`0x61dd40`) builds it again
 /// (`0x61dd4e` -> `0x622410`).
-pub(crate) fn corpse_name_landed(world: &mut World, owner: u64, success: bool) {
-    let asked = {
-        let Some(mut asks) = world.get_resource_mut::<CorpseNameAsks>() else {
-            return;
-        };
-        let before = asks.0.len();
-        asks.0.retain(|&o| o != owner);
-        before != asks.0.len()
-    };
-    if !success || !asked {
+pub(crate) fn corpse_name_landed(world: &mut World, success: bool) {
+    if !success {
         return;
     }
     let Some(corpse) = world
@@ -296,10 +285,12 @@ fn corpse_plate(world: &mut World, corpse: u64) -> (bool, Option<String>) {
         let commands = world.get_resource::<NetCommands>()?;
         names.resolve(owner, commands).map(str::to_string)
     });
-    if let (Some(owner), None) = (owner, &name) {
-        if let Some(mut asks) = world.get_resource_mut::<CorpseNameAsks>() {
-            asks.ask(owner);
-        }
+    if let (Some(owner), None, Some(mut waits)) = (
+        owner,
+        &name,
+        world.get_resource_mut::<crate::names::NameWaits>(),
+    ) {
+        ask_corpse_name(&mut waits, owner);
     }
     let line = name.and_then(|name| {
         let script = world.get_non_send_resource::<benilla_ui::script::UiScript>()?;
@@ -489,8 +480,8 @@ fn plan_mouseover_tooltip(
         track_moves(last, LastHover::Corpse(guid), &mut calls);
         let owner = store.and_then(|s| s.0.corpse_owner());
         let name = owner.and_then(|owner| names.resolve(owner, &commands).map(str::to_string));
-        if let (Some(owner), None) = (owner, &name) {
-            memo.corpse_asks.ask(owner);
+        if let (Some(owner), None, Some(waits)) = (owner, &name, memo.name_waits.as_deref_mut()) {
+            ask_corpse_name(waits, owner);
         }
         let line = name.and_then(|name| {
             keyed(

@@ -172,7 +172,14 @@ pub(super) fn drive_composite(
     rig: Option<ResMut<CompositeRig>>,
     mut commands: Commands,
     mut materials: ResMut<Assets<UiQuadMaterial>>,
-    mut cameras: Query<&mut Camera>,
+    // The composite's own camera, neither the world's nor a booth's.
+    mut cameras: Query<
+        &mut Camera,
+        (
+            Without<benilla_world::view::WorldCamera>,
+            Without<crate::portrait::BoothCam>,
+        ),
+    >,
     mut image_events: MessageReader<AssetEvent<Image>>,
 ) {
     let Some(mut rig) = rig else { return };

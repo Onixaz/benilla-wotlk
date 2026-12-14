@@ -358,14 +358,12 @@ impl Default for PetDollBooth {
     }
 }
 
-/// The stable pane's input. `SetPetStablePaperdoll` resolves the summoned pet by GUID (`unit`, when
-/// out and streamed) and any other through the creature cache (`display_id`; a dismissed pet falls
-/// back to the summoned record's entry). Both `None` empties the booth. No size ramp: the stable
-/// pane writes no scale, and the model setup applies only the texture variation.
+/// The stable pane's input: the display of the creature record `SetPetStablePaperdoll` set on it
+/// (`0x597840` at `0x5a1679`), the live pet's record included; `None` empties the booth. No size
+/// ramp: the stable pane writes no scale, and the model setup applies only the texture variation.
 #[derive(Resource)]
 pub(crate) struct StableBooth {
     pub(crate) yaw: f32,
-    pub(crate) unit: Option<Entity>,
     pub(crate) display_id: Option<u32>,
 }
 
@@ -374,7 +372,6 @@ impl Default for StableBooth {
         Self {
             // `Model_OnLoad`'s default facing (`UIParent.lua:1422`).
             yaw: 0.61,
-            unit: None,
             display_id: None,
         }
     }
@@ -700,6 +697,9 @@ pub(crate) struct PartyBooths<'w, 's> {
 #[derive(Component)]
 pub(crate) struct BoothCam(pub(crate) String);
 
+/// Neither a booth's camera nor its card: a world reader's filter, disjoint from the booths' writes.
+pub(crate) type NotBooth = (Without<BoothCam>, Without<booth::BoothBillboard>);
+
 /// The display aspect the client's `screencoord` scale uses: `gxResolution`'s width/height with
 /// `widescreen` on (its default), `4/3` off. Read by [`framing::pane_model_scale`].
 ///
@@ -794,9 +794,10 @@ impl Plugin for PortraitPlugin {
             .add_systems(
                 Update,
                 // A cache drop and the window's aspect, no 12340 counterpart: the portraits' render
-                // inputs (`0x495410`).
+                // inputs (`0x495410`), ahead of the booths that read them.
                 (light::reap_dead_variants, feed_gx_aspect)
-                    .in_set(crate::game_loop::PaintStep::Render),
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .before(bump_model_revision),
             )
             // The test bake owns the booths when its env is set; the chain orders the shared
             // camera, booth and image access.
@@ -818,7 +819,9 @@ impl Plugin for PortraitPlugin {
                     sync_petdoll_booth.after(crate::ui_pet_doll::sync_pet_booth),
                     // After the companion pane's creature and facing are read as its model frame
                     // renders; the stand-in must exist before the booth mirrors it.
-                    sync_creature_standins.after(crate::ui_companion::sync_companion_booth),
+                    sync_creature_standins
+                        .after(crate::ui_companion::sync_companion_booth)
+                        .after(crate::ui_stable::sync_stable_booth),
                     sync_creature_booths,
                     // The scene before the character standing in it: they commit as one pair
                     // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
@@ -840,37 +843,45 @@ impl Plugin for PortraitPlugin {
                     .chain()
                     .after(GluePreviewFeed)
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
-                    .in_set(crate::game_loop::PaintStep::Render),
+                    .in_set(crate::game_loop::RenderStep::UiRender),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(
                 Update,
-                // The booths' own cards and fades, drawn with the model frames (`0x495410`).
-                booth::face_booth_billboards.in_set(crate::game_loop::PaintStep::Render),
+                // The booths' own cards, drawn with the model frames (`0x495410`), facing the
+                // cameras the syncs placed.
+                booth::face_booth_billboards
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .after(gate_booth_cameras),
             )
             // Push each booth part's sampled `MatAnim` alpha, after the sampler.
             .add_systems(
                 Update,
                 // The booths' material fades, drawn with the model frames (`0x495410`).
-                booth::push_booth_mat_alpha.in_set(crate::game_loop::PaintStep::Render),
+                booth::push_booth_mat_alpha.in_set(crate::game_loop::RenderStep::UiRender),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(
                 Update,
-                // An instrument with no 12340 counterpart, drawn with the model frames.
-                glue_booth::drive_create_test.in_set(crate::game_loop::PaintStep::Render),
+                // An instrument with no 12340 counterpart that sets the preview as the create
+                // screen's calls do, ahead of the glue pane's read.
+                glue_booth::drive_create_test
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .before(GluePreviewFeed),
             )
             // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.
             .add_systems(
                 Update,
                 // An instrument with no 12340 counterpart: it reads the booths' draw.
-                test_bake::dump_booth_target.in_set(crate::game_loop::PaintStep::Render),
+                test_bake::dump_booth_target.in_set(crate::game_loop::RenderStep::Read),
             )
             // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
             .add_systems(
                 Update,
                 // An instrument with no 12340 counterpart: it reads the booths' pose.
-                log_booth_pose.in_set(crate::game_loop::PaintStep::Render),
+                log_booth_pose
+                    .before(test_bake::dump_booth_target)
+                    .in_set(crate::game_loop::RenderStep::Read),
             );
     }
 }
@@ -1832,9 +1843,7 @@ fn sync_creature_standins(
     mut stable_state: ResMut<StableStandIn>,
     mut companion_state: ResMut<CompanionStandIn>,
 ) {
-    // The live pet wins: the reference reaches the creature cache only after the GUID resolve
-    // fails.
-    let want = stable.unit.is_none().then_some(stable.display_id).flatten();
+    let want = stable.display_id;
     let creatures = creatures.as_deref();
     keep_stand_in(
         &mut commands,
@@ -1928,7 +1937,7 @@ fn sync_creature_booths(
         return;
     }
     let subjects = [
-        (STABLE_SLOT, stable.unit.or(stable_in.0.entity), stable.yaw),
+        (STABLE_SLOT, stable_in.0.entity, stable.yaw),
         (COMPANION_SLOT, companion_in.0.entity, companion.yaw),
     ];
     for ((slot, unit, yaw), last_pose) in subjects.into_iter().zip(last_pose.iter_mut()) {

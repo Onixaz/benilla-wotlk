@@ -16,7 +16,8 @@ use crate::target::WorldDropClick;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::interact::{WorldClick, WorldRightClick, WorldRightPress};
 use benilla_world::model_fade::{
-    self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade, SELF_FADE_WINDOW,
+    floor_self_fade, self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade,
+    SELF_FADE_WINDOW,
 };
 
 /// The reference's up-edge click predicate: a click is a release within 200 ms, or within 800 ms
@@ -792,6 +793,12 @@ impl CameraControl {
         self.world_mouse.turn()
     }
 
+    /// The CameraOrSelectOrMove channel, `[input+4] & 2` (`0x5fc6f9`), set at the world's left
+    /// press before any drag: the nameplate focus pick holds while it stands (`0x7271db`).
+    pub(crate) fn camera_or_select_or_move(&self) -> bool {
+        self.world_mouse.held(LookButton::Left)
+    }
+
     /// Mouse-look is on, the facing syncing to the camera.
     pub(crate) fn freelook(&self) -> bool {
         self.freelook
@@ -994,12 +1001,9 @@ pub(super) fn latch_world_mouse(world: &mut World) {
 /// camera.
 fn latch_world_buttons(
     buttons: Res<ButtonInput<MouseButton>>,
-    // The raw flag: a press on a nameplate is the plate's, so dragging from a plate never turns the
-    // camera, as in 1.12. The reference hands a mouse-down to one frame, and a key binding executes
-    // only from the world frame's handlers; the release goes to the plate's click slot. Entering
-    // freelook disables plate input for a world drag across one. A plate's ground-targeting veto
-    // (`+0x3c`) arrives through `PointerOverUi` (`UiScript::set_nameplate_hit_test_veto`). The
-    // wheel still zooms over a plate.
+    // A mouse-disabled nameplate lets the world frame keep the mouse focus (`0x4fa091`), so a
+    // drag that starts over a plate is the world frame's drag and turns the camera, and its
+    // button-up default action reads the focused plate (`0x4f78be`).
     pointer_over_ui: Res<crate::ui_script::PointerOverUi>,
     mut rig: ResMut<CameraControl>,
     cameras: Query<&Camera, With<FlyCam>>,
@@ -1673,15 +1677,16 @@ pub(super) fn seat_camera(
     );
 
     // Fade by the realized camera-to-pivot distance from the seated eye, not the bobbed one, and
-    // the live `nearclip`: the fade finishes where the near plane starts cutting.
-    rig.self_fade_alpha = match rig.vehicle_fade {
+    // the live `nearclip`: the fade finishes where the near plane starts cutting. The floor hides
+    // the near-invisible last stretch (a deviation, `model_fade::SELF_FADE_FLOOR`).
+    rig.self_fade_alpha = floor_self_fade(match rig.vehicle_fade {
         Some(fade) => vehicle_fade_alpha(&fade, seated, dynamics.nearclip),
         None => self_model_fade_alpha(
             (seated - pivot).length(),
             dynamics.nearclip,
             SELF_FADE_WINDOW,
         ),
-    };
+    });
 }
 
 /// Apply the self-avatar fade ([`CameraControl::self_fade_alpha`]) to the body parts and every
@@ -1970,6 +1975,36 @@ pub(super) fn fly_free(
 pub(crate) fn cam_dump_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("WOW_CAM_DUMP").is_some())
+}
+
+/// On macOS, winit's `queue_redraw` wakes `CFRunLoop` via `_wakeUpPort` inside
+/// `kCFRunLoopBeforeWaiting`, which alternates with WindowServer's HID port and delivers zero
+/// `NSEvent` mouse-drag deltas on every other frame. Polling `CGGetLastMouseDelta` directly in
+/// `PreUpdate` supplies every frame's accumulated delta during a focused mouselook session, while
+/// draining the accumulator on non-look focused frames so stale motion never leaks into drag start.
+#[cfg(target_os = "macos")]
+pub(super) fn poll_macos_mouse_delta(
+    _pin_to_main_thread: bevy::ecs::system::NonSendMarker,
+    rig: Res<CameraControl>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    mut motion: ResMut<AccumulatedMouseMotion>,
+) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetLastMouseDelta(delta_x: *mut i32, delta_y: *mut i32);
+    }
+
+    if !window.is_some_and(|w| w.focused) {
+        return;
+    }
+    let (mut dx, mut dy) = (0i32, 0i32);
+    // SAFETY: `CGGetLastMouseDelta` writes two `i32`s to valid stack pointers on the main thread.
+    unsafe {
+        CGGetLastMouseDelta(&mut dx, &mut dy);
+    }
+    if rig.holds_cursor() {
+        motion.delta = Vec2::new(dx as f32, dy as f32);
+    }
 }
 
 #[cfg(test)]

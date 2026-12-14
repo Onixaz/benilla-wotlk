@@ -26,6 +26,14 @@ pub(super) struct ModelInstance {
     pub(super) meshes: Vec<(Entity, Handle<WowModelMaterial>)>,
 }
 
+/// A geometry draw's place, show and tag, which the model-particle pass writes.
+type DrawParts = (
+    &'static mut Transform,
+    &'static mut GlobalTransform,
+    &'static mut Visibility,
+    &'static mut MeshTag,
+);
+
 /// Grow and place each model-particle emitter's instances; runs after
 /// [`super::sim::simulate_particles`], so they land on this frame's positions.
 pub(super) fn update_model_particles(
@@ -36,15 +44,7 @@ pub(super) fn update_model_particles(
     mut materials: ResMut<Assets<WowModelMaterial>>,
     light: Res<crate::lighting::SharedLightBuffer>,
     mut emitters: Query<&mut ParticleEmitter, With<GeometryEmitter>>,
-    mut draws: Query<
-        (
-            &mut Transform,
-            &mut GlobalTransform,
-            &mut Visibility,
-            &mut MeshTag,
-        ),
-        With<ChildDraw>,
-    >,
+    mut draws: Query<DrawParts, (With<ChildDraw>, crate::view::SceneObject)>,
 ) {
     for mut emitter in &mut emitters {
         let Some(geometry) = emitter.geometry.clone() else {

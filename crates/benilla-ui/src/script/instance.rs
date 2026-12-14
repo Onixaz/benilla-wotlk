@@ -66,7 +66,7 @@ pub(crate) fn threat_warning_enabled(model: &super::Model) -> bool {
 
 /// C's `atoi`, which `CVar` keeps as its integer: leading blanks, an optional sign, then digits up
 /// to the first other byte; nothing parsed is 0.
-fn atoi(s: &str) -> i64 {
+pub(super) fn atoi(s: &str) -> i64 {
     let s = s.trim_start();
     let (neg, rest) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),

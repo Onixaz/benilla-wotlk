@@ -13,6 +13,14 @@ const FACING_LIMITED: u32 = 0x20_0000;
 /// The record flags that fix a vehicle's rendered facing (`0x73dab0`): `0x200` or `0x1000`.
 const FIXED_RENDER_FACING: u32 = 0x200 | 0x1000;
 
+/// The record flag that pitches a vehicle's SpineLow key bone by its pitch (`0x73dd2d`).
+const PITCHES_KEY_BONE: u32 = 0x200;
+
+/// Whether `rec` pitches its key bone 4 by the vehicle's pitch each frame (`0x73e277`).
+pub(crate) fn pitches_key_bone(rec: &VehicleRec) -> bool {
+    rec.flags & PITCHES_KEY_BONE != 0
+}
+
 /// Whether `rec`'s model turns with its facing at once (`0x73dab0`), with no stationary chase and no
 /// twist of its key bones. Both Isle of Conquest siege engines set `0x1000`.
 pub(crate) fn fixed_render_facing(rec: &VehicleRec) -> bool {
@@ -112,6 +120,7 @@ mod tests {
         };
         assert!(!fixed_render_facing(&rec(0x477)));
         assert!(fixed_render_facing(&rec(0x200)));
+        assert!(pitches_key_bone(&rec(0x200)) && !pitches_key_bone(&rec(0x1000)));
         assert!(
             fixed_render_facing(&rec(0x5e8d_d477)),
             "the Catapult's record (438)"

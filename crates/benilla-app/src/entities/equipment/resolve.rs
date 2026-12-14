@@ -5,9 +5,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 
-use crate::creature_anim::{
-    HandGrip, NockLatch, NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED,
-};
+use crate::creature_anim::{HandGrip, NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED};
 use crate::items::Items;
 use crate::net::{NetCommands, NetEntity, ObjectStore};
 
@@ -71,12 +69,13 @@ fn enchant_fold(
         .fold(0i32, |acc, e| acc.wrapping_mul(31).wrapping_add(e as i32))
 }
 
-/// The nocked ammo's attachment: HandArrow, once the `$BWP` latch is set (`[+0xd58] & 0x4000`,
-/// [`NockLatch`]). Only a bow gets there: gun and crossbow return early (`gunXbow`), thrown fails
-/// the `== 0x18` gate, and a wand's Shoot has no ammo item.
-fn ammo_attach(ranged_inv_type: Option<u32>, nock_latched: bool) -> Option<u16> {
+/// The nocked ammo's attachment: HandArrow, its model made at the ammo display update (`0x72076b`
+/// in `0x7206a0`) and shown while the `$BWP` latch holds ([`super::show_nocked_ammo`]). Only a bow
+/// gets there: gun and crossbow never attach (`gunXbow`), thrown fails the `== 0x18` gate, and a
+/// wand's Shoot has no ammo item.
+fn ammo_attach(ranged_inv_type: Option<u32>) -> Option<u16> {
     const INVTYPE_RANGED_BOW: u32 = 0x0f;
-    (ranged_inv_type == Some(INVTYPE_RANGED_BOW) && nock_latched).then_some(attach_id::HAND_ARROW)
+    (ranged_inv_type == Some(INVTYPE_RANGED_BOW)).then_some(attach_id::HAND_ARROW)
 }
 
 /// One item's glow id, requesting the glow's models; 0 when the glow DBCs are absent.
@@ -105,7 +104,6 @@ pub(in crate::entities) struct ResolveKey {
     committed_sheath: u8,
     visual_sheath: Option<[u8; 2]>,
     nocked: Option<u32>,
-    latched: bool,
 }
 
 /// The dress half of the resolve, one of a model widget's re-take triggers
@@ -297,7 +295,6 @@ pub(in crate::entities) fn resolve_equipment(
         Option<&VisualSheath>,
         Option<&crate::creature_anim::AnimDriver>,
         Option<&NockedAmmo>,
-        Has<NockLatch>,
         Option<&ResolveKey>,
         Option<&DressKey>,
         (Option<&DisarmFreeze>, Option<&mut ItemSwaps>),
@@ -360,7 +357,6 @@ pub(in crate::entities) fn resolve_equipment(
         visual_sheath,
         driver,
         nocked,
-        nock_latched,
         current_key,
         current_dress,
         (freeze, mut swaps),
@@ -396,7 +392,6 @@ pub(in crate::entities) fn resolve_equipment(
             committed_sheath: committed,
             visual_sheath: visual_sheath.map(|v| v.0),
             nocked: nocked.map(|n| n.display_id),
-            latched: nock_latched,
         };
         if !caches_moved && !store.is_changed() && current_key == Some(&key) && unit_edges.is_none()
         {
@@ -487,29 +482,37 @@ pub(in crate::entities) fn resolve_equipment(
                 settled: true,
                 ..default()
             };
+            // A visible item's display (`0x758e50`): the record's, asked on a miss, else the
+            // `Item.dbc` row's until it lands; with neither the slot waits on the answer.
+            let mut visible = |entry: u32| match templates.held(entry, &net) {
+                Some(t) => t.display_info_id,
+                None => match held.item_dbc.get(&entry) {
+                    Some(r) => r.display,
+                    None => {
+                        eq.settled = false; // asked; answer pending
+                        0
+                    }
+                },
+            };
+            let mut bodyslots = [0; 8];
             for (slot, idx) in COMPOSITE_SLOTS {
-                let Some(entry) = s.player_visible_item_entry(slot).filter(|e| *e != 0) else {
-                    continue;
-                };
-                match templates.held(entry, &net) {
-                    Some(t) => eq.bodyslots[idx] = t.display_info_id,
-                    None => eq.settled = false, // asked; answer pending
+                if let Some(entry) = s.player_visible_item_entry(slot).filter(|e| *e != 0) {
+                    bodyslots[idx] = visible(entry);
                 }
             }
             // The cloak (slot 14) and helm (slot 0). A hidden piece is still looked up and zeroed
             // after, so `settled` keeps its meaning and showing it again needs no round trip.
-            if let Some(entry) = s.player_visible_item_entry(14).filter(|e| *e != 0) {
-                match templates.held(entry, &net) {
-                    Some(t) => eq.cloak = t.display_info_id,
-                    None => eq.settled = false,
-                }
-            }
-            if let Some(entry) = s.player_visible_item_entry(0).filter(|e| *e != 0) {
-                match templates.held(entry, &net) {
-                    Some(t) => eq.helm = t.display_info_id,
-                    None => eq.settled = false,
-                }
-            }
+            let cloak = s
+                .player_visible_item_entry(14)
+                .filter(|e| *e != 0)
+                .map_or(0, &mut visible);
+            let helm = s
+                .player_visible_item_entry(0)
+                .filter(|e| *e != 0)
+                .map_or(0, &mut visible);
+            eq.bodyslots = bodyslots;
+            eq.cloak = cloak;
+            eq.helm = helm;
             if hide_cloak {
                 eq.cloak = 0;
             }
@@ -616,21 +619,32 @@ pub(in crate::entities) fn resolve_equipment(
                             r.material,
                         )
                     }),
+                // The record's fields, else the `Item.dbc` row's until it lands (`0x758e50`,
+                // `0x758ed0`, `0x758f50`).
                 EntityKind::Player => s
                     .player_visible_item_entry(PLAYER_HELD_SLOTS[slot])
                     .filter(|e| *e != 0)
-                    .and_then(|entry| templates.held(entry, &net))
-                    .filter(|t| t.display_info_id != 0)
-                    .map(|t| {
-                        (
+                    .and_then(|entry| match templates.held(entry, &net) {
+                        Some(t) => Some((
                             t.display_info_id,
                             t.inventory_type,
                             t.sheath as u8,
                             t.class as u8,
                             t.subclass as u8,
                             t.material as u8,
-                        )
-                    }),
+                        )),
+                        None => held.item_dbc.get(&entry).map(|r| {
+                            (
+                                r.display,
+                                u32::from(r.inventory_type),
+                                r.sheath,
+                                r.class,
+                                r.subclass,
+                                r.material,
+                            )
+                        }),
+                    })
+                    .filter(|r| r.0 != 0),
                 _ => None,
             };
             let Some((_, inv_type, item_sheath, class, subclass, material)) = resolved[slot] else {
@@ -749,11 +763,9 @@ pub(in crate::entities) fn resolve_equipment(
             commands.entity(entity).insert(dress);
         }
         // The nocked ammo, per shot from `SMSG_SPELL_START` for any caster (`ammo_attach`).
-        if let (true, Some(ammo), Some(attach)) = (
-            char_component,
-            nocked,
-            ammo_attach(ranged_inv_type, nock_latched),
-        ) {
+        if let (true, Some(ammo), Some(attach)) =
+            (char_component, nocked, ammo_attach(ranged_inv_type))
+        {
             ensure_item_model_mut(
                 &mut held,
                 ammo.display_id,
@@ -1147,11 +1159,10 @@ mod tests {
 
     #[test]
     fn ammo_attach_hands_the_volleying_bow_arrow_and_nothing_else() {
-        assert_eq!(ammo_attach(Some(0x0f), true), Some(attach_id::HAND_ARROW)); // bow, nocked
-        assert_eq!(ammo_attach(Some(0x0f), false), None); // bow before its `$BWP`
-        assert_eq!(ammo_attach(Some(0x19), true), None); // thrown: fails the 0x18 gate
-        assert_eq!(ammo_attach(Some(0x1a), true), None); // gun, crossbow or wand
-        assert_eq!(ammo_attach(None, true), None); // no ranged record
+        assert_eq!(ammo_attach(Some(0x0f)), Some(attach_id::HAND_ARROW)); // bow
+        assert_eq!(ammo_attach(Some(0x19)), None); // thrown: fails the 0x18 gate
+        assert_eq!(ammo_attach(Some(0x1a)), None); // gun, crossbow or wand
+        assert_eq!(ammo_attach(None), None); // no ranged record
     }
 
     /// The fields a worn look reads: `PLAYER_FLAGS`, `UNIT_FIELD_BYTES_0` and each slot's
@@ -1252,6 +1263,60 @@ mod tests {
         let (cloak_only, helm_attached) = dress(0x800);
         assert_eq!((cloak_only.helm, cloak_only.cloak), (900, 0));
         assert!(helm_attached);
+    }
+
+    /// `0x758e50`: a worn entry with no record yet dresses off its `Item.dbc` row, and an entry
+    /// with neither keeps the body waiting on the answer.
+    #[test]
+    fn an_uncached_worn_item_dresses_off_its_item_dbc_row() {
+        let run = |helm_row: bool| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+            let mut items = Items::default();
+            items.insert_template(200, Some(worn(800, 16)));
+            let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+            app.insert_resource(items);
+            app.init_resource::<crate::net::GuidIndex>();
+            app.insert_resource(NetCommands(tx));
+            let mut displays = ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            );
+            if helm_row {
+                displays.item_dbc.insert(
+                    100,
+                    benilla_formats::ItemDbcRow {
+                        display: 555,
+                        inventory_type: 1,
+                        ..Default::default()
+                    },
+                );
+            }
+            app.insert_resource(displays);
+            let player = app
+                .world_mut()
+                .spawn((
+                    NetEntity {
+                        kind: EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    wearing(0, &[(0, 100), (14, 200)]),
+                ))
+                .id();
+            app.add_systems(Update, resolve_equipment);
+            app.update();
+            let asked = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::ItemQuery { entry: 100, .. }));
+            (*app.world().get::<Equipment>(player).unwrap(), asked)
+        };
+        let (eq, asked) = run(true);
+        assert_eq!((eq.helm, eq.cloak), (555, 800));
+        assert!(eq.settled, "a row stands in for the record");
+        assert!(asked, "the record is still asked for");
+        let (eq, _) = run(false);
+        assert_eq!(eq.helm, 0);
+        assert!(!eq.settled, "neither: the body waits on the answer");
     }
 
     /// A world with a hidden-helm player in helm 900, `Item.dbc` row 500 a head item of display

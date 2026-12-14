@@ -293,9 +293,10 @@ fn rig_step(
                 return; // the stock select screen is not up and idle yet
             };
             let names = super::glue_press::roster(s);
-            let Some(want) = rig_char_name(&rig.spec) else {
-                // No body asked for: the glue manager's own pick stands.
-                rig.phase = RigPhase::Entering;
+            let Some(want) = rig_char_name(&rig.spec).or_else(crate::run_mode::fast_path_character)
+            else {
+                error!("rig: no body asked for and no WOW_CHAR — nothing rigged");
+                rig.phase = RigPhase::Done;
                 return;
             };
             rig.roster = names;
@@ -308,6 +309,10 @@ fn rig_step(
                     info!("rig: reusing {want} — picking it on the stock screen");
                     super::glue_press::press_enter(s, row);
                     rig.phase = RigPhase::Entering;
+                }
+                None if rig.spec.body.is_none() => {
+                    error!("rig: {want} is not on the account — nothing rigged");
+                    rig.phase = RigPhase::Done;
                 }
                 None => {
                     info!("rig: {want} does not exist — creating it on the stock screen");

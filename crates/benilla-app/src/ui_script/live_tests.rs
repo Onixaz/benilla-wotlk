@@ -327,8 +327,8 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "ui_stable/mod.rs",
-        "feed_stable_booth",
-        "reads the pane's facing and the stable selection off the model",
+        "sync_stable_booth",
+        "reads the pane's facing and creature off the model",
     ),
     (
         "ui_loot/net.rs",

@@ -230,8 +230,12 @@ fn item_id_of(lua: &Lua, model: &Model, v: &Value) -> mlua::Result<u32> {
 
 /// `PickupItem(item)` (`0x522fb0`): the cursor clears (`0x523024`), then holds the id as an action-bar item, no
 /// bag slot behind it, the grid shown and `CURSOR_UPDATE` signalled (`0x52305a`, `0x52307e`).
+/// The cursor art is the `Item.dbc` row's display, display 0 with no row (`0x523019`); without a
+/// live view, the cached template's icon.
 fn pickup_item(model: &mut crate::script::ModelGuard<'_>, id: u32) {
-    let texture = super::item_stats::item_record(model, id).and_then(|t| t.icon);
+    let texture = super::read_live(|l| l.item_dbc_art(id))
+        .flatten()
+        .or_else(|| super::item_stats::item_record(model, id).and_then(|t| t.icon));
     if id == 0 {
         super::cursor::clear_cursor(model);
         return;
@@ -248,7 +252,7 @@ fn pickup_item(model: &mut crate::script::ModelGuard<'_>, id: u32) {
 }
 
 /// The first on-use spell a template names (`0x706b90`): the first block with a spell and trigger 0, its text unread (`0x706bc8`-`0x706bd1`).
-fn use_spell(model: &Model, item_id: u32) -> Option<u32> {
+pub(super) fn use_spell(model: &Model, item_id: u32) -> Option<u32> {
     let view = super::item_stats::item_record(model, item_id)?;
     view.item_spells
         .iter()
@@ -266,7 +270,7 @@ fn item_range_spell(lua: &Lua, item: &Value) -> mlua::Result<Option<u32>> {
 }
 
 /// With no on-use spell, the use spell of an enchant on the worn item (`0x5a86b0`, `0x707c60`).
-fn enchant_use_spell(model: &Model, item_id: u32) -> Option<u32> {
+pub(super) fn enchant_use_spell(model: &Model, item_id: u32) -> Option<u32> {
     let query = ItemQuery::Id(item_id);
     let item = find_item(model, &query, IN_EQUIPMENT | IGNORE_STATE)?;
     let slot = model.worn_slot(item.slot as usize)?;

@@ -107,7 +107,7 @@ impl LiveState for Positions {
     fn battlefield_position_count(&self) -> usize {
         self.players.len()
     }
-    fn battlefield_position(&self, index: usize) -> Option<BattlefieldPositionLive> {
+    fn battlefield_position(&mut self, index: usize) -> Option<BattlefieldPositionLive> {
         self.players.get(index).cloned()
     }
     fn battlefield_flag_count(&self) -> usize {

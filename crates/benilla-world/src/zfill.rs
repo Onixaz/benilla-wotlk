@@ -124,7 +124,11 @@ pub fn plugin(app: &mut App) {
     // The render's depth prime (`0x4f8ea0`).
     app.add_systems(
         PostUpdate,
-        sync_zfill_twins.in_set(crate::schedule::WorldWork::Render),
+        sync_zfill_twins
+            // Ahead of Bevy's bounds and mesh-change marks, which take the twin's mesh this frame.
+            .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+            .before(bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed)
+            .in_set(crate::schedule::WorldWork::Render),
     );
 }
 

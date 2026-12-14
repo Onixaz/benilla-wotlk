@@ -104,7 +104,7 @@ impl Plugin for FishingLinePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            draw_fishing_lines.in_set(benilla_world::billboard::BillboardPlace),
+            draw_fishing_lines.in_set(benilla_world::schedule::SceneStep::Draw),
         );
     }
 }

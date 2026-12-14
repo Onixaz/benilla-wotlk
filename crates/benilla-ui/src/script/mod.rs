@@ -220,7 +220,9 @@ pub mod nameplate;
 pub(crate) mod quest_blob;
 mod quest_poi;
 mod quest_poi_frame;
-pub use nameplate::{PlateCast, PlateGeometry, PlateState, PlateVisit};
+pub use nameplate::{
+    PlateCastSource, PlateCastSpell, PlateGeometry, PlateLevel, PlateState, PlateVisit,
+};
 mod macro_options;
 
 mod model;
@@ -288,7 +290,7 @@ mod ui_errors;
 mod update_walk;
 pub use update_walk::{set_world_frame_step, WorldFrameStep};
 mod vehicle;
-pub use tooltip_unit::{skill_rung, skill_rung_suffix, TooltipTint};
+pub use tooltip_unit::{skill_rung, skill_rung_suffix, summon_title_line, TooltipTint};
 pub use tracking::{TownKind, TownType, TrackingSpell, TOWN_TYPES};
 pub use who_sort::{cmp_utf8i, contains_utf8i, sort_utf8i, starts_with_utf8i};
 mod trade;

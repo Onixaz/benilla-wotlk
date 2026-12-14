@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use benilla_formats::GuildEmblem;
 use benilla_ui::script::{UiScript, TABARD_COUNTS, TABARD_CREATION_COST};
 
-use crate::game_loop::PaintStep;
+use crate::game_loop::RenderStep;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::portrait::PaperDollBooth;
 use crate::ui_guild::GuildCache;
@@ -357,7 +357,7 @@ impl Plugin for TabardUiPlugin {
             .add_systems(
                 Update,
                 sync_tabard_booth
-                    .in_set(PaintStep::Render)
+                    .in_set(RenderStep::UiRender)
                     .after(crate::ui_char::sync_char_booth),
             );
     }

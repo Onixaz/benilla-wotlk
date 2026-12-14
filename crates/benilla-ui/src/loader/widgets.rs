@@ -6,12 +6,18 @@ use super::{abs_dim, abs_value, children_named, color_of, Loader};
 
 impl Loader<'_> {
     /// `<StatusBar>`: `minValue` with `maxValue` run the bound and the setter (`0x961800`), which
-    /// clamps a reversed pair; `drawLayer` is the bar texture's layer, ARTWORK by default.
+    /// clamps a reversed pair, and gate `defaultValue`; `drawLayer` is the bar texture's layer,
+    /// ARTWORK by default.
     pub(super) fn apply_statusbar(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
         if !el.tag.eq_ignore_ascii_case("StatusBar") {
             return;
         }
         let parse = |attr: &str| el.attr(attr).and_then(|v| v.trim().parse::<f32>().ok());
+        // `defaultValue` is read only past a present, non-empty `minValue` and `maxValue`
+        // (`0x961f13`-`0x961f42` jump over it to `0x96203a`), a rejected range included.
+        let ranged = ["minValue", "maxValue"]
+            .iter()
+            .all(|a| el.attr(a).is_some_and(|v| !v.is_empty()));
         if let (Some(min), Some(max)) = (parse("minValue"), parse("maxValue")) {
             match crate::script::statusbar::range_error(f64::from(min), f64::from(max)) {
                 Some(message) => self.warn_once(dbg, format!("Frame {dbg}: {message}")),
@@ -55,7 +61,8 @@ impl Loader<'_> {
             let c = color_of(bc);
             self.call(wrapper, "SetStatusBarColor", (c[0], c[1], c[2], c[3]), dbg);
         }
-        if let Some(v) = parse("defaultValue") {
+        // An empty `defaultValue` is skipped too (`0x962018`, `0x96201d`).
+        if let Some(v) = parse("defaultValue").filter(|_| ranged) {
             self.call(wrapper, "SetValue", v, dbg);
         }
     }
