@@ -225,7 +225,8 @@ pub(crate) struct PlayerControlSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraSeatSet;
 
-/// The post-snap hold's release, after the stream that lands the ground under it.
+/// The settle hold's one release, after the stream that lands the ground under it: the world
+/// entry's, a teleport's and a cinematic's hold all end here, with the teleport's deferred fall.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PostSnapRelease;
 
@@ -238,7 +239,7 @@ impl Plugin for PlayerPlugin {
         follow::plugin(app);
         approach::plugin(app);
         camera_view::plugin(app);
-        // The stream focus is published ahead of the stream stage, and the post-snap hold
+        // The stream focus is published ahead of the stream stage, and the settle hold
         // released after it, in the world's update at the camera, whose area of interest is the
         // stream (`0x780860` at `0x783209`); the movement idle's snap ran before the paint.
         app.add_systems(

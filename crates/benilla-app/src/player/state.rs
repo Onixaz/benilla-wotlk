@@ -553,8 +553,8 @@ impl Player {
         self.stand_pending.unwrap_or(echoed)
     }
 
-    /// End the settle hold, called by the terrain streamer: `resident` is false when
-    /// [`SETTLE_TIMEOUT`] fired first, which the `sett` trace records.
+    /// End the settle hold, called by its one release ([`super::PostSnapRelease`]): `resident` is
+    /// false when [`SETTLE_TIMEOUT`] fired first, which the `sett` trace records.
     pub(crate) fn end_settle(&mut self, resident: bool, now: f32) {
         self.settling = false;
         // The teleport's fall from rest the hold deferred (`0x6ed06c`).

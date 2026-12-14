@@ -1,7 +1,9 @@
 //! What the game tells the world, and what it does with what the world publishes back:
 //! [`publish_view_focus`] says where to stream from, ahead of the stream stage, and
 //! [`release_post_snap_hold`] ends the mover's settle hold on the residency the world publishes.
-//! The hold ends on residency, never on ground contact, the same way for every mover mode.
+//! The hold ends on residency, never on ground contact, the same way for every mover mode, and
+//! this release in [`super::PostSnapRelease`] is its only end: the world entry's, a teleport's and
+//! a cinematic's hold alike.
 
 use bevy::prelude::*;
 
@@ -97,8 +99,9 @@ pub(super) fn publish_view_focus(
     };
 }
 
-/// Ends the post-snap hold when the destination's world has arrived. Runs after the stream stage,
-/// so `colliders_pending` is this frame's count.
+/// Ends the settle hold when the destination's world has arrived, and with it starts the
+/// teleport's fall the hold deferred ([`Player::end_settle`]). Runs after the stream stage, so
+/// `colliders_pending` is this frame's count.
 pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
@@ -268,6 +271,31 @@ mod tests {
         let p = app.world().resource::<Player>();
         assert!(!p.settling);
         assert!(!p.world_stale);
+    }
+
+    /// The release is the hold's one end: the block held still stays off FALLING, and the release
+    /// that finds the world resident starts the teleport's fall from rest (`0x6ed06c`).
+    #[test]
+    fn the_release_ends_the_hold_with_the_deferred_fall() {
+        use benilla_movement::flags as mf;
+        let mut app = app();
+        app.world_mut().resource_mut::<Player>().world_stale = false;
+        step(&mut app, 1.0, |p| p.scene_ready = false);
+        assert!(settling(&mut app));
+        let held = app.world().resource::<Player>().driven.block.flags;
+        assert_eq!(held & mf::FALLING, 0, "a held block carries no fall");
+        step(&mut app, 1.0, |p| {
+            p.total = 1;
+            p.focus_resident = true;
+            p.scene_ready = true;
+        });
+        assert!(!settling(&mut app), "the resident world ends the hold");
+        let fell = app.world().resource::<Player>().driven.block.flags;
+        assert_ne!(
+            fell & mf::FALLING,
+            0,
+            "the release starts the deferred fall"
+        );
     }
 
     #[test]

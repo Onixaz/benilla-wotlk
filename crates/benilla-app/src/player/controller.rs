@@ -398,7 +398,7 @@ fn control_body(
             p.driven.relocate(p.pos, p.face_yaw, transport, &decks);
             if teleported {
                 // The teleport, then a fall from rest unless free (`0x6ed038`, `0x6ed06c`); under the
-                // settle hold the fall waits for its end ([`Player::end_settle`]), so no ack carries it.
+                // settle hold the fall waits for its release ([`PostSnapRelease`]), so no ack carries it.
                 let b = &mut p.driven.block;
                 b.teleport(b.position, b.facing);
                 if !p.settling {
