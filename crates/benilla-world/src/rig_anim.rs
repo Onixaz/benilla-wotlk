@@ -23,12 +23,13 @@ pub use pose::{evaluate_rig_poses, KeyBoneAnim, KeyBoneAnims, RigAnchor, RigFram
 #[component(storage = "SparseSet")]
 pub struct AnimParked;
 
-/// [`RigNow::repose`] on a `World`, for an exclusive writer or a queued command.
+/// [`RigNow::repose`] on a `World`, for an exclusive writer or a queued command, on a held state.
 pub fn repose_now(world: &mut World, holders: &[Entity]) -> bool {
-    let mut state = bevy::ecs::system::SystemState::<RigNow>::new(world);
-    let any = state.get_mut(world).repose(holders);
-    state.apply(world);
-    any
+    crate::held_state::with_held::<RigNow, _>(world, |state, world| {
+        let any = state.get_mut(world).repose(holders);
+        state.apply(world);
+        any
+    })
 }
 
 /// Registers the rig machinery; `WorldPlugins` adds it, so a program with no game still poses its

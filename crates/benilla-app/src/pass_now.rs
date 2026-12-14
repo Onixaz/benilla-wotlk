@@ -18,6 +18,8 @@ use bevy::ecs::world::EntityWorldMut;
 use bevy::math::Affine2;
 use bevy::prelude::*;
 
+use benilla_world::held_state::with_held;
+
 // --- The transform pass. ---
 
 /// Bevy's transform propagation for one entity: a root's own `Transform`, a child's under its
@@ -435,14 +437,15 @@ pub(crate) fn refresh_view_in(world: &mut World, view: Entity) {
         .get::<RenderLayers>()
         .is_some_and(|l| !l.intersects(&RenderLayers::layer(0)));
     if off_world {
-        let mut state =
-            bevy::ecs::system::SystemState::<ViewNow<(), With<RenderLayers>>>::new(world);
-        state.get_mut(world).refresh(view, local.as_ref(), target);
-        state.apply(world);
+        with_held::<ViewNow<(), With<RenderLayers>>, _>(world, |state, world| {
+            state.get_mut(world).refresh(view, local.as_ref(), target);
+            state.apply(world);
+        });
     } else {
-        let mut state = bevy::ecs::system::SystemState::<ViewNow<()>>::new(world);
-        state.get_mut(world).refresh(view, local.as_ref(), target);
-        state.apply(world);
+        with_held::<ViewNow<()>, _>(world, |state, world| {
+            state.get_mut(world).refresh(view, local.as_ref(), target);
+            state.apply(world);
+        });
     }
 }
 
@@ -473,9 +476,10 @@ pub(crate) fn settle_ui(mut entity: EntityWorldMut) {
             }
         }
         let relinked: Vec<Entity> = subtree.iter().copied().chain(parent(world, e)).collect();
-        let mut state = bevy::ecs::system::SystemState::<UiNow>::new(world);
-        state.get_mut(world).lay_out(root, &subtree, &relinked);
-        state.apply(world);
+        with_held::<UiNow, _>(world, |state, world| {
+            state.get_mut(world).lay_out(root, &subtree, &relinked);
+            state.apply(world);
+        });
     });
 }
 
@@ -506,34 +510,43 @@ fn bound(world: &mut World, entity: Entity) {
     }
 }
 
+/// What [`place_in_views`] reads: every view, and the subjects it places.
+type PlaceNow = (
+    Query<'static, 'static, ViewNode>,
+    Query<
+        'static,
+        'static,
+        (
+            &'static InheritedVisibility,
+            &'static GlobalTransform,
+            &'static mut ViewVisibility,
+            Option<&'static VisibilityClass>,
+            Option<&'static RenderLayers>,
+            Option<&'static Aabb>,
+            Has<NoFrustumCulling>,
+        ),
+    >,
+);
+
 /// [`check_subject`] on a `World`, for each of `entities`.
 fn place_in_views(world: &mut World, entities: &[Entity]) {
-    let mut state = bevy::ecs::system::SystemState::<(
-        Query<ViewNode>,
-        Query<(
-            &InheritedVisibility,
-            &GlobalTransform,
-            &mut ViewVisibility,
-            Option<&VisibilityClass>,
-            Option<&RenderLayers>,
-            Option<&Aabb>,
-            Has<NoFrustumCulling>,
-        )>,
-    )>::new(world);
-    let (mut views, mut subjects) = state.get_mut(world);
-    for &e in entities {
-        let Ok((flag, global, mut seen, class, layers, aabb, no_cull)) = subjects.get_mut(e) else {
-            continue;
-        };
-        let subject = Seen {
-            inherited: flag.get(),
-            layers,
-            aabb,
-            global,
-            no_frustum_culling: no_cull,
-        };
-        check_subject(&mut views, e, &subject, class, &mut seen);
-    }
+    with_held::<PlaceNow, _>(world, |state, world| {
+        let (mut views, mut subjects) = state.get_mut(world);
+        for &e in entities {
+            let Ok((flag, global, mut seen, class, layers, aabb, no_cull)) = subjects.get_mut(e)
+            else {
+                continue;
+            };
+            let subject = Seen {
+                inherited: flag.get(),
+                layers,
+                aabb,
+                global,
+                no_frustum_culling: no_cull,
+            };
+            check_subject(&mut views, e, &subject, class, &mut seen);
+        }
+    });
 }
 
 // --- The UI layout. ---
