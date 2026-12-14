@@ -2257,9 +2257,9 @@ const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     "::perf::hud::refresh_hud_snapshot",
 ];
 
-/// The one render write that still lays out in the next frame's UI pass: the loading tip's text
-/// node, whose size is its glyphs', which only bevy_ui's text measure and layout systems compute,
-/// neither callable for one node.
+/// The one render write that lays out in the next frame's UI pass, a kept deviation (its comment in
+/// `game_tip`): the loading tip's text node, whose size is its glyphs', which only bevy_ui's text
+/// measure and layout systems compute, neither callable for one node.
 const TEXT_SIZED_NODE: (&str, &str) = (
     "benilla_app::game_tip::drive_game_tip",
     "bevy_ui::ui_node::Node",

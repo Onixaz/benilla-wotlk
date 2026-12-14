@@ -314,7 +314,7 @@ fn drive_game_tip(
     let height = windows.iter().next().map_or(768.0, |w| w.height());
     let l = layout(height * 4.0 / 3.0, height);
     let (left, bottom, width) = geometry();
-    // 12340 paints it this frame (`0x4a8720`, z 9.0 `0x40aa83`); bevy_ui sizes text next frame.
+    // Deviates: 12340 paints it now (`0x4a8720`, z 9 `0x40aa83`); bevy_ui sizes it a frame later.
     n.left = Val::Percent(left);
     n.bottom = Val::Percent(bottom);
     n.width = Val::Percent(width);
