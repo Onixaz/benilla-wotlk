@@ -331,13 +331,13 @@ impl Plugin for CursorPlugin {
             .add_systems(Startup, other::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
-                ((
+                (
                     park_displayed_cursor,
                     other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
                 )
                     .chain()
                     // After the tick, whose calls and world frame wrote the cell this frame.
-                    .in_set(crate::game_loop::LayerDrain::WorldFrame),),
+                    .in_set(crate::game_loop::LayerDrain::WorldFrame),
             )
             .add_systems(
                 PostUpdate,
@@ -351,14 +351,13 @@ impl Plugin for CursorPlugin {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) use other::SoftwareCursor;
+
 /// Non-macOS: winit's custom cursor, swapped on change; hide-on-look is in `player::control`. With
 /// `gxCursor` off the OS cursor is a transparent image and the cursor draws in the frame instead,
 /// at the pointer, as the reference's device draws its cursor texture over each frame it presents
 /// (`0x687a90`), so it moves at the frame rate.
-/// The in-frame cursor's node, for the same-frame trace.
-#[cfg(not(target_os = "macos"))]
-pub(crate) use other::SoftwareCursor;
-
 #[cfg(not(target_os = "macos"))]
 mod other {
     use super::{cursor_path, payload_icon, CURSOR_STEMS};

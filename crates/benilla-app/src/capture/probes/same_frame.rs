@@ -11,9 +11,9 @@
 //! - `SAME_FRAME pose f=<frame> e=<entity> root=(x,y,z) anchor=(x,y,z) plate=(x,y,z)`: in `Last`,
 //!   the same values as the frame's world update and scene left them, and the drawn plate.
 //!
-//! - `SAME_FRAME vplate f=<frame> e=<entity> seat=(x,y,z) anchor=(x,y,z) gap=<yd>`: in `Last`, each
-//!   V-plate's anchor as the plate step seated it against its unit's overhead anchor as the frame
-//!   left it; the gap is 0 when the plate step read the frame's own pose.
+//! - Trace tag `vpl` (`WOW_MOVE_TRACE`), `end e=<index> anchor=[x,y,z]`: in `Last`, each V-plate
+//!   unit's overhead anchor as the frame left it, after the plate step's own `vpl` line for that
+//!   unit; the two anchors match when the plate step read the frame's own pose.
 //!
 //! - `SAME_FRAME cover f=<frame> up=<bool> drawn=<bool> size=(w,h)`: in `Last`, on a change, the
 //!   loading screen's state against its cover root's inherited flag and laid-out size, the values
@@ -34,14 +34,12 @@ use crate::creature_anim::{is_footstep_sound, AnimSoundEvent};
 use crate::entities::mount::MountChild;
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::net::SelfPlayer;
-use crate::vplates::VPlateSeats;
 
 pub(crate) struct SameFramePlugin;
 
 impl Plugin for SameFramePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VPlateSeats>()
-            .add_systems(PostUpdate, read_frame.in_set(crate::game_loop::Probe::Read))
+        app.add_systems(PostUpdate, read_frame.in_set(crate::game_loop::Probe::Read))
             .add_systems(Last, (pose_frame, overlay_frame));
     }
 }
@@ -146,20 +144,22 @@ fn pose_frame(
     who: Who,
     q: AnchorQueries,
     plates: Option<Res<crate::nameplates::Nameplates>>,
-    mut seats: ResMut<VPlateSeats>,
+    vplates: Option<Res<crate::vplates::VPlates>>,
 ) {
-    for (e, seat) in seats.0.drain(..) {
-        let Some((_, anchor)) = terms(e, &q) else {
-            continue;
-        };
-        info!(
-            "SAME_FRAME vplate f={} e={} seat={} anchor={} gap={:.4}",
-            frame.0,
-            e.to_bits(),
-            v(seat),
-            v(anchor),
-            seat.distance(anchor)
-        );
+    if benilla_assets::trace::enabled_for("vpl") {
+        for &e in vplates.iter().flat_map(|p| p.0.iter()) {
+            let Some((_, a)) = terms(e, &q) else {
+                continue;
+            };
+            let msg = format!(
+                "end e={} anchor=[{:.4},{:.4},{:.4}]",
+                e.index(),
+                a.x,
+                a.y,
+                a.z
+            );
+            benilla_assets::trace::line("vpl", &msg);
+        }
     }
     for e in traced(&who.0, &who.1, &who.2) {
         let Some((root, anchor)) = terms(e, &q) else {

@@ -600,14 +600,7 @@ pub(crate) struct PlateDrive<'w, 's> {
     // and depth (`[plate+0x2e0..0x2e8]`, `0x725792`-`0x725827`).
     last_vp: Local<'s, Option<Mat4>>,
     stored_pos: Local<'s, std::collections::HashMap<u64, (Vec2, f32)>>,
-    // `WOW_SAME_FRAME=1`: each seat's anchor, for the same-frame trace.
-    seats: Option<ResMut<'w, VPlateSeats>>,
 }
-
-/// Each V-plate's unit and the overhead anchor its seat projected, as the plate step left them
-/// this frame; present only with the same-frame trace on.
-#[derive(Resource, Default)]
-pub(crate) struct VPlateSeats(pub(crate) Vec<(Entity, Vec3)>);
 
 /// What the gate leaves the widget layer to do.
 enum PlateStep {
@@ -731,7 +724,6 @@ fn gate_plates(
         threat,
         mut last_vp,
         mut stored_pos,
-        mut seats,
     } = p;
     plates.0.clear();
     bucket.clear();
@@ -949,9 +941,6 @@ fn gate_plates(
         cands
     {
         plates.0.insert(entity);
-        if let Some(seats) = seats.as_deref_mut() {
-            seats.0.push((entity, anchor));
-        }
         let targeted = world.selection.target == Some(entity);
         // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
         walk[visit].state = Some(states.len() as u32);
