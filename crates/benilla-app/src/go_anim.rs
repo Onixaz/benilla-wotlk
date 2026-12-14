@@ -848,7 +848,7 @@ fn arm_loaded_go(world: &mut World) {
 /// Each state caller writes [`GoAnim::state`] in the slot of its 12340 call and the sequence arms
 /// there; the event scanner reads what the arms settled in the render.
 pub(crate) fn plugin(app: &mut App) {
-    use crate::game_loop::{GameLoop, WorldStep};
+    use crate::game_loop::WorldStep;
     app.add_message::<GoLidOpen>()
         .add_message::<GoCustomAnim>()
         .add_message::<GoResetState>()
@@ -862,6 +862,9 @@ pub(crate) fn plugin(app: &mut App) {
                 // -> `0x70d510` at `0x70d8da`), ahead of the movement idle that reads the door set.
                 (
                     reset_go_state,
+                    // Each its packet's handler work (the values update, the spell go, the
+                    // custom and despawn animations), in one fixed order until each runs in its
+                    // handler at the packet's place on the wire (#1392).
                     (
                         sync_wire_go_state,
                         open_go_lid,
@@ -870,14 +873,14 @@ pub(crate) fn plugin(app: &mut App) {
                         // Clears `shown` from last frame's finished flags before the drive, so the
                         // re-arm lands one frame after the window end, as in the reference.
                         retire_transient_anim,
-                    ),
+                    )
+                        .chain(),
                     (drive_go_anim, drive_go_collision),
                     // The pin release reads what the drive just armed.
                     release_despawn_pin,
                 )
                     .chain()
-                    .after(WorldStage::Net)
-                    .in_set(GameLoop::Net),
+                    .in_set(crate::game_loop::NetStep::Handlers),
                 // The model-loaded leg, where the model attaches in the objects' display.
                 // The model-loaded leg's state set (`0x714015`) sets a door's solid bit
                 // (`0x70d8ec`) ahead of the deferred one-shot (`0x71407a`).

@@ -59,6 +59,31 @@ pub(crate) enum GameLoop {
     Paint,
 }
 
+/// The poll's steps (`0x47dc20` at `0x47f149`), in [`GameLoop::Net`]: its event's handlers run
+/// last-registered-first (`0x47d770`), so the ones registered at run time come ahead of the network
+/// poll (`0x401fd0`, registered last at startup, `0x4042b3`) and the startup ones after it.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NetStep {
+    /// The last paint's present callback (`0x4a8aaa` -> `0x4a8ab0`): benilla's renderer hands the
+    /// capture's outcome back after the paint, so it is taken at the next frame's head.
+    Present,
+    /// The handlers registered at run time, the last first: the sound device change's
+    /// (`0x4c66b0`, registered by the device callback at `0x4c6707`), then the glue music's update
+    /// (`0x986080`, registered at `0x9862b0` when the music starts).
+    Runtime,
+    /// The network poll (`0x401fd0`): the packet stream ([`WorldStage::Net`]).
+    Packets,
+    /// What the packets' handlers do in their calls, run by benilla after the stream from what it
+    /// wrote, until each moves into its handler (#1392): the data first, then the passes that raise
+    /// events, which fire as each returns.
+    Handlers,
+    /// The passes of [`NetStep::Handlers`] that raise events.
+    Raise,
+    /// The handlers registered at startup ahead of the network poll: the sound interface's update
+    /// (`0x4ca7b0`, `0x4c84eb`) and the sound engine's heartbeat (`0x87c4b0`, `0x87c9c5`).
+    Startup,
+}
+
 /// The paint's steps (`0x4a8720`) in `Update`; its render and present follow the world update's
 /// engine half in `PostUpdate` ([`PostPaint`]).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -931,16 +956,25 @@ fn map_sets(app: &mut App) {
             // motion and display facing still ride `WorldStage::Net`; 12340 moves them in the
             // movement idle (`0x6f14cc`) and turns them in the world update (`0x4fabb7`) (#1688).
             (
-                WorldStage::Net,
+                NetStep::Present,
+                NetStep::Runtime,
+                NetStep::Packets,
+                NetStep::Handlers,
+                NetStep::Raise,
+                NetStep::Startup,
+            )
+                .chain()
+                .in_set(GameLoop::Net),
+            WorldStage::Net.in_set(NetStep::Packets),
+            (
                 crate::char_select::RealmEntrySet,
-                UiFeed,
-                crate::ui_action::ActionRanks,
                 // What follows the stream into entities: a world left released (the game's
                 // destroy at `0x406510`), a map change announced and its far clip validated
                 // (`0x781430`).
                 WorldWork::Net,
             )
-                .in_set(GameLoop::Net),
+                .in_set(NetStep::Handlers),
+            (crate::ui_action::ActionRanks, UiFeed).in_set(NetStep::Raise),
             // A world left is released, and a map change validated, once the stream into entities
             // published the edge and named the map.
             WorldWork::Net.after(WorldStage::Net),

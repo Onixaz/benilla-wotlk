@@ -147,8 +147,7 @@ impl Plugin for UiChatPlugin {
             .add_systems(
                 Update,
                 channels::end_session_channels_on_disconnect
-                    .after(benilla_world::schedule::WorldStage::Net)
-                    .in_set(crate::game_loop::GameLoop::Net),
+                    .in_set(crate::game_loop::NetStep::Handlers),
             )
             // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
             // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).

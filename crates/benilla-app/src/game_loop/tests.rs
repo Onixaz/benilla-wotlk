@@ -1156,6 +1156,49 @@ fn a_dead_connections_channels_end_in_the_poll_ahead_of_the_idle() {
     );
 }
 
+/// The systems the mover port rewrites (#1789), whose pairs in the poll are left to it.
+const HELD_IN_THE_POLL: &[&str] = &[
+    "benilla_app::capture::",
+    "benilla_app::entities::",
+    "benilla_app::net::population_pulse",
+    "benilla_app::net::publish_world_time",
+    "benilla_app::player::",
+    "benilla_app::ui_taxi::",
+    "benilla_app::vehicle::",
+    "benilla_world::terrain_stream::",
+];
+
+/// The poll runs in its steps ([`NetStep`]): every pair in it with a conflict no class explains
+/// is ordered, but the mover port's.
+#[test]
+fn the_poll_has_no_undeclared_order_but_the_mover_ports() {
+    use crate::game_plugins::schedule_tests::{census, SyncPoints};
+    let mut app = census_client();
+    let c = census(&mut app, Update, SyncPoints::Declared);
+    if !c.systems.values().any(|s| s.name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let held = |k: SystemKey| {
+        let name = c.name(k);
+        HELD_IN_THE_POLL.iter().any(|p| name.starts_with(p))
+    };
+    let in_poll = |k: SystemKey| c.systems.get(&k).and_then(|s| s.slot) == Some("Net");
+    let left: Vec<String> = c
+        .conflicts
+        .iter()
+        .filter(|(a, b, what)| {
+            let both_hold_vm = c.holds_vm.contains(a) && c.holds_vm.contains(b);
+            c.classes.class_of(what, both_hold_vm).is_none()
+                && (in_poll(*a) || in_poll(*b))
+                && !held(*a)
+                && !held(*b)
+        })
+        .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
+        .collect();
+    assert!(left.is_empty(), "undeclared in the poll: {left:#?}");
+}
+
 /// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
 /// (`0x70fcd0` -> `0x70d600`, a door's state set `0x70d8d0` writing it at `0x70d8ec`), so a door
 /// that loads open is passable for every collider trace after the objects' display that attached

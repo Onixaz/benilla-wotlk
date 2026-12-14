@@ -470,7 +470,8 @@ impl Plugin for UiScriptPlugin {
             .add_systems(
                 Update,
                 // Our player's create, in the poll's packet.
-                lifecycle::arm_leaving_world_on_self_create.in_set(crate::game_loop::GameLoop::Net),
+                lifecycle::arm_leaving_world_on_self_create
+                    .in_set(crate::game_loop::NetStep::Handlers),
             )
             // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
             // ahead of it, else the next.

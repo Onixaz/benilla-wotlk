@@ -22,8 +22,6 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::tasks::IoTaskPool;
 
-use crate::ui_script::UiFeed;
-
 /// The reference's file stem.
 const STEM: &str = "WoWScrnShot";
 
@@ -249,7 +247,7 @@ impl Plugin for ScreenshotPlugin {
         app.init_resource::<ScreenshotState>().add_systems(
             Update,
             (
-                report_captures.in_set(UiFeed),
+                report_captures.in_set(crate::game_loop::NetStep::Present),
                 ask_for_captures.in_set(crate::game_loop::LayerDrain::Present),
             ),
         );

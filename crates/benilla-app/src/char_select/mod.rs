@@ -49,7 +49,7 @@ pub(crate) struct CharSelectPlugin {
 
 /// Mirror the session's screen onto the engine's one-bit "is there a world" fact, in one place so
 /// no transition can forget it.
-fn publish_world_live(
+pub(crate) fn publish_world_live(
     state: Res<State<ClientState>>,
     mut live: ResMut<benilla_world::schedule::WorldLive>,
 ) {
@@ -68,15 +68,13 @@ impl Plugin for CharSelectPlugin {
             // Ahead of every world stage, so `WorldLive` and its falling edge are this frame's.
             .add_systems(
                 Update,
-                publish_world_live
-                    .in_set(crate::game_loop::GameLoop::Net)
-                    .before(benilla_world::schedule::WorldStage::Net),
+                publish_world_live.in_set(crate::game_loop::NetStep::Runtime),
             )
             .add_systems(
                 Update,
                 // A dev smoke with no 12340 counterpart, with the session's edges in the poll.
                 debug_logout_smoke
-                    .in_set(crate::game_loop::GameLoop::Net)
+                    .in_set(crate::game_loop::NetStep::Handlers)
                     .after(RealmEntrySet),
             )
             .add_systems(

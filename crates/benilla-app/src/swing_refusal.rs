@@ -162,8 +162,7 @@ impl Plugin for SwingRefusalPlugin {
                 // feeds; chained so a refusal latches before the tick.
                 (apply_swing_refusals, show_swing_refusal)
                     .chain()
-                    .in_set(crate::game_loop::GameLoop::Net)
-                    .after(benilla_world::schedule::WorldStage::Net)
+                    .in_set(crate::game_loop::NetStep::Raise)
                     .after(crate::ui_action::ActionRanks)
                     .before(crate::ui_script::UiFeed),
             )
