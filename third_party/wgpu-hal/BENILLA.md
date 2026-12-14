@@ -40,15 +40,17 @@ switches). Checking whether the inserted size actually changed elides redundant 
 `VERTEX_FRAGMENT` storage buffer is inserted by the vertex loop first and the fragment loop would
 see no change; the fragment flush therefore also runs whenever the vertex loop changed a size.
 
-## Warning fix — `build.rs`
+## Warning fixes — `build.rs`, `src/dx12/device.rs`
 
 `main` allows `semicolon_in_expressions_from_macros` (the lint's name since rustc renamed
 `semicolon_in_expressions_from_non_local_macros`), which the `cfg_aliases!` expansion raises in a
-path dependency; the build itself is unchanged.
+path dependency; the build itself is unchanged. `src/dx12/device.rs` drops the root
+signature's last `bind_cbv.register += 1` (after the special constants' binding), a store nothing
+reads after it, which raised `unused_assignments`.
 
 ## How to check
 
-`diff -ru <registry>/wgpu-hal-27.0.4 third_party/wgpu-hal` shows the patch, the warning fix and this
+`diff -ru <registry>/wgpu-hal-27.0.4 third_party/wgpu-hal` shows the patch, the warning fixes and this
 file, nothing else. A `sample` of a Dalaran run shows the effect: next to no
 `StagingBuffer::new` under the render world's prepare systems, and no `-[AGXBuffer dealloc]` under
 `Queue::maintain`.
