@@ -883,6 +883,8 @@ mod guild_tests;
 #[cfg(test)]
 mod input_characterization_tests;
 #[cfg(test)]
+mod late_writer_characterization_tests;
+#[cfg(test)]
 mod lfg_characterization_tests;
 #[cfg(test)]
 mod line_cursor_death_characterization_tests;

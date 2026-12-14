@@ -195,6 +195,8 @@ pub(crate) fn drive_raid_marks(
                 place.unwrap_or_default(),
                 RaidMarkBillboard,
             ))
+            // After Bevy's passes: it takes its frame, flag and views itself, drawn this paint.
+            .queue(crate::pass_now::settle)
             .id();
         marks.live[slot] = Some(LiveMark { marker, unit });
     }

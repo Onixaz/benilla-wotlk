@@ -706,4 +706,6 @@ fn place_ui_node(
 }
 
 #[cfg(test)]
+pub(crate) mod frame_check;
+#[cfg(test)]
 mod tests;

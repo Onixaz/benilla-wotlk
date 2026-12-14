@@ -79,7 +79,6 @@ pub(crate) fn plugin(app: &mut App) {
             // After the scene's animate, which writes the drawn parts' shows, and the units' keys;
             // its own shows ahead of Bevy's visibility pass, which draws them this frame.
             .in_set(crate::game_loop::RenderStep::World)
-            .after(crate::creature_anim::UnitKeyHandlers)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
             .before(benilla_world::schedule::WorldStage::Present)
             .before(benilla_world::schedule::WorldWork::Render),
@@ -442,6 +441,22 @@ fn run_warm_pass(
             &light.0,
         );
         info!("pipeline warm: menagerie up ({count} variants, {WARM_REVEAL_PER_FRAME}/frame)");
+        // Spawned after the transform pass: every tree the menagerie lands in takes its frames,
+        // flags and poses, and the twin cameras their targets and lenses, for this frame's draw.
+        let (anchors, twins) = (warm.anchors.clone(), [warm_booth.0, warm_ortho.0]);
+        commands.queue(move |world: &mut World| {
+            let mut roots = world.query_filtered::<Entity, (With<WarmRig>, Without<ChildOf>)>();
+            let mut roots: Vec<Entity> = roots.iter(world).collect();
+            roots.extend(anchors);
+            roots.sort();
+            roots.dedup();
+            for root in roots {
+                crate::pass_now::settle_in(world, root);
+            }
+            for twin in twins {
+                crate::pass_now::refresh_view_in(world, twin);
+            }
+        });
         return;
     };
     if warm.done {

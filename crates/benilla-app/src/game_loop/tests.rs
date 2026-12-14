@@ -459,6 +459,8 @@ const CENSUS: &[(&str, &str)] = &[
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
 /// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
+    // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
+    ("benilla_app::pass_now::frame_check::mark_passes", "Between"),
     // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
     ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
     ("benilla_world::model_render::", "Post/WorldUpdate"),
@@ -843,6 +845,7 @@ fn census_client() -> App {
             .add_plugins(crate::perf::FpsJournalPlugin)
             .add_plugins(crate::perf::EveryCounterPlugin)
             .add_plugins(crate::dev::EveryProbePlugin);
+        crate::pass_now::frame_check::install(app);
     })
 }
 
