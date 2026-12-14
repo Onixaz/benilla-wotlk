@@ -864,7 +864,7 @@ pub(crate) fn plugin(app: &mut App) {
                     reset_go_state,
                     // Each its packet's handler work (the values update, the spell go, the
                     // custom and despawn animations), in one fixed order until each runs in its
-                    // handler at the packet's place on the wire (#1392).
+                    // handler at the packet's place on the wire.
                     (
                         sync_wire_go_state,
                         open_go_lid,

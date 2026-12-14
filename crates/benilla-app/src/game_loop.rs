@@ -74,7 +74,7 @@ pub(crate) enum NetStep {
     /// The network poll (`0x401fd0`): the packet stream ([`WorldStage::Net`]).
     Packets,
     /// What the packets' handlers do in their calls, run by benilla after the stream from what it
-    /// wrote, until each moves into its handler (#1392): the data first, then the passes that raise
+    /// wrote, until each moves into its handler: the data first, then the passes that raise
     /// events, which fire as each returns.
     Handlers,
     /// The passes of [`NetStep::Handlers`] that raise events.
