@@ -253,6 +253,19 @@ impl MoveBlock {
         self.start_falling(0.0)
     }
 
+    /// Drops the spline (`0x98b730`): the second word's jump bit clears, and a body that had one
+    /// and is not falling takes the flags' speed again.
+    pub fn release_path(&mut self) {
+        self.flags2 &= !crate::spline::JUMPED;
+        if self.spline.take().is_none() {
+            return;
+        }
+        self.spline_length = 0.0;
+        if self.flags & FALLING == 0 {
+            self.current_speed = store(self.move_speed(false));
+        }
+    }
+
     /// Whether the body falls with a vertical speed: falling, with a speed other than zero or a
     /// NaN one (`0x5fede0`).
     pub fn falls_with_speed(&self) -> bool {
@@ -604,6 +617,36 @@ pub struct SavedState {
 mod tests {
     use super::*;
     use crate::matrix::{affine_inverse, z_turn};
+
+    /// Dropping a spline clears the jump bit and puts a still-moving body back on its flags'
+    /// speed; a falling one keeps its speed (`0x98b733`, `0x98b74c`).
+    #[test]
+    fn releasing_a_path_restores_the_flags_speed_unless_falling() {
+        let spline = Some(SplineFall {
+            flags: 0x2000,
+            time_ms: 1000,
+            ..Default::default()
+        });
+        let mut b = MoveBlock {
+            flags: crate::flags::FORWARD,
+            flags2: crate::spline::JUMPED,
+            run_speed: 7.0,
+            spline,
+            spline_length: 40.0,
+            current_speed: 40.0,
+            ..Default::default()
+        };
+        b.release_path();
+        assert_eq!((b.spline, b.flags2, b.current_speed), (None, 0, 7.0));
+        let mut b = MoveBlock {
+            flags: crate::flags::FORWARD | FALLING,
+            spline,
+            current_speed: 40.0,
+            ..Default::default()
+        };
+        b.release_path();
+        assert_eq!((b.spline, b.current_speed), (None, 40.0));
+    }
 
     #[test]
     fn boarding_and_leaving_carry_the_fall_with_the_body() {
