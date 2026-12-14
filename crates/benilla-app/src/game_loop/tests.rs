@@ -249,7 +249,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::", "Input"),
     ("benilla_app::train::", "Input"),
     // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
-    ("benilla_app::account_data::", "Net"),
     ("benilla_app::char_select::", "Net"),
     ("benilla_app::entities::model_scale::", "Net"),
     ("benilla_app::entities::collision_height::", "Net"),
@@ -377,7 +376,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::combat_log::", "World/Lists"),
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
-    ("benilla_app::area_trigger::", "World/Stream"),
     ("benilla_app::entities::scope_entity_art", "World/Stream"),
     ("benilla_app::player::world_focus::", "World/Stream"),
     ("benilla_app::sound::vocal::", "World/Stream"),
@@ -1525,14 +1523,6 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         (
             "::entities::missile::release_missiles",
             "::scene_keys::fire_scene_anim_keys",
-        ),
-        (
-            "::area_trigger::check_area_triggers",
-            "::world_focus::publish_viewer",
-        ),
-        (
-            "::area_trigger::check_area_triggers",
-            "::terrain_stream::stream_terrain",
         ),
         ("::player::controller::seat", "::view::publish_camera_pose"),
         (
@@ -3050,4 +3040,63 @@ fn frame_map() {
         ));
     }
     std::fs::write(path, out).expect("the frame map is written");
+}
+
+/// The timers' head is the one due first, whichever was armed first (`0x481163`): the area-trigger
+/// check and an account-data save, in both orders.
+#[test]
+fn the_client_timers_run_earliest_first_in_either_arm_order() {
+    use ClientTimer::{AccountData, AreaTrigger, DuelCountdown, ReadyCheck};
+    for (check, save) in [(1.0, 2.0), (2.0, 1.0)] {
+        let head = earliest([
+            (ReadyCheck, None),
+            (DuelCountdown, None),
+            (AreaTrigger, Some(check)),
+            (AccountData, Some(save)),
+        ]);
+        let want = if check < save {
+            AreaTrigger
+        } else {
+            AccountData
+        };
+        assert_eq!(head.map(|h| h.1), Some(want));
+    }
+    assert_eq!(earliest([(ReadyCheck, None); 4]), None);
+}
+
+/// The area-trigger check and the account-data save run from the timers' dispatch at the loop's
+/// head (`0x481100` at `0x47f113`), ahead of the same frame's packets (`0x47f149`): no polled
+/// system of either is left in the frame.
+#[test]
+fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let slot_of = |path: &str| {
+        f.order
+            .iter()
+            .find(|k| f.names[&NodeId::System(**k)] == path)
+            .and_then(|k| f.slot.get(&NodeId::System(*k)).copied())
+    };
+    assert_eq!(
+        slot_of("benilla_app::game_loop::run_timers"),
+        Some("Timers")
+    );
+    assert_eq!(
+        slot_of("benilla_app::net::apply::apply_net_updates"),
+        Some("Net")
+    );
+    for gone in [
+        "benilla_app::area_trigger::check_area_triggers",
+        "benilla_app::area_trigger::check",
+        "benilla_app::account_data::tick_and_send",
+    ] {
+        assert!(
+            !f.names.values().any(|n| n == gone),
+            "{gone} is polled in the frame"
+        );
+    }
 }

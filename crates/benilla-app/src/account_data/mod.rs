@@ -35,13 +35,7 @@ impl Plugin for AccountDataPlugin {
             .net_handler(SessionEventKind::AccountDataTimes, on_times)
             .net_handler(SessionEventKind::AccountDataUpdate, on_update)
             .init_resource::<ConfigSlotsOwed>()
-            .net_handler(SessionEventKind::WorldAuthenticated, open_account_scope)
-            .add_systems(
-                Update,
-                tick_and_send
-                    .in_set(benilla_world::schedule::WorldStage::Net)
-                    .after(crate::net::apply_net_updates),
-            );
+            .net_handler(SessionEventKind::WorldAuthenticated, open_account_scope);
         // A quit from the world never leaves `InWorld`: the shutdown's saves run on the exit
         // edge, after the UI's own exit tail fired `PLAYER_LOGOUT`.
         crate::shutdown::on_app_exit(
@@ -111,6 +105,7 @@ fn on_times(In(ev): In<SessionEvent>, world: &mut World) {
         let cvars = world.resource::<Cvars>();
         data.on_times(&times, &gate(cvars))
     });
+    send_outbox(world);
     run_due_loads(world, due);
 }
 
@@ -162,27 +157,42 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
     });
 }
 
-/// The save timers, and what the store queued for the server: through the world writer in the
-/// world, else through the character park, which holds the socket there.
-fn tick_and_send(
-    time: Res<Time>,
-    state: Res<State<crate::char_select::ClientState>>,
-    net: Res<crate::net::NetCommands>,
-    park: Res<crate::net::CharPick>,
-    mut data: ResMut<AccountData>,
-) {
-    data.tick(time.delta_secs());
-    if !data.has_outbox() {
+/// What the store queued for the server, sent where it was queued: through the world writer in
+/// the world, else through the character park, which holds the socket there.
+pub(crate) fn send_outbox(world: &mut World) {
+    let Some(wires) = world
+        .get_resource_mut::<AccountData>()
+        .filter(|d| d.has_outbox())
+        .map(|mut d| d.take_outbox())
+    else {
         return;
-    }
-    let in_world = *state.get() == crate::char_select::ClientState::InWorld;
-    for wire in data.take_outbox() {
+    };
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    for wire in wires {
         if in_world {
-            let _ = net.0.send(crate::net::ClientCommand::AccountData(wire));
-        } else {
+            if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                let _ = net.0.send(crate::net::ClientCommand::AccountData(wire));
+            }
+        } else if let Some(park) = world.get_resource::<crate::net::CharPick>() {
             let _ = park.0.send(crate::net::CharRequest::AccountData(wire));
         }
     }
+}
+
+/// When the earliest slot's save timer comes due on the client timers' clock.
+pub(crate) fn save_timer_due(world: &World) -> Option<f64> {
+    world.get_resource::<AccountData>()?.save_due()
+}
+
+/// The earliest slot's save timer (`0x6b9340`), run from the client timers' dispatch: its check,
+/// and the upload it queued sent.
+pub(crate) fn run_save_timer(world: &mut World) {
+    if let Some(mut data) = world.get_resource_mut::<AccountData>() {
+        data.run_save_timer();
+    }
+    send_outbox(world);
 }
 
 /// The account variables' join (`0xbcfb88`): the CVar slots the UI init's load still waits on,
@@ -263,6 +273,7 @@ fn config_slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, byt
 
 /// The slot save (`0x6b9be0`) for each `(slot, bytes)`: written now, uploaded per the gate.
 pub(crate) fn save_slots(world: &mut World, slots: &[(usize, Vec<u8>)]) {
+    let now = crate::game_loop::timer_clock_now(world);
     let Some(cvars) = world.get_resource::<Cvars>() else {
         return;
     };
@@ -274,7 +285,7 @@ pub(crate) fn save_slots(world: &mut World, slots: &[(usize, Vec<u8>)]) {
         return;
     };
     for ((slot, bytes), allow) in slots.iter().zip(allowed) {
-        data.save(*slot, bytes, &move |_: &SlotDef| allow);
+        data.save(*slot, bytes, &move |_: &SlotDef| allow, now);
     }
 }
 
@@ -299,12 +310,13 @@ pub(crate) fn shutdown(world: &mut World) {
             c.compose_scope(Scope::Character),
         )
     });
+    let now = crate::game_loop::timer_clock_now(world);
     if let Some((account, character)) = bodies {
         world.resource_scope(|world, mut data: Mut<AccountData>| {
             let cvars = world.resource::<Cvars>();
             let gate = gate(cvars);
-            data.save(store::CONFIG_ACCOUNT, account.as_bytes(), &gate);
-            data.save(store::CONFIG_CHARACTER, character.as_bytes(), &gate);
+            data.save(store::CONFIG_ACCOUNT, account.as_bytes(), &gate, now);
+            data.save(store::CONFIG_CHARACTER, character.as_bytes(), &gate, now);
         });
     }
     crate::cvars::save_config_now(world);

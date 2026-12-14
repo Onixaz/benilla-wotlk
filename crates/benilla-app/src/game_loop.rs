@@ -460,17 +460,27 @@ pub(crate) fn run_idle(world: &mut World) {
 }
 
 /// A client timer (`0x403370`) on the event timers' queue, by its callback.
-/// The area-trigger check (`0x6dbe30`) and the account-data save (`0x6b9340`) join it in #1736.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientTimer {
     /// `0x573670`, the ready check's 30 s close, armed for the initiator (`0x57486b`).
     ReadyCheck,
     /// `0x5cf870`, the duel countdown's next line, armed 1 s out by its own run (`0x5cf8e2`).
     DuelCountdown,
+    /// `0x6dbe30`, the area-trigger check, armed 100 ms out by the game init (`0x6d2fe2`) and by
+    /// its own run (`0x6dbe42`).
+    AreaTrigger,
+    /// `0x6b9340`, a slot's account-data save, armed 30 s out by each save (`0x6b94a1`); the
+    /// earliest slot's stands for the slot timers.
+    AccountData,
 }
 
 impl ClientTimer {
-    const ALL: [ClientTimer; 2] = [ClientTimer::ReadyCheck, ClientTimer::DuelCountdown];
+    const ALL: [ClientTimer; 4] = [
+        ClientTimer::ReadyCheck,
+        ClientTimer::DuelCountdown,
+        ClientTimer::AreaTrigger,
+        ClientTimer::AccountData,
+    ];
 
     /// When it comes due on the timer clock, `None` while it is not armed.
     fn due(self, world: &World) -> Option<f64> {
@@ -479,6 +489,8 @@ impl ClientTimer {
                 .get_non_send_resource::<benilla_ui::script::UiScript>()?
                 .ready_check_timer_due(),
             ClientTimer::DuelCountdown => crate::ui_duel::countdown_due(world),
+            ClientTimer::AreaTrigger => crate::area_trigger::area_trigger_timer_due(world),
+            ClientTimer::AccountData => crate::account_data::save_timer_due(world),
         }
     }
 
@@ -487,6 +499,8 @@ impl ClientTimer {
         match self {
             ClientTimer::ReadyCheck => crate::ui_party::ready_check_timer(world),
             ClientTimer::DuelCountdown => crate::ui_duel::tick_countdown(world),
+            ClientTimer::AreaTrigger => crate::area_trigger::check_area_triggers(world),
+            ClientTimer::AccountData => crate::account_data::run_save_timer(world),
         }
     }
 }
@@ -503,16 +517,22 @@ pub(crate) fn timer_clock_now(world: &World) -> f64 {
     }
 }
 
+/// The queue's head (`0x481163`): the armed timer due first, the earlier in [`ClientTimer::ALL`]
+/// on a tie.
+fn earliest(timers: [(ClientTimer, Option<f64>); 4]) -> Option<(f64, ClientTimer)> {
+    timers
+        .into_iter()
+        .filter_map(|(t, due)| due.map(|due| (due, t)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
 /// The event timers' dispatch (`0x481100`): the clock is read once (`0x48113c`), then the queue's
 /// head, its earliest timer (`0x481163`), runs while it is due at that read (`0x4811a4`-`0x4811ab`),
 /// off the queue before its callback (`0x4811ce`). One a callback arms is due after the read.
 pub(crate) fn run_timers(world: &mut World) {
     let now = timer_clock_now(world);
     loop {
-        let head = ClientTimer::ALL
-            .into_iter()
-            .filter_map(|t| t.due(world).map(|due| (due, t)))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let head = earliest(ClientTimer::ALL.map(|t| (t, t.due(world))));
         let Some((due, timer)) = head.filter(|h| h.0 <= now) else {
             break;
         };
