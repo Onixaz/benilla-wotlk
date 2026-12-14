@@ -2992,6 +2992,8 @@ mod tests {
         let caster = app
             .world_mut()
             .spawn((
+                // The key walk reads the unit's place off its `Transform`, ahead of propagation.
+                Transform::default(),
                 GlobalTransform::default(),
                 BoneAttach {
                     points: HashMap::new(),
@@ -3167,6 +3169,8 @@ mod tests {
                     .insert(key.to_string(), super::super::empty_shell());
             }
             let caster = caster(&mut app, Vec3::ZERO);
+            *app.world_mut().get_mut::<Transform>(caster).unwrap() =
+                Transform::from_scale(Vec3::splat(1.5));
             *app.world_mut().get_mut::<GlobalTransform>(caster).unwrap() =
                 GlobalTransform::from(Transform::from_scale(Vec3::splat(1.5)));
             let mut world = app.world_mut().entity_mut(caster);

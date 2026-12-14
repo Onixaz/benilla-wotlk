@@ -525,10 +525,9 @@ mod tests {
     fn app<M>(writer: impl IntoScheduleConfigs<bevy::ecs::system::ScheduleSystem, M>) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
-        app.configure_sets(PostUpdate, (PostPaint::Scene, PostPaint::Render).chain());
-        app.configure_sets(
-            PostUpdate,
-            bevy::transform::TransformSystems::Propagate.in_set(PostPaint::Scene),
+        crate::game_loop::fixture_paint_tail(
+            &mut app,
+            &[bevy::transform::TransformSystems::Propagate.intern()],
         );
         install(&mut app);
         app.add_systems(PostUpdate, writer.in_set(PostPaint::Render));
@@ -618,10 +617,9 @@ mod tests {
             bevy::camera::visibility::VisibilityPlugin,
         ));
         app.init_asset::<Mesh>();
-        app.configure_sets(
-            PostUpdate,
-            bevy::camera::visibility::VisibilitySystems::VisibilityPropagate
-                .in_set(PostPaint::Scene),
+        crate::game_loop::fixture_paint_tail(
+            &mut app,
+            &[bevy::camera::visibility::VisibilitySystems::VisibilityPropagate.intern()],
         );
         spawn(&mut app, true);
         app.update();

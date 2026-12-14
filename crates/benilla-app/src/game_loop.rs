@@ -827,6 +827,16 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
     }
 }
 
+/// A test app's paint tail, configured here as every slot is: the scene, then the render, with the
+/// engine passes `scene` names inside the scene.
+#[cfg(test)]
+pub(crate) fn fixture_paint_tail(app: &mut App, scene: &[bevy::ecs::schedule::InternedSystemSet]) {
+    app.configure_sets(PostUpdate, (PostPaint::Scene, PostPaint::Render).chain());
+    for &set in scene {
+        app.configure_sets(PostUpdate, set.in_set(PostPaint::Scene));
+    }
+}
+
 /// `PostUpdate`'s sets into their steps: the world crate's world update and scene, then the
 /// render ([`RenderStep`]): the zone events at its head until they take their idle slot (#1683);
 /// the world render's keys, sounds, foam and draws, with what reads the frame's drawn set; the
