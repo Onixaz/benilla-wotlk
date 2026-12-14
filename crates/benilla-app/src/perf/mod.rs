@@ -82,7 +82,7 @@ impl Plugin for PerfPlugin {
                 prev_pipes_created: 0,
             })
             .add_systems(
-                Update,
+                PostUpdate,
                 // `toggle_hud` needs no ordering against the UI keyboard feed: its dev chord
                 // cannot be typed text.
                 // An instrument with no 12340 counterpart: it reads the frame, so it runs with the
@@ -94,7 +94,10 @@ impl Plugin for PerfPlugin {
                 )
                     .in_set(crate::game_loop::RenderStep::Read),
             )
-            .add_systems(Update, hud::pill_quads.in_set(crate::ui_pass::UiQuadAppend))
+            .add_systems(
+                PostUpdate,
+                hud::pill_quads.in_set(crate::ui_pass::UiQuadAppend),
+            )
             // `Last`, so a row carries all of this frame's Stream chain; it runs untraced too, to
             // reset the per-frame counters.
             .add_systems(Last, trace::trace_stream);
@@ -134,13 +137,13 @@ impl Plugin for PerfPlugin {
 fn counters(app: &mut App, every: bool) {
     if every || std::env::var_os("WOW_MESH_EVENTS").is_some() {
         app.add_systems(
-            Update,
+            PostUpdate,
             census::count_mesh_events.in_set(crate::game_loop::Probe::Read),
         );
     }
     if every || std::env::var_os("WOW_PART_CHURN").is_some() {
         app.add_systems(
-            Update,
+            PostUpdate,
             census::count_part_churn.in_set(crate::game_loop::Probe::Read),
         );
     }
@@ -170,7 +173,7 @@ fn counters(app: &mut App, every: bool) {
             .is_some_and(|n| n > 0)
     {
         app.add_systems(
-            Update,
+            PostUpdate,
             census::row_bloat.in_set(crate::game_loop::Probe::Read),
         );
     }
@@ -181,7 +184,7 @@ fn counters(app: &mut App, every: bool) {
     {
         app.insert_resource(census::MeshTouchAt(at));
         app.add_systems(
-            Update,
+            PostUpdate,
             census::mesh_touch.in_set(crate::game_loop::Probe::Read),
         );
     }
@@ -189,12 +192,12 @@ fn counters(app: &mut App, every: bool) {
     if let Some(c) = census::cpu_census::CpuCensus::from_env() {
         app.insert_resource(c);
         app.add_systems(
-            Update,
+            PostUpdate,
             census::cpu_census::cpu_census.in_set(crate::game_loop::Probe::Read),
         );
     } else if every {
         app.add_systems(
-            Update,
+            PostUpdate,
             census::cpu_census::cpu_census.in_set(crate::game_loop::Probe::Read),
         );
     }

@@ -63,7 +63,7 @@ impl Plugin for FpsJournalPlugin {
                 gpu: GpuAccum::default(),
             })
             .add_systems(
-                Update,
+                PostUpdate,
                 // The journal has no 12340 counterpart: it reads the frame, so it runs with the
                 // render.
                 journal_fps.in_set(crate::game_loop::RenderStep::Read),

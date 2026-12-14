@@ -335,7 +335,7 @@ fn emote_sounds(
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_emote_sounds.after(AssetSet::Open))
         .add_systems(
-            Update,
+            PostUpdate,
             emote_sounds
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),

@@ -1339,7 +1339,7 @@ pub(super) fn plugin(app: &mut App) {
         // `0x4d2747`, which therefore runs first), at the render's head until the idle takes it
         // (#1683); the Lua music's loop ahead of it, so a `PlayMusic` stream already holds the slot.
         .add_systems(
-            Update,
+            PostUpdate,
             (
                 lua_music,
                 (server_sounds, zone_audio)

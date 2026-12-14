@@ -64,5 +64,5 @@ fn route_missile_sounds(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Update, route_missile_sounds.in_set(WorldStage::Present));
+    app.add_systems(PostUpdate, route_missile_sounds.in_set(WorldStage::Present));
 }

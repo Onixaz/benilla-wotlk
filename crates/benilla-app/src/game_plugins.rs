@@ -334,6 +334,13 @@ pub(crate) mod schedule_tests {
         });
         app.finish();
         app.cleanup();
+        // Both frame schedules' systems initialized, so a resource either touches is registered
+        // for the class table whichever schedule a census reads.
+        for label in [Update.intern(), PostUpdate.intern()] {
+            app.world_mut().schedule_scope(label, |world, schedule| {
+                schedule.graph_mut().systems.initialize(world);
+            });
+        }
         app
     }
 
@@ -974,14 +981,10 @@ pub(crate) mod schedule_tests {
         assert!(app.world().contains_resource::<Schedules>());
     }
 
-    /// `PostUpdate`'s actionable pairs on the declared graph, classed as `Update`'s are;
-    /// `GlobalTransform` is most of it. The exterior shadow maps (#563) add 7:
-    /// `place_cascades` reads the world camera's `GlobalTransform` after propagation against the
-    /// nameplate, raid-mark and model-particle writers of other entities', and
-    /// `mute_world_casters` reads new `Mesh3d`s against their writers, muting one a frame late.
-    /// The wheel spin adds 1: `spin_wheels` writes `RigPose` beside `apply_global_sequences`, which
-    /// keys no wheel bone on the vehicles that have them.
-    const POST_UPDATE_CEILING: usize = 385;
+    /// `PostUpdate`'s actionable pairs on the declared graph, classed as `Update`'s are: every pair
+    /// is ordered, by the paint's steps or by the build pass that places Bevy's own systems around
+    /// the render.
+    const POST_UPDATE_CEILING: usize = 0;
     const POST_UPDATE_SLACK: usize = 20;
     /// Whether the `PostUpdate` ratchet fails or only warns: off with every ceiling while #1245
     /// lands, which #1333 turns back on.
@@ -1393,12 +1396,12 @@ pub(crate) mod schedule_tests {
     const FRAME_FLOOR: &[(&str, usize, usize)] = &[
         // Counts `gate_doodad_anim`, every frame: a doodad's animation stops while it is not drawn.
         // Counts the four destructible-building systems, each gated on its component.
-        // Counts `run_object_effects`, every frame: a live loop is re-armed per frame, as the
-        // reference updates each unit's playing effects (`0x6f39b0`).
-        ("Update", 663, 637),
+        ("Update", 538, 515),
         // Counts `apply_host_sequence` (ship state -> props), gated on `Changed<HostSequence>`.
         // Counts `spin_wheels` (the wheel spin), gated on any unit with wheels.
-        ("PostUpdate", 184, 142),
+        // Counts `run_object_effects`, every frame: a live loop is re-armed per frame, as the
+        // reference updates each unit's playing effects (`0x6f39b0`).
+        ("PostUpdate", 309, 264),
         ("PreUpdate", 60, 60),
         ("First", 11, 8),
         ("RunFixedMainLoop", 7, 7),
@@ -1575,7 +1578,8 @@ pub(crate) mod schedule_tests {
     }
 
     /// An instrument, not a gate: prints `Update`'s serial depth as-is and with the VM, then
-    /// the audio layer too, made `Send`-owned. Asserts nothing; run it by hand.
+    /// the audio layer too, made `Send`-owned, and `PostUpdate`'s as-is. Asserts nothing; run it
+    /// by hand.
     #[test]
     #[ignore = "instrument: run by hand (the executor census) — cargo test -p benilla-app --lib concurrency_census -- --ignored --nocapture"]
     fn concurrency_census() {
@@ -1646,6 +1650,18 @@ pub(crate) mod schedule_tests {
         eprintln!("  VM + audio Send-owned: {w2} waves");
         let (w3, _) = waves(&c, |_| false, &[]);
         eprintln!("  declared edges only:   {w3} waves (every conflict ordered, everything Send)");
+        // `PostUpdate`, the paint's tail: its serial depth, as `Update`'s as-is.
+        let post = census(&mut app, PostUpdate, SyncPoints::Built);
+        let systems = post
+            .systems
+            .values()
+            .filter(|s| !is_sync_point(&s.name))
+            .count();
+        let (pw, pcp) = waves(&post, |_| true, &post.non_send);
+        eprintln!(
+            "PostUpdate: {systems} systems; {pw} waves (critical path {pcp}), {:.1} systems a wave",
+            systems as f64 / pw as f64
+        );
     }
 
     /// Why a VM holder in `Update` ordered before the tick may stay out of

@@ -536,16 +536,17 @@ impl Plugin for WaterFxPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup_water_fx.after(AssetSet::Open))
             .add_systems(
-                Update,
+                PostUpdate,
                 emit_water_foam
                     .in_set(WaterFoamSet)
                     .in_set(WorldStage::Present),
             )
-            // The push runs after the frame's clear; emission ran in Update.
-            // The render's effect stream (`0x4f8ea0`).
+            // The render's effect stream (`0x4f8ea0`), after the frame's emission.
             .add_systems(
                 PostUpdate,
-                push_water_foam.in_set(crate::schedule::WorldWork::Render),
+                push_water_foam
+                    .in_set(crate::schedule::WorldWork::Render)
+                    .after(emit_water_foam),
             );
     }
 }

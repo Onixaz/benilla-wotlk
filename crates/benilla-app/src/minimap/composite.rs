@@ -172,19 +172,19 @@ pub(super) fn drive_composite(
     rig: Option<ResMut<CompositeRig>>,
     mut commands: Commands,
     mut materials: ResMut<Assets<UiQuadMaterial>>,
-    // The composite's own camera, neither the world's nor a booth's.
-    mut cameras: Query<
-        &mut Camera,
+    // The composite's own camera, neither the world's nor a booth's, with its layer's tiles.
+    mut cameras: crate::pass_now::ViewNow<
         (
             Without<benilla_world::view::WorldCamera>,
             Without<crate::portrait::BoothCam>,
         ),
+        With<RenderLayers>,
     >,
     mut image_events: MessageReader<AssetEvent<Image>>,
 ) {
     let Some(mut rig) = rig else { return };
     if !composite.active {
-        if let Ok(mut cam) = cameras.get_mut(rig.camera) {
+        if let Some(mut cam) = cameras.camera_mut(rig.camera) {
             if cam.is_active {
                 cam.is_active = false;
             }
@@ -237,13 +237,18 @@ pub(super) fn drive_composite(
                 rotation: Quat::from_rotation_z(-tile.rotation),
                 scale: tile.size.extend(1.0),
             };
+            // The composite draws in this paint (`0x4a8720`), after Bevy's passes: a placed tile
+            // takes its pose, bound and place in the view at the sync point that lands it.
             match rig.pool.get(i) {
                 Some(&e) => {
-                    commands.entity(e).insert((
-                        Mesh2d(rig.quad.clone()),
-                        MeshMaterial2d(material),
-                        transform,
-                    ));
+                    commands
+                        .entity(e)
+                        .insert((
+                            Mesh2d(rig.quad.clone()),
+                            MeshMaterial2d(material),
+                            transform,
+                        ))
+                        .queue(crate::pass_now::settle);
                 }
                 None => {
                     let e = commands
@@ -253,6 +258,7 @@ pub(super) fn drive_composite(
                             transform,
                             RenderLayers::layer(MINIMAP_COMPOSITE_LAYER),
                         ))
+                        .queue(crate::pass_now::settle)
                         .id();
                     rig.pool.push(e);
                 }
@@ -271,9 +277,13 @@ pub(super) fn drive_composite(
     if rig.dirty_frames > 0 {
         rig.dirty_frames -= 1;
     }
-    if let Ok(mut cam) = cameras.get_mut(rig.camera) {
+    if let Some(mut cam) = cameras.camera_mut(rig.camera) {
         if cam.is_active != want_active {
             cam.is_active = want_active;
+            // Switched on after Bevy's visibility check: the view takes its tiles here.
+            if want_active {
+                cameras.refresh(rig.camera, None, None);
+            }
         }
     }
     composite.tiles.clear();

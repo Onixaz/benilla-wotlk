@@ -49,7 +49,7 @@ pub(super) fn plugin(app: &mut App) {
     // `SoundKits`, which exists only once the install's kits load: without it the bare `ResMut`
     // panics.
     app.add_systems(
-        Update,
+        PostUpdate,
         drive_narration
             .in_set(WorldStage::Present)
             .run_if(resource_exists::<SoundKits>),

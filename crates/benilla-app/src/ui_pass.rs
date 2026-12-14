@@ -374,12 +374,9 @@ impl Material2d for UiQuadMaterial {
     }
 }
 
-/// Producers that append to [`UiQuads`] after the script extract. In Update after
-/// [`benilla_world::schedule::WorldStage::Input`], the world-anchored ones (combat numbers,
-/// nameplates) project through this frame's camera `Transform` (`GlobalTransform::from`; the
-/// camera is a root entity), not the propagated one a frame behind. Never PostUpdate:
-/// [`rebuild_ui_mesh`] spawns `Mesh2d` batches, and bevy_sprite_render cannot specialize one
-/// spawned there (the whole UI vanishes).
+/// Producers that append to [`UiQuads`] after the script extract, in the UI render. The
+/// world-anchored ones (combat numbers, nameplates) project through this frame's camera
+/// `Transform` (`GlobalTransform::from`; the camera is a root entity).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiQuadAppend;
 
@@ -435,7 +432,7 @@ impl Plugin for PlayerUiPlugin {
             ))
             .add_systems(Startup, (spawn_ui_camera, init_white_texture))
             .add_systems(
-                Update,
+                PostUpdate,
                 // The UI render's quads (`0x495410`).
                 (
                     clear_ui_overlays

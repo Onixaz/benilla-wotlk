@@ -711,14 +711,17 @@ impl Plugin for DoodadAnimPlugin {
         // The material tick, in the scene render's animate, on the material each part's alpha
         // writers left it and the visibility its draw gate reads.
         app.add_systems(
-            Update,
+            PostUpdate,
             (
                 tick_anim_materials,
                 // After the tick, so the probe's `row` column is this frame's write.
                 mat_anim::matanim_probe,
             )
                 .chain()
-                .in_set(crate::schedule::WorldWork::Scene),
+                // After the time advance's keys (`0x81c9c0` at `0x79ac08`), as the animate follows it.
+                .in_set(crate::schedule::WorldWork::Render)
+                // Ahead of the straddle twins, which copy the material the tick leaves.
+                .before(crate::straddle::sync_straddle_twins),
         );
     }
 }

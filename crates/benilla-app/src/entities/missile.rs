@@ -405,16 +405,35 @@ fn attach_world_pos_offset(
     tags: impl IntoIterator<Item = u16>,
     offset: Vec3,
     units: &AttachPosQuery,
-    joints: &Query<&GlobalTransform>,
+    joints: &impl Frames,
 ) -> Option<Vec3> {
     let (base, bones, pose) = units.get(unit).ok()?;
+    let base = joints.frame(unit).unwrap_or(*base);
     let point = bones.zip(pose).and_then(|(b, p)| {
         let (bone, at) = tags
             .into_iter()
             .find_map(|tag| b.points.get(&tag).copied())?;
-        p.posed_point(joints.get(p.joints_root).ok()?, bone, at + offset)
+        p.posed_point(&joints.frame(p.joints_root)?, bone, at + offset)
     });
     Some(point.unwrap_or_else(|| base.translation() + base.rotation() * offset))
+}
+
+/// Where a position helper reads an entity's world frame: the propagated transforms, or, for a
+/// key handler ahead of the pass, this frame's ([`crate::pass_now::PlacedNow`]).
+trait Frames {
+    fn frame(&self, entity: Entity) -> Option<GlobalTransform>;
+}
+
+impl Frames for Query<'_, '_, &GlobalTransform> {
+    fn frame(&self, entity: Entity) -> Option<GlobalTransform> {
+        self.get(entity).ok().copied()
+    }
+}
+
+impl Frames for crate::pass_now::PlacedNow<'_, '_> {
+    fn frame(&self, entity: Entity) -> Option<GlobalTransform> {
+        self.global(entity)
+    }
 }
 
 /// This frame's aim; `hug` sets a unit aim's height over the target's feet (`0x6ff7e8`).
@@ -491,15 +510,16 @@ fn launch_world_pos(
     caster: Entity,
     fired: Option<[u8; 4]>,
     units: &AttachPosQuery,
-    joints: &Query<&GlobalTransform>,
+    joints: &impl Frames,
 ) -> Option<Vec3> {
     let (base, bones, pose) = units.get(caster).ok()?;
+    let base = joints.frame(caster).unwrap_or(*base);
     let point = bones.zip(pose).and_then(|(b, p)| {
         let (bone, offset) = fired
             .into_iter()
             .chain(MARKER_CASCADE)
             .find_map(|ident| b.markers.get(&ident).copied())?;
-        p.posed_point(joints.get(p.joints_root).ok()?, bone, offset)
+        p.posed_point(&joints.frame(p.joints_root)?, bone, offset)
     });
     Some(point.unwrap_or_else(|| base.translation()))
 }
@@ -1997,7 +2017,8 @@ pub(super) fn latch_release_keys(
     pending: Res<PendingMissiles>,
     mut latches: ResMut<ReleaseLatches>,
     units: AttachPosQuery,
-    joints: Query<&GlobalTransform>,
+    // The key walk runs ahead of the propagation: this frame's world matrices (`0x7197d0`).
+    joints: crate::pass_now::PlacedNow,
     torsos: crate::ranged_flex::TorsoQuery,
     anim_data: Option<Res<AnimData>>,
     frame: Res<bevy::diagnostic::FrameCount>,
@@ -2971,6 +2992,8 @@ mod tests {
         let caster = app
             .world_mut()
             .spawn((
+                // The key walk reads the unit's place off its `Transform`, ahead of propagation.
+                Transform::default(),
                 GlobalTransform::default(),
                 BoneAttach {
                     points: HashMap::new(),
@@ -3146,6 +3169,8 @@ mod tests {
                     .insert(key.to_string(), super::super::empty_shell());
             }
             let caster = caster(&mut app, Vec3::ZERO);
+            *app.world_mut().get_mut::<Transform>(caster).unwrap() =
+                Transform::from_scale(Vec3::splat(1.5));
             *app.world_mut().get_mut::<GlobalTransform>(caster).unwrap() =
                 GlobalTransform::from(Transform::from_scale(Vec3::splat(1.5)));
             let mut world = app.world_mut().entity_mut(caster);

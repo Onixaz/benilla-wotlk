@@ -228,11 +228,11 @@ impl Plugin for GameTipPlugin {
             // After the loading screen's drive, which sets the edge this reads: the loading
             // screen's layer (z 9.0, `0x40aa83`), under the fading screen's.
             .add_systems(
-                Update,
+                PostUpdate,
                 drive_game_tip
                     .in_set(crate::game_loop::RenderStep::Layers)
                     .after(crate::loading_screen::LoadingCoverLayer)
-                    .before(crate::cinematic::FadeLayer),
+                    .before(crate::screen_fade::FadeCoverLayer),
             );
     }
 }
@@ -249,6 +249,7 @@ fn empty_tip(e: &mut EntityCommands, vis: &mut Visibility) {
 
 /// Takes the raise's tip edge, then paints what the screen shows: the reference picks the row in
 /// the world entry, lays it out once per raise and draws it every frame.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn drive_game_tip(
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
     mut tips: ResMut<GameTips>,
@@ -261,9 +262,11 @@ fn drive_game_tip(
             &mut TextFont,
             &mut TextShadow,
             &mut Visibility,
+            (&mut InheritedVisibility, Option<&ChildOf>),
         ),
         With<crate::loading_screen::LoadingTip>,
     >,
+    parents: Query<&InheritedVisibility, Without<crate::loading_screen::LoadingTip>>,
     windows: Query<&Window>,
     assets: Res<AssetServer>,
     mut commands: Commands,
@@ -294,7 +297,9 @@ fn drive_game_tip(
     }
 
     // Laid out once per raise, not per frame, as the reference does.
-    let Ok((entity, mut n, mut font, mut shadow, mut vis)) = node.single_mut() else {
+    let Ok((entity, mut n, mut font, mut shadow, mut vis, (mut flag, child_of))) =
+        node.single_mut()
+    else {
         // `setup_loading_screen` spawns this node, so a miss is a structural bug: the bundle no
         // longer matches this query.
         warn!("loading screen: the tip node is missing — no tip can draw");
@@ -302,12 +307,14 @@ fn drive_game_tip(
     };
     let Some(tip) = tips.shown() else {
         empty_tip(&mut commands.entity(entity), &mut vis);
+        flag.set_if_neq(InheritedVisibility::HIDDEN);
         return;
     };
     // The 4:3 content box is `100vh` tall, so the window height is the box height.
     let height = windows.iter().next().map_or(768.0, |w| w.height());
     let l = layout(height * 4.0 / 3.0, height);
     let (left, bottom, width) = geometry();
+    // Deviates: 12340 paints it now (`0x4a8720`, z 9 `0x40aa83`); bevy_ui sizes it a frame later.
     n.left = Val::Percent(left);
     n.bottom = Val::Percent(bottom);
     n.width = Val::Percent(width);
@@ -334,6 +341,9 @@ fn drive_game_tip(
         }
         None => empty_tip(&mut e, &mut vis),
     }
+    // The cover's layer draws in this paint (`0x40aa83`), after Bevy's passes: the tip's flag here.
+    let parent = child_of.and_then(|c| parents.get(c.parent()).ok().copied());
+    flag.set_if_neq(crate::pass_now::inherited(&vis, parent));
 
     // Logged only once the line is painted, not merely picked.
     if let (Some(next), true) = (next, painted) {

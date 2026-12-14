@@ -269,130 +269,151 @@ fn in_rig_subtree(parents: &[i16], mut bone: usize, root: usize) -> bool {
     false
 }
 
+/// What the evaluator reads and writes per rig.
+pub(super) type RigInputs = (
+    &'static AnimationPlayer,
+    &'static ModelAnimations,
+    &'static mut RigPose,
+    Option<&'static mut KeyBoneAnims>,
+);
+
 /// Pose every live rig where `animate_targets` runs, after `advance_animations`.
-pub(super) fn evaluate_rig_poses(
-    time: Res<Time>,
-    mut rigs: Query<
-        (
-            &AnimationPlayer,
-            &ModelAnimations,
-            &mut RigPose,
-            Option<&mut KeyBoneAnims>,
-        ),
-        Without<AnimParked>,
-    >,
-) {
-    let dt = time.delta_secs();
+pub fn evaluate_rig_poses(time: Res<Time>, mut rigs: Query<RigInputs, Without<AnimParked>>) {
+    pose_rigs(Some(time.delta_secs()), &mut rigs);
+}
+
+/// The evaluator over `rigs`; `step` advances the key-bone clocks by that many seconds.
+fn pose_rigs<F: bevy::ecs::query::QueryFilter>(step: Option<f32>, rigs: &mut Query<RigInputs, F>) {
     // Parallel: a rig reads shared clips and writes only its own pose.
     rigs.par_iter_mut()
         .for_each(|(player, anims, mut rig, key_bones)| {
-            let src = &anims.pose;
-            // The contributing animations in node order, in one scratch per worker thread.
-            thread_local! {
-                static ACTIVE: std::cell::RefCell<Vec<Active>> =
-                    const { std::cell::RefCell::new(Vec::new()) };
+            pose_one(step, player, anims, &mut rig, key_bones);
+        });
+}
+
+/// One rig posed from its player, then its key-bone overrides layered (`0x756f80`).
+pub(super) fn pose_one(
+    step: Option<f32>,
+    player: &AnimationPlayer,
+    anims: &ModelAnimations,
+    rig: &mut Mut<RigPose>,
+    key_bones: Option<Mut<KeyBoneAnims>>,
+) {
+    let src = &anims.pose;
+    // The contributing animations in node order, in one scratch per worker thread.
+    thread_local! {
+        static ACTIVE: std::cell::RefCell<Vec<Active>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    ACTIVE.with(|cell| {
+        let mut active = cell.borrow_mut();
+        active.clear();
+        for (&node, anim) in player.playing_animations() {
+            // Bevy's exact gate: a weight of literal 0.0 skips the node (paused does not).
+            if anim.weight() == 0.0 {
+                continue;
             }
-            ACTIVE.with(|cell| {
-                let mut active = cell.borrow_mut();
-                active.clear();
-                for (&node, anim) in player.playing_animations() {
-                    // Bevy's exact gate: a weight of literal 0.0 skips the node (paused does not).
-                    if anim.weight() == 0.0 {
-                        continue;
-                    }
-                    let Some(pn) = src.node(node) else { continue };
-                    if src.clips.get(pn.clip as usize).is_none() {
-                        continue;
-                    }
-                    active.push(Active {
-                        node: node.index(),
-                        clip: pn.clip as usize,
-                        mask: pn.mask,
-                        weight: anim.weight(),
-                        seek: anim.seek_time(),
-                        cursor: 0,
-                    });
-                }
-                active.sort_unstable_by_key(|a| a.node);
-                match active.as_mut_slice() {
-                    [] => {}
-                    [one] => {
-                        // One contribution commits at full value whatever its weight.
-                        rig.pose_dirty = true;
-                        for pb in &src.clips[one.clip].bones {
-                            if src.bone_masks.get(pb.bone as usize).copied().unwrap_or(0) & one.mask
-                                != 0
-                            {
-                                continue;
-                            }
-                            let Some(tf) = rig.locals.get_mut(pb.bone as usize) else {
-                                continue;
-                            };
-                            if let Some(v) = pb.translation.sample(one.seek) {
-                                tf.translation = v;
-                            }
-                            if let Some(v) = pb.rotation.sample(one.seek) {
-                                tf.rotation = v;
-                            }
-                            if let Some(v) = pb.scale.sample(one.seek) {
-                                tf.scale = v;
-                            }
-                        }
-                    }
-                    many => {
-                        rig.pose_dirty = true;
-                        blend_rig(src, many, &mut rig);
-                    }
-                }
+            let Some(pn) = src.node(node) else { continue };
+            if src.clips.get(pn.clip as usize).is_none() {
+                continue;
+            }
+            active.push(Active {
+                node: node.index(),
+                clip: pn.clip as usize,
+                mask: pn.mask,
+                weight: anim.weight(),
+                seek: anim.seek_time(),
+                cursor: 0,
             });
-            // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree.
-            if let Some(mut key_bones) = key_bones {
-                for slot in &mut key_bones.slots {
-                    slot.prev_elapsed = slot.elapsed;
-                    if slot.looping {
-                        if slot.duration > 0.0 {
-                            slot.elapsed = (slot.elapsed + dt) % slot.duration;
-                        }
-                    } else if !slot.finished {
-                        slot.elapsed += dt;
-                        if slot.elapsed >= slot.duration {
-                            slot.elapsed = slot.duration;
-                            slot.finished = true;
-                        }
-                    }
-                    if slot.finished && !slot.looping {
+        }
+        active.sort_unstable_by_key(|a| a.node);
+        match active.as_mut_slice() {
+            [] => {}
+            [one] => {
+                // One contribution commits at full value whatever its weight.
+                rig.pose_dirty = true;
+                for pb in &src.clips[one.clip].bones {
+                    if src.bone_masks.get(pb.bone as usize).copied().unwrap_or(0) & one.mask != 0 {
                         continue;
                     }
-                    let (Some(root), Some(clip)) =
-                        (src.key_bone(slot.key_bone), src.clips.get(slot.clip))
-                    else {
-                        slot.finished = !slot.looping;
+                    let Some(tf) = rig.locals.get_mut(pb.bone as usize) else {
                         continue;
                     };
-                    let root = usize::from(root);
-                    let rig = &mut *rig;
-                    for pb in &clip.bones {
-                        let bone = usize::from(pb.bone);
-                        if !in_rig_subtree(&rig.parents, bone, root) {
-                            continue;
-                        }
-                        let Some(tf) = rig.locals.get_mut(bone) else {
-                            continue;
-                        };
-                        rig.pose_dirty = true;
-                        if let Some(v) = pb.translation.sample(slot.elapsed) {
-                            tf.translation = v;
-                        }
-                        if let Some(v) = pb.rotation.sample(slot.elapsed) {
-                            tf.rotation = v;
-                        }
-                        if let Some(v) = pb.scale.sample(slot.elapsed) {
-                            tf.scale = v;
-                        }
+                    if let Some(v) = pb.translation.sample(one.seek) {
+                        tf.translation = v;
+                    }
+                    if let Some(v) = pb.rotation.sample(one.seek) {
+                        tf.rotation = v;
+                    }
+                    if let Some(v) = pb.scale.sample(one.seek) {
+                        tf.scale = v;
                     }
                 }
             }
-        });
+            many => {
+                rig.pose_dirty = true;
+                blend_rig(src, many, rig);
+            }
+        }
+    });
+    // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree.
+    if let Some(mut key_bones) = key_bones {
+        for slot in &mut key_bones.slots {
+            let Some(dt) = step else {
+                // Held: the slot re-layers at its clock.
+                if slot.finished && !slot.looping {
+                    continue;
+                }
+                key_bone_layer(rig, src, slot);
+                continue;
+            };
+            slot.prev_elapsed = slot.elapsed;
+            if slot.looping {
+                if slot.duration > 0.0 {
+                    slot.elapsed = (slot.elapsed + dt) % slot.duration;
+                }
+            } else if !slot.finished {
+                slot.elapsed += dt;
+                if slot.elapsed >= slot.duration {
+                    slot.elapsed = slot.duration;
+                    slot.finished = true;
+                }
+            }
+            if slot.finished && !slot.looping {
+                continue;
+            }
+            key_bone_layer(rig, src, slot);
+        }
+    }
+}
+
+/// One key-bone slot's clip layered onto its key bone's subtree at the slot's clock; a slot whose
+/// key bone or clip the model lacks ends, unless it loops.
+fn key_bone_layer(rig: &mut RigPose, src: &PoseSource, slot: &mut KeyBoneAnim) {
+    let (Some(root), Some(clip)) = (src.key_bone(slot.key_bone), src.clips.get(slot.clip)) else {
+        slot.finished = !slot.looping;
+        return;
+    };
+    let root = usize::from(root);
+    for pb in &clip.bones {
+        let bone = usize::from(pb.bone);
+        if !in_rig_subtree(&rig.parents, bone, root) {
+            continue;
+        }
+        let Some(tf) = rig.locals.get_mut(bone) else {
+            continue;
+        };
+        rig.pose_dirty = true;
+        if let Some(v) = pb.translation.sample(slot.elapsed) {
+            tf.translation = v;
+        }
+        if let Some(v) = pb.rotation.sample(slot.elapsed) {
+            tf.rotation = v;
+        }
+        if let Some(v) = pb.scale.sample(slot.elapsed) {
+            tf.scale = v;
+        }
+    }
 }
 
 /// Several animations: merge-walk the bone-sorted clips, folding each property in node order.
@@ -778,6 +799,61 @@ mod tests {
             step(&mut app, 0.06);
             assert_twins_equal(&mut app, &oj, ours);
         }
+    }
+
+    /// A player seeked after the passes and re-posed by `repose_now` holds the pose the passes
+    /// give a twin seeked before them: the same locals, folded into the same model frames.
+    #[test]
+    fn a_reposed_rig_matches_the_rig_passes() {
+        let mut app = app();
+        super::super::compose::plugin(&mut app);
+        app.init_resource::<crate::rig_palette::RigPalettes>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+        let spec = ClipSpec {
+            bones: vec![(
+                1,
+                BoneSpec {
+                    t: vec![(0.0, Vec3::ZERO), (0.8, Vec3::new(1.0, 2.0, 0.0))],
+                    r: vec![(0.0, Quat::IDENTITY), (0.8, Quat::from_rotation_y(2.0))],
+                    s: vec![],
+                },
+            )],
+            mask: 0,
+        };
+        let (graph, nodes, pose) = build(&mut app, &[spec], vec![0, 0]);
+        let (_, _, late) = twin_rigs(&mut app, 2, &graph, &pose);
+        let (_, _, early) = twin_rigs(&mut app, 2, &graph, &pose);
+        // Bone 1 under bone 0, so the model fold shows.
+        for rig in [late, early] {
+            let mut e = app.world_mut().entity_mut(rig);
+            let mut pose = e.get_mut::<RigPose>().unwrap();
+            pose.parents = vec![-1, 0];
+            pose.locals[0] = Transform::from_xyz(0.0, 0.5, 0.0);
+        }
+        app.update();
+        drive(&mut app, &[late, early], |p, _| {
+            p.play(nodes[0]).pause();
+        });
+        app.update();
+        let seek = |app: &mut App, rig: Entity| {
+            let mut e = app.world_mut().entity_mut(rig);
+            let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+            player.animation_mut(nodes[0]).unwrap().seek_to(0.6);
+        };
+        // After the passes: the write, then the repose.
+        seek(&mut app, late);
+        super::super::repose_now(app.world_mut(), &[late]);
+        let got = {
+            let rig = app.world().entity(late).get::<RigPose>().unwrap();
+            (rig.locals.clone(), rig.model.clone())
+        };
+        // Before the passes: the twin's write, then the frame.
+        seek(&mut app, early);
+        app.update();
+        let rig = app.world().entity(early).get::<RigPose>().unwrap();
+        assert_ne!(rig.locals[1], Transform::IDENTITY, "the clip posed bone 1");
+        assert_eq!(got.0, rig.locals, "the locals");
+        assert_eq!(got.1, rig.model, "the model frames");
     }
 
     #[test]

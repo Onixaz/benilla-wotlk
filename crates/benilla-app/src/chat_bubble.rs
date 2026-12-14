@@ -699,7 +699,7 @@ impl Plugin for ChatBubblePlugin {
             .add_systems(Startup, load_bubble_art.after(AssetSet::Open))
             // After the V-plate drive, whose verdict the spawn gate reads.
             .add_systems(
-                Update,
+                PostUpdate,
                 drive_bubbles
                     .after(VPlateSet)
                     .in_set(UiQuadAppend)

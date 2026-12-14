@@ -1092,7 +1092,7 @@ fn rig_census_every() -> Option<f32> {
 
 /// The `[rig-census]` printer ([`rig_census_every`]).
 #[allow(clippy::type_complexity)] // one census's full lane classification
-fn census_rig_palettes(
+pub(crate) fn census_rig_palettes(
     time: Res<Time<bevy::time::Real>>,
     rigs: Query<(
         &RigSkin,
@@ -1181,9 +1181,11 @@ pub fn plugin(app: &mut App) {
         .add_plugins(ExtractResourcePlugin::<RigPaletteExtract>::default())
         .add_plugins(ExtractResourcePlugin::<RigPaletteMirrors>::default())
         .add_systems(
-            Update,
+            PostUpdate,
             // An instrument with no 12340 counterpart: it reads the frame's palettes.
-            census_rig_palettes.in_set(crate::schedule::WorldWork::Render),
+            census_rig_palettes
+                .in_set(crate::schedule::WorldWork::Render)
+                .after(publish_rig_palettes),
         )
         .add_systems(
             PostUpdate,

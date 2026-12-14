@@ -27,7 +27,7 @@ impl Plugin for UiStablePlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.init_resource::<StableOpen>().add_systems(
-            Update,
+            PostUpdate,
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             sync_stable_booth
                 .in_set(crate::game_loop::RenderStep::UiRender)

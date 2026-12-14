@@ -1437,7 +1437,7 @@ impl Plugin for CreatureAnimPlugin {
         // prop's flex, the release key's latch, the nock latch, the breath's puff and the swing
         // impacts follow it.
         app.add_systems(
-            Update,
+            PostUpdate,
             (
                 classify_breath.in_set(UnitPreAnimate),
                 (

@@ -109,7 +109,7 @@ impl Plugin for BlobShadowPlugin {
                 // The render's effect stream (`0x4f8ea0`).
                 push_shadows
                     .run_if(blob_mode)
-                    .in_set(crate::game_loop::PostPaint::Render),
+                    .in_set(benilla_world::schedule::WorldWork::Render),
             );
     }
 }

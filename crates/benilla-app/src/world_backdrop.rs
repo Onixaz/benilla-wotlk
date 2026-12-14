@@ -206,6 +206,7 @@ fn retarget_world_camera(
     windows: Query<&Window, With<PrimaryWindow>>,
     added: Query<(), Added<WorldCamera>>,
     mut cameras: Query<(Entity, &mut RenderTarget), With<WorldCamera>>,
+    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
 ) {
     let (px, window_factor) = windows.single().map_or((UVec2::ONE, 1.0), |w| {
         (window_physical_size(w), w.resolution.scale_factor())
@@ -226,6 +227,13 @@ fn retarget_world_camera(
             scale_factor,
         });
         commands.entity(entity).insert(bias.clone());
+        // The world draws in this paint (`0x4a8720`), after Bevy's camera pass: the view takes
+        // its new target's size, lens and visible set here.
+        let info = bevy::camera::RenderTargetInfo {
+            physical_size: backdrop.size,
+            scale_factor,
+        };
+        views.refresh(entity, None, Some(info));
     }
 }
 
@@ -265,12 +273,16 @@ impl Plugin for WorldBackdropPlugin {
         app.init_resource::<RenderScale>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
-                Update,
-                // The world render's target (`0x4f8ea0`).
+                PostUpdate,
+                // The world render's target (`0x4f8ea0`), the world frame's rect its layout took
+                // ahead of its render callback (`0x4faf90`): ahead of the names (`0x4fb036`) and of
+                // what the world render plays and draws.
                 (track_render_size, retarget_world_camera, claim_backdrop)
                     .chain()
                     .in_set(crate::game_loop::RenderStep::World)
-                    .after(crate::creature_anim::UnitKeyHandlers),
+                    .before(crate::nameplates::NameSeat)
+                    .before(benilla_world::schedule::WorldStage::Present)
+                    .before(benilla_world::schedule::WorldWork::Render),
             );
     }
 }

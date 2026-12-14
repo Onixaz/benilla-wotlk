@@ -247,14 +247,16 @@ const fn cap_step(entitled: bool, sounding_so_far: usize) -> CapStep {
 
 /// The pump: fade the orphans, mark unresolvable kits, then service entries under the cap, starting
 /// a channel where there is none and otherwise only moving it.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn pump_emitters(
     mut pool: ResMut<AmbientEmitterPool>,
     // An emitter is never a unit, which the foam reads.
     mut emitters: Query<
-        &mut Transform,
+        (&mut Transform, &mut GlobalTransform),
         (
             With<PoolEmitter>,
             Without<benilla_world::world_unit::WorldUnit>,
+            Without<ChildOf>,
         ),
     >,
     time: Res<Time>,
@@ -335,9 +337,11 @@ fn pump_emitters(
             Some(em) => {
                 match emitters.get_mut(em) {
                     // Compare first: a no-op write still re-propagates the transform.
-                    Ok(mut tf) => {
+                    Ok((mut tf, mut global)) => {
                         if tf.translation != nearest {
                             tf.translation = nearest;
+                            // A root: its propagated pose, which Bevy's pass ran ahead of this.
+                            *global = crate::pass_now::propagated(None, &tf);
                         }
                     }
                     // Only a query-filter mistake reaches this, freezing the ambience at its
@@ -355,7 +359,12 @@ fn pump_emitters(
             }
             None => {
                 let em = commands
-                    .spawn((PoolEmitter, Transform::from_translation(nearest)))
+                    .spawn((
+                        PoolEmitter,
+                        Transform::from_translation(nearest),
+                        // Spawned after Bevy's transform pass: a root's pose is its own.
+                        GlobalTransform::from_translation(nearest),
+                    ))
                     .id();
                 pool.entries[e].voice = Some(em);
                 em
@@ -477,12 +486,13 @@ fn release_emitters_on_despawn(
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AmbientEmitterPool>().add_systems(
-        Update,
+        PostUpdate,
         (
             // The despawn release, then the plays and registrars, then the pump, then the frame
             // pump: an arbitrary order would cost a frame of latency on a stop.
             release_emitters_on_despawn.before(super::SoundPlays),
             pump_emitters
+                .in_set(super::EmitterPump)
                 .after(super::SoundPlays)
                 .before(kit::pump_channels),
         )

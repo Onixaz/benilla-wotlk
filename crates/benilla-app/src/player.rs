@@ -299,7 +299,7 @@ impl Plugin for PlayerPlugin {
         // render compiles the world's pipelines before the first visible frame: benilla's switch
         // for the render that follows the frame, after the layers decided the cover.
         .add_systems(
-            Update,
+            PostUpdate,
             setup::gate_world_camera
                 .in_set(crate::game_loop::RenderStep::Layers)
                 .after(crate::cinematic::FadeLayer),

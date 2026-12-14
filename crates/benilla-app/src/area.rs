@@ -506,7 +506,7 @@ impl Plugin for AreaPlugin {
                 (load_area_table, load_area_groups).after(AssetSet::Open),
             )
             .add_systems(
-                Update,
+                PostUpdate,
                 // After the leaf authority: leaf, indoor bit and names must come from one frame, as
                 // in the client's single-pass resolve, or a stale leaf fires a spurious splash.
                 feed_zone_events
