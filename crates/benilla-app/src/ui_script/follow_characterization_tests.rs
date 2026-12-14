@@ -323,3 +323,23 @@ fn a_follow_begun_between_frames_reaches_control_in_the_second_frame() {
         "control steers from the second frame"
     );
 }
+
+/// A move key's body then a follow, in one call: the key's move start ends no follow yet armed
+/// inside its mover sync (`0x5fc290` -> `0x5fbbc0` at `0x5fc2c4` -> `0x72e5d0` -> `0x7272c0` at
+/// `0x72e606`), so the follow armed after it in the same call stands.
+#[test]
+fn a_move_key_then_a_follow_in_one_call_keeps_the_follow() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    let inside = super::live::with_live_world(rig.app.world_mut(), |s| {
+        assert!(s.execute_binding("MOVEBACKWARD", true)?);
+        s.run("FollowUnit('Galas')")
+    });
+    inside.expect("a VM").expect("the chunk runs");
+    let after = rig.packets(Vec::new(), 1);
+    assert_eq!(
+        pin(&after, &["AUTOFOLLOW_END", "AUTOFOLLOW_BEGIN"], &[]),
+        ["AUTOFOLLOW_BEGIN Galas", "AUTOFOLLOW_END"]
+    );
+}

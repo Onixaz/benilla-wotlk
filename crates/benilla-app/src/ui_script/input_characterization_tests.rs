@@ -459,3 +459,135 @@ fn a_lent_binding_call_against_the_binding_pass() {
     );
     assert_eq!((in_call, start_in_call, stop_in_call), (true, true, true));
 }
+
+/// An open loot with `F6` bound to `MOVEBACKWARD`: the corpse's window shown, the observer cleared.
+fn looting(rig: &mut Rig) {
+    use benilla_protocol::field::FIELD_UNIT_HEALTH;
+    const CORPSE: u64 = 0x0000_0000_0000_0888;
+    rig.packets(
+        vec![super::characterization_tests::player_create_with(
+            CORPSE,
+            &[(FIELD_UNIT_HEALTH, 0)],
+        )],
+        2,
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_loot::LootLatch>()
+        .0 = Some(CORPSE);
+    let open = rig.packets(
+        vec![SessionEvent::LootResponse {
+            guid: CORPSE,
+            loot_type: 1,
+            gold: 250,
+            items: Vec::new(),
+        }],
+        3,
+    );
+    assert_eq!(pin(&open, &["LOOT_OPENED"], &[]), ["LOOT_OPENED 0"]);
+    lua(rig, r#"SetBinding("F6", "MOVEBACKWARD")"#);
+    rig.take();
+}
+
+/// A movement key's press closes an open loot in its move start (`0x72e5d0` -> `0x523640` at
+/// `0x72e653`), which the binding's verb runs in its mover sync inside the key's input pass
+/// (`0x5fc290` -> `0x5fbbc0` at `0x5fc2c4`): `LOOT_CLOSED` fires ahead of the event of a packet the same frame dispatches.
+#[test]
+fn a_move_key_closes_the_loot_ahead_of_a_same_frame_packets_event() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    looting(&mut rig);
+    super::frame_order_characterization_tests::key_code(&mut rig, bevy::prelude::KeyCode::F6, true);
+    let seen = rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)])], 1);
+    assert_eq!(
+        pin(&seen, &["LOOT_CLOSED", "PLAYERBANKBAGSLOTS_CHANGED"], &[]),
+        ["PLAYERBANKBAGSLOTS_CHANGED"]
+    );
+}
+
+/// A key's body with the `World` lent, as the binding pass runs it, and what the observer saw
+/// inside it.
+fn key_body(rig: &mut Rig, command: &str) -> Vec<Seen> {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        assert!(s.execute_binding(command, true)?);
+        s.eval::<Vec<String>>("local t = CHARZ_LOG or {}; CHARZ_LOG = {}; return t")
+    })
+    .expect("a VM")
+    .expect("the body runs")
+    .iter()
+    .map(|l| Seen::parse(l))
+    .collect()
+}
+
+/// A move key's body closes the loot inside its call (`0x5fc290` -> `0x5fbbc0` at `0x5fc2c4` ->
+/// `0x72e5d0` -> `0x523640` at `0x72e653`).
+#[test]
+fn a_move_keys_body_closes_the_loot_inside_its_call() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    looting(&mut rig);
+    let inside = key_body(&mut rig, "MOVEBACKWARD");
+    rig.run(1);
+    let after = rig.take();
+    assert_eq!(
+        (
+            pin(&inside, &["LOOT_CLOSED"], &[]),
+            pin(&after, &["LOOT_CLOSED"], &[])
+        ),
+        (Vec::<String>::new(), Vec::<String>::new())
+    );
+}
+
+/// A move key's body clears the AFK mark inside its call: the verb's mover sync (`0x5fc200` ->
+/// `0x5fbbc0` at `0x5fc234`) reaches the move emitter's unforced clear (`0x5faf49`).
+#[test]
+fn a_move_keys_body_clears_afk_inside_its_call() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_chat::away::AfkMirror>()
+        .0 = 1;
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.execute_binding("MOVEFORWARD", true)
+    })
+    .expect("a VM")
+    .expect("the body runs");
+    let in_call = !rig
+        .app
+        .world()
+        .resource::<crate::ui_chat::away::AfkMirror>()
+        .is_afk();
+    rig.run(1);
+    let after = !rig
+        .app
+        .world()
+        .resource::<crate::ui_chat::away::AfkMirror>()
+        .is_afk();
+    assert_eq!((in_call, after), (false, true));
+}
+
+/// A move key's body stands a seated player inside its call: the mover sync's move emitter stands
+/// before it moves (`0x5faf05`), sending the stand state then.
+#[test]
+fn a_move_keys_body_stands_inside_its_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    lua(&mut rig, "SitStandOrDescendStart()");
+    rig.run(1);
+    stands(&rx);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.execute_binding("MOVEFORWARD", true)
+    })
+    .expect("a VM")
+    .expect("the body runs");
+    let in_call = stands(&rx);
+    rig.run(1);
+    assert_eq!((in_call, stands(&rx)), (0, 0));
+}
