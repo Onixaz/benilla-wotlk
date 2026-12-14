@@ -544,18 +544,9 @@ impl Rig {
         Self::login_entry(before, fields, after, tap, false)
     }
 
-    /// The login from Enter World's commit: the world, the UI init behind the cover, then the
-    /// login's burst (`Connected`, the character's account data times, `before`, our create,
-    /// `after`), as 12340 orders them (`0x4db8f5`, then `0x4db95a`). With `row`, the roster carries
-    /// our char-enum row, so the game init opens the character's account-data scope and its loads
-    /// wait for the times; without, the UI reads no row and loads every slot at once.
-    pub fn login_entry(
-        before: Vec<SessionEvent>,
-        fields: &[(u16, u32)],
-        after: Vec<SessionEvent>,
-        tap: Option<Sender<crate::net::ClientCommand>>,
-        row: bool,
-    ) -> Option<Self> {
+    /// The headless client at its first frame, on the login screen, in a child process with a
+    /// scratch home and a stub device. `None` (a skip) with no install, and in the parent.
+    pub fn headless(tap: Option<Sender<crate::net::ClientCommand>>) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
             run_in_child();
@@ -606,7 +597,7 @@ impl Rig {
         if let Some(tap) = tap {
             app.insert_resource(crate::net::NetCommands(tap));
         }
-        let mut rig = Self {
+        Some(Self {
             app,
             tx,
             seen: Vec::new(),
@@ -614,7 +605,22 @@ impl Rig {
             _env: env,
             tmp,
             _lock: lock,
-        };
+        })
+    }
+
+    /// The login from Enter World's commit: the world, the UI init behind the cover, then the
+    /// login's burst (`Connected`, the character's account data times, `before`, our create,
+    /// `after`), as 12340 orders them (`0x4db8f5`, then `0x4db95a`). With `row`, the roster carries
+    /// our char-enum row, so the game init opens the character's account-data scope and its loads
+    /// wait for the times; without, the UI reads no row and loads every slot at once.
+    pub fn login_entry(
+        before: Vec<SessionEvent>,
+        fields: &[(u16, u32)],
+        after: Vec<SessionEvent>,
+        tap: Option<Sender<crate::net::ClientCommand>>,
+        row: bool,
+    ) -> Option<Self> {
+        let mut rig = Self::headless(tap)?;
         if row {
             rig.app
                 .world_mut()

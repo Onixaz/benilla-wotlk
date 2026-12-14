@@ -610,13 +610,65 @@ fn a_rename_answer_closes_its_dialog_before_it_enters_the_world() {
     assert_eq!(committed, [0x2A]);
 }
 
-/// The world server's authentication moves the glue at the glue idle's status poll (`0x4dab40`,
-/// `0x4dacd1` -> `0x6b1100`, shown at `0x4dacf6`): the idle (`0x47dbc0` at `0x47f15b`) runs ahead
-/// of the paint (`0x47f163`), so the frame that takes it raises the roster's teardown and the
-/// screen's `SET_GLUE_SCREEN` before its glue `OnUpdate`. The stock handler fades the login out
-/// first (`GlueScreenExit`), so that `OnUpdate` still sees the character screen hidden.
+/// The glue idle (`0x47dbc0` at `0x47f15b`) polls the connection's status (`0x4dacd1` ->
+/// `0x6b1100`) and moves the screen (`0x4dacf6`) ahead of the paint's layer update (`0x47f163`),
+/// whose `OnUpdate`s run in the tick: on the built client, the frame that takes the
+/// authentication has the move to character select pending when its tick starts.
 #[test]
-fn the_authentications_frame_raises_the_character_screen_before_its_on_update() {
+fn the_glue_idles_status_poll_moves_to_character_select_ahead_of_the_on_updates() {
+    use crate::char_select::ClientState;
+    #[derive(Resource, Default)]
+    struct AtTheTick(Vec<bool>);
+    let Some(mut rig) = crate::ui_script::characterization_tests::Rig::headless(None) else {
+        return;
+    };
+    let app = &mut rig.app;
+    app.init_resource::<AtTheTick>().add_systems(
+        Update,
+        (|next: Res<NextState<ClientState>>, mut seen: ResMut<AtTheTick>| {
+            seen.0
+                .push(matches!(*next, NextState::Pending(ClientState::CharSelect)));
+        })
+        .in_set(crate::game_loop::PaintStep::LayerUpdate)
+        .before(crate::ui_script::extract::tick_script),
+    );
+    app.update();
+    assert_eq!(
+        *app.world().resource::<State<ClientState>>(),
+        ClientState::Login
+    );
+    let generation =
+        crate::net::LoginAbandon::now(app.world().get_resource::<crate::net::LoginAbandon>());
+    app.world_mut().write_message(crate::net::WorldAuthMessage {
+        realm: benilla_protocol::RealmInfo {
+            name: "Realm".into(),
+            address: "127.0.0.1:8085".into(),
+            population: 0.0,
+            characters: 0,
+            realm_type: 0,
+            flags: 0,
+            category: 1,
+            id: 1,
+        },
+        epoch: 1,
+        generation,
+    });
+    app.update();
+    assert_eq!(
+        app.world().resource::<AtTheTick>().0,
+        [false, true],
+        "the move is taken in the glue idle, ahead of the frame's OnUpdate"
+    );
+}
+
+/// What the frame that takes the world server's authentication raises at the glue idle's status
+/// poll (`0x4dab40`, `0x4dacd1` -> `0x6b1100`, shown at `0x4dacf6`): the roster's teardown, then
+/// the screen's `SET_GLUE_SCREEN`. The stock handler fades the login out first
+/// (`GlueScreenExit`), so a paint after them still sees the character screen hidden. The rig runs
+/// that paint itself; the idle's place ahead of the real paint is
+/// [`the_glue_idles_status_poll_moves_to_character_select_ahead_of_the_on_updates`].
+#[test]
+fn the_authentications_frame_raises_the_roster_then_the_character_screen() {
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _realmd, _world) = char_select_app(&roster3(), "1", true);
     run(
@@ -641,8 +693,7 @@ fn the_authentications_frame_raises_the_character_screen_before_its_on_update() 
     let lines = loop {
         frame += 1;
         run(&mut app, &format!("FRAMENO = {frame}"));
-        // The frame: the glue idle in the update, then the paint's layer update with the
-        // `OnUpdate`s, which the live loop runs after the idle (`0x47f15b`, `0x47f163`).
+        // The rig's frame: its glue step, then a paint with the `OnUpdate`s.
         app.update();
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
