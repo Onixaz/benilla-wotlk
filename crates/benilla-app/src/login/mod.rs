@@ -39,12 +39,10 @@ impl Plugin for LoginPlugin {
                     crate::ui_script::glue_scene::feed_stock_glue_preview
                         .in_set(crate::portrait::GluePreviewFeed)
                         .in_set(crate::ui_script::UiPaint),
-                    // The login's asks and the connection's status moves, after the frame's
-                    // `OnUpdate` as today: 12340 takes the asks in the verbs' calls (#1752) and
-                    // polls the status in the glue idle (`0x4dacd1` in `0x4dab40`, #1787). Every
-                    // state: the reconnect resubmit fires while `InWorld`, and the authentication
-                    // edge lands wherever it lands.
-                    (answer_glue, drive_policy, to_select_on_auth, drive_quit)
+                    // The login's asks, after the frame's `OnUpdate` as today: 12340 takes them
+                    // in the verbs' calls (#1752). Every state: the reconnect resubmit fires while
+                    // `InWorld`.
+                    (answer_glue, drive_policy)
                         .chain()
                         .in_set(crate::game_loop::RenderStep::UiRender),
                 )
@@ -160,15 +158,14 @@ pub(crate) enum GlueLogin {
 
 /// The glue manager's asks: a submit as the screen's own Login press makes it (the account saving
 /// is the stock Lua's `SetSavedAccountName`), a cancel as the native Cancel, a disconnect as
-/// select's Back, a quit as the native quit with no grace. The screen moves and the quit go
-/// through `Commands`, applied before [`drive_quit`] in this chain.
+/// select's Back, a quit as the native quit with no grace.
 pub(crate) fn answer_glue(
     mut asks: MessageReader<GlueLogin>,
     mut attempt: Attempt,
     pick: Option<Res<crate::net::CharPick>>,
     realm: Option<Res<crate::net::RealmChoice>>,
     state: Res<State<ClientState>>,
-    time: Res<Time>,
+    mut exit: MessageWriter<AppExit>,
     mut commands: Commands,
 ) {
     for ask in asks.read() {
@@ -189,9 +186,11 @@ pub(crate) fn answer_glue(
                     commands.set_state(ClientState::Login);
                 }
             }
+            // The close `QuitGame` posts (`0x4dc050` -> `0x4033c0`), honored at the frame's
+            // tail (`0x47f189`), as Bevy reads `AppExit` after the frame.
             GlueLogin::Quit => {
                 info!("login: QuitGame");
-                commands.insert_resource(QuitArm(Some(time.elapsed_secs())));
+                exit.write(AppExit::Success);
             }
         }
     }
@@ -347,8 +346,9 @@ fn drive_policy(
 
 /// The login's success edge, the world server's authentication (`SMSG_AUTH_RESPONSE`): go to
 /// CharSelect, but only from `Login`, since an unattended reconnect's lands while `InWorld`. The
-/// roster is the stock screen's own ask, and comes once the screen is up.
-fn to_select_on_auth(
+/// roster is the stock screen's own ask, and comes once the screen is up. It runs at the glue
+/// idle's status poll (`0x4dacd1` -> `0x6b1100`, in `0x4dab40`), after the idle's events.
+pub(crate) fn to_select_on_auth(
     mut auths: MessageReader<WorldAuthMessage>,
     mut intent: ResMut<LoginIntent>,
     state: Res<State<ClientState>>,
@@ -381,19 +381,6 @@ fn to_select_on_auth(
     intent.retry_at = None;
     if *state.get() == ClientState::Login {
         next.set(ClientState::CharSelect);
-    }
-}
-
-/// The armed quit, `QuitGame`'s, fired by [`drive_quit`] at the time it holds.
-#[derive(Resource, Default)]
-struct QuitArm(Option<f32>);
-
-/// Fire the armed quit once its time has come.
-fn drive_quit(arm: Option<Res<QuitArm>>, time: Res<Time>, mut exit: MessageWriter<AppExit>) {
-    if let Some(arm) = arm {
-        if arm.0.is_some_and(|t| time.elapsed_secs() >= t) {
-            exit.write(AppExit::Success);
-        }
     }
 }
 
@@ -635,7 +622,7 @@ mod tests {
         app.add_plugins(bevy::state::app::StatesPlugin)
             .init_state::<ClientState>()
             .add_message::<GlueLogin>()
-            .add_systems(Update, (answer_glue, drive_quit).chain());
+            .add_systems(Update, answer_glue);
         let mut cursor = bevy::ecs::message::MessageCursor::<AppExit>::default();
         app.update();
         assert!(!exited(&mut app, &mut cursor));

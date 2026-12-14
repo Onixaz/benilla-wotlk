@@ -743,6 +743,7 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::WorldFrame,
     ),
     ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
+    ("::login::to_select_on_auth", IdleHandler::Glue),
     ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
     (
         "::ui_script::lifecycle::run_pending_entry_load",
