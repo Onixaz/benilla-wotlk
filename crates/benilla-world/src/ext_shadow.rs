@@ -289,7 +289,8 @@ pub(crate) fn plugin(app: &mut App) {
                 .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
-        );
+        )
+        .add_observer(drop_gone_view);
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.add_systems(
             bevy::render::Render,
@@ -450,6 +451,24 @@ fn place_cascades(
                 .entry(view)
                 .or_insert_with(|| maps.clone());
         }
+    }
+}
+
+/// A view that goes leaves every light's maps with it. The render's steps spawn and despawn their
+/// booths' cameras after Bevy's light passes have keyed them, and Bevy's light extract stops at the
+/// first key with no render entity, dropping the keys after it, the world camera's among them.
+fn drop_gone_view(
+    gone: On<Remove, Camera>,
+    mut lights: Query<(
+        &mut Cascades,
+        &mut CascadesFrusta,
+        &mut CascadesVisibleEntities,
+    )>,
+) {
+    for (mut cascades, mut frusta, mut visible) in &mut lights {
+        cascades.cascades.remove(&gone.entity);
+        frusta.frusta.remove(&gone.entity);
+        visible.entities.remove(&gone.entity);
     }
 }
 
@@ -917,6 +936,69 @@ mod tests {
         assert_eq!(frusta.frusta.get(&cam).map(Vec::len), Some(maps.len()));
         let dyn_map = &visible.entities.get(&cam).expect("the camera's casters")[0];
         assert!(dyn_map.entities.contains(&caster), "{:?}", dyn_map.entities);
+    }
+
+    #[derive(Resource)]
+    struct Booth(Entity);
+
+    fn drop_booth(booth: Res<Booth>, mut commands: Commands) {
+        commands.entity(booth.0).despawn();
+    }
+
+    /// A booth's camera despawned after the light passes leaves no key in the light's maps, which
+    /// would stop the render's light extract ahead of the world camera's.
+    #[test]
+    fn a_view_despawned_after_the_light_passes_leaves_the_light_maps() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::light::LightPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(ExtShadowQuality(5))
+        .insert_resource(crate::lighting::WowLighting {
+            sun_dir: Vec3::new(0.3, -0.8, 0.2).normalize(),
+            ..default()
+        })
+        .insert_resource(Viewer {
+            at: Some(Vec3::ZERO),
+            ..default()
+        });
+        plugin(&mut app);
+        let world_cam = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera3d::default(),
+                Transform::from_xyz(0.0, 2.0, 8.0),
+            ))
+            .id();
+        app.update();
+        let booth = app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::from_xyz(4.0, 2.0, 8.0)))
+            .id();
+        app.insert_resource(Booth(booth)).add_systems(
+            PostUpdate,
+            drop_booth.after(SimulationLightSystems::CheckLightVisibility),
+        );
+        app.update();
+
+        let world = app.world_mut();
+        assert!(world.get_entity(booth).is_err());
+        let mut lights = world.query_filtered::<(
+            &Cascades,
+            &CascadesFrusta,
+            &CascadesVisibleEntities,
+        ), With<ShadowLight>>();
+        let (cascades, frusta, visible) = lights.single(world).expect("one shadow light");
+        assert!(!cascades.cascades.contains_key(&booth));
+        assert!(!frusta.frusta.contains_key(&booth));
+        assert!(!visible.entities.contains_key(&booth));
+        assert!(cascades.cascades.contains_key(&world_cam));
     }
 
     #[test]
