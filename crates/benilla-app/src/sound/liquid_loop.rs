@@ -150,7 +150,7 @@ fn drive_liquid_loop(
                 l.at = at;
                 if let Ok((mut tf, mut global)) = emitters.get_mut(l.emitter) {
                     tf.translation = wow_to_bevy(at);
-                    // A root: its propagated pose, which Bevy's pass ran ahead of this.
+                    // A root: its pose now, for the readers ahead of Bevy's pass.
                     *global = crate::pass_now::propagated(None, &tf);
                 }
                 return;

@@ -167,9 +167,9 @@ impl Plugin for CameraShakePlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    // The kit play appends its shakes (`0x73b140` at `0x73b4f7`) in the world
-                    // update, ahead of the scene's keys (`0x81c9c0` at `0x79ac08`), so a tie keeps
-                    // the kit's.
+                    // The kit play appends its shakes (`0x73b140` at `0x73b4f7`) in the scene,
+                    // after its models and ahead of its keys (`0x81c9c0` at `0x79ac08`), so a tie
+                    // keeps the kit's.
                     fire_kit_shakes
                         .in_set(benilla_world::schedule::WorldWork::Scene)
                         .after(benilla_world::schedule::SceneModels)
