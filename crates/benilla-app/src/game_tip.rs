@@ -314,6 +314,7 @@ fn drive_game_tip(
     let height = windows.iter().next().map_or(768.0, |w| w.height());
     let l = layout(height * 4.0 / 3.0, height);
     let (left, bottom, width) = geometry();
+    // The loading layer (`0x40aa83`) paints it in `0x4a8720`; bevy_ui sizes text a frame late.
     n.left = Val::Percent(left);
     n.bottom = Val::Percent(bottom);
     n.width = Val::Percent(width);

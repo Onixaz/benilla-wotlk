@@ -405,8 +405,8 @@ pub(crate) struct CapturePlugin;
 /// The capture's per-frame systems, each in its loop slot; the slot census reads them through
 /// this, with no scenario armed.
 pub(crate) fn capture_systems(app: &mut App) {
-    // The `waterfx` dummy, a stand-in for the server's unit: spawned and moved where the poll's
-    // movement packets land, ahead of the world update and the foam that reads its motion.
+    // The `waterfx` dummy, a stand-in for the server's unit: spawned and moved in the network
+    // poll (`0x47dc20` at `0x47f149`), with the units' motion, ahead of the foam that reads it.
     app.add_systems(
         Update,
         (waterfx::spawn, waterfx::drive)
