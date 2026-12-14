@@ -237,6 +237,10 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::target::latch_press_pick", "Input"),
     ("benilla_app::ui_action::", "Input"),
     ("benilla_app::ui_chat::", "Input"),
+    (
+        "benilla_app::ui_chat::channels::end_session_channels_on_disconnect",
+        "Net",
+    ),
     ("benilla_app::ui_merchant::", "Input"),
     ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_script::", "Input"),
@@ -558,7 +562,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
     // #1796), and the font engine's build.
     ("benilla_app::area::feed_zone_events", "Render/Ahead"),
-    ("benilla_app::ui_chat::channels::", "Render/Ahead"),
     ("benilla_app::ui_text::", "Render/Ahead"),
     ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
     // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
@@ -1124,6 +1127,32 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             "{system} is the poll's"
         );
     }
+}
+
+/// A dead connection's channel session ends in the poll that sees the drop (`0x401fd0`, from
+/// `0x47dc20` at `0x47f149`): after the packet pass and before the same frame's idle
+/// (`0x47f15b`), so no idle or layer update reads the old roster.
+#[test]
+fn a_dead_connections_channels_end_in_the_poll_ahead_of_the_idle() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let end = at("benilla_app::ui_chat::channels::end_session_channels_on_disconnect");
+    assert!(at("benilla_app::net::apply::apply_net_updates") < end);
+    assert!(end < at("benilla_app::game_loop::run_idle"));
+    assert_eq!(
+        f.slot.get(&NodeId::System(f.order[end])).copied(),
+        Some("Net")
+    );
 }
 
 /// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
@@ -1782,10 +1811,6 @@ fn the_render_runs_in_its_sub_order() {
     let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
     let update_order = [
         ("::ui_text::engine::gpu::init", "::area::feed_zone_events"),
-        (
-            "::ui_chat::channels::end_session_channels_on_disconnect",
-            "::area::feed_zone_events",
-        ),
         (
             "::area::feed_zone_events",
             "::sound::liquid_loop::drive_liquid_loop",
