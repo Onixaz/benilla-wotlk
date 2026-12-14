@@ -528,6 +528,40 @@ mod tests {
         assert_eq!(view.taxi_benchmark_sends, [true, false, true, false]);
     }
 
+    /// `GetTaxiBenchmarkMode()` (`0x51d100`): 1 for `PLAYER_FLAGS` bit 0x20000, nil when clear or with no player object.
+    #[test]
+    fn the_taxi_benchmark_getter_reads_the_player_flag_at_the_call() {
+        let mut s = UiScript::new().unwrap();
+        let ask = |s: &mut UiScript, view: &mut TestView| {
+            s.with_live(view, |s| {
+                s.eval::<String>(
+                    "local v = GetTaxiBenchmarkMode() \
+                     return type(v) .. '/' .. tostring(v == 1)",
+                )
+                .unwrap()
+            })
+        };
+        let mut view = TestView::default();
+        assert_eq!(ask(&mut s, &mut view), "nil/false", "no active player");
+        view.player = Some(0x10);
+        assert_eq!(
+            ask(&mut s, &mut view),
+            "nil/false",
+            "no player object for the active guid"
+        );
+        view.units.insert(0x10, (0, 0));
+        view.player_flags.insert(0x10, 0);
+        assert_eq!(ask(&mut s, &mut view), "nil/false", "flag clear");
+        view.player_flags.insert(0x10, 0x10000);
+        assert_eq!(
+            ask(&mut s, &mut view),
+            "nil/false",
+            "the neighbouring flag bit does not answer"
+        );
+        view.player_flags.insert(0x10, 0x20000);
+        assert_eq!(ask(&mut s, &mut view), "number/true", "flag set");
+    }
+
     /// `CanMapChangeDifficulty([map])` (`0x517d70`): the given map, else the current one.
     #[test]
     fn can_map_change_difficulty_reads_the_flag() {

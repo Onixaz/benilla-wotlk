@@ -178,3 +178,52 @@ fn close_button_queues_the_intent_and_hides() {
         assert!(!s.eval::<bool>("return TaxiFrame:IsVisible()").unwrap());
     });
 }
+
+/// The stock `/timetest` handler (`SlashCmdList["BENCHMARK"]`) sends through `SetTaxiBenchmarkMode` without a Lua error.
+#[test]
+fn the_stock_timetest_slash_handler_sends_the_benchmark_mode() {
+    use benilla_ui::script::LiveState;
+
+    #[derive(Default)]
+    struct BenchmarkView {
+        sends: Vec<bool>,
+    }
+    impl LiveState for BenchmarkView {
+        fn unit_flags(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn unit_health(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn active_player(&self) -> Option<u64> {
+            Some(0x10)
+        }
+        fn has_control(&self) -> bool {
+            true
+        }
+        fn far_sight(&self) -> bool {
+            false
+        }
+        fn taxi_benchmark_send(&mut self, on: bool) {
+            self.sends.push(on);
+        }
+    }
+
+    benilla_formats::wow_data_or_skip!();
+    let _l = crate::local_state::test_env::ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut s, failures) = super::layer_tests::production_load_with("taxibench", true, "", |_| {});
+    assert!(failures.is_empty(), "load failures: {failures:#?}");
+    s.resolve();
+    s.take_errors();
+    assert!(s.has_slash_command("timetest"), "the stock /timetest row");
+    let mut view = BenchmarkView::default();
+    let errors = crate::ui_script::test_live::lending(&mut view, || {
+        assert!(s.run_slash_command("timetest", ""));
+        assert!(s.run_slash_command("timetest", "off"));
+        s.take_errors()
+    });
+    assert!(errors.is_empty(), "/timetest raised: {errors:#?}");
+    assert_eq!(view.sends, [true, false]);
+}

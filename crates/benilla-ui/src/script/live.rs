@@ -3738,6 +3738,10 @@ impl LiveState for TestView {
         self.player
     }
 
+    fn active_player_flags(&self) -> Option<Option<u32>> {
+        Some(self.player.and_then(|g| LiveState::player_flags(self, g)))
+    }
+
     fn spirit_cancel_has_body(&self) -> bool {
         self.player.is_some()
     }
