@@ -1226,22 +1226,10 @@ fn a_dead_connections_channels_end_in_the_poll_ahead_of_the_idle() {
     );
 }
 
-/// The systems the mover port rewrites (#1789), whose pairs in the poll are left to it.
-const HELD_IN_THE_POLL: &[&str] = &[
-    "benilla_app::capture::",
-    "benilla_app::entities::",
-    "benilla_app::net::population_pulse",
-    "benilla_app::net::publish_world_time",
-    "benilla_app::player::",
-    "benilla_app::ui_taxi::",
-    "benilla_app::vehicle::",
-    "benilla_world::terrain_stream::",
-];
-
 /// The poll runs in its steps ([`NetStep`]): every pair in it with a conflict no class explains
-/// is ordered, but the mover port's.
+/// is ordered, by the handlers' order (`0x47dc20` at `0x47f149`) or the data ahead of the raises.
 #[test]
-fn the_poll_has_no_undeclared_order_but_the_mover_ports() {
+fn the_poll_has_no_undeclared_order() {
     use crate::game_plugins::schedule_tests::{census, SyncPoints};
     let mut app = census_client();
     let c = census(&mut app, Update, SyncPoints::Declared);
@@ -1249,20 +1237,13 @@ fn the_poll_has_no_undeclared_order_but_the_mover_ports() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let held = |k: SystemKey| {
-        let name = c.name(k);
-        HELD_IN_THE_POLL.iter().any(|p| name.starts_with(p))
-    };
     let in_poll = |k: SystemKey| c.systems.get(&k).and_then(|s| s.slot) == Some("Net");
     let left: Vec<String> = c
         .conflicts
         .iter()
         .filter(|(a, b, what)| {
             let both_hold_vm = c.holds_vm.contains(a) && c.holds_vm.contains(b);
-            c.classes.class_of(what, both_hold_vm).is_none()
-                && (in_poll(*a) || in_poll(*b))
-                && !held(*a)
-                && !held(*b)
+            c.classes.class_of(what, both_hold_vm).is_none() && (in_poll(*a) || in_poll(*b))
         })
         .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
         .collect();

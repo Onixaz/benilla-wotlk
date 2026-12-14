@@ -720,11 +720,10 @@ impl Plugin for EntitiesPlugin {
         mirror_image::register(app);
         live_display::register(app);
         missile::register(app);
+        // The bodies the packets changed, restated after the stream, with the handlers' data.
         app.add_systems(
             Update,
-            publish_world_units
-                .in_set(crate::game_loop::GameLoop::Net)
-                .after(benilla_world::schedule::WorldStage::Net),
+            publish_world_units.in_set(crate::game_loop::NetStep::Handlers),
         )
         .init_resource::<SkinComposites>()
         .init_resource::<LocalWornDisplay>()
@@ -761,9 +760,7 @@ impl Plugin for EntitiesPlugin {
         // object's create, in the poll's packet.
         .add_systems(
             Update,
-            stamp_arrivals
-                .in_set(crate::game_loop::GameLoop::Net)
-                .after(WorldStage::Net),
+            stamp_arrivals.in_set(crate::game_loop::NetStep::Handlers),
         )
         // Finished body composites land before the frame's bodies ask for their atlas.
         .add_systems(
@@ -776,14 +773,15 @@ impl Plugin for EntitiesPlugin {
                 .before(EntityVisualsSet),
         )
         // After the net stage, whose Commands create the entity (the poll's create packet); until
-        // then its readers take the constructor default.
+        // then its readers take the constructor default. The scale is set in the create's and the
+        // field handlers' calls (`0x73fce9`, `0x73e56e`), so it is the handlers' data, ahead of the
+        // passes that raise.
         // Before attach scales a new visual by it; the collision stamp reads its native leg.
         .add_systems(
             Update,
             (stamp_model_scales, stamp_collision_heights)
                 .chain()
-                .in_set(crate::game_loop::GameLoop::Net)
-                .after(WorldStage::Net),
+                .in_set(crate::game_loop::NetStep::Handlers),
         )
         // Reads the `Equipment` this frame's resolve wrote: an instrument with no 12340
         // counterpart, beside the objects' display (`0x4d4b30`) it reports on.

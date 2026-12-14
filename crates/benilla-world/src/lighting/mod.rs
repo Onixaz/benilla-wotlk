@@ -238,8 +238,8 @@ impl Plugin for LightingPlugin {
                     // night (`0x7816f0` at `0x783394`) runs ahead of its weather (`0x78d170` at
                     // `0x7833f5`).
                     .before(crate::weather::WeatherTick)
-                    // This frame's game clock, published in the wire-drain stage (`WorldTime`): the
-                    // stage order puts the resolve after it.
+                    // This frame's game clock, published in the network poll (`WorldTime`): the
+                    // loop puts the resolve after it.
                     // The last render's viewer liquid (`0x780620`, read at `0x7f17ce` and `0x7f3245`).
                     .before(crate::liquid::SubmersionVerdict),
             );

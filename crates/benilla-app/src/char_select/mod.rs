@@ -72,10 +72,12 @@ impl Plugin for CharSelectPlugin {
             )
             .add_systems(
                 Update,
-                // A dev smoke with no 12340 counterpart, with the session's edges in the poll.
+                // A dev smoke with no 12340 counterpart, with the session's edges in the poll; it
+                // reads the residency and the mover the game's destroy released (`0x406510`).
                 debug_logout_smoke
                     .in_set(crate::game_loop::NetStep::Handlers)
-                    .after(RealmEntrySet),
+                    .after(RealmEntrySet)
+                    .after(benilla_world::schedule::WorldWork::Net),
             )
             .add_systems(
                 Update,
@@ -312,7 +314,7 @@ fn back_on_logout(
 /// enter the world again and close the window. The second entry streams a map
 /// `terrain_stream::release_world` tore down. It ends by a window close, not an `AppExit`, since
 /// only the close reaches the shutdown tail that saves variables and addon files.
-fn debug_logout_smoke(
+pub(crate) fn debug_logout_smoke(
     state: Res<State<ClientState>>,
     player: Res<crate::player::Player>,
     commands: Res<crate::net::NetCommands>,

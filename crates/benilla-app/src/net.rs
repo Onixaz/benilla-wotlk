@@ -73,10 +73,11 @@ impl Plugin for NetPlugin {
         if !self.connect {
             app.insert_resource(NetOffline);
         }
-        // In the net stage: the lighting resolve runs after it and reads this frame's clock.
+        // The clock the packets set (`SMSG_LOGIN_SETTIMESPEED` in its handler), handed to the day
+        // and night the paint's world update reads (`0x4f8410` at `0x4fa820`).
         app.add_systems(
             Update,
-            publish_world_time.in_set(benilla_world::schedule::WorldStage::Net),
+            publish_world_time.in_set(crate::game_loop::NetStep::Handlers),
         );
         world::register(app);
         session::register(app);
@@ -177,7 +178,11 @@ impl Plugin for NetPlugin {
                     .after(crate::transport::ground_deck_riders)
                     .before(WorldStage::Input),
             )
-            .add_systems(Update, population_pulse.in_set(WorldStage::Net))
+            // An instrument with no 12340 counterpart: the count the frame's packets left.
+            .add_systems(
+                Update,
+                population_pulse.in_set(crate::game_loop::NetStep::Handlers),
+            )
             .add_systems(
                 Startup,
                 motion::load_chase_rates.after(benilla_assets::AssetSet::Open),

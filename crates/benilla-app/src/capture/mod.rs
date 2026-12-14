@@ -404,13 +404,22 @@ pub(crate) struct CapturePlugin;
 /// The capture's per-frame systems, each in its loop slot; the slot census reads them through
 /// this, with no scenario armed.
 pub(crate) fn capture_systems(app: &mut App) {
-    // The `waterfx` dummy, a stand-in for the server's unit: spawned and moved in the network
-    // poll (`0x47dc20` at `0x47f149`), with the units' motion, ahead of the foam that reads it.
+    // The capture's stand-ins for the server write what the poll's packets would (`0x47dc20` at
+    // `0x47f149`), ahead of the stream's passes and the handlers that read them: the realm list,
+    // the character screens, then the world's subject and the `waterfx` dummy, a session's order;
+    // one scenario arms per run.
     app.add_systems(
         Update,
-        (waterfx::spawn, waterfx::drive)
+        (
+            realm_list::seed_realm_list,
+            glue_create::seed_char_create,
+            subject::seed_subject,
+            waterfx::spawn,
+            waterfx::drive,
+        )
             .chain()
-            .in_set(crate::game_loop::GameLoop::Net),
+            .in_set(crate::game_loop::NetStep::Packets)
+            .before(WorldStage::Net),
     );
     // The `fxview` driver creates the subject's display-cache entry, so it runs before the
     // frame's display build.
@@ -426,16 +435,6 @@ pub(crate) fn capture_systems(app: &mut App) {
         .add_systems(
             Update,
             probes::run_probe_chunks.in_set(crate::game_loop::Probe::Act),
-        )
-        // The capture's stand-ins for the server write what the poll's packets would.
-        .add_systems(
-            Update,
-            (
-                subject::seed_subject,
-                realm_list::seed_realm_list,
-                glue_create::seed_char_create,
-            )
-                .in_set(crate::game_loop::GameLoop::Net),
         );
 }
 
