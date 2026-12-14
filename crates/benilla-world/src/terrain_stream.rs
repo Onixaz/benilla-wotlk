@@ -431,7 +431,8 @@ impl Plugin for TerrainPlugin {
             .init_resource::<facets::FacetFeed>()
             // In `WorldStage::Stream`, between the teleport snap (Input) and the loading cover
             // (Present), so a swap never renders uncovered. `finish_colliders` heads the chain so
-            // the collider queue read downstream is this frame's.
+            // the collider queue read downstream is this frame's; the facet map follows the tiles
+            // the stream left, in the area of interest (`0x780860` at `0x783209`).
             .add_systems(
                 Update,
                 (

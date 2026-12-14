@@ -46,8 +46,9 @@ impl Plugin for FacetObjectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FacetObjects>().add_systems(
             Update,
+            // In the area of interest (`0x780860` at `0x783209`), ahead of the facet map's feed.
             publish_facet_objects
-                .in_set(crate::game_loop::WorldStep::Stream)
+                .in_set(crate::game_loop::StreamStep::Interest)
                 .before(benilla_world::schedule::WorldStage::Stream),
         );
     }

@@ -1039,6 +1039,72 @@ fn the_world_update_runs_in_its_call_order() {
     );
 }
 
+/// Whether the system named `path` in `label`'s unbuilt graph sits under `set`, through any chain
+/// of sets.
+fn sits_in(app: &mut App, label: impl ScheduleLabel, path: &str, set: InternedSystemSet) -> bool {
+    app.world_mut()
+        .schedule_scope(label.intern(), |_, schedule| {
+            let graph = schedule.graph();
+            let target = NodeId::Set(graph.system_sets.get_key(set)?);
+            let (key, ..) = graph
+                .systems
+                .iter()
+                .find(|(_, system, _)| system.name().to_string() == path)?;
+            let hierarchy = graph.hierarchy().graph();
+            let (mut stack, mut seen) = (vec![NodeId::System(key)], BTreeSet::new());
+            while let Some(n) = stack.pop() {
+                if n == target {
+                    return Some(true);
+                }
+                if seen.insert(n) {
+                    stack.extend(hierarchy.neighbors_directed(n, Direction::Incoming));
+                }
+            }
+            Some(false)
+        })
+        .unwrap_or_else(|| panic!("{path} and its set are in the schedule"))
+}
+
+/// The facet map follows the terrain the stream left, in the area of interest (`0x780860` at
+/// `0x783209`): the objects it links published first, the map fed after the tiles, both after
+/// the frame time (`0x7831bc`) and before the viewer's locate (`0x795d40` at `0x783381`).
+#[test]
+fn the_facet_map_follows_the_streamed_terrain_in_the_area_of_interest() {
+    let objects = "benilla_app::facet_objects::publish_facet_objects";
+    let feed = "benilla_world::terrain_stream::facets::feed_facet_map";
+    let mut app = census_client();
+    let f = frame(&mut census_client(), Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    for path in [objects, feed] {
+        assert!(
+            sits_in(&mut app, Update, path, StreamStep::Interest.intern()),
+            "{path} runs in the area of interest"
+        );
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let order = [
+        "benilla_app::ui_script::record_frame_time",
+        objects,
+        "benilla_world::terrain_stream::stream_terrain",
+        feed,
+        "benilla_world::wmo_portal::compute_wmo_pvs",
+    ];
+    let spots: Vec<usize> = order.iter().map(|p| at(p)).collect();
+    assert!(
+        spots.windows(2).all(|w| w[0] < w[1]),
+        "the facet map's order: {:?}",
+        order.iter().zip(&spots).collect::<Vec<_>>()
+    );
+}
+
 /// A part the objects' display attaches takes its interior light in the same frame: 12340's day
 /// and night (`0x7816f0` at `0x783394`) runs inside the world's update (`0x7831a0` at `0x4faadf`),
 /// after every object's display (`0x4d4b30` at `0x4faa74`), so the light the render draws a new
