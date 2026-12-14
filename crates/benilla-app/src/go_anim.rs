@@ -187,25 +187,6 @@ fn collider_is_solid(wire_state: Option<u32>) -> bool {
     wire_state.unwrap_or(GO_STATE_ACTIVE) == GO_STATE_READY
 }
 
-/// A cast at a GameObject (`SMSG_SPELL_GO` with `TARGET_FLAG_GAMEOBJECT`), bridged from the net
-/// layer; [`on_spell_go_lock`] reads the packet itself, so nothing reads this.
-#[derive(Message, Clone, Copy)]
-#[allow(dead_code)] // the spell go's handler still writes it
-pub(crate) struct GoLidOpen {
-    pub(crate) go_guid: u64,
-    pub(crate) spell_id: u32,
-}
-
-/// `SMSG_GAMEOBJECT_CUSTOM_ANIM`, bridged from the net layer; [`on_custom_anim`] reads the packet.
-/// The fishing bobber's bite sends `anim_id` 0 beside the forced state flip and the server's
-/// `SMSG_PLAY_OBJECT_SOUND`.
-#[derive(Message, Clone, Copy)]
-#[allow(dead_code)] // the object layer's handler still writes it
-pub(crate) struct GoCustomAnim {
-    pub(crate) go_guid: u64,
-    pub(crate) anim_id: u32,
-}
-
 /// What a `GAMEOBJECT_STATE` plays: a held rest pose, or a one-shot motion onto the new pose.
 #[derive(Clone, Copy, Debug)]
 enum Play {
@@ -526,13 +507,6 @@ pub(crate) fn ready_looted_go(world: &mut World, guid: u64) {
     if set {
         arm_go_sequences(world);
     }
-}
-
-/// `SMSG_GAMEOBJECT_RESET_STATE`, bridged from the net layer; [`on_reset_state`] reads the packet.
-#[derive(Message, Clone, Copy)]
-#[allow(dead_code)] // the object layer's handler still writes it
-pub(crate) struct GoResetState {
-    pub(crate) go_guid: u64,
 }
 
 /// The reset-state opcode (`0x7fd900` -> `0x70f810` at `0x7fd934`): the shown state takes the
@@ -1036,33 +1010,28 @@ fn register_handlers(app: &mut App) {
 pub(crate) fn plugin(app: &mut App) {
     use crate::game_loop::WorldStep;
     register_handlers(app);
-    app.add_message::<GoLidOpen>()
-        .add_message::<GoCustomAnim>()
-        .add_message::<GoResetState>()
-        .add_message::<GoStateDispatch>()
-        .add_systems(
-            Update,
+    app.add_message::<GoStateDispatch>().add_systems(
+        Update,
+        (
+            // A door's solid bit, set on the state change's path (`0x70d8d0` -> `0x70d510` at
+            // `0x70d8da`), ahead of the movement idle that reads the door set; and the
+            // despawn pin's release, which reads what the packets armed.
+            (drive_go_collision, release_despawn_pin).in_set(crate::game_loop::NetStep::Handlers),
+            // The model-loaded leg, where the model attaches in the objects' display.
+            // The model-loaded leg's state set (`0x714015`) sets a door's solid bit
+            // (`0x70d8ec`) ahead of the deferred one-shot (`0x71407a`).
             (
-                // A door's solid bit, set on the state change's path (`0x70d8d0` -> `0x70d510` at
-                // `0x70d8da`), ahead of the movement idle that reads the door set; and the
-                // despawn pin's release, which reads what the packets armed.
-                (drive_go_collision, release_despawn_pin)
-                    .in_set(crate::game_loop::NetStep::Handlers),
-                // The model-loaded leg, where the model attaches in the objects' display.
-                // The model-loaded leg's state set (`0x714015`) sets a door's solid bit
-                // (`0x70d8ec`) ahead of the deferred one-shot (`0x71407a`).
-                (
-                    seed_go_state,
-                    arm_spawn_anim,
-                    arm_loaded_collision,
-                    arm_loaded_go,
-                )
-                    .chain()
-                    .after(crate::entities::EntityVisualsSet)
-                    .in_set(GoLoadedSet)
-                    .in_set(WorldStep::Objects),
-            ),
-        );
+                seed_go_state,
+                arm_spawn_anim,
+                arm_loaded_collision,
+                arm_loaded_go,
+            )
+                .chain()
+                .after(crate::entities::EntityVisualsSet)
+                .in_set(GoLoadedSet)
+                .in_set(WorldStep::Objects),
+        ),
+    );
     // The completion and its re-arm, after the clocks' advance set the finished flags.
     app.add_systems(
         PostUpdate,

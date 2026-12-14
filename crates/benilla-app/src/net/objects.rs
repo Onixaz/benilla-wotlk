@@ -31,20 +31,6 @@ use super::{
 };
 use benilla_protocol::{CreateSpline, MoverState, TransportPose};
 
-/// `SMSG_GAMEOBJECT_CUSTOM_ANIM`, bridged to [`crate::go_anim`], which rejects `anim_id >= 4` and
-/// maps the rest to AnimationData 153..156; the fishing bobber's splash is `anim_id` 0.
-fn gameobject_custom_anim(
-    guid: u64,
-    anim_id: u32,
-    plays: &mut MessageWriter<crate::go_anim::GoCustomAnim>,
-) {
-    debug!("net: gameobject {guid:#x} custom anim {anim_id}");
-    plays.write(crate::go_anim::GoCustomAnim {
-        go_guid: guid,
-        anim_id,
-    });
-}
-
 /// `SMSG_GAMEOBJECT_DESPAWN_ANIM`: AnimationData 157 on the one-shot channel. vmangos sends
 /// `SMSG_DESTROY_OBJECT` in the same tick, so the mark is a component queued now, ahead of the
 /// closure [`object_destroyed`] queues, not a message.
@@ -77,9 +63,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ObjectsNear, on_objects_near)
         .net_handler(K::MonsterMove, on_monster_move)
         .net_handler(K::GameObjectInfo, on_gameobject_info)
-        .net_handler(K::GameObjectCustomAnim, on_gameobject_anim)
-        .net_handler(K::GameObjectDespawnAnim, on_gameobject_anim)
-        .net_handler(K::GameObjectResetState, on_gameobject_anim)
+        .net_handler(K::GameObjectDespawnAnim, on_gameobject_despawn_anim)
         .net_handler(K::SplineMoveMode, on_spline_move_mode)
         .net_handler(K::ForceSpeedChange, on_speed)
         .net_handler(K::SpeedChanged, on_speed)
@@ -128,8 +112,6 @@ pub(crate) struct Scene<'w, 's> {
     signals: NonSendMut<'w, crate::ui_script::live::UniqueSignals>,
     /// The current target, whose aura state the usable update watches (`0x716810`).
     selection: Option<Res<'w, crate::target::Selection>>,
-    go_custom_anims: MessageWriter<'w, crate::go_anim::GoCustomAnim>,
-    go_resets: MessageWriter<'w, crate::go_anim::GoResetState>,
     names: Res<'w, NameCache>,
     /// The pet list whose head the pet number's handler compares (`0x72d041`).
     pets: Option<Res<'w, crate::ui_pet::PetList>>,
@@ -1452,20 +1434,9 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
     }
 }
 
-fn on_gameobject_anim(In(ev): In<SessionEvent>, mut sc: Scene) {
-    match ev {
-        SessionEvent::GameObjectCustomAnim { guid, anim_id } => {
-            gameobject_custom_anim(guid, anim_id, &mut sc.go_custom_anims)
-        }
-        SessionEvent::GameObjectDespawnAnim { guid } => {
-            gameobject_despawn_anim(guid, &mut sc.commands, &sc.index)
-        }
-        SessionEvent::GameObjectResetState { guid } => {
-            debug!("net: gameobject {guid:#x} reset state");
-            sc.go_resets
-                .write(crate::go_anim::GoResetState { go_guid: guid });
-        }
-        _ => {}
+fn on_gameobject_despawn_anim(In(ev): In<SessionEvent>, mut sc: Scene) {
+    if let SessionEvent::GameObjectDespawnAnim { guid } = ev {
+        gameobject_despawn_anim(guid, &mut sc.commands, &sc.index);
     }
 }
 
