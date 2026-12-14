@@ -627,6 +627,23 @@ mod tests {
         );
     }
 
+    /// `QuitGame` (`0x4dc050`) posts the close (`0x4033c0`), which the frame honors at its tail
+    /// (`0x47f189`): the frame that takes the ask ends the run, with no grace.
+    #[test]
+    fn a_quit_ask_ends_the_run_at_the_frame_that_takes_it() {
+        let (mut app, _requests) = policy_app();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<ClientState>()
+            .add_message::<GlueLogin>()
+            .add_systems(Update, (answer_glue, drive_quit).chain());
+        let mut cursor = bevy::ecs::message::MessageCursor::<AppExit>::default();
+        app.update();
+        assert!(!exited(&mut app, &mut cursor));
+        app.world_mut().write_message(GlueLogin::Quit);
+        app.update();
+        assert!(exited(&mut app, &mut cursor), "the quit's frame exits");
+    }
+
     fn exited(app: &mut App, cursor: &mut bevy::ecs::message::MessageCursor<AppExit>) -> bool {
         let msgs = app.world().resource::<Messages<AppExit>>();
         cursor.read(msgs).next().is_some()
