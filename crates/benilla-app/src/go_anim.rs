@@ -434,8 +434,9 @@ fn open_lock_state(
 }
 
 /// Caller 4, `SMSG_GAMEOBJECT_CUSTOM_ANIM` (`0x70be90`): the one-shot on the separate channel,
-/// played inside the handler (`0x70bed9`); the handler rejects `anim_id >= 4`, and ownership is
-/// judged in [`drive_go_anim`].
+/// played inside the handler (`0x70bed9` -> `0x70bde0`), or deferred to the model's load when it
+/// is not in (`0x70bdf6`); the handler rejects `anim_id >= 4`, and ownership is judged in
+/// [`drive_go_anim`].
 fn on_custom_anim(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     let benilla_protocol::SessionEvent::GameObjectCustomAnim { guid, anim_id } = ev else {
         return;
@@ -443,10 +444,7 @@ fn on_custom_anim(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World)
     let Some(id) = custom_anim_id(anim_id) else {
         return;
     };
-    set_go(world, guid, |_, anim| {
-        anim.one_shot = Some(id);
-        true
-    });
+    play_one_shot(world, guid, id);
 }
 
 /// The wire Custom index to its `AnimationData` id (`153 + n`); the reference handler rejects
@@ -557,17 +555,18 @@ type LoadedGoAnim = (
     Entity,
     &'static mut GoAnim,
     Has<crate::net::FreshSpawn>,
-    Has<DeferredDespawnAnim>,
+    Option<&'static DeferredOneShot>,
 );
 
 /// The model-loaded leg's deferred one-shot (`[GO+0x208]`, played at `0x71407a`): Spawn for a
-/// create of update type 3 (`0x70c370`, pending at `0x70c388`), or Despawn for a despawn
-/// announced before the model was in (`0x70bf30`), which writes the same slot later.
+/// create of update type 3 (`0x70c370`, pending at `0x70c388`), or the custom anim or Despawn a
+/// packet announced before the model was in (`0x70bdf6`, `0x70bf30`), which write the same slot
+/// after the create, so the last packet's wins.
 fn arm_spawn_anim(mut commands: Commands, mut gos: Query<LoadedGoAnim, Added<GoAnim>>) {
-    for (e, mut go, fresh, despawn) in &mut gos {
-        if despawn {
-            go.one_shot = Some(ANIM_DESPAWN);
-            commands.entity(e).remove::<DeferredDespawnAnim>();
+    for (e, mut go, fresh, deferred) in &mut gos {
+        if let Some(&DeferredOneShot(id)) = deferred {
+            go.one_shot = Some(id);
+            commands.entity(e).remove::<DeferredOneShot>();
         } else if fresh {
             debug!("go anim: {e} created by update type 3 queues Spawn ({ANIM_SPAWN})");
             go.one_shot = Some(ANIM_SPAWN);
@@ -585,10 +584,11 @@ fn arm_spawn_anim(mut commands: Commands, mut gos: Query<LoadedGoAnim, Added<GoA
 #[derive(Component)]
 pub(crate) struct DespawnAnimAnnounced;
 
-/// A despawn announced before the object's model was in (`[GO+0x208]` = 6, `0x70bf30`), played by
-/// the model-loaded leg.
+/// A one-shot a packet announced before the object's model was in, the `AnimationData` id of the
+/// slot's code (`[GO+0x208]`: Custom0..3 at `0x70bdf6`, Despawn at `0x70bf30`), played by the
+/// model-loaded leg; a later packet's write replaces it.
 #[derive(Component)]
-pub(crate) struct DeferredDespawnAnim;
+pub(crate) struct DeferredOneShot(u16);
 
 /// The reference's pending-destroy mark (`[GO+0xe4]` bit `0x10`), set when a destroy reaches a
 /// pinned object. Arming a non-resting substate pins (refcount `[obj+0xe8]`), slot 14 unpins at the
@@ -613,6 +613,12 @@ fn on_despawn_anim(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World
 
 /// [`on_despawn_anim`]'s body.
 fn despawn_anim(world: &mut World, guid: u64) {
+    play_one_shot(world, guid, ANIM_DESPAWN);
+}
+
+/// A GameObject's one-shot by guid (`0x70bde0`, `0x70bef0`): a loaded model plays it in the call
+/// (`0x70be15`, `0x70bf51`); else it waits in the one slot for the load (`0x70bdf6`, `0x70bf30`).
+fn play_one_shot(world: &mut World, guid: u64, id: u16) {
     if !benilla_protocol::guid::is_gameobject(guid) {
         return;
     }
@@ -621,11 +627,11 @@ fn despawn_anim(world: &mut World, guid: u64) {
     };
     if world.get::<GoAnim>(e).is_some() {
         set_go(world, guid, |_, anim| {
-            anim.one_shot = Some(ANIM_DESPAWN);
+            anim.one_shot = Some(id);
             true
         });
     } else if let Ok(mut entity) = world.get_entity_mut(e) {
-        entity.insert(DeferredDespawnAnim);
+        entity.insert(DeferredOneShot(id));
     }
 }
 
@@ -1783,6 +1789,51 @@ mod tests {
             .entity(lid)
             .get::<crate::net::FreshSpawn>()
             .is_none());
+    }
+
+    /// A one-shot announced before the model is in waits in the one slot (`[GO+0x208]`) the
+    /// create's Spawn pended in (`0x70c388`): a custom anim (`0x70bdf6`) and a despawn
+    /// (`0x70bf30`) each overwrite it, and the load plays the last write (`0x71407a`).
+    #[test]
+    fn a_one_shot_before_the_model_is_in_plays_the_last_write_at_the_load() {
+        const GO: u64 = 0xF110_0000_0000_0002;
+        let run = |packets: &[benilla_protocol::SessionEvent]| -> Option<u16> {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .init_resource::<GuidIndex>()
+                .add_systems(Update, arm_spawn_anim);
+            let e = app
+                .world_mut()
+                .spawn((
+                    ObjectStore(benilla_protocol::ObjectFields::default()),
+                    crate::net::FreshSpawn,
+                ))
+                .id();
+            app.world_mut().resource_mut::<GuidIndex>().0.insert(GO, e);
+            for ev in packets {
+                let ev = ev.clone();
+                match ev {
+                    benilla_protocol::SessionEvent::GameObjectCustomAnim { .. } => {
+                        app.world_mut().run_system_cached_with(on_custom_anim, ev)
+                    }
+                    _ => app.world_mut().run_system_cached_with(on_despawn_anim, ev),
+                }
+                .unwrap();
+            }
+            // The model's load.
+            app.world_mut().entity_mut(e).insert(GoAnim::default());
+            app.update();
+            assert!(app.world().get::<DeferredOneShot>(e).is_none());
+            app.world().get::<GoAnim>(e).unwrap().one_shot
+        };
+        let custom =
+            |anim_id| benilla_protocol::SessionEvent::GameObjectCustomAnim { guid: GO, anim_id };
+        let despawn = benilla_protocol::SessionEvent::GameObjectDespawnAnim { guid: GO };
+        assert_eq!(run(&[]), Some(ANIM_SPAWN), "the create's Spawn alone");
+        assert_eq!(run(&[custom(2)]), Some(155), "Custom2 over the Spawn");
+        assert_eq!(run(&[despawn.clone(), custom(1)]), Some(154));
+        assert_eq!(run(&[custom(1), despawn]), Some(ANIM_DESPAWN));
+        assert_eq!(run(&[custom(4)]), Some(ANIM_SPAWN), "past 3 is rejected");
     }
 
     /// UBRS's Rookery Eggs: vmangos sends `SMSG_GAMEOBJECT_DESPAWN_ANIM` then `SMSG_DESTROY_OBJECT`
