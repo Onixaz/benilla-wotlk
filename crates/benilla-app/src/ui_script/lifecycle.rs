@@ -873,8 +873,6 @@ pub(crate) fn shutdown_ui_state(script: &mut UiScript, identity: Option<&(String
 /// Ours is a fresh boot VM, or the stock glue's ([`install_glue_side_vm`]).
 pub(crate) fn end_ui_session(world: &mut World) {
     close_ui_session(world, ShutdownRoot::GameDestroy);
-    // The flush's uploads go out in the shutdown (`0x6b9b90`), ahead of the slots' close.
-    crate::account_data::send_outbox(world);
     crate::account_data::release_character(world);
     // The reference's exit to the glue: `"charselect"` after a logout, `"login"` after a
     // disconnect; the state this exit enters says which.
