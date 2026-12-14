@@ -193,36 +193,85 @@ fn border_px(viewport: Vec2, basis: f32) -> f32 {
     gx_px(width_gx * BORDER_FRAC, basis).max(1.0)
 }
 
-/// This frame's bubble-spawn requests, pushed as the chat line routes.
-#[derive(Resource, Default)]
-pub(crate) struct BubbleQueue(Vec<(u64, ChatEventKind, String)>);
-
-impl BubbleQueue {
-    /// Queue a routed line; kind, CVar and sender filter here, unit, plate and range in the driver.
-    pub(crate) fn push(
-        &mut self,
-        cfg: &BubbleConfig,
-        sender_guid: u64,
-        kind: ChatEventKind,
-        text: &str,
-    ) {
-        if sender_guid == 0 || !bubble_cvar(kind, cfg).unwrap_or(false) {
-            if benilla_assets::trace::enabled_for("bub") {
-                let why = match (sender_guid, bubble_cvar(kind, cfg)) {
-                    (0, _) => "senderless".to_string(),
-                    (_, None) => format!("{kind:?}-never-bubbles"),
-                    (_, Some(false)) => format!("{kind:?}-cvar-off"),
-                    _ => unreachable!("the guard above admits nothing else"),
-                };
-                benilla_assets::trace::line(
-                    "bub",
-                    &format!("refuse guid={sender_guid:#x} push:{why}"),
-                );
-            }
-            return;
+/// The bubble spawn (`0x720010`), inside the chat line's handling at the poll (`0x50a970`): the
+/// kind and its CVar, the sender, the words, a live unit, no plate on it (`[unit+0xc38]`, tested at
+/// `0x720019`), the local player within 25 yd; a fresh bubble replaces the old one, never queues.
+/// The plate test reads the plates as the last render's walk left them, so a line on the frame a
+/// plate releases (`0x72b38c`, later in the render) gets none.
+pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventKind, raw: &str) {
+    let refuse = |why: &str| {
+        if benilla_assets::trace::enabled_for("bub") {
+            benilla_assets::trace::line("bub", &format!("refuse guid={sender_guid:#x} {why}"));
         }
-        self.0.push((sender_guid, kind, text.to_string()));
+    };
+    let Some(cfg) = world.get_resource::<BubbleConfig>() else {
+        return;
+    };
+    match (sender_guid, bubble_cvar(kind, cfg)) {
+        (0, _) => return refuse("push:senderless"),
+        (_, None) => return refuse(&format!("push:{kind:?}-never-bubbles")),
+        (_, Some(false)) => return refuse(&format!("push:{kind:?}-cvar-off")),
+        _ => {}
     }
+    // The language pass, then the link strip (`0x56c801`).
+    let text = sanitize(&benilla_ui::language::process(raw));
+    let words = word_count(&text);
+    if words == 0 {
+        return refuse("empty-text"); // no words, no lifetime, no bubble
+    }
+    let mut units = world.query_filtered::<(Entity, &Guid, &Transform), (
+        With<NetEntity>,
+        crate::portrait::NotBooth,
+    )>();
+    let Some((entity, tf)) = units
+        .iter(world)
+        .find(|(_, g, _)| g.0 == sender_guid)
+        .map(|(e, _, tf)| (e, *tf))
+    else {
+        return refuse("sender-not-a-live-unit");
+    };
+    // An active V-plate blocks the bubble: a plated hostile's yell shows none.
+    if world
+        .get_resource::<VPlates>()
+        .is_some_and(|v| v.0.contains(&entity))
+    {
+        return refuse("v-plate-on-speaker");
+    }
+    let mut me = world.query_filtered::<&Transform, (With<Embodied>, crate::portrait::NotBooth)>();
+    let Ok(self_tf) = me.single(world).copied() else {
+        return refuse("no-local-player");
+    };
+    let d2 = (tf.translation - self_tf.translation).length_squared();
+    if d2 > MAX_DIST_SQ {
+        return refuse(&format!("out-of-range dist={:.1}yd", d2.sqrt()));
+    }
+    let is_self = world
+        .get_resource::<SelfGuid>()
+        .is_some_and(|s| s.0 == Some(sender_guid));
+    let c = default_color(kind);
+    // The one-time height query (scaled by `[unit+0x90]`). A model with no bounds reads 0 and the
+    // bubble sits 0.7 above the feet, as in the reference.
+    let lift = world.get::<StandBoxHeight>(entity).map_or(0.0, |h| h.0) * tf.scale.y;
+    let now = world.get_resource::<Time>().map_or(0.0, Time::elapsed_secs);
+    let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() else {
+        return;
+    };
+    // Replace, never queue: the fresh bubble fades in from 0.
+    bubbles.0.insert(
+        sender_guid,
+        Bubble {
+            text,
+            color: [
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+            ],
+            born: now,
+            duration: duration_secs(words, is_self),
+            lift,
+            alpha: 0.0,
+        },
+    );
 }
 
 /// One live bubble: the bubble frame and the unit's handle to it (`+0xc3c`, set at `0x7200fb`).
@@ -287,22 +336,19 @@ fn load_bubble_art(
     });
 }
 
-/// Every frame: drain the queue through the spawn gate, ramp each bubble's fade against its
-/// lifetime and the 25 yd re-test, publish [`BubblesActive`], and draw.
+/// Every frame: ramp each bubble's fade against its lifetime and the 25 yd re-test, publish
+/// [`BubblesActive`], and draw.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn drive_bubbles(
-    mut queue: ResMut<BubbleQueue>,
     mut bubbles: ResMut<Bubbles>,
     mut active: ResMut<BubblesActive>,
     vplates: Res<VPlates>,
-    self_guid: Res<SelfGuid>,
     units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
     self_q: Query<&Transform, (With<Embodied>, crate::portrait::NotBooth)>,
     camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
     art: Option<Res<BubbleArt>>,
-    heights: Query<&StandBoxHeight>,
     time: Res<Time>,
     // The device scale, for the seat's pixel snap.
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -313,62 +359,12 @@ fn drive_bubbles(
     let self_tf = self_q.single().ok();
     // The typed sender lookup, a linear scan of the small streamed set.
     let find = |guid: u64| units.iter().find(|(_, g, _)| g.0 == guid);
-
-    // ── The spawn/replace gate ───────────────────────────────────────────────── Every refusal is
-    // traced under the `bub` tag.
+    // Every draw refusal is traced under the `bub` tag.
     let refuse = |why: &str, guid: u64| {
         if benilla_assets::trace::enabled_for("bub") {
             benilla_assets::trace::line("bub", &format!("refuse guid={guid:#x} {why}"));
         }
     };
-    for (guid, kind, raw) in queue.0.drain(..) {
-        // The language pass, then the link strip (`0x56c801`).
-        let text = sanitize(&benilla_ui::language::process(&raw));
-        let words = word_count(&text);
-        if words == 0 {
-            refuse("empty-text", guid);
-            continue; // no words, no lifetime, no bubble
-        }
-        let Some((entity, _, tf)) = find(guid) else {
-            refuse("sender-not-a-live-unit", guid);
-            continue;
-        };
-        // An active V-plate blocks the bubble: a plated hostile's yell shows none.
-        if vplates.0.contains(&entity) {
-            refuse("v-plate-on-speaker", guid);
-            continue;
-        }
-        let Some(self_tf) = self_tf else {
-            refuse("no-local-player", guid);
-            continue;
-        };
-        let d2 = (tf.translation - self_tf.translation).length_squared();
-        if d2 > MAX_DIST_SQ {
-            refuse(&format!("out-of-range dist={:.1}yd", d2.sqrt()), guid);
-            continue;
-        }
-        let is_self = self_guid.0 == Some(guid);
-        let c = default_color(kind);
-        // The one-time height query (scaled by `[unit+0x90]`). A model with no bounds reads 0 and
-        // the bubble sits 0.7 above the feet, as in the reference.
-        let lift = heights.get(entity).map_or(0.0, |h| h.0) * tf.scale.y;
-        // Replace, never queue: the fresh bubble fades in from 0.
-        bubbles.0.insert(
-            guid,
-            Bubble {
-                text,
-                color: [
-                    f32::from(c[0]) / 255.0,
-                    f32::from(c[1]) / 255.0,
-                    f32::from(c[2]) / 255.0,
-                ],
-                born: now,
-                duration: duration_secs(words, is_self),
-                lift,
-                alpha: 0.0,
-            },
-        );
-    }
     if bubbles.0.is_empty() {
         return;
     }
@@ -692,8 +688,7 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut bubbles: ResMut<Bub
 impl Plugin for ChatBubblePlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(on_cvar);
-        app.init_resource::<BubbleQueue>()
-            .init_resource::<BubbleConfig>()
+        app.init_resource::<BubbleConfig>()
             .init_resource::<Bubbles>()
             .init_resource::<BubblesActive>()
             .add_systems(Startup, load_bubble_art.after(AssetSet::Open))
@@ -920,7 +915,7 @@ mod tests {
     fn bubble_app() -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<BubbleQueue>()
+            .init_resource::<BubbleConfig>()
             .init_resource::<Bubbles>()
             .init_resource::<BubblesActive>()
             .init_resource::<VPlates>()
@@ -944,13 +939,7 @@ mod tests {
     }
 
     fn say(app: &mut App, guid: u64) {
-        let cfg = BubbleConfig::default();
-        app.world_mut().resource_mut::<BubbleQueue>().push(
-            &cfg,
-            guid,
-            ChatEventKind::Say,
-            "hello there",
-        );
+        spawn_bubble(app.world_mut(), guid, ChatEventKind::Say, "hello there");
         app.update();
     }
 
@@ -978,6 +967,21 @@ mod tests {
         assert!(
             !app.world().resource::<Bubbles>().0.contains_key(&7),
             "a plated speaker gets no bubble"
+        );
+    }
+
+    /// A line handled while the speaker's plate is up gets no bubble even when the plate releases
+    /// later in that frame (`0x720019` reads `[unit+0xc38]` at the line; the release is `0x72b38c`).
+    #[test]
+    fn a_line_under_a_plate_that_releases_that_frame_gets_no_bubble() {
+        let (mut app, speaker) = bubble_app();
+        app.world_mut().resource_mut::<VPlates>().0.insert(speaker);
+        spawn_bubble(app.world_mut(), 7, ChatEventKind::Say, "hello there");
+        app.world_mut().resource_mut::<VPlates>().0.remove(&speaker);
+        app.update();
+        assert!(
+            !app.world().resource::<Bubbles>().0.contains_key(&7),
+            "the plate test runs at the line, not at the draw"
         );
     }
 
