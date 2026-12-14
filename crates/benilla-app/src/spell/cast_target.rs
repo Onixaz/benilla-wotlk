@@ -17,6 +17,7 @@
 //! `0x80` instead raises the local no-target/invalid-target refusal; STRING bit 13 remains
 //! unmodeled and refuses locally with "Invalid target".
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::SpellDisplay;
 use benilla_ui::script::CastAt;
 use bevy::ecs::system::SystemParam;
@@ -181,9 +182,9 @@ pub(crate) struct CastContext<'a> {
     /// The main hand's item guid off the player descriptor (`PLAYER_FIELD_INV_SLOT_HEAD + 2*15`);
     /// the send path checks that it names a streamed item.
     pub(crate) main_hand_item: Option<u64>,
-    /// The caster's movement flags (the client's `[unit+0x9e8]`), read by the requirement
+    /// The caster's movement flags (the client's `[unit+0x7cc]`), read by the requirement
     /// validator's moving gate.
-    pub(crate) self_move_flags: u32,
+    pub(crate) self_move_flags: MoveFlags,
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of
     /// refusing.
     pub(crate) auto_dismount: bool,
@@ -332,12 +333,17 @@ impl CastTargeting<'_, '_> {
                 .next()
                 .and_then(|s| s.0.player_inv_slot(EQUIPMENT_SLOT_MAINHAND))
                 .filter(|&g| g != 0),
-            self_move_flags: self.player.as_deref().map_or(0, |p| p.move_flags()),
+            self_move_flags: self
+                .player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
             auto_dismount: {
                 let cvars = self.auto_dismount.as_deref().copied().unwrap_or_default();
                 super::validator::can_auto_dismount(
                     self_store.map_or(0, |s| s.0.unit_flags()),
-                    self.player.as_deref().map_or(0, |p| p.move_flags()),
+                    self.player
+                        .as_deref()
+                        .map_or(MoveFlags::empty(), |p| p.move_flags()),
                     cvars.ground,
                     cvars.flying,
                 )
@@ -425,7 +431,7 @@ impl CastTargeting<'_, '_> {
         ctx.main_hand_item = None;
         ctx.self_move_flags = entity
             .and_then(|e| self.range_units.move_flags(e))
-            .unwrap_or(0);
+            .unwrap_or(MoveFlags::empty());
         // The auto checks answer for the active player alone (`0x71b090`, `0x71b0c0`, `0x71b130`).
         ctx.auto_dismount = false;
         ctx.auto_stand = false;
@@ -544,7 +550,9 @@ impl AutoChecks<'_> {
     pub(crate) fn unshift(&self, own: &ObjectStore, form_flags: u32) -> bool {
         super::validator::can_auto_unshift(
             own.0.unit_flags(),
-            self.player.as_deref().map_or(0, |p| p.move_flags()),
+            self.player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
             self.posture.as_deref().copied().unwrap_or_default().unshift,
             self.dismount.as_deref().copied().unwrap_or_default().flying,
             form_flags,

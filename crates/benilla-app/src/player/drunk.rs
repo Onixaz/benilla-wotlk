@@ -18,8 +18,6 @@ const PULSE_F3: f32 = f32::from_bits(0x3e47_ae14); // 0.195
 const PULSE_MEAN: f32 = f32::from_bits(0x3eaa_aa9f);
 /// π/240: the amplitude per unit of fraction.
 const PULSE_AMP: f32 = f32::from_bits(0x3c56_7750);
-/// 4.0: the wobble's swim-pitch multiplier.
-pub(super) const SWIM_PITCH_WOBBLE_SCALE: f32 = 4.0;
 
 /// The drunk fraction, `min(byte, 100) × 0.01`.
 pub(super) fn fraction(byte: u8) -> f32 {

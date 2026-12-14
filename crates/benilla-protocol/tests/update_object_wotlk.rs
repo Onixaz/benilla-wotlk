@@ -4,6 +4,7 @@
 //! 1.12.1 path gives, with nothing left unread.
 
 use benilla_protocol::events::{decode, EntityKind, SessionEvent};
+use benilla_protocol::messages::move_flags as mf;
 use benilla_protocol::messages::{self, opcode, ServerPacket};
 use benilla_protocol::wire::write_packed_guid;
 
@@ -167,7 +168,7 @@ fn a_3_3_5a_world_entry_update_decodes_into_the_shared_events() {
         (speeds.walk, speeds.run, speeds.turn_rate),
         (2.5, 7.0, 3.141594)
     );
-    assert_eq!(mover.unwrap().flags, 0);
+    assert_eq!(mover.unwrap().flags, mf::NONE);
     assert_eq!(fields.unit_health(), Some(60));
     assert_eq!(fields.unit_max_health(), Some(60));
     assert_eq!(fields.unit_level(), Some(1));
@@ -193,8 +194,11 @@ fn a_3_3_5a_world_entry_update_decodes_into_the_shared_events() {
     assert_eq!(*kind, EntityKind::Unit);
     assert_eq!(*display_id, Some(1_234));
     assert_eq!(*position, [10.0, 20.0, 30.0]);
-    // 1.12.1's bits: forward, jumping 0x2000, on transport 0x0200_0000.
-    assert_eq!(mover.unwrap().flags, 0x1 | 0x2000 | 0x0200_0000);
+    // The wire's word as is: forward, falling, on transport.
+    assert_eq!(
+        mover.unwrap().flags,
+        mf::FORWARD | mf::FALLING | mf::ON_TRANSPORT
+    );
     let transport = transport.unwrap();
     assert_eq!(transport.guid, MO_TRANSPORT);
     assert_eq!(
@@ -267,7 +271,7 @@ fn the_compressed_3_3_5a_update_decodes_the_same() {
 }
 
 #[test]
-fn a_3_3_5a_move_relay_carries_its_pitch_and_1_12_1_flags() {
+fn a_3_3_5a_move_relay_carries_its_pitch_and_flags() {
     // `WriteMovementInfo`: packed guid, then a swimming forward mover with its pitch.
     let mut b = Body::default();
     b.guid(PLAYER);
@@ -288,7 +292,7 @@ fn a_3_3_5a_move_relay_carries_its_pitch_and_1_12_1_flags() {
         panic!("not a relay")
     };
     assert_eq!(guid, PLAYER);
-    assert_eq!(flags, 0x20_0000 | 0x1);
+    assert_eq!(flags, mf::SWIMMING | mf::FORWARD);
     assert_eq!([position.x, position.y, position.z], [1.0, 2.0, -3.0]);
     assert_eq!(pitch, -0.3);
     assert!(transport.is_none() && jump.is_none());
@@ -346,8 +350,8 @@ fn an_observed_knockback_launches_from_its_trailing_quad() {
         (j.cos_angle, j.sin_angle, j.xy_speed, j.zspeed),
         (0.0, -1.0, 12.0, -9.0)
     );
-    assert_eq!(flags & 0x2000, 0x2000, "falling");
-    assert_eq!(flags & 0x20_0000, 0, "the launch ends the swim");
+    assert!(flags.contains(mf::FALLING), "falling");
+    assert!(!flags.contains(mf::SWIMMING), "the launch ends the swim");
     assert_eq!(fall_time, 0, "the fall restarts");
 }
 

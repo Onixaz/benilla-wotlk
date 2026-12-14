@@ -788,6 +788,7 @@ mod ui_error_tests {
 #[cfg(test)]
 mod attack_actor_tests {
     use super::*;
+    use crate::creature_anim::move_flags::MoveFlags;
     use crate::spell::cast_target::AutoDismount;
     use benilla_protocol::ObjectFields;
 
@@ -806,13 +807,18 @@ mod attack_actor_tests {
     }
 
     fn refusal(store: Option<&ObjectStore>, self_guid: Option<u64>) -> Option<&'static str> {
-        refusal_at(store, self_guid, 0, AutoDismount::default())
+        refusal_at(
+            store,
+            self_guid,
+            MoveFlags::empty(),
+            AutoDismount::default(),
+        )
     }
 
     fn refusal_at(
         store: Option<&ObjectStore>,
         self_guid: Option<u64>,
-        move_flags: u32,
+        move_flags: MoveFlags,
         auto_dismount: AutoDismount,
     ) -> Option<&'static str> {
         let mut lines: Vec<&'static str> = Vec::new();

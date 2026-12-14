@@ -3,6 +3,7 @@
 //! descriptor each frame; `PLAYER_ALIVE` fires on release and on a pre-release res,
 //! `PLAYER_UNGHOST` on ghost to alive.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -295,9 +296,9 @@ const PLAYER_FLAGS_OUT_OF_BOUNDS: u32 = 0x4000;
 const AURA_PREVENT_RESURRECTION: u32 = 314;
 
 /// `IsFalling`'s test (`0x61245b`): falling and not rooted.
-fn is_falling(move_flags: u32) -> bool {
+fn is_falling(move_flags: MoveFlags) -> bool {
     use crate::creature_anim::move_flags::{FALLING, ROOT};
-    move_flags & FALLING != 0 && move_flags & ROOT == 0
+    move_flags.intersects(FALLING) && !move_flags.intersects(ROOT)
 }
 
 /// Whether a live effect of the unit's auras is [`AURA_PREVENT_RESURRECTION`]: each aura's effect
@@ -472,16 +473,21 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
         // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
         cx.ui.world(crate::ui_session::clear_held_interact_target);
     }
-    // Then the swing-sent target clears (`0x729241`).
+    // Then the swing-sent target and our swing-sent and stop flags clear (`0x729241`-`0x729253`).
     cx.ui.world(|world| {
+        if let Some(mut swing) = world.get_resource_mut::<crate::creature_anim::SwingFlags>() {
+            *swing = crate::creature_anim::SwingFlags::default();
+        }
         let mine = world
             .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
             .iter(world)
             .next();
         if let Some(e) = mine {
-            world
-                .entity_mut(e)
-                .remove::<crate::creature_anim::AttackSent>();
+            // The one guid holds both writers: the server's attack start and our swing sent.
+            world.entity_mut(e).remove::<(
+                crate::creature_anim::Engaged,
+                crate::creature_anim::AttackSent,
+            )>();
         }
     });
     // The death anim (`0x72929d`), skipped seated without its flag (`0x729299` -> `0x7292a2`).

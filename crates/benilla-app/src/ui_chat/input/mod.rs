@@ -4,6 +4,7 @@
 //! asleep gate, the stow, the posture, then `CMSG_TEXT_EMOTE`. Own sends are never echoed locally;
 //! the server echoes them.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use crate::ui_chat::ChatSink as _;
 use bevy::prelude::*;
 
@@ -659,8 +660,10 @@ fn chat_arm(
         ParsedChat::TextEmote { text_id, .. } => {
             let (stand_state, flags) = self_player
                 .single()
-                .map_or((0, 0), |(_, m, _)| (m.stand_state, m.flags));
-            let swimming = flags & move_flags::SWIMMING != 0;
+                .map_or((0, MoveFlags::empty()), |(_, m, _)| {
+                    (m.stand_state, m.flags)
+                });
+            let swimming = flags.intersects(move_flags::SWIMMING);
             let flying_spline = self_spline.single().is_ok_and(|s| !s.grounded);
             let emote_id = emotes.as_deref().and_then(|e| e.text_emote(text_id));
             let posture = emote_id.and_then(|id| emotes.as_deref()?.posture_state(id));
@@ -1298,7 +1301,7 @@ pub(super) fn emote_send_eligible(
     emote_flags: u32,
     stand_state: u8,
     swimming: bool,
-    move_flags: u32,
+    move_flags: MoveFlags,
     flying_spline: bool,
 ) -> EmoteGate {
     // `0x0400`: unconditional suppress.
@@ -1315,7 +1318,7 @@ pub(super) fn emote_send_eligible(
     }
     // `0x8000` on a flying spline (`0x4f5462`) or with the flying bit (`0x4f547d`).
     if emote_flags & 0x8000 != 0
-        && (flying_spline || move_flags & crate::creature_anim::move_flags::FLYING != 0)
+        && (flying_spline || move_flags.intersects(crate::creature_anim::move_flags::FLYING))
     {
         return EmoteGate::Suppressed;
     }
@@ -1326,7 +1329,9 @@ pub(super) fn emote_send_eligible(
     // `0x4000` "requires standing still", against the live movement word's `0x20ff` (direction,
     // turn and pitch bits and FALLING), which is [`crate::creature_anim::move_flags::INTEGRATED`].
     // It only reports; `DoEmote` decides.
-    if emote_flags & 0x4000 != 0 && move_flags & crate::creature_anim::move_flags::INTEGRATED != 0 {
+    if emote_flags & 0x4000 != 0
+        && move_flags.intersects(crate::creature_anim::move_flags::INTEGRATED)
+    {
         return EmoteGate::Moving;
     }
     EmoteGate::Send
@@ -1344,7 +1349,7 @@ pub(super) fn emote_gate(
     unit_flags: u32,
     stand_state: u8,
     swimming: bool,
-    move_flags: u32,
+    move_flags: MoveFlags,
     flying_spline: bool,
 ) -> EmoteGate {
     match row_flags {

@@ -1189,6 +1189,7 @@ mod tests {
             interior: true,
             show_skybox: false,
             liquid_queried: false,
+            flags: 0,
             bbox_min: [-10.0, -10.0, 0.0],
             bbox_max: [10.0, 10.0, 4.0],
         };

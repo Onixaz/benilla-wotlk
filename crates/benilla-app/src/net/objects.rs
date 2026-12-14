@@ -2,6 +2,7 @@
 //! speeds and modes, GameObject templates and anims, and items. Each packet is one handler over
 //! [`Scene`] whose commands apply before the next packet's, so a create's store and speeds are
 //! live components by the time the next packet reads them.
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::{
     guid, EntityKind, MonsterMoveFacing, MoveSpeeds, ObjectFields, SpeedKind, SplineMode,
@@ -16,6 +17,8 @@ use crate::names::NameCache;
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::vis_chain::VisChainOnly;
 
+use super::motion::body as unit_body;
+use super::motion::UnitBody;
 use super::motion::{
     create_spline, gameobject_rotation, monster_move_spline, pose_transform, resolve_facing,
     trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineStopped, ROOT_APPLY_WIPE,
@@ -104,16 +107,27 @@ pub(crate) struct Scene<'w, 's> {
     /// The seated passengers, whose vehicle holds its mount through a dismount (`0x74046f`).
     seated: Query<'w, 's, &'static crate::vehicle::Passenger>,
     speeds: Query<'w, 's, &'static mut UnitSpeeds>,
+    /// The server-moved units' movement blocks and paths.
+    bodies: Query<'w, 's, &'static mut UnitBody>,
+    /// The world the bodies' hover query sweeps.
+    facets: benilla_world::terrain_stream::WorldFacets<'w>,
     field_changes: MessageWriter<'w, FieldChanged>,
     speed_changes: MessageWriter<'w, SpeedChangeMessage>,
     self_moves: MessageWriter<'w, super::SelfMoveMessage>,
+    /// A monster move on the unit we drive, which the mover builds on its own block.
+    driven_moves: MessageWriter<'w, super::DrivenMove>,
+    /// The path our own create carries, for the mover's block.
+    driven_moves_created: MessageWriter<'w, super::DrivenCreate>,
+    /// The unit we drive.
+    embodied: Query<'w, 's, (), With<super::Embodied>>,
+    /// The transports whose decks a body may ride in their frame.
+    decks: Query<'w, 's, (), With<crate::transport::Transport>>,
     self_creates: MessageWriter<'w, super::SelfCreateMover>,
     control: ResMut<'w, super::ControlFlag>,
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
     signals: NonSendMut<'w, crate::ui_script::live::UniqueSignals>,
     /// The current target, whose aura state the usable update watches (`0x716810`).
     selection: Option<Res<'w, crate::target::Selection>>,
-    hard_landings: MessageWriter<'w, crate::creature_anim::HardLanding>,
     go_custom_anims: MessageWriter<'w, crate::go_anim::GoCustomAnim>,
     go_resets: MessageWriter<'w, crate::go_anim::GoResetState>,
     names: Res<'w, NameCache>,
@@ -259,8 +273,14 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if let Some(m) = mover.filter(|_| sc.self_guid.0 == Some(guid)) {
             sc.self_creates.write(super::SelfCreateMover {
                 flags: m.flags,
+                transport,
+                flags2: m.flags2,
                 pitch: m.pitch,
             });
+            // The path our own create carries goes onto the mover's block (`0x6f1240`).
+            if let Some(s) = spline.clone() {
+                sc.driven_moves_created.write(super::DrivenCreate(s));
+            }
         }
         // A parked object revives with its fields replaced and, a unit, its movement and attack
         // target re-applied (`0x4d645d` → `0x73c260`); nothing else re-inits.
@@ -284,6 +304,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                         transport,
                         spline,
                         Some(init_tier),
+                        sc.self_guid.0 == Some(guid),
+                        unit_body::now_ms(&sc.real),
                         &mut sc.commands,
                         &mut sc.transforms,
                     );
@@ -317,6 +339,18 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 fields.unit_summon().unwrap_or(0)
             }
         };
+        let body = created_body(
+            kind,
+            sc.self_guid.0 == Some(guid),
+            transport,
+            position,
+            orientation,
+            mover,
+            speeds,
+            spline.as_ref(),
+            Some(init_tier),
+            unit_body::now_ms(&sc.real),
+        );
         object_create(
             guid,
             kind,
@@ -329,6 +363,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             transport_progress,
             transport,
             spline,
+            body,
             fields,
             &mut sc.commands,
             &mut sc.index,
@@ -499,7 +534,8 @@ fn mover_placement(orientation: f32, mover: Option<MoverState>) -> Quat {
 /// A later tier write does not touch the bit (`0x7167c0` only stores the tier).
 fn seed_unit_word(e: Entity, mover: MoverState, init_tier: Option<u8>, commands: &mut Commands) {
     use crate::creature_anim::move_flags::{merge_server_authored, HOVER};
-    let mut word = crate::net::motion::standing_bits(merge_server_authored(0, mover.flags));
+    let mut word =
+        crate::net::motion::standing_bits(merge_server_authored(MoveFlags::empty(), mover.flags));
     match init_tier {
         Some(2) => word |= HOVER,
         Some(_) => word &= !HOVER,
@@ -521,13 +557,29 @@ fn apply_mover(
     transport: Option<TransportPose>,
     spline: Option<CreateSpline>,
     init_tier: Option<u8>,
+    own: bool,
+    now: u32,
     commands: &mut Commands,
     transforms: &mut Query<&mut Transform>,
 ) {
     commands
         .entity(e)
-        .remove::<(RemoteMotion, super::motion::FlightRest)>()
+        .remove::<(RemoteMotion, super::motion::RemoteBody, UnitBody)>()
         .insert(UnitSpeeds(speeds));
+    if let Some(b) = created_body(
+        kind,
+        own,
+        transport,
+        position,
+        orientation,
+        Some(mover),
+        Some(speeds),
+        spline.as_ref(),
+        init_tier,
+        now,
+    ) {
+        commands.entity(e).insert(b);
+    }
     seed_unit_word(e, mover, init_tier, commands);
     match unit_rider(kind, transport) {
         Some(r) => {
@@ -555,6 +607,45 @@ fn apply_mover(
         position,
         mover_placement(orientation, Some(mover)),
     );
+}
+
+/// The movement body a create or movement block gives a server-moved unit (`0x6f1520`): any
+/// creature, and another player already on a path; never our own, a rider, or a block with no
+/// mover. A create's init then sets the hover from the anim tier (`0x6e9920` -> `0x987460`).
+#[allow(clippy::too_many_arguments)]
+fn created_body(
+    kind: EntityKind,
+    own: bool,
+    transport: Option<TransportPose>,
+    position: [f32; 3],
+    orientation: f32,
+    mover: Option<MoverState>,
+    speeds: Option<MoveSpeeds>,
+    spline: Option<&CreateSpline>,
+    init_tier: Option<u8>,
+    now: u32,
+) -> Option<UnitBody> {
+    let takes = match kind {
+        EntityKind::Unit => true,
+        EntityKind::Player => spline.is_some(),
+        _ => false,
+    };
+    if !takes || own || transport.is_some() {
+        return None;
+    }
+    let (m, s) = (mover?, speeds?);
+    let mut body = UnitBody::created(
+        position,
+        orientation,
+        m.flags.bits(),
+        m.flags2,
+        m.pitch,
+        &s,
+        spline,
+        now,
+    );
+    unit_body::init_hover(&mut body, init_tier);
+    Some(body)
 }
 
 /// A unit's rider pose on its transport, `compose_riders`' input.
@@ -836,6 +927,8 @@ fn on_object_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             spline,
             // Only a create block runs the unit's init (`0x4d63b0` -> `0x73fcc0`).
             None,
+            false,
+            unit_body::now_ms(&sc.real),
             &mut sc.commands,
             &mut sc.transforms,
         );
@@ -869,6 +962,8 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         fall_time,
         jump,
         transport,
+        flags2,
+        spline_elevation,
     } = ev
     {
         let now_ms = sc.real.elapsed_secs_f64() * 1000.0;
@@ -898,6 +993,8 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 jump,
                 transport,
                 verb,
+                flags2,
+                spline_elevation,
             },
             now_ms,
             &mut sc.commands,
@@ -905,7 +1002,6 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &sc.self_guid,
             &mut sc.remote,
             &mut sc.transforms,
-            &mut sc.hard_landings,
             &mut sc.self_moves,
         );
     }
@@ -1057,31 +1153,51 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         stop,
         duration_ms,
         flying,
-        run_mode,
+        run_mode: _,
         arc,
         facing_fixed,
         falling,
         animation,
         cycle,
+        spline_flags,
+        waypoints,
     } = ev
     {
+        let entity = sc.index.0.get(&guid).copied();
+        // The unit we drive builds the path on its own block, on the ground or on a deck; a seat's
+        // path on a vehicle stays the rider's.
+        let deck = |t: u64| sc.index.0.get(&t).is_some_and(|&te| sc.decks.contains(te));
+        let driven = entity
+            .filter(|&e| {
+                drives(
+                    sc.embodied.contains(e),
+                    sc.self_guid.0 == Some(guid),
+                    sc.embodied.is_empty(),
+                )
+            })
+            .filter(|_| transport.is_none_or(deck));
+        // The movement layer moves any unit by its path but ours, and a deck path stays the
+        // rider's.
+        let bodied = entity.filter(|&e| {
+            transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
+        });
         // A rooted unit takes no path and keeps its relay state.
         let rooted = root_refuses_path(
             modes_of(guid, &sc.index, &sc.modes).rooted(),
             falling,
             arc.is_some(),
         );
-        if let Some(&e) = sc.index.0.get(&guid).filter(|_| !rooted) {
+        if let Some(e) = entity.filter(|_| !rooted && bodied.is_none()) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
         // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
-        // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`).
-        if let Some(&e) = sc.index.0.get(&guid) {
+        // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`), which a body's path starts.
+        if let Some(e) = entity {
             let mut ec = sc.commands.entity(e);
             ec.remove::<crate::creature_anim::PendingSplineTier>();
             // Parabolic (`0x800`) takes precedence over animation (`0x200000`) in `0x73c8e0`.
             let starts = !rooted && !stop && duration_ms != 0 && path.len() >= 2 && arc.is_none();
-            if let Some(a) = animation.filter(|_| starts) {
+            if let Some(a) = animation.filter(|_| starts && bodied.is_none()) {
                 ec.insert(crate::creature_anim::PendingSplineTier::new(
                     a.tier,
                     a.effect_start_ms,
@@ -1089,6 +1205,80 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 ));
             }
         }
+        if let Some(e) = driven {
+            driven_move(
+                &mut sc,
+                e,
+                transport,
+                start,
+                spline_id,
+                path,
+                facing,
+                stop,
+                duration_ms,
+                flying,
+                arc,
+                facing_fixed,
+                falling,
+                cycle,
+                spline_flags,
+                waypoints,
+            );
+            return;
+        }
+        // Where the unit was drawn before the move, for the trace and a falling path's start.
+        let drawn_at = entity
+            .and_then(|e| sc.transforms.get(e).ok())
+            .map(|t| bevy_to_wow(t.translation));
+        let took = bodied.map(|e| {
+            let now = unit_body::now_ms(&sc.real);
+            let mut seeded = None;
+            let body = match sc.bodies.get_mut(e) {
+                Ok(b) => b.into_inner(),
+                Err(_) => seeded.insert(seed_body(
+                    e,
+                    drawn_at,
+                    &sc.remote,
+                    &sc.speeds,
+                    &sc.transforms,
+                )),
+            };
+            let index = &sc.index;
+            let transforms = &sc.transforms;
+            let target = |g: u64| {
+                index
+                    .0
+                    .get(&g)
+                    .and_then(|&te| transforms.get(te).ok())
+                    .map(|t| {
+                        let [x, y, z] = bevy_to_wow(t.translation);
+                        benilla_movement::math::Vec3::new(x, y, z)
+                    })
+            };
+            unit_body::monster_move(
+                body,
+                start,
+                spline_id,
+                stop,
+                spline_flags,
+                duration_ms,
+                &waypoints,
+                facing,
+                arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
+                animation.map(|a| (a.tier, a.effect_start_ms)),
+                now,
+                target,
+                &mut sc.facets.source(),
+            );
+            let live = body
+                .path
+                .as_ref()
+                .is_some_and(benilla_movement::spline::Path::live);
+            if let Some(b) = seeded {
+                sc.commands.entity(e).insert(b);
+            }
+            live
+        });
         monster_move(
             guid,
             transport,
@@ -1100,18 +1290,133 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             stop,
             duration_ms,
             flying,
-            run_mode,
             arc,
             facing_fixed,
             falling,
             cycle,
             rooted,
+            took,
+            drawn_at,
             &mut sc.commands,
             &sc.index,
             &mut sc.transforms,
             &mut sc.riders,
         );
     }
+}
+
+/// Whether a path names the unit we drive: the embodied one, or our own before anything is
+/// embodied, since our create's init makes us the mover ahead of the next packet (`0x717c50`) and
+/// the server resumes a taxi in the packet after it.
+fn drives(embodied: bool, ours: bool, none_embodied: bool) -> bool {
+    embodied || (ours && none_embodied)
+}
+
+/// A monster move on the unit we drive: the mover builds it on its own block ([`DrivenMove`]);
+/// the walk beside it only tells the animation, and the un-nock tail runs as on every path.
+#[allow(clippy::too_many_arguments)]
+fn driven_move(
+    sc: &mut Scene,
+    e: Entity,
+    transport: Option<u64>,
+    start: [f32; 3],
+    spline_id: u32,
+    path: Vec<[f32; 3]>,
+    facing: MonsterMoveFacing,
+    stop: bool,
+    duration_ms: u32,
+    flying: bool,
+    arc: Option<benilla_protocol::SplineArc>,
+    facing_fixed: bool,
+    falling: bool,
+    cycle: Option<benilla_protocol::SplineCycle>,
+    spline_flags: u32,
+    waypoints: Vec<[f32; 3]>,
+) {
+    let target = match facing {
+        MonsterMoveFacing::Target(g) => sc
+            .index
+            .0
+            .get(&g)
+            .and_then(|&te| sc.transforms.get(te).ok())
+            .map(|t| bevy_to_wow(t.translation)),
+        _ => None,
+    };
+    let walk = monster_move_spline(
+        path,
+        spline_id,
+        stop,
+        duration_ms,
+        flying,
+        None,
+        arc,
+        facing_fixed,
+        falling.then_some(start[2]),
+        facing,
+        cycle,
+    );
+    let mut ec = sc.commands.entity(e);
+    ec.remove::<(
+        crate::creature_anim::NockLatch,
+        crate::creature_anim::RangedHold,
+        SplineStopped,
+    )>();
+    match walk {
+        Some(s) => {
+            ec.insert(s);
+        }
+        None => {
+            ec.remove::<Spline>();
+        }
+    }
+    sc.driven_moves.write(super::DrivenMove {
+        transport,
+        start,
+        spline_id,
+        stop,
+        flags: spline_flags,
+        duration_ms,
+        waypoints,
+        facing,
+        target,
+        arc: arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
+    });
+}
+
+/// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and
+/// speeds.
+fn seed_body(
+    e: Entity,
+    at: Option<[f32; 3]>,
+    remote: &Query<&mut RemoteMotion>,
+    speeds: &Query<&mut UnitSpeeds>,
+    transforms: &Query<&mut Transform>,
+) -> UnitBody {
+    let rm = remote.get(e).ok();
+    let position = rm.map(|r| r.wow_pos).or(at).unwrap_or_default();
+    let facing = rm.map_or_else(
+        || {
+            transforms
+                .get(e)
+                .map_or(0.0, |t| super::motion::yaw_of(t.rotation))
+        },
+        |r| r.orientation,
+    );
+    let flags = rm.map_or(0, |r| r.flags.bits());
+    let mut body = UnitBody::created(
+        position,
+        facing,
+        flags,
+        0,
+        rm.map_or(0.0, |r| r.pitch),
+        &speeds.get(e).map(|s| s.0).unwrap_or_default(),
+        None,
+        0,
+    );
+    // Only a create lists a still unit for its fall.
+    body.listed = false;
+    body.block.flags &= !benilla_movement::flags::FALLING;
+    body
 }
 
 /// Whether a root refuses a path: the path wrapper lets a fall or a jump arc through one
@@ -1169,10 +1474,14 @@ fn on_flight_spline_sync(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
     mut splines: Query<&mut super::motion::Spline>,
+    mut bodies: Query<&mut UnitBody>,
 ) {
     let SessionEvent::FlightSplineSync { guid, progress } = ev else {
         return;
     };
+    if let Some(mut body) = index.0.get(&guid).and_then(|&e| bodies.get_mut(e).ok()) {
+        unit_body::sync_next_lap(&mut body, progress);
+    }
     if let Some(mut spline) = index.0.get(&guid).and_then(|&e| splines.get_mut(e).ok()) {
         spline.sync_next_lap(progress, std::time::Instant::now());
     }
@@ -1190,6 +1499,15 @@ fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.modes,
             &mut sc.remote,
         );
+        // The same verb on a server-moved unit's movement block (`0x740ba0`).
+        if let Some(mut body) = sc
+            .index
+            .0
+            .get(&guid)
+            .and_then(|&e| sc.bodies.get_mut(e).ok())
+        {
+            unit_body::spline_mode(&mut body, mode, apply, &mut sc.facets.source());
+        }
     }
 }
 
@@ -1236,6 +1554,7 @@ fn object_create(
     transport_progress: Option<u32>,
     transport: Option<TransportPose>,
     spline: Option<CreateSpline>,
+    body: Option<UnitBody>,
     fields: ObjectFields,
     commands: &mut Commands,
     index: &mut GuidIndex,
@@ -1276,7 +1595,7 @@ fn object_create(
             parent: fields.gameobject_parent_rotation(),
         });
     // A GameObject is placed by its quaternion. A mover's create block also seeds its flags (merge
-    // mask `0x75a07dff`) and pitch before the model is built, so a swimmer that streams in
+    // mask `0x77e03dff`) and pitch before the model is built, so a swimmer that streams in
     // nose-down is drawn nose-down from the first frame.
     let placement = match kind {
         EntityKind::GameObject => gameobject_rotation(go_quat, orientation),
@@ -1364,8 +1683,15 @@ fn object_create(
     if let Some(d) = deck {
         entity.insert(d);
     }
+    // The create position, where the facet query places a static GameObject (`0x70cbe0`).
+    if kind == EntityKind::GameObject {
+        entity.insert(crate::facet_objects::WirePosition::next(position));
+    }
     if let Some(s) = walk {
         entity.insert(s);
+    }
+    if let Some(b) = body {
+        entity.insert(b);
     }
     // The seed is not merged: the reference does not notify on create.
     entity.insert(ObjectStore(fields));
@@ -1411,9 +1737,9 @@ fn item_create(
     None
 }
 
-/// A relayed `MSG_MOVE_*`. The reference schedules a remote's apply: the mover's replay chain gives
-/// the packet a fire-time, a due move applies now and a later one queues for `drain_pending_moves`,
-/// with dead-reckoning in between. `WOW_REMOTE_SNAP=1` applies at arrival.
+/// A relayed `MSG_MOVE_*`. The mover's replay chain gives the packet a fire-time and the move
+/// waits in the unit's queue for the movement update, which takes it at that time
+/// (`move_remote_units`); the unit's first move places it at once.
 fn unit_move(
     guid: u64,
     mv: crate::net::motion::RelayMove,
@@ -1423,10 +1749,9 @@ fn unit_move(
     self_guid: &SelfGuid,
     remote_motion: &mut Query<&mut RemoteMotion>,
     transforms: &mut Query<&mut Transform>,
-    landings: &mut MessageWriter<crate::creature_anim::HardLanding>,
     self_moves: &mut MessageWriter<crate::net::SelfMoveMessage>,
 ) {
-    use crate::net::motion::{apply_move, arrival_snap, trace_relay, PendingMove, RelayOutcome};
+    use crate::net::motion::{apply_move, trace_relay, PendingMove, RelayOutcome, RemoteBody};
     // Our own guid: the server writing our pose (`SetAsServerSide`, `ctime = 0`), which the
     // reference applies with no mover gate; it goes to `player::wire_in`.
     if self_guid.0 == Some(guid) {
@@ -1442,6 +1767,7 @@ fn unit_move(
             position: mv.position,
             orientation: mv.orientation,
             flags: mv.flags,
+            flags2: mv.flags2,
             pitch: mv.pitch,
             fall_time: mv.fall_time,
             jump: mv.jump,
@@ -1461,63 +1787,54 @@ fn unit_move(
         );
         return;
     };
+    // A relayed status drops the unit's spline only without spline-enabled (`0x6eda60`).
+    if !mv
+        .flags
+        .intersects(crate::creature_anim::move_flags::SPLINE_ENABLED)
     {
-        // The server's pose supersedes a stale spline.
         commands.entity(e).remove::<Spline>();
-        if let Ok(mut rm) = remote_motion.get_mut(e) {
-            // The chain reads the state before this move applies, as the reference times the
-            // packet off the live `[esi+0x44]`/`[esi+0x140]`.
-            let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
-            let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, flags, queue_empty);
-            let at_arrival = arrival_snap() || rm.fires_at_arrival(fire_ms, now_ms);
-            trace_relay(
-                guid,
-                &mv,
-                &rm.relay,
-                now_ms,
-                rm.pending.len(),
-                if at_arrival {
-                    RelayOutcome::Now
-                } else {
-                    RelayOutcome::Queued
-                },
-            );
-            if at_arrival {
-                apply_move(e, &mv, &mut rm, now_ms, commands, landings);
-            } else {
-                // Fire-times are monotone per unit, so the queue stays ordered.
-                rm.pending.push_back(PendingMove { fire_ms, mv });
-            }
-        } else {
-            // The first move seeds the chain and applies at arrival; the insert is deferred, so
-            // the extrapolator sees it next frame.
-            let mut rm = RemoteMotion {
-                wow_pos: mv.position,
-                orientation: mv.orientation,
-                flags: 0,
-                pitch: 0.0,
-                speed: 0.0,
-                vertical_velocity: 0.0,
-                jump_xy_vel: [0.0; 2],
-                fall_start_z: None,
-                pending: std::collections::VecDeque::new(),
-                relay: Default::default(),
-                last_apply_ms: now_ms,
-                last_apply_pos: mv.position,
-            };
-            let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, 0, true);
-            debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
-            trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
-            apply_move(e, &mv, &mut rm, now_ms, commands, landings);
-            write_pose(
-                commands,
-                transforms,
-                e,
-                mv.position,
-                wire_yaw(mv.orientation),
-            );
-            commands.entity(e).insert(rm);
-        }
+    }
+    if let Ok(mut rm) = remote_motion.get_mut(e) {
+        // The chain reads the state before this move applies, as the reference times the
+        // packet off the live `[esi+0x44]`/`[esi+0x140]`.
+        let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
+        let fire_ms = rm.relay.schedule(mv.wire_ms, now_ms, flags, queue_empty);
+        trace_relay(
+            guid,
+            &mv,
+            &rm.relay,
+            now_ms,
+            rm.pending.len(),
+            RelayOutcome::Queued,
+        );
+        // Fire-times are monotone per unit, so the queue stays ordered.
+        rm.pending.push_back(PendingMove {
+            fire_ms,
+            mv,
+            armed: false,
+        });
+    } else {
+        // The first move seeds the chain and places the unit; the insert is deferred, so the
+        // update sees it next frame.
+        let mut rm = RemoteMotion::seeded(&mv, now_ms);
+        // The relay now moves the unit, not a path.
+        commands.entity(e).remove::<UnitBody>();
+        let fire_ms = rm
+            .relay
+            .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
+        debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
+        trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
+        apply_move(e, &mv, &mut rm, now_ms, commands, None);
+        write_pose(
+            commands,
+            transforms,
+            e,
+            mv.position,
+            wire_yaw(mv.orientation),
+        );
+        let mut body = RemoteBody::seeded(&mv, now_ms as u32);
+        body.wrote = Some(benilla_assets::coords::wow_to_bevy(mv.position));
+        commands.entity(e).insert((rm, body));
     }
 }
 
@@ -1589,7 +1906,12 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     }
     ent.remove::<Guid>();
     // The movement disable (`0x6ec390` at `0x735198`) deletes the spline and frees the move queue.
-    ent.remove::<(Spline, super::motion::WalkEndFacing, RemoteMotion)>();
+    ent.remove::<(
+        Spline,
+        super::motion::WalkEndFacing,
+        RemoteMotion,
+        super::motion::RemoteBody,
+    )>();
     ent.insert(DespawnFade::default());
     // The disable releases the effect list, so nothing the object wore fades out with it
     // (`0x7355a7`).
@@ -1620,12 +1942,13 @@ fn monster_move(
     stop: bool,
     duration_ms: u32,
     flying: bool,
-    run_mode: bool,
     arc: Option<benilla_protocol::SplineArc>,
     facing_fixed: bool,
     falling: bool,
     cycle: Option<benilla_protocol::SplineCycle>,
     rooted: bool,
+    body: Option<bool>,
+    drawn_at: Option<[f32; 3]>,
     commands: &mut Commands,
     index: &GuidIndex,
     transforms: &mut Query<&mut Transform>,
@@ -1635,7 +1958,7 @@ fn monster_move(
         // Where we draw the unit, in the packet's frame: a deck packet's `start` is deck-local.
         let drawn = match transport {
             Some(_) => riders.get(e).ok().map(|r| r.local_pos),
-            None => transforms.get(e).ok().map(|t| bevy_to_wow(t.translation)),
+            None => drawn_at.or_else(|| transforms.get(e).ok().map(|t| bevy_to_wow(t.translation))),
         };
         // The desync readout: the gap between where we draw the unit and where its path begins.
         trace_move_snap(
@@ -1731,6 +2054,38 @@ fn monster_move(
             crate::creature_anim::NockLatch,
             crate::creature_anim::RangedHold,
         )>();
+        // A body's path is the movement layer's; the walk beside it only tells the animation.
+        if let Some(live) = body {
+            let walk = live
+                .then(|| {
+                    monster_move_spline(
+                        path,
+                        spline_id,
+                        stop,
+                        duration_ms,
+                        flying,
+                        None,
+                        arc,
+                        facing_fixed,
+                        falling.then(|| drawn.map_or(start[2], |p| p[2])),
+                        facing,
+                        cycle,
+                    )
+                })
+                .flatten();
+            match walk {
+                Some(spline) => {
+                    commands
+                        .entity(e)
+                        .remove::<(RemoteMotion, super::motion::RemoteBody, SplineStopped)>()
+                        .insert(spline);
+                }
+                None => {
+                    commands.entity(e).remove::<Spline>();
+                }
+            }
+            return;
+        }
         // A rooted unit takes no path but a fall or an arc: the only route into the spline
         // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`).
         // Only the path is refused: the un-nock tail runs on every path, and the rest for a rooted
@@ -1740,14 +2095,15 @@ fn monster_move(
         }
         // The spline supersedes the relay stream: a splined player (charge, taxi) would otherwise
         // keep stale flags that outrank the spline in the anim selector.
-        commands.entity(e).remove::<RemoteMotion>();
+        commands
+            .entity(e)
+            .remove::<(RemoteMotion, super::motion::RemoteBody)>();
         match monster_move_spline(
             path,
             spline_id,
             stop,
             duration_ms,
             flying,
-            run_mode,
             transport,
             arc,
             facing_fixed,
@@ -1779,11 +2135,6 @@ fn modes_of(guid: u64, index: &GuidIndex, modes: &Query<&mut UnitMoveModes>) -> 
         .unwrap_or_default()
 }
 
-/// `MOVEFLAG_PITCH_UP | PITCH_DOWN`, which the flight stop clears with the flight bits.
-const PITCH_BITS: u32 = 0xc0;
-/// `MOVEFLAG_SPLINE_ELEVATION`, which the flight start clears.
-const SPLINE_ELEVATION: u32 = 0x400_0000;
-
 /// `SMSG_SPLINE_MOVE_*`: a mode on a unit we do not control, with no ack. An unknown guid is
 /// dropped, as the reference's handler does; our own guid is not special-cased, as vmangos never
 /// sends it for a player's mover.
@@ -1806,14 +2157,14 @@ fn spline_move_mode(
         if let Ok(mut rm) = remote.get_mut(e) {
             use crate::creature_anim::move_flags as f;
             let granted = modes_of(guid, index, modes).0;
-            if apply && (rm.flags | granted) & f::CAN_FLY != 0 {
-                rm.flags &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | SPLINE_ELEVATION);
+            if apply && (rm.flags | granted).intersects(f::CAN_FLY) {
+                rm.flags &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | f::SPLINE_ELEVATION);
                 rm.flags |= f::FLYING;
                 rm.vertical_velocity = 0.0;
                 rm.fall_start_z = None;
             } else if !apply {
                 // The flight stop (`0x98c240`): the pitch and the flight bits go.
-                rm.flags &= !(PITCH_BITS | f::ASCENDING | f::DESCENDING | f::FLYING);
+                rm.flags &= !(f::PITCHES | f::ASCENDING | f::DESCENDING | f::FLYING);
             }
             return;
         }
@@ -1822,11 +2173,11 @@ fn spline_move_mode(
     if mode == SplineMode::Flying {
         // With no relay state the kept word is the unit's whole word.
         use crate::creature_anim::move_flags as f;
-        if apply && word.0 & f::CAN_FLY != 0 {
-            word.0 &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | SPLINE_ELEVATION);
+        if apply && word.0.intersects(f::CAN_FLY) {
+            word.0 &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | f::SPLINE_ELEVATION);
             word.0 |= f::FLYING;
         } else if !apply {
-            word.0 &= !(PITCH_BITS | f::ASCENDING | f::DESCENDING | f::FLYING);
+            word.0 &= !(f::PITCHES | f::ASCENDING | f::DESCENDING | f::FLYING);
         }
     } else {
         word.set(mode, apply);
@@ -1835,11 +2186,6 @@ fn spline_move_mode(
         *live = word;
     } else {
         commands.entity(e).insert(word);
-    }
-
-    // Clearing HOVER starts falling (`0x6e9920`), ending a flown path's rest.
-    if mode == SplineMode::Hover && !apply {
-        commands.entity(e).remove::<super::motion::FlightRest>();
     }
 
     // Gravity off stops a fall where it is (`0x6ebc20`, `0x6eba60`).
@@ -1852,7 +2198,7 @@ fn spline_move_mode(
         }
     }
 
-    // The root apply's one-shot wipe: it clears `0xffe07f00`'s complement and stops the fall, so
+    // The root apply's one-shot wipe: it clears `0xff303f00`'s complement and stops the fall, so
     // the unit fails the integration gate and a relayed player stops dead. A creature has no
     // direction bits; `monster_move` refuses its path instead.
     if mode == SplineMode::Root && apply {
@@ -2333,10 +2679,21 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
                 .and_then(|&e| sc.stores.get(e).ok())
                 .map_or(0, |s| s.0.unit_flags2()),
         );
-    let logs = sc.self_guid.0 != Some(guid) && anim;
+    let own_unit = sc.self_guid.0 == Some(guid);
+    let logs = !own_unit && anim;
     // One death run: the combat log's `UNIT_DIED`, then the interact target cleared with its guid,
     // ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
     let death = |sc: &mut Scene| {
+        // Every unit's death zeroes its attack-sent guid (`0x729241`); our own clears in the
+        // player's death ([`crate::death`]).
+        if !own_unit {
+            sc.ui.world(move |world| {
+                let e = world.resource::<super::GuidIndex>().0.get(&guid).copied();
+                if let Some(mut e) = e.and_then(|e| world.get_entity_mut(e).ok()) {
+                    e.remove::<crate::creature_anim::Engaged>();
+                }
+            });
+        }
         if logs {
             sc.ui
                 .world(move |world| crate::combat_log::unit_dead(world, guid));
@@ -4093,6 +4450,19 @@ fn speed_changed(
 mod tests {
     use super::*;
 
+    /// Our own unit is the one we drive before its body is embodied, as 12340's create init makes
+    /// it the mover at once (`0x717c50`); once a body is embodied, only that one is.
+    #[test]
+    fn our_unit_drives_before_anything_is_embodied() {
+        assert!(drives(false, true, true), "ours, nothing embodied yet");
+        assert!(
+            !drives(false, true, false),
+            "ours while another unit is the mover"
+        );
+        assert!(!drives(false, false, true), "another unit before the seat");
+        assert!(drives(true, false, false), "the embodied unit");
+    }
+
     /// The teardown is the disable: it releases the object's effect list (`0x7355a7`).
     #[test]
     fn a_teardown_releases_the_effect_list() {
@@ -4283,7 +4653,7 @@ mod tests {
             let (mut w, e) = world_with_unit(Some(falling.clone()));
             grant(&mut w, SplineMode::Flying, true);
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(rm.flags & f::FLYING, 0, "no CAN_FLY, no flight");
+            assert!(!rm.flags.intersects(f::FLYING), "no CAN_FLY, no flight");
 
             let (mut w, e) = world_with_unit(Some(RemoteMotion {
                 flags: falling.flags | f::CAN_FLY,
@@ -4297,20 +4667,23 @@ mod tests {
                 "flying, not falling"
             );
             assert_eq!(rm.vertical_velocity, 0.0);
-            w.entity_mut(e).get_mut::<RemoteMotion>().unwrap().flags |= 0x40 | f::ASCENDING;
+            w.entity_mut(e).get_mut::<RemoteMotion>().unwrap().flags |= f::PITCH_UP | f::ASCENDING;
             grant(&mut w, SplineMode::Flying, false);
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(rm.flags & (f::FLYING | f::ASCENDING | 0x40), 0);
-            assert_ne!(rm.flags & f::CAN_FLY, 0, "it may still fly");
+            assert!(!rm.flags.intersects(f::FLYING | f::ASCENDING | f::PITCH_UP));
+            assert!(rm.flags.intersects(f::CAN_FLY), "it may still fly");
 
             let (mut w, e) = world_with_unit(Some(falling));
             grant(&mut w, SplineMode::DisableGravity, true);
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(rm.flags & f::FALLING, 0, "the fall stops");
+            assert!(!rm.flags.intersects(f::FALLING), "the fall stops");
             assert_eq!(rm.vertical_velocity, 0.0);
-            assert_ne!(
-                w.entity(e).get::<UnitMoveModes>().unwrap().0 & f::LEVITATING,
-                0,
+            assert!(
+                w.entity(e)
+                    .get::<UnitMoveModes>()
+                    .unwrap()
+                    .0
+                    .intersects(f::DISABLE_GRAVITY),
                 "and the unit keeps gravity off"
             );
         }
@@ -4322,7 +4695,7 @@ mod tests {
             let (mut w, e) = world_with_unit(None);
             grant(&mut w, SplineMode::Flying, true);
             let word = w.entity(e).get::<UnitMoveModes>().unwrap().0;
-            assert_eq!(word & f::FLYING, 0, "no CAN_FLY, no flight");
+            assert!(!word.intersects(f::FLYING), "no CAN_FLY, no flight");
 
             w.entity_mut(e)
                 .insert(UnitMoveModes(f::CAN_FLY | f::FALLING));
@@ -4343,7 +4716,7 @@ mod tests {
                 ..remote_walking_forward()
             };
             let (mut w, e) = world_with_unit(Some(hovering));
-            w.entity_mut(e).insert(UnitMoveModes(f::WATER_WALKING));
+            w.entity_mut(e).insert(UnitMoveModes(f::WATERWALKING));
             w.run_system_once(
                 move |mut commands: Commands,
                       remote: Query<&mut RemoteMotion>,
@@ -4354,7 +4727,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                f::WATER_WALKING | f::FLYING | f::CAN_FLY,
+                f::WATERWALKING | f::FLYING | f::CAN_FLY,
                 "the flight outlives the path; the motion does not"
             );
 
@@ -4370,14 +4743,14 @@ mod tests {
             take(&mut w);
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                f::WATER_WALKING | f::FLYING | f::CAN_FLY,
+                f::WATERWALKING | f::FLYING | f::CAN_FLY,
                 "a unit still dead-reckoning is not re-seeded"
             );
             w.entity_mut(e).remove::<RemoteMotion>();
             take(&mut w);
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                0,
+                MoveFlags::empty(),
                 "the seeding relay's word is the whole word"
             );
         }
@@ -4414,7 +4787,7 @@ mod tests {
         fn a_gravity_off_creature_block_reaches_the_selector() {
             use crate::creature_anim::move_flags as f;
             let mover = MoverState {
-                flags: f::LEVITATING | f::CAN_FLY | f::FORWARD,
+                flags: f::DISABLE_GRAVITY | f::CAN_FLY | f::FORWARD,
                 pitch: 0.0,
                 flags2: 0,
             };
@@ -4425,8 +4798,9 @@ mod tests {
             })
             .unwrap();
             let modes = w.entity(mob).get::<UnitMoveModes>().copied();
-            let mv = crate::creature_anim::select::unify(None, None, None, false, modes.as_ref());
-            assert_eq!(mv.flags, f::LEVITATING | f::CAN_FLY);
+            let mv =
+                crate::creature_anim::select::unify(None, None, None, None, false, modes.as_ref());
+            assert_eq!(mv.flags, f::DISABLE_GRAVITY | f::CAN_FLY);
         }
 
         /// A create's anim tier decides `HOVER` (`0x73fcc0`): tier 2 sets it, any other tier
@@ -4434,7 +4808,7 @@ mod tests {
         #[test]
         fn a_creates_hover_tier_sets_the_hover_bit() {
             use crate::creature_anim::move_flags as f;
-            let word = |flags: u32, tier: Option<u8>| {
+            let word = |flags: f::MoveFlags, tier: Option<u8>| {
                 let mover = MoverState {
                     flags,
                     pitch: 0.0,
@@ -4448,20 +4822,23 @@ mod tests {
                 .unwrap();
                 w.entity(mob).get::<UnitMoveModes>().copied().unwrap()
             };
-            assert!(word(0, Some(2)).hovering(), "tier 2 hovers");
             assert!(
-                !word(f::HOVER, Some(0)).hovering(),
+                word(f::MoveFlags::empty(), Some(2)).0.intersects(f::HOVER),
+                "tier 2 hovers"
+            );
+            assert!(
+                !word(f::HOVER, Some(0)).0.intersects(f::HOVER),
                 "tier 0 clears the block's bit"
             );
             assert!(
-                !word(f::HOVER, Some(3)).hovering(),
+                !word(f::HOVER, Some(3)).0.intersects(f::HOVER),
                 "the fly tier does not hover"
             );
             assert!(
-                word(f::HOVER, None).hovering(),
+                word(f::HOVER, None).0.intersects(f::HOVER),
                 "a movement block keeps its bit"
             );
-            assert!(!word(0, None).hovering());
+            assert!(!word(f::MoveFlags::empty(), None).0.intersects(f::HOVER));
         }
 
         /// Every one of the twelve 1.12.1-shaped opcodes sets or clears one bit.
@@ -4478,7 +4855,7 @@ mod tests {
                 .expect("first grant inserts");
             assert_eq!(
                 m.0,
-                move_flags::HOVER | move_flags::WATER_WALKING,
+                move_flags::HOVER | move_flags::WATERWALKING,
                 "two grants accumulate in one word — the reference has one flags word"
             );
 
@@ -4486,18 +4863,8 @@ mod tests {
             let m = *w.entity(e).get::<UnitMoveModes>().unwrap();
             assert_eq!(
                 m.0,
-                move_flags::WATER_WALKING,
+                move_flags::WATERWALKING,
                 "UNSET_HOVER takes back hover and nothing else"
-            );
-
-            // Clearing HOVER also ends a flown path's rest (`0x6e9920`).
-            w.entity_mut(e).insert(crate::net::motion::FlightRest);
-            grant(&mut w, SplineMode::Hover, false);
-            assert!(
-                w.entity(e)
-                    .get::<crate::net::motion::FlightRest>()
-                    .is_none(),
-                "UNSET_HOVER clears FlightRest"
             );
         }
 
@@ -4510,14 +4877,14 @@ mod tests {
             grant(&mut w, SplineMode::WalkMode, true); // SMSG_SPLINE_MOVE_SET_WALK_MODE
             assert_eq!(
                 w.entity(e).get::<UnitMoveModes>().unwrap().0,
-                move_flags::WALK_MODE
+                move_flags::WALKING
             );
             grant(&mut w, SplineMode::WalkMode, false); // SMSG_SPLINE_MOVE_SET_RUN_MODE
-            assert_eq!(w.entity(e).get::<UnitMoveModes>().unwrap().0, 0);
+            assert!(w.entity(e).get::<UnitMoveModes>().unwrap().0.is_empty());
         }
 
         /// The root apply wipes the direction bits, so the unit fails the integration gate
-        /// (`test [esi+0x40], 0x20ff`) and is not stepped.
+        /// (`0xc010ff`) and is not stepped.
         #[test]
         fn a_root_wipes_the_direction_bits_the_dead_reckon_runs_on() {
             use crate::creature_anim::move_flags;
@@ -4528,7 +4895,7 @@ mod tests {
             let rm = w.entity(e).get::<RemoteMotion>().unwrap();
             assert_eq!(
                 rm.flags & move_flags::INTEGRATED,
-                0,
+                MoveFlags::empty(),
                 "nothing the integration gate tests may survive the root — this is what stops it"
             );
             assert_eq!(rm.speed, 0.0, "and it is not still travelling at run speed");
@@ -4544,7 +4911,7 @@ mod tests {
             assert!(!w.entity(e).get::<UnitMoveModes>().unwrap().rooted());
             assert_eq!(
                 w.entity(e).get::<RemoteMotion>().unwrap().flags,
-                0,
+                MoveFlags::empty(),
                 "still no direction bits — the wipe is one-shot and the unroot does not undo it"
             );
         }
@@ -4611,12 +4978,13 @@ mod tests {
                             false,
                             3000,
                             false,
-                            true,
                             None,
                             false,
                             false,
                             None,
                             rooted,
+                            None,
+                            None,
                             &mut commands,
                             &index,
                             &mut transforms,
@@ -4687,12 +5055,13 @@ mod tests {
                         false,
                         3000,
                         false,
-                        true,
                         None,
                         false,
                         false,
                         None,
                         false,
+                        None,
+                        None,
                         &mut commands,
                         &index,
                         &mut transforms,
@@ -4739,12 +5108,13 @@ mod tests {
                         false,
                         3000,
                         false,
-                        true,
                         None,
                         false,
                         false,
                         None,
                         false,
+                        None,
+                        None,
                         &mut commands,
                         &index,
                         &mut transforms,

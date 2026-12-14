@@ -6,6 +6,7 @@
 //! offset from arrival stays in `[-500, +1000]` ms. The state is five cells on the unit's movement
 //! object (`0x6eb730`): `+0xc0`, `+0xc4`, `+0xe8[32]`, `+0x128`, `+0x12c`.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::{JumpInfo, RelayVerb, TransportPose};
 
 /// One relayed move as it came off the wire, before [`RelayChain`] schedules it.
@@ -16,21 +17,17 @@ pub(crate) struct RelayMove {
     pub(crate) wire_ms: u32,
     pub(crate) position: [f32; 3],
     pub(crate) orientation: f32,
-    pub(crate) flags: u32,
+    pub(crate) flags: MoveFlags,
     pub(crate) pitch: f32,
     pub(crate) fall_time: u32,
     pub(crate) jump: Option<JumpInfo>,
     pub(crate) transport: Option<TransportPose>,
     /// What the opcode means on top of the pose.
     pub(crate) verb: RelayVerb,
-}
-
-impl RelayMove {
-    /// Whether this move arms the pre-fire facing and position blends: every relay but a teleport
-    /// (node tag `0x26`); a heartbeat blends like any other.
-    pub(crate) fn reconciles(&self) -> bool {
-        self.verb != RelayVerb::Teleport
-    }
+    /// The second flags word, raw.
+    pub(crate) flags2: u16,
+    /// The spline elevation, the status's climb start (`+0x88`).
+    pub(crate) spline_elevation: f32,
 }
 
 /// A scheduled relayed move, the reference's queued node (fire-time at `node[+8]`, pose at
@@ -40,6 +37,8 @@ pub(crate) struct PendingMove {
     /// On the real-time ms clock.
     pub(crate) fire_ms: f64,
     pub(crate) mv: RelayMove,
+    /// Its arrival was settled: it waits in the queue, the head blended toward (`0x6ec9f2`).
+    pub(crate) armed: bool,
 }
 
 /// The skew clamp (`skew + 0x1f4` saturated into `[0, 0x5dc]`).
@@ -51,7 +50,7 @@ const LATENESS_WINDOW: usize = 32;
 
 /// The mid-motion mask that blocks a re-base (`test [esi+0x44],0xc010ff` at `0x6eb7f5`): direction,
 /// turn and pitch bits, `FALLING`, and the ascend and descend bits.
-const BUSY_MASK: u32 = crate::creature_anim::move_flags::INTEGRATED;
+const BUSY_MASK: MoveFlags = crate::creature_anim::move_flags::INTEGRATED;
 
 /// A remote unit's replay chain, one per mover: two movers on different paths carry different
 /// buffers.
@@ -79,7 +78,7 @@ impl RelayChain {
         &mut self,
         wire_ms: u32,
         now_ms: f64,
-        flags: u32,
+        flags: MoveFlags,
         queue_empty: bool,
     ) -> f64 {
         // The first packet fires at arrival.
@@ -102,7 +101,7 @@ impl RelayChain {
         let window_max = self.record_lateness(arrival_delta - wire_delta);
         // Only a standing mover with nothing queued re-bases (the re-base-`d41`), never stepping
         // back past the previous fire.
-        if flags & BUSY_MASK == 0 && queue_empty {
+        if !flags.intersects(BUSY_MASK) && queue_empty {
             skew = (skew + window_max - self.base_ms).clamp(SKEW_MIN_MS, SKEW_MAX_MS);
             if now_ms + skew < self.last_fire_ms {
                 skew = self.last_fire_ms - now_ms;

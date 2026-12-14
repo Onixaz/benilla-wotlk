@@ -283,7 +283,7 @@ fn fire_shakes(
         }
         // The footstep gates in the reference's order: hover, stealth, ghost, then 50 yd from the
         // camera, outside the `showfootprints` gate.
-        if movement.is_some_and(|m| m.flags & move_flags::HOVER != 0) {
+        if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
             continue;
         }
         if let Some(store) = store {
@@ -372,7 +372,8 @@ type FollowedUnit = (
 /// live, not-done spline (`[[unit+0x118]+0xa4]`) carrying `0x200`, the shared fly-or-swim bit. A
 /// ground spline such as Charge does not suspend.
 fn suspended(mv: Option<&MovementState>, spline: Option<&Spline>) -> bool {
-    mv.is_some_and(|m| m.flags & move_flags::SWIMMING != 0) || spline.is_some_and(|s| !s.grounded)
+    mv.is_some_and(|m| m.flags.intersects(move_flags::SWIMMING))
+        || spline.is_some_and(|s| !s.grounded)
 }
 
 /// Add this frame's shake to the seated eye.
@@ -715,7 +716,6 @@ mod tests {
             grounded,
             catmull_rom: !grounded,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
-            run_mode: true,
             cycle: None,
         };
 

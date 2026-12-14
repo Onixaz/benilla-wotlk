@@ -134,7 +134,7 @@ pub(crate) struct Transport {
 /// visual lands: while a passenger's deck-local position is inside it, leaving the deck (a fall, a
 /// take-off, a swim) keeps them aboard (`0x6ec7b0` refuses the clear through `0x74b5e0`).
 /// `planes: None` is a transport whose hull is not read (an M2 car), which keeps the old rule.
-#[derive(Component)]
+#[derive(Component, Clone, Debug)]
 #[component(storage = "SparseSet")]
 pub(crate) struct TransportHull {
     planes: Option<Arc<[[f32; 4]]>>,
@@ -149,11 +149,10 @@ impl TransportHull {
         }
     }
 
-    /// Whether a deck-local point (Bevy model axes) is inside the hull: outside when any plane
+    /// Whether a deck-local point (WoW model axes) is inside the hull: outside when any plane
     /// gives `n·p + d > 0`, and a WMO with no planes holds everything, as `0x7aea10` reads.
     /// `None` when the hull is unknown.
-    pub(crate) fn contains(&self, local: Vec3) -> Option<bool> {
-        let p = benilla_assets::coords::bevy_to_wow(local);
+    pub(crate) fn contains(&self, p: [f32; 3]) -> Option<bool> {
         let planes = self.planes.as_ref()?;
         Some(
             planes
@@ -1076,8 +1075,7 @@ fn place_deck_passengers(
 /// re-derives Z from a world trace at the composed position, whose class mask has the `0x100000`
 /// bit that admits GameObject meshes, the deck among them.
 ///
-/// It runs here, not in [`crate::net::ground_clamp_creatures`] (in `WorldStage::Net`), because
-/// only after [`compose_riders`] and the deck's own collider refit are the rider's position and
+/// It runs after the riders compose, because only after [`compose_riders`] and the deck's own collider refit are the rider's position and
 /// the deck's box this frame's. The height goes to the `Transform`, not `local_pos`, which
 /// [`compose_riders`] recomposes from every frame.
 ///
@@ -1096,13 +1094,12 @@ pub(crate) fn ground_deck_riders(
         (With<TransportRider>, Without<Transport>),
     >,
 ) {
-    /// The probe's reach above and below the seat, the creature clamp's
-    /// (`GROUND_CLAMP_UP`/`_DOWN`): short of a deck one storey up.
+    /// The probe's reach above and below the seat: short of a deck one storey up.
     const UP: f32 = 2.5;
     const DOWN: f32 = 4.0;
     for (mut transform, motion, spline) in &mut riders {
         // Only a grounded deck path: a flying one (the `0x200` bit) owns its altitude, and a
-        // world-frame spline is `ground_clamp_creatures`'.
+        // world-frame path is the movement body's.
         if spline.deck.is_none() || !spline.grounded {
             continue;
         }

@@ -1,8 +1,10 @@
 //! Our own movement onto the wire: a `MSG_MOVE_*` per flag transition, the jump and the landing,
-//! a heartbeat while moving and a `SET_FACING` each frame the facing changes. The wire must mirror
+//! a heartbeat while moving and a `SET_FACING` or `SET_PITCH` once the facing or pitch has moved
+//! 0.1 rad from the last packet. The wire must mirror
 //! the avatar's actual motion: vmangos relays each packet verbatim and observers extrapolate from
 //! its flags, so a flag left set is a phantom walk on every other screen.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::{JumpInfo, TransportPose};
 use crossbeam_channel::Sender;
@@ -12,129 +14,209 @@ use crate::net::{ClientCommand, MoveKind};
 
 use super::Player;
 
-/// The `MSG_MOVE_HEARTBEAT` period (s) while moving: each send re-arms the reference's deadline
-/// to now + 500 ms (`0x6e9b70`).
-const HEARTBEAT_INTERVAL: f32 = 0.5;
-/// The flag bits we send, each with its tail where it has one (`FALLING` the jump quad, `SWIMMING`
-/// the pitch, `ON_TRANSPORT` the deck pose). `FALLING_FAR` changes no opcode; it rides the arc's
-/// packets as the reference's live flags do.
-const OUTBOUND_FLAG_MASK: u32 = move_flags::FORWARD
-    | move_flags::BACKWARD
-    | move_flags::STRAFE_LEFT
-    | move_flags::STRAFE_RIGHT
-    | move_flags::TURN_LEFT
-    | move_flags::TURN_RIGHT
-    | move_flags::WALK_MODE
-    | move_flags::FALLING
-    | move_flags::FALLING_FAR
-    | move_flags::SWIMMING
-    | move_flags::FLYING
-    | move_flags::ASCENDING
-    | move_flags::DESCENDING
-    // The granted modes echo back: the reference builds its packets from the flags word the
-    // server's merges land in. vmangos stores what we report, so a dropped `LEVITATING` returns
-    // cleared on the next server-authored move and ends GM flight.
-    | move_flags::LEVITATING
-    // AzerothCore takes an ack's word as our flags and its anticheat reads `CAN_FLY` there.
-    | move_flags::CAN_FLY
-    // vmangos re-adds `ROOT` to a rooted mover's report (`MovementHandler.cpp:1064-1065`) and kicks
-    // a root-apply ack without it (`MovementHandler.cpp:715-722`).
-    | move_flags::ROOT
-    // A root held off through a fall rides the word as the reference's status carries it.
-    | move_flags::PENDING_ROOT
-    | move_flags::WATER_WALKING
-    | move_flags::SAFE_FALL
-    | move_flags::HOVER
-    | move_flags::ON_TRANSPORT;
-
-/// The bits the periodic heartbeat runs under, 3.3.5a's `0xc0100f` (`0x6f0b0f`): the directions,
-/// FALLING and the vertical channel. Turning, an idle swim or flight and the modes send none.
-const HEARTBEAT_FLAGS: u32 =
-    move_flags::ANY_MOVE | move_flags::FALLING | move_flags::ASCENDING | move_flags::DESCENDING;
-
-/// The bits under which the position changes every frame and the move stream carries it; the
-/// position reconcile runs only with none set. Turning is absent: a turn in place moves nothing.
-const IN_MOTION: u32 = HEARTBEAT_FLAGS | move_flags::FALLING_FAR | move_flags::ON_TRANSPORT;
+/// The flag bits we send: the block's word masked as the status takes it (`0x6e90e9`, `0x77fffdff`,
+/// pending, pitch and mode bits included), with `ON_TRANSPORT` added from the transport
+/// (`0x9871ce`) in place of the block's own `0x200` hold.
+const OUTBOUND_FLAG_MASK: MoveFlags =
+    MoveFlags::from_bits(0x77ff_fdff).union(move_flags::ON_TRANSPORT);
 
 /// This frame's input to the `CMSG_MOVE_TIME_SKIPPED` report ([`stream_skipped_time`]).
 pub(super) struct SkipClock {
     /// The frame's length in seconds.
     pub(super) dt: f32,
-    /// The part of it past the movement step, skipped by a mover that runs (`0x6f0a12`).
+    /// The part of it past the update's 250 ms span, given up (`0x6f0a12`).
     pub(super) skipped: f32,
     /// The mover held instead of stepping ([`super::Player::settling`]): nothing integrated `dt`.
     pub(super) held: bool,
     /// The active mover, a possessed unit or our own body; `None` until the server names one.
     pub(super) mover: Option<u64>,
+    /// The send refuses the mover: a spline without flag 0x400 moves it (`0x717da9`), or it rides
+    /// a transport (`0x717db6`).
+    pub(super) refused: bool,
 }
 
 /// This frame's airborne edges, as the send rules read them.
+#[derive(Default)]
 pub(super) struct ArcEdges {
     /// A take-off launched this frame.
     pub(super) jumped: bool,
-    /// The take-off came from the server, a knockback or the jump a hover grant owes
-    /// ([`super::Player::hover_launch`]), so it sends no `MSG_MOVE_JUMP`: that packet's one
-    /// emission site is the move-command drain's jump arm; the hover handler sends nothing and the
-    /// knockback arm sends its ack (`0xf0`).
+    /// The take-off came from a knockback, so it sends no `MSG_MOVE_JUMP`: that packet's one
+    /// emission site is the move-command drain's jump arm; the knockback arm sends its ack (`0xf0`).
     pub(super) wire_launch: bool,
-    /// The standstill air nudge fired ([`super::mover::step`]): the one mid-air press that moves
+    /// The standstill air nudge fired (`0x988a20` from a fall with no move): the one mid-air press that moves
     /// us, so the one that breaks the airborne silence.
     pub(super) air_nudged: bool,
-    /// The arc ended this frame: `MSG_MOVE_FALL_LAND`.
+    /// The arc ended this frame with a drop worth reporting: `MSG_MOVE_FALL_LAND`, which carries
+    /// the landing's flags in place of the step's start, stop and turn messages (`0x6eb255`).
     pub(super) landed: bool,
-    /// Ms since take-off, the caller's snapshot: the landing frame has already cleared
-    /// `airborne_since`, and vmangos deals fall damage only from a landing `fallTime` of 1229 ms
-    /// (`Player.cpp:20954`).
+    /// The block's fall clock (`+0x80`), which the landing leaves standing; vmangos deals fall
+    /// damage only from a landing `fallTime` of 1229 ms (`Player.cpp:20954`).
     pub(super) fall_time: u32,
+    /// The block's jump tail (`0x987140`): the fall's start speed `+0xb8`, the ground direction
+    /// `+0x70`/`+0x74` and the speed `+0x8c`.
+    pub(super) jump: JumpInfo,
+    /// The update reached the heartbeat's deadline, at this world position and facing
+    /// (`0x6f0b4d`).
+    pub(super) heartbeat: Option<([f32; 3], f32)>,
+    /// A fall's clock restarted on the ground (`0x6e9270`).
+    pub(super) fall_reset: bool,
+    /// The transport changed under the body with no landing (`0x6eb2a6`).
+    pub(super) change_transport: bool,
+    /// The frame set the facing through the facing verb (`0x98c480`): a mouse turn, not a deck's.
+    pub(super) facing_set: bool,
+    /// The frame set the pitch through the pitch verb (`0x989bc0`), with the pitch before it.
+    pub(super) pitch_set: Option<f32>,
+    /// The pitch keys' command the frame ran (`0x6ef860` events `0xe`-`0x10`).
+    pub(super) pitch_key: Option<MoveKind>,
+    /// The status the frame's input commands left, ahead of the update: their packets carry it,
+    /// as each runs at its own time before the span after it moves the body (`0x6f09f0`). `None`
+    /// sends them with the frame's final status.
+    pub(super) verb: Option<WireStatus>,
+}
+
+/// One movement packet's status: the flags, the pose and the tails.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WireStatus {
+    pub(super) flags: MoveFlags,
+    pub(super) pos: [f32; 3],
+    pub(super) facing: f32,
+    pub(super) pitch: f32,
+    pub(super) fall_time: u32,
+    pub(super) jump: Option<JumpInfo>,
+    pub(super) transport: Option<TransportPose>,
+}
+
+/// The second word's `ALWAYS_ALLOW_PITCHING`.
+const ALWAYS_PITCHES: u16 = benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING;
+/// The second word's `FULL_SPEED_PITCHING`, under which a pitch report is deferred (`0x741504`).
+const FULL_SPEED_PITCHING: u16 = 0x10;
+/// How long a deferred pitch start waits before it goes out by itself, ms (`0x721be7`).
+const PITCH_DEFER_MS: u32 = 100;
+/// The second word's `FULL_SPEED_TURNING`, under which a turn report is deferred (`0x7414f0`).
+const FULL_SPEED_TURNING: u16 = 0x8;
+/// The turn bits, whose sent packets announce a turn (`0x71f1a7`).
+const TURN: MoveFlags = move_flags::LEFT.union(move_flags::RIGHT);
+
+/// Whether a status with `flags` and `flags2` carries and reports its pitch: swimming, flying or
+/// always pitching (`0x71aea5`, `0x7414cb`).
+pub(super) fn pitches(flags: MoveFlags, flags2: u16) -> bool {
+    flags.intersects(move_flags::SWIMMING | move_flags::FLYING) || flags2 & ALWAYS_PITCHES != 0
+}
+
+/// The facing and pitch of the last movement packet the mover sent, which a facing or pitch
+/// report must leave by 0.1 rad to go out (`0x71ae80`). A new unit starts at -10 and the float
+/// maximum (`0x73f8bc`, `0x73f8d4`), so its first report always goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ReportedAngles {
+    facing: f32,
+    pitch: f32,
+}
+
+impl Default for ReportedAngles {
+    fn default() -> Self {
+        Self {
+            facing: -10.0,
+            pitch: f32::MAX,
+        }
+    }
+}
+
+impl ReportedAngles {
+    /// The report threshold, `[0xa349f0]`.
+    const STEP: f32 = 0.1;
+
+    /// `0x71ae80`: the facing within 0.1 of the last sent, and with `pitched` the pitch too; no
+    /// wrap, so crossing 0 counts as a change.
+    pub(super) fn within_step(&self, facing: f32, pitch: f32, pitched: bool) -> bool {
+        let near = |a: f32, b: f32| (f64::from(a) - f64::from(b)).abs() < f64::from(Self::STEP);
+        near(facing, self.facing) && (!pitched || near(pitch, self.pitch))
+    }
+
+    /// `0x71f0c0`: every movement send stores its facing, and with `pitched` its pitch.
+    pub(super) fn stamp(&mut self, facing: f32, pitch: f32, pitched: bool) {
+        self.facing = facing;
+        if pitched {
+            self.pitch = pitch;
+        }
+    }
+}
+
+/// A full-speed pitcher's or turner's deferred start (`0x721ac0`, `0x7219f0`): a pitch start
+/// waits at `+0x954` with its time at `+0x94c`, a turn start at `+0x950` and `+0x948`, and goes
+/// out after 100 ms (`0x721b90`) or behind the next reported command (`0x721c20`); its stop then
+/// sends `STOP_PITCH` or `STOP_TURN`, or a `SET_PITCH` or `SET_FACING` (or nothing, inside
+/// 0.1 rad) in place of a start never sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DeferredStart {
+    pending: Option<(MoveKind, u32)>,
+    /// `[+0xa30] & 0x8000000` (pitch) or `0x4000000` (turn): a packet went out with one of the
+    /// axis's bits set (`0x71f1b7`, `0x71f1a7`).
+    announced: bool,
 }
 
 /// Streams this frame's movement as the reference does: a `MSG_MOVE_*` per axis transition (its
-/// broadcaster picks the opcode from the flag delta, `0x6e9870`), a `SET_FACING` each frame the
-/// facing changes off the turn axis, and a heartbeat every 500 ms while moving. Airborne, the
-/// forward, back and strafe transitions go silent and their live bits ride the packets that do go
-/// out. Sends are fire-and-forget; updates `player`'s last-sent flags, facing and heartbeat.
+/// broadcaster picks the opcode from the flag delta, `0x6e9870`), a `SET_FACING` or `SET_PITCH`
+/// once the facing or pitch leaves the last sent by 0.1 rad (`0x71ae80`), and a heartbeat every
+/// 500 ms while moving. Airborne, the forward, back and strafe transitions go silent and their
+/// live bits ride the packets that do go out. Sends are fire-and-forget; updates `player`'s
+/// last-sent flags, facing and pitch. Whether anything went out, which re-arms the heartbeat's
+/// deadline (`0x6e9b70`). Every packet carries the mover's second word (`0x987153`) and `pitch`,
+/// which the status write gates (`0x4f4ed0`).
 pub(super) fn stream_self_movement(
     sender: &Sender<ClientCommand>,
     player: &mut Player,
-    move_flags_now: u32,
-    swim_pitch: f32,
+    move_flags_now: MoveFlags,
+    pitch: f32,
     arc: ArcEdges,
     now: f32,
     owed: &[OwedAck],
-    knock_acks: &[super::state::PendingKnockback],
+    pre_launch: Option<AckStatus>,
     transport: Option<TransportPose>,
     skip: SkipClock,
-) {
+) -> bool {
     let ArcEdges {
         jumped,
         wire_launch,
         air_nudged,
         landed,
         fall_time,
+        jump,
+        heartbeat,
+        fall_reset,
+        change_transport,
+        facing_set,
+        pitch_set,
+        pitch_key,
+        verb,
     } = arc;
     stream_skipped_time(sender, player, skip);
+    let now_ms = (now * 1000.0) as u32;
     let wow_pos = bevy_to_wow(player.pos);
     // `face_yaw` is unbounded; the reference sends [0, 2π), and vmangos drops a packet with
     // `|o| > 4π` unrelayed (`VerifyMovementInfo`, `GridDefines.h:203`), a stop included.
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let wire_flags = move_flags_now & OUTBOUND_FLAG_MASK;
+    let flags2 = player.move_flags2();
     // The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
     // velocity frozen at take-off, in world XY.
-    let wire_jump = (wire_flags & move_flags::FALLING != 0).then(|| {
-        let v = bevy_to_wow(player.horiz_vel); // WoW velocity [vx, vy, 0] (the transform is linear)
-        let xy = v[0].hypot(v[1]);
-        let (cos_angle, sin_angle) = if xy > 1.0e-4 {
-            (v[0] / xy, v[1] / xy)
-        } else {
-            (facing.cos(), facing.sin()) // a standing jump has no direction: use the facing
-        };
-        JumpInfo {
-            // Down-positive on the wire: the 1.12 client sends -7.955547 (`0xc0fe93d8`) rising.
-            zspeed: -player.jump_zspeed,
-            cos_angle,
-            sin_angle,
-            xy_speed: xy,
-        }
+    let wire_jump = wire_flags.intersects(move_flags::FALLING).then_some(jump);
+    // The frame's final status, and the one its input commands left.
+    let post = WireStatus {
+        flags: wire_flags,
+        pos: wow_pos,
+        facing,
+        pitch,
+        fall_time,
+        jump: wire_jump,
+        transport,
+    };
+    let verb = verb.map_or(post, |v| WireStatus {
+        flags: v.flags & OUTBOUND_FLAG_MASK,
+        jump: v
+            .flags
+            .intersects(move_flags::FALLING)
+            .then_some(v.jump.unwrap_or(jump)),
+        ..v
     });
     // A forced speed change is acked within the server's 4 s window with this frame's live
     // payload, which vmangos relocates us to and runs its anticheat position tests on. A granted or
@@ -145,189 +227,313 @@ pub(super) fn stream_self_movement(
     let pose = AckPose {
         pos: wow_pos,
         orientation: facing,
-        pitch: swim_pitch,
+        pitch,
         fall_time,
         jump: wire_jump,
         transport,
     };
-    for (ack, flags) in owed.iter().zip(ack_flags(owed, wire_flags)) {
-        send_ack(sender, ack, flags, &pose);
-        // The ack relocates us server-side, so it is a position report too.
-        player.last_pos = wow_pos;
-    }
-
-    // The knockback acks go out on the take-off frame with the take-off pose, as the reference
-    // applies the launch and then sends (push `0xf0`), one per queued knockback in arrival order.
-    // `launch` is echoed bit for bit, as the reference copies its live fields: vmangos matches the
-    // four floats within 0.01 (`Unit.cpp:7097-7100`), and a re-derived quad has no direction at
-    // `xy_speed == 0`.
-    for k in knock_acks {
-        let _ = sender.send(ClientCommand::KnockBackAck {
-            guid: k.guid,
-            counter: k.counter,
-            launch: k.launch,
-            flags: wire_flags,
-            pos: wow_pos,
-            orientation: facing,
-            transport,
-        });
-        // A position report too, like a speed ack.
-        player.last_pos = wow_pos;
+    // A knockback is one event of the drain (`0x6ed0f0`): its launch (`0x6ed17d`) runs between the
+    // acks of the packets around it, so those ahead of it carry the pre-launch status and those
+    // after it, the knockback's own ack included, the launch. `launch` is echoed bit for bit:
+    // vmangos matches the four floats within 0.01 (`Unit.cpp:7097-7100`).
+    let launched_at = owed
+        .iter()
+        .position(|a| matches!(a, OwedAck::Knock(_)))
+        .filter(|_| pre_launch.is_some())
+        .unwrap_or(0);
+    let pre = pre_launch.as_ref().map(|p| p.flags);
+    let words = ack_flags(owed, wire_flags, pre)
+        .into_iter()
+        .zip(ack_flags2(owed, flags2));
+    for (i, (ack, words)) in owed.iter().zip(words).enumerate() {
+        let p = match &pre_launch {
+            Some(p) if i < launched_at => &p.pose,
+            _ => &pose,
+        };
+        send_ack(sender, ack, words, p);
+        // The ack relocates us server-side, so it is a position report too, and it is a movement
+        // send (`0x7413f0` -> `0x71f0c0`).
+        player.last_pos = p.pos;
+        player
+            .reported_angles
+            .stamp(p.orientation, p.pitch, pitches(words.0, words.1));
+        player.deferred_pitch.announced |= words.0.intersects(move_flags::PITCHES);
+        player.deferred_turn.announced |= words.0.intersects(TURN);
     }
     let prev = player.move_flags;
     let added = wire_flags & !prev;
     let removed = prev & !wire_flags;
     let mut sent = false;
-    macro_rules! send_move {
-        ($kind:expr) => {{
+    macro_rules! send_at {
+        ($kind:expr, $st:expr) => {{
+            let st: WireStatus = $st;
             if *crate::net::CAST_TRACE {
                 bevy::log::info!(
                     "cast-trace: SEND move {:?} flags={:#x} pos=[{:.3},{:.3},{:.3}] o={:.3}",
                     $kind,
-                    wire_flags,
-                    wow_pos[0],
-                    wow_pos[1],
-                    wow_pos[2],
-                    facing
+                    st.flags,
+                    st.pos[0],
+                    st.pos[1],
+                    st.pos[2],
+                    st.facing
                 );
             }
-            super::move_trace::sent($kind, wire_flags, facing, wow_pos);
+            super::move_trace::sent($kind, st.flags, flags2, st.pitch, st.facing, st.pos);
             let _ = sender.send(ClientCommand::Move {
                 kind: $kind,
-                flags: wire_flags,
-                pos: wow_pos,
-                orientation: facing,
-                // Written only while SWIMMING is set.
-                pitch: swim_pitch,
-                fall_time,
-                jump: wire_jump,
+                flags: st.flags,
+                flags2,
+                pos: st.pos,
+                orientation: st.facing,
+                pitch: st.pitch,
+                fall_time: st.fall_time,
+                jump: st.jump,
                 // Written only with ON_TRANSPORT: the rider's deck-local pose.
-                transport,
+                transport: st.transport,
             });
             sent = true;
             // vmangos relocates the mover to every one of these (`HandleMoverRelocation`).
-            player.last_pos = wow_pos;
+            player.last_pos = st.pos;
+            player
+                .reported_angles
+                .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
+            player.deferred_pitch.announced |= st.flags.intersects(move_flags::PITCHES);
+            player.deferred_turn.announced |= st.flags.intersects(TURN);
         }};
     }
-    const FB: u32 = move_flags::FORWARD | move_flags::BACKWARD;
-    const STRAFE: u32 = move_flags::STRAFE_LEFT | move_flags::STRAFE_RIGHT;
-    const TURN: u32 = move_flags::TURN_LEFT | move_flags::TURN_RIGHT;
+    macro_rules! send_move {
+        ($kind:expr) => {
+            send_at!($kind, post)
+        };
+    }
+    // A command the move sender reports sends a deferred turn, then pitch, start behind it
+    // (`0x741557` -> `0x721c20`).
+    macro_rules! send_deferred {
+        () => {
+            if let Some((kind, _)) = player.deferred_turn.pending.take() {
+                send_move!(kind);
+            }
+            if let Some((kind, _)) = player.deferred_pitch.pending.take() {
+                send_move!(kind);
+            }
+        };
+    }
+    const FB: MoveFlags = move_flags::FORWARD.union(move_flags::BACKWARD);
+    const STRAFE: MoveFlags = move_flags::STRAFE_LEFT.union(move_flags::STRAFE_RIGHT);
+    if !owed.is_empty() {
+        send_deferred!();
+    }
     // Airborne, the forward, back and strafe transitions are silent: while FALLING the reference's
     // move start defers a press into a pending bit (`0x988a20`, `0x988b00`), so the broadcaster
     // sees no flag delta. It defers nothing with nothing moving, so the standstill air nudge does
     // send, carrying the re-seeded jump tail.
-    let falling = wire_flags & move_flags::FALLING != 0;
+    let falling = wire_flags.intersects(move_flags::FALLING);
     // The arc is JUMP at a keyboard take-off and FALL_LAND at the end, with no trailing Stop, as a
     // mid-air release only updated the flags. A jumpless fall opens with nothing: the broadcaster
-    // sends only on a locomotion-nibble change (0xf), and vmangos would read the JUMPING bit as
+    // sends only on a locomotion-nibble change (0xf), and vmangos would read the FALLING bit as
     // movement and stand a seated player up (`Unit.cpp:10398-10399`). A server-driven take-off
     // sends no JUMP: vmangos flags a JUMP faster than run speed as a cheat, knockbacks included
     // (`MovementAnticheat.cpp:650`). A flight edge's report, then the resync it triggers
     // (`0x7413f0`), so a held key's `START_ASCEND` follows it.
     if std::mem::take(&mut player.set_fly_owed) {
         send_move!(MoveKind::SetFly);
+        send_deferred!();
     }
     // The vertical channel's command goes out as the executor runs it (`0x6ef860` cases 6-8),
     // ahead of a hop it may end in this same frame.
     if let Some(kind) = player.vertical.take_sent() {
-        send_move!(kind);
+        send_at!(kind, verb);
+        send_deferred!();
+    }
+    // The pitch keys' command, sent while swimming, flying or always pitching (`0x7414c5`); a
+    // full-speed pitcher defers it (`0x721ac0`).
+    if let Some(kind) = pitch_key.filter(|_| pitches(verb.flags, flags2)) {
+        if flags2 & FULL_SPEED_PITCHING == 0 {
+            send_at!(kind, verb);
+            send_deferred!();
+        } else if kind != MoveKind::StopPitch {
+            player.deferred_pitch.pending = Some((kind, now_ms));
+        } else if player.deferred_pitch.pending.is_some() && !player.deferred_pitch.announced {
+            // The start never went out: the pitch it made goes as a set, or nothing.
+            player.deferred_pitch.pending = None;
+            if !player.reported_angles.within_step(
+                verb.facing,
+                verb.pitch,
+                pitches(verb.flags, flags2),
+            ) {
+                send_at!(MoveKind::SetPitch, verb);
+            }
+        } else {
+            send_at!(MoveKind::StopPitch, verb);
+            player.deferred_pitch.announced = false;
+            player.deferred_pitch.pending = None;
+        }
+    }
+    // The update's own sends come first, in its order: the heartbeat at the deadline
+    // (`0x6f0b4d`), then the step's events (`0x6eb0b0`): the landing, else a transport change.
+    if let Some((pos, o)) = heartbeat {
+        send_at!(
+            MoveKind::Heartbeat,
+            WireStatus {
+                pos,
+                facing: o,
+                ..post
+            }
+        );
+    }
+    if landed {
+        send_move!(MoveKind::FallLand);
+    } else if change_transport {
+        send_move!(MoveKind::ChangeTransport);
+    }
+    if fall_reset {
+        send_move!(MoveKind::FallReset);
     }
     if jumped && !wire_launch {
-        send_move!(MoveKind::Jump);
-    } else if landed {
-        send_move!(MoveKind::FallLand);
+        send_at!(MoveKind::Jump, verb);
+        send_deferred!();
     }
     // `START_SWIM` (0xca) and `STOP_SWIM` (0xcb) go out the frame `SWIMMING` flips, enqueued by the
     // swim decision (`0x6ee940`); airborne and swimming never overlap, so the arc cannot race. A
     // take-off out of the water sends no STOP: the fall start clears SWIMMING itself (`0x988370`),
     // and the decision's stop arm runs only on a swimmer below the leave depth (`0x730e83`).
-    if added & move_flags::SWIMMING != 0 {
+    if added.intersects(move_flags::SWIMMING) {
         send_move!(MoveKind::StartSwim);
-    } else if removed & move_flags::SWIMMING != 0 && !jumped {
+        send_deferred!();
+    } else if removed.intersects(move_flags::SWIMMING) && !jumped {
         send_move!(MoveKind::StopSwim);
+        send_deferred!();
     }
     // `SET_WALK_MODE` (0xc3) and `SET_RUN_MODE` (0xc2) go out the frame the bit flips, airborne or
     // standing still: the reference's run toggle enqueues its own event, since the broadcaster
     // gates on the locomotion nibble (0xf) and would drop it.
-    if added & move_flags::WALK_MODE != 0 {
-        send_move!(MoveKind::SetWalkMode);
-    } else if removed & move_flags::WALK_MODE != 0 {
-        send_move!(MoveKind::SetRunMode);
+    if added.intersects(move_flags::WALKING) {
+        send_at!(MoveKind::SetWalkMode, verb);
+        send_deferred!();
+    } else if removed.intersects(move_flags::WALKING) {
+        send_at!(MoveKind::SetRunMode, verb);
+        send_deferred!();
     }
+    // A root clears every direction bit in one event, whose handler sends one stop for the old
+    // flags: `STOP` for a cleared forward or back, else `STOP_STRAFE` (`0x6eb0b0`, `0x6e9870`).
+    let rooted_now = added.intersects(move_flags::ROOT);
     // The stop arms stay silent while falling even on the nudge frame: a mid-air release is always
     // deferred (`0x98c8d0`, `0x98bf80`), and this keeps one on the other axis from slipping out
     // with the nudge.
-    if !falling || air_nudged {
-        if added & move_flags::FORWARD != 0 {
-            send_move!(MoveKind::StartForward);
-        } else if added & move_flags::BACKWARD != 0 {
-            send_move!(MoveKind::StartBackward);
-        } else if !falling && removed & FB != 0 && wire_flags & FB == 0 {
-            send_move!(MoveKind::Stop);
+    if (!falling || air_nudged) && !landed {
+        let mut stopped = false;
+        if added.intersects(move_flags::FORWARD) {
+            send_at!(MoveKind::StartForward, verb);
+        } else if added.intersects(move_flags::BACKWARD) {
+            send_at!(MoveKind::StartBackward, verb);
+        } else if !falling && removed.intersects(FB) && !wire_flags.intersects(FB) {
+            send_at!(MoveKind::Stop, verb);
+            stopped = true;
         }
-        if added & move_flags::STRAFE_LEFT != 0 {
-            send_move!(MoveKind::StartStrafeLeft);
-        } else if added & move_flags::STRAFE_RIGHT != 0 {
-            send_move!(MoveKind::StartStrafeRight);
-        } else if !falling && removed & STRAFE != 0 && wire_flags & STRAFE == 0 {
-            send_move!(MoveKind::StopStrafe);
+        if added.intersects(move_flags::STRAFE_LEFT) {
+            send_at!(MoveKind::StartStrafeLeft, verb);
+        } else if added.intersects(move_flags::STRAFE_RIGHT) {
+            send_at!(MoveKind::StartStrafeRight, verb);
+        } else if !falling
+            && removed.intersects(STRAFE)
+            && !wire_flags.intersects(STRAFE)
+            && !(rooted_now && stopped)
+        {
+            send_at!(MoveKind::StopStrafe, verb);
         }
     }
-    // The turn axis sends airborne too: turning works mid-air.
-    if added & move_flags::TURN_LEFT != 0 {
-        send_move!(MoveKind::StartTurnLeft);
-    } else if added & move_flags::TURN_RIGHT != 0 {
-        send_move!(MoveKind::StartTurnRight);
-    } else if removed & TURN != 0 && wire_flags & TURN == 0 {
-        send_move!(MoveKind::StopTurn);
+    // The turn axis sends airborne too: turning works mid-air. A turn's report goes out as its
+    // command runs, ahead of the plot that turns the body (`0x6f09f0`).
+    if landed {
+        // The landing's message already carries the turn bits.
+    } else if let Some(kind) = if added.intersects(move_flags::LEFT) {
+        Some(MoveKind::StartTurnLeft)
+    } else if added.intersects(move_flags::RIGHT) {
+        Some(MoveKind::StartTurnRight)
+    } else if removed.intersects(TURN) && !wire_flags.intersects(TURN) {
+        Some(MoveKind::StopTurn)
+    } else {
+        None
+    } {
+        // A full-speed turner defers it (`0x7414f0` -> `0x7219f0`).
+        if flags2 & FULL_SPEED_TURNING == 0 {
+            send_at!(kind, verb);
+            send_deferred!();
+        } else if kind != MoveKind::StopTurn {
+            player.deferred_turn.pending = Some((kind, now_ms));
+        } else if player.deferred_turn.pending.is_some() && !player.deferred_turn.announced {
+            // The start never went out: the facing it made goes as a set, or nothing.
+            player.deferred_turn.pending = None;
+            if !player.reported_angles.within_step(
+                verb.facing,
+                verb.pitch,
+                pitches(verb.flags, flags2),
+            ) {
+                send_at!(MoveKind::SetFacing, verb);
+            }
+        } else {
+            send_at!(MoveKind::StopTurn, verb);
+            player.deferred_turn.announced = false;
+            player.deferred_turn.pending = None;
+        }
     }
-    // One `SET_FACING` per frame the facing changed, moving or not, with no rate limit: the
-    // reference drains each facing set into a send (push `0xda`). None while a turn bit is set,
-    // which already rotates the mover for observers, and not gated on `sent`: the facing report and
-    // the broadcaster are independent emitters.
-    if wire_flags & TURN == 0 && facing != player.last_facing {
-        send_move!(MoveKind::SetFacing);
+    // The mouse's facing event runs ahead of its pitch event (`0x6025c5`, `0x6025f4`), so the
+    // facing report carries the pitch from before this frame's set. Each goes out only once the
+    // facing or pitch is 0.1 rad off the last sent packet (`0x74151e`); none while a turn bit is
+    // set, which already rotates the mover for observers.
+    if !wire_flags.intersects(TURN) && facing_set {
+        let mut st = verb;
+        if let Some(before) = pitch_set.filter(|_| pitches(st.flags, flags2)) {
+            st.pitch = before;
+        }
+        if !player
+            .reported_angles
+            .within_step(st.facing, st.pitch, pitches(st.flags, flags2))
+        {
+            send_at!(MoveKind::SetFacing, st);
+            send_deferred!();
+        }
     }
-    // Boarding or leaving a deck has no opcode of its own, so a heartbeat carries the flip that
-    // frame if nothing else went out.
-    if !sent && (added | removed) & move_flags::ON_TRANSPORT != 0 {
-        send_move!(MoveKind::Heartbeat);
-    }
-    // The heartbeat runs under [`HEARTBEAT_FLAGS`] alone. Every send re-arms its deadline, hence
-    // the stamp on any send below.
-    if !sent
-        && wire_flags & HEARTBEAT_FLAGS != 0
-        && now - player.last_heartbeat >= HEARTBEAT_INTERVAL
+    // A pitch set reports only while swimming, flying or always pitching (`0x7414c5`).
+    if pitch_set.is_some()
+        && pitches(verb.flags, flags2)
+        && !player
+            .reported_angles
+            .within_step(verb.facing, verb.pitch, true)
     {
-        send_move!(MoveKind::Heartbeat);
+        send_at!(MoveKind::SetPitch, verb);
+        send_deferred!();
     }
-    // At rest, a position change goes out the frame it happens: the resolver settles a resting
-    // body by fractions of a millimetre after the packet that reported it, and vmangos compares
-    // positions exactly (`Player.cpp:6092`), so a stale copy arrives with the next packet as
-    // movement and interrupts the cast in flight (`Unit.cpp:10387`).
-    if !sent && wire_flags & IN_MOTION == 0 && wow_pos != player.last_pos {
-        send_move!(MoveKind::Heartbeat);
+    // A deferred start past its wait goes out by itself, the turn's first (`0x721b90`, from
+    // `0x6f1490`).
+    if let Some((kind, at)) = player.deferred_turn.pending {
+        if now_ms.wrapping_sub(at) > PITCH_DEFER_MS {
+            player.deferred_turn.pending = None;
+            send_move!(kind);
+        }
+    }
+    if let Some((kind, at)) = player.deferred_pitch.pending {
+        if now_ms.wrapping_sub(at) > PITCH_DEFER_MS {
+            player.deferred_pitch.pending = None;
+            send_move!(kind);
+        }
     }
     if sent {
         player.last_heartbeat = now;
     }
-    // The facing compare is against the previous frame's facing, sent or not, so a keyboard turn
-    // leaves no catch-up `SET_FACING` behind.
-    player.last_facing = facing;
     player.move_flags = wire_flags;
     player.wire_tail = WireTail {
-        pitch: swim_pitch,
         fall_time,
         jump: wire_jump,
         transport,
     };
+    sent
 }
 
 /// The parts of a `MSG_MOVE_*` payload the stream derives each frame beyond flags, position and
-/// facing: the swim pitch, the fall clock, the jump quad and the deck pose.
+/// facing: the fall clock, the jump quad and the deck pose.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WireTail {
-    pitch: f32,
     fall_time: u32,
     jump: Option<JumpInfo>,
     transport: Option<TransportPose>,
@@ -336,23 +542,32 @@ pub(crate) struct WireTail {
 /// One `MSG_MOVE_HEARTBEAT` now, off the stream's schedule, with this frame's live pose: the
 /// reference's area-trigger check sends one ahead of `CMSG_AREATRIGGER` (`0x6dbf8e`, `0xee` into
 /// `0x724e70`), so the server tests the claim against where we are. A possessed mover owns the
-/// wire, and our body then sends nothing.
+/// wire, and our body then sends nothing; nor does a mover not yet re-seated onto (`0x729010`).
 pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player, now: f32) {
-    if player.foreign_mover.is_some() {
+    if player.foreign_mover.is_some() || player.reseat {
         return;
     }
     let pos = bevy_to_wow(player.pos);
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let WireTail {
-        pitch,
         fall_time,
         jump,
         transport,
     } = player.wire_tail;
-    super::move_trace::sent(MoveKind::Heartbeat, player.move_flags, facing, pos);
+    let pitch = player.wire_pitch();
+    let flags2 = player.move_flags2();
+    super::move_trace::sent(
+        MoveKind::Heartbeat,
+        player.move_flags,
+        flags2,
+        pitch,
+        facing,
+        pos,
+    );
     let _ = sender.send(ClientCommand::Move {
         kind: MoveKind::Heartbeat,
         flags: player.move_flags,
+        flags2,
         pos,
         orientation: facing,
         pitch,
@@ -362,6 +577,8 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
     });
     player.last_pos = pos;
     player.last_heartbeat = now;
+    let pitched = pitches(player.move_flags, flags2);
+    player.reported_angles.stamp(facing, pitch, pitched);
 }
 
 /// `CMSG_MOVE_TIME_SKIPPED`: the milliseconds the mover advanced through without integrating. The
@@ -371,13 +588,18 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
 /// `[mgr+0x130] += lag` heartbeat push, because ours lasts seconds where the reference's lasts a
 /// substep.
 fn stream_skipped_time(sender: &Sender<ClientCommand>, player: &mut Player, skip: SkipClock) {
+    // A refused send drops its time (`0x717da9`, `0x717db6`).
+    if skip.refused {
+        player.skipped_ms = 0.0;
+        return;
+    }
     if skip.held {
         player.skipped_ms += skip.dt * 1000.0;
         return;
     }
-    if player.move_flags & IN_MOTION != 0 {
-        player.skipped_ms += skip.skipped * 1000.0;
-    }
+    // The update gives up a span past 250 ms whatever moves (`0x6f0a12`), and the send goes for
+    // a mover off a live spline (`0x717d90`).
+    player.skipped_ms += skip.skipped * 1000.0;
     // The release edge sends the whole hold in whole ms; the residue is dropped.
     let lag_ms = player.skipped_ms as u32;
     player.skipped_ms = 0.0;
@@ -395,25 +617,43 @@ fn stream_skipped_time(sender: &Sender<ClientCommand>, player: &mut Player, skip
 /// Sends one flag-less `MSG_MOVE_STOP` when the controller stops driving the avatar (free-fly),
 /// as nothing else would clear the flags observers extrapolate from; a no-op once stopped.
 pub(super) fn park_mover(sender: &Sender<ClientCommand>, player: &mut Player) {
-    if player.move_flags == 0 {
+    if player.move_flags.is_empty() {
         return;
     }
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let pos = bevy_to_wow(player.pos);
     player.last_pos = pos; // the park is a position report too
-    super::move_trace::sent(MoveKind::Stop, 0, facing, pos);
+                           // The mover's second word goes out as held (`0x987153`), its pitch only where that word
+                           // writes one (`0x4f4ed0`), as the flags are cleared.
+    let flags2 = player.move_flags2();
+    let pitch = if flags2 & ALWAYS_PITCHES != 0 {
+        player.mover_pitch
+    } else {
+        0.0
+    };
+    super::move_trace::sent(
+        MoveKind::Stop,
+        MoveFlags::empty(),
+        flags2,
+        pitch,
+        facing,
+        pos,
+    );
     let _ = sender.send(ClientCommand::Move {
         kind: MoveKind::Stop,
-        flags: 0,
+        flags: MoveFlags::empty(),
+        flags2,
         pos,
         orientation: facing,
-        pitch: 0.0, // flags cleared → not swimming → no pitch tail written
+        pitch,
         fall_time: 0,
         jump: None,
         transport: None, // flags cleared → no transport tail written
     });
-    player.move_flags = 0;
-    player.last_facing = facing;
+    player.move_flags = MoveFlags::empty();
+    player
+        .reported_angles
+        .stamp(facing, pitch, flags2 & ALWAYS_PITCHES != 0);
     player.wire_tail = WireTail::default();
 }
 
@@ -442,12 +682,18 @@ pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum OwedAck {
     Speed(crate::net::SpeedChangeMessage),
-    /// A mode change, with the mode bits it flipped and their state before it.
+    /// A collision height set from the drain (`0x6f075f`) and acked with it (`0x6f077d`).
+    Height(HeightGrant),
+    /// A mode change, with the mode bits it flipped and their state before it, and the mover's
+    /// second word before it.
     Mode {
         msg: crate::net::MoveModeMessage,
-        flipped: u32,
-        before: u32,
+        flipped: MoveFlags,
+        before: MoveFlags,
+        before2: u16,
     },
+    /// A knockback the frame launched, acked from the status the launch left (`0x6ed17d`).
+    Knock(super::state::PendingKnockback),
 }
 
 impl OwedAck {
@@ -455,18 +701,40 @@ impl OwedAck {
     pub(super) fn arrival(&self) -> u64 {
         match self {
             Self::Speed(s) => s.arrival,
+            Self::Height(h) => h.arrival,
             Self::Mode { msg, .. } => msg.arrival,
+            Self::Knock(k) => k.arrival,
         }
     }
 }
 
+/// `SMSG_MOVE_SET_COLLISION_HGT` for a unit, queued as its own move event (`0x730be9` ->
+/// `0x6ee760`, event `0x3a`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeightGrant {
+    pub(crate) guid: u64,
+    pub(crate) counter: u32,
+    pub(crate) height: f32,
+    /// Its place among the frame's forced-move packets ([`crate::net::ForcedMoveArrivals`]).
+    pub(crate) arrival: u64,
+}
+
 /// Each ack's flags: the frame's final `flags` with the mode changes of every later packet taken
 /// back, as the reference's drain acks each event (`0x6ed70a`) before it takes the next
-/// (`0x6ed84e`).
-fn ack_flags(owed: &[OwedAck], flags: u32) -> Vec<u32> {
-    let mut out = vec![0; owed.len()];
+/// (`0x6ed84e`). With a knockback in the frame and its `pre_launch` flags, the acks ahead of it
+/// count forward from those instead, each with its own mode change applied, as the launch has not
+/// run yet when they go out.
+fn ack_flags(owed: &[OwedAck], flags: MoveFlags, pre_launch: Option<MoveFlags>) -> Vec<MoveFlags> {
+    let mut out = vec![MoveFlags::empty(); owed.len()];
+    let launched_at = pre_launch
+        .and(owed.iter().position(|a| matches!(a, OwedAck::Knock(_))))
+        .unwrap_or(0);
     let mut live = flags;
-    for (slot, ack) in out.iter_mut().zip(owed).rev() {
+    for (slot, ack) in out[launched_at..]
+        .iter_mut()
+        .zip(&owed[launched_at..])
+        .rev()
+    {
         *slot = live;
         if let OwedAck::Mode {
             flipped, before, ..
@@ -475,20 +743,86 @@ fn ack_flags(owed: &[OwedAck], flags: u32) -> Vec<u32> {
             live = live & !flipped | before & flipped;
         }
     }
+    let mut live = pre_launch.unwrap_or(flags);
+    for (slot, ack) in out[..launched_at].iter_mut().zip(&owed[..launched_at]) {
+        if let OwedAck::Mode {
+            flipped, before, ..
+        } = *ack
+        {
+            live = live & !flipped | !before & flipped;
+        }
+        *slot = live;
+    }
     out
 }
 
-/// The live status every ack of a frame shares but its flags.
-struct AckPose {
-    pos: [f32; 3],
-    orientation: f32,
-    pitch: f32,
-    fall_time: u32,
-    jump: Option<JumpInfo>,
-    transport: Option<TransportPose>,
+/// Each ack's second word: the frame's final `flags2` with every later event's change taken back,
+/// as the swim-to-fly event sets or clears its bit (`0x6ed68d`, `0x6ed6b2`) and acks before the
+/// next event runs.
+fn ack_flags2(owed: &[OwedAck], flags2: u16) -> Vec<u16> {
+    let mut out = vec![0; owed.len()];
+    let mut live = flags2;
+    for (slot, ack) in out.iter_mut().zip(owed).rev() {
+        *slot = live;
+        if let OwedAck::Mode { before2, .. } = *ack {
+            live = before2;
+        }
+    }
+    out
 }
 
-fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: u32, pose: &AckPose) {
+/// The status an ack carries: the flags and the pose.
+pub(super) struct AckStatus {
+    pub(super) flags: MoveFlags,
+    pub(super) pose: AckPose,
+}
+
+/// The live status every ack of a frame shares but its flags.
+pub(super) struct AckPose {
+    pub(super) pos: [f32; 3],
+    pub(super) orientation: f32,
+    pub(super) pitch: f32,
+    pub(super) fall_time: u32,
+    pub(super) jump: Option<JumpInfo>,
+    pub(super) transport: Option<TransportPose>,
+}
+
+impl AckPose {
+    /// A world pose `pos` (Bevy) and `facing`, normalized as the wire takes them.
+    pub(super) fn of(
+        pos: bevy::prelude::Vec3,
+        facing: f32,
+        pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
+    ) -> Self {
+        Self {
+            pos: bevy_to_wow(pos),
+            orientation: facing.rem_euclid(std::f32::consts::TAU),
+            pitch,
+            fall_time,
+            jump,
+            transport,
+        }
+    }
+}
+
+/// The outbound flag word of the movement block's `bits`, as the stream sends it.
+pub(super) fn outbound_flags(bits: u32, on_transport: bool) -> MoveFlags {
+    let mut f = MoveFlags::from_bits(bits & !0x200);
+    if on_transport {
+        f |= move_flags::ON_TRANSPORT;
+    }
+    f & OUTBOUND_FLAG_MASK
+}
+
+fn send_ack(
+    sender: &Sender<ClientCommand>,
+    ack: &OwedAck,
+    (flags, flags2): (MoveFlags, u16),
+    pose: &AckPose,
+) {
     let _ = sender.send(match *ack {
         OwedAck::Speed(s) => ClientCommand::ForceSpeedAck {
             kind: s.kind,
@@ -496,6 +830,20 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: u32, pose: &Ac
             counter: s.counter,
             speed: s.speed,
             flags,
+            flags2,
+            pos: pose.pos,
+            orientation: pose.orientation,
+            pitch: pose.pitch,
+            fall_time: pose.fall_time,
+            jump: pose.jump,
+            transport: pose.transport,
+        },
+        OwedAck::Height(h) => ClientCommand::CollisionHeightAck {
+            guid: h.guid,
+            counter: h.counter,
+            height: h.height,
+            flags,
+            flags2,
             pos: pose.pos,
             orientation: pose.orientation,
             pitch: pose.pitch,
@@ -509,6 +857,7 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: u32, pose: &Ac
             mode: msg.mode,
             apply: msg.apply,
             flags,
+            flags2,
             pos: pose.pos,
             orientation: pose.orientation,
             pitch: pose.pitch,
@@ -516,7 +865,45 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: u32, pose: &Ac
             jump: pose.jump,
             transport: pose.transport,
         },
+        OwedAck::Knock(k) => ClientCommand::KnockBackAck {
+            guid: k.guid,
+            counter: k.counter,
+            launch: k.launch,
+            flags,
+            flags2,
+            pos: pose.pos,
+            orientation: pose.orientation,
+            pitch: pose.pitch,
+            transport: pose.transport,
+        },
     });
+}
+
+/// Acks changes to a body other than the mover, our own while a vehicle or a possessed unit
+/// moves, from that body's own status (`0x71eff7`): its `modes` word and second word, its world
+/// pose and facing, and its passenger tail while seated. An ack skips the may-send gate
+/// (`0x71efc9`-`0x71efd4`).
+pub(super) fn ack_body(
+    sender: &Sender<ClientCommand>,
+    owed: &[OwedAck],
+    modes: MoveFlags,
+    flags2: u16,
+    pos: bevy::prelude::Vec3,
+    yaw: f32,
+    tail: Option<TransportPose>,
+) {
+    let flags = if tail.is_some() {
+        modes | move_flags::ON_TRANSPORT
+    } else {
+        modes
+    };
+    let pose = AckPose::of(pos, yaw, 0.0, 0, None, tail);
+    let words = ack_flags(owed, flags, None)
+        .into_iter()
+        .zip(ack_flags2(owed, flags2));
+    for (ack, words) in owed.iter().zip(words) {
+        send_ack(sender, ack, words, &pose);
+    }
 }
 
 /// Acks forced speed changes and mode grants on a frame the controller does not drive (a server
@@ -524,12 +911,16 @@ fn send_ack(sender: &Sender<ClientCommand>, ack: &OwedAck, flags: u32, pose: &Ac
 /// Unacked, vmangos enforces a speed change after 4 s, counts the miss for anticheat and holds the
 /// graveyard repop (`Player.cpp:1332`). The payload is the parked status: our last reported flags
 /// with the modes as they now stand, the airborne pair dropped as no arc runs.
-pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &Player, owed: &[OwedAck]) {
+pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &mut Player, owed: &[OwedAck]) {
     if owed.is_empty() {
         return;
     }
     let transport = wire_transport(player);
-    let flying = if player.flying { move_flags::FLYING } else { 0 };
+    let flying = if player.flying {
+        move_flags::FLYING
+    } else {
+        MoveFlags::empty()
+    };
     let mut flags = player.move_flags
         & OUTBOUND_FLAG_MASK
         & !(move_flags::FALLING | move_flags::FALLING_FAR | super::state::MoveModes::WIRE_BITS)
@@ -541,13 +932,19 @@ pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &Player, owed
     let pose = AckPose {
         pos: bevy_to_wow(player.pos),
         orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
-        pitch: 0.0,
+        pitch: player.wire_pitch(),
         fall_time: 0,
         jump: None,
-        transport: transport.filter(|_| flags & move_flags::ON_TRANSPORT != 0),
+        transport: transport.filter(|_| flags.intersects(move_flags::ON_TRANSPORT)),
     };
-    for (ack, flags) in owed.iter().zip(ack_flags(owed, flags)) {
-        send_ack(sender, ack, flags, &pose);
+    let words = ack_flags(owed, flags, None)
+        .into_iter()
+        .zip(ack_flags2(owed, player.move_flags2()));
+    for (ack, words) in owed.iter().zip(words) {
+        send_ack(sender, ack, words, &pose);
+        player
+            .reported_angles
+            .stamp(pose.orientation, pose.pitch, pitches(words.0, words.1));
     }
 }
 
@@ -559,6 +956,7 @@ mod tests {
             skipped: 0.0,
             held: false,
             mover: None,
+            refused: false,
         }
     }
 
@@ -567,7 +965,7 @@ mod tests {
 
     /// `0x6f0a12`: a mover that runs reports what a long frame skipped; a standing one is no mover.
     #[test]
-    fn a_long_frame_reports_the_time_a_running_mover_skipped() {
+    fn a_long_frame_reports_the_time_the_update_gave_up_moving_or_not() {
         const MOVER: u64 = 0x2a;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player::default();
@@ -576,10 +974,9 @@ mod tests {
             skipped: 3.75,
             held: false,
             mover: Some(MOVER),
+            refused: false,
         };
-        stream_skipped_time(&tx, &mut player, long());
-        assert!(rx.try_recv().is_err(), "nothing moves, nothing skips");
-        player.move_flags = move_flags::FORWARD;
+        // The update gives up the span past 250 ms whatever moves (`0x6f0a12`).
         stream_skipped_time(&tx, &mut player, long());
         assert!(matches!(
             rx.try_recv(),
@@ -588,6 +985,26 @@ mod tests {
                 lag_ms: 3750
             })
         ));
+    }
+
+    /// `0x717d90` refuses a send while a spline runs without `0x400` (`0x717da9`) or on a
+    /// transport (`0x717db6`): the long frame's skipped time goes nowhere.
+    #[test]
+    fn a_refused_time_skip_sends_nothing() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player::default();
+        stream_skipped_time(
+            &tx,
+            &mut player,
+            SkipClock {
+                dt: 4.0,
+                skipped: 3.75,
+                held: false,
+                mover: Some(0x2a),
+                refused: true,
+            },
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -600,12 +1017,14 @@ mod tests {
             skipped: 0.0,
             held: true,
             mover: Some(MOVER),
+            refused: false,
         };
         let released = || SkipClock {
             dt: 0.016,
             skipped: 0.0,
             held: false,
             mover: Some(MOVER),
+            refused: false,
         };
         // Four held frames, 0.5 s in all.
         for _ in 0..3 {
@@ -642,17 +1061,18 @@ mod tests {
             air_nudged: false,
             landed: false,
             fall_time: 0,
+            ..Default::default()
         };
         // Entering walk: MSG_MOVE_SET_WALK_MODE (0xc3).
         stream_self_movement(
             &tx,
             &mut player,
-            move_flags::WALK_MODE,
+            move_flags::WALKING,
             0.0,
             arc(),
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -663,18 +1083,18 @@ mod tests {
         };
         assert_eq!(kind, MoveKind::SetWalkMode);
         assert_eq!(kind.opcode(), 0x00C3);
-        assert_eq!(flags & move_flags::WALK_MODE, move_flags::WALK_MODE);
+        assert_eq!(flags & move_flags::WALKING, move_flags::WALKING);
 
         // Leaving it: MSG_MOVE_SET_RUN_MODE (0xc2).
         stream_self_movement(
             &tx,
             &mut player,
-            0,
+            MoveFlags::empty(),
             0.0,
             arc(),
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -685,17 +1105,17 @@ mod tests {
         };
         assert_eq!(kind, MoveKind::SetRunMode);
         assert_eq!(kind.opcode(), 0x00C2);
-        assert_eq!(flags & move_flags::WALK_MODE, 0);
+        assert!(!flags.intersects(move_flags::WALKING));
 
         stream_self_movement(
             &tx,
             &mut player,
-            move_flags::WALK_MODE,
+            move_flags::WALKING,
             0.0,
             arc(),
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -705,12 +1125,12 @@ mod tests {
         stream_self_movement(
             &tx,
             &mut player,
-            move_flags::WALK_MODE,
+            move_flags::WALKING,
             0.1,
             arc(),
             0.1,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -730,7 +1150,7 @@ mod tests {
         stream_self_movement(
             &tx,
             &mut player,
-            move_flags::FORWARD | move_flags::FALLING | move_flags::WALK_MODE,
+            move_flags::FORWARD | move_flags::FALLING | move_flags::WALKING,
             0.0,
             ArcEdges {
                 jumped: false,
@@ -738,10 +1158,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 400,
+                ..Default::default()
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -776,10 +1197,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -807,7 +1229,7 @@ mod tests {
         stream_self_movement(
             &tx,
             &mut player,
-            0,
+            MoveFlags::empty(),
             // grounded: no FALLING on the land packet itself
             0.0,
             ArcEdges {
@@ -816,11 +1238,12 @@ mod tests {
                 air_nudged: false,
                 landed: true,
                 fall_time: 1700,
+                ..Default::default()
             },
             // 1.7 s of fall, past vmangos's 1229 ms fall-damage gate
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -857,10 +1280,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 300,
+                ..Default::default()
             },
             0.2,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -874,7 +1298,7 @@ mod tests {
         stream_self_movement(
             &tx,
             &mut player,
-            0,
+            MoveFlags::empty(),
             0.0,
             ArcEdges {
                 jumped: false,
@@ -882,10 +1306,11 @@ mod tests {
                 air_nudged: false,
                 landed: true,
                 fall_time: 800,
+                ..Default::default()
             },
             0.8,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -894,7 +1319,10 @@ mod tests {
             panic!("expected a Move command");
         };
         assert_eq!(kind, MoveKind::FallLand);
-        assert_eq!(flags, 0, "the FALL_LAND carries the live (released) flags");
+        assert!(
+            flags.is_empty(),
+            "the FALL_LAND carries the live (released) flags"
+        );
         assert!(
             rx.try_recv().is_err(),
             "no trailing Stop after the FALL_LAND"
@@ -906,6 +1334,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         // Grounded last frame, airborne now with no jump: a walk-off.
         let mut player = Player::default();
+        // The update reports the deadline it reached (`0x6f0b4d`).
         let step_off = |now: f32, player: &mut Player| {
             stream_self_movement(
                 &tx,
@@ -918,10 +1347,12 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: (now * 1000.0) as u32,
+                    heartbeat: (now >= 0.5).then_some(([1.0, 2.0, 3.0], 0.5)),
+                    ..Default::default()
                 },
                 now,
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -949,9 +1380,8 @@ mod tests {
             panic!("expected a Move command");
         };
         assert_eq!(kind, MoveKind::Heartbeat);
-        assert_ne!(
-            flags & move_flags::FALLING,
-            0,
+        assert!(
+            flags.intersects(move_flags::FALLING),
             "and it carries the arc, so observers learn of a long fall in progress"
         );
     }
@@ -961,8 +1391,6 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player {
             move_flags: move_flags::FALLING, // the standing jump: airborne, no direction
-            // Post-nudge: the mover re-seeded it this frame (Bevy −Z = WoW +X, so |xy| = 2.5).
-            horiz_vel: bevy::prelude::Vec3::new(0.0, 0.0, -2.5),
             ..Default::default()
         };
         stream_self_movement(
@@ -976,10 +1404,18 @@ mod tests {
                 air_nudged: true,
                 landed: false,
                 fall_time: 300,
+                // Post-nudge: the block re-seeded the ground speed this frame.
+                jump: benilla_protocol::JumpInfo {
+                    zspeed: 0.0,
+                    cos_angle: 1.0,
+                    sin_angle: 0.0,
+                    xy_speed: 2.5,
+                },
+                ..Default::default()
             },
             0.3,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -990,7 +1426,7 @@ mod tests {
             panic!("expected a Move command");
         };
         assert_eq!(kind, MoveKind::StartForward);
-        assert_ne!(flags & move_flags::FALLING, 0, "it rides the arc");
+        assert!(flags.intersects(move_flags::FALLING), "it rides the arc");
         let tail = jump.expect("an airborne packet carries the ballistic tail");
         assert!(
             (tail.xy_speed - 2.5).abs() < 1.0e-3,
@@ -1016,10 +1452,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 300,
+                ..Default::default()
             },
             0.3,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1039,7 +1476,7 @@ mod tests {
         stream_self_movement(
             &tx,
             &mut player,
-            move_flags::FORWARD | move_flags::TURN_LEFT | move_flags::FALLING,
+            move_flags::FORWARD | move_flags::LEFT | move_flags::FALLING,
             0.0,
             ArcEdges {
                 jumped: false,
@@ -1047,10 +1484,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 200,
+                ..Default::default()
             },
             0.2,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1060,7 +1498,10 @@ mod tests {
             panic!("expected a Move command");
         };
         assert_eq!(kind, MoveKind::StartTurnLeft);
-        assert_ne!(flags & move_flags::FALLING, 0, "the packet rides the arc");
+        assert!(
+            flags.intersects(move_flags::FALLING),
+            "the packet rides the arc"
+        );
         assert!(rx.try_recv().is_err(), "the turn axis carries the facing");
         // A mouse turn as the turn key releases, past the heartbeat deadline: the heartbeat is
         // `!sent`-gated, so only the StopTurn and the SET_FACING go out.
@@ -1076,10 +1517,12 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 900,
+                facing_set: true,
+                ..Default::default()
             },
             1.5,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1092,8 +1535,8 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            vec![MoveKind::StopTurn, MoveKind::SetFacing],
-            "the turn closes, then the facing reports — the frame already sent, so no heartbeat"
+            vec![MoveKind::StopTurn],
+            "the stop carries the new facing, so the facing report is inside 0.1 rad of it (`0x71f0c0`)"
         );
     }
 
@@ -1116,10 +1559,12 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                facing_set: true,
+                ..Default::default()
             },
             0.05,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1151,10 +1596,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.06,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1165,7 +1611,7 @@ mod tests {
     fn the_turn_axis_carries_its_own_facing() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player {
-            move_flags: move_flags::FORWARD | move_flags::TURN_RIGHT,
+            move_flags: move_flags::FORWARD | move_flags::RIGHT,
             ..Default::default()
         };
         for (i, yaw) in [0.3_f32, 0.6, 0.9].into_iter().enumerate() {
@@ -1173,7 +1619,7 @@ mod tests {
             stream_self_movement(
                 &tx,
                 &mut player,
-                move_flags::FORWARD | move_flags::TURN_RIGHT,
+                move_flags::FORWARD | move_flags::RIGHT,
                 0.0,
                 ArcEdges {
                     jumped: false,
@@ -1181,10 +1627,11 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 0.05 * (i as f32 + 1.0),
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -1205,10 +1652,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.2,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1223,7 +1671,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transition_does_not_swallow_the_facing_report() {
+    fn a_transition_carries_the_facing_report() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player {
             move_flags: move_flags::FORWARD,
@@ -1241,10 +1689,12 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                facing_set: true,
+                ..Default::default()
             },
             0.05,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1255,7 +1705,11 @@ mod tests {
                 _ => panic!("expected Move commands"),
             })
             .collect();
-        assert_eq!(kinds, vec![MoveKind::StartStrafeRight, MoveKind::SetFacing]);
+        assert_eq!(
+            kinds,
+            vec![MoveKind::StartStrafeRight],
+            "the strafe start carries the new facing, which the facing report then matches"
+        );
     }
 
     /// One idle frame at `pos`.
@@ -1272,43 +1726,13 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
-        );
-    }
-
-    #[test]
-    fn a_resting_body_that_drifts_reports_it_once() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut player = Player::default();
-        idle_frame(&tx, &mut player, bevy::prelude::Vec3::new(1.0, 2.0, 3.0));
-        let ClientCommand::Move {
-            kind, flags, pos, ..
-        } = rx.try_recv().expect("the drift is reported")
-        else {
-            panic!("expected a Move command");
-        };
-        assert_eq!(kind, MoveKind::Heartbeat);
-        assert_eq!(flags, 0, "at rest — the reconcile invents no motion");
-        assert_eq!(pos, bevy_to_wow(bevy::prelude::Vec3::new(1.0, 2.0, 3.0)));
-        idle_frame(&tx, &mut player, bevy::prelude::Vec3::new(1.0, 2.0, 3.0));
-        assert!(
-            rx.try_recv().is_err(),
-            "an unchanged resting position is silent — one packet per settle, not per frame"
-        );
-        // One ULP still counts: vmangos's compare has no epsilon.
-        idle_frame(
-            &tx,
-            &mut player,
-            bevy::prelude::Vec3::new(1.0, f32::from_bits(2.0f32.to_bits() - 1), 3.0),
-        );
-        assert!(
-            rx.try_recv().is_ok(),
-            "a one-ULP settle is exactly what the server's exact compare would read as movement"
         );
     }
 
@@ -1346,12 +1770,15 @@ mod tests {
         else {
             panic!("expected a Move command");
         };
-        assert_eq!(flags, 0, "the parked Stop clears the move-flags");
+        assert!(flags.is_empty(), "the parked Stop clears the move-flags");
         assert!(
             (0.0..TAU).contains(&orientation),
             "the parked facing is normalized into [0, 2π), got {orientation}"
         );
-        assert_eq!(player.move_flags, 0, "bookkeeping is zeroed after parking");
+        assert!(
+            player.move_flags.is_empty(),
+            "bookkeeping is zeroed after parking"
+        );
     }
 
     #[test]
@@ -1367,12 +1794,12 @@ mod tests {
         let ack = OwedAck::Speed(ack);
 
         // A spline ride reporting FORWARD, off any deck, with a stale ON_TRANSPORT bit.
-        let player = Player {
+        let mut player = Player {
             move_flags: move_flags::FORWARD | move_flags::FALLING | move_flags::ON_TRANSPORT,
             face_yaw: -1.0,
             ..Default::default()
         };
-        ack_undriven(&tx, &player, &[ack]);
+        ack_undriven(&tx, &mut player, &[ack]);
         let Ok(ClientCommand::ForceSpeedAck {
             counter,
             speed,
@@ -1413,7 +1840,7 @@ mod tests {
         assert_eq!(wire_transport(&player), Some(seat_tail));
 
         // On a deck.
-        let player = Player {
+        let mut player = Player {
             move_flags: move_flags::ON_TRANSPORT,
             ride: Some(super::super::state::PlayerRide {
                 entity: bevy::ecs::entity::Entity::PLACEHOLDER,
@@ -1423,7 +1850,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        ack_undriven(&tx, &player, &[ack]);
+        ack_undriven(&tx, &mut player, &[ack]);
         let Ok(ClientCommand::ForceSpeedAck {
             flags, transport, ..
         }) = rx.try_recv()
@@ -1435,7 +1862,7 @@ mod tests {
     }
 
     /// The acks a frame owes, as `(is_speed, flags)` in send order.
-    fn sent_acks(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<(bool, u32)> {
+    fn sent_acks(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<(bool, MoveFlags)> {
         rx.try_iter()
             .filter_map(|c| match c {
                 ClientCommand::ForceSpeedAck { flags, .. } => Some((true, flags)),
@@ -1447,7 +1874,7 @@ mod tests {
 
     /// A run-speed change and a can-fly grant or revoke in one frame, in `speed_first` wire order:
     /// the owed acks, and the can-fly bit before the frame and at its end.
-    fn speed_and_can_fly(speed_first: bool, grant: bool) -> (Vec<OwedAck>, u32, u32) {
+    fn speed_and_can_fly(speed_first: bool, grant: bool) -> (Vec<OwedAck>, MoveFlags, MoveFlags) {
         let (speed_at, mode_at) = if speed_first { (1, 2) } else { (2, 1) };
         let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
             guid: 7,
@@ -1456,7 +1883,11 @@ mod tests {
             speed: 14.0,
             arrival: speed_at,
         });
-        let before = if grant { 0 } else { move_flags::CAN_FLY };
+        let before = if grant {
+            MoveFlags::empty()
+        } else {
+            move_flags::CAN_FLY
+        };
         let mode = OwedAck::Mode {
             msg: crate::net::MoveModeMessage {
                 guid: 7,
@@ -1467,6 +1898,7 @@ mod tests {
             },
             flipped: move_flags::CAN_FLY,
             before,
+            before2: 0,
         };
         let owed = if speed_first {
             vec![speed, mode]
@@ -1504,10 +1936,11 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 0.0,
                 &owed,
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -1518,7 +1951,7 @@ mod tests {
             );
 
             // Undriven, the parked status holds the modes as they now stand.
-            let player = Player {
+            let mut player = Player {
                 move_flags: before,
                 modes: super::super::state::MoveModes {
                     can_fly: grant,
@@ -1526,7 +1959,7 @@ mod tests {
                 },
                 ..Default::default()
             };
-            ack_undriven(&tx, &player, &owed);
+            ack_undriven(&tx, &mut player, &owed);
             assert_eq!(
                 sent_acks(&rx),
                 expected,
@@ -1562,14 +1995,16 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
-            &[],
-            &[super::super::state::PendingKnockback {
+            &[OwedAck::Knock(super::super::state::PendingKnockback {
                 guid: 0x1234,
                 counter: 7,
                 launch,
-            }],
+                arrival: 1,
+            })],
+            None,
             None,
             no_skip(),
         );
@@ -1590,10 +2025,9 @@ mod tests {
             "the four floats go back bit-for-bit — vmangos matches them within 0.01 before it will \
              relay the knockback to anyone"
         );
-        assert_ne!(
-            flags & move_flags::FALLING,
-            0,
-            "the ack's MovementInfo must carry JUMPING, or the jump tail it needs is never written"
+        assert!(
+            flags.intersects(move_flags::FALLING),
+            "the ack's MovementInfo must carry FALLING, or the jump tail it needs is never written"
         );
 
         for extra in rx.try_iter() {
@@ -1621,6 +2055,7 @@ mod tests {
             guid: 0x405,
             counter,
             launch: launch(cos),
+            arrival: counter as u64,
         };
         let mut player = Player {
             jump_zspeed: 9.5,
@@ -1637,10 +2072,14 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.0,
-            &[],
-            &[knock(107, 1.0), knock(108, -1.0)],
+            &[
+                OwedAck::Knock(knock(107, 1.0)),
+                OwedAck::Knock(knock(108, -1.0)),
+            ],
+            None,
             None,
             no_skip(),
         );
@@ -1660,13 +2099,217 @@ mod tests {
         );
     }
 
+    /// A frame's acks as `(kind, flags, x position)` in send order: `s` speed, `m` mode, `k`
+    /// knockback.
+    fn sent_with_pose(
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+    ) -> Vec<(char, MoveFlags, f32)> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ForceSpeedAck { flags, pos, .. } => Some(('s', flags, pos[0])),
+                ClientCommand::MoveModeAck { flags, pos, .. } => Some(('m', flags, pos[0])),
+                ClientCommand::KnockBackAck { flags, pos, .. } => Some(('k', flags, pos[0])),
+                ClientCommand::CollisionHeightAck { flags, pos, .. } => Some(('h', flags, pos[0])),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One frame's knockback beside a speed change or a can-fly grant, in `knock_first` wire
+    /// order, streamed from a standing body at WoW x 10 that the launch leaves falling at x 12.
+    fn knock_frame(knock_first: bool, other: OwedAck) -> Vec<(char, MoveFlags, f32)> {
+        let (knock_at, other_at) = if knock_first { (1, 2) } else { (2, 1) };
+        let other = match other {
+            OwedAck::Speed(s) => OwedAck::Speed(crate::net::SpeedChangeMessage {
+                arrival: other_at,
+                ..s
+            }),
+            OwedAck::Mode {
+                msg,
+                flipped,
+                before,
+                before2,
+            } => OwedAck::Mode {
+                msg: crate::net::MoveModeMessage {
+                    arrival: other_at,
+                    ..msg
+                },
+                flipped,
+                before,
+                before2,
+            },
+            OwedAck::Height(h) => OwedAck::Height(HeightGrant {
+                arrival: other_at,
+                ..h
+            }),
+            k => k,
+        };
+        let knock = OwedAck::Knock(super::super::state::PendingKnockback {
+            guid: 7,
+            counter: 9,
+            launch: benilla_protocol::JumpInfo {
+                zspeed: -8.0,
+                cos_angle: 1.0,
+                sin_angle: 0.0,
+                xy_speed: 10.0,
+            },
+            arrival: knock_at,
+        });
+        let mut owed = vec![other, knock];
+        owed.sort_by_key(OwedAck::arrival);
+        let mode_bits = match other {
+            OwedAck::Mode { flipped, .. } => flipped,
+            _ => MoveFlags::empty(),
+        };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player {
+            pos: benilla_assets::coords::wow_to_bevy([12.0, 0.0, 0.0]),
+            ..Default::default()
+        };
+        let pre = AckStatus {
+            flags: MoveFlags::empty(),
+            pose: AckPose::of(
+                benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]),
+                0.0,
+                0.0,
+                0,
+                None,
+                None,
+            ),
+        };
+        stream_self_movement(
+            &tx,
+            &mut player,
+            move_flags::FALLING | move_flags::FORWARD | mode_bits,
+            0.0,
+            ArcEdges {
+                jumped: true,
+                wire_launch: true,
+                ..Default::default()
+            },
+            0.0,
+            &owed,
+            Some(pre),
+            None,
+            no_skip(),
+        );
+        sent_with_pose(&rx)
+    }
+
+    /// `0x6ed0f0` handles one event at a time, the knockback's launch (`0x6ed17d`) among them, and
+    /// acks each (`0x6ed70a`) before the drain loop takes the next (`0x6ed832`-`0x6ed853`): a
+    /// speed change ahead of the knockback goes out first with the standing pose, one after it
+    /// follows the knockback's ack with the launch.
+    #[test]
+    fn a_knockback_acks_in_wire_order_beside_a_speed_change() {
+        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+            guid: 7,
+            kind: benilla_protocol::SpeedKind::Run,
+            counter: 1,
+            speed: 3.5,
+            arrival: 0,
+        });
+        let launched = move_flags::FALLING | move_flags::FORWARD;
+        assert_eq!(
+            knock_frame(false, speed),
+            vec![('s', MoveFlags::empty(), 10.0), ('k', launched, 12.0)],
+            "speed first: the speed ack is pre-launch"
+        );
+        assert_eq!(
+            knock_frame(true, speed),
+            vec![('k', launched, 12.0), ('s', launched, 12.0)],
+            "knockback first: the speed ack carries the launch"
+        );
+    }
+
+    /// A collision height change is one event of the same drain (`0x6ed6e0`), acked with the full
+    /// status (`0x6f077d` -> `0x7413f0`) in its wire place beside a knockback.
+    #[test]
+    fn a_collision_height_acks_in_wire_order_with_the_full_status() {
+        let height = OwedAck::Height(HeightGrant {
+            guid: 7,
+            counter: 4,
+            height: 3.25,
+            arrival: 0,
+        });
+        let launched = move_flags::FALLING | move_flags::FORWARD;
+        assert_eq!(
+            knock_frame(false, height),
+            vec![('h', MoveFlags::empty(), 10.0), ('k', launched, 12.0)]
+        );
+        assert_eq!(
+            knock_frame(true, height),
+            vec![('k', launched, 12.0), ('h', launched, 12.0)]
+        );
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player::default();
+        stream_self_movement(
+            &tx,
+            &mut player,
+            move_flags::FORWARD,
+            0.0,
+            ArcEdges::default(),
+            0.0,
+            &[height],
+            None,
+            None,
+            no_skip(),
+        );
+        let ack = rx
+            .try_iter()
+            .find_map(|c| match c {
+                ClientCommand::CollisionHeightAck {
+                    guid,
+                    counter,
+                    height,
+                    flags,
+                    ..
+                } => Some((guid, counter, height, flags)),
+                _ => None,
+            })
+            .expect("the height ack");
+        assert_eq!(ack, (7, 4, 3.25, move_flags::FORWARD));
+    }
+
+    /// The same with a can-fly grant: each ack carries the mode bits as of its own event, the
+    /// knockback's own ack without a grant the server sent after it.
+    #[test]
+    fn a_knockback_acks_in_wire_order_beside_a_mode_grant() {
+        let grant = OwedAck::Mode {
+            msg: crate::net::MoveModeMessage {
+                guid: 7,
+                counter: 2,
+                mode: benilla_protocol::MoveMode::CanFly,
+                apply: true,
+                arrival: 0,
+            },
+            flipped: move_flags::CAN_FLY,
+            before: MoveFlags::empty(),
+            before2: 0,
+        };
+        let launched = move_flags::FALLING | move_flags::FORWARD;
+        assert_eq!(
+            knock_frame(false, grant),
+            vec![
+                ('m', move_flags::CAN_FLY, 10.0),
+                ('k', launched | move_flags::CAN_FLY, 12.0)
+            ],
+            "grant first: the grant's ack is pre-launch with its bit, the knockback's carries both"
+        );
+        assert_eq!(
+            knock_frame(true, grant),
+            vec![
+                ('k', launched, 12.0),
+                ('m', launched | move_flags::CAN_FLY, 12.0)
+            ],
+            "knockback first: its ack has no can-fly bit yet, the grant's ack carries the launch"
+        );
+    }
+
     #[test]
     fn an_ordinary_jump_still_sends_its_jump() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut player = Player {
-            jump_zspeed: 7.955547,
-            ..Default::default()
-        };
+        let mut player = Player::default();
         stream_self_movement(
             &tx,
             &mut player,
@@ -1678,10 +2321,15 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                jump: benilla_protocol::JumpInfo {
+                    zspeed: -7.955547,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             0.0,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1709,7 +2357,7 @@ mod tests {
             ..Default::default()
         };
         let frame = |player: &mut Player, up: bool, now: f32| {
-            player.vertical.resync(up, false, true, true);
+            player.vertical.resync(up, false, true, true, false);
             let flags = move_flags::SWIMMING | player.vertical.flags();
             stream_self_movement(
                 &tx,
@@ -1722,15 +2370,16 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 now,
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
         };
-        let sent = || -> Vec<(MoveKind, u32)> {
+        let sent = || -> Vec<(MoveKind, MoveFlags)> {
             rx.try_iter()
                 .filter_map(|c| match c {
                     ClientCommand::Move { kind, flags, .. } => Some((kind, flags)),
@@ -1756,7 +2405,7 @@ mod tests {
 
         // The surface hop: the ascent's start and the jump, and no STOP_SWIM beside them.
         player.jump_zspeed = 9.096_748;
-        player.vertical.resync(true, false, true, true);
+        player.vertical.resync(true, false, true, true, false);
         player.vertical.end();
         stream_self_movement(
             &tx,
@@ -1769,10 +2418,11 @@ mod tests {
                 air_nudged: false,
                 landed: false,
                 fall_time: 0,
+                ..Default::default()
             },
             0.3,
             &[],
-            &[],
+            None,
             None,
             no_skip(),
         );
@@ -1793,7 +2443,7 @@ mod tests {
         let mut player = Player::default();
         player.modes.can_fly = true;
         let base = move_flags::CAN_FLY;
-        let frame = |player: &mut Player, flags: u32, now: f32| {
+        let frame = |player: &mut Player, flags: MoveFlags, now: f32| {
             stream_self_movement(
                 &tx,
                 player,
@@ -1805,10 +2455,11 @@ mod tests {
                     air_nudged: false,
                     landed: false,
                     fall_time: 0,
+                    ..Default::default()
                 },
                 now,
                 &[],
-                &[],
+                None,
                 None,
                 no_skip(),
             );
@@ -1821,7 +2472,7 @@ mod tests {
         };
         assert!(crate::player::flight::take_off(&mut player, 0.0));
         player.set_fly_owed = true;
-        player.vertical.resync(true, false, true, true);
+        player.vertical.resync(true, false, true, true, false);
         let up = base | move_flags::FLYING | move_flags::ASCENDING;
         assert_eq!(
             frame(&mut player, up, 0.0),
@@ -1845,5 +2496,500 @@ mod tests {
             rx.try_recv().is_err(),
             "no Stop is sent when we were already reported stopped"
         );
+    }
+
+    /// One frame's sends, each as its kind, flags, orientation and pitch.
+    fn frame_sends(
+        tx: &Sender<ClientCommand>,
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+        player: &mut Player,
+        flags: MoveFlags,
+        pitch: f32,
+        arc: ArcEdges,
+        now: f32,
+    ) -> Vec<(MoveKind, MoveFlags, f32, f32)> {
+        stream_self_movement(
+            tx,
+            player,
+            flags,
+            pitch,
+            arc,
+            now,
+            &[],
+            None,
+            None,
+            no_skip(),
+        );
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Move {
+                    kind,
+                    flags,
+                    orientation,
+                    pitch,
+                    ..
+                } => Some((kind, flags, orientation, pitch)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn kinds(sends: &[(MoveKind, MoveFlags, f32, f32)]) -> Vec<MoveKind> {
+        sends.iter().map(|s| s.0).collect()
+    }
+
+    /// `0x71ae80`: a mouse sweep of one degree a frame reports its facing on the first frame and
+    /// then each time it is 0.1 rad past the last report, every sixth frame.
+    #[test]
+    fn a_mouse_sweep_reports_its_facing_each_tenth_of_a_radian() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player {
+            move_flags: move_flags::FORWARD,
+            ..Default::default()
+        };
+        let step = 1f32.to_radians();
+        let mut at = Vec::new();
+        for i in 0..30 {
+            player.face_yaw = 0.5 + step * i as f32;
+            let arc = ArcEdges {
+                facing_set: true,
+                ..Default::default()
+            };
+            let out = frame_sends(
+                &tx,
+                &rx,
+                &mut player,
+                move_flags::FORWARD,
+                0.0,
+                arc,
+                0.01 * i as f32,
+            );
+            if !out.is_empty() {
+                assert_eq!(kinds(&out), vec![MoveKind::SetFacing], "frame {i}");
+                at.push(i);
+            }
+        }
+        assert_eq!(at, vec![0, 6, 12, 18, 24]);
+    }
+
+    /// A nudge under 0.1 rad sends nothing, and any movement send, a heartbeat here, is the new
+    /// reference (`0x71f0c0` stamps every send).
+    #[test]
+    fn a_small_nudge_is_silent_and_every_send_moves_the_reference() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player {
+            move_flags: move_flags::FORWARD,
+            ..Default::default()
+        };
+        let set = || ArcEdges {
+            facing_set: true,
+            ..Default::default()
+        };
+        let f = move_flags::FORWARD;
+        player.face_yaw = 1.0;
+        assert_eq!(
+            kinds(&frame_sends(&tx, &rx, &mut player, f, 0.0, set(), 0.0)),
+            vec![MoveKind::SetFacing]
+        );
+        player.face_yaw = 1.05;
+        assert!(frame_sends(&tx, &rx, &mut player, f, 0.0, set(), 0.1).is_empty());
+        let beat = ArcEdges {
+            heartbeat: Some(([0.0; 3], 1.05)),
+            ..Default::default()
+        };
+        assert_eq!(
+            kinds(&frame_sends(&tx, &rx, &mut player, f, 0.0, beat, 0.6)),
+            vec![MoveKind::Heartbeat]
+        );
+        player.face_yaw = 1.12;
+        assert!(
+            frame_sends(&tx, &rx, &mut player, f, 0.0, set(), 0.7).is_empty(),
+            "0.12 from the last facing report, but 0.07 from the heartbeat"
+        );
+    }
+
+    /// A flyer's mouse pitch reports `SET_PITCH` each 0.1 rad off the last send (`0x74151e`); on
+    /// land the pitch is not reported (`0x7414c5`).
+    #[test]
+    fn a_flyers_pitch_reports_each_tenth_of_a_radian_and_a_walkers_never() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let flying = move_flags::FLYING | move_flags::CAN_FLY;
+        let mut player = Player {
+            move_flags: flying,
+            ..Default::default()
+        };
+        let mut at = Vec::new();
+        for i in 0..5 {
+            let pitch = 0.06 * i as f32;
+            let arc = ArcEdges {
+                pitch_set: Some(pitch - 0.06),
+                ..Default::default()
+            };
+            let out = frame_sends(&tx, &rx, &mut player, flying, pitch, arc, 0.01 * i as f32);
+            if !out.is_empty() {
+                assert_eq!(kinds(&out), vec![MoveKind::SetPitch]);
+                assert_eq!(out[0].3, pitch, "the packet carries the new pitch");
+                at.push(i);
+            }
+        }
+        assert_eq!(at, vec![0, 2, 4]);
+
+        let mut walker = Player::default();
+        for i in 0..5 {
+            let arc = ArcEdges {
+                pitch_set: Some(0.0),
+                ..Default::default()
+            };
+            let out = frame_sends(
+                &tx,
+                &rx,
+                &mut walker,
+                MoveFlags::empty(),
+                0.3 * i as f32,
+                arc,
+                0.0,
+            );
+            assert!(out.is_empty(), "frame {i}");
+        }
+    }
+
+    /// The facing event runs ahead of the pitch event (`0x6025c5`, `0x6025f4`): a frame that sets
+    /// both reports the facing with the pitch before the set, then the pitch.
+    #[test]
+    fn a_facing_report_carries_the_pitch_from_before_the_frames_set() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let flying = move_flags::FLYING | move_flags::CAN_FLY;
+        let mut player = Player {
+            move_flags: flying,
+            face_yaw: 2.0,
+            ..Default::default()
+        };
+        let arc = ArcEdges {
+            facing_set: true,
+            pitch_set: Some(0.1),
+            ..Default::default()
+        };
+        let out = frame_sends(&tx, &rx, &mut player, flying, 0.4, arc, 0.0);
+        assert_eq!(kinds(&out), vec![MoveKind::SetFacing, MoveKind::SetPitch]);
+        assert_eq!(out[0].3, 0.1);
+        assert_eq!(out[1].3, 0.4);
+    }
+
+    /// The pitch keys' commands go out while flying (`0x6eff38`-`0x6effff` into `0x7413f0`) and
+    /// not on land.
+    #[test]
+    fn the_pitch_keys_send_their_start_and_stop_while_flying() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let flying = move_flags::FLYING | move_flags::CAN_FLY;
+        let mut player = Player {
+            move_flags: flying,
+            ..Default::default()
+        };
+        let key = |k| ArcEdges {
+            pitch_key: Some(k),
+            ..Default::default()
+        };
+        let up = frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.0,
+            key(MoveKind::StartPitchUp),
+            0.0,
+        );
+        assert_eq!(kinds(&up), vec![MoveKind::StartPitchUp]);
+        let stop = frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.2,
+            key(MoveKind::StopPitch),
+            0.2,
+        );
+        assert_eq!(kinds(&stop), vec![MoveKind::StopPitch]);
+
+        let mut walker = Player::default();
+        let none = MoveFlags::empty();
+        assert!(frame_sends(
+            &tx,
+            &rx,
+            &mut walker,
+            none,
+            0.0,
+            key(MoveKind::StartPitchDown),
+            0.0
+        )
+        .is_empty());
+    }
+
+    /// A full-speed turner defers a turn start (`0x7219f0`): it goes out past 100 ms (`0x721b90`);
+    /// a stop inside the wait sends a `SET_FACING` for the turn made, or nothing under 0.1 rad.
+    #[test]
+    fn a_full_speed_turners_start_waits_and_a_quick_stop_reports_a_facing() {
+        let fresh = || {
+            let mut player = Player::default();
+            player.modes.flags2 = FULL_SPEED_TURNING;
+            player.reported_angles.stamp(0.0, 0.0, false);
+            player
+        };
+        let left = move_flags::LEFT;
+        let none = MoveFlags::empty();
+        let turn = |player: &mut Player, flags, facing: f32, now| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            player.face_yaw = facing;
+            frame_sends(&tx, &rx, player, flags, 0.0, ArcEdges::default(), now)
+        };
+        // Held past the wait: the start goes out by itself, then the stop.
+        let mut player = fresh();
+        assert!(turn(&mut player, left, 0.0, 0.0).is_empty());
+        assert!(turn(&mut player, left, 0.05, 0.05).is_empty());
+        assert_eq!(
+            kinds(&turn(&mut player, left, 0.15, 0.15)),
+            vec![MoveKind::StartTurnLeft]
+        );
+        assert_eq!(
+            kinds(&turn(&mut player, none, 0.2, 0.2)),
+            vec![MoveKind::StopTurn]
+        );
+        // Released inside the wait: the facing made goes as a set.
+        let mut player = fresh();
+        turn(&mut player, left, 0.0, 0.0);
+        assert_eq!(
+            kinds(&turn(&mut player, none, 0.3, 0.05)),
+            vec![MoveKind::SetFacing]
+        );
+        assert!(turn(&mut player, none, 0.3, 0.5).is_empty());
+        // Released inside the wait under 0.1 rad: nothing at all.
+        let mut player = fresh();
+        turn(&mut player, left, 0.0, 0.0);
+        assert!(turn(&mut player, none, 0.05, 0.05).is_empty());
+        assert!(turn(&mut player, none, 0.05, 0.5).is_empty());
+        // Without the second word's `0x8` the start goes at once.
+        let mut player = Player::default();
+        assert_eq!(
+            kinds(&turn(&mut player, left, 0.0, 0.0)),
+            vec![MoveKind::StartTurnLeft]
+        );
+    }
+
+    /// A full-speed pitcher defers a pitch start (`0x721ac0`): it goes out past 100 ms
+    /// (`0x721be7`); a stop inside the wait sends a `SET_PITCH` for the pitch made, or nothing
+    /// when it is under 0.1 rad.
+    #[test]
+    fn a_full_speed_pitchers_start_waits_and_a_quick_stop_reports_a_set() {
+        let flying = move_flags::FLYING | move_flags::CAN_FLY;
+        let key = |k| ArcEdges {
+            pitch_key: Some(k),
+            ..Default::default()
+        };
+        let fresh = || {
+            let mut player = Player {
+                move_flags: flying,
+                ..Default::default()
+            };
+            player.modes.flags2 = FULL_SPEED_PITCHING;
+            player.reported_angles.stamp(0.0, 0.0, true);
+            player
+        };
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        // Held past the wait: the start goes out by itself, then the stop.
+        let mut player = fresh();
+        assert!(frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.0,
+            key(MoveKind::StartPitchUp),
+            0.0
+        )
+        .is_empty());
+        assert!(frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.05,
+            ArcEdges::default(),
+            0.05
+        )
+        .is_empty());
+        let late = frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.15,
+            ArcEdges::default(),
+            0.15,
+        );
+        assert_eq!(kinds(&late), vec![MoveKind::StartPitchUp]);
+        let stop = frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.2,
+            key(MoveKind::StopPitch),
+            0.2,
+        );
+        assert_eq!(kinds(&stop), vec![MoveKind::StopPitch]);
+
+        // Released inside the wait: the pitch made goes as a set.
+        let mut player = fresh();
+        frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.0,
+            key(MoveKind::StartPitchUp),
+            0.0,
+        );
+        let quick = frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.3,
+            key(MoveKind::StopPitch),
+            0.05,
+        );
+        assert_eq!(kinds(&quick), vec![MoveKind::SetPitch]);
+        assert!(
+            frame_sends(&tx, &rx, &mut player, flying, 0.3, ArcEdges::default(), 0.5).is_empty()
+        );
+
+        // Released inside the wait under 0.1 rad: nothing at all.
+        let mut player = fresh();
+        frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.0,
+            key(MoveKind::StartPitchUp),
+            0.0,
+        );
+        assert!(frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.05,
+            key(MoveKind::StopPitch),
+            0.05
+        )
+        .is_empty());
+        assert!(frame_sends(
+            &tx,
+            &rx,
+            &mut player,
+            flying,
+            0.05,
+            ArcEdges::default(),
+            0.5
+        )
+        .is_empty());
+    }
+
+    /// A root grant acks first; its event then sends one stop for the cleared direction bits
+    /// (`0x6e9870`): `STOP` for forward or back, else `STOP_STRAFE`, carrying the root; a still
+    /// mover sends only the ack.
+    #[test]
+    fn a_root_acks_then_sends_one_stop_for_the_cleared_direction() {
+        let root = OwedAck::Mode {
+            msg: crate::net::MoveModeMessage {
+                guid: 7,
+                counter: 1,
+                mode: benilla_protocol::MoveMode::Root,
+                apply: true,
+                arrival: 1,
+            },
+            flipped: move_flags::ROOT,
+            before: MoveFlags::empty(),
+            before2: 0,
+        };
+        let fly = move_flags::FLYING | move_flags::CAN_FLY;
+        let cases = [
+            (
+                move_flags::FORWARD | move_flags::STRAFE_LEFT,
+                MoveFlags::empty(),
+                Some(MoveKind::Stop),
+            ),
+            (
+                move_flags::STRAFE_LEFT,
+                MoveFlags::empty(),
+                Some(MoveKind::StopStrafe),
+            ),
+            (move_flags::FORWARD | fly, fly, Some(MoveKind::Stop)),
+            (fly, fly, None),
+        ];
+        for (before, kept, stop) in cases {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut player = Player {
+                move_flags: before,
+                ..Default::default()
+            };
+            let now = move_flags::ROOT | kept;
+            stream_self_movement(
+                &tx,
+                &mut player,
+                now,
+                0.0,
+                ArcEdges::default(),
+                0.0,
+                &[root],
+                None,
+                None,
+                no_skip(),
+            );
+            let out: Vec<_> = rx.try_iter().collect();
+            assert!(
+                matches!(out.first(), Some(ClientCommand::MoveModeAck { .. })),
+                "{before:?}: the ack goes first"
+            );
+            let moves: Vec<_> = out[1..]
+                .iter()
+                .map(|c| match c {
+                    ClientCommand::Move { kind, flags, .. } => (*kind, *flags),
+                    _ => panic!("{before:?}: one ack only"),
+                })
+                .collect();
+            assert_eq!(
+                moves,
+                stop.map(|k| (k, now)).into_iter().collect::<Vec<_>>(),
+                "{before:?}"
+            );
+        }
+    }
+
+    /// The input commands' packets carry the status they ran in, ahead of the update: a turn
+    /// start reports the facing before the frame's turn.
+    #[test]
+    fn a_turn_start_reports_the_facing_before_the_frames_turn() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player {
+            face_yaw: 0.0251,
+            ..Default::default()
+        };
+        let arc = ArcEdges {
+            verb: Some(WireStatus {
+                flags: move_flags::LEFT,
+                pos: [0.0; 3],
+                facing: 0.0,
+                pitch: 0.0,
+                fall_time: 0,
+                jump: None,
+                transport: None,
+            }),
+            ..Default::default()
+        };
+        let out = frame_sends(&tx, &rx, &mut player, move_flags::LEFT, 0.0, arc, 0.0);
+        assert_eq!(kinds(&out), vec![MoveKind::StartTurnLeft]);
+        assert_eq!(out[0].2, 0.0);
     }
 }

@@ -43,8 +43,13 @@ fn on_attack_start(
     index: Res<GuidIndex>,
     self_guid: Res<SelfGuid>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    swing: Option<ResMut<super::SwingFlags>>,
 ) {
     if let SessionEvent::AttackStart { attacker, victim } = ev {
+        // Our attack start clears the swing-sent flag (`0x755009`).
+        if let Some(mut swing) = swing.filter(|_| self_guid.0 == Some(attacker)) {
+            swing.sent = false;
+        }
         attack_start(attacker, victim, &mut commands, &index, &self_guid, &mut ui);
     }
 }
@@ -57,6 +62,7 @@ fn on_attack_stop(
     transforms: Query<&Transform>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut flush: SwingFlushes,
+    swing: Option<ResMut<super::SwingFlags>>,
 ) {
     if let SessionEvent::AttackStop {
         attacker,
@@ -64,6 +70,10 @@ fn on_attack_stop(
         face_victim,
     } = ev
     {
+        // Our attack stop clears the swing-sent and stop flags (`0x756788`, `0x75678e`).
+        if let Some(mut swing) = swing.filter(|_| self_guid.0 == Some(attacker)) {
+            *swing = super::SwingFlags::default();
+        }
         attack_stop(
             AttackStop {
                 attacker,

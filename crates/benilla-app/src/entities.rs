@@ -55,7 +55,7 @@ mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.
 pub(crate) mod mount;
 use mount::reseat_mounts;
-pub(crate) use mount::MountDropped;
+pub(crate) use mount::{local_dismount, queue_drop_own_mount, MountDropped};
 
 /// The corpse object, drawn as the dressed body or, once it turns to bones, a skeleton prop.
 pub(crate) mod corpse;
@@ -76,7 +76,7 @@ use model_scale::stamp_model_scales;
 /// The per-unit collision height, the `h` the swim, wade, splash and foam depths are fractions of.
 mod collision_height;
 use collision_height::stamp_collision_heights;
-pub(crate) use collision_height::CollisionHeight;
+pub(crate) use collision_height::{CollisionHeight, CollisionRadius};
 
 /// Spell missiles: the projectile a cast with a `Spell.dbc` Speed above 0 flies at each target.
 mod missile;
@@ -300,6 +300,16 @@ impl Creatures {
         self.catalog.collision_height(display_id)
     }
 
+    /// A display's collision width in raw model units; [`CollisionRadius`] is the world value.
+    pub(crate) fn collision_width(&self, display_id: u32) -> Option<f32> {
+        self.catalog.collision_width(display_id)
+    }
+
+    /// A display's stand height in raw model units, before the unit's true scale (`0x717ad0`).
+    pub(crate) fn stand_height(&self, display_id: u32) -> Option<f32> {
+        self.catalog.stand_height(display_id)
+    }
+
     /// A display's footprint-decal parameters (yards, pre-scale); `None` leaves no prints.
     pub(crate) fn footprint(&self, display_id: u32) -> Option<benilla_formats::FootprintParams> {
         self.catalog.footprint(display_id)
@@ -435,6 +445,11 @@ pub(crate) struct GameObjects {
 }
 
 impl GameObjects {
+    /// A display's `GameObjectDisplayInfo` `ModelName`.
+    pub(crate) fn model_path(&self, display_id: u32) -> Option<&str> {
+        self.catalog.model_path(display_id)
+    }
+
     /// A display's `GameObjectDisplayInfo` `GeoBoxMin` and `GeoBoxMax`, in WoW model axes.
     pub(crate) fn geo_box(&self, display_id: u32) -> Option<[[f32; 3]; 2]> {
         self.catalog.geo_boxes().get(&display_id).copied()

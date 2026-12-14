@@ -997,7 +997,7 @@ mod tests {
             world.insert_resource(crate::player::Player::with_move_flags(if caster_runs {
                 crate::creature_anim::move_flags::FORWARD
             } else {
-                0
+                crate::creature_anim::move_flags::MoveFlags::empty()
             }));
             let mut spells = Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
@@ -1057,7 +1057,6 @@ mod tests {
                     grounded: true,
                     catmull_rom: false,
                     end_facing: benilla_protocol::MonsterMoveFacing::None,
-                    run_mode: true,
                     deck: None,
                     arc: None,
                     facing_fixed: false,

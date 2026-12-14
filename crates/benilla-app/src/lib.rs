@@ -68,6 +68,7 @@ mod debug_panel;
 /// is not.
 mod dev;
 mod entities;
+mod facet_objects;
 mod far_sight;
 mod fishing_line;
 mod footprints;

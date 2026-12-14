@@ -61,6 +61,8 @@ pub struct AdtTile {
     /// The decoded MCNK chunks, kept resident: the app derives the collider, the MCLQ liquids and
     /// the ground clutter from them.
     pub chunks: Vec<ChunkMesh>,
+    /// MFBO, the tile's flight bounds: nine ceiling heights, then nine floor heights.
+    pub flight_bounds: Option<[[i16; 9]; 2]>,
     /// The map's WDT big-alpha bit: the layers blend as a weighted sum, not one over another.
     pub big_alpha: bool,
     /// Pre-built 4×4 cell meshes (`ADT_CELLS_PER_TILE` slots), taken once as the furnisher paces
@@ -445,6 +447,7 @@ impl AssetLoader for AdtLoader {
             doodads: tile.doodads,
             wmos: tile.wmos,
             chunks: tile.chunks,
+            flight_bounds: tile.flight_bounds,
             big_alpha,
             prebuilt_cells: Mutex::new(prebuilt_cells),
         })

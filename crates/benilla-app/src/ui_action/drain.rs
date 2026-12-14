@@ -2,6 +2,7 @@
 //! run; a queued `PickupAction`/`PlaceAction` becomes one `CMSG_SET_ACTION_BUTTON`, which gets no
 //! reply, so a drag-swap is two independent sends.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use benilla_protocol::messages::{ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL};
@@ -97,9 +98,12 @@ impl AttackPress<'_, '_> {
             return;
         };
         let engaged = pick.engaged();
-        let in_mode = engaged || seam.in_auto_mode();
+        let read = seam.melee_read(engaged);
+        let in_mode = seam.in_melee(engaged);
         if let (false, Some(own)) = (in_mode, pick.player().0) {
-            crate::creature_anim::dismount_first(own, &seam.net);
+            if crate::creature_anim::dismount_first(own, &seam.net) {
+                crate::entities::queue_drop_own_mount(&mut seam.ecs);
+            }
         }
         debug!(
             "attack {} at {guid:#x}",
@@ -109,8 +113,9 @@ impl AttackPress<'_, '_> {
         crate::creature_anim::toggle_attack_local(
             e,
             guid,
-            engaged,
+            read,
             in_mode,
+            seam.swing.as_deref_mut(),
             modal,
             before != Some(guid),
             seam.queued_melee.as_mut(),
@@ -124,7 +129,7 @@ impl AttackPress<'_, '_> {
 
     /// The melee test (`0x5140e0`): the auto-ranged mode's bit, or attacking.
     fn in_melee(&self) -> bool {
-        self.pick.engaged() || self.seam.in_auto_mode()
+        self.seam.in_melee(self.pick.engaged())
     }
 
     /// Whether the actor checks pass and we are not already attacking, `StartAttack`'s named leg
@@ -143,7 +148,9 @@ impl AttackPress<'_, '_> {
 
     fn mounted_gate(&self) -> crate::spell::validator::MountedGate {
         crate::spell::validator::MountedGate::player(
-            self.player.as_deref().map_or(0, |p| p.move_flags()),
+            self.player
+                .as_deref()
+                .map_or(MoveFlags::empty(), |p| p.move_flags()),
             self.auto_dismount.as_deref(),
         )
     }
@@ -172,15 +179,21 @@ impl AttackPress<'_, '_> {
         let Ok(e) = seam.me.single() else {
             return;
         };
-        if let Some(own) = pick.player().0 {
-            crate::creature_anim::dismount_first(own, &seam.net);
+        if pick
+            .player()
+            .0
+            .is_some_and(|own| crate::creature_anim::dismount_first(own, &seam.net))
+        {
+            crate::entities::queue_drop_own_mount(&mut seam.ecs);
         }
         let modal = seam.modal.get();
+        let read = seam.melee_read(false);
         crate::creature_anim::toggle_attack_local(
             e,
             guid,
+            read,
             false,
-            false,
+            seam.swing.as_deref_mut(),
             modal,
             false,
             seam.queued_melee.as_mut(),

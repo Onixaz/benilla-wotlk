@@ -28,6 +28,7 @@ use benilla_assets::RenderConfig;
 use benilla_assets::{m2_url, wmo_url};
 
 mod collider;
+mod facets;
 mod furnish;
 pub mod merge;
 mod queries;
@@ -51,6 +52,9 @@ pub use spawn::{
     m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode, SpawnedModel,
 };
 // The position queries and the area authority.
+pub use facets::{
+    answer_hash, FacetMap, FacetModels, FacetObject, FacetObjects, FacetTile, WorldFacets,
+};
 use queries::update_current_area;
 pub use queries::{
     area_id_under, doodad_ground_shade, ground_effect_under, terrain_height_under,
@@ -423,14 +427,18 @@ impl Plugin for TerrainPlugin {
             .init_resource::<StaticMerge>()
             .init_resource::<crate::model_forms::ModelForms>()
             .init_resource::<CurrentArea>()
+            .init_resource::<FacetMap>()
+            .init_resource::<facets::FacetFeed>()
             // In `WorldStage::Stream`, between the teleport snap (Input) and the loading cover
             // (Present), so a swap never renders uncovered. `finish_colliders` heads the chain so
-            // the collider queue read downstream is this frame's.
+            // the collider queue read downstream is this frame's; the facet map follows the tiles
+            // the stream left, in the area of interest (`0x780860` at `0x783209`).
             .add_systems(
                 Update,
                 (
                     finish_colliders,
                     stream_terrain,
+                    facets::feed_facet_map,
                     furnish_tile_cells,
                     spawn_loaded_placements,
                     flush_hull_welds,
@@ -604,6 +612,8 @@ fn stream_terrain(
                     unique_id: GLOBAL_WMO_UID,
                     doodad_set: g.doodad_set,
                     name_set: g.name_set,
+                    flags: g.flags,
+                    raw_position: g.position,
                 },
             );
             state.global_wmo = true;

@@ -223,6 +223,9 @@ pub struct M2RawData {
     pub bounding_triangles: Vec<u8>,
     /// Collision-hull vertices, raw bytes (`count × 12`, `C3Vector` each).
     pub bounding_vertices: Vec<u8>,
+    /// Collision-hull face normals, raw bytes (`count × 12`, one `C3Vector` per triangle): the
+    /// planes the movement query turns into world space (`0x82ec30`).
+    pub bounding_normals: Vec<u8>,
 }
 
 /// The MD20 header's authored bounds: the bounding box and sphere are the render and cull volume

@@ -424,8 +424,8 @@ fn the_exit_and_the_power_act_inside_their_call() {
             "-- exit",
             "x",
             "-- sent",
-            "Controlled { mover: 17388398161277485318, flags: 0, pos: [-8949.95, -132.493, \
-             83.5312], orientation: 0.0, seat: None }",
+            "Controlled { mover: 17388398161277485318, flags: MoveFlags(0x00000000), flags2: 0, pos: \
+             [-8949.95, -132.493, 83.5312], pitch: 0.0, orientation: 0.0, seat: None }",
         ]
     );
 }

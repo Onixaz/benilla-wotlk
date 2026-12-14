@@ -53,9 +53,8 @@ pub const MELEE_RANGE_FLOOR: f32 = 5.0;
 pub const ON_NEXT_SWING_RANGE: f32 = 100.0;
 
 /// The movement-flag bits the moving bonus tests of each unit (`0x7ff645`): forward, either strafe,
-/// and jumping, which this word keeps at `0x2000` and 12340's at `0x1000`. Backward, turning and
-/// swimming are not among them.
-pub const MOVING_BONUS_FLAGS: u32 = 0x200d;
+/// and falling (`0x1000`). Backward, turning and swimming are not among them.
+pub const MOVING_BONUS_FLAGS: u32 = 0x100d;
 /// The moving bonus, 2.6667: joins the tail term after both arms.
 pub const MOVING_RANGE_BONUS: f32 = f32::from_bits(0x402a_aaab);
 
@@ -832,18 +831,18 @@ mod tests {
         }
     }
 
-    /// The flag test is `0x200d`: forward, either strafe, or jumping, each alone.
+    /// The flag test is `0x100d`: forward, either strafe, or jumping, each alone.
     #[test]
     fn the_moving_test_takes_forward_either_strafe_and_jumping() {
         for (name, flags, bonus) in [
             ("forward", FORWARD, true),
             ("strafe left", 0x4, true),
             ("strafe right", 0x8, true),
-            ("jumping", 0x2000, true),
-            ("forward and jumping", FORWARD | 0x2000, true),
+            ("jumping", 0x1000, true),
+            ("forward and jumping", FORWARD | 0x1000, true),
             ("backward", BACKWARD, false),
-            ("root", 0x1000, false),
-            ("falling far", 0x4000, false),
+            ("root", 0x800, false),
+            ("falling far", 0x2000, false),
             ("still", 0, false),
         ] {
             let unit = RangeUnit {

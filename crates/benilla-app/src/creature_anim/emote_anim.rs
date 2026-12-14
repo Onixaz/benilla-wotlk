@@ -8,6 +8,7 @@
 //! (stand state 3) or swimming performer ([`receive_eligible`]). The send-side gate in
 //! `crate::ui_chat` is a separate test, so do not add an `EmoteFlags` check here.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use crate::net::{EmoteKind, EmoteMessage, ObjectStore, RemoteMotion};
@@ -93,9 +94,7 @@ pub(super) fn play_eligible(
     let swimming = movement
         .map(|m| m.flags)
         .or_else(|| remote.map(|r| r.flags))
-        .unwrap_or(0)
-        & move_flags::SWIMMING
-        != 0;
+        .is_some_and(|w| w.intersects(move_flags::SWIMMING));
     let channeling = fields.is_some_and(|f| f.unit_channel_spell() != 0);
     let in_combat = engaged || fields.is_some_and(|f| f.unit_flags() & UNIT_FLAGS_COMBAT_BIT != 0);
     receive_eligible(stand_state, swimming)
@@ -108,7 +107,7 @@ pub(crate) struct LocalPlay {
     /// The shared dead test: health 0, `UNIT_DYNFLAG_DEAD` or stand state 7.
     pub(crate) reads_dead: bool,
     pub(crate) stand_state: u8,
-    pub(crate) move_flags: u32,
+    pub(crate) move_flags: MoveFlags,
     pub(crate) vertical_speed: f32,
     /// On a flying server spline (a taxi), which exempts the turn-shuffle test.
     pub(crate) flying: bool,
@@ -121,8 +120,8 @@ pub(crate) struct LocalPlay {
     pub(crate) engaged: bool,
 }
 
-/// Move flags that void the turn-shuffle test: HOVER, SWIMMING and `0x800`.
-const SHUFFLE_VOID: u32 = move_flags::HOVER | move_flags::SWIMMING | 0x800;
+/// Move flags that void the turn-shuffle test: HOVER and SWIMMING.
+const SHUFFLE_VOID: MoveFlags = move_flags::HOVER.union(move_flags::SWIMMING);
 
 /// The gate on `DoEmote`'s local play: the emote plays at once only while a direction key is held,
 /// and every other case waits for the server's `SMSG_EMOTE`. It refuses the dead, a unit both
@@ -134,12 +133,12 @@ const SHUFFLE_VOID: u32 = move_flags::HOVER | move_flags::SWIMMING | 0x800;
 /// which the stow `DoEmote` runs first has cleared.
 pub(crate) fn local_play_eligible(i: &LocalPlay) -> bool {
     let f = i.move_flags;
-    let turning = f & (move_flags::TURN_LEFT | move_flags::TURN_RIGHT) != 0;
-    let shuffling = turning && !i.flying && f & SHUFFLE_VOID == 0;
+    let turning = f.intersects(move_flags::LEFT | move_flags::RIGHT);
+    let shuffling = turning && !i.flying && !f.intersects(SHUFFLE_VOID);
     !i.reads_dead
-        && !(f & move_flags::FALLING != 0 && f & move_flags::FALLING_FAR != 0)
-        && (f & move_flags::FALLING == 0 || i.vertical_speed == 0.0)
-        && f & move_flags::ANY_MOVE != 0
+        && !(f.intersects(move_flags::FALLING) && f.intersects(move_flags::FALLING_FAR))
+        && (!f.intersects(move_flags::FALLING) || i.vertical_speed == 0.0)
+        && f.intersects(move_flags::ANY_MOVE)
         && !i.loot_kneel
         && !i.channeling
         && !i.casting
@@ -288,7 +287,7 @@ mod tests {
             "standing still"
         );
         let turn_only = LocalPlay {
-            move_flags: move_flags::TURN_LEFT,
+            move_flags: move_flags::LEFT,
             ..Default::default()
         };
         assert!(!local_play_eligible(&turn_only), "turning in place");
@@ -335,7 +334,7 @@ mod tests {
             },
             // Turning while moving is a turn shuffle.
             LocalPlay {
-                move_flags: move_flags::FORWARD | move_flags::TURN_RIGHT,
+                move_flags: move_flags::FORWARD | move_flags::RIGHT,
                 ..base
             },
         ];
@@ -349,11 +348,11 @@ mod tests {
                 ..base
             },
             LocalPlay {
-                move_flags: move_flags::FORWARD | move_flags::TURN_RIGHT | move_flags::SWIMMING,
+                move_flags: move_flags::FORWARD | move_flags::RIGHT | move_flags::SWIMMING,
                 ..base
             },
             LocalPlay {
-                move_flags: move_flags::FORWARD | move_flags::TURN_RIGHT,
+                move_flags: move_flags::FORWARD | move_flags::RIGHT,
                 flying: true,
                 ..base
             },

@@ -19,7 +19,7 @@
 //! | Handler | Priority | Registered, unregistered | benilla |
 //! |---|---|---|---|
 //! | `0x7659c0`, the console's idle | 7.0 | console make `0x76601d` | not run: it slides the drop-down console, which benilla does not draw, and runs the `repeat` command's pending line once per call (`0x7659fd`-`0x765a2a`), and benilla registers no `repeat` (#1788) |
-//! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleHandler::Movement`]: our player's control, the transports |
+//! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleHandler::Movement`]: our player's control, the transports, then the other players |
 //! | `0x6e2be0`, auto-combat | 0.0 | the combat-mode enter's auto-ranged path `0x6e4b3a`, taken with `autoRangedCombat` on and an auto-ranged spell known (`0x6e4995`-`0x6e49a3`; else the melee enter `0x6e4a99` -> `0x6e2610`); the teardown `0x6e16e5`, the exit `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: [`crate::auto_combat::idle`] |
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
 //! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`] |
@@ -103,8 +103,7 @@ pub(crate) enum LayerDrain {
 /// time of day, the last weather update's intensity); its resolve runs inside the world's update
 /// ([`WorldStep::DayNight`]). 12340's other calls there have no benilla system of their own yet:
 /// the object effect managers and the pending portraits (`0x744140` at `0x4faa47`, `0x616e80` at
-/// `0x4faa4c`), and the units' smooth facing (`0x739630` at `0x4fabb7`), which rides the poll
-/// (#1688).
+/// `0x4faa4c`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum WorldStep {
     /// The passengers' walk (`0x74b130` at `0x4fa7ae`).
@@ -137,6 +136,8 @@ pub(crate) enum WorldStep {
     World,
     /// The tail's missile trajectory update (`0x6fe7e0` at `0x4fabb2`).
     Tail,
+    /// Every unit's display facing turned toward its goal (`0x739630` at `0x4fabb7`).
+    Facing,
     /// The world state UI timers (`0x5488f0` at `0x4fabbc`), the update's last call.
     StateTimers,
 }
@@ -919,9 +920,7 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(GameLoop::Input),
             // The poll: the packet stream, then the session's edges and the handler stand-ins that
-            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase). The units'
-            // motion and display facing still ride `WorldStage::Net`; 12340 moves them in the
-            // movement idle (`0x6f14cc`) and turns them in the world update (`0x4fabb7`) (#1688).
+            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase).
             (
                 WorldStage::Net,
                 crate::char_select::RealmEntrySet,
@@ -972,6 +971,7 @@ fn map_sets(app: &mut App) {
                 WorldStep::Weather,
                 WorldStep::World,
                 WorldStep::Tail,
+                WorldStep::Facing,
                 WorldStep::StateTimers,
             )
                 .chain()

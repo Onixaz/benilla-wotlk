@@ -161,11 +161,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // The pitch keys' functions are these four under their own names too (`0x5fc8e0`,
+    // `0x5fc570`, `0x5fc920`, `0x5fc5c0`), so `PITCHUP` and `PITCHDOWN` drive the same bits.
     for (name, up, held) in [
         ("VehicleAimUpStart", true, true),
         ("VehicleAimUpStop", true, false),
         ("VehicleAimDownStart", false, true),
         ("VehicleAimDownStop", false, false),
+        ("PitchUpStart", true, true),
+        ("PitchUpStop", true, false),
+        ("PitchDownStart", false, true),
+        ("PitchDownStop", false, false),
     ] {
         g.set(
             name,
