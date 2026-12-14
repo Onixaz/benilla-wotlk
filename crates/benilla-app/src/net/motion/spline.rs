@@ -294,8 +294,8 @@ impl Spline {
 
     /// The flying `(pitch, bank)` in radians: pitch is the tangent's climb; bank is
     /// `2·sign(cross)·acos(t̂·d̂)` between the XY tangent and the XY direction to the point 1000 ms
-    /// ahead (0 under the `2.384e-7` eps), snapped to ±π past ±π/2, unsmoothed. The lean direction
-    /// (a left turn rolls left) is inferred: its use is untraced.
+    /// ahead (0 under the `2.384e-7` eps), held to ±π/2 (`0x98ca00` through `0x482940`),
+    /// unsmoothed. Only a walk the movement layer does not move reads it.
     pub(crate) fn flight_attitude(&self, now: Instant) -> (f32, f32) {
         let (pos, facing, pitch) = self.sample(now);
         let Some(f) = facing else {
@@ -312,13 +312,7 @@ impl Spline {
         let dot = (tx * ux + ty * uy).clamp(-1.0, 1.0);
         let cross = tx * uy - ty * ux;
         let theta = if cross < 0.0 { -dot.acos() } else { dot.acos() } * 2.0;
-        let bank = if theta < -std::f32::consts::FRAC_PI_2 {
-            -std::f32::consts::PI
-        } else if theta >= std::f32::consts::FRAC_PI_2 {
-            std::f32::consts::PI
-        } else {
-            theta
-        };
+        let bank = theta.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
         (pitch, bank)
     }
 }
@@ -1343,16 +1337,17 @@ mod tests {
         assert!(create_spline(spline(0, 5_000, vec![[1.0, 2.0, 3.0]])).is_none());
     }
 
-    /// Near a hairpin the doubled angle passes π/2 and the bank snaps to a full ±π roll.
+    /// Near a hairpin the doubled angle passes π/2 and the bank holds there, never upside down
+    /// (`0x482940` with ±π/2).
     #[test]
-    fn a_hairpin_snaps_the_bank_to_a_full_roll() {
+    fn a_hairpin_holds_the_bank_at_a_quarter_roll() {
         let pts = vec![[0.0, 0.0, 0.0], [80.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
         let (s, now) = spline_at(pts, false, 0.47);
         let (_, bank) = s.flight_attitude(now);
         assert_eq!(
             bank.abs(),
-            std::f32::consts::PI,
-            "the antipodal guard writes the ±π constant, got {bank}"
+            std::f32::consts::FRAC_PI_2,
+            "the bank is held to ±π/2, got {bank}"
         );
     }
 }
