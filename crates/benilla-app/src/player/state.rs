@@ -26,9 +26,15 @@ pub(super) const WATER_WALK_PITCH_FLOOR: f32 = -0.645_771_8;
 /// Turn-rate scale while translating or falling (`flags & 0x200f`).
 pub(super) const TURN_RATE_MOVING: f32 = 0.75;
 
-/// Once steering stops, the rendered body closes on the aim at `turnRate × 8` rad/s, clamped to the
-/// gap; while steering, only the 90° ceiling moves it.
+/// Once steering stops, the rendered body closes on the aim by `gap × turnRate × 8` radians a
+/// frame, clamped to the gap; while steering, only the 90° ceiling moves it.
 pub(super) const STATIONARY_CHASE_RATE: f32 = 8.0;
+
+/// The `gap` of [`STATIONARY_CHASE_RATE`]'s sweep, in seconds. `0x73dab0` takes the time since a
+/// stamp `0x735f60` renews every frame no turn key or mouse turn is held: only the span within the
+/// frame, never the frame's own time, so the ease lengthens as the frame rate drops. Fitted to the
+/// reference, not read from it: capped at 10 fps a 90° lag settles in about 3.7 s (37 frames).
+pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 
 // ── Character controller ─────────────────────────────────────────────────────────
 
