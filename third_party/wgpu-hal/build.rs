@@ -1,4 +1,4 @@
-#[allow(semicolon_in_expressions_from_non_local_macros)]
+#[allow(semicolon_in_expressions_from_macros)]
 fn main() {
     cfg_aliases::cfg_aliases! {
         native: { not(target_arch = "wasm32") },
