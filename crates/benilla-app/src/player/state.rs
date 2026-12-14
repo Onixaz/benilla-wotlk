@@ -351,6 +351,9 @@ pub(crate) struct Player {
     /// the teleport is pending (`MovementHandler.cpp:819`), so `drive_self_ride` drops the ride
     /// without mirroring its stale pose and sends no `CMSG_MOVE_SPLINE_DONE`.
     pub(super) ride_abort: bool,
+    /// The paths named on us before we drive, with their arrival time: 12340 builds a path on
+    /// arrival (`0x73c8e0`), so a taxi the server resumes at login is built as of then.
+    pub(super) held_rides: Vec<(u32, super::server_ride::HeldRide)>,
     /// A `MSG_MOVE_WORLDPORT_ACK` owed at the settle release: the reference sends it only after its
     /// blocking load returns, and vmangos has no load timeout. A riding crossing never settles and
     /// acks at once.

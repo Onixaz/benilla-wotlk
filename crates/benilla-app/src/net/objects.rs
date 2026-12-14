@@ -1167,7 +1167,13 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         // path on a vehicle stays the rider's.
         let deck = |t: u64| sc.index.0.get(&t).is_some_and(|&te| sc.decks.contains(te));
         let driven = entity
-            .filter(|&e| sc.embodied.contains(e))
+            .filter(|&e| {
+                drives(
+                    sc.embodied.contains(e),
+                    sc.self_guid.0 == Some(guid),
+                    sc.embodied.is_empty(),
+                )
+            })
             .filter(|_| transport.is_none_or(deck));
         // The movement layer moves any unit by its path but ours, and a deck path stays the
         // rider's.
@@ -1296,6 +1302,13 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.riders,
         );
     }
+}
+
+/// Whether a path names the unit we drive: the embodied one, or our own before anything is
+/// embodied, since our create's init makes us the mover ahead of the next packet (`0x717c50`) and
+/// the server resumes a taxi in the packet after it.
+fn drives(embodied: bool, ours: bool, none_embodied: bool) -> bool {
+    embodied || (ours && none_embodied)
 }
 
 /// A monster move on the unit we drive: the mover builds it on its own block ([`DrivenMove`]);
@@ -4435,6 +4448,19 @@ fn speed_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Our own unit is the one we drive before its body is embodied, as 12340's create init makes
+    /// it the mover at once (`0x717c50`); once a body is embodied, only that one is.
+    #[test]
+    fn our_unit_drives_before_anything_is_embodied() {
+        assert!(drives(false, true, true), "ours, nothing embodied yet");
+        assert!(
+            !drives(false, true, false),
+            "ours while another unit is the mover"
+        );
+        assert!(!drives(false, false, true), "another unit before the seat");
+        assert!(drives(true, false, false), "the embodied unit");
+    }
 
     /// The teardown is the disable: it releases the object's effect list (`0x7355a7`).
     #[test]

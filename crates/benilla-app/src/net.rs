@@ -2927,7 +2927,7 @@ pub(crate) struct TeleportMessage {
 /// A monster move on the unit we drive, for the mover to build onto its own block at once
 /// (`0x73c8e0`): the packet's start, flags, duration, waypoints, final facing and arc as sent, in
 /// the transport's frame when `transport` names one. `target` is a target facing's position then.
-#[derive(Message, Clone, Debug)]
+#[derive(Message, Clone, Debug, PartialEq)]
 pub(crate) struct DrivenMove {
     pub(crate) transport: Option<u64>,
     pub(crate) start: [f32; 3],

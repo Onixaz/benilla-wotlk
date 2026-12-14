@@ -74,20 +74,26 @@ pub(super) fn drive_self_ride(
     >,
 ) {
     let now_ms = time.elapsed().as_millis() as u32;
-    // Only while we hold control; a free-fly detach abandons the ride (the server still ends it).
-    if !player.active || player.detached {
+    // A free-fly detach abandons the ride (the server still ends it).
+    if player.detached {
         moves.clear();
         created.clear();
         let p = &mut *player;
+        p.held_rides.clear();
         if p.driven.path.take().is_some() {
             p.driven.block.release_path();
         }
         p.server_riding = false;
         return;
     }
-    let Ok((entity, mut transform, spline, stopped, motion, twist, store)) = q.single_mut() else {
-        moves.clear();
-        created.clear();
+    // Until we drive a body, a path is held, not lost: the server resumes a taxi in the packet
+    // after the world verify, while we still load.
+    let body = q.single_mut();
+    if !player.active || body.is_err() {
+        hold(&mut player, &mut created, &mut moves, now_ms);
+        return;
+    }
+    let Ok((entity, mut transform, spline, stopped, motion, twist, store)) = body else {
         return;
     };
     let decks = driven::decks(&world.transports);
@@ -114,20 +120,9 @@ pub(super) fn drive_self_ride(
     }
     let target = |g: u64| world.target(g);
     let mut source = world.facets.source();
-    for c in created.read() {
-        // `0x6f1240`: our own create's path, as it copies any unit's.
-        let d = &mut player.driven;
-        let p = crate::net::created_path(&mut d.block, &c.0, now_ms);
-        p.sync(&mut d.block);
-        d.path = Some(p);
-        d.input = VerbInput {
-            walking: d.input.walking,
-            ..VerbInput::default()
-        };
-    }
-    for m in moves.read() {
-        take_move(&mut player, m, now_ms, &decks, &mut source, &target, &net);
-    }
+    // Held paths first, each built as of its arrival, then this frame's.
+    hold(&mut player, &mut created, &mut moves, now_ms);
+    take_held(&mut player, &decks, &mut source, &target, &net);
     let riding = player.driven.path.is_some();
     if riding || player.server_riding {
         let ghost = store.is_some_and(|s| s.0.player_flags() & 0x10 != 0);
@@ -178,6 +173,55 @@ pub(super) fn drive_self_ride(
         stopped,
         &net,
     );
+}
+
+/// A path named on the unit we drive: our create's, or a monster move's.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HeldRide {
+    Create(benilla_protocol::CreateSpline),
+    Move(DrivenMove),
+}
+
+/// Queues this frame's paths with their arrival time, creates ahead of moves as they are read.
+fn hold(
+    player: &mut Player,
+    created: &mut MessageReader<DrivenCreate>,
+    moves: &mut MessageReader<DrivenMove>,
+    now_ms: u32,
+) {
+    let held = &mut player.held_rides;
+    held.extend(
+        created
+            .read()
+            .map(|c| (now_ms, HeldRide::Create(c.0.clone()))),
+    );
+    held.extend(moves.read().map(|m| (now_ms, HeldRide::Move(m.clone()))));
+}
+
+/// Builds the held paths in arrival order, each as of its arrival time.
+fn take_held(
+    player: &mut Player,
+    decks: &[Deck],
+    world: &mut dyn FacetSource,
+    target: &dyn Fn(u64) -> Option<MVec3>,
+    net: &NetCommands,
+) {
+    for (at, ride) in std::mem::take(&mut player.held_rides) {
+        match ride {
+            HeldRide::Create(c) => {
+                // `0x6f1240`: our own create's path, as it copies any unit's.
+                let d = &mut player.driven;
+                let p = crate::net::created_path(&mut d.block, &c, at);
+                p.sync(&mut d.block);
+                d.path = Some(p);
+                d.input = VerbInput {
+                    walking: d.input.walking,
+                    ..VerbInput::default()
+                };
+            }
+            HeldRide::Move(m) => take_move(player, &m, at, decks, world, target, net),
+        }
+    }
 }
 
 /// A monster move on the unit we drive (`0x73c8e0`): the packet's transport forced on
@@ -547,6 +591,30 @@ mod tests {
         assert!(p.move_flags.intersects(move_flags::FORWARD));
         ride_frame(&mut p, t + 100, false, &[], &mut world, &|_| None, &net);
         assert!(done_of(&rx).is_none(), "acked once");
+    }
+
+    /// A path that arrives before we drive is built as of its arrival: a taxi the server resumes
+    /// while we load is ridden from where it stands at the seat, not restarted (`0x73c8e0`).
+    #[test]
+    fn a_path_held_before_the_seat_runs_from_its_arrival() {
+        let (net, rx) = net();
+        let mut p = standing(MVec3::new(0.0, 0.0, 0.0));
+        p.held_rides.push((
+            1000,
+            HeldRide::Move(path(3, [0.0; 3], [10.0, 0.0, 0.0], 2000)),
+        ));
+        let mut world = floor;
+        take_held(&mut p, &[], &mut world, &|_| None, &net);
+        assert!(p.held_rides.is_empty());
+        assert!(p.server_riding && p.driven.path.as_ref().is_some_and(Path::live));
+        // Seated 800 ms after it arrived: 800 of its 2000 ms are already behind it.
+        ride_frame(&mut p, 1800, false, &[], &mut world, &|_| None, &net);
+        assert!(
+            (p.driven.block.position.x - 4.0).abs() < 0.05,
+            "{:?}",
+            p.driven.block.position
+        );
+        assert!(done_of(&rx).is_none());
     }
 
     /// A body short of the path's start by under a yard walks from its own foot on the path, not

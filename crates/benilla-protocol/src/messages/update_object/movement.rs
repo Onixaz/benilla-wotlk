@@ -32,7 +32,7 @@ impl ObjectType {
 /// The spline a `LIVING` unit is already riding when it streams in (`packet_builder.cpp:152`).
 /// vmangos builds every spline as Catmull-Rom (`spline.cpp:52`), so the wire array is
 /// `[phantom, p₀, …, pₙ, tail]` and [`Self::path`] is its walkable range `1 ..= len − 2`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CreateSpline {
     /// The travel-order polyline in raw WoW coords, start to endpoint.
     pub path: Vec<[f32; 3]>,
