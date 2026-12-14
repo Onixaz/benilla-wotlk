@@ -63,7 +63,7 @@ pub(crate) use world_census::{EntityCensusPlugin, NodeProbePlugin};
 
 /// The same-frame trace: our player's pose as the render reads it against the frame's own.
 mod same_frame;
-pub(crate) use same_frame::{SameFramePlugin, VPlateSeats};
+pub(crate) use same_frame::SameFramePlugin;
 
 /// The schedule census: per schedule in both worlds, every system with its executor flags.
 mod sched_census;

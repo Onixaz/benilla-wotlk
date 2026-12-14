@@ -34,6 +34,7 @@ use crate::creature_anim::{is_footstep_sound, AnimSoundEvent};
 use crate::entities::mount::MountChild;
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::net::SelfPlayer;
+use crate::vplates::VPlateSeats;
 
 pub(crate) struct SameFramePlugin;
 
@@ -44,11 +45,6 @@ impl Plugin for SameFramePlugin {
             .add_systems(Last, (pose_frame, overlay_frame));
     }
 }
-
-/// Each V-plate's unit and the overhead anchor its seat projected, as the plate step left them
-/// this frame; present only with the trace on.
-#[derive(Resource, Default)]
-pub(crate) struct VPlateSeats(pub(crate) Vec<(Entity, Vec3)>);
 
 /// The overhead anchor's inputs.
 type AnchorQueries<'w, 's> = (

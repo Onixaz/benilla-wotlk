@@ -601,8 +601,13 @@ pub(crate) struct PlateDrive<'w, 's> {
     last_vp: Local<'s, Option<Mat4>>,
     stored_pos: Local<'s, std::collections::HashMap<u64, (Vec2, f32)>>,
     // `WOW_SAME_FRAME=1`: each seat's anchor, for the same-frame trace.
-    seats: Option<ResMut<'w, crate::capture::VPlateSeats>>,
+    seats: Option<ResMut<'w, VPlateSeats>>,
 }
+
+/// Each V-plate's unit and the overhead anchor its seat projected, as the plate step left them
+/// this frame; present only with the same-frame trace on.
+#[derive(Resource, Default)]
+pub(crate) struct VPlateSeats(pub(crate) Vec<(Entity, Vec3)>);
 
 /// What the gate leaves the widget layer to do.
 enum PlateStep {
