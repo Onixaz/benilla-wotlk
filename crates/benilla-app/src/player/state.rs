@@ -30,10 +30,13 @@ pub(super) const TURN_RATE_MOVING: f32 = 0.75;
 /// frame, clamped to the gap; while steering, only the 90° ceiling moves it.
 pub(super) const STATIONARY_CHASE_RATE: f32 = 8.0;
 
-/// The `gap` of [`STATIONARY_CHASE_RATE`]'s sweep, in seconds. `0x73dab0` takes the time since a
-/// stamp `0x735f60` renews every frame no turn key or mouse turn is held: only the span within the
-/// frame, never the frame's own time, so the ease lengthens as the frame rate drops. Fitted to the
-/// reference, not read from it: capped at 10 fps a 90° lag settles in about 3.7 s (37 frames).
+/// The `gap` of [`STATIONARY_CHASE_RATE`]'s sweep, in seconds. `0x73dfa1` reads the millisecond
+/// clock against the stamp `0x735fc2` wrote earlier in the same frame (renewed every frame no turn
+/// key or mouse turn is held), so the step is the client's own work between the two, in whole
+/// milliseconds, never the frame's time: the ease lengthens as the frame rate drops.
+/// Deviation: that span depends on the machine, so a fixed gap stands in for it. A 90° lag settles
+/// once the spans sum to about 63 ms; the reference measured 0.28–0.43 ms a frame on a fast
+/// desktop (about 180 frames) and about 1.7 ms on a slower one (37 frames at 10 fps), kept here.
 pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 
 // ── Character controller ─────────────────────────────────────────────────────────
