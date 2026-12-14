@@ -795,7 +795,7 @@ fn drive_go_anim(
                             Play::Motion(_) => clip.blend_time.max(0.0),
                         };
                         let node = clip.node;
-                        let active = tr.play(&mut player, node, Duration::from_secs_f32(blend));
+                        let active = arm_node(&mut tr, &mut player, node, blend);
                         if frozen {
                             // The reference arms a stand-in motion at rate 0, holding frame 0.
                             active.seek_to(0.0);
@@ -839,11 +839,7 @@ fn drive_go_anim(
                     go.armed_id = Some(id);
                     go.rest_window = None;
                     let node = clip.node;
-                    let active = tr.play(
-                        &mut player,
-                        node,
-                        Duration::from_secs_f32(clip.blend_time.max(0.0)),
-                    );
+                    let active = arm_node(&mut tr, &mut player, node, clip.blend_time.max(0.0));
                     active.set_speed(1.0);
                     active.set_repeat(RepeatAnimation::Never);
                     go.transient = Some(Transient { id, node });
@@ -851,6 +847,35 @@ fn drive_go_anim(
             }
         }
     }
+}
+
+/// Arms `node` over `blend` with the weights the advance gives at the arm's instant: a zero blend
+/// drops the old main now and the new node takes what the fades leave, so an arm after the frame's
+/// advance (the completion, `0x832415`) poses ahead of the animate (`0x821a20`) as 12340's does.
+fn arm_node<'p>(
+    tr: &mut AnimationTransitions,
+    player: &'p mut AnimationPlayer,
+    node: bevy::animation::graph::AnimationNodeIndex,
+    blend: f32,
+) -> &'p mut bevy::animation::ActiveAnimation {
+    if blend <= 0.0 {
+        if let Some(old) = tr.get_main_animation().filter(|&old| old != node) {
+            if let Some(old) = player.animation_mut(old) {
+                old.set_weight(0.0);
+            }
+        }
+    }
+    tr.play(player, node, Duration::from_secs_f32(blend));
+    let fading: f32 = player
+        .playing_animations()
+        .filter(|&(&n, _)| n != node)
+        .map(|(_, a)| a.weight())
+        .sum();
+    let active = player
+        .animation_mut(node)
+        .expect("the play just started the node");
+    active.set_weight((1.0 - fading).max(0.0));
+    active
 }
 
 /// Gates a door or button's collider on its wire state, the server's passability: solid when
@@ -1187,8 +1212,7 @@ mod tests {
                 PostUpdate,
                 (retire_transient_anim, drive_go_anim)
                     .chain()
-                    .after(bevy::animation::advance_animations)
-                    .before(bevy::animation::animate_targets),
+                    .after(bevy::animation::transition::expire_completed_transitions),
             );
             app.add_systems(Update, (release_despawn_pin, record_dispatches).chain());
         } else {
@@ -1390,6 +1414,40 @@ mod tests {
             armed(&app, go),
             Some((0x95, RepeatAnimation::Never)),
             "the frame that ends Open re-arms Opened in its own advance"
+        );
+    }
+
+    /// The completion's rest arm is a blend-0 cut inside the advance (`0x832415`), so the animate
+    /// that follows (`0x821a20` at `0x79ac13`) poses Opened alone, not the ended Open beside it.
+    #[test]
+    fn the_completion_frame_poses_the_rest_arm_alone() {
+        let (mut app, go) = crate_app_with(&[], true);
+        app.update();
+        app.world_mut()
+            .entity_mut(go)
+            .get_mut::<GoAnim>()
+            .unwrap()
+            .state = Some(GO_STATE_ACTIVE);
+        app.update();
+        app.update();
+        advance(&mut app, 700);
+        let e = app.world().entity(go);
+        let anims = e.get::<ModelAnimations>().unwrap();
+        let mut posed: Vec<(u16, f32)> = e
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .filter(|(_, a)| a.weight() != 0.0)
+            .filter_map(|(&n, a)| {
+                let clip = anims.clips.iter().find(|c| c.node == n)?;
+                Some((clip.anim_id, a.weight()))
+            })
+            .collect();
+        posed.sort_by_key(|&(id, _)| id);
+        assert_eq!(
+            posed,
+            vec![(0x95, 1.0)],
+            "the evaluator after the completion sees Opened at full weight and nothing else"
         );
     }
 
