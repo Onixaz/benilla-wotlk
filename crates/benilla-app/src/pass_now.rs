@@ -536,6 +536,38 @@ fn place_in_views(world: &mut World, entities: &[Entity]) {
     }
 }
 
+// --- The asset events. ---
+
+/// Bevy's asset flush for the images a render writer changes: the flush runs ahead of the render,
+/// so the writer publishes the `Modified` event, and the draw prepares the image this frame.
+#[derive(SystemParam)]
+pub(crate) struct ImagesNow<'w> {
+    pub(crate) images: ResMut<'w, Assets<Image>>,
+    events: MessageWriter<'w, bevy::asset::AssetEvent<Image>>,
+}
+
+impl ImagesNow<'_> {
+    /// Write `handle`'s image when `changed` holds for it, published as the flush would; whether
+    /// it wrote.
+    pub(crate) fn write_gated(
+        &mut self,
+        handle: &Handle<Image>,
+        changed: impl FnOnce(&Image) -> bool,
+        write: impl FnOnce(&mut Image),
+    ) -> bool {
+        let Some(image) = self.images.get_mut_untracked(handle) else {
+            return false;
+        };
+        if !changed(image) {
+            return false;
+        }
+        write(image);
+        self.events
+            .write(bevy::asset::AssetEvent::Modified { id: handle.id() });
+        true
+    }
+}
+
 // --- The UI layout. ---
 
 /// Bevy's UI layout for the roots a render writer moved: the layout engine run on each root alone
