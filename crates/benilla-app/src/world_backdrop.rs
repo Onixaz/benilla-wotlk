@@ -274,11 +274,15 @@ impl Plugin for WorldBackdropPlugin {
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 PostUpdate,
-                // The world render's target (`0x4f8ea0`).
+                // The world render's target (`0x4f8ea0`), the world frame's rect its layout took
+                // ahead of its render callback (`0x4faf90`): ahead of the names (`0x4fb036`) and of
+                // what the world render plays and draws.
                 (track_render_size, retarget_world_camera, claim_backdrop)
                     .chain()
                     .in_set(crate::game_loop::RenderStep::World)
-                    .after(crate::creature_anim::UnitKeyHandlers),
+                    .before(crate::nameplates::NameSeat)
+                    .before(benilla_world::schedule::WorldStage::Present)
+                    .before(benilla_world::schedule::WorldWork::Render),
             );
     }
 }

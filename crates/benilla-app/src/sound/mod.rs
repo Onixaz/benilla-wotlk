@@ -75,6 +75,10 @@ pub(crate) struct ZoneSoundsSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SoundPlays;
 
+/// The ambient emitters' pump, which moves its sounds to their sources after the plays.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct EmitterPump;
+
 /// The sound CVars. Defaults are the reference's registrations: `MusicVolume` 0.4 and
 /// `AmbienceVolume` 0.6, every other volume 1.0.
 #[derive(Resource)]
@@ -516,7 +520,6 @@ impl Plugin for SoundPlugin {
                     .in_set(crate::game_loop::GameLoop::Net),
             ),
         );
-        app.configure_sets(Update, SoundPlays.after(crate::go_anim::AnimKeyFire));
         probe::plugin(app);
         kit::plugin(app);
         liquid_loop::plugin(app);

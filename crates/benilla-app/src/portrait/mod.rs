@@ -135,6 +135,12 @@ pub(crate) fn model_pane_booth(name: &str) -> Option<&'static str> {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GluePreviewFeed;
 
+/// The model frames' booths, drawn in their panels' strata (`0x495410` -> `0x960240`), which the UI
+/// render walks after the world frame's (`0x494f30` at `0x495456`, looped at `0x495461`): after its
+/// plates, marks, bubbles and world text, and after the minimap's.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ModelFrames;
+
 /// World is layer 0, the UI pass layer 1; each portrait slot gets its own layer from here up.
 const PORTRAIT_LAYER_BASE: usize = 2;
 /// The paper-doll booth's layer, the first past the portrait slots.
@@ -843,6 +849,7 @@ impl Plugin for PortraitPlugin {
                     .chain()
                     .after(GluePreviewFeed)
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
+                    .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
@@ -851,14 +858,19 @@ impl Plugin for PortraitPlugin {
                 // The booths' own cards, drawn with the model frames (`0x495410`), facing the
                 // cameras the syncs placed.
                 booth::face_booth_billboards
+                    .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(gate_booth_cameras),
             )
             // Push each booth part's sampled `MatAnim` alpha, after the sampler.
             .add_systems(
                 PostUpdate,
-                // The booths' material fades, drawn with the model frames (`0x495410`).
-                booth::push_booth_mat_alpha.in_set(crate::game_loop::RenderStep::UiRender),
+                // The booths' material fades, drawn with the model frames (`0x495410`), on the
+                // parts the syncs and the cards left.
+                booth::push_booth_mat_alpha
+                    .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .after(booth::face_booth_billboards),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(

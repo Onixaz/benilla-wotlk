@@ -83,8 +83,9 @@ impl Plugin for FootprintsPlugin {
             .add_systems(
                 PostUpdate,
                 spawn_footprints
-                    .after(crate::go_anim::AnimKeyFire)
-                    .in_set(WorldStage::Present),
+                    .in_set(WorldStage::Present)
+                    // Off the keys' bones, ahead of the emitters' pump that moves its own sounds.
+                    .before(crate::sound::EmitterPump),
             )
             // The render's effect stream (`0x4f8ea0`).
             .add_systems(

@@ -79,13 +79,13 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
-    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
+    camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
     gos: Query<(ScannedGo, PlacedGo), KeyedGo>,
     units: Query<ScannedUnit>,
-    globals: Query<&GlobalTransform>,
+    placed: crate::pass_now::PlacedNow,
     (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
@@ -93,7 +93,7 @@ pub(crate) fn fire_scene_anim_keys(
     let catalog = anim_data.as_deref().map(|d| &d.0);
     // No world camera, no world scene render and no animate list: a rig harness's units fire
     // while their park lets them animate.
-    let Ok((camera, projection)) = camera.single() else {
+    let Ok((camera_entity, camera, projection)) = camera.single() else {
         last.clear();
         for (entity, anims, player, drv, parked, world, pose, _) in &units {
             if parked {
@@ -101,10 +101,13 @@ pub(crate) fn fire_scene_anim_keys(
                 continue;
             }
             let unit = (entity, anims, player, drv, world, pose);
-            fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
+            fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
         }
         return;
     };
+    // The culls and the keys read this frame's world matrices, which the sorted models set ahead
+    // of the time advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
+    let camera = &placed.global(camera_entity).unwrap_or(*camera);
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
     let cull = SceneCull::of_camera(camera, projection, distance.farclip);
@@ -122,7 +125,8 @@ pub(crate) fn fire_scene_anim_keys(
         }
     }
     for ((entity, _, _, _, world, _), (bounds, room)) in &gos {
-        let at = Placed::of(bounds, world);
+        let world = placed.global(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
         match scene_list::object_step(&view, &cull, &at, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Object)),
             None => _ = last.remove(&entity),
@@ -132,7 +136,8 @@ pub(crate) fn fire_scene_anim_keys(
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
     // Nothing else sets it animating (`0x823f10`'s callers), so one left out fires no key.
     for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
-        let at = Placed::of(bounds, world);
+        let world = placed.global(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
         match scene_list::object_step(&view, &cull, &at, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Unit)),
             None => tracks.forget(entity),
@@ -150,18 +155,22 @@ pub(crate) fn fire_scene_anim_keys(
         match model {
             Model::Doodad => {
                 if let Ok((_, host, anims, world, pose)) = doodads.get(entity) {
+                    let world = placed.global(entity).unwrap_or(*world);
+                    let root = pose.and_then(|p| placed.global(p.joints_root));
                     let frame = EventFrame {
-                        world,
-                        rig: pose.and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
+                        world: &world,
+                        rig: pose.zip(root.as_ref()),
                     };
                     fire_doodad(host, anims, entity, &time, &frame, &mut last, &mut out);
                 }
             }
             Model::Object => {
                 if let Ok(((_, anims, player, _, world, pose), _)) = gos.get(entity) {
+                    let world = placed.global(entity).unwrap_or(*world);
+                    let root = pose.and_then(|p| placed.global(p.joints_root));
                     let frame = EventFrame {
-                        world,
-                        rig: pose.and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
+                        world: &world,
+                        rig: pose.zip(root.as_ref()),
                     };
                     crate::go_anim::fire_go_keys(
                         entity, anims, player, &frame, &mut last, &mut out,
@@ -171,7 +180,7 @@ pub(crate) fn fire_scene_anim_keys(
             Model::Unit => {
                 if let Ok((entity, anims, player, drv, _, world, pose, _)) = units.get(entity) {
                     let unit = (entity, anims, player, drv, world, pose);
-                    fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
+                    fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
                 }
             }
         }

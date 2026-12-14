@@ -492,6 +492,7 @@ pub(super) fn plugin(app: &mut App) {
             // pump: an arbitrary order would cost a frame of latency on a stop.
             release_emitters_on_despawn.before(super::SoundPlays),
             pump_emitters
+                .in_set(super::EmitterPump)
                 .after(super::SoundPlays)
                 .before(kit::pump_channels),
         )

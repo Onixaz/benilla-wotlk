@@ -139,17 +139,21 @@ pub(crate) fn fire_unit_keys(
         &GlobalTransform,
         Option<&benilla_world::rig_anim::RigPose>,
     ),
-    globals: &Query<&GlobalTransform>,
+    placed: &crate::pass_now::PlacedNow,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
     out: &mut MessageWriter<AnimSoundEvent>,
 ) {
+    // The keys resolve in this frame's world matrix (`0x7197d0` at `0x71fed0`), set ahead of the
+    // time advance, through the bones the last animate posed.
+    let world = placed.global(entity).unwrap_or(*world);
+    let root = pose.and_then(|p| placed.global(p.joints_root));
+    let frame = EventFrame {
+        world: &world,
+        rig: pose.zip(root.as_ref()),
+    };
     // Base track: the resolved id's playing variation, each variation its own node and event
     // track; in a same-id cross-fade the newest play (the smallest seek) is scanned.
-    let frame = EventFrame {
-        world,
-        rig: pose.and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
-    };
     if let Some(id) = drv.resolved_anim(anims, catalog) {
         let playing = anims
             .clips
@@ -196,7 +200,7 @@ pub(crate) fn fire_unit_keys(
 #[cfg(test)]
 pub(super) fn fire_anim_events(
     units: Query<ScannedUnit>,
-    globals: Query<&GlobalTransform>,
+    placed: crate::pass_now::PlacedNow,
     mut tracks: Local<UnitTracks>,
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<AnimData>>,
@@ -208,7 +212,7 @@ pub(super) fn fire_anim_events(
             continue;
         }
         let unit = (entity, anims, player, drv, world, pose);
-        fire_unit_keys(unit, &globals, catalog, &mut tracks, &mut out);
+        fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
     }
 }
 

@@ -155,7 +155,8 @@ pub(crate) enum StreamStep {
     Locate,
 }
 
-/// The render's steps inside [`PostPaint::Render`], in the paint's order (`0x4a8720`): its layers
+/// The render's steps, [`RenderStep::Ahead`] at the head of `PostUpdate` and the rest inside
+/// [`PostPaint::Render`], in the paint's order (`0x4a8720`): its layers
 /// from the lowest z, the UI's (z 1.0, `0x495f97`) first, whose strata are built and rendered one
 /// at a time (`0x494ee0` at `0x49544f`, `0x494f30` at `0x495456`, looped at `0x495461`): the world
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
@@ -167,15 +168,16 @@ pub(crate) enum StreamStep {
 /// each strata's writes draw in its paint as 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
-    /// Work 12340 runs ahead of the paint that benilla still runs here, at the render's head, so it
-    /// keeps 12340's order against every render step: the zone update's events (`0x6d7bb0` in the
+    /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
+    /// before the world update's engine half and the scene, so it keeps 12340's order against the
+    /// scene's keys and every render step: the zone update's events (`0x6d7bb0` in the
     /// client idle, #1683), then the water sounds' idle (`0x4d2390`) and the zone sounds'
     /// (`0x4c9910`, #1683), a dead socket's channel teardown (the poll at `0x47f149`, #1796), and
     /// the font engine's build, which 12340 has up before any text draws.
     Ahead,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
-    /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`), whose scene time advance fires the
-    /// models' keys and the sounds they play (`0x81c9c0` at `0x79ac08`), and the world text
+    /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`) past its scene
+    /// ([`PostPaint::Scene`]), with the sounds and shakes the scene's keys play, and the world text
     /// (`0x7e5140` at `0x4fb042`).
     World,
     /// The batches of the strata over the world frame's, built (`0x494ee0` at `0x49544f`) after its
@@ -206,21 +208,23 @@ pub(crate) enum Probe {
 }
 
 /// The paint's tail, `PostUpdate`, which Bevy runs after every `Update` step and before the render
-/// sub-app draws: the world update's work on what Bevy propagates there, the render's scene, then
-/// the render that reads both and the present. Its chain keeps 12340's order, the world at the
-/// camera (`0x7831a0` at `0x4faadf`) ahead of the render (`0x4f8ea0` at `0x4fb03d`): the world
-/// update runs whole before the render reads it, in the same frame.
+/// sub-app draws: behind the idle's leftovers ([`RenderStep::Ahead`]), the world update's work on
+/// what Bevy propagates there, the render's scene, then the render that reads both and the
+/// present. Its chain keeps 12340's order, the world at the camera (`0x7831a0` at `0x4faadf`)
+/// ahead of the render (`0x4f8ea0` at `0x4fb03d`): the world update runs whole before the render
+/// reads it, in the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PostPaint {
     /// The world at the camera: the doodads' sequences and the shadow's aim.
     WorldUpdate,
     /// The world render's scene (`0x4f8ea0` at `0x4fb03d`, its scene render `0x79a870` at
     /// `0x77effe`): the sorted models' update (`0x793450` at `0x79ab2f`), which models animate,
-    /// their fade and tilt, then the time advance and the animate (`0x81c9c0` at `0x79ac08`, `0x821a20` at
-    /// `0x79ac13`) posing the bones, Bevy's transform propagation, the cull, the joints, the cards
-    /// and effects on them and the camera-anchored sky, then the models' draw callbacks and the
-    /// spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
-    /// [`benilla_world::schedule::WorldWork::Scene`].
+    /// their fade, tilt and the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
+    /// advance (`0x81c9c0` at `0x79ac08`), its key walk and the units' key handlers, then the
+    /// animate (`0x821a20` at `0x79ac13`) posing the bones, Bevy's transform propagation, the cull,
+    /// the joints, the cards and effects on them and the camera-anchored sky, then the models' draw
+    /// callbacks and the spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at
+    /// `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
     /// The render, in its steps ([`RenderStep`]).
     Render,
@@ -549,10 +553,11 @@ impl Plugin for GameLoopPlugin {
                 .chain()
                 .in_set(GameLoop::Paint),
         );
-        // The paint's tail, after every `Update` step.
+        // The paint's tail, after every `Update` step, behind the idle's leftovers.
         app.configure_sets(
             PostUpdate,
             (
+                RenderStep::Ahead,
                 PostPaint::WorldUpdate,
                 PostPaint::Scene,
                 PostPaint::Render,
@@ -569,7 +574,6 @@ impl Plugin for GameLoopPlugin {
         app.configure_sets(
             PostUpdate,
             (
-                RenderStep::Ahead,
                 RenderStep::World,
                 RenderStep::UiBatches,
                 RenderStep::UiRender,
@@ -744,17 +748,20 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
         use bevy::ecs::system::System;
         use std::collections::{HashMap, HashSet};
         let ours: Vec<_> = [
-            PostPaint::WorldUpdate,
-            PostPaint::Scene,
-            PostPaint::Render,
-            PostPaint::Present,
+            RenderStep::Ahead.intern(),
+            PostPaint::WorldUpdate.intern(),
+            PostPaint::Scene.intern(),
+            PostPaint::Render.intern(),
+            PostPaint::Present.intern(),
         ]
         .into_iter()
-        .filter_map(|slot| graph.system_sets.get_key(slot.intern()))
+        .filter_map(|slot| graph.system_sets.get_key(slot))
         .collect();
         let Some(render) = graph.system_sets.get_key(PostPaint::Render.intern()) else {
             return Ok(());
         };
+        // The idle's leftovers at the tail's head are the render's own work, ordered as it is.
+        let ahead = graph.system_sets.get_key(RenderStep::Ahead.intern());
         let hierarchy = graph.hierarchy().graph();
         let above = |key: SystemKey| {
             let (mut found, mut stack) = (HashSet::new(), vec![NodeId::System(key)]);
@@ -774,7 +781,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 continue;
             }
             let sets = above(key);
-            if sets.contains(&render) {
+            if sets.contains(&render) || ahead.is_some_and(|a| sets.contains(&a)) {
                 renders.push(key);
             } else if !ours.iter().any(|s| sets.contains(s)) {
                 engine.push(key);
@@ -833,22 +840,35 @@ fn map_post_sets(app: &mut App) {
             WorldWork::Update.in_set(PostPaint::WorldUpdate),
             WorldWork::Scene.in_set(PostPaint::Scene),
             crate::area::ZoneEventsSet.in_set(RenderStep::Ahead),
-            // The scene's time advance (`0x81c9c0` at `0x79ac08`): the units' pre-animate ahead of
-            // it, its keys' walk, the units' key handlers inside it, then what reads the keys and
-            // the world render's draws.
+            // The scene render (`0x79a870`): the units' pre-animate in the sorted models
+            // (`0x71fa90` at `0x73dadc`, from `0x793450` at `0x79ab2f`), the time advance
+            // (`0x81c9c0` at `0x79ac08`) that steps the clocks and walks the keys, the units' key
+            // handlers inside that walk, then the animate (`0x821a20` at `0x79ac13`) that poses off
+            // them.
             (
-                crate::creature_anim::UnitPreAnimate,
-                crate::go_anim::AnimKeyFire,
-                crate::creature_anim::UnitKeyHandlers,
-                (
-                    WorldStage::Present,
-                    water_fx::WaterFoamSet,
-                    WorldWork::Render,
-                    benilla_assets::TexPolicySet,
-                ),
+                crate::creature_anim::UnitPreAnimate
+                    .after(benilla_world::schedule::SceneModels)
+                    .before(bevy::app::AnimationSystems),
+                crate::go_anim::AnimKeyFire
+                    .after(bevy::animation::transition::expire_completed_transitions),
+                crate::creature_anim::UnitKeyHandlers
+                    .before(benilla_world::rig_anim::evaluate_rig_poses),
             )
                 .chain()
+                .in_set(WorldWork::Scene),
+            // The world render's readers of the keys, the sounds and shakes the scene's keys play,
+            // then its draws (`0x823cb0` at `0x4f911d`).
+            (
+                WorldStage::Present.before(WorldWork::Render),
+                water_fx::WaterFoamSet,
+                WorldWork::Render,
+                benilla_assets::TexPolicySet,
+            )
                 .in_set(RenderStep::World),
+            // The panels' model frames after the world frame's world text and bubbles (`0x495461`).
+            crate::portrait::ModelFrames
+                .after(crate::ui_pass::UiQuadAppend)
+                .after(crate::chat_bubble::BubbleSet),
             crate::vplates::VPlateSet.in_set(RenderStep::UiBatches),
             (
                 crate::ui_pass::UiQuadAppend,

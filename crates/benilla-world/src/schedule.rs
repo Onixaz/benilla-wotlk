@@ -57,9 +57,8 @@ pub enum WorldWork {
     /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: the
     /// materials' animation on the alpha and visibility that update left, and the instruments that
     /// read the cull; in `PostUpdate`, the sorted models ([`SceneModels`]), the time advance
-    /// (`0x81c9c0` at `0x79ac08`) and the bones,
-    /// then past the transform pass the scene's cull, joints, cards, effects, sky and draws
-    /// ([`SceneStep`]).
+    /// (`0x81c9c0` at `0x79ac08`) with the game's key walk, then the bones, then past the transform
+    /// pass the scene's cull, joints, cards, effects, sky and draws ([`SceneStep`]).
     Scene,
     /// What reads the frame's drawn set: the sprites nothing showed, the camera the static pass
     /// draws into, the palette census, and in `PostUpdate` the effect streams, the shadow, the

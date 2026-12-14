@@ -1571,7 +1571,13 @@ impl Plugin for MinimapPlugin {
                         .after(crate::ui_pass::OverlayClear),
                     // After the emit that fills it, so the blit never samples a frame-old target: the
                     // minimap's draw in the UI render (`0x495410`).
-                    composite::drive_composite.in_set(crate::game_loop::RenderStep::UiRender),
+                    // Its strata (LOW) renders after the world frame's and before the panels'
+                    // (`0x494f30` at `0x495456`, looped at `0x495461`).
+                    composite::drive_composite
+                        .in_set(crate::game_loop::RenderStep::UiRender)
+                        .after(crate::ui_pass::UiQuadAppend)
+                        .after(crate::raid_marks::drive_raid_marks)
+                        .before(crate::portrait::ModelFrames),
                 ),
             )
             // The client idle ticks the game time (`0x40334a` -> `0x7e27f0`).

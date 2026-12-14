@@ -1361,7 +1361,9 @@ impl Plugin for NameplatesPlugin {
             drive_nameplates
                 .in_set(crate::game_loop::RenderStep::UiRender)
                 .after(crate::vplates::VPlateSet)
-                .after(crate::chat_bubble::BubbleSet),
+                .after(crate::chat_bubble::BubbleSet)
+                // The world frame's strata render ahead of the panels' model frames (`0x495461`).
+                .before(crate::portrait::ModelFrames),
         )
         .add_systems(
             Update,
@@ -1376,7 +1378,7 @@ impl Plugin for NameplatesPlugin {
                 .in_set(NameSeat)
                 .in_set(crate::game_loop::RenderStep::World)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .before(crate::creature_anim::UnitPreAnimate)
+                .before(benilla_world::schedule::WorldStage::Present)
                 .before(benilla_world::schedule::WorldWork::Render)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );

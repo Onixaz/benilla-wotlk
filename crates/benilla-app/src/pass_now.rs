@@ -29,6 +29,23 @@ pub(crate) fn propagated(parent: Option<&GlobalTransform>, local: &Transform) ->
     )
 }
 
+/// Each model's world matrix as the scene's sorted models set it (`0x7197d0` at `0x71fed0`), ahead
+/// of the time advance whose keys read it (`0x81c9c0` at `0x79ac08`): Bevy's propagation of the
+/// `Transform` chain, for a reader that runs before the pass.
+#[derive(SystemParam)]
+pub(crate) struct PlacedNow<'w, 's> {
+    nodes: Query<'w, 's, (&'static Transform, Option<&'static ChildOf>)>,
+}
+
+impl PlacedNow<'_, '_> {
+    /// `entity`'s propagated transform now; `None` when it has no `Transform`.
+    pub(crate) fn global(&self, entity: Entity) -> Option<GlobalTransform> {
+        let (local, parent) = self.nodes.get(entity).ok()?;
+        let parent = parent.and_then(|p| self.global(p.parent()));
+        Some(propagated(parent.as_ref(), local))
+    }
+}
+
 // --- The visibility propagation. ---
 
 /// Bevy's visibility propagation for one entity: `Inherited` follows its parent's flag, and a

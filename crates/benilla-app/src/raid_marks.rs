@@ -113,7 +113,7 @@ fn mark_place<F: bevy::ecs::query::QueryFilter>(
 /// draws nothing), applies the plate exclusion and (re)builds the billboards. Runs after the name
 /// driver, whose line counts seat it; [`place_raid_marks`] re-seats every frame.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn drive_raid_marks(
+pub(crate) fn drive_raid_marks(
     mut commands: Commands,
     group: Res<GroupState>,
     index: Res<GuidIndex>,
@@ -258,7 +258,9 @@ impl Plugin for RaidMarksPlugin {
                 drive_raid_marks
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(crate::nameplates::drive_nameplates)
-                    .after(crate::vplates::VPlateSet),
+                    .after(crate::vplates::VPlateSet)
+                    // The world frame's strata render ahead of the panels' model frames.
+                    .before(crate::portrait::ModelFrames),
             )
             .add_systems(
                 PostUpdate,
@@ -267,7 +269,7 @@ impl Plugin for RaidMarksPlugin {
                 place_raid_marks
                     .in_set(crate::game_loop::RenderStep::World)
                     .after(crate::nameplates::NameSeat)
-                    .before(crate::creature_anim::UnitPreAnimate)
+                    .before(benilla_world::schedule::WorldStage::Present)
                     .before(benilla_world::schedule::WorldWork::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),

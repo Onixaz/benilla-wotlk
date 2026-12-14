@@ -564,30 +564,20 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::zone::server_sounds", "Render/Ahead"),
     ("benilla_app::sound::zone::zone_audio", "Render/Ahead"),
     // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
-    // (`0x4f8ea0`), whose scene time advance fires the doodads' and game objects' keys (`0x81c9c0`
-    // at `0x79ac08`) and the sounds and shakes they play, and its target.
+    // (`0x4f8ea0`), the sounds and shakes its scene's keys play, and its target.
     ("benilla_app::camera_shake::", "Render/World"),
     ("benilla_app::death::", "Render/World"),
     ("benilla_app::footprints::", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
-    ("benilla_app::scene_keys::", "Render/World"),
-    // The units' keys' handlers inside the walk: the breath's pre-animate ahead of it (`0x71fa90`
-    // at `0x73dadc`), the ranged prop's flex, the release keys' latch, the nock latch, the
-    // breath's puff and the swing impacts behind it.
-    ("benilla_app::creature_anim::breath::", "Render/World"),
-    (
-        "benilla_app::creature_anim::drive_nock_latch",
-        "Render/World",
-    ),
-    (
-        "benilla_app::entities::missile::latch_release_keys",
-        "Render/World",
-    ),
-    (
-        "benilla_app::creature_anim::impact::route_swing_impacts",
-        "Render/World",
-    ),
-    ("benilla_app::ranged_flex::", "Render/World"),
+    // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
+    // time advance (`0x73b140` at `0x73b4f7`), the time advance's key walk (`0x81c9c0` at
+    // `0x79ac08`), the units' pre-animate ahead of it (`0x71fa90` at `0x73dadc`), and the keys'
+    // handlers inside it: the ranged prop's flex, the release keys' latch, the nock latch, the
+    // breath's puff and the swing impacts.
+    ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
+    // (Their `creature_anim` and `entities` systems take those modules' rows.)
+    ("benilla_app::scene_keys::", "Post/Scene"),
+    ("benilla_app::ranged_flex::", "Post/Scene"),
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
     ("benilla_app::ui_title::", "Render/World"),
@@ -1682,6 +1672,87 @@ fn the_scene_runs_in_its_render_order() {
     assert!(missing.is_empty(), "the scene's order: {missing:#?}");
 }
 
+/// The scene render (`0x79a870`) walks the keys before it poses and draws: the sorted models
+/// (`0x793450` at `0x79ab2f`) with the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
+/// advance (`0x81c9c0` at `0x79ac08`), which steps the clocks and fires the keys into their
+/// handlers, then the animate (`0x821a20` at `0x79ac13`) and the models' draw callbacks
+/// (`0x823cb0` at `0x4f911d`); the kit play's shakes come from the world update ahead of the keys
+/// (`0x73b140` at `0x73b4f7`), and the idle's zone sounds ahead of the paint (`0x4c9910`).
+#[test]
+fn the_key_walk_runs_before_the_animate_and_the_draws() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::fire_scene_anim_keys"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let keys = "::scene_keys::fire_scene_anim_keys";
+    let order = [
+        (
+            "::creature_anim::lod::gate_rig_animation",
+            "::creature_anim::breath::classify_breath",
+        ),
+        (
+            "::entities::conform::conform_units",
+            "::creature_anim::breath::classify_breath",
+        ),
+        (
+            "::creature_anim::breath::classify_breath",
+            "bevy_animation::transition::advance_transitions",
+        ),
+        ("bevy_animation::advance_animations", keys),
+        (
+            "bevy_animation::transition::expire_completed_transitions",
+            keys,
+        ),
+        ("::camera_shake::fire_kit_shakes", keys),
+        ("::sound::zone::zone_audio", keys),
+        (keys, "::ranged_flex::flex_ranged_props"),
+        (
+            "::ranged_flex::flex_ranged_props",
+            "::entities::missile::latch_release_keys",
+        ),
+        (
+            "::entities::missile::latch_release_keys",
+            "::creature_anim::drive_nock_latch",
+        ),
+        (
+            "::creature_anim::drive_nock_latch",
+            "::ranged_flex::reset_ranged_props_on_unnock",
+        ),
+        (
+            "::ranged_flex::reset_ranged_props_on_unnock",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::creature_anim::impact::route_swing_impacts",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::creature_anim::drive_nock_latch",
+            "::bowstring::draw_bowstrings",
+        ),
+        (keys, "::bowstring::draw_bowstrings"),
+        (keys, "::fishing_line::draw_fishing_lines"),
+        (keys, "::weapon_trail::draw_weapon_trails"),
+        (keys, "::camera_shake::fire_shakes"),
+        (keys, "::sound::footsteps::footstep_sounds"),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&post, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the scene's key walk: {missing:#?}");
+}
+
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
 /// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it, the
 /// zone sounds' idle `0x4c9910`, registered before it at `0x4c9bd7`, after it); the kit play's
@@ -1941,8 +2012,11 @@ fn reads_any(
 fn render_readers_of_the_world_update(app: &mut App) -> Vec<String> {
     let post = post_run_order(app);
     let update = slotted_access(app, Update);
+    // The idle's leftovers (`Render/Ahead`) run ahead of the paint, as 12340's idle does.
     let render_step = |slot: &Option<&'static str>| {
-        slot.is_some_and(|s| s.starts_with("Render/") || s == "Post/Present")
+        slot.is_some_and(|s| {
+            (s.starts_with("Render/") && s != "Render/Ahead") || s == "Post/Present"
+        })
     };
     // The world update's engine half: its steps, Bevy's propagation and animation.
     let writer = |name: &str, slot: &Option<&'static str>| {
@@ -2161,8 +2235,6 @@ fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)
 /// frames are the UI's own and none of Bevy's nodes, writes an asset the draw reads, or sets what
 /// the passes derive from its own writes.
 const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
-    // The zone update's events (`0x6d7bb0`, #1683), raised to Lua.
-    "::area::feed_zone_events",
     // The plates' gate and seat (`0x725890` at `0x4f90dd`), whose scripts run on the UI's frames.
     "::vplates::drive_vplates",
     // The UI's frames' draws, with their scripts.
@@ -2174,8 +2246,6 @@ const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     "::ui_models::sync_tiles",
     // The cinematic's begin edges (`0x5ed429`), raised to Lua.
     "::cinematic::feed_ui",
-    // The impact keys' round (`0x755e40`), raising `UNIT_COMBAT`.
-    "::creature_anim::impact::route_swing_impacts",
     // The movie's timing, which uploads its frame into the movie's image.
     "::ui_movie::player::drive_movie",
     // Instruments that read the drawn frame.
@@ -2224,7 +2294,8 @@ fn no_render_system_writes_what_a_bevy_pass_draws_after_it() {
         .iter()
         .filter(|(n, slot, _, exclusive)| {
             *exclusive
-                && slot.is_some_and(|s| s.starts_with("Render/"))
+                // The idle work ahead of the paint runs before the passes.
+                && slot.is_some_and(|s| s.starts_with("Render/") && s != "Render/Ahead")
                 && !EXCLUSIVE_AFTER_THE_PASSES.iter().any(|k| n.contains(k))
         })
         .map(|(n, ..)| n)

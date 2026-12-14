@@ -278,7 +278,7 @@ pub(super) type RigInputs = (
 );
 
 /// Pose every live rig where `animate_targets` runs, after `advance_animations`.
-pub(super) fn evaluate_rig_poses(time: Res<Time>, mut rigs: Query<RigInputs, Without<AnimParked>>) {
+pub fn evaluate_rig_poses(time: Res<Time>, mut rigs: Query<RigInputs, Without<AnimParked>>) {
     pose_rigs(Some(time.delta_secs()), &mut rigs);
 }
 

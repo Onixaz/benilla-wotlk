@@ -139,20 +139,15 @@ pub(crate) struct RangedProp {
 /// Arms the prop's clip from the wearer's `$BWP`/`$BWR` keys, in the scene walk's key handlers
 /// ahead of [`crate::creature_anim::drive_nock_latch`], the other half of the same reference
 /// handlers (`$BWP`: prop arm, then ammo attach; `$BWR`: prop arm, release latch, then ammo
-/// detach).
-/// The key walk runs after the rig passes, so the arm re-poses the prop
-/// ([`benilla_world::rig_anim::RigNow`]) for this frame's draw; its batch alpha is sampled in the next world update (#1819).
+/// detach). The key walk runs ahead of the scene's animate (`0x821a20` at `0x79ac13`), which poses
+/// the arm this frame; its batch alpha is sampled in the next world update (#1819).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn flex_ranged_props(
     mut events: MessageReader<AnimSoundEvent>,
     props: Query<(Entity, &RangedProp)>,
     // Disjoint from `props_mut` by the filter: a unit is never its own ranged prop.
     wearers: Query<(&AnimationPlayer, &ModelAnimations), Without<RangedProp>>,
-    mut props_mut: ParamSet<(
-        Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
-        benilla_world::rig_anim::RigNow,
-    )>,
+    mut props_mut: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
     bones: Query<&crate::entities::BoneAttach>,
     torsos: TorsoQuery,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
@@ -160,7 +155,6 @@ pub(crate) fn flex_ranged_props(
     // update (`0x7343f7`), so this read sees the queue the key launches.
     pending: Res<crate::entities::PendingMissiles>,
 ) {
-    let mut armed = Vec::new();
     for ev in events.read() {
         let want = match &ev.ident {
             b"$BWP" => Some(BOW_PULL),
@@ -181,8 +175,7 @@ pub(crate) fn flex_ranged_props(
         let Some((prop, _)) = props.iter().find(|(_, p)| p.owner == ev.entity) else {
             continue;
         };
-        let mut players = props_mut.p0();
-        let Ok((mut player, anims)) = players.get_mut(prop) else {
+        let Ok((mut player, anims)) = props_mut.get_mut(prop) else {
             continue;
         };
         // `$BWP` is guarded by the direct "does the model author this id" test and bails on a miss,
@@ -248,9 +241,7 @@ pub(crate) fn flex_ranged_props(
         } else {
             active.set_repeat(bevy::animation::RepeatAnimation::Never);
         }
-        armed.push(prop);
     }
-    props_mut.p1().repose(&armed);
 }
 
 /// The un-nock's reset: re-arms Stand unless the prop is releasing.
@@ -265,21 +256,15 @@ pub(crate) fn flex_ranged_props(
 /// gun's blast alive. Here the un-nock is [`NockLatch`] leaving the wearer, on every `$BWR` and
 /// every cancel path, read in the key handlers after the latch's. Its real use is a cancel
 /// mid-draw: BowPull clamps, so this relaxes limbs at full draw.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn reset_ranged_props_on_unnock(
     mut unnocked: RemovedComponents<crate::creature_anim::NockLatch>,
     props: Query<(Entity, &RangedProp)>,
-    mut rigs: ParamSet<(
-        Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
-        benilla_world::rig_anim::RigNow,
-    )>,
+    mut players: Query<(&mut AnimationPlayer, &ModelAnimations), With<RangedProp>>,
 ) {
-    let mut armed = Vec::new();
     for owner in unnocked.read() {
         let Some((prop, _)) = props.iter().find(|(_, p)| p.owner == owner) else {
             continue;
         };
-        let mut players = rigs.p0();
         let Ok((mut player, anims)) = players.get_mut(prop) else {
             continue;
         };
@@ -304,10 +289,7 @@ pub(crate) fn reset_ranged_props_on_unnock(
         } else {
             active.set_repeat(bevy::animation::RepeatAnimation::Never);
         }
-        armed.push(prop);
     }
-    // Re-posed for this frame's draw, as the arm above.
-    rigs.p1().repose(&armed);
 }
 
 /// Seconds left in the wearer's playing clip for `anim_id`, the `$BWP` rate's denominator.
