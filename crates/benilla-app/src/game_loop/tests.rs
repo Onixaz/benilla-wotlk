@@ -293,7 +293,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_loot::", "Net"),
     ("benilla_app::ui_party::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
-    ("benilla_app::ui_taxi::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
     ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
@@ -1268,6 +1267,29 @@ fn the_poll_has_no_undeclared_order_but_the_mover_ports() {
         .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
         .collect();
     assert!(left.is_empty(), "undeclared in the poll: {left:#?}");
+}
+
+/// The client's init loads every table before the loop's first frame (`0x6337d0`, from `0x634e00`
+/// at `0x634e2f`, from the init `0x404130` at `0x40414b`): the taxi tables load at startup, not in
+/// a frame's poll.
+#[test]
+fn the_taxi_tables_load_at_the_clients_init() {
+    let mut app = census_client();
+    let load = "benilla_app::ui_taxi::routing::load_taxi_catalogs";
+    let update = frame(&mut app, Update);
+    if !named(&update) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(
+        !update.names.values().any(|n| n == load),
+        "{load} runs in a frame"
+    );
+    let startup = frame(&mut app, Startup);
+    assert!(
+        startup.names.values().any(|n| n == load),
+        "{load} runs at startup"
+    );
 }
 
 /// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
