@@ -530,3 +530,58 @@ fn an_insert_changes_no_bar_read_of_the_records_that_stay() {
     );
     assert_eq!(rig.cooldown(3), parked_read, "the parked record");
 }
+
+/// 12340 fires nothing of its own when a cooldown runs out: the Cooldown frame's layer update
+/// (`0x5ec8f0`) ends its flash and hides the frame (`0x5ec98a`) in the paint (`0x47f163`), after
+/// the poll's packets fired their events (`0x47f149`). A frame with both fires the packet's event
+/// first, then the expiring frame's `OnHide`: the packet pass sits in the poll's slot and the VM's
+/// tick, which runs the cooldown's update, in the layer update's.
+#[test]
+fn a_packets_cooldown_event_fires_before_a_cooldown_frame_runs_out_in_the_same_frame() {
+    use crate::game_plugins::schedule_tests::{census, SyncPoints};
+    let mut rig = growl_rig();
+    let c = census(&mut rig.app, bevy::app::Update, SyncPoints::Declared);
+    if c.systems.values().any(|s| s.name.contains("::")) {
+        let slot = |suffix: &str| {
+            c.systems
+                .values()
+                .find(|s| s.name.ends_with(suffix))
+                .and_then(|s| s.slot)
+        };
+        assert_eq!(slot("::net::apply::apply_net_updates"), Some("Net"));
+        assert_eq!(slot("::extract::tick_script"), Some("Paint/LayerUpdate"));
+    }
+    let tick = |rig: &mut Rig, secs: f32| {
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+            .tick(secs);
+    };
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .run(
+            r#"
+            local cd = CreateFrame("Cooldown", "ProbeExpiry")
+            cd:SetScript("OnHide", function() table.insert(SEEN, "OnHide") end)
+            cd:SetCooldown(GetTime() - 2, 1)
+        "#,
+        )
+        .expect("the cooldown arms");
+    // A frame runs the cooldown past its end into its 1 s flash.
+    tick(&mut rig, 0.1);
+    assert!(rig.frame().is_empty());
+    // The frame the flash ends in: its poll's packet, then its layer update.
+    rig.receive(vec![SessionEvent::SpellCooldowns {
+        caster: ME,
+        flags: 0,
+        cooldowns: vec![(GROWL, 3000)],
+    }]);
+    tick(&mut rig, 1.1);
+    let seen = rig.frame();
+    let at = |what: &str| seen.iter().position(|s| s == what);
+    assert!(
+        at("SPELL_UPDATE_COOLDOWN").is_some() && at("OnHide") > at("SPELL_UPDATE_COOLDOWN"),
+        "{seen:?}"
+    );
+}
