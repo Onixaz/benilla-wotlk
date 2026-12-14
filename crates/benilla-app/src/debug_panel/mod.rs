@@ -138,7 +138,7 @@ impl Plugin for DebugPanelPlugin {
             )
             // Always recording; messages persist two frames, so no ordering is needed.
             .add_systems(
-                Update,
+                PostUpdate,
                 // The cast journal has no 12340 counterpart: it reads the frame's cast edges.
                 journal::record_casts.in_set(crate::game_loop::RenderStep::Read),
             )
@@ -180,7 +180,7 @@ impl Plugin for DebugPanelPlugin {
                 PostUpdate,
                 // An instrument with no 12340 counterpart, drawn with the render.
                 feed_gated_egui_output
-                    .in_set(crate::game_loop::PostPaint::Render)
+                    .in_set(crate::game_loop::RenderStep::Read)
                     .after(EguiPostUpdateSet::EndPass)
                     .before(EguiPostUpdateSet::ProcessOutput),
             );

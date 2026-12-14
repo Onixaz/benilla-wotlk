@@ -90,6 +90,7 @@ mod nameplates;
 mod names;
 mod net;
 mod npc_text;
+mod pass_now;
 mod pending_item_ops;
 /// Ships in part (the FPS journal and the clocks it reads); the rest is `dev`.
 mod perf;

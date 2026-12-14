@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use bevy::ecs::query::Access;
 use bevy::ecs::schedule::graph::Direction;
 use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
@@ -35,10 +36,9 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("Render/UiRender", RenderStep::UiRender.intern()),
         ("Render/Layers", RenderStep::Layers.intern()),
         ("Render/Read", RenderStep::Read.intern()),
-        ("Paint/Present", PaintStep::Present.intern()),
         ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
         ("Post/Scene", PostPaint::Scene.intern()),
-        ("Post/Render", PostPaint::Render.intern()),
+        ("Post/Present", PostPaint::Present.intern()),
     ]
 }
 
@@ -47,7 +47,7 @@ fn parents() -> [InternedSystemSet; 3] {
     [
         GameLoop::Paint.intern(),
         PaintStep::WorldUpdate.intern(),
-        PaintStep::Render.intern(),
+        PostPaint::Render.intern(),
     ]
 }
 
@@ -181,7 +181,7 @@ fn loop_slot(step: &str) -> &str {
     if step.starts_with("World/") {
         "Paint/WorldUpdate"
     } else if step.starts_with("Render/") {
-        "Paint/Render"
+        "Post/Render"
     } else {
         step
     }
@@ -434,52 +434,71 @@ const CENSUS: &[(&str, &str)] = &[
         "World/Facing",
     ),
     ("benilla_app::ui_notices::", "World/StateTimers"),
-    // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
-    // #1796), and the font engine's build.
-    ("benilla_app::area::feed_zone_events", "Render/Ahead"),
-    ("benilla_app::ui_chat::channels::", "Render/Ahead"),
-    ("benilla_app::ui_text::", "Render/Ahead"),
-    ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
-    // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
-    ("benilla_app::sound::zone::lua_music", "Render/Ahead"),
-    ("benilla_app::sound::zone::server_sounds", "Render/Ahead"),
-    ("benilla_app::sound::zone::zone_audio", "Render/Ahead"),
-    // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
-    // (`0x4f8ea0`), whose scene time advance fires the doodads' and game objects' keys (`0x81c9c0`
-    // at `0x79ac08`) and the sounds and shakes they play, and its target.
-    ("benilla_app::camera_shake::", "Render/World"),
-    ("benilla_app::death::", "Render/World"),
-    ("benilla_app::footprints::", "Render/World"),
-    ("benilla_app::pipe_warm::", "Render/World"),
-    ("benilla_app::scene_keys::", "Render/World"),
-    // The units' keys' handlers inside the walk: the breath's pre-animate ahead of it (`0x71fa90`
-    // at `0x73dadc`), the ranged prop's flex, the release keys' latch, the nock latch, the
-    // breath's puff and the swing impacts behind it.
-    ("benilla_app::creature_anim::breath::", "Render/World"),
+    // The phase stamps close a span at each slot boundary, between slots, not in one.
+    ("benilla_app::perf::phases::", "Between"),
     (
-        "benilla_app::creature_anim::drive_nock_latch",
-        "Render/World",
+        "benilla_app::capture::probes::act::fire_probe_glue_lua",
+        "Paint/LayerUpdate",
     ),
-    (
-        "benilla_app::entities::missile::latch_release_keys",
-        "Render/World",
-    ),
-    (
-        "benilla_app::creature_anim::impact::route_swing_impacts",
-        "Render/World",
-    ),
-    ("benilla_app::ranged_flex::", "Render/World"),
-    ("benilla_app::sound::", "Render/World"),
-    ("benilla_app::ui_session::", "Render/World"),
-    ("benilla_app::ui_title::", "Render/World"),
-    ("benilla_app::world_backdrop::", "Render/World"),
-    (
-        "benilla_world::assets::release_unshown_sprites",
-        "Render/World",
-    ),
-    ("benilla_world::rig_palette::", "Render/World"),
-    // The scene render's animate (`0x821a20` at `0x79ac13`): the materials' animation, and the
-    // instruments that read the cull.
+    // The capture's stand-ins for the server, in the poll.
+    ("benilla_app::capture::glue_create::", "Net"),
+    ("benilla_app::capture::realm_list::", "Net"),
+    ("benilla_app::capture::subject::", "Net"),
+    ("benilla_app::capture::waterfx::", "Net"),
+    // Engine systems: another crate's system takes no set from outside its plugin, so these run
+    // in `Update` unslotted. None is 12340 work.
+    // the physics crate's collider set-up, which benilla's collision does not use.
+    ("avian3d::", "Engine"),
+    // the terminal's Ctrl-C exit flag.
+    ("bevy_app::", "Engine"),
+    // the order-independent transparency's MSAA check.
+    ("bevy_core_pipeline::", "Engine"),
+    // the atmosphere probes' components.
+    ("bevy_pbr::", "Engine"),
+    // the screenshot triggers, which the render world takes.
+    ("bevy_render::", "Engine"),
+    // the tilemap chunks' indices.
+    ("bevy_sprite_render::", "Engine"),
+    // the window's close request.
+    ("bevy_window::", "Engine"),
+];
+
+/// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
+/// every `Update` step, its world update and render around Bevy's transform and visibility passes.
+const POST_CENSUS: &[(&str, &str)] = &[
+    // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
+    ("benilla_app::pass_now::frame_check::mark_passes", "Between"),
+    // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
+    ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
+    ("benilla_world::model_render::", "Post/WorldUpdate"),
+    // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
+    // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
+    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
+    // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
+    // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    ("benilla_app::entities::", "Post/Scene"),
+    ("benilla_world::model_fade::", "Post/Scene"),
+    ("benilla_app::aura_visual::", "Post/Scene"),
+    ("benilla_app::creature_anim::", "Post/Scene"),
+    ("benilla_app::quest_markers::", "Post/Scene"),
+    ("benilla_world::exterior_cull::", "Post/Scene"),
+    ("benilla_world::liquid::", "Post/Scene"),
+    ("benilla_world::rig_anim::", "Post/Scene"),
+    ("benilla_app::bowstring::", "Post/Scene"),
+    ("benilla_app::fishing_line::", "Post/Scene"),
+    ("benilla_app::target::highlight::", "Post/Scene"),
+    ("benilla_app::weapon_trail::", "Post/Scene"),
+    ("benilla_world::billboard::", "Post/Scene"),
+    ("benilla_world::clouds::", "Post/Scene"),
+    ("benilla_world::ground_fx::", "Post/Scene"),
+    ("benilla_world::particles::", "Post/Scene"),
+    ("benilla_world::ribbons::", "Post/Scene"),
+    ("benilla_world::sky::", "Post/Scene"),
+    ("benilla_world::skybox::", "Post/Scene"),
+    ("benilla_world::sun::", "Post/Scene"),
+    ("benilla_app::entities::chain_beam::", "Post/Scene"),
+    // The scene render's animate (`0x821a20` at `0x79ac13`) after the time advance's keys: the
+    // materials' animation, and the instruments that read the cull.
     (
         "benilla_world::doodad_anim::mat_anim::tick_anim_materials",
         "Render/World",
@@ -496,10 +515,90 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_world::terrain_stream::merge::log_blob_vis",
         "Render/World",
     ),
+    (
+        "benilla_world::rig_anim::compose::finalize_rig_worlds",
+        "Post/Scene",
+    ),
+    // The shadow's light aimed along the sun (`0x7816f0`), and Bevy's text marks, both ahead of
+    // the transform pass.
+    (
+        "benilla_world::ext_shadow::sync_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::mute_blended_parts",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::mute_world_casters",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::aim_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    ("benilla_app::text_reshape::", "Post/WorldUpdate"),
+    // The world render's inputs (`0x4f8ea0`): the shadow, the lights, the static pass, the plates'
+    // and marks' seats.
+    ("benilla_app::blob_shadow::", "Render/World"),
+    ("benilla_app::nameplates::", "Render/World"),
+    ("benilla_app::raid_marks::place_raid_marks", "Render/World"),
+    (
+        "benilla_app::perf::census::transform_census",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_app::perf::census::transform_census_by_archetype",
+        "Post/WorldUpdate",
+    ),
+    ("benilla_app::target::", "Render/World"),
+    ("benilla_app::vehicle::", "Render/World"),
+    ("benilla_assets::", "Render/World"),
+    ("benilla_world::ext_shadow::", "Render/World"),
+    ("benilla_world::far_wall::", "Render/World"),
+    ("benilla_world::lighting::", "Render/World"),
+    ("benilla_world::liquid::drift::", "Render/World"),
+    ("benilla_world::rig_rider::", "Render/World"),
+    ("benilla_world::straddle::", "Render/World"),
+    ("benilla_world::weather::", "Render/World"),
+    ("benilla_world::zfill::", "Render/World"),
+    // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
+    // #1796), and the font engine's build.
+    ("benilla_app::area::feed_zone_events", "Render/Ahead"),
+    ("benilla_app::ui_chat::channels::", "Render/Ahead"),
+    ("benilla_app::ui_text::", "Render/Ahead"),
+    ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
+    // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
+    ("benilla_app::sound::zone::lua_music", "Render/Ahead"),
+    ("benilla_app::sound::zone::server_sounds", "Render/Ahead"),
+    ("benilla_app::sound::zone::zone_audio", "Render/Ahead"),
+    // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
+    // (`0x4f8ea0`), the sounds and shakes its scene's keys play, and its target.
+    ("benilla_app::camera_shake::", "Render/World"),
+    ("benilla_app::death::", "Render/World"),
+    ("benilla_app::footprints::", "Render/World"),
+    ("benilla_app::pipe_warm::", "Render/World"),
+    // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
+    // time advance (`0x73b140` at `0x73b4f7`), the time advance's key walk (`0x81c9c0` at
+    // `0x79ac08`), the units' pre-animate ahead of it (`0x71fa90` at `0x73dadc`), and the keys'
+    // handlers inside it: the ranged prop's flex, the release keys' latch, the nock latch, the
+    // breath's puff and the swing impacts.
+    ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
+    // (Their `creature_anim` and `entities` systems take those modules' rows.)
+    ("benilla_app::scene_keys::", "Post/Scene"),
+    ("benilla_app::ranged_flex::", "Post/Scene"),
+    ("benilla_app::sound::", "Render/World"),
+    ("benilla_app::ui_session::", "Render/World"),
+    ("benilla_app::ui_title::", "Render/World"),
+    ("benilla_app::world_backdrop::", "Render/World"),
+    (
+        "benilla_world::assets::release_unshown_sprites",
+        "Render/World",
+    ),
+    ("benilla_world::rig_palette::", "Render/World"),
     ("benilla_world::static_gx::", "Render/World"),
     ("benilla_world::water_fx::", "Render/World"),
     ("benilla_app::capture::pin_scene", "Render/World"),
-    ("benilla_app::capture::waterfx::", "Render/World"),
     // The UI's batches built (`0x494ee0`): the plates seated, the frames', the panes' and the
     // minimap's draws.
     ("benilla_app::vplates::", "Render/UiBatches"),
@@ -541,13 +640,14 @@ const CENSUS: &[(&str, &str)] = &[
     // (`0x4dacd1`), whose move is #1787.
     ("benilla_app::login::", "Render/UiRender"),
     ("benilla_app::ui_tabard::", "Render/UiRender"),
+    // The movie frame's render callback, the batches' last (`0x95f340` -> `0x95f2e0`).
+    ("benilla_app::ui_movie::", "Render/Layers"),
     // The layers over the UI's: the loading screen's (z 9.0) and its tip, the fading screen's
     // (z 10.0) with the cinematic's begin and edges (`0x5ed429`), then the camera's switch and the
     // cursor.
-    // The movie frame's render callback, the batches' last (`0x95f340` -> `0x95f2e0`).
-    ("benilla_app::ui_movie::", "Render/Layers"),
     ("benilla_app::loading_screen::", "Render/Layers"),
     ("benilla_app::game_tip::", "Render/Layers"),
+    ("benilla_app::screen_fade::", "Render/Layers"),
     ("benilla_app::cinematic::feed_ui", "Render/Layers"),
     ("benilla_app::cinematic::start_pending", "Render/Layers"),
     ("benilla_app::player::setup::", "Render/Layers"),
@@ -560,7 +660,7 @@ const CENSUS: &[(&str, &str)] = &[
     #[cfg(target_os = "macos")]
     ("benilla_app::cursor::macos::", "Render/Layers"),
     // The instruments that read the drawn frame ([`Probe::Read`]).
-    ("benilla_app::debug_panel::journal::", "Render/Read"),
+    ("benilla_app::debug_panel::", "Render/Read"),
     ("benilla_app::perf::", "Render/Read"),
     ("benilla_app::preflight::", "Render/Read"),
     ("benilla_app::portrait::log_booth_pose", "Render/Read"),
@@ -569,11 +669,10 @@ const CENSUS: &[(&str, &str)] = &[
         "Render/Read",
     ),
     ("benilla_app::ui_models::dump_atlas", "Render/Read"),
-    // The phase stamps close a span at each slot boundary, between slots, not in one.
-    ("benilla_app::perf::phases::", "Between"),
     ("benilla_app::capture::depth_probe::", "Render/Read"),
     ("benilla_app::capture::live_shot::", "Render/Read"),
     ("benilla_app::capture::phase_probe::", "Render/Read"),
+    ("benilla_app::capture::probes::same_frame::", "Render/Read"),
     ("benilla_app::capture::pick_probe::", "Render/Read"),
     (
         "benilla_app::capture::probes::dress_census::",
@@ -601,124 +700,6 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::capture::probes::world_census::",
         "Render/Read",
     ),
-    (
-        "benilla_app::capture::probes::act::fire_probe_glue_lua",
-        "Paint/LayerUpdate",
-    ),
-    // The capture's stand-ins for the server, in the poll.
-    ("benilla_app::capture::glue_create::", "Net"),
-    ("benilla_app::capture::realm_list::", "Net"),
-    ("benilla_app::capture::subject::", "Net"),
-    // Engine systems: another crate's system takes no set from outside its plugin, so these run
-    // in `Update` unslotted. None is 12340 work.
-    // the physics crate's collider set-up, which benilla's collision does not use.
-    ("avian3d::", "Engine"),
-    // the terminal's Ctrl-C exit flag.
-    ("bevy_app::", "Engine"),
-    // the order-independent transparency's MSAA check.
-    ("bevy_core_pipeline::", "Engine"),
-    // the atmosphere probes' components.
-    ("bevy_pbr::", "Engine"),
-    // the screenshot triggers, which the render world takes.
-    ("bevy_render::", "Engine"),
-    // the tilemap chunks' indices.
-    ("bevy_sprite_render::", "Engine"),
-    // the window's close request.
-    ("bevy_window::", "Engine"),
-];
-
-/// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
-/// every `Update` step, its world update and render around Bevy's transform and visibility passes.
-const POST_CENSUS: &[(&str, &str)] = &[
-    // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
-    ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
-    ("benilla_world::model_render::", "Post/WorldUpdate"),
-    // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
-    // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
-    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
-    // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
-    // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
-    ("benilla_app::entities::", "Post/Scene"),
-    ("benilla_world::model_fade::", "Post/Scene"),
-    ("benilla_app::aura_visual::", "Post/Scene"),
-    ("benilla_app::creature_anim::", "Post/Scene"),
-    ("benilla_app::quest_markers::", "Post/Scene"),
-    ("benilla_world::exterior_cull::", "Post/Scene"),
-    ("benilla_world::liquid::", "Post/Scene"),
-    ("benilla_world::rig_anim::", "Post/Scene"),
-    ("benilla_app::bowstring::", "Post/Scene"),
-    ("benilla_app::fishing_line::", "Post/Scene"),
-    ("benilla_app::target::highlight::", "Post/Scene"),
-    ("benilla_app::weapon_trail::", "Post/Scene"),
-    ("benilla_world::billboard::", "Post/Scene"),
-    ("benilla_world::clouds::", "Post/Scene"),
-    ("benilla_world::ground_fx::", "Post/Scene"),
-    ("benilla_world::particles::", "Post/Scene"),
-    ("benilla_world::ribbons::", "Post/Scene"),
-    ("benilla_world::sky::", "Post/Scene"),
-    ("benilla_world::skybox::", "Post/Scene"),
-    ("benilla_world::sun::", "Post/Scene"),
-    ("benilla_app::entities::chain_beam::", "Post/Scene"),
-    (
-        "benilla_world::rig_anim::compose::finalize_rig_worlds",
-        "Post/Scene",
-    ),
-    // The shadow's light aimed along the sun (`0x7816f0`), and Bevy's text marks, both ahead of
-    // the transform pass.
-    (
-        "benilla_world::ext_shadow::sync_shadow_light",
-        "Post/WorldUpdate",
-    ),
-    (
-        "benilla_world::ext_shadow::mute_blended_parts",
-        "Post/WorldUpdate",
-    ),
-    (
-        "benilla_world::ext_shadow::mute_world_casters",
-        "Post/WorldUpdate",
-    ),
-    (
-        "benilla_world::ext_shadow::aim_shadow_light",
-        "Post/WorldUpdate",
-    ),
-    ("benilla_app::text_reshape::", "Post/WorldUpdate"),
-    // The world and UI render (`0x4f8ea0`, `0x495410`): the effect streams, the plates and marks,
-    // the shadow, the lights, the static pass, the fading screen, and the instruments that read it.
-    ("benilla_app::blob_shadow::", "Post/Render"),
-    ("benilla_app::debug_panel::", "Post/Render"),
-    ("benilla_app::footprints::", "Post/Render"),
-    ("benilla_app::nameplates::", "Post/Render"),
-    ("benilla_app::perf::", "Post/Render"),
-    (
-        "benilla_app::perf::census::transform_census",
-        "Post/WorldUpdate",
-    ),
-    (
-        "benilla_app::perf::census::transform_census_by_archetype",
-        "Post/WorldUpdate",
-    ),
-    ("benilla_app::capture::depth_probe::", "Post/Render"),
-    (
-        "benilla_app::capture::probes::sched_census::",
-        "Post/Render",
-    ),
-    ("benilla_app::pipe_warm::", "Post/Render"),
-    ("benilla_app::raid_marks::", "Post/Render"),
-    ("benilla_app::screen_fade::", "Post/Render"),
-    ("benilla_app::target::", "Post/Render"),
-    ("benilla_app::vehicle::", "Post/Render"),
-    ("benilla_assets::", "Post/Render"),
-    ("benilla_world::ext_shadow::", "Post/Render"),
-    ("benilla_world::far_wall::", "Post/Render"),
-    ("benilla_world::lighting::", "Post/Render"),
-    ("benilla_world::liquid::drift::", "Post/Render"),
-    ("benilla_world::rig_palette::", "Post/Render"),
-    ("benilla_world::rig_rider::", "Post/Render"),
-    ("benilla_world::static_gx::", "Post/Render"),
-    ("benilla_world::straddle::", "Post/Render"),
-    ("benilla_world::water_fx::", "Post/Render"),
-    ("benilla_world::weather::", "Post/Render"),
-    ("benilla_world::zfill::", "Post/Render"),
     // Engine systems: transform propagation, visibility, animation, UI layout and the render's
     // extraction prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
@@ -871,6 +852,7 @@ fn census_client() -> App {
             .add_plugins(crate::perf::FpsJournalPlugin)
             .add_plugins(crate::perf::EveryCounterPlugin)
             .add_plugins(crate::dev::EveryProbePlugin);
+        crate::pass_now::frame_check::install(app);
     })
 }
 
@@ -1275,23 +1257,28 @@ fn a_door_loaded_open_is_passable_from_the_objects_display_that_attached_it() {
 /// `CINEMATIC_START` (`0x527fec`) behind the begin, in the same frame.
 #[test]
 fn a_cinematic_begins_in_the_fade_layers_paint_after_the_ui_render() {
+    use crate::game_plugins::schedule_tests::{census, SyncPoints};
     let mut app = census_client();
-    let f = frame(&mut app, Update);
-    if !named(&f) {
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update.systems.values().any(|s| s.name.contains("::")) {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let at = |path: &str| {
-        f.order
-            .iter()
-            .position(|k| f.names[&NodeId::System(*k)] == path)
-            .unwrap_or_else(|| panic!("{path} runs"))
-    };
-    let begin = at("benilla_app::cinematic::start_pending");
-    assert!(begin > at("benilla_app::ui_script::extract::tick_script"));
-    assert!(begin > at("benilla_app::cinematic::drive"));
-    assert!(begin > at("benilla_app::ui_script::extract::paint_script"));
-    assert!(begin < at("benilla_app::cinematic::feed_ui"));
+    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
+    let frame = [&update, &post];
+    let begin = "::cinematic::start_pending";
+    assert!(runs_before(
+        &frame,
+        "::ui_script::extract::tick_script",
+        begin
+    ));
+    assert!(runs_before(&frame, "::cinematic::drive", begin));
+    assert!(runs_before(
+        &frame,
+        "::ui_script::extract::paint_script",
+        begin
+    ));
+    assert!(runs_before(&frame, begin, "::cinematic::feed_ui"));
 }
 
 /// The world frame's own update runs in its order inside [`WorldFrameWork`], and only there: no
@@ -1335,32 +1322,25 @@ fn the_world_frames_work_runs_in_its_order_in_its_own_schedule() {
 /// walk, which publishes the panes' requests, and ahead of the composite of its cells.
 #[test]
 fn the_model_tiles_draw_behind_the_paints_walk() {
-    let mut app = crate::game_plugins::schedule_tests::headless_client();
-    let f = frame(&mut app, Update);
-    if !named(&f) {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update.systems.values().any(|s| s.name.contains("::")) {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let at = |suffix: &str| -> usize {
-        let hits: Vec<usize> = f
-            .order
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| f.names[&NodeId::System(**k)].ends_with(suffix))
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(hits.len(), 1, "one `…{suffix}` in Update");
-        hits[0]
-    };
-    let (walk, tiles, composite) = (
-        at("::ui_script::extract::paint_script"),
-        at("::ui_models::sync_tiles"),
-        at("::ui_models::compose_tiles"),
-    );
-    assert!(
-        walk < tiles && tiles < composite,
-        "paint_script {walk}, sync_tiles {tiles}, compose_tiles {composite}"
-    );
+    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
+    let frame = [&update, &post];
+    assert!(runs_before(
+        &frame,
+        "::ui_script::extract::paint_script",
+        "::ui_models::sync_tiles"
+    ));
+    assert!(runs_before(
+        &frame,
+        "::ui_models::sync_tiles",
+        "::ui_models::compose_tiles"
+    ));
 }
 
 /// Whether `a` runs before `b` by a declared order, the `…suffix` of one system each.
@@ -1394,6 +1374,27 @@ fn declared_before(c: &crate::game_plugins::schedule_tests::Census, a: &str, b: 
     false
 }
 
+/// Whether `a` runs before `b` in one frame, the `…suffix` of one system each: by a declared
+/// order inside one schedule, or by the schedules' own order, `schedules` listed in run order.
+fn runs_before(
+    schedules: &[&crate::game_plugins::schedule_tests::Census],
+    a: &str,
+    b: &str,
+) -> bool {
+    let at = |suffix: &str| {
+        let hits: Vec<usize> = schedules
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.systems.values().any(|s| s.name.ends_with(suffix)))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}` across the schedules");
+        hits[0]
+    };
+    let (ia, ib) = (at(a), at(b));
+    ia < ib || (ia == ib && declared_before(schedules[ia], a, b))
+}
+
 /// The water sounds' idle (`0x4d2390`) reads the frame's liquid verdict and hands its gains to the
 /// frame's channel pump.
 #[test]
@@ -1409,13 +1410,14 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    assert!(declared_before(
-        &update,
+    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
+    assert!(runs_before(
+        &[&update, &post],
         "::liquid::query::detect_submersion",
         "::sound::liquid_loop::drive_liquid_loop"
     ));
-    assert!(declared_before(
-        &update,
+    assert!(runs_before(
+        &[&update, &post],
         "::sound::liquid_loop::drive_liquid_loop",
         "::sound::kit::pump_channels"
     ));
@@ -1596,9 +1598,10 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::world_focus::publish_view_focus",
         ),
     ];
+    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
     let mut missing: Vec<String> = order
         .iter()
-        .filter(|(a, b)| !declared_before(&update, a, b))
+        .filter(|(a, b)| !runs_before(&[&update, &post], a, b))
         .map(|(a, b)| format!("{a} before {b}"))
         .collect();
     missing.sort();
@@ -1748,6 +1751,87 @@ fn the_scene_runs_in_its_render_order() {
     assert!(missing.is_empty(), "the scene's order: {missing:#?}");
 }
 
+/// The scene render (`0x79a870`) walks the keys before it poses and draws: the sorted models
+/// (`0x793450` at `0x79ab2f`) with the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
+/// advance (`0x81c9c0` at `0x79ac08`), which steps the clocks and fires the keys into their
+/// handlers, then the animate (`0x821a20` at `0x79ac13`) and the models' draw callbacks
+/// (`0x823cb0` at `0x4f911d`); the kit play's shakes come from the world update ahead of the keys
+/// (`0x73b140` at `0x73b4f7`), and the idle's zone sounds ahead of the paint (`0x4c9910`).
+#[test]
+fn the_key_walk_runs_before_the_animate_and_the_draws() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::fire_scene_anim_keys"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let keys = "::scene_keys::fire_scene_anim_keys";
+    let order = [
+        (
+            "::creature_anim::lod::gate_rig_animation",
+            "::creature_anim::breath::classify_breath",
+        ),
+        (
+            "::entities::conform::conform_units",
+            "::creature_anim::breath::classify_breath",
+        ),
+        (
+            "::creature_anim::breath::classify_breath",
+            "bevy_animation::transition::advance_transitions",
+        ),
+        ("bevy_animation::advance_animations", keys),
+        (
+            "bevy_animation::transition::expire_completed_transitions",
+            keys,
+        ),
+        ("::camera_shake::fire_kit_shakes", keys),
+        ("::sound::zone::zone_audio", keys),
+        (keys, "::ranged_flex::flex_ranged_props"),
+        (
+            "::ranged_flex::flex_ranged_props",
+            "::entities::missile::latch_release_keys",
+        ),
+        (
+            "::entities::missile::latch_release_keys",
+            "::creature_anim::drive_nock_latch",
+        ),
+        (
+            "::creature_anim::drive_nock_latch",
+            "::ranged_flex::reset_ranged_props_on_unnock",
+        ),
+        (
+            "::ranged_flex::reset_ranged_props_on_unnock",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::creature_anim::impact::route_swing_impacts",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::creature_anim::drive_nock_latch",
+            "::bowstring::draw_bowstrings",
+        ),
+        (keys, "::bowstring::draw_bowstrings"),
+        (keys, "::fishing_line::draw_fishing_lines"),
+        (keys, "::weapon_trail::draw_weapon_trails"),
+        (keys, "::camera_shake::fire_shakes"),
+        (keys, "::sound::footsteps::footstep_sounds"),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&post, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the scene's key walk: {missing:#?}");
+}
+
 /// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
 /// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it, the
 /// zone sounds' idle `0x4c9910`, registered before it at `0x4c9bd7`, after it); the kit play's
@@ -1869,12 +1953,8 @@ fn the_render_runs_in_its_sub_order() {
     ];
     let mut missing: Vec<String> = update_order
         .iter()
-        .filter(|(a, b)| !declared_before(&update, a, b))
-        .chain(
-            post_order
-                .iter()
-                .filter(|(a, b)| !declared_before(&post, a, b)),
-        )
+        .chain(post_order.iter())
+        .filter(|(a, b)| !runs_before(&[&update, &post], a, b))
         .map(|(a, b)| format!("{a} before {b}"))
         .collect();
     missing.sort();
@@ -1897,6 +1977,412 @@ fn the_render_runs_in_its_sub_order() {
         .map(|(a, b, _)| format!("{} <-> {}", update.name(*a), update.name(*b)))
         .collect();
     assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
+}
+
+/// One schedule's systems with their slot and their declared access, read off the graph before it
+/// builds, and whether it is exclusive (`&mut World`, no declared access).
+fn slotted_access(
+    app: &mut App,
+    label: impl ScheduleLabel,
+) -> Vec<(String, Option<&'static str>, bevy::ecs::query::Access, bool)> {
+    app.world_mut()
+        .schedule_scope(label.intern(), |world, schedule| {
+            schedule.graph_mut().systems.initialize(world);
+            let graph = schedule.graph();
+            let slot_of_set: HashMap<NodeId, &'static str> = slots()
+                .into_iter()
+                .filter_map(|(name, set)| {
+                    graph
+                        .system_sets
+                        .get_key(set)
+                        .map(|k| (NodeId::Set(k), name))
+                })
+                .collect();
+            let hierarchy = graph.hierarchy().graph();
+            graph
+                .systems
+                .iter()
+                .map(|(key, system, _)| {
+                    let mut slot = None;
+                    let (mut stack, mut seen) = (vec![NodeId::System(key)], BTreeSet::new());
+                    while let Some(n) = stack.pop() {
+                        if !seen.insert(n) {
+                            continue;
+                        }
+                        if let Some(s) = slot_of_set.get(&n) {
+                            slot = Some(*s);
+                        }
+                        stack.extend(hierarchy.neighbors_directed(n, Direction::Incoming));
+                    }
+                    let access = graph
+                        .systems
+                        .get(key)
+                        .map(|s| s.access.combined_access().clone())
+                        .unwrap_or_default();
+                    (
+                        system.name().to_string(),
+                        slot,
+                        access,
+                        system.is_exclusive(),
+                    )
+                })
+                .collect()
+        })
+}
+
+/// `PostUpdate`'s systems in the order the built schedule runs them, each with its slot, its
+/// declared access and whether it is exclusive. Every conflicting pair there is ordered (its
+/// ambiguity ceiling is 0), so the built order is the declared one for any pair that shares data.
+fn post_run_order(app: &mut App) -> Vec<(String, Option<&'static str>, Access, bool)> {
+    let rows = slotted_access(app, PostUpdate);
+    app.world_mut()
+        .schedule_scope(PostUpdate.intern(), |world, schedule| {
+            let keys: Vec<SystemKey> = schedule.graph().systems.iter().map(|(k, ..)| k).collect();
+            let mut settings = schedule.get_build_settings();
+            settings.auto_insert_apply_deferred = false;
+            schedule.set_build_settings(settings);
+            schedule.initialize(world).expect("the schedule builds");
+            let at: HashMap<SystemKey, usize> =
+                keys.into_iter().enumerate().map(|(i, k)| (k, i)).collect();
+            schedule
+                .systems()
+                .expect("initialized")
+                .map(|(k, _)| rows[at[&k]].clone())
+                .collect()
+        })
+}
+
+/// What a system's access writes, or `None` when it may write anything.
+fn writes_of(access: &Access) -> Option<BTreeSet<bevy::ecs::component::ComponentId>> {
+    use bevy::ecs::query::ComponentAccessKind;
+    let kinds = access.try_iter_component_access().ok()?;
+    let mut written: BTreeSet<_> = kinds
+        .filter_map(|k| match k {
+            ComponentAccessKind::Exclusive(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    written.extend(access.resource_writes());
+    Some(written)
+}
+
+/// Whether a reader takes any of `written` (`None`: everything); an exclusive system lends the
+/// `World` to what it runs, which reads any of it.
+fn reads_any(
+    access: &Access,
+    exclusive: bool,
+    written: Option<&BTreeSet<bevy::ecs::component::ComponentId>>,
+) -> bool {
+    let Some(written) = written else {
+        return true;
+    };
+    !written.is_empty()
+        && (exclusive
+            || access.has_read_all_components()
+            || access.has_read_all_resources()
+            || written
+                .iter()
+                .any(|id| access.has_component_read(*id) || access.has_resource_read(*id)))
+}
+
+/// The render's systems that run ahead of a writer of the world update and read what it writes:
+/// each reads that value a frame old. A render system in `Update` runs ahead of every one in
+/// `PostUpdate`; one in `PostUpdate` ahead of those its built order puts after it.
+fn render_readers_of_the_world_update(app: &mut App) -> Vec<String> {
+    let post = post_run_order(app);
+    let update = slotted_access(app, Update);
+    // The idle's leftovers (`Render/Ahead`) run ahead of the paint, as 12340's idle does.
+    let render_step = |slot: &Option<&'static str>| {
+        slot.is_some_and(|s| {
+            (s.starts_with("Render/") && s != "Render/Ahead") || s == "Post/Present"
+        })
+    };
+    // The world update's engine half: its steps, Bevy's propagation and animation.
+    let writer = |name: &str, slot: &Option<&'static str>| {
+        matches!(slot, Some("Post/WorldUpdate" | "Post/Scene"))
+            || name.starts_with("bevy_transform::")
+            || name.starts_with("bevy_animation::")
+    };
+    // What the writers from each place in the run order onward write.
+    let mut after: Vec<Option<BTreeSet<_>>> = vec![Some(BTreeSet::new()); post.len() + 1];
+    for (i, (name, slot, access, _)) in post.iter().enumerate().rev() {
+        after[i] = after[i + 1].clone();
+        if writer(name, slot) {
+            after[i] = match (after[i].take(), writes_of(access)) {
+                (Some(mut a), Some(w)) => {
+                    a.extend(w);
+                    Some(a)
+                }
+                _ => None,
+            };
+        }
+    }
+    let mut readers: Vec<String> = update
+        .iter()
+        .filter(|(_, slot, access, exclusive)| {
+            render_step(slot) && reads_any(access, *exclusive, after[0].as_ref())
+        })
+        .map(|(name, ..)| name.clone())
+        .chain(
+            post.iter()
+                .enumerate()
+                .filter(|(i, (_, slot, access, exclusive))| {
+                    render_step(slot) && reads_any(access, *exclusive, after[i + 1].as_ref())
+                })
+                .map(|(_, (name, ..))| name.clone()),
+        )
+        .collect();
+    readers.sort();
+    readers.dedup();
+    readers
+}
+
+/// The render reads this frame's world update (`0x4fa5f0` whole before `0x4f8ea0` at `0x4fb03d`):
+/// no render system runs ahead of the world update's engine half, in `Update` or in `PostUpdate`,
+/// reading what it writes a frame old.
+#[test]
+fn no_render_system_reads_the_world_update_a_frame_old() {
+    let mut app = census_client();
+    let readers = render_readers_of_the_world_update(&mut app);
+    assert!(
+        readers.is_empty(),
+        "render systems reading the world update a frame old: {readers:#?}"
+    );
+}
+
+/// The render's writers of what Bevy's own passes draw, each run after a pass that reads it, as
+/// `(system, input, pass)`: such a write reaches the draw a frame late. A writer that also sets
+/// every value the pass derives from it (the propagated transform for a `Transform`, the inherited
+/// flag for a `Visibility`, the layout for a `Node`, the camera's lens and frustum for a
+/// `Projection`, its target size for a `RenderTarget`, its seen set for a `Camera`, the rig's pose
+/// for an `AnimationPlayer`) lands this frame, and so does not count.
+fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)> {
+    use bevy::ecs::component::ComponentId;
+    use bevy::ecs::query::ComponentAccessKind;
+    let label = PostUpdate.intern();
+    app.world_mut().schedule_scope(label, |world, schedule| {
+        // Each input Bevy's passes read, with the values its pass derives from it.
+        let inputs: Vec<(ComponentId, Vec<ComponentId>)> = vec![
+            (
+                world.register_component::<bevy::ui::Node>(),
+                vec![
+                    world.register_component::<bevy::ui::ComputedNode>(),
+                    world.register_component::<bevy::ui::UiGlobalTransform>(),
+                ],
+            ),
+            (
+                world.register_component::<Visibility>(),
+                vec![world.register_component::<InheritedVisibility>()],
+            ),
+            (
+                world.register_component::<Transform>(),
+                vec![world.register_component::<GlobalTransform>()],
+            ),
+            (
+                world.register_component::<Camera>(),
+                vec![world.register_component::<bevy::camera::visibility::VisibleEntities>()],
+            ),
+            (
+                world.register_component::<Projection>(),
+                vec![
+                    world.register_component::<Camera>(),
+                    world.register_component::<bevy::camera::primitives::Frustum>(),
+                ],
+            ),
+            (
+                world.register_component::<bevy::camera::RenderTarget>(),
+                vec![world.register_component::<Camera>()],
+            ),
+            (
+                world.register_component::<AnimationPlayer>(),
+                vec![world.register_component::<benilla_world::rig_anim::RigPose>()],
+            ),
+        ];
+        schedule.graph_mut().systems.initialize(world);
+        let graph = schedule.graph();
+        let render_slots: HashMap<NodeId, &'static str> = slots()
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("Render/"))
+            .filter_map(|(name, set)| {
+                graph
+                    .system_sets
+                    .get_key(set)
+                    .map(|k| (NodeId::Set(k), name))
+            })
+            .collect();
+        let ours: Vec<NodeId> = [
+            PostPaint::WorldUpdate.intern(),
+            PostPaint::Scene.intern(),
+            PostPaint::Render.intern(),
+        ]
+        .into_iter()
+        .filter_map(|s| graph.system_sets.get_key(s).map(NodeId::Set))
+        .collect();
+        let hierarchy = graph.hierarchy().graph();
+        struct Row {
+            name: String,
+            render: bool,
+            ours: bool,
+            access: bevy::ecs::query::Access,
+            exclusive: bool,
+        }
+        let mut rows = HashMap::new();
+        for (key, system, _) in graph.systems.iter() {
+            let (mut render, mut mine) = (false, false);
+            let (mut stack, mut seen) = (vec![NodeId::System(key)], BTreeSet::new());
+            while let Some(n) = stack.pop() {
+                if !seen.insert(n) {
+                    continue;
+                }
+                render |= render_slots.contains_key(&n);
+                mine |= ours.contains(&n);
+                stack.extend(hierarchy.neighbors_directed(n, Direction::Incoming));
+            }
+            let access = graph
+                .systems
+                .get(key)
+                .map(|s| s.access.combined_access().clone())
+                .unwrap_or_default();
+            rows.insert(
+                key,
+                Row {
+                    name: system.name().to_string(),
+                    render,
+                    ours: mine,
+                    access,
+                    exclusive: system.is_exclusive(),
+                },
+            );
+        }
+        let mut settings = schedule.get_build_settings();
+        settings.auto_insert_apply_deferred = false;
+        schedule.set_build_settings(settings);
+        schedule.initialize(world).expect("the schedule builds");
+        let order: Vec<SystemKey> = schedule
+            .systems()
+            .expect("initialized")
+            .map(|(k, _)| k)
+            .collect();
+        let components = world.components();
+        let name_of = |id: ComponentId| {
+            components
+                .get_name(id)
+                .map(|n| n.to_string())
+                .unwrap_or_default()
+        };
+        let mut late = Vec::new();
+        for (at, w) in order.iter().enumerate() {
+            let writer = &rows[w];
+            if !writer.render {
+                continue;
+            }
+            // An exclusive system declares no access: it is checked by its step instead.
+            if writer.exclusive {
+                continue;
+            }
+            let Ok(kinds) = writer.access.try_iter_component_access() else {
+                late.push((writer.name.clone(), "every component".into(), String::new()));
+                continue;
+            };
+            let writes: BTreeSet<ComponentId> = kinds
+                .filter_map(|k| match k {
+                    ComponentAccessKind::Exclusive(id) => Some(id),
+                    _ => None,
+                })
+                .collect();
+            for (input, derived) in &inputs {
+                let input = *input;
+                if !writes.contains(&input) || derived.iter().all(|d| writes.contains(d)) {
+                    continue;
+                }
+                // A conflicting pair is ordered, so the built order says which runs first.
+                for e in &order[..at] {
+                    let pass = &rows[e];
+                    if !pass.ours && pass.access.has_component_read(input) {
+                        late.push((writer.name.clone(), name_of(input), pass.name.clone()));
+                    }
+                }
+            }
+        }
+        late.sort();
+        late.dedup();
+        late
+    })
+}
+
+/// The render's exclusive systems, all after Bevy's passes: each lends the `World` to Lua, whose
+/// frames are the UI's own and none of Bevy's nodes, writes an asset the draw reads, or sets what
+/// the passes derive from its own writes.
+const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
+    // The plates' gate and seat (`0x725890` at `0x4f90dd`), whose scripts run on the UI's frames.
+    "::vplates::drive_vplates",
+    // The UI's frames' draws, with their scripts.
+    "::ui_script::extract::paint_script",
+    // The minimap's draw (`0x581e80`) into its own images, and its zoom event (`0x7f5d53`).
+    "::minimap::draw_minimap",
+    // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees settled and their cameras
+    // refreshed after the placement (`pass_now::settle_scene_in`).
+    "::ui_models::sync_tiles",
+    // The cinematic's begin edges (`0x5ed429`), raised to Lua.
+    "::cinematic::feed_ui",
+    // The movie's timing, which uploads its frame into the movie's image.
+    "::ui_movie::player::drive_movie",
+    // Instruments that read the drawn frame.
+    "::capture::probes::sched_census::",
+    "::capture::probes::world_census::",
+    "::perf::hud::refresh_hud_snapshot",
+];
+
+/// The one render write that lays out in the next frame's UI pass, a kept deviation (its comment in
+/// `game_tip`): the loading tip's text node, whose size is its glyphs', which only bevy_ui's text
+/// measure and layout systems compute, neither callable for one node.
+const TEXT_SIZED_NODE: (&str, &str) = (
+    "benilla_app::game_tip::drive_game_tip",
+    "bevy_ui::ui_node::Node",
+);
+
+/// No render system writes what one of Bevy's passes draws after that pass has run without also
+/// setting what the pass derives, but the [`TEXT_SIZED_NODE`]: every render write reaches this
+/// frame's draw.
+#[test]
+fn no_render_system_writes_what_a_bevy_pass_draws_after_it() {
+    let mut app = census_client();
+    let post = slotted_access(&mut census_client(), PostUpdate);
+    let late = render_writes_after_their_pass(&mut app);
+    if !post.iter().any(|(n, ..)| n.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    // The text-sized node is still one, or the exception goes.
+    assert!(
+        late.iter()
+            .any(|(n, c, _)| (n.as_str(), c.as_str()) == TEXT_SIZED_NODE),
+        "the tip's node lays out this frame: drop TEXT_SIZED_NODE"
+    );
+    let found: Vec<String> = late
+        .iter()
+        .filter(|(n, c, _)| (n.as_str(), c.as_str()) != TEXT_SIZED_NODE)
+        .map(|(n, c, p)| format!("{n} writes {c} after {p}"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "render writes after their pass: {found:#?}"
+    );
+    // Every exclusive system after the passes is one the list names.
+    let after: Vec<&String> = post
+        .iter()
+        .filter(|(n, slot, _, exclusive)| {
+            *exclusive
+                // The idle work ahead of the paint runs before the passes.
+                && slot.is_some_and(|s| s.starts_with("Render/") && s != "Render/Ahead")
+                && !EXCLUSIVE_AFTER_THE_PASSES.iter().any(|k| n.contains(k))
+        })
+        .map(|(n, ..)| n)
+        .collect();
+    assert!(
+        after.is_empty(),
+        "exclusive render systems after Bevy's passes: {after:#?}"
+    );
 }
 
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
@@ -1966,7 +2452,7 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
             Update,
             (
                 fixture_a.in_set(GameLoop::Input),
-                fixture_b.in_set(RenderStep::UiRender).after(fixture_a),
+                fixture_b.in_set(PaintStep::LayerUpdate).after(fixture_a),
             ),
         );
     });
@@ -1999,12 +2485,12 @@ fn the_rule_fails_an_order_across_slots_declared_by_a_plugin() {
     // Inside one slot, any order is the plugin's own.
     let mut app = fixture_app(|app| {
         app.add_systems(
-            Update,
+            PostUpdate,
             (fixture_a, fixture_b.after(fixture_a)).in_set(RenderStep::UiRender),
         );
     });
     assert_eq!(
-        cross_slot_orders(&frame(&mut app, Update)),
+        cross_slot_orders(&frame(&mut app, PostUpdate)),
         Vec::<String>::new()
     );
     // Inside the world update, an order across its steps that the chain holds.
@@ -2239,7 +2725,7 @@ fn only_the_loop_page_configures_the_slots() {
         "app.configure_sets(Update, Foo.in_set(GameLoop::Net));"
     ));
     assert!(configures_a_slot(
-        "app.configure_sets(\n    Update,\n    (A, B).chain().in_set(crate::game_loop::PaintStep::Render),\n);"
+        "app.configure_sets(\n    Update,\n    (A, B).chain().in_set(crate::game_loop::PaintStep::WorldUpdate),\n);"
     ));
     assert!(configures_a_slot(
         "app.configure_sets(PostUpdate, MySet.in_set(PostPaint::Render));"
@@ -2451,7 +2937,8 @@ fn frame_map() {
     };
     let mut out = String::new();
     for (slot, _) in slots() {
-        if slot.starts_with("Post/") {
+        // The paint's tail runs in `PostUpdate`, mapped below.
+        if slot.starts_with("Post/") || slot.starts_with("Render/") {
             continue;
         }
         out.push_str(&format!("### {slot}\n\n"));
@@ -2529,7 +3016,17 @@ fn frame_map() {
             .join(", ")
     ));
     let post = frame(&mut app, PostUpdate);
-    for (slot, _) in slots().into_iter().filter(|(s, _)| s.starts_with("Post/")) {
+    // The paint's tail in its run order: the world update's engine half, the scene, the render's
+    // steps, the present.
+    let tail = slots()
+        .into_iter()
+        .filter(|(s, _)| s.starts_with("Post/") || s.starts_with("Render/"));
+    let (render, rest): (Vec<_>, Vec<_>) = tail.partition(|(s, _)| s.starts_with("Render/"));
+    let (head, present): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .filter(|(s, _)| *s != "Post/Render")
+        .partition(|(s, _)| *s != "Post/Present");
+    for (slot, _) in head.into_iter().chain(render).chain(present) {
         let ours: Vec<String> = post
             .order
             .iter()

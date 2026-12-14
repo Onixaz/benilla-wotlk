@@ -214,10 +214,13 @@ impl BoothRig {
 
     /// Commits the pose buffer onto the booth root with `StageRig`, together, so the world-view
     /// parker never sees a booth `RigPose` without the marker that exempts it.
+    /// The bake draws in this paint (`0x4a8720`), after Bevy's passes: its subtree takes its
+    /// transforms, flags and bounds at the sync point that lands it.
     pub(super) fn finish(self, commands: &mut Commands) {
         if let Some(rig) = self.rig {
             commands.entity(self.root).insert((rig, super::StageRig));
         }
+        commands.entity(self.root).queue(crate::pass_now::settle);
     }
 }
 
@@ -825,7 +828,10 @@ pub(super) fn drive_booth_turn(
     time: Res<Time<bevy::time::Real>>,
     mut booths: ResMut<super::Booths>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
-    mut rigs: Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    mut rigs: ParamSet<(
+        Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
+        benilla_world::rig_anim::RigNow,
+    )>,
     // Variation -1 is a frequency-weighted roll off the CRT LCG, the same generator the world's
     // picks use.
     mut rng: ResMut<benilla_assets::AnimRng>,
@@ -834,15 +840,22 @@ pub(super) fn drive_booth_turn(
         return;
     };
     let now = time.elapsed_secs_f64();
+    // The turns that write their player re-pose their rig after the rig passes.
+    let mut turned = Vec::new();
     for booth in booths.0.values_mut() {
         if !booth.live {
             continue;
         }
-        let Ok((mut player, anims)) = rigs.get_mut(booth.root) else {
+        let mut players = rigs.p0();
+        let Ok((mut player, anims)) = players.get_mut(booth.root) else {
             // No rig: a turn in flight names nodes of a player that is gone.
             booth.turn.rebaked();
             continue;
         };
+        let turn = &booth.turn;
+        if turn.spun.is_some() || turn.shuffle.is_some() || turn.fade.is_some() {
+            turned.push(booth.root);
+        }
         step_turn(
             &mut player,
             anims,
@@ -852,6 +865,7 @@ pub(super) fn drive_booth_turn(
             now,
         );
     }
+    rigs.p1().repose(&turned);
 }
 
 /// One booth's turn for one frame, apart from the ECS so a test can step it at chosen times.
@@ -905,14 +919,52 @@ fn step_turn(
     }
 }
 
+/// What a booth subject's place in its views reads and writes.
+type SeenNode = (
+    &'static InheritedVisibility,
+    &'static mut bevy::camera::visibility::ViewVisibility,
+    Option<&'static bevy::camera::visibility::VisibilityClass>,
+    Option<&'static bevy::camera::primitives::Aabb>,
+    Has<bevy::camera::visibility::NoFrustumCulling>,
+);
+
+/// A node under a billboard: its pose, its children and, for a drawn one, its place in the views.
+type UnderCard = (
+    &'static Transform,
+    &'static mut GlobalTransform,
+    Option<&'static Children>,
+    Option<&'static RenderLayers>,
+    Option<SeenNode>,
+);
+
 /// Faces each [`BoothBillboard`] to the booth camera sharing its render layer: the local rotation
-/// cancels the joint's world rotation, which is read one frame stale.
+/// cancels the joint's world rotation. The cards draw with their model frame in this paint
+/// (`0x4a8720`), after Bevy's passes, so a turned card and what hangs under it take their
+/// propagated pose and their place in the booth's view here.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn face_booth_billboards(
     cams: Query<(&GlobalTransform, &RenderLayers, &Camera), With<super::BoothCam>>,
-    joints: Query<&GlobalTransform>,
-    mut cards: Query<(&BoothBillboard, &ChildOf, &RenderLayers, &mut Transform)>,
+    mut nodes: ParamSet<(
+        Query<&GlobalTransform, (Without<BoothBillboard>, Without<super::BoothCam>)>,
+        Query<UnderCard, (Without<BoothBillboard>, Without<super::BoothCam>)>,
+    )>,
+    mut cards: Query<
+        (
+            Entity,
+            &BoothBillboard,
+            &ChildOf,
+            &RenderLayers,
+            &mut Transform,
+            &mut GlobalTransform,
+            Option<&Children>,
+            Option<SeenNode>,
+        ),
+        Without<super::BoothCam>,
+    >,
+    mut views: Query<crate::pass_now::ViewNode, With<super::BoothCam>>,
 ) {
-    for (card, child_of, layers, mut tf) in &mut cards {
+    let mut under: Vec<(Entity, GlobalTransform)> = Vec::new();
+    for (entity, card, child_of, layers, mut tf, mut global, children, seen_node) in &mut cards {
         let Some((cam, _, _)) = cams
             .iter()
             // A parked camera's cards re-face on its first awake frame.
@@ -920,7 +972,7 @@ pub(super) fn face_booth_billboards(
         else {
             continue; // or the booth is torn down
         };
-        let Ok(joint) = joints.get(child_of.parent()) else {
+        let Ok(joint) = nodes.p0().get(child_of.parent()).copied() else {
             continue;
         };
         let basis = benilla_world::billboard::billboard_basis(
@@ -930,7 +982,52 @@ pub(super) fn face_booth_billboards(
             *cam.right(),
             *cam.up(),
         );
-        tf.rotation = joint.rotation().inverse() * basis;
+        let rotation = joint.rotation().inverse() * basis;
+        if tf.rotation == rotation {
+            continue;
+        }
+        tf.rotation = rotation;
+        *global = crate::pass_now::propagated(Some(&joint), &tf);
+        if let Some((flag, mut seen, class, aabb, no_cull)) = seen_node {
+            let subject = crate::pass_now::Seen {
+                inherited: flag.get(),
+                layers: Some(layers),
+                aabb,
+                global: &global,
+                no_frustum_culling: no_cull,
+            };
+            crate::pass_now::check_subject(&mut views, entity, &subject, class, &mut seen);
+        }
+        under.extend(
+            children
+                .into_iter()
+                .flat_map(|c| c.iter())
+                .map(|c| (c, *global)),
+        );
+    }
+    // What hangs under a turned card follows it.
+    let mut below = nodes.p1();
+    while let Some((e, parent)) = under.pop() {
+        let Ok((local, mut global, children, layers, seen_node)) = below.get_mut(e) else {
+            continue;
+        };
+        *global = crate::pass_now::propagated(Some(&parent), local);
+        if let Some((flag, mut seen, class, aabb, no_cull)) = seen_node {
+            let subject = crate::pass_now::Seen {
+                inherited: flag.get(),
+                layers,
+                aabb,
+                global: &global,
+                no_frustum_culling: no_cull,
+            };
+            crate::pass_now::check_subject(&mut views, e, &subject, class, &mut seen);
+        }
+        under.extend(
+            children
+                .into_iter()
+                .flat_map(|c| c.iter())
+                .map(|c| (c, *global)),
+        );
     }
 }
 
@@ -939,17 +1036,39 @@ pub(super) fn face_booth_billboards(
 /// draw ignores the tag alpha (the Voidwalker's shoulder props are keyed to 0 through Stand);
 /// otherwise the alpha field is written alone, keeping the rig slot. Both write on change only.
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn push_booth_mat_alpha(
     mut parts: Query<
         (
+            Entity,
             &benilla_world::doodad_anim::MatAnim,
             &mut bevy::mesh::MeshTag,
             &mut Visibility,
+            Option<&ChildOf>,
+            (
+                &mut InheritedVisibility,
+                &mut bevy::camera::visibility::ViewVisibility,
+                Option<&bevy::camera::visibility::VisibilityClass>,
+                Option<&RenderLayers>,
+                Option<&bevy::camera::primitives::Aabb>,
+                &GlobalTransform,
+                Has<bevy::camera::visibility::NoFrustumCulling>,
+            ),
         ),
         With<BoothMatAlpha>,
     >,
+    parents: Query<&InheritedVisibility, Without<BoothMatAlpha>>,
+    mut views: Query<crate::pass_now::ViewNode>,
 ) {
-    for (anim, mut tag, mut vis) in &mut parts {
+    for (
+        entity,
+        anim,
+        mut tag,
+        mut vis,
+        child_of,
+        (mut flag, mut seen, class, layers, aabb, global, no_cull),
+    ) in &mut parts
+    {
         // `Inherited`, so a hidden bake root still hides its parts.
         let want = if anim.current > 0.0 {
             Visibility::Inherited
@@ -958,6 +1077,18 @@ pub(super) fn push_booth_mat_alpha(
         };
         if *vis != want {
             *vis = want;
+            // The part draws with its model frame in this paint (`0x4a8720`), after Bevy's
+            // visibility passes: a part, a leaf, takes its flag and its place in its view here.
+            let parent = child_of.and_then(|c| parents.get(c.parent()).ok().copied());
+            flag.set_if_neq(crate::pass_now::inherited(&vis, parent));
+            let subject = crate::pass_now::Seen {
+                inherited: flag.get(),
+                layers,
+                aabb,
+                global,
+                no_frustum_culling: no_cull,
+            };
+            crate::pass_now::check_subject(&mut views, entity, &subject, class, &mut seen);
         }
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, anim.current);
         if tag.0 != bits {
@@ -1001,8 +1132,10 @@ mod tests {
                 bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, 1.0)),
                 anim,
                 BoothMatAlpha,
-                // A real booth part's `Mesh3d` requires `Visibility`, which the writer takes.
+                // A real booth part's `Mesh3d` requires `Visibility` and `Transform`, which the
+                // writer takes with what the passes derive from them.
                 Visibility::Inherited,
+                Transform::IDENTITY,
             ))
             .id();
         app.update();
@@ -1036,6 +1169,7 @@ mod tests {
                     MatAnim::driving_tag(constant_alpha(v), 0.0, None),
                     BoothMatAlpha,
                     Visibility::Inherited,
+                    Transform::IDENTITY,
                 ))
                 .id()
         };

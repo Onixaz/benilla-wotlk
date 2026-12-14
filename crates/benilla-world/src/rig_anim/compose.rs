@@ -100,7 +100,7 @@ fn compose_rig_models(
 }
 
 /// Translate a composed rig-relative frame back into world space.
-fn shift(g: GlobalTransform, origin: Vec3) -> GlobalTransform {
+pub(super) fn shift(g: GlobalTransform, origin: Vec3) -> GlobalTransform {
     let mut a = g.affine();
     a.translation += bevy::math::Vec3A::from(origin);
     GlobalTransform::from(a)
@@ -188,11 +188,11 @@ const FINALIZE_CHUNK: usize = 64;
 
 /// One rig's world chain, the bones it replaced and its palette rows, built off the shared state:
 /// ranges into its [`ComposedChunk`]'s buffers.
-struct RigWorlds {
-    origin: Vec3,
-    bones: std::ops::Range<usize>,
+pub(super) struct RigWorlds {
+    pub(super) origin: Vec3,
+    pub(super) bones: std::ops::Range<usize>,
     /// `None` without a slot or before its inverse bind poses load.
-    rows: Option<std::ops::Range<usize>>,
+    pub(super) rows: Option<std::ops::Range<usize>>,
 }
 
 /// One parallel task's composed rigs over flat buffers, kept across frames so the steady state
@@ -200,13 +200,13 @@ struct RigWorlds {
 #[derive(Default)]
 pub struct ComposedChunk {
     rigs: Vec<(Entity, RigWorlds)>,
-    worlds: Vec<GlobalTransform>,
-    touched: Vec<bool>,
-    rows: Vec<[[f32; 4]; 3]>,
+    pub(super) worlds: Vec<GlobalTransform>,
+    pub(super) touched: Vec<bool>,
+    pub(super) rows: Vec<[[f32; 4]; 3]>,
 }
 
 impl ComposedChunk {
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.rigs.clear();
         self.worlds.clear();
         self.touched.clear();
@@ -229,6 +229,18 @@ fn compose_worlds(
         return None;
     }
     let root_g = *globals.get(rig.joints_root).ok()?.1;
+    Some(compose_worlds_from(rig, skin, root_g, ibps, cam_basis, out))
+}
+
+/// [`compose_worlds`] from the root's propagated frame `root_g`.
+pub(super) fn compose_worlds_from(
+    rig: &RigPose,
+    skin: Option<&RigSkin>,
+    root_g: GlobalTransform,
+    ibps: &Assets<SkinnedMeshInverseBindposes>,
+    cam_basis: Option<(Vec3, Vec3, Vec3)>,
+    out: &mut ComposedChunk,
+) -> RigWorlds {
     // Rig-relative, which translation-equivariant steps allow: at ~9.5 k yards an f32 ULP (~1 mm)
     // per matmul, fresh each frame, shimmers. `WOW_NO_RIG_REBASE=1` turns it off.
     let origin = crate::rig_palette::rebase_origin(root_g.translation());
@@ -255,11 +267,11 @@ fn compose_worlds(
         rig_rows_into(s, &out.worlds[bones.clone()], ibp, &mut out.rows);
         Some(at..out.rows.len())
     });
-    Some(RigWorlds {
+    RigWorlds {
         origin,
         bones,
         rows,
-    })
+    }
 }
 
 /// The world pass: palette rows, anchor re-seats and the seat-frame cascade.

@@ -277,6 +277,10 @@ fn add_probes(app: &mut App, every: bool) {
             if every || std::env::var("WOW_ENTITY_CENSUS").is_ok() {
                 app.add_plugins(crate::capture::EntityCensusPlugin);
             }
+            // `WOW_SAME_FRAME=1`: per frame, our pose as the render reads it against the frame's.
+            if every || std::env::var("WOW_SAME_FRAME").is_ok() {
+                app.add_plugins(crate::capture::SameFramePlugin);
+            }
             // `WOW_SCHED_CENSUS=1`: every schedule's systems in both worlds, then exit.
             if every || std::env::var("WOW_SCHED_CENSUS").is_ok() {
                 app.add_plugins(crate::capture::SchedCensusPlugin);

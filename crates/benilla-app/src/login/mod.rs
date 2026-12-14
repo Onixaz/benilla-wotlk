@@ -32,7 +32,7 @@ impl Plugin for LoginPlugin {
         app.init_resource::<LoginIntent>()
             .add_message::<GlueLogin>()
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     // The glue pane's scene, read off the VM after the layer update's Lua
                     // (`0x495823`) where the render draws it (`0x495410`).

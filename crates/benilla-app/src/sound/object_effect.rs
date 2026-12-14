@@ -1174,7 +1174,7 @@ impl Play<'_> {
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_object_effects.after(AssetSet::Open))
         .add_systems(
-            Update,
+            PostUpdate,
             run_object_effects
                 .run_if(resource_exists::<ObjectEffects>)
                 .before(super::kit::pump_channels)

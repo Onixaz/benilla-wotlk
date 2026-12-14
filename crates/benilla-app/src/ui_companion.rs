@@ -23,7 +23,7 @@ impl Plugin for UiCompanionPlugin {
             .init_resource::<KnownSpellBuffer>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             .add_systems(
-                Update,
+                PostUpdate,
                 sync_companion_booth
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .run_if(crate::ui_script::ingame_ui_up),

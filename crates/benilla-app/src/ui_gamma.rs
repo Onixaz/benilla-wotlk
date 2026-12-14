@@ -336,7 +336,7 @@ impl Plugin for UiGammaPlugin {
             .init_resource::<GammaRows>()
             .add_plugins(ExtractComponentPlugin::<UiGammaLane>::default())
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     follow_display_mode.run_if(resource_exists::<crate::video::VideoConfig>),
                     stamp_lane_gamma,

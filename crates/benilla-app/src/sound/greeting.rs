@@ -281,7 +281,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_message::<NpcGreetingRequest>()
         .add_systems(Startup, load_npc_greetings.after(AssetSet::Open))
         .add_systems(
-            Update,
+            PostUpdate,
             (
                 play_select_greetings,
                 play_window_greetings,

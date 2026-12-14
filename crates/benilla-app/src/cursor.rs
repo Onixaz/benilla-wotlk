@@ -313,17 +313,18 @@ impl Plugin for CursorPlugin {
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
-                (
-                    // In the UI drain, as on the other platforms: a handler's write after it
-                    // stands at the frame's end.
-                    park_displayed_cursor.in_set(crate::ui_script::UiDrain),
-                    macos::drive
-                        // After the tick, whose calls and world frame wrote the cell this frame.
-                        .in_set(crate::game_loop::RenderStep::Layers)
-                        // After the controller's look grab and the loading cover, as the other
-                        // platforms' software cursor: the frame's last word on the pointer.
-                        .after(crate::cinematic::FadeLayer),
-                ),
+                // In the UI drain, as on the other platforms: a handler's write after it stands at
+                // the frame's end.
+                park_displayed_cursor.in_set(crate::ui_script::UiDrain),
+            )
+            .add_systems(
+                PostUpdate,
+                macos::drive
+                    // After the tick, whose calls and world frame wrote the cell this frame.
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    // After the controller's look grab and the loading cover, as the other
+                    // platforms' software cursor: the frame's last word on the pointer.
+                    .after(crate::cinematic::FadeLayer),
             );
         #[cfg(not(target_os = "macos"))]
         app.init_resource::<other::PayloadCursorImages>()
@@ -331,23 +332,27 @@ impl Plugin for CursorPlugin {
             .add_systems(
                 Update,
                 (
-                    (
-                        park_displayed_cursor,
-                        other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
-                    )
-                        .chain()
-                        // After the tick, whose calls and world frame wrote the cell this frame.
-                        .in_set(crate::game_loop::LayerDrain::WorldFrame),
-                    // After the controller's look grab and the loading cover: the frame's last
-                    // word on where the pointer is and whether it shows.
-                    other::place_software_cursor
-                        .in_set(crate::game_loop::RenderStep::Layers)
-                        .run_if(resource_exists::<crate::video::VideoConfig>)
-                        .after(crate::cinematic::FadeLayer),
-                ),
+                    park_displayed_cursor,
+                    other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
+                )
+                    .chain()
+                    // After the tick, whose calls and world frame wrote the cell this frame.
+                    .in_set(crate::game_loop::LayerDrain::WorldFrame),
+            )
+            .add_systems(
+                PostUpdate,
+                // After the controller's look grab and the loading cover: the frame's last word on
+                // where the pointer is and whether it shows.
+                other::place_software_cursor
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    .run_if(resource_exists::<crate::video::VideoConfig>)
+                    .after(crate::cinematic::FadeLayer),
             );
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) use other::SoftwareCursor;
 
 /// Non-macOS: winit's custom cursor, swapped on change; hide-on-look is in `player::control`. With
 /// `gxCursor` off the OS cursor is a transparent image and the cursor draws in the frame instead,
@@ -372,7 +377,7 @@ mod other {
     /// The in-frame cursor `gxCursor` off draws, and the transparent image the OS cursor shows
     /// meanwhile.
     #[derive(Component)]
-    pub(super) struct SoftwareCursor {
+    pub(crate) struct SoftwareCursor {
         blank: Handle<Image>,
     }
 
@@ -535,13 +540,19 @@ mod other {
 
     /// Keep the in-frame cursor at the pointer, 32 physical px square with its tip at the top-left
     /// as the OS cursor's hotspot `(0, 0)`, and shown only with `gxCursor` off, the pointer over
-    /// the window and the OS cursor not hidden by mouselook.
+    /// the window and the OS cursor not hidden by mouselook. It runs after Bevy's UI layout, so a
+    /// moved cursor lays its own root out, drawn in this paint (`0x4a8720`).
+    #[allow(clippy::type_complexity)] // one Bevy system's full input set
     pub(super) fn place_software_cursor(
         video: Res<crate::video::VideoConfig>,
         window: Option<Single<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>>,
-        mut sprite: Query<&mut Node, With<SoftwareCursor>>,
+        mut ui: ParamSet<(
+            Query<(Entity, &mut Node), With<SoftwareCursor>>,
+            crate::pass_now::UiNow,
+        )>,
     ) {
-        let Ok(mut node) = sprite.single_mut() else {
+        let mut sprite = ui.p0();
+        let Ok((entity, mut node)) = sprite.single_mut() else {
             return;
         };
         let at = window.as_ref().and_then(|w| {
@@ -554,6 +565,7 @@ mod other {
         let Some((p, scale)) = at else {
             if node.display != Display::None {
                 node.display = Display::None;
+                ui.p1().lay_out(entity, &[entity], &[]);
             }
             return;
         };
@@ -569,6 +581,7 @@ mod other {
             node.top = top;
             node.width = side;
             node.height = side;
+            ui.p1().lay_out(entity, &[entity], &[]);
         }
     }
 

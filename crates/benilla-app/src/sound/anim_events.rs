@@ -205,7 +205,7 @@ pub(super) fn route_anim_events(
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
-        Update,
+        PostUpdate,
         route_anim_events
             .in_set(super::SoundPlays)
             .in_set(WorldStage::Present),

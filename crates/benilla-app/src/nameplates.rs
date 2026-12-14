@@ -688,6 +688,11 @@ pub(crate) struct Nameplates {
 }
 
 impl Nameplates {
+    /// The plate floating over `unit`, if it shows one.
+    pub(crate) fn plate_of(&self, unit: Entity) -> Option<Entity> {
+        self.live.get(&unit).map(|l| l.plate)
+    }
+
     /// Whether `unit` shows an overhead name (the reference's `[unit+0xb0]` name object is live,
     /// `0x7e5150`); the questgiver marker's raised (anim 190) bob keys on it (`0x715560`).
     pub(crate) fn shows(&self, unit: Entity) -> bool {
@@ -1185,8 +1190,11 @@ pub(crate) fn drive_nameplates(
                     rotation: facing,
                     scale: Vec3::splat(scale),
                 };
+                // The plate draws in this paint's world render (`0x4f8ea0` at `0x4fb03d`), after
+                // Bevy's passes: it takes its pose, bound and place in the view as it lands.
                 let plate = commands
                     .spawn((Mesh3d(mesh), MeshMaterial3d(material), place, NamePlate))
+                    .queue(crate::pass_now::settle)
                     .id();
                 plates.live.insert(
                     entity,
@@ -1349,11 +1357,13 @@ impl Plugin for NameplatesPlugin {
         // After targeting, V-key plates and chat bubbles: the gate reads their verdicts, in the
         // render's nameplates (`0x4f8ea0`).
         .add_systems(
-            Update,
+            PostUpdate,
             drive_nameplates
                 .in_set(crate::game_loop::RenderStep::UiRender)
                 .after(crate::vplates::VPlateSet)
-                .after(crate::chat_bubble::BubbleSet),
+                .after(crate::chat_bubble::BubbleSet)
+                // The world frame's strata render ahead of the panels' model frames (`0x495461`).
+                .before(crate::portrait::ModelFrames),
         )
         .add_systems(
             Update,
@@ -1366,8 +1376,9 @@ impl Plugin for NameplatesPlugin {
             // (`0x4f8ea0` at `0x4fb03d`).
             place_nameplates
                 .in_set(NameSeat)
-                .in_set(crate::game_loop::PostPaint::Render)
+                .in_set(crate::game_loop::RenderStep::World)
                 .after(bevy::transform::TransformSystems::Propagate)
+                .before(benilla_world::schedule::WorldStage::Present)
                 .before(benilla_world::schedule::WorldWork::Render)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );

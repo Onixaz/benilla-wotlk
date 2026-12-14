@@ -23,11 +23,10 @@ impl Plugin for UiSessionPlugin {
                 update_interact_target.after(crate::ui_tooltip::MouseoverTrackSet),
             )
             .add_systems(
-                Update,
+                PostUpdate,
                 // The interact cues' sounds, in the render ahead of the sound stage.
                 deliver_interact_cues
                     .in_set(crate::game_loop::RenderStep::World)
-                    .after(crate::creature_anim::UnitKeyHandlers)
                     .before(benilla_world::schedule::WorldStage::Present),
             );
     }

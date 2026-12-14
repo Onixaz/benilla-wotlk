@@ -150,6 +150,10 @@ impl ScreenFade {
 #[derive(Component)]
 struct FadeCover;
 
+/// The fading screen's tick and draw, its layer over the UI's (z 10.0, `0x5ed53e`).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FadeCoverLayer;
+
 pub(crate) struct ScreenFadePlugin;
 
 impl Plugin for ScreenFadePlugin {
@@ -160,10 +164,13 @@ impl Plugin for ScreenFadePlugin {
             // The fading screen's draw, a layer of the paint (`0x5ed480` arms it).
             .add_systems(
                 PostUpdate,
-                // Ahead of Bevy's visibility pass, so the cover the paint set shows this frame.
+                // Its tick and draw (`0x5ed219`, `0x5ed3a4`), over the loading screen's (z 9.0), ahead
+                // of the start its end calls (`0x5ed429`).
                 drive_cover
-                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-                    .in_set(crate::game_loop::PostPaint::Render),
+                    .in_set(FadeCoverLayer)
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    .after(crate::loading_screen::LoadingCoverLayer)
+                    .before(crate::cinematic::FadeLayer),
             );
     }
 }
@@ -189,7 +196,14 @@ fn spawn_cover(mut commands: Commands) {
 fn drive_cover(
     time: Res<Time>,
     mut fade: ResMut<ScreenFade>,
-    mut cover: Query<(&mut BackgroundColor, &mut Visibility), With<FadeCover>>,
+    mut cover: Query<
+        (
+            &mut BackgroundColor,
+            &mut Visibility,
+            &mut InheritedVisibility,
+        ),
+        With<FadeCover>,
+    >,
     mut was: Local<Option<Phase>>,
 ) {
     fade.tick(time.delta_secs());
@@ -206,14 +220,25 @@ fn drive_cover(
         }
         *was = Some(fade.phase);
     }
-    for (mut color, mut vis) in &mut cover {
-        let want = if fade.alpha > 0.0 {
+    for (mut color, mut vis, mut inherited) in &mut cover {
+        let shown = fade.alpha > 0.0;
+        let want = if shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
         if *vis != want {
             *vis = want;
+        }
+        // The render runs after Bevy's visibility pass: the cover, a root with no child, takes its
+        // inherited flag here, so the draw this frame reads it.
+        let flag = if shown {
+            InheritedVisibility::VISIBLE
+        } else {
+            InheritedVisibility::HIDDEN
+        };
+        if *inherited != flag {
+            *inherited = flag;
         }
         let next = Color::srgba(0.0, 0.0, 0.0, fade.alpha);
         if color.0 != next {

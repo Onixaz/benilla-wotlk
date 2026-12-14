@@ -111,6 +111,10 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("WindowPlugin", Plumbing),
     ("WindowPosition", Plumbing),
     ("WindowResolution", Plumbing),
+    // The window's lifecycle messages Bevy's camera pass reads, registered by a test app.
+    ("WindowCreated", Plumbing),
+    ("WindowResized", Plumbing),
+    ("WindowScaleFactorChanged", Plumbing),
 ];
 
 /// The gate's source, which every `Swallowed` row must name.

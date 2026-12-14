@@ -135,6 +135,12 @@ pub(crate) fn model_pane_booth(name: &str) -> Option<&'static str> {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GluePreviewFeed;
 
+/// The model frames' booths, drawn in their panels' strata (`0x495410` -> `0x960240`), which the UI
+/// render walks after the world frame's (`0x494f30` at `0x495456`, looped at `0x495461`): after its
+/// plates, marks, bubbles and world text, and after the minimap's.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ModelFrames;
+
 /// World is layer 0, the UI pass layer 1; each portrait slot gets its own layer from here up.
 const PORTRAIT_LAYER_BASE: usize = 2;
 /// The paper-doll booth's layer, the first past the portrait slots.
@@ -792,7 +798,7 @@ impl Plugin for PortraitPlugin {
             .add_systems(Startup, setup_booths)
             // The variant-cache reaper: booth twins die with their world source material.
             .add_systems(
-                Update,
+                PostUpdate,
                 // A cache drop and the window's aspect, no 12340 counterpart: the portraits' render
                 // inputs (`0x495410`), ahead of the booths that read them.
                 (light::reap_dead_variants, feed_gx_aspect)
@@ -802,7 +808,7 @@ impl Plugin for PortraitPlugin {
             // The test bake owns the booths when its env is set; the chain orders the shared
             // camera, booth and image access.
             .add_systems(
-                Update,
+                PostUpdate,
                 (
                     // First, so every pane reads one revision. A bump lands next frame, the
                     // reference's own latency (an event queued into the reference's per-frame
@@ -843,26 +849,32 @@ impl Plugin for PortraitPlugin {
                     .chain()
                     .after(GluePreviewFeed)
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
+                    .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(
-                Update,
+                PostUpdate,
                 // The booths' own cards, drawn with the model frames (`0x495410`), facing the
                 // cameras the syncs placed.
                 booth::face_booth_billboards
+                    .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(gate_booth_cameras),
             )
             // Push each booth part's sampled `MatAnim` alpha, after the sampler.
             .add_systems(
-                Update,
-                // The booths' material fades, drawn with the model frames (`0x495410`).
-                booth::push_booth_mat_alpha.in_set(crate::game_loop::RenderStep::UiRender),
+                PostUpdate,
+                // The booths' material fades, drawn with the model frames (`0x495410`), on the
+                // parts the syncs and the cards left.
+                booth::push_booth_mat_alpha
+                    .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .after(booth::face_booth_billboards),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(
-                Update,
+                PostUpdate,
                 // An instrument with no 12340 counterpart that sets the preview as the create
                 // screen's calls do, ahead of the glue pane's read.
                 glue_booth::drive_create_test
@@ -871,13 +883,13 @@ impl Plugin for PortraitPlugin {
             )
             // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.
             .add_systems(
-                Update,
+                PostUpdate,
                 // An instrument with no 12340 counterpart: it reads the booths' draw.
                 test_bake::dump_booth_target.in_set(crate::game_loop::RenderStep::Read),
             )
             // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
             .add_systems(
-                Update,
+                PostUpdate,
                 // An instrument with no 12340 counterpart: it reads the booths' pose.
                 log_booth_pose
                     .before(test_bake::dump_booth_target)
@@ -1357,7 +1369,7 @@ fn sync_portraits(
     look: DressedLook,
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     (interact, index, quest_giver): (
         Res<crate::ui_session::InteractTarget>,
@@ -1529,6 +1541,13 @@ fn sync_portraits(
                 for (cam, mut target) in &mut party.targets {
                     if cam.0 == *token {
                         *target = RenderTarget::Image(fresh.clone().into());
+                        // The camera takes the fresh target's size for this frame's bake.
+                        let info = crate::pass_now::target_info(&target, &party.images);
+                        for (c, _, mut lens, _, mut camera, ..) in &mut cams.cams {
+                            if c.0 == *token {
+                                crate::pass_now::frame_camera(&mut camera, &mut lens, info.clone());
+                            }
+                        }
                     }
                 }
                 party
@@ -1700,7 +1719,7 @@ fn sync_paperdoll(
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut last_pose: Local<Option<(f32, f32)>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
@@ -1742,7 +1761,7 @@ fn sync_inspect_booth(
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut last_pose: Local<Option<(f32, f32)>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
@@ -1785,7 +1804,7 @@ fn sync_petdoll_booth(
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut last_pose: Local<Option<(f32, f32)>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
@@ -1929,7 +1948,7 @@ fn sync_creature_booths(
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut last_pose: Local<[Option<(f32, f32)>; 2]>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    mut cams: BoothCams,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
@@ -1980,7 +1999,7 @@ fn sync_body_booth(
     ent_q: &Query<&NetEntity>,
     look: &DressedLook,
     wow_mats: &mut Assets<WowModelMaterial>,
-    cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    cams: &mut BoothCams,
     anim_data: Option<&crate::creature_anim::AnimData>,
     panes: &BoothPanes,
 ) {
@@ -2205,6 +2224,7 @@ fn pipe_settle(compiling: bool, wake_drained: bool, held_for: f64) -> PipeSettle
 /// The demand-render gate: a booth camera renders only for [`Booth::wake`] frames after a content
 /// edge, while a texture or pipeline is pending, or while its content is live (the glue scene, a
 /// drawn body pane), and throughout the warm pass, which compiles the booths' pipelines.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn gate_booth_cameras(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
@@ -2220,7 +2240,15 @@ fn gate_booth_cameras(
         &BoothCam,
         &mut Camera,
         Has<benilla_world::particles::ViewThrottled>,
+        (
+            Ref<bevy::camera::primitives::Frustum>,
+            Option<&RenderLayers>,
+            Has<bevy::camera::visibility::NoCpuCulling>,
+            &mut bevy::camera::visibility::VisibleEntities,
+        ),
     )>,
+    // A booth's parts, each on its booth's layer, for the visibility check its camera takes here.
+    mut subjects: Query<crate::pass_now::Subject, (With<RenderLayers>, Without<Camera>)>,
     rate: Res<PaneRate>,
     frames: Res<bevy::diagnostic::FrameCount>,
     // `WOW_BOOTH_LOG` only: the marker's real state beside `booth.parked`.
@@ -2231,7 +2259,9 @@ fn gate_booth_cameras(
     // Only once the loading cover is on the glass: the flip frame owes it a loading screen,
     // not fifteen booth passes.
     let warming = !warm.satisfied() && cover.presented();
-    for (cam_entity, BoothCam(token), mut cam, was_paced) in &mut cams {
+    for (cam_entity, BoothCam(token), mut cam, was_paced, (frustum, layers, no_cull, mut seen)) in
+        &mut cams
+    {
         let Some(booth) = booths.0.get_mut(token.as_str()) else {
             continue;
         };
@@ -2333,16 +2363,30 @@ fn gate_booth_cameras(
                 markers.contains(booth.root),
             );
         }
+        let turned_on = render && !cam.is_active;
         if cam.is_active != render {
             cam.is_active = render;
         }
-        // Park the scene with its camera. This runs before the PostUpdate animation lane, so the
-        // wake window's first render already animates.
+        // A model frame draws in this paint (`0x4a8720`), after Bevy's visibility check: a camera
+        // switched on, re-aimed or over a scene still landing takes its visible set here. Its
+        // layers are its booth's alone, so the parts on them are every subject it can see.
+        let off_world = layers.is_some_and(|l| !l.intersects(&RenderLayers::layer(0)));
+        if render && off_world && (turned_on || frustum.is_changed() || booth.wake > 0) {
+            let view = crate::pass_now::View {
+                frustum: &frustum,
+                layers,
+                no_cpu_culling: no_cull,
+            };
+            crate::pass_now::check_view(&cam, &view, &mut seen, &mut subjects);
+        }
+        // Park the scene with its camera; a woken rig takes its pose for the wake window's first
+        // render at the sync point that unparks it.
         if booth.parked == active && booth.rigged {
             if active {
                 commands
                     .entity(booth.root)
-                    .remove::<benilla_world::rig_anim::AnimParked>();
+                    .remove::<benilla_world::rig_anim::AnimParked>()
+                    .queue(crate::pass_now::settle);
             } else {
                 commands
                     .entity(booth.root)
@@ -2483,17 +2527,65 @@ fn pet_temporary_portrait() -> String {
 }
 
 /// Set the named slot's camera transform and projection to `rig`.
-fn aim(
-    cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
-    token: &str,
-    rig: &(Transform, Projection),
-) {
-    for (cam, mut t, mut p) in cams.iter_mut() {
-        if cam.0 == token {
-            *t = rig.0;
-            *p = rig.1.clone();
+fn aim(cams: &mut BoothCams, token: &str, rig: &(Transform, Projection)) {
+    let BoothCams { cams, subjects } = cams;
+    for (cam, mut t, mut p, mut g, mut c, mut f, (layers, no_cull, mut seen)) in cams.iter_mut() {
+        if cam.0 != token || (*t == rig.0 && same_lens(&p, &rig.1)) {
+            continue;
         }
+        *t = rig.0;
+        *p = rig.1.clone();
+        // A model frame draws in this paint (`0x4a8720`), after Bevy's passes: the camera takes
+        // its propagated pose, fitted lens, frustum and seen set here.
+        *g = crate::pass_now::propagated(None, &t);
+        crate::pass_now::frame_camera(&mut c, &mut p, None);
+        *f = crate::pass_now::frustum_of(&p, &g);
+        let view = crate::pass_now::View {
+            frustum: &f,
+            layers,
+            no_cpu_culling: no_cull,
+        };
+        crate::pass_now::check_view(&c, &view, &mut seen, subjects);
     }
+}
+
+/// Whether two lenses are the same before the camera pass fits their aspect to the viewport.
+fn same_lens(a: &Projection, b: &Projection) -> bool {
+    match (a, b) {
+        (Projection::Perspective(a), Projection::Perspective(b)) => {
+            a.fov == b.fov
+                && a.near == b.near
+                && a.far == b.far
+                && a.near_clip_plane == b.near_clip_plane
+        }
+        _ => false,
+    }
+}
+
+/// A booth camera's pose and lens, with what Bevy's transform, camera, frustum and visibility
+/// passes derive from them, and the booth subjects its seen set is drawn from.
+#[allow(clippy::type_complexity)] // a view's pose, lens and what its passes derive
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct BoothCams<'w, 's> {
+    pub(super) cams: Query<
+        'w,
+        's,
+        (
+            &'static BoothCam,
+            &'static mut Transform,
+            &'static mut Projection,
+            &'static mut GlobalTransform,
+            &'static mut Camera,
+            &'static mut bevy::camera::primitives::Frustum,
+            (
+                Option<&'static RenderLayers>,
+                Has<bevy::camera::visibility::NoCpuCulling>,
+                &'static mut bevy::camera::visibility::VisibleEntities,
+            ),
+        ),
+    >,
+    pub(super) subjects:
+        Query<'w, 's, crate::pass_now::Subject, (With<RenderLayers>, Without<Camera>)>,
 }
 
 #[cfg(test)]

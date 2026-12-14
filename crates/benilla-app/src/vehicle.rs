@@ -225,7 +225,7 @@ impl Plugin for VehiclePlugin {
                 PostUpdate,
                 // The render's effect stream (`0x4f8ea0`).
                 targeting::push_trajectory_targeting
-                    .in_set(crate::game_loop::PostPaint::Render)
+                    .in_set(benilla_world::schedule::WorldWork::Render)
                     .run_if(targeting::preview_shown),
             );
         // The aim preview's held cast ends with its go or its refusal.

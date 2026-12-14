@@ -86,7 +86,7 @@ fn water_splashes(
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
-        Update,
+        PostUpdate,
         water_splashes
             .in_set(super::SoundPlays)
             .in_set(WorldStage::Present),

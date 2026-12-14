@@ -665,7 +665,7 @@ pub(super) fn plugin(app: &mut App) {
         (load_weapon_impacts, load_weapon_swings).after(AssetSet::Open),
     )
     .add_systems(
-        Update,
+        PostUpdate,
         combat_sounds
             .in_set(super::SoundPlays)
             .in_set(WorldStage::Present),

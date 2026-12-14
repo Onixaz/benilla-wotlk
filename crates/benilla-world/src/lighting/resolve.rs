@@ -312,11 +312,13 @@ pub(super) fn update_time_lighting(
     // The interior crossfade is its own triple; the scene fog stays untouched. Submerged, the
     // underwater param owns the fog and the ramp is bypassed, as the reference snaps it for magma
     // and slime inside an MFOG interior; the reference's MFOG underwater block (`+0x24`, flags
-    // 0x100/0x10) is not applied.
+    // 0x100/0x10) is not applied. 12340's camera fog query (`0x77fb90`) returns "not inside" while
+    // `PLAYER_FLAGS` has 0x10 (ghost), so a ghost never enters the interior MFOG.
+    let wmo_target = if ghost { None } else { wmo_fog.0 };
     let mut room = if submerged.any() {
         scene
     } else {
-        wmo_ramp.blend(wmo_fog.0, scene, law, time.delta_secs())
+        wmo_ramp.blend(wmo_target, scene, law, time.delta_secs())
     };
     // With the camera in liquid the rate law doubles both rates (`0x7f16f0`).
     let mut fog_rate = scene.rate;
@@ -391,7 +393,7 @@ pub(super) fn update_time_lighting(
             eprintln!(
                 "[fog] t {:.2} target {:?} scene {:?} {:.0}/{:.0} rate {:.2} interior {:?} {:.0}/{:.0} rate {:.2}",
                 wmo_ramp.t,
-                wmo_fog.0,
+                wmo_target,
                 b(resolved.fog_color),
                 resolved.fog_start,
                 resolved.fog_end,
@@ -605,5 +607,80 @@ mod tests {
         let f = wmo_fog_settings(&room, FogLaw::for_map(530, 1277.0));
         assert_eq!(f.rate, benilla_formats::fog_rate(-75.0, 150.0, 1277.0));
         assert_eq!((f.start, f.end), (0.0, 1277.0));
+    }
+
+    /// `0x77fb90`: a ghost viewer inside an MFOG room keeps the scene fog (target empty, ramp stays
+    /// at 0), while an alive viewer in the same room fades toward the room's MFOG.
+    #[test]
+    fn ghost_viewer_suppresses_interior_wmo_fog() {
+        use std::time::Duration;
+        let room_fog = WmoFogTarget {
+            color: [0.9, 0.2, 0.1],
+            end: 80.0,
+            start_scalar: 0.25,
+        };
+        let mut app = App::new();
+        app.init_resource::<super::super::WorldTime>()
+            .init_resource::<DebugState>()
+            .init_resource::<crate::liquid::Underwater>()
+            .init_resource::<crate::view::Viewer>()
+            .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<Time>()
+            .insert_resource(crate::wmo_portal::CameraWmoFog(Some(room_fog)))
+            .init_resource::<WmoCrossfade>()
+            .init_resource::<GameClock>()
+            .init_resource::<WowLighting>()
+            .init_resource::<super::super::LightOverrides>()
+            .add_systems(Update, update_time_lighting);
+
+        // Ghost inside an MFOG room: ramp stays at 0 and interior fog equals scene fog.
+        app.world_mut().resource_mut::<crate::view::Viewer>().ghost = true;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs(4));
+        app.update();
+        {
+            let lighting = app.world().resource::<WowLighting>();
+            let ramp = app.world().resource::<WmoCrossfade>();
+            assert_eq!(
+                ramp.t(),
+                0.0,
+                "ghost must not advance the interior fog ramp"
+            );
+            assert_eq!(lighting.wmo_fog_color, lighting.fog_color);
+            assert_eq!(lighting.wmo_fog_start, lighting.fog_start);
+            assert_eq!(lighting.wmo_fog_end, lighting.fog_end);
+        }
+
+        // Alive in the same MFOG room: ramp advances to 1 and commits the room's MFOG.
+        app.world_mut().resource_mut::<crate::view::Viewer>().ghost = false;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs(4));
+        app.update();
+        {
+            let lighting = app.world().resource::<WowLighting>();
+            let ramp = app.world().resource::<WmoCrossfade>();
+            assert!((ramp.t() - 1.0).abs() < 1e-6);
+            for (got, want) in lighting.wmo_fog_color.iter().zip(room_fog.color) {
+                assert!((got - want).abs() < 1e-5, "got {got}, want {want}");
+            }
+            assert!((lighting.wmo_fog_end - room_fog.end).abs() < 1e-4);
+            assert!((lighting.wmo_fog_start - room_fog.end * room_fog.start_scalar).abs() < 1e-4);
+        }
+
+        // Turning ghost while indoors crossfades back to the scene fog.
+        app.world_mut().resource_mut::<crate::view::Viewer>().ghost = true;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs(4));
+        app.update();
+        {
+            let lighting = app.world().resource::<WowLighting>();
+            let ramp = app.world().resource::<WmoCrossfade>();
+            assert_eq!(ramp.t(), 0.0);
+            assert_eq!(lighting.wmo_fog_color, lighting.fog_color);
+            assert_eq!(lighting.wmo_fog_end, lighting.fog_end);
+        }
     }
 }

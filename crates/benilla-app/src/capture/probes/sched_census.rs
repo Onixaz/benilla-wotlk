@@ -20,7 +20,7 @@ impl Plugin for SchedCensusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DumpedSchedules>()
             .add_systems(
-                Update,
+                PostUpdate,
                 census_vantage("main", "Update").in_set(crate::game_loop::Probe::Read),
             )
             .add_systems(

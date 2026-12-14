@@ -165,16 +165,21 @@ impl Plugin for CameraShakePlugin {
             // Capture-gated with the applier (in `crate::player`), which is what retires
             // records: an emitter running without it would leak a record per footfall.
             .add_systems(
-                Update,
-                // The kit play appends its shakes (`0x73b140` at `0x73b4f7`) ahead of the scene's
-                // keys (`0x81c9c0` at `0x79ac08`), so a tie keeps the kit's.
+                PostUpdate,
                 (
-                    fire_kit_shakes,
-                    fire_shakes.after(crate::go_anim::AnimKeyFire),
+                    // The kit play appends its shakes (`0x73b140` at `0x73b4f7`) in the scene,
+                    // after its models and ahead of its keys (`0x81c9c0` at `0x79ac08`), so a tie
+                    // keeps the kit's.
+                    fire_kit_shakes
+                        .in_set(benilla_world::schedule::WorldWork::Scene)
+                        .after(benilla_world::schedule::SceneModels)
+                        .before(crate::go_anim::AnimKeyFire),
+                    // The footfalls' and thuds' shakes, off the keys the scene fired, read where
+                    // they fired, ahead of the emitters' pump that moves its own sounds.
+                    fire_shakes
+                        .in_set(WorldStage::Present)
+                        .before(crate::sound::EmitterPump),
                 )
-                    .chain()
-                    // A missile's targeting kit shakes from the visuals set, a step earlier.
-                    .in_set(WorldStage::Present)
                     .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
             );
     }
@@ -329,7 +334,8 @@ fn on_camera_shake(
 fn fire_kit_shakes(
     mut events: MessageReader<SpellKitShake>,
     time: Res<Time>,
-    transforms: Query<&GlobalTransform>,
+    // Ahead of the scene's propagation: the unit's place this frame.
+    transforms: crate::pass_now::PlacedNow,
     shakes: Option<Res<Shakes>>,
     mut live: ResMut<CameraShakes>,
 ) {
@@ -341,7 +347,7 @@ fn fire_kit_shakes(
     for ev in events.read() {
         let (group, at) = match *ev {
             SpellKitShake::Play { entity, group } => {
-                let Ok(t) = transforms.get(entity) else {
+                let Some(t) = transforms.global(entity) else {
                     continue; // the unit went away between the kit play and this drain
                 };
                 (group, t.translation())

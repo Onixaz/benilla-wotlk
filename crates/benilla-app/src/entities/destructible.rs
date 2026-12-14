@@ -123,6 +123,25 @@ pub(crate) fn mouseover_allowed(
         .is_some_and(|row| !row.do_not_highlight)
 }
 
+/// Whether a GameObject's hover/target highlight is allowed (`0x70ca90`, `0x8e5250`).
+/// Non-building types are never suppressed; a type-33 destructible building is suppressed when its
+/// `DestructibleModelData` row sets `DoNotHighlight` or its `GAMEOBJECT_BYTES_1` byte 0 display
+/// state (`0x711050`) is not 1.
+pub(crate) fn highlight_allowed(
+    store: &ObjectStore,
+    template: Option<&GoTemplate>,
+    destructibles: Option<&Destructibles>,
+) -> bool {
+    if store.0.gameobject_type_id() != GO_TYPE_DESTRUCTIBLE_BUILDING {
+        return true;
+    }
+    let suppressed_by_row = template
+        .and_then(|t| t.destructible)
+        .and_then(|t| destructibles?.0.get(t.model_data))
+        .is_some_and(|row| row.do_not_highlight);
+    !suppressed_by_row && store.0.gameobject_state() == Some(1)
+}
+
 /// Which of a state's doodad sets a prop belongs to, which picks its sequence chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetRole {
@@ -763,6 +782,54 @@ mod tests {
         assert!(!mouseover_allowed(&template(26), Some(&rows)));
         assert!(!mouseover_allowed(&template(0), Some(&rows)));
         assert!(!mouseover_allowed(&template(31), None));
+    }
+
+    /// `0x70ca90`: a type-33 building brightens only in GO state 1 and when `DoNotHighlight` is
+    /// clear; other GameObject types are never suppressed (`0x8e5250`).
+    #[test]
+    fn highlight_requires_state_one_and_no_do_not_highlight() {
+        use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
+        use benilla_protocol::ObjectFields;
+        let rows = Destructibles(DestructibleModels::from_rows(HashMap::from([
+            (31, DestructibleModel::default()),
+            (
+                26,
+                DestructibleModel {
+                    do_not_highlight: true,
+                    ..Default::default()
+                },
+            ),
+        ])));
+        let go_store = |ty: u32, state: u32| {
+            ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_GAMEOBJECT_BYTES_1,
+                (ty << 8) | (state & 0xff),
+            )]))
+        };
+        let t_ok = template(31);
+        let t_no = template(26);
+        assert!(!highlight_allowed(
+            &go_store(33, 0),
+            Some(&t_ok),
+            Some(&rows)
+        ));
+        assert!(highlight_allowed(
+            &go_store(33, 1),
+            Some(&t_ok),
+            Some(&rows)
+        ));
+        assert!(!highlight_allowed(
+            &go_store(33, 2),
+            Some(&t_ok),
+            Some(&rows)
+        ));
+        assert!(!highlight_allowed(
+            &go_store(33, 1),
+            Some(&t_no),
+            Some(&rows)
+        ));
+        // Other GameObject types are never suppressed regardless of state.
+        assert!(highlight_allowed(&go_store(0, 0), None, Some(&rows)));
     }
 
     /// The mouseover slot reads the row.

@@ -20,10 +20,8 @@ impl Plugin for UiTitlePlugin {
     fn build(&self, app: &mut App) {
         // The world text's rows, for the render's overhead names.
         app.add_systems(
-            Update,
-            feed_overhead_rows
-                .in_set(crate::game_loop::RenderStep::World)
-                .after(crate::creature_anim::UnitKeyHandlers),
+            PostUpdate,
+            feed_overhead_rows.in_set(crate::game_loop::RenderStep::World),
         )
         .net_handler(SessionEventKind::TitleEarned, on_title_earned);
     }

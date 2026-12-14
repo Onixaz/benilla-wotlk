@@ -582,7 +582,7 @@ impl Plugin for TargetPlugin {
                 PostUpdate,
                 (ring::push_ring, reticle::push_reticle)
                     // The render's effect stream (`0x4f8ea0`).
-                    .in_set(crate::game_loop::PostPaint::Render),
+                    .in_set(benilla_world::schedule::WorldWork::Render),
             );
     }
 }

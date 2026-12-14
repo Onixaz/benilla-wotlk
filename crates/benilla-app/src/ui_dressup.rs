@@ -292,7 +292,7 @@ impl Plugin for DressUpUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DressUpRooms>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(Update, sync_dressup_booth.in_set(RenderStep::UiRender))
+            .add_systems(PostUpdate, sync_dressup_booth.in_set(RenderStep::UiRender))
             .add_systems(OnExit(crate::char_select::ClientState::InWorld), drop_rooms);
     }
 }

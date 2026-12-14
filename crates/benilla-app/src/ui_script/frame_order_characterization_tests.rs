@@ -1193,7 +1193,7 @@ fn a_cinematic_begins_after_the_frames_on_update() {
     // The rig streams no terrain, so its cover never finishes its load on its own: the load is in
     // where the fading screen's paint reads it, as a live login's is by now.
     rig.app.add_systems(
-        Update,
+        PostUpdate,
         (|mut screen: ResMut<crate::loading_screen::LoadingScreen>| {
             *screen = crate::loading_screen::LoadingScreen::test_loaded();
         })

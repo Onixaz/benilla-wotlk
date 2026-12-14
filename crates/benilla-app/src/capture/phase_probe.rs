@@ -20,7 +20,7 @@ use benilla_world::interact::WorldObject;
 /// The probe's main-world systems, in their slot; the slot census reads them through this.
 pub(crate) fn systems(app: &mut App) {
     app.add_systems(
-        Update,
+        PostUpdate,
         (collect_batches, collect_emitters).in_set(crate::game_loop::Probe::Read),
     );
 }

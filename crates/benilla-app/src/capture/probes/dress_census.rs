@@ -34,7 +34,7 @@ impl Plugin for DressCensusPlugin {
         let every = parts.next().unwrap_or(0.0);
         app.insert_resource(DressCensus { next: at, every })
             .add_systems(
-                Update,
+                PostUpdate,
                 fire_dress_census.in_set(crate::game_loop::Probe::Read),
             );
     }

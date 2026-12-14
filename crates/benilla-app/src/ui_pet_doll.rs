@@ -13,7 +13,7 @@ impl Plugin for UiPetDollPlugin {
     fn build(&self, app: &mut App) {
         // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
         app.add_systems(
-            Update,
+            PostUpdate,
             sync_pet_booth
                 .in_set(RenderStep::UiRender)
                 .run_if(crate::ui_script::ingame_ui_up),
