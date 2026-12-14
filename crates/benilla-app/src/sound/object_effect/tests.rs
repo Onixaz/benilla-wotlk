@@ -1,3 +1,4 @@
+use crate::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -75,17 +76,17 @@ fn released(effect: u32, kit: u32) -> Cue {
     Cue::Release { effect, kit }
 }
 
-fn started(cat: &ObjectEffectCatalog, flags: u32) -> (EffectManager, Vec<Cue>) {
+fn started(cat: &ObjectEffectCatalog, flags: MoveFlags) -> (EffectManager, Vec<Cue>) {
     let mut cues = Vec::new();
     // A moving unit at run pace, a still one at base speed 0.
-    let m = EffectManager::start(cat, PACKAGE, (flags, flags != 0), &mut cues);
+    let m = EffectManager::start(cat, PACKAGE, (flags, !flags.is_empty()), &mut cues);
     (m, cues)
 }
 
 #[test]
 fn a_standing_unit_starts_its_idle_loop() {
     let cat = catalog();
-    let (m, cues) = started(&cat, 0);
+    let (m, cues) = started(&cat, MoveFlags::empty());
     assert_eq!(cues, [looped(10, 100)]);
     assert!(m.has(state::STARTED) && m.has(state::STILL) && m.has(state::NOT_TURNING));
 }
@@ -93,21 +94,21 @@ fn a_standing_unit_starts_its_idle_loop() {
 #[test]
 fn moving_swaps_the_idle_for_the_run_loop_and_back() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::FORWARD, true, &mut cues);
     // The enter one-shot, the loop, then the left state's loop is released; nothing exits with
     // sound.
     assert_eq!(cues, [shot(21, 201), looped(20, 200), released(10, 100)]);
     cues.clear();
-    m.movement(&cat, 0, false, &mut cues);
+    m.movement(&cat, MoveFlags::empty(), false, &mut cues);
     assert_eq!(cues, [looped(10, 100), shot(22, 202), released(20, 200)]);
 }
 
 #[test]
 fn a_strafe_alone_counts_as_moving() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::STRAFE_LEFT, true, &mut cues);
     assert!(m.has(state::MOVING) && !m.has(state::STILL));
@@ -116,7 +117,7 @@ fn a_strafe_alone_counts_as_moving() {
 #[test]
 fn the_launch_plays_on_its_animation_and_once() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.animation(&cat, [Some((107, 0)), None, None], &mut cues);
     assert_eq!(cues, [shot(30, 300)]);
@@ -130,7 +131,7 @@ fn the_launch_plays_on_its_animation_and_once() {
 #[test]
 fn a_death_plays_its_one_shot_and_silences_the_engine() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.animation(&cat, [Some((1, 0)), None, None], &mut cues);
     assert_eq!(cues, [shot(40, 400), released(10, 100)]);
@@ -140,7 +141,7 @@ fn a_death_plays_its_one_shot_and_silences_the_engine() {
 #[test]
 fn a_group_two_states_hold_loops_until_both_leave() {
     let cat = catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::FLYING | f::FORWARD, true, &mut cues);
     assert_eq!(cues.iter().filter(|c| **c == looped(60, 600)).count(), 1);
@@ -150,7 +151,7 @@ fn a_group_two_states_hold_loops_until_both_leave() {
     assert!(!m.has(FLY_FORWARD) && m.has(FLYING));
     assert!(!cues.contains(&released(60, 600)));
     cues.clear();
-    m.movement(&cat, 0, false, &mut cues);
+    m.movement(&cat, MoveFlags::empty(), false, &mut cues);
     assert!(cues.contains(&released(60, 600)));
 }
 
@@ -210,7 +211,7 @@ fn the_demolisher_starts_its_engine_idle() {
     let package = package_of(&cat, Some(25092));
     assert_eq!(package, 122);
     let mut cues = Vec::new();
-    let mut m = EffectManager::start(&cat, package, (0, false), &mut cues);
+    let mut m = EffectManager::start(&cat, package, (MoveFlags::empty(), false), &mut cues);
     assert_eq!(cues, [looped(443, 12748), looped(291, 13883)]);
     cues.clear();
     m.movement(&cat, f::FORWARD, true, &mut cues);
@@ -344,7 +345,7 @@ fn a_gone_unit_s_loops_fade_past_the_despawn_reaper() {
     pump(&mut world, 3.0);
     let cat = catalog();
     let mut managers = EntityHashMap::default();
-    managers.insert(unit, started(&cat, 0).0);
+    managers.insert(unit, started(&cat, MoveFlags::empty()).0);
     shut_down_gone(
         &mut managers,
         &EntityHashSet::default(),
@@ -396,7 +397,7 @@ fn gait_edges(cues: &[Cue]) -> (Vec<u32>, Vec<u32>) {
 #[test]
 fn a_fast_run_forward_and_left_enters_the_fast_gait_and_its_sides() {
     let cat = gait_catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::FORWARD | f::STRAFE_LEFT, true, &mut cues);
     let (entered, left) = gait_edges(&cues);
@@ -409,7 +410,7 @@ fn a_fast_run_forward_and_left_enters_the_fast_gait_and_its_sides() {
 #[test]
 fn a_walk_from_a_run_leaves_the_fast_gait_in_the_reference_order() {
     let cat = gait_catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     m.movement(&cat, f::FORWARD | f::STRAFE_RIGHT, true, &mut cues);
     cues.clear();
@@ -422,7 +423,7 @@ fn a_walk_from_a_run_leaves_the_fast_gait_in_the_reference_order() {
 #[test]
 fn a_take_off_leaves_both_ground_gaits_slow_first() {
     let cat = gait_catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     // Hold a fast and a slow ahead state at once, then fly: the slow gait is left first.
     m.movement(&cat, f::FORWARD, true, &mut cues);
@@ -439,7 +440,7 @@ fn a_unit_at_rest_enters_and_leaves_the_slow_gait_in_one_feed() {
     let cat = gait_catalog();
     let (mut m, _) = started(&cat, f::FORWARD);
     let mut cues = Vec::new();
-    m.movement(&cat, 0, false, &mut cues);
+    m.movement(&cat, MoveFlags::empty(), false, &mut cues);
     let (entered, left) = gait_edges(&cues);
     assert_eq!(entered, [55]);
     assert_eq!(left, [49, 50, 55]);
@@ -462,10 +463,13 @@ fn the_walk_test_compares_twice_the_walk_speed_with_the_base_speed() {
     });
     let state = |flags| MovementState { flags, ..default() };
     // At rest the base speed is 0: slow.
-    assert_eq!(motion_of(state(0), false, Some(&speeds)), (0, false));
+    assert_eq!(
+        motion_of(state(MoveFlags::empty()), false, Some(&speeds)),
+        (MoveFlags::empty(), false)
+    );
     // A run is 7 > 5: fast; walk mode takes the walk speed and a back pedal 4.5: slow.
     assert!(motion_of(state(f::FORWARD), false, Some(&speeds)).1);
-    assert!(!motion_of(state(f::FORWARD | f::WALK_MODE), false, Some(&speeds)).1);
+    assert!(!motion_of(state(f::FORWARD | f::WALKING), false, Some(&speeds)).1);
     assert!(!motion_of(state(f::BACKWARD), false, Some(&speeds)).1);
     // A spline moves at its own speed; an unordered compare counts as below.
     let spline = MovementState {
@@ -599,7 +603,7 @@ fn the_mount_slot_reads_the_mount_model_and_waits_for_it_to_load() {
 #[test]
 fn a_stand_variation_one_enters_the_alternate_state() {
     let cat = alternate_catalog();
-    let (mut m, _) = started(&cat, 0);
+    let (mut m, _) = started(&cat, MoveFlags::empty());
     let mut cues = Vec::new();
     // The Gyrocopter's Stand variation one-shot: state 41, then back to Stand's 19.
     m.animation(&cat, [None, Some((0, 1)), Some((0, 1))], &mut cues);

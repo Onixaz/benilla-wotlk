@@ -5,6 +5,7 @@
 //! target, standing still and inside its range. The teardown (`0x6e1660`), the exit (`0x6cf2a0`)
 //! and our destroy (`0x6e5142`) unregister it.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -198,15 +199,15 @@ struct Look {
 /// The move direction (`0x987e30`, `0x987ef0`) where the handler's gate lets it count, with no
 /// forward or back bit: the strafe axis while strafing, else the facing, pitched while swimming or
 /// flying.
-fn move_direction(flags: u32, facing: f32, pitch: f32) -> [f32; 3] {
+fn move_direction(flags: MoveFlags, facing: f32, pitch: f32) -> [f32; 3] {
     let (c, s) = (facing.cos(), facing.sin());
-    if flags & move_flags::STRAFE_LEFT != 0 {
+    if flags.intersects(move_flags::STRAFE_LEFT) {
         return [-s, c, 0.0];
     }
-    if flags & move_flags::STRAFE_RIGHT != 0 {
+    if flags.intersects(move_flags::STRAFE_RIGHT) {
         return [s, -c, 0.0];
     }
-    if flags & (move_flags::SWIMMING | move_flags::FLYING) != 0 && pitch.abs() >= 9.536_743e-7 {
+    if flags.intersects(move_flags::SWIMMING | move_flags::FLYING) && pitch.abs() >= 9.536_743e-7 {
         let (pc, ps) = (pitch.cos(), pitch.sin());
         return [pc * c, pc * s, ps];
     }
@@ -227,7 +228,7 @@ fn look(In(target): In<Option<u64>>, sight: Sight) -> Option<Look> {
     let (there, store) = sight.units.get(entity).ok()?;
     let fields = &own.0;
     let player = sight.player.as_deref();
-    let move_word = player.map_or(0, crate::player::Player::move_flags);
+    let move_word = player.map_or(MoveFlags::empty(), crate::player::Player::move_flags);
     let mounted =
         crate::spell::validator::MountedGate::player(move_word, sight.auto_dismount.as_deref());
     let none = crate::net::Reputations::default();
@@ -280,12 +281,9 @@ fn look(In(target): In<Option<u64>>, sight: Sight) -> Option<Look> {
         range,
         d2,
         facing: dir[0] * way[0] + dir[1] * way[1] + dir[2] * way[2] > 0.0,
-        moving: move_word
-            & (move_flags::FORWARD
-                | move_flags::BACKWARD
-                | move_flags::TURN_LEFT
-                | move_flags::TURN_RIGHT)
-            != 0,
+        moving: move_word.intersects(
+            move_flags::FORWARD | move_flags::BACKWARD | move_flags::LEFT | move_flags::RIGHT,
+        ),
     })
 }
 
@@ -398,17 +396,19 @@ fn set_ranged(
     }
 }
 
-/// The melee enter at `target` (`0x6e2c8c` -> `0x6e2610`): not attacking, so the swing goes out.
+/// The melee enter at `target` (`0x6e2c8c` -> `0x6e2610`), reading us as it runs.
 fn melee_enter(
     In((me, target)): In<(Entity, u64)>,
     mut seam: crate::creature_anim::AttackSeam,
     mut ui: ResMut<UiEvents>,
 ) {
+    let read = seam.melee_read(false);
+    let swing = seam.swing.as_deref_mut();
     crate::creature_anim::start_attack_local(
         me,
         target,
-        false,
-        false,
+        read,
+        swing,
         None,
         false,
         seam.auto_repeat.as_mut(),
@@ -421,7 +421,13 @@ fn melee_enter(
 
 /// The melee leave (`0x6e2d62` -> `0x6d5f70`): attacking, so the stop goes out.
 fn melee_leave(mut seam: crate::creature_anim::AttackSeam) {
-    crate::creature_anim::stop_attack_local(true, seam.queued_melee.as_mut(), &seam.net);
+    crate::creature_anim::stop_attack_local(
+        true,
+        seam.swing.as_deref_mut(),
+        &mut seam.ecs,
+        seam.queued_melee.as_mut(),
+        &seam.net,
+    );
 }
 
 /// The ranged bit's clear in melee reach (`0x6e2c91`).
@@ -540,7 +546,10 @@ mod tests {
     fn the_move_direction_takes_the_strafe_axis_and_the_swimming_pitch() {
         use std::f32::consts::FRAC_PI_2;
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
-        assert!(near(move_direction(0, 0.0, 0.5), [1.0, 0.0, 0.0]));
+        assert!(near(
+            move_direction(MoveFlags::empty(), 0.0, 0.5),
+            [1.0, 0.0, 0.0]
+        ));
         assert!(near(
             move_direction(move_flags::STRAFE_LEFT, 0.0, 0.0),
             [0.0, 1.0, 0.0]

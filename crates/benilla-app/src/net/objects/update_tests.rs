@@ -2,6 +2,7 @@
 //! and every revive path, the movement block, the create's attack target, spawn bool and
 //! passenger pose.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL};
 use benilla_protocol::wire::Vector3d;
 use benilla_protocol::{
@@ -42,6 +43,8 @@ fn walk(to: [f32; 3]) -> CreateSpline {
         falling: false,
         final_facing: MonsterMoveFacing::None,
         catmull_rom: false,
+        flags: 0,
+        effect_start_ms: 0,
     }
 }
 
@@ -56,7 +59,7 @@ fn create(guid: u64, kind: EntityKind, position: [f32; 3], fields: &[(u16, u32)]
         scale: 1.0,
         speeds: living.then(|| speeds(7.0)),
         mover: living.then_some(MoverState {
-            flags: 0,
+            flags: MoveFlags::empty(),
             pitch: 0.0,
             flags2: 0,
         }),
@@ -246,7 +249,7 @@ fn a_movement_block_moves_a_unit_but_never_our_own_mover() {
         position: [12.0, 3.0, 1.0],
         orientation: 1.0,
         mover: MoverState {
-            flags: 0,
+            flags: MoveFlags::empty(),
             pitch: 0.0,
             flags2: 0,
         },

@@ -56,7 +56,7 @@ impl NameQueryMiss {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MonsterMoveFacing {
     /// `moveType` 0 or a stop: the unit faces its travel direction.
     None,
@@ -259,13 +259,19 @@ pub enum ServerPacket {
         animation: Option<SplineAnimation>,
         /// `SPLINEFLAG_CYCLIC`: the path loops.
         cycle: Option<SplineCycle>,
+        /// The spline flags as sent; zero for a stop.
+        spline_flags: u32,
+        /// The points after `start` as the reference reads them (`0x73c8e0`): a linear path's
+        /// waypoints, each its packed offset off the start-to-end midpoint, then its end; a
+        /// smooth path's points as sent. Empty for a stop.
+        waypoints: Vec<Vector3d>,
     },
     /// A relayed player `MSG_MOVE_*`: authoritative pose and live `moveFlags`; `transport` is set
     /// while `MOVEFLAG_ON_TRANSPORT`, a pose local to the transport.
     PlayerMove {
         guid: u64,
         opcode: u16,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         /// The second flags word, raw.
         flags2: u16,
         position: Vector3d,
@@ -278,6 +284,8 @@ pub enum ServerPacket {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
     },
     Teleport {
         guid: u64,
@@ -1683,7 +1691,9 @@ pub enum ServerPacket {
     MoveSetSpeed {
         guid: u64,
         kind: SpeedKind,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
+        /// The second flags word, raw.
+        flags2: u16,
         position: Vector3d,
         orientation: f32,
         /// Swim pitch (radians, +up), `0.0` unless swimming.
@@ -1694,12 +1704,16 @@ pub enum ServerPacket {
         jump: Option<JumpInfo>,
         /// The rider's pose on its transport while `MOVEFLAG_ON_TRANSPORT` is set.
         transport: Option<TransportPose>,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
         speed: f32,
     },
     /// `MSG_MOVE_SET_COLLISION_HGT`: another unit's collision height, with the speed relays' pose.
     MoveCollisionHeight {
         guid: u64,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
+        /// The second flags word, raw.
+        flags2: u16,
         position: Vector3d,
         orientation: f32,
         pitch: f32,
@@ -1707,6 +1721,8 @@ pub enum ServerPacket {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        /// The spline elevation, `0.0` unless `SPLINE_ELEVATION` is set.
+        spline_elevation: f32,
         height: f32,
     },
     /// `SMSG_MOUNTRESULT` / `SMSG_DISMOUNTRESULT` (by `mount`): a raw `UnitMountResult` (OK = 10)

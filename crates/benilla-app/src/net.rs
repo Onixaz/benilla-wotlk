@@ -6,6 +6,7 @@
 //! It runs in [`WorldStage::Net`], before `Input`, so a server teleport snaps, streams and covers
 //! in one frame. Coordinates cross from WoW into Bevy space here (`wow_to_bevy`).
 
+use crate::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -37,20 +38,18 @@ pub(crate) use handlers::NetHandlerApp;
 
 pub(crate) use io::LoginRequest;
 use motion::{
-    drain_pending_moves, extrapolate_remote_units, ground_clamp_creatures, mark_swimming_creatures,
+    mark_spline_drowns, mark_swimming_creatures, move_remote_units, move_spline_units,
     sample_splines,
 };
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
 };
+pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
-    ground_derived, grounded_y, jump_seed, CreatureSwimming, FacingStep, RemoteMotion, Spline,
-    SplineStopped, SwimFlyTransition, UnitMoveModes,
+    jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline, SplineStopped,
+    SwimFlyTransition, UnitMoveModes,
 };
-// Only the ground-census probe reads this, so a build without the instruments leaves it unused.
-pub(crate) use motion::GroundClamped;
-pub(crate) use motion::ROOT_APPLY_WIPE;
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
 pub(crate) struct NetPlugin {
@@ -118,6 +117,8 @@ impl Plugin for NetPlugin {
             .add_message::<TeleportMessage>()
             .add_message::<FieldChanged>()
             .add_message::<SelfMoveMessage>()
+            .add_message::<DrivenMove>()
+            .add_message::<DrivenCreate>()
             .add_message::<SelfCreateMover>()
             .add_message::<SpeedChangeMessage>()
             .add_message::<ClientControlMessage>()
@@ -150,21 +151,31 @@ impl Plugin for NetPlugin {
                     tag_self_player,
                     sample_splines,
                     // Swim state from the water at the feet (the wire never carries it for
-                    // creatures), before the clamp so a swimmer is exempt the same frame.
+                    // creatures).
                     mark_swimming_creatures,
-                    // After the raw spline Z: re-ground walkers (the client discards a ground
-                    // spline's Z); a swimmer keeps its wire Z.
-                    ground_clamp_creatures,
-                    // Due relays fire before the extrapolator advances the fresh state.
-                    drain_pending_moves,
-                    extrapolate_remote_units,
+                    // A flyer bound under liquid drowns when it dies (`0x73af80`).
+                    mark_spline_drowns,
                     // A finished walk's final facing becomes the pump's raw goal.
                     apply_walk_end_facing,
-                    // After the movers, so a turn reads the goal's position this frame.
-                    drive_display_facing,
                 )
                     .chain()
                     .in_set(WorldStage::Net),
+            )
+            // The units' display facing, in the world update after its tail (`0x739630` at
+            // `0x4fabb7`).
+            .add_systems(
+                Update,
+                drive_display_facing.in_set(crate::game_loop::WorldStep::Facing),
+            )
+            // The movement idle moves the units (`0x6f13e0` at `0x6f14cc`) after the transports
+            // (`0x6f14ae`): other players through the frame's update, on their relayed statuses,
+            // and the server-moved units along their paths.
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                (move_remote_units, move_spline_units)
+                    .chain()
+                    .after(crate::transport::ground_deck_riders)
+                    .before(WorldStage::Input),
             )
             .add_systems(Update, population_pulse.in_set(WorldStage::Net))
             .add_systems(
@@ -231,29 +242,29 @@ pub(crate) struct UnitSpeeds(pub(crate) MoveSpeeds);
 ///
 /// No zero-`walk` fallback: the constructor's zeroed speeds are never observable, since the
 /// post-create apply applies our own speed block as it does a remote one.
-pub(crate) fn current_speed(s: &MoveSpeeds, flags: u32) -> f32 {
+pub(crate) fn current_speed(s: &MoveSpeeds, flags: MoveFlags) -> f32 {
     use crate::creature_anim::move_flags as f;
-    if flags & (f::ANY_MOVE | f::ASCENDING | f::DESCENDING) == 0 {
+    if !flags.intersects(f::ANY_MOVE | f::ASCENDING | f::DESCENDING) {
         return 0.0;
     }
-    if flags & f::FLYING != 0 {
-        return if flags & f::BACKWARD != 0 {
+    if flags.intersects(f::FLYING) {
+        return if flags.intersects(f::BACKWARD) {
             s.flight_back.min(s.flight)
         } else {
             s.flight
         };
     }
-    if flags & f::SWIMMING != 0 {
-        return if flags & f::BACKWARD != 0 {
+    if flags.intersects(f::SWIMMING) {
+        return if flags.intersects(f::BACKWARD) {
             s.swim_back.min(s.swim)
         } else {
             s.swim
         };
     }
-    if flags & f::WALK_MODE != 0 {
+    if flags.intersects(f::WALKING) {
         return s.walk.min(s.run);
     }
-    if flags & f::BACKWARD != 0 {
+    if flags.intersects(f::BACKWARD) {
         return s.run_back.min(s.run);
     }
     s.run
@@ -956,7 +967,17 @@ pub(crate) enum MoveKind {
     SetWalkMode,
     SetRunMode,
     SetFacing,
+    /// A pitch set while swimming, flying or always pitching (`0x6e9380`).
+    SetPitch,
+    /// The pitch keys' start and stop (`0x6ef860` events `0xe`, `0xf`, `0x10`).
+    StartPitchUp,
+    StartPitchDown,
+    StopPitch,
     Heartbeat,
+    /// A fall's clock restarted on the ground (`0x6e9270`).
+    FallReset,
+    /// The transport changed under the mover (`0x6eb0b0`).
+    ChangeTransport,
 }
 
 impl MoveKind {
@@ -983,7 +1004,13 @@ impl MoveKind {
             MoveKind::SetWalkMode => op::MSG_MOVE_SET_WALK_MODE,
             MoveKind::SetRunMode => op::MSG_MOVE_SET_RUN_MODE,
             MoveKind::SetFacing => op::MSG_MOVE_SET_FACING,
+            MoveKind::SetPitch => op::MSG_MOVE_SET_PITCH,
+            MoveKind::StartPitchUp => op::MSG_MOVE_START_PITCH_UP,
+            MoveKind::StartPitchDown => op::MSG_MOVE_START_PITCH_DOWN,
+            MoveKind::StopPitch => op::MSG_MOVE_STOP_PITCH,
             MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
+            MoveKind::FallReset => op::CMSG_MOVE_FALL_RESET,
+            MoveKind::ChangeTransport => op::CMSG_MOVE_CHNG_TRANSPORT,
         }
     }
 }
@@ -1124,7 +1151,7 @@ pub(crate) enum VehicleCommand {
     Pitch {
         opcode: u16,
         mover: u64,
-        flags: u32,
+        flags: MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -1134,8 +1161,10 @@ pub(crate) enum VehicleCommand {
     /// `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE`.
     Controlled {
         mover: u64,
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
+        pitch: f32,
         orientation: f32,
         seat: Option<(u64, u8)>,
     },
@@ -1151,14 +1180,17 @@ pub(crate) enum VehicleCommand {
 /// A message to the server through the write thread, carrying any pose it needs.
 #[derive(Debug)]
 pub(crate) enum ClientCommand {
-    /// A self-movement packet. Each tail is written iff its flag is set (`JUMPING`, `SWIMMING`,
+    /// A self-movement packet. Each tail is written iff its flag is set (`FALLING`, `SWIMMING`,
     /// `ON_TRANSPORT`): a flag without its tail desyncs the server's parse.
     Move {
         kind: MoveKind,
-        flags: u32,
+        flags: MoveFlags,
+        /// The mover's second flags word, copied whole (`0x987153`).
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
-        /// Swim pitch (radians, up positive).
+        /// The mover's pitch (radians, up positive), written while swimming, flying or under
+        /// `ALWAYS_ALLOW_PITCHING`.
         pitch: f32,
         fall_time: u32,
         jump: Option<JumpInfo>,
@@ -1168,9 +1200,15 @@ pub(crate) enum ClientCommand {
     /// `CMSG_MOVE_SPLINE_DONE`: a server spline that drove our player ended. The server holds the
     /// mover spline-pending until it arrives.
     MoveSplineDone {
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        /// The rider's pose in the transport's local frame.
+        transport: Option<TransportPose>,
         spline_id: u32,
     },
     /// `CMSG_FORCE_*_SPEED_CHANGE_ACK`: echoes guid, counter and exact speed with a live movement
@@ -1180,7 +1218,8 @@ pub(crate) enum ClientCommand {
         guid: u64,
         counter: u32,
         speed: f32,
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -1211,9 +1250,11 @@ pub(crate) enum ClientCommand {
     /// `CMSG_MOVE_NOT_ACTIVE_MOVER`: the server re-broadcasts a stop from this pose.
     NotActiveMover {
         guid: u64,
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
         fall_time: u32,
     },
     /// `CMSG_FAR_SIGHT`: `true` on attach, `false` on release; neither names an object.
@@ -1434,7 +1475,7 @@ pub(crate) enum ClientCommand {
         pet_guid: u64,
         spell_id: u32,
         shot: benilla_protocol::messages::TrajectoryShot,
-        flags: u32,
+        flags: MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -1445,7 +1486,7 @@ pub(crate) enum ClientCommand {
         caster: u64,
         spell_id: u32,
         shot: benilla_protocol::messages::TrajectoryShot,
-        flags: u32,
+        flags: MoveFlags,
         flags2: u16,
         pos: [f32; 3],
         orientation: f32,
@@ -2319,7 +2360,8 @@ pub(crate) enum ClientCommand {
         counter: u32,
         mode: MoveMode,
         apply: bool,
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
@@ -2332,9 +2374,14 @@ pub(crate) enum ClientCommand {
         guid: u64,
         counter: u32,
         height: f32,
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
+        fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
     },
     /// `CMSG_MOVE_KNOCK_BACK_ACK`, `launch` echoed as the jump tail. Sent on the frame the mover
     /// takes off, never on receipt: the reference applies then sends in one call, so the wire pose
@@ -2343,9 +2390,11 @@ pub(crate) enum ClientCommand {
         guid: u64,
         counter: u32,
         launch: JumpInfo,
-        flags: u32,
+        flags: MoveFlags,
+        flags2: u16,
         pos: [f32; 3],
         orientation: f32,
+        pitch: f32,
         transport: Option<TransportPose>,
     },
     /// `CMSG_REPOP_REQUEST`: Release Spirit, or the world entry's own while dead.
@@ -2875,6 +2924,27 @@ pub(crate) struct TeleportMessage {
     pub(crate) transport: Option<(u64, [f32; 3], f32)>,
 }
 
+/// A monster move on the unit we drive, for the mover to build onto its own block at once
+/// (`0x73c8e0`): the packet's start, flags, duration, waypoints, final facing and arc as sent, in
+/// the transport's frame when `transport` names one. `target` is a target facing's position then.
+#[derive(Message, Clone, Debug, PartialEq)]
+pub(crate) struct DrivenMove {
+    pub(crate) transport: Option<u64>,
+    pub(crate) start: [f32; 3],
+    pub(crate) spline_id: u32,
+    pub(crate) stop: bool,
+    pub(crate) flags: u32,
+    pub(crate) duration_ms: u32,
+    pub(crate) waypoints: Vec<[f32; 3]>,
+    pub(crate) facing: benilla_protocol::MonsterMoveFacing,
+    pub(crate) target: Option<[f32; 3]>,
+    pub(crate) arc: Option<(f32, u32)>,
+}
+
+/// The path our own create block carries (`0x6f1240`), for the mover's block.
+#[derive(Message, Clone, Debug)]
+pub(crate) struct DrivenCreate(pub(crate) benilla_protocol::CreateSpline);
+
 /// An inbound `MSG_MOVE_*` for our own mover: always server-authored (vmangos
 /// `MovementInfo::SetAsServerSide`), from GM moves and the anticheat snap-back, with no ack owed.
 /// The reference applies it like a remote's, having no mover-guid gate; ours lands in
@@ -2884,7 +2954,9 @@ pub(crate) struct SelfMoveMessage {
     pub(crate) position: [f32; 3],
     pub(crate) orientation: f32,
     /// Merged under [`crate::creature_anim::move_flags::SERVER_AUTHORED`], never assigned.
-    pub(crate) flags: u32,
+    pub(crate) flags: MoveFlags,
+    /// The second flags word, which the status apply puts on our mover whole (`0x6eb904`).
+    pub(crate) flags2: u16,
     pub(crate) pitch: f32,
     pub(crate) fall_time: u32,
     pub(crate) jump: Option<benilla_protocol::JumpInfo>,
@@ -2898,7 +2970,11 @@ pub(crate) struct SelfMoveMessage {
 /// flying at once.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SelfCreateMover {
-    pub(crate) flags: u32,
+    pub(crate) flags: MoveFlags,
+    /// The create's `ON_TRANSPORT` tail: the deck and our pose in its frame (`0x6f1520`).
+    pub(crate) transport: Option<benilla_protocol::TransportPose>,
+    /// The second flags word, replacing our mover's whole (`0x6eb904`).
+    pub(crate) flags2: u16,
     pub(crate) pitch: f32,
 }
 
@@ -2968,6 +3044,8 @@ pub(crate) struct KnockBackMessage {
     pub(crate) counter: u32,
     /// The launch, in the jump tail's convention (`zspeed` down-positive).
     pub(crate) launch: JumpInfo,
+    /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
+    pub(crate) arrival: u64,
 }
 
 /// `SMSG_TRANSFER_PENDING` as it arrives. The loading screen raises on it, not on
@@ -3256,14 +3334,14 @@ mod tests {
         let s = vanilla();
         assert_eq!(current_speed(&s, f::FORWARD), 7.0, "plain run");
         assert_eq!(current_speed(&s, f::BACKWARD), 4.5, "the backward min");
-        assert_eq!(current_speed(&s, f::FORWARD | f::WALK_MODE), 2.5, "walk");
+        assert_eq!(current_speed(&s, f::FORWARD | f::WALKING), 2.5, "walk");
         assert_eq!(
-            current_speed(&s, f::BACKWARD | f::WALK_MODE),
+            current_speed(&s, f::BACKWARD | f::WALKING),
             2.5,
             "walking backwards is a WALK, not a run-back: the walk arm is taken first"
         );
         // A strafing walker likewise.
-        assert_eq!(current_speed(&s, f::STRAFE_LEFT | f::WALK_MODE), 2.5);
+        assert_eq!(current_speed(&s, f::STRAFE_LEFT | f::WALKING), 2.5);
     }
 
     /// The swim arm precedes the walk arm.
@@ -3272,11 +3350,11 @@ mod tests {
         use crate::creature_anim::move_flags as f;
         let s = vanilla();
         assert_eq!(
-            current_speed(&s, f::FORWARD | f::SWIMMING | f::WALK_MODE),
+            current_speed(&s, f::FORWARD | f::SWIMMING | f::WALKING),
             s.swim
         );
         assert_eq!(
-            current_speed(&s, f::BACKWARD | f::SWIMMING | f::WALK_MODE),
+            current_speed(&s, f::BACKWARD | f::SWIMMING | f::WALKING),
             2.5,
             "the swim arm's own backward min — reached, and unaffected by the walk bit"
         );
@@ -3296,7 +3374,7 @@ mod tests {
             turn_rate: std::f32::consts::PI,
             ..Default::default()
         };
-        assert_eq!(current_speed(&s, f::FORWARD | f::WALK_MODE), 7.0);
+        assert_eq!(current_speed(&s, f::FORWARD | f::WALKING), 7.0);
         assert_eq!(current_speed(&s, f::BACKWARD), 7.0);
         assert_eq!(current_speed(&s, f::FORWARD | f::SWIMMING), 4.0);
         assert_eq!(current_speed(&s, f::BACKWARD | f::SWIMMING), 4.0);
@@ -3308,20 +3386,16 @@ mod tests {
     fn a_mode_is_not_a_motion_and_a_zero_walk_speed_is_a_zero() {
         use crate::creature_anim::move_flags as f;
         let s = vanilla();
-        assert_eq!(current_speed(&s, 0), 0.0);
-        assert_eq!(
-            current_speed(&s, f::WALK_MODE),
-            0.0,
-            "a mode is not a motion"
-        );
-        assert_eq!(current_speed(&s, f::TURN_LEFT | f::ROOT | f::SWIMMING), 0.0);
+        assert_eq!(current_speed(&s, f::MoveFlags::empty()), 0.0);
+        assert_eq!(current_speed(&s, f::WALKING), 0.0, "a mode is not a motion");
+        assert_eq!(current_speed(&s, f::LEFT | f::ROOT | f::SWIMMING), 0.0);
 
         let unfilled = MoveSpeeds {
             run: 7.0,
             ..Default::default()
         };
         assert_eq!(
-            current_speed(&unfilled, f::FORWARD | f::WALK_MODE),
+            current_speed(&unfilled, f::FORWARD | f::WALKING),
             0.0,
             "no fallback: `min(walk, run)` with walk 0 is 0"
         );

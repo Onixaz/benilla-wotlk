@@ -1,6 +1,7 @@
 use super::event::{default_color, ChatEvent, ChatEventKind as K};
 use super::input::{emote_gate, emote_send_eligible, emote_target, EmoteGate, ParsedChat};
 use super::ChatSink as _;
+use crate::creature_anim::move_flags::MoveFlags;
 
 thread_local! {
     /// The shipped `GlobalStrings.lua`, run in a VM once per test thread; built lazily, so a
@@ -1633,7 +1634,7 @@ fn the_standing_still_arm_reports_moving_and_ignores_swimming() {
     const STILL: u32 = 0x4000;
 
     assert_eq!(
-        emote_send_eligible(STILL, 0, false, 0, false),
+        emote_send_eligible(STILL, 0, false, MoveFlags::empty(), false),
         EmoteGate::Send
     );
     // Any INTEGRATED bit trips it: a direction, a turn or a fall.
@@ -1641,7 +1642,7 @@ fn the_standing_still_arm_reports_moving_and_ignores_swimming() {
         move_flags::FORWARD,
         move_flags::BACKWARD,
         move_flags::STRAFE_LEFT,
-        move_flags::TURN_RIGHT,
+        move_flags::RIGHT,
         move_flags::FALLING,
     ] {
         assert_eq!(
@@ -1650,15 +1651,15 @@ fn the_standing_still_arm_reports_moving_and_ignores_swimming() {
             "move flag {f:#x}"
         );
     }
-    // SWIMMING is not in `0x20ff`: a still swimmer is still.
+    // SWIMMING is not in `0xc010ff`: a still swimmer is still.
     assert_eq!(
         emote_send_eligible(STILL, 0, false, move_flags::SWIMMING, false),
         EmoteGate::Send,
         "the mover-integration mask carries no SWIMMING"
     );
-    // WALK_MODE and LEVITATING are mode bits, not motion.
+    // WALKING and DISABLE_GRAVITY are mode bits, not motion.
     assert_eq!(
-        emote_send_eligible(STILL, 0, false, move_flags::WALK_MODE, false),
+        emote_send_eligible(STILL, 0, false, move_flags::WALKING, false),
         EmoteGate::Send
     );
     // Without the flag, movement is irrelevant.
@@ -1687,12 +1688,12 @@ fn the_flight_arm_refuses_a_mount_special_in_the_air() {
         EmoteGate::Suppressed
     );
     assert_eq!(
-        gate(NOT_IN_FLIGHT, 0, true),
+        gate(NOT_IN_FLIGHT, MoveFlags::empty(), true),
         EmoteGate::Suppressed,
         "a taxi"
     );
     assert_eq!(
-        gate(NOT_IN_FLIGHT, 0, false),
+        gate(NOT_IN_FLIGHT, MoveFlags::empty(), false),
         EmoteGate::Send,
         "on the ground"
     );
@@ -1702,7 +1703,7 @@ fn the_flight_arm_refuses_a_mount_special_in_the_air() {
         "the bit gates"
     );
     assert_eq!(
-        emote_gate(Some(NOT_IN_FLIGHT), 0, 0, false, 0, true),
+        emote_gate(Some(NOT_IN_FLIGHT), 0, 0, false, MoveFlags::empty(), true),
         EmoteGate::Suppressed,
         "through the row"
     );
@@ -1737,22 +1738,25 @@ const LAUGH: u32 = 0x0980;
 /// silently; a missing `Emotes.dbc` row returns too.
 #[test]
 fn a_possessed_unit_or_a_missing_row_refuses_the_emote() {
-    assert_eq!(emote_gate(Some(0), 0, 0, false, 0, false), EmoteGate::Send);
     assert_eq!(
-        emote_gate(Some(0), 0x0100_0000, 0, false, 0, false),
+        emote_gate(Some(0), 0, 0, false, MoveFlags::empty(), false),
+        EmoteGate::Send
+    );
+    assert_eq!(
+        emote_gate(Some(0), 0x0100_0000, 0, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     );
     assert_eq!(
-        emote_gate(Some(0), 0x0100_0008, 0, false, 0, false),
+        emote_gate(Some(0), 0x0100_0008, 0, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     );
     assert_eq!(
-        emote_gate(Some(0), 0x0200_0000, 0, false, 0, false),
+        emote_gate(Some(0), 0x0200_0000, 0, false, MoveFlags::empty(), false),
         EmoteGate::Send,
         "a neighbour bit"
     );
     assert_eq!(
-        emote_gate(None, 0, 0, false, 0, false),
+        emote_gate(None, 0, 0, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     );
 }
@@ -1769,22 +1773,22 @@ fn a_chat_only_emote_reads_row_zero_and_is_refused_dead_or_asleep() {
     let row = cat.emote_flags(cat.text_emote(smile).unwrap_or(0));
     assert_eq!(row, Some(0), "row 0, no flags");
     assert_eq!(
-        emote_gate(row, 0, 7, false, 0, false),
+        emote_gate(row, 0, 7, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed,
         "dead"
     );
     assert_eq!(
-        emote_gate(row, 0, 3, false, 0, false),
+        emote_gate(row, 0, 3, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed,
         "asleep"
     );
     assert_eq!(
-        emote_gate(row, 0, 0, false, 0, false),
+        emote_gate(row, 0, 0, false, MoveFlags::empty(), false),
         EmoteGate::Send,
         "standing"
     );
     assert_eq!(
-        emote_gate(row, 0, 1, false, 0, false),
+        emote_gate(row, 0, 1, false, MoveFlags::empty(), false),
         EmoteGate::Send,
         "sitting"
     );
@@ -1794,11 +1798,11 @@ fn a_chat_only_emote_reads_row_zero_and_is_refused_dead_or_asleep() {
 fn seated_stand_required_emotes_are_suppressed() {
     let _data = benilla_formats::wow_data_or_skip!();
     assert_eq!(
-        emote_send_eligible(BOW, 1, false, 0, false),
+        emote_send_eligible(BOW, 1, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     ); // 0x1 needs STAND
     assert_eq!(
-        emote_send_eligible(RUDE, 1, false, 0, false),
+        emote_send_eligible(RUDE, 1, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     );
 }
@@ -1807,19 +1811,19 @@ fn seated_stand_required_emotes_are_suppressed() {
 fn seated_non_stand_emotes_pass() {
     let _data = benilla_formats::wow_data_or_skip!();
     assert_eq!(
-        emote_send_eligible(APPLAUD, 1, false, 0, false),
+        emote_send_eligible(APPLAUD, 1, false, MoveFlags::empty(), false),
         EmoteGate::Send
     );
     assert_eq!(
-        emote_send_eligible(CHEER, 1, false, 0, false),
+        emote_send_eligible(CHEER, 1, false, MoveFlags::empty(), false),
         EmoteGate::Send
     );
     assert_eq!(
-        emote_send_eligible(LAUGH, 1, false, 0, false),
+        emote_send_eligible(LAUGH, 1, false, MoveFlags::empty(), false),
         EmoteGate::Send
     );
     assert_eq!(
-        emote_send_eligible(SALUTE, 1, false, 0, false),
+        emote_send_eligible(SALUTE, 1, false, MoveFlags::empty(), false),
         EmoteGate::Send
     );
 }
@@ -1828,11 +1832,11 @@ fn seated_non_stand_emotes_pass() {
 fn swimming_suppresses_only_the_0x80_emotes() {
     let _data = benilla_formats::wow_data_or_skip!();
     assert_eq!(
-        emote_send_eligible(LAUGH, 0, true, 0, false),
+        emote_send_eligible(LAUGH, 0, true, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     ); // 0x0980 has 0x80
     assert_eq!(
-        emote_send_eligible(CHEER, 0, true, 0, false),
+        emote_send_eligible(CHEER, 0, true, MoveFlags::empty(), false),
         EmoteGate::Send
     );
 }
@@ -1842,7 +1846,7 @@ fn standing_and_dry_everyone_is_eligible() {
     let _data = benilla_formats::wow_data_or_skip!();
     for flags in [BOW, RUDE, APPLAUD, CHEER, SALUTE, LAUGH] {
         assert_eq!(
-            emote_send_eligible(flags, 0, false, 0, false),
+            emote_send_eligible(flags, 0, false, MoveFlags::empty(), false),
             EmoteGate::Send,
             "flags {flags:#x}"
         );
@@ -1853,19 +1857,19 @@ fn standing_and_dry_everyone_is_eligible() {
 fn unconditional_and_sleep_dead_rules() {
     let _data = benilla_formats::wow_data_or_skip!();
     assert_eq!(
-        emote_send_eligible(0x0400, 0, false, 0, false),
+        emote_send_eligible(0x0400, 0, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     ); // unconditional suppress
     assert_eq!(
-        emote_send_eligible(0, 3, false, 0, false),
+        emote_send_eligible(0, 3, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     ); // SLEEP, no allow bit
     assert_eq!(
-        emote_send_eligible(0, 7, false, 0, false),
+        emote_send_eligible(0, 7, false, MoveFlags::empty(), false),
         EmoteGate::Suppressed
     ); // DEAD, no allow bit
     assert_eq!(
-        emote_send_eligible(0x0200, 3, false, 0, false),
+        emote_send_eligible(0x0200, 3, false, MoveFlags::empty(), false),
         EmoteGate::Send
     ); // 0x0200 allows it
 }
@@ -2405,7 +2409,7 @@ fn the_posture_emotes_carry_no_swim_suppression_flag() {
         }
         // A standing swimmer's posture emote passes the gate.
         assert_eq!(
-            super::input::emote_send_eligible(flags, 0, true, 0, false),
+            super::input::emote_send_eligible(flags, 0, true, MoveFlags::empty(), false),
             super::input::EmoteGate::Send,
             "posture emote {id} passes the emote gate while swimming"
         );

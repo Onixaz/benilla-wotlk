@@ -26,18 +26,30 @@ pub(super) fn load_env_damage_table(mut commands: Commands, assets: Option<Res<W
     }
 }
 
-/// The hard-landing floor, 13.0 yd of fall height; below it only the land sound plays. Below 70.0
-/// yd a dead or ghost mover lands soft, which is not built. The server damages only from 14.57 yd
-/// (vmangos `Player.cpp:20968`), so a shorter hard landing grunts and puffs with no damage packet.
+/// The hard-landing floor, 13.0 yd of fall height (`0xa349f4`); below it only the land sound
+/// plays. The server damages only from 14.57 yd (vmangos `Player.cpp:20968`), so a shorter hard
+/// landing grunts and puffs with no damage packet.
 pub(crate) const HARD_LANDING_DESCENT: f32 = 13.0;
+/// The fall height from which even a dead or ghost body lands hard (`0xa349f8`).
+const HARD_FOR_THE_DEAD: f64 = 70.0;
 
-/// A mover's landing, reported on every landing; consumers apply [`HARD_LANDING_DESCENT`].
+/// Whether the unit the client controls lands hard (`0x73d3fd`–`0x73d43b`): never on a soft
+/// landing ([`benilla_movement::block::MoveBlock::lands_soft`]); past 70 yd always; past 13 yd
+/// unless it is dead or a ghost.
+pub(crate) fn lands_hard(drop: f64, soft: bool, dead_or_ghost: bool) -> bool {
+    !soft
+        && (drop >= HARD_FOR_THE_DEAD || (drop > f64::from(HARD_LANDING_DESCENT) && !dead_or_ghost))
+}
+
+/// A hard landing: the predictor's dust, and its grunt when `voiced`.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct HardLanding {
     pub(crate) entity: Entity,
-    /// Fall height in yd, launch height minus landing height. The reference's fall height measures
-    /// from the apex, which a jump off a ledge puts up to about 1.6 yd above the launch.
+    /// Fall height in yd, from the fall's highest point.
     pub(crate) descent: f32,
+    /// The grunt plays: a living body, and for a player one without `PLAYER_FLAGS` `0x4000`
+    /// (`0x73d441`–`0x73d46a`).
+    pub(crate) voiced: bool,
 }
 
 /// The predictor's dust leg: it re-fires the damage-type-2 kit, with damage 0, at the landing
@@ -49,9 +61,6 @@ pub(super) fn hard_landing_dust(
     mut pushes: MessageWriter<super::KitPush>,
 ) {
     for l in landings.read() {
-        if l.descent <= HARD_LANDING_DESCENT {
-            continue;
-        }
         // Type 2, fall: the predictor's only type.
         if let Some(kit_id) = table.as_ref().and_then(|t| t.0.kit_id(2)) {
             debug!(
@@ -66,5 +75,22 @@ pub(super) fn hard_landing_dust(
                 stage: 0,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lands_hard;
+
+    #[test]
+    fn a_landing_is_hard_past_thirteen_yards_and_for_the_dead_past_seventy() {
+        assert!(!lands_hard(13.0, false, false), "13 yd itself is soft");
+        assert!(lands_hard(13.01, false, false));
+        assert!(
+            !lands_hard(69.9, false, true),
+            "the dead land soft below 70 yd"
+        );
+        assert!(lands_hard(70.0, false, true), "and hard from 70 yd");
+        assert!(!lands_hard(500.0, true, false), "a soft landing never is");
     }
 }

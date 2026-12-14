@@ -28,10 +28,6 @@ pub(crate) use live_fps::LiveFpsPlugin;
 mod particle_census;
 pub(crate) use particle_census::ParticleCensusPlugin;
 
-/// The under-floor census: per unit, where the server put it against where we drew it.
-mod ground_census;
-pub(crate) use ground_census::GroundCensusPlugin;
-
 /// The transport census: per type-11/15 GameObject, its arm stage, visibility and mesh count.
 mod lift_census;
 pub(crate) use lift_census::LiftCensusPlugin;

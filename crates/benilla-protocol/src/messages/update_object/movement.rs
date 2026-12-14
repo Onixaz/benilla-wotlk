@@ -32,7 +32,7 @@ impl ObjectType {
 /// The spline a `LIVING` unit is already riding when it streams in (`packet_builder.cpp:152`).
 /// vmangos builds every spline as Catmull-Rom (`spline.cpp:52`), so the wire array is
 /// `[phantom, p₀, …, pₙ, tail]` and [`Self::path`] is its walkable range `1 ..= len − 2`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CreateSpline {
     /// The travel-order polyline in raw WoW coords, start to endpoint.
     pub path: Vec<[f32; 3]>,
@@ -65,16 +65,20 @@ pub struct CreateSpline {
     /// Catmull-Rom over the nodes, else straight lines: `flags & 0x42000` (`0x6f15c3`), which
     /// overwrites the wire's mode byte before any evaluation.
     pub catmull_rom: bool,
+    /// The spline flags as sent, which the create copies whole (`0x6f1520`).
+    pub flags: u32,
+    /// The effect start time as sent, a parabolic arc's or an animation tier's.
+    pub effect_start_ms: u32,
 }
 
 /// A `LIVING` block's live mover state: the `MOVEMENTFLAGS` word and the swim pitch that rides it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoverState {
-    /// The raw `MOVEMENTFLAGS` word (the movement block's `+0x40`).
-    pub flags: u32,
+    /// The `MOVEMENTFLAGS` word (the movement block's `+0x44`).
+    pub flags: crate::messages::MoveFlags,
     /// Swim pitch in radians, +up; on the wire only with `MOVEFLAG_SWIMMING`, else `0.0`.
     pub pitch: f32,
-    /// 3.3.5a's extra movement flags, raw (`CMovement+0x44`).
+    /// 3.3.5a's extra movement flags, raw (the movement block's `+0x48`).
     pub flags2: u16,
 }
 

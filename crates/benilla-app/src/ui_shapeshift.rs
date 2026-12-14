@@ -7,13 +7,12 @@ use bevy::prelude::*;
 use crate::net::ClientCommand;
 use crate::spell::CastCommit;
 
-/// `Dismount()` (`0x51d170`, `0x7412e0`): alive and not on a taxi, `CMSG_CANCEL_MOUNT_AURA`.
-pub(crate) fn dismount(cast: &mut crate::spell::ScriptCast) {
-    let store = cast.targeting.self_store.iter().next();
-    let on_taxi =
-        store.is_some_and(|s| s.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0);
-    if store.is_some_and(|s| !s.0.is_dead_or_ghost()) && !on_taxi {
-        let _ = cast.ladder.commands.0.send(ClientCommand::CancelMountAura);
+/// `Dismount()` (`0x51d170`): alive, then the local dismount (`0x7412e0`), its send and the
+/// copy's drop or hold in the call.
+pub(crate) fn dismount(world: &mut World) {
+    let mut me = world.query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>();
+    if me.single(world).is_ok_and(|s| !s.0.is_dead_or_ghost()) {
+        crate::entities::local_dismount(world);
     }
 }
 

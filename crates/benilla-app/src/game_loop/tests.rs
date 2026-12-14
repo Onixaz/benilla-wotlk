@@ -28,6 +28,7 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("World/Weather", WorldStep::Weather.intern()),
         ("World/World", WorldStep::World.intern()),
         ("World/Tail", WorldStep::Tail.intern()),
+        ("World/Facing", WorldStep::Facing.intern()),
         ("World/StateTimers", WorldStep::StateTimers.intern()),
         ("Render/Ahead", RenderStep::Ahead.intern()),
         ("Render/World", RenderStep::World.intern()),
@@ -374,6 +375,7 @@ const CENSUS: &[(&str, &str)] = &[
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
     ("benilla_app::area_trigger::", "World/Stream"),
+    ("benilla_app::facet_objects::", "World/Stream"),
     ("benilla_app::entities::scope_entity_art", "World/Stream"),
     ("benilla_app::player::world_focus::", "World/Stream"),
     ("benilla_app::sound::vocal::", "World/Stream"),
@@ -426,6 +428,11 @@ const CENSUS: &[(&str, &str)] = &[
     // The tail's trajectory update (`0x6fe7e0`), and the world state UI timers (`0x5488f0`).
     ("benilla_app::vehicle::shot::", "World/Tail"),
     ("benilla_app::vehicle::targeting::", "World/Tail"),
+    // The units' display facing (`0x739630` at `0x4fabb7`).
+    (
+        "benilla_app::net::motion::facing::drive_display_facing",
+        "World/Facing",
+    ),
     ("benilla_app::ui_notices::", "World/StateTimers"),
     // The phase stamps close a span at each slot boundary, between slots, not in one.
     ("benilla_app::perf::phases::", "Between"),
@@ -671,10 +678,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::capture::probes::dress_census::",
         "Render/Read",
     ),
-    (
-        "benilla_app::capture::probes::ground_census::",
-        "Render/Read",
-    ),
     ("benilla_app::capture::probes::lift_census::", "Render/Read"),
     ("benilla_app::capture::probes::live_fps::", "Render/Read"),
     (
@@ -721,6 +724,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
     ("::transport::tick_transports", IdleHandler::Movement),
     ("::transport::stamp_ride_frames", IdleHandler::Movement),
+    (
+        "::net::motion::remote::move_remote_units",
+        IdleHandler::Movement,
+    ),
     (
         "::player::embody::maintain_embodiment",
         IdleHandler::Movement,
@@ -951,7 +958,8 @@ fn every_system_is_in_its_slot() {
 /// pass: the passengers' walk (`0x4fa7ae`), the camera (`0x4fa7bc`), the listener (`0x4fa98e`),
 /// the objects' display (`0x4faa74`), then the world's update at the camera (`0x4faadf`): its
 /// stream (`0x783209`-`0x783381`), its day and night (`0x783394`), its weather (`0x7833f5`) and the
-/// rest; the trajectory update (`0x4fabb2`) and the world state UI timers last (`0x4fabbc`).
+/// rest; the trajectory update (`0x4fabb2`), the units' display facing (`0x4fabb7`) and the world
+/// state UI timers last (`0x4fabbc`).
 #[test]
 fn the_world_update_runs_in_its_call_order() {
     let mut app = census_client();
@@ -967,7 +975,7 @@ fn the_world_update_runs_in_its_call_order() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     // Each step's systems, in the step's order; inside a step the plugin orders its own.
-    let steps: [&[&str]; 11] = [
+    let steps: [&[&str]; 12] = [
         &["benilla_app::ui_script::extract::tick_script"],
         &["benilla_app::vehicle::passenger::advance_transits"],
         &[
@@ -1004,6 +1012,7 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_app::entities::apply_unit_mat_alpha",
         ],
         &["benilla_app::vehicle::shot::send_trajectory_casts"],
+        &["benilla_app::net::motion::facing::drive_display_facing"],
         &["benilla_app::ui_notices::world_state_ui_timers"],
     ];
     let spans: Vec<(usize, usize)> = steps
@@ -1017,6 +1026,72 @@ fn the_world_update_runs_in_its_call_order() {
         spans.windows(2).all(|w| w[0].1 < w[1].0),
         "the world update runs in its call order: {:?}",
         steps.iter().zip(&spans).collect::<Vec<_>>()
+    );
+}
+
+/// Whether the system named `path` in `label`'s unbuilt graph sits under `set`, through any chain
+/// of sets.
+fn sits_in(app: &mut App, label: impl ScheduleLabel, path: &str, set: InternedSystemSet) -> bool {
+    app.world_mut()
+        .schedule_scope(label.intern(), |_, schedule| {
+            let graph = schedule.graph();
+            let target = NodeId::Set(graph.system_sets.get_key(set)?);
+            let (key, ..) = graph
+                .systems
+                .iter()
+                .find(|(_, system, _)| system.name().to_string() == path)?;
+            let hierarchy = graph.hierarchy().graph();
+            let (mut stack, mut seen) = (vec![NodeId::System(key)], BTreeSet::new());
+            while let Some(n) = stack.pop() {
+                if n == target {
+                    return Some(true);
+                }
+                if seen.insert(n) {
+                    stack.extend(hierarchy.neighbors_directed(n, Direction::Incoming));
+                }
+            }
+            Some(false)
+        })
+        .unwrap_or_else(|| panic!("{path} and its set are in the schedule"))
+}
+
+/// The facet map follows the terrain the stream left, in the area of interest (`0x780860` at
+/// `0x783209`): the objects it links published first, the map fed after the tiles, both after
+/// the frame time (`0x7831bc`) and before the viewer's locate (`0x795d40` at `0x783381`).
+#[test]
+fn the_facet_map_follows_the_streamed_terrain_in_the_area_of_interest() {
+    let objects = "benilla_app::facet_objects::publish_facet_objects";
+    let feed = "benilla_world::terrain_stream::facets::feed_facet_map";
+    let mut app = census_client();
+    let f = frame(&mut census_client(), Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    for path in [objects, feed] {
+        assert!(
+            sits_in(&mut app, Update, path, StreamStep::Interest.intern()),
+            "{path} runs in the area of interest"
+        );
+    }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let order = [
+        "benilla_app::ui_script::record_frame_time",
+        objects,
+        "benilla_world::terrain_stream::stream_terrain",
+        feed,
+        "benilla_world::wmo_portal::compute_wmo_pvs",
+    ];
+    let spots: Vec<usize> = order.iter().map(|p| at(p)).collect();
+    assert!(
+        spots.windows(2).all(|w| w[0] < w[1]),
+        "the facet map's order: {:?}",
+        order.iter().zip(&spots).collect::<Vec<_>>()
     );
 }
 
@@ -1159,6 +1234,7 @@ fn a_door_loaded_open_is_passable_from_the_objects_display_that_attached_it() {
         "World/Weather",
         "World/World",
         "World/Tail",
+        "World/Facing",
         "World/StateTimers",
     ];
     for (i, key) in f.order.iter().enumerate() {

@@ -1,6 +1,7 @@
 //! Writes the frame onto the driven body after the mover and [`super::gait`]: the transform and
 //! `MovementState` any streamed unit carries, the landing report and the camera-pivot target.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use super::{model_pivot_height, wrap_pi, BodyQuery, CameraPivot, Player};
@@ -12,9 +13,9 @@ pub(super) fn drive(
     body: &mut BodyQuery,
     hard_landing: &mut MessageWriter<crate::creature_anim::HardLanding>,
     swimming: bool,
-    move_flags_now: u32,
-    anim_flags: u32,
-    landed: bool,
+    move_flags_now: MoveFlags,
+    anim_flags: MoveFlags,
+    hard_landing_at: Option<(f32, bool)>,
     stand_now: u8,
 ) -> Option<f32> {
     // Scale is left alone: the renderer bakes the display scale in.
@@ -31,11 +32,11 @@ pub(super) fn drive(
         );
         // The landing predictor plays a hard landing's grunt and dust this frame; the server's
         // `SMSG_ENVIRONMENTALDAMAGELOG` dust follows a round trip later, as in the reference.
-        // `fall_start_y` still holds this arc's launch height.
-        if landed {
+        if let Some((descent, voiced)) = hard_landing_at {
             hard_landing.write(crate::creature_anim::HardLanding {
                 entity,
-                descent: player.fall_start_y - player.pos.y,
+                descent,
+                voiced,
             });
         }
         // The reference picks the swim pivot preset off the camera target's own SWIMMING bit, read
@@ -44,7 +45,7 @@ pub(super) fn drive(
             pivot,
             net_entity,
             height,
-            move_flags_now & crate::creature_anim::move_flags::SWIMMING != 0,
+            move_flags_now.intersects(crate::creature_anim::move_flags::SWIMMING),
         );
         if let Some(mut motion) = motion {
             // A swimmer strokes at the flag-scalar speed whatever its pitch; ground gaits take the

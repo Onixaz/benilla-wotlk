@@ -3,6 +3,7 @@
 //! The reference's pitch is positive downward, benilla's [`super::camera::FlyCam::pitch`] positive
 //! upward, so every reference comparison is flipped.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use super::camera_channel::{Arm, SmoothChannel, CHANNEL_EPS};
@@ -123,7 +124,7 @@ pub(super) struct DynamicsInput {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct SubjectState {
     /// `MOVEMENTFLAGS`, whole: the mechanisms read different masks of it.
-    pub(super) move_flags: u32,
+    pub(super) move_flags: MoveFlags,
     /// `UNIT_FIELD_FLAGS & 0x100000`, taxi flight.
     pub(super) taxi: bool,
     /// The camera's `Track` bit (`[cam+0x90] & 0x100`): externally driven movement.
@@ -145,7 +146,8 @@ pub(super) struct SubjectState {
 impl SubjectState {
     /// `MOVEMENTFLAGS & 0xf`, move and strafe: turning in place is not translating.
     pub(super) fn translating(&self) -> bool {
-        self.move_flags & (mf::FORWARD | mf::BACKWARD | mf::STRAFE_LEFT | mf::STRAFE_RIGHT) != 0
+        self.move_flags
+            .intersects(mf::FORWARD | mf::BACKWARD | mf::STRAFE_LEFT | mf::STRAFE_RIGHT)
     }
 }
 
@@ -302,19 +304,22 @@ impl TiltState {
     fn of(subject: &SubjectState) -> Self {
         if subject.taxi {
             Self::Taxi
-        } else if subject.move_flags & mf::SWIMMING != 0 {
+        } else if subject.move_flags.intersects(mf::SWIMMING) {
             Self::Swim
-        } else if subject.move_flags & mf::FALLING != 0 {
+        } else if subject.move_flags.intersects(mf::FALLING) {
             Self::Fall
         } else if subject.track {
             Self::Track
         } else if subject.fear {
             Self::Fear
-        } else if subject.move_flags & (mf::FORWARD | mf::BACKWARD) != 0 {
+        } else if subject.move_flags.intersects(mf::FORWARD | mf::BACKWARD) {
             Self::Move
-        } else if subject.move_flags & (mf::STRAFE_LEFT | mf::STRAFE_RIGHT) != 0 {
+        } else if subject
+            .move_flags
+            .intersects(mf::STRAFE_LEFT | mf::STRAFE_RIGHT)
+        {
             Self::Strafe
-        } else if subject.move_flags & (mf::TURN_LEFT | mf::TURN_RIGHT) != 0 {
+        } else if subject.move_flags.intersects(mf::LEFT | mf::RIGHT) {
             Self::Turn
         } else {
             Self::Idle
@@ -535,8 +540,8 @@ impl HeadBob {
         zoom <= BOB_FIRST_PERSON_DISTANCE
             && !subject.scoped
             && cfg.bobbing
-            && subject.move_flags & mf::SWIMMING == 0
-            && subject.move_flags & mf::FALLING == 0
+            && !subject.move_flags.intersects(mf::SWIMMING)
+            && !subject.move_flags.intersects(mf::FALLING)
             && !subject.mounted
             && !subject.taxi
             && self.armed
@@ -565,7 +570,11 @@ mod tests {
 
     fn moving(translating: bool) -> SubjectState {
         SubjectState {
-            move_flags: if translating { mf::FORWARD } else { 0 },
+            move_flags: if translating {
+                mf::FORWARD
+            } else {
+                MoveFlags::empty()
+            },
             ..SubjectState::default()
         }
     }
@@ -800,7 +809,7 @@ mod tests {
         assert_eq!(with(|_| {}), TiltState::Idle);
         assert_eq!(with(|s| s.move_flags = mf::FORWARD), TiltState::Move);
         assert_eq!(with(|s| s.move_flags = mf::STRAFE_LEFT), TiltState::Strafe);
-        assert_eq!(with(|s| s.move_flags = mf::TURN_RIGHT), TiltState::Turn);
+        assert_eq!(with(|s| s.move_flags = mf::RIGHT), TiltState::Turn);
         assert_eq!(with(|s| s.move_flags = mf::FALLING), TiltState::Fall);
         assert_eq!(with(|s| s.move_flags = mf::SWIMMING), TiltState::Swim);
         assert_eq!(with(|s| s.track = true), TiltState::Track);

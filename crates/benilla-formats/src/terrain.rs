@@ -79,6 +79,40 @@ pub struct ChunkMesh {
     /// The chunk's liquid surfaces, its MCLQ blocks then its MH2O instances (`0x7c5690`); a river
     /// mouth has a stream and a sea.
     pub liquids: Vec<crate::liquid::LiquidMesh>,
+    /// The chunk's liquids as the movement query links them (`0x7c5690`): every MCLQ block in
+    /// slot order, then every MH2O instance in layer order, none dropped.
+    pub liquid_grids: Vec<ChunkLiquidGrid>,
+    /// MCVT as stored: 145 heights over [`Self::base_z`], which the movement query reads raw
+    /// (`chunk+0x11c`).
+    pub mcvt: Vec<f32>,
+    /// The MCNK header's position z (`+0x70`), the heights' base.
+    pub base_z: f32,
+    /// The MCNK header's flags word (`+0x00`).
+    pub flags: u32,
+    /// The MDDF unique ids MCRF names for this chunk, in MCRF order.
+    pub doodad_refs: Vec<u32>,
+    /// The MODF unique ids MCRF names for this chunk, in MCRF order.
+    pub wmo_refs: Vec<u32>,
+}
+
+/// One chunk liquid as the movement query reads it (`0x7c5690`): an MCLQ block or an MH2O
+/// instance, its LiquidType and its heights as the vertex data reads them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkLiquidGrid {
+    /// The LiquidType id: [`crate::mclq_liquid_type`] for MCLQ, the instance's for MH2O.
+    pub kind: u32,
+    /// An MCLQ block's tile bytes, eight a row; `None` for an MH2O instance.
+    pub cells: Option<[u8; 64]>,
+    /// An MH2O instance's first tile column and row and its width and height in tiles.
+    pub x_offset: u8,
+    pub y_offset: u8,
+    pub width: u8,
+    pub height: u8,
+    /// An MH2O instance's exists bits, row-major over `width`×`height`.
+    pub exists: Vec<bool>,
+    /// Each vertex's stored height where the vertex format has one, else 0 (`0x8a3200`,
+    /// `0x8a3130`): 81 for MCLQ, `(width + 1)·(height + 1)` for MH2O.
+    pub heights: Vec<f32>,
 }
 
 impl ChunkMesh {
@@ -259,6 +293,12 @@ pub struct Doodad {
     pub scale: f32,
     /// MDDF uniqueId, shared by every tile a doodad straddles; the reference dedups by it.
     pub unique_id: u32,
+    /// MDDF flags.
+    pub flags: u16,
+    /// MDDF scale as stored, ×1024: the movement query builds its own matrix from it (`0x7becd0`).
+    pub raw_scale: u16,
+    /// MDDF position as stored, before the conversion above.
+    pub raw_position: [f32; 3],
 }
 
 /// A placed WMO (building): which model, and where, in raw WoW world coords.
@@ -276,6 +316,10 @@ pub struct WmoInstance {
     pub doodad_set: u16,
     /// MODF name-set index, the placement's `WMOAreaTable.NameSetID`.
     pub name_set: u16,
+    /// MODF flags.
+    pub flags: u16,
+    /// MODF position as stored, before the conversion above.
+    pub raw_position: [f32; 3],
 }
 
 /// One ADT tile: its chunk meshes, placed doodads and buildings.
@@ -284,6 +328,9 @@ pub struct TileMesh {
     pub chunks: Vec<ChunkMesh>,
     pub doodads: Vec<Doodad>,
     pub wmos: Vec<WmoInstance>,
+    /// MFBO: nine ceiling heights, then nine floor heights, which the movement query's flight
+    /// bounds read (`tile+0xb0`); `None` without the chunk.
+    pub flight_bounds: Option<[[i16; 9]; 2]>,
 }
 
 impl TileMesh {
@@ -503,6 +550,46 @@ pub fn adt_to_tile_mesh(
             .iter()
             .filter_map(|i| crate::liquid::build_mh2o_mesh(i, h.position, types));
         let liquids: Vec<_> = mclq.chain(mh2o).collect();
+        let liquid_grids = mcnk
+            .liquids
+            .iter()
+            .map(|b| {
+                let kind = crate::liquid::mclq_liquid_type(b.slot, map_id);
+                // `0x8a3200`: a height only under a LiquidMaterial vertex format with one.
+                let has = types
+                    .get(kind)
+                    .and_then(|r| r.vertex_format)
+                    .is_some_and(|f| f.has_height());
+                ChunkLiquidGrid {
+                    kind,
+                    cells: Some(b.tile_flags),
+                    x_offset: 0,
+                    y_offset: 0,
+                    width: 8,
+                    height: 8,
+                    exists: Vec::new(),
+                    heights: b
+                        .vertices
+                        .iter()
+                        .map(|v| if has { v.height } else { 0.0 })
+                        .collect(),
+                }
+            })
+            .chain(
+                root.mh2o_instances(h.index_x, h.index_y)
+                    .iter()
+                    .map(|i| ChunkLiquidGrid {
+                        kind: u32::from(i.liquid_type),
+                        cells: None,
+                        x_offset: i.x_offset,
+                        y_offset: i.y_offset,
+                        width: i.width,
+                        height: i.height,
+                        exists: i.exists.clone(),
+                        heights: (0..i.vertex_count()).map(|k| i.height_at(k)).collect(),
+                    }),
+            )
+            .collect();
 
         chunks.push(ChunkMesh {
             positions,
@@ -524,6 +611,24 @@ pub fn adt_to_tile_mesh(
             area_id: h.area_id,
             impassable: h.impassable(),
             liquids,
+            liquid_grids,
+            mcvt: mcvt.heights[..145].to_vec(),
+            base_z: wz,
+            flags: h.flags,
+            doodad_refs: mcnk
+                .refs
+                .iter()
+                .take(h.doodad_refs as usize)
+                .filter_map(|&i| root.doodad_placements.get(i as usize))
+                .map(|d| d.unique_id)
+                .collect(),
+            wmo_refs: mcnk
+                .refs
+                .iter()
+                .skip(h.doodad_refs as usize)
+                .filter_map(|&i| root.wmo_placements.get(i as usize))
+                .map(|w| w.unique_id)
+                .collect(),
         });
     }
 
@@ -548,6 +653,9 @@ pub fn adt_to_tile_mesh(
                 rotation: d.rotation,
                 scale: d.scale as f32 / 1024.0,
                 unique_id: d.unique_id,
+                flags: d.flags,
+                raw_scale: d.scale,
+                raw_position: d.position,
             })
         })
         .collect();
@@ -558,6 +666,7 @@ pub fn adt_to_tile_mesh(
         chunks,
         doodads,
         wmos,
+        flight_bounds: root.flight_bounds,
     })
 }
 
@@ -585,6 +694,8 @@ fn static_wmos(names: &[String], placements: &[benilla_adt::WmoPlacement]) -> Ve
                 unique_id: w.unique_id,
                 doodad_set: w.doodad_set,
                 name_set: w.name_set,
+                flags: w.flags,
+                raw_position: w.position,
             })
         })
         .collect()
@@ -780,6 +891,7 @@ mod tests {
             unique_id,
             position: [100.0, 50.0, 200.0],
             rotation: [0.0, 90.0, 0.0],
+            extents: [[0.0; 3]; 2],
             flags,
             doodad_set: 0,
             name_set: 0,
@@ -861,6 +973,12 @@ mod tests {
             area_id: 0,
             impassable: false,
             liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt: Vec::new(),
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
         }
     }
 

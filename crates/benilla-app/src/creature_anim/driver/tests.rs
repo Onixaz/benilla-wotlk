@@ -1,5 +1,6 @@
 //! Headless tests of [`super::drive_animations`] on synthetic units, across frames.
 
+use crate::creature_anim::move_flags::MoveFlags;
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
@@ -1014,7 +1015,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
     );
 }
 
-/// The cast pin tests `[9e8] & 0x20000f`, never the turn bits.
+/// The cast pin's split test is `0x2e0000f` (`0x723fe0`), never the turn bits.
 #[test]
 fn turning_in_place_never_unpins_the_stationary_cast_hold() {
     let mut app = app();
@@ -1051,9 +1052,9 @@ fn turning_in_place_never_unpins_the_stationary_cast_hold() {
 
     for frame in 0..6u32 {
         let flags = if frame % 2 == 0 {
-            move_flags::TURN_LEFT
+            move_flags::LEFT
         } else {
-            0
+            MoveFlags::empty()
         };
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
@@ -1150,13 +1151,16 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
 
     // Landing on a bank instead.
     app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: 0,
+        flags: MoveFlags::empty(),
         ..Default::default()
     });
     app.update();
     assert_eq!(
         drv(&app),
-        super::super::select::Mode::Land { id: 39, flags: 0 },
+        super::super::select::Mode::Land {
+            id: 39,
+            flags: MoveFlags::empty()
+        },
         "a stopped ground landing picks JumpEnd"
     );
     let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
@@ -1588,12 +1592,15 @@ fn landing_mid_cast_plays_the_land_pick() {
     let mode = app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
     assert_eq!(
         mode,
-        super::super::select::Mode::Land { id: 39, flags: 0 },
+        super::super::select::Mode::Land {
+            id: 39,
+            flags: MoveFlags::empty()
+        },
         "the land pick cuts the held cast at touchdown"
     );
 }
 
-/// Fall(40) plays once, on the substep FALLINGFAR latches, and a cast armed in the fall splits: the
+/// Fall(40) plays once, on the substep FALLING_FAR latches, and a cast armed in the fall splits: the
 /// key bone plays it and bone 0 keeps the loop until the landing pick.
 #[test]
 fn a_cast_over_the_fall_loop_takes_the_key_bone() {
@@ -1655,7 +1662,10 @@ fn a_cast_over_the_fall_loop_takes_the_key_bone() {
     app.update();
     assert_eq!(
         mode(&app),
-        super::super::select::Mode::Land { id: 39, flags: 0 },
+        super::super::select::Mode::Land {
+            id: 39,
+            flags: MoveFlags::empty()
+        },
         "the landing pick ends the fall"
     );
 }
@@ -1939,6 +1949,9 @@ fn masked_cast_unit(app: &mut App) -> (Entity, Vec<AnimationNodeIndex>) {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
     use bevy::animation::AnimationClip;
 
+    // DeathStart, which this model lacks, plays as Death.
+    app.insert_resource(death_catalog());
+
     let mut handle = |secs: f32| {
         let mut c = AnimationClip::default();
         c.set_duration(secs);
@@ -2051,7 +2064,7 @@ fn death_unsets_the_torso_overlay_and_its_fade() {
         advance(&mut app, 20);
         let e = app.world().entity(unit);
         let drv = e.get::<AnimDriver>().unwrap();
-        assert_eq!(drv.gait, Some(1), "fading {fading}: Death is armed");
+        assert_eq!(drv.gait, Some(466), "fading {fading}: DeathStart is armed");
         assert!(drv.overlay.is_none(), "fading {fading}: no torso primary");
         assert!(
             drv.overlay_fade.is_none(),
@@ -5709,13 +5722,21 @@ fn death_catalog() -> AnimData {
         behavior,
         tier,
     };
+    let falls_to = |fallback: u16, behavior: u16, tier: u8| AnimEntry {
+        fallback,
+        ..row(behavior, tier)
+    };
+    // DeathStart and Drown fall back to Death; FlyDeathStart to DeathStart.
     AnimData(AnimDataCatalog::from_rows([
         (0, row(0, 0)),
         (1, row(1, 0)),
         (6, row(6, 0)),
         (40, row(40, 0)),
+        (131, falls_to(1, 131, 0)),
         (132, row(132, 0)),
         (230, row(1, 1)),
+        (466, falls_to(1, 466, 0)),
+        (469, falls_to(466, 466, 1)),
     ]))
 }
 
@@ -5737,6 +5758,7 @@ fn spawn_mortal(
         (40, 4.0, true),
         (132, 4.0, true),
         (230, 1.0, false),
+        (131, 1.0, false),
         (14, 4.0, true),
         (193, 4.0, true),
     ];
@@ -5812,6 +5834,42 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::StateKitAnims {
             play: super::super::AnimPlayFlags(play),
         },
     )])
+}
+
+/// The death play reads the movement (`0x73af80`): a swimmer plays Drown, any other unit
+/// DeathStart, which a model without it plays as Death.
+#[test]
+fn a_unit_that_dies_swimming_plays_drown() {
+    for swimming in [false, true] {
+        let mut app = app();
+        let (unit, nodes) = spawn_mortal(&mut app, false, 0);
+        app.update();
+        if swimming {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::CreatureSwimming);
+        }
+        kill(&mut app, unit);
+        app.update();
+        let want = nodes[if swimming { &131 } else { &1 }];
+        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+        assert!(player.is_playing_animation(want), "swimming {swimming}");
+    }
+}
+
+/// A spline flyer bound under liquid plays Drown on its death too (`0x73afc3`).
+#[test]
+fn a_flyer_bound_under_liquid_plays_drown() {
+    let mut app = app();
+    let (unit, nodes) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::creature_anim::SplineDrowns);
+    kill(&mut app, unit);
+    app.update();
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&131]));
 }
 
 /// A live state kit's anim replaces the base pick (`0x71e400`): Svala under her transform's
@@ -6026,7 +6084,11 @@ fn a_swap_mid_fall_keeps_the_torso_anim() {
                 torso: Some(6),
             },
             MovementState {
-                flags: if falling { move_flags::FALLING } else { 0 },
+                flags: if falling {
+                    move_flags::FALLING
+                } else {
+                    MoveFlags::empty()
+                },
                 vertical_speed: -3.0,
                 ..Default::default()
             },

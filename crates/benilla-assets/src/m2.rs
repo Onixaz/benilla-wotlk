@@ -34,6 +34,9 @@ pub struct M2Model {
     pub bounds: Option<M2Bounds>,
     /// The collision hull in WoW model space; `None` means the model does not collide.
     pub collision: Option<CollisionMesh>,
+    /// The collision the map's facet query reads (`0x82ec30`), kept even for a model with no hull:
+    /// its box still bounds a placed doodad.
+    pub hull: Arc<benilla_movement::doodad::Model>,
     /// Particle emitters, positions in WoW model space.
     pub emitters: Vec<ModelEmitter>,
     /// Ribbon emitters (trails), the reference's `CRibbonEmitter`.
@@ -278,6 +281,7 @@ impl AssetLoader for M2ModelLoader {
         });
         // An empty hull is no hull: the model does not collide.
         let collision = Some(parse_m2_collision_hull(&m2)).filter(|c| !c.is_empty());
+        let hull = Arc::new(crate::movement::m2_hull(&m2));
 
         let mut submeshes = Vec::with_capacity(subs.len());
         for sub in subs {
@@ -679,6 +683,7 @@ impl AssetLoader for M2ModelLoader {
             submeshes,
             bounds,
             collision,
+            hull,
             emitters,
             ribbons,
             lights,

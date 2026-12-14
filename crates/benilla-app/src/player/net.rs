@@ -7,7 +7,6 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::{Player, ServerStandState};
-use crate::creature_anim::move_flags;
 use crate::entities::CollisionHeight;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, SelfGuid, SelfPlayer};
 
@@ -51,16 +50,14 @@ fn on_time_sync_req(
         .send(ClientCommand::TimeSyncResp { counter, client_ms });
 }
 
-/// `SMSG_MOVE_SET_COLLISION_HGT` on our mover (`0x7307a0`, then `0x6ee760`, `0x6e9600` at the
-/// event): the body's collision height becomes the server's until the model sets it again, and the
-/// ack carries our pose and the height. The depth lines read it through
+/// `SMSG_MOVE_SET_COLLISION_HGT` (`0x730be9`): queued on its unit as a move event (`0x6ee760`), which
+/// the drain sets (`0x6e9600`) and acks with the full status in wire order with the other owed acks
+/// ([`super::movement_net::HeightGrant`]). The depth lines read it through
 /// [`Player::collision_height`].
 fn on_set_collision_height(
     In(ev): In<SessionEvent>,
-    self_guid: Res<SelfGuid>,
-    player: Option<Res<Player>>,
-    mut body: Query<&mut CollisionHeight, With<SelfPlayer>>,
-    commands: Res<NetCommands>,
+    player: Option<ResMut<Player>>,
+    mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
 ) {
     let SessionEvent::MoveSetCollisionHeight {
         guid,
@@ -70,21 +67,15 @@ fn on_set_collision_height(
     else {
         return;
     };
-    // A build with no mover has no body to resize.
-    let Some(player) = player.filter(|_| self_guid.0 == Some(guid)) else {
+    // A build with no mover drains nothing.
+    let Some(mut player) = player else {
         return;
     };
-    if let Ok(mut h) = body.single_mut() {
-        h.0 = height;
-    }
-    let flying = if player.flying { move_flags::FLYING } else { 0 };
-    let _ = commands.0.send(ClientCommand::CollisionHeightAck {
+    player.held_heights.push(super::movement_net::HeightGrant {
         guid,
         counter,
         height,
-        flags: player.modes.wire_flags() | flying,
-        pos: benilla_assets::coords::bevy_to_wow(player.pos),
-        orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
+        arrival: arrivals.next(),
     });
 }
 

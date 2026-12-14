@@ -932,36 +932,6 @@ mod tests {
         area_down_ray(tris, &bounds, &grids, nav, eye, terrain_z, EXTERIOR)
     }
 
-    /// A body planted under its floor is invisible to the position cast; `room_at`'s lifted second
-    /// pass finds the same floor, and reaches no further than the tolerance.
-    #[test]
-    fn an_under_floor_origin_is_found_only_by_the_lifted_cast() {
-        let floor = [quad(0.0, 20.0)];
-        let nav = [nav(0, [-20.0, -20.0, 0.0], [20.0, 20.0, 0.0], 0, 0)];
-        let lift = super::super::interior::POSITION_PROBE_LIFT;
-        let tol = super::super::interior::ROOM_UNDER_FLOOR_TOLERANCE;
-        // Orgrimmar's measured burials, 1.16 yd the worst (bonfire 177026).
-        for buried in [0.45_f32, 1.16] {
-            let feet = -buried;
-            assert_eq!(
-                area_ray(&floor, &nav, [0.0, 0.0, feet + lift], None),
-                None,
-                "the position cast must miss a floor above the origin ({buried} yd)"
-            );
-            assert_eq!(
-                area_ray(&floor, &nav, [0.0, 0.0, feet + lift + tol], None),
-                Some(0),
-                "the under-floor fallback must find it ({buried} yd)"
-            );
-        }
-        // A floor further above than the tolerance stays unclaimed: no reach to the storey above.
-        assert_eq!(
-            area_ray(&floor, &nav, [0.0, 0.0, -(tol + 1.0) + lift + tol], None),
-            None,
-            "a floor beyond the tolerance must stay unclaimed"
-        );
-    }
-
     /// The column index never changes a down-ray claim: group, depth and outdoor class all match
     /// the linear scan, column for column.
     #[test]

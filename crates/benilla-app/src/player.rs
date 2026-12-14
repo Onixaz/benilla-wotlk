@@ -23,7 +23,6 @@ use benilla_assets::AssetSet;
 use benilla_world::schedule::WorldStage;
 
 mod approach;
-mod arc;
 mod net;
 // Writes the frame onto the body we drive: pose, `MovementState`, the counter-twist gap.
 mod body_pose;
@@ -38,9 +37,10 @@ mod camera_saved;
 mod camera_water;
 // The five named camera views, inside `player/` to write the rig's `pub(super)` fields.
 pub(crate) mod camera_view;
+mod driven;
 mod drunk;
 mod embody;
-mod flags;
+mod facet_probe;
 mod flight;
 mod follow;
 
@@ -49,6 +49,7 @@ mod input;
 // `pub(crate)` for its `LandHere` message, which the debug panel writes.
 pub(crate) mod land;
 mod move_trace;
+pub(crate) use move_trace::{path_json, status_json, unit_applies_on, unit_apply};
 mod movement_net;
 mod posture;
 // `pub(crate)`: a remote mover's dead-reckon (`crate::net::motion::remote`) steps through the same
@@ -60,7 +61,6 @@ mod ride;
 mod server_ride;
 mod setup;
 mod state;
-pub(crate) mod step_probe;
 mod swim;
 mod vertical;
 pub(crate) mod view_subject;
@@ -86,6 +86,7 @@ pub(crate) use camera::{
 use camera::{model_pivot_height, run_look_session, CollisionArm, FlyCam, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
+pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
 pub(crate) use posture::{change_stand_state, sit_or_stand};
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
@@ -97,16 +98,12 @@ pub(crate) use approach::{
     RANGE_STOP_FRACTION,
 };
 use state::{
-    MoveSpeed, PlayerRide, AIR_NUDGE_SPEED, FALL_FAR_DROP, FALL_FAR_TIME, FOOT_CONE_HEIGHT,
-    GROUND_COS, GROUND_PROBE, JUMP_SPEED, LAND_PROBE, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO,
-    SKIN_WIDTH, STATIONARY_CHASE_GAP_SECS, STATIONARY_CHASE_RATE, STEP_SLOPE_RATIO,
-    STEP_SNAP_SLACK, STEP_UP_ADVANCE_PER_YARD, TURN_RATE, TURN_RATE_MOVING, WALK_RATIO,
-    WATER_WALK_PITCH_FLOOR, WEDGE_MIN_FALL, WEDGE_STALL_RATIO, WEDGE_STILL_FRAMES,
+    MoveSpeed, PlayerRide, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO, STATIONARY_CHASE_GAP_SECS,
+    STATIONARY_CHASE_RATE, TURN_RATE, WALK_RATIO,
 };
 pub(crate) use state::{
-    Player, PlayerCapsule, CAPSULE_HEIGHT, CAPSULE_RADIUS, CREATURE_STEP_UP_HEIGHT,
-    DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY, GRAVITY, HOVER_CLIMB_RATE, HOVER_HEIGHT,
-    SETTLE_TIMEOUT, STEP_UP_HEIGHT, TERMINAL_VELOCITY,
+    Player, CAPSULE_HEIGHT, CAPSULE_RADIUS, DEFAULT_COLLISION_HEIGHT, FEATHER_TERMINAL_VELOCITY,
+    GRAVITY, SETTLE_TIMEOUT, TERMINAL_VELOCITY,
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
@@ -209,6 +206,7 @@ pub(super) type TransportQuery<'w, 's> = Query<
         &'static crate::net::Guid,
         Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
+        Entity,
     ),
     (
         With<crate::transport::Transport>,
@@ -227,7 +225,8 @@ pub(crate) struct PlayerControlSet;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraSeatSet;
 
-/// The post-snap hold's release, after the stream that lands the ground under it.
+/// The settle hold's one release, after the stream that lands the ground under it: the world
+/// entry's, a teleport's and a cinematic's hold all end here, with the teleport's deferred fall.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PostSnapRelease;
 
@@ -240,7 +239,7 @@ impl Plugin for PlayerPlugin {
         follow::plugin(app);
         approach::plugin(app);
         camera_view::plugin(app);
-        // The stream focus is published ahead of the stream stage, and the post-snap hold
+        // The stream focus is published ahead of the stream stage, and the settle hold
         // released after it, in the world's update at the camera, whose area of interest is the
         // stream (`0x780860` at `0x783209`); the movement idle's snap ran before the paint.
         app.add_systems(
@@ -261,6 +260,15 @@ impl Plugin for PlayerPlugin {
                 .in_set(crate::game_loop::StreamStep::Interest)
                 .after(benilla_world::schedule::WorldStage::Stream),
         );
+        // `WOW_FACET_PROBE`: the map's facet query asked about our feet, after our move.
+        if let Some(probe) = facet_probe::from_env() {
+            app.insert_resource(probe).add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                facet_probe::probe_facets
+                    .after(control)
+                    .in_set(crate::char_select::InWorldGated),
+            );
+        }
         app.add_observer(camera::on_cvar);
         app.add_observer(camera_dynamics::on_cvar);
         app.init_resource::<camera::LookConfig>();

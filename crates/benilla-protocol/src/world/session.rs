@@ -1,3 +1,4 @@
+use crate::messages::move_flags as mf;
 use std::net::{TcpStream, ToSocketAddrs};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -10,7 +11,7 @@ use crate::warden::{SharedWarden, WardenLink};
 use crate::SessionEvent;
 
 use super::cipher::Crypto;
-use super::movement::{client_uptime_ms, movement_info, MOVEMENT_FLAG_FORWARD};
+use super::movement::{client_uptime_ms, movement_info};
 use super::reader::WorldReader;
 use super::writer::WorldWriter;
 use super::{recv_raw, send_packet};
@@ -583,10 +584,7 @@ impl WorldSession {
     pub fn start_forward(&mut self, pos: [f32; 3], orientation: f32) -> Result<()> {
         self.send(
             opcode::MSG_MOVE_START_FORWARD,
-            &messages::movement(
-                self.mover,
-                &movement_info(pos, orientation, MOVEMENT_FLAG_FORWARD),
-            ),
+            &messages::movement(self.mover, &movement_info(pos, orientation, mf::FORWARD)),
         )
     }
 
@@ -594,10 +592,7 @@ impl WorldSession {
     pub fn heartbeat(&mut self, pos: [f32; 3], orientation: f32) -> Result<()> {
         self.send(
             opcode::MSG_MOVE_HEARTBEAT,
-            &messages::movement(
-                self.mover,
-                &movement_info(pos, orientation, MOVEMENT_FLAG_FORWARD),
-            ),
+            &messages::movement(self.mover, &movement_info(pos, orientation, mf::FORWARD)),
         )
     }
 
@@ -605,7 +600,7 @@ impl WorldSession {
     pub fn stop(&mut self, pos: [f32; 3], orientation: f32) -> Result<()> {
         self.send(
             opcode::MSG_MOVE_STOP,
-            &messages::movement(self.mover, &movement_info(pos, orientation, 0)),
+            &messages::movement(self.mover, &movement_info(pos, orientation, mf::NONE)),
         )
     }
 
@@ -621,7 +616,12 @@ impl WorldSession {
     ) -> Result<()> {
         self.send(
             kind.ack_opcode(),
-            &messages::force_speed_ack(guid, counter, &movement_info(pos, orientation, 0), speed),
+            &messages::force_speed_ack(
+                guid,
+                counter,
+                &movement_info(pos, orientation, mf::NONE),
+                speed,
+            ),
         )
     }
 
@@ -634,7 +634,11 @@ impl WorldSession {
     ) -> Result<()> {
         self.send(
             opcode::CMSG_MOVE_SPLINE_DONE,
-            &messages::move_spline_done(self.mover, &movement_info(pos, orientation, 0), spline_id),
+            &messages::move_spline_done(
+                self.mover,
+                &movement_info(pos, orientation, mf::NONE),
+                spline_id,
+            ),
         )
     }
 
@@ -992,7 +996,7 @@ impl WorldSession {
         counter: u32,
         mode: MoveMode,
         apply: bool,
-        flags: u32,
+        flags: crate::messages::MoveFlags,
         pose: ([f32; 3], f32),
     ) -> Result<()> {
         let info = movement_info(pose.0, pose.1, flags);

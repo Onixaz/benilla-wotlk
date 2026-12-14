@@ -50,20 +50,81 @@ fn on_dismount(
     let Ok(mut store) = stores.get_mut(entity) else {
         return;
     };
-    if riders.iter().any(|p| p.vehicle == guid) {
-        let mount = store.0.unit_mount_copy();
-        store.0.hold_mount(mount);
-        return;
-    }
-    let mount = store.0.unit_mount_display_id();
-    if store.bypass_change_detection().0.drop_mount() {
-        store.set_changed();
+    let carries = riders.iter().any(|p| p.vehicle == guid);
+    if let Some(mount) = drop_or_hold(&mut store, carries) {
         debug!("net: dismount {guid:#x} ahead of its field (mount {mount})");
         dropped.write(MountDropped {
             entity,
             display: mount,
         });
     }
+}
+
+/// The dismount body `SMSG_DISMOUNT` (`0x741a76`-`0x741ae9`) and the local dismount
+/// (`0x741357`-`0x7413bd`) share: a mount carrying passengers is held, else the copy drops; the
+/// dropped display, if one dropped.
+fn drop_or_hold(store: &mut Mut<ObjectStore>, carries: bool) -> Option<u32> {
+    if carries {
+        let mount = store.0.unit_mount_copy();
+        store.0.hold_mount(mount);
+        return None;
+    }
+    let mount = store.0.unit_mount_display_id();
+    if !store.bypass_change_detection().0.drop_mount() {
+        return None;
+    }
+    store.set_changed();
+    Some(mount)
+}
+
+/// The local dismount (`0x7412e0`): for our player off a taxi (`0x741314`), `CMSG_CANCEL_MOUNT_AURA`
+/// (`0x74134f`), then the copy dropped or held in the same call.
+pub(crate) fn local_dismount(world: &mut World) {
+    let mut me = world.query_filtered::<(Entity, &ObjectStore), With<crate::net::SelfPlayer>>();
+    let Ok((entity, store)) = me.single(world) else {
+        return;
+    };
+    if store.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0 {
+        return;
+    }
+    if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+        debug!("dismounts (CMSG_CANCEL_MOUNT_AURA)");
+        let _ = net.0.send(crate::net::ClientCommand::CancelMountAura);
+    }
+    drop_own_mount(world, entity);
+}
+
+/// The local dismount's tail past its send (`0x741357`): our copy dropped or held, as
+/// `SMSG_DISMOUNT` does.
+fn drop_own_mount(world: &mut World, entity: Entity) {
+    let guid = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    let carries = guid.is_some_and(|guid| {
+        world
+            .query::<&crate::vehicle::Passenger>()
+            .iter(world)
+            .any(|p| p.vehicle == guid)
+    });
+    let Some(mut store) = world.get_mut::<ObjectStore>(entity) else {
+        return;
+    };
+    if let Some(display) = drop_or_hold(&mut store, carries) {
+        if let Some(mut dropped) = world.get_resource_mut::<Messages<MountDropped>>() {
+            dropped.write(MountDropped { entity, display });
+        }
+    }
+}
+
+/// The local dismount's tail as a deferred step, for a sender holding no `World`; it runs with the
+/// sender's commands, ahead of the frame's next reader.
+pub(crate) fn queue_drop_own_mount(ecs: &mut Commands) {
+    ecs.queue(|world: &mut World| {
+        let mut me = world.query_filtered::<Entity, With<crate::net::SelfPlayer>>();
+        if let Ok(entity) = me.single(world) {
+            drop_own_mount(world, entity);
+        }
+    });
 }
 
 /// The mount child, the client's `unit+0xdc` second model.

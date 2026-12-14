@@ -16,6 +16,12 @@ use super::select::{FLY_TO_GROUND, TO_FLY, TO_GROUND};
 use super::sheath::AnimData;
 use super::{AnimPlayFlags, EmoteAnim, PlaySeq};
 
+/// A spline flyer or hoverer whose path ends under liquid deeper than half its stand height: its
+/// death play is Drown (`0x73afba`-`0x73b035`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub(crate) struct SplineDrowns;
+
 /// The tier a monster move set, over the descriptor's byte 3 while that byte holds `field`.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SplineTier {
@@ -76,6 +82,13 @@ pub(crate) fn landing_start(
     }
 }
 
+/// The model's FlyToGround clip in ms, 0 where it has none.
+pub(crate) fn fly_to_ground_ms(anims: Option<&ModelAnimations>) -> u32 {
+    anims
+        .and_then(|a| a.find(FLY_TO_GROUND))
+        .map_or(0, |c| (c.duration * 1000.0) as u32)
+}
+
 /// The one-shot a tier change plays, before any resolve (`0x73af00`).
 pub(crate) fn transition(cur: u8, tier: u8) -> Option<u16> {
     match (cur, tier) {
@@ -121,9 +134,7 @@ pub(super) fn apply_spline_tiers(
         let field = store.map_or(0, |st| st.0.unit_anim_tier());
         let cur = SplineTier::effective(held, field);
         if !p.timed {
-            let clip_ms = anims
-                .and_then(|a| a.find(FLY_TO_GROUND))
-                .map_or(0, |c| (c.duration * 1000.0) as u32);
+            let clip_ms = fly_to_ground_ms(anims);
             p.start_ms = landing_start(cur, p.tier, p.start_ms, p.duration_ms, clip_ms);
             p.timed = true;
         }
