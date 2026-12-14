@@ -177,6 +177,7 @@ pub(super) fn refresh_live_display(
         if last_box == Some(&inputs) {
             continue;
         }
+        // Mounted, 12340 compounds the radius (`0x6d7882`); ours is fresh (DEVIATIONS.md).
         commands
             .entity(entity)
             .insert(super::collision_height::collision_radius_for(

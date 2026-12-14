@@ -492,6 +492,19 @@ means and records the difference here.
 - **benilla:** ends that turn at the stop as well (`LiftStops::settle`), so the car rests on the
   near leg and the next change runs the far leg from the stop.
 
+### Mounted collision box: the radius compounds
+
+- **12340:** The mounted box (`0x6d7720`) passes the setter (`0x6e9570`) a width of twice the
+  current radius (`0x6d7882`–`0x6d7888`), not the display's `CollisionWidth` as the unmounted box
+  does (`0x6d78c0`, `0x6d7a53`). The setter multiplies that width by the scale, so each call
+  multiplies the radius by it again. It runs at the mount's model load (`0x73d8be`) and at every
+  scale update while mounted (`0x72a5f1`). Seen in 12340 on a Human on the Brown Horse aura
+  (458): radius 0.30555 at scale 1; 0.458325 at 1.5 (right); 0.91665 at 2, against 0.6111;
+  still 0.91665 back at 1; and 0.687488 when mounting at 1.5, the scale applied twice. Only a
+  dismount resets it.
+- **benilla:** derives the radius afresh from the display's `CollisionWidth` and the scale at every
+  box call, mounted or not, so the radius follows the scale both ways.
+
 ### `SelectAvailableQuest` and `SelectActiveQuest`: the row past the last
 
 - **12340:** Both verbs take the 1-based row less one and refuse it only when it is above the
