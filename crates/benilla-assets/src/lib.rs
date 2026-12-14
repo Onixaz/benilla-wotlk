@@ -174,16 +174,15 @@ pub fn wmo_url(raw: &str) -> String {
     format!("mpq://{}", raw.to_ascii_lowercase().replace('\\', "/"))
 }
 
-/// A creature skin variation's `mpq://` URL, `<model-dir>/<name>.blp`: the `Monster1/2/3` skins
-/// live beside the model.
-pub fn skin_url(model_dir: &str, name: &str) -> String {
-    let dir = model_dir.replace('\\', "/").to_ascii_lowercase();
-    let name = name.to_ascii_lowercase();
-    if dir.is_empty() {
-        format!("mpq://{name}.blp")
+/// A creature skin variation's `mpq://` URL, `<model-dir>/<name>.blp`, with its texture record's
+/// wrap mode keyed into the path (`0x81f538`–`0x81f549`) as [`texture_url`] does.
+pub fn skin_url(model_dir: &str, name: &str, wrap: (bool, bool)) -> String {
+    let internal = if model_dir.is_empty() {
+        format!("{name}.blp")
     } else {
-        format!("mpq://{dir}/{name}.blp")
-    }
+        format!("{model_dir}/{name}.blp")
+    };
+    texture_url(&internal, wrap)
 }
 
 /// The address mode encoded in an asset path by [`texture_url`]; repeat/repeat when unmarked.
@@ -295,6 +294,19 @@ mod tests {
         assert_eq!(strip_sampler_marker("world/foo.blp"), None);
         assert_eq!(strip_sampler_marker("world/foo@bar.blp"), None);
         assert_eq!(sampler_mode_of("world/foo@bar.blp"), (true, true));
+        // Creature skin URLs carry the same sampler-mode markers (`0x81f538`–`0x81f549`).
+        assert_eq!(
+            skin_url("Creature\\Kobold", "KoboldSkin", (true, true)),
+            "mpq://creature/kobold/koboldskin.blp"
+        );
+        assert_eq!(
+            skin_url("Creature\\Kobold", "KoboldSkin", (false, false)),
+            "mpq://creature/kobold/koboldskin@cc.blp"
+        );
+        assert_eq!(
+            skin_url("", "KoboldSkin", (true, false)),
+            "mpq://koboldskin@rc.blp"
+        );
     }
 
     #[test]

@@ -46,6 +46,11 @@ const SHIP_SEQUENCES: [u16; 3] = [
     benilla_formats::SHIP_STOP,
 ];
 
+/// Marks a WMO GameObject's M2 doodad prop root/part so the GameObject highlight pass
+/// (`crate::target::highlight`) lights only the WMO groups, never its M2 doodads (`0x7964a0`).
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct WmoDoodadProp;
+
 /// Marks an entity the prop resolver has visited, units and M2 GameObjects included, so it is
 /// never scanned again. Sparse, as it lands frames after the entity's other parts.
 #[derive(Component)]
@@ -325,7 +330,9 @@ pub(super) fn spawn_wmo_gameobject_props(
             // A boneless prop's glow card, a world root, follows an anchor child at the prop's
             // placement, spawned only for a model with billboard batches.
             let card_owner = m.submeshes.iter().any(|s| s.billboard.is_some()).then(|| {
-                let anchor = commands.spawn((prop.local, Visibility::default())).id();
+                let anchor = commands
+                    .spawn((prop.local, Visibility::default(), WmoDoodadProp))
+                    .id();
                 commands.entity(entity).add_child(anchor);
                 anchor
             });
@@ -434,6 +441,9 @@ pub(super) fn spawn_wmo_gameobject_props(
                 benilla_world::terrain_stream::SpawnMode::Full,
             );
             commands.entity(entity).add_children(&ents);
+            for &prop_ent in &ents {
+                commands.entity(prop_ent).insert(WmoDoodadProp);
+            }
             // A prop that authors a ship sequence (sails, rotors, a paddle wheel) follows the
             // boat's state. All seven pose away from rest in Stand, so the loader arm gave each a
             // player; the request re-arms that one.

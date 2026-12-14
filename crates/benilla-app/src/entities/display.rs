@@ -610,15 +610,16 @@ fn resolve_skin(
     object_texture: Option<&str>,
     asset_server: &AssetServer,
 ) -> Option<Handle<Image>> {
+    let wrap = (sub.geometry.wrap_x, sub.geometry.wrap_y);
     if sub.char_slot == Some(CharSkinSlot::Object) {
-        return object_texture.map(|t| asset_server.load(skin_url(dir, t)));
+        return object_texture.map(|t| asset_server.load(skin_url(dir, t, wrap)));
     }
     match (&sub.texture, sub.skin_slot) {
         (Some(t), _) => Some(t.clone()),
         (None, Some(slot)) => skins
             .get(slot as usize)
             .and_then(|o| o.as_ref())
-            .map(|name| asset_server.load(skin_url(dir, name))),
+            .map(|name| asset_server.load(skin_url(dir, name, wrap))),
         (None, None) => None,
     }
 }
@@ -636,17 +637,20 @@ fn resolve_skin2(
     if sub.texture2.is_some() {
         return None;
     }
-    let name = stage1_skin(sub.geometry.combiner.as_ref(), skins)?;
-    Some(asset_server.load(skin_url(dir, name)))
+    let (name, wrap) = stage1_skin_and_wrap(sub.geometry.combiner.as_ref(), skins)?;
+    Some(asset_server.load(skin_url(dir, name, wrap)))
 }
 
-/// The variation name a combiner's stage-1 skin slot draws, `None` without a slot or a name.
-fn stage1_skin<'a>(
+/// The variation name and texture-record wrap mode a combiner's stage-1 skin slot draws
+/// (`0x81f538`–`0x81f549`), `None` without a slot or a name.
+fn stage1_skin_and_wrap<'a>(
     combiner: Option<&benilla_formats::Combiner>,
     skins: &'a [Option<String>; 3],
-) -> Option<&'a str> {
-    let slot = combiner?.skin_slot2?;
-    skins.get(slot as usize)?.as_deref()
+) -> Option<(&'a str, (bool, bool))> {
+    let c = combiner?;
+    let slot = c.skin_slot2?;
+    let name = skins.get(slot as usize)?.as_deref()?;
+    Some((name, c.wrap2))
 }
 
 /// `Creature\Kobold\Kobold.mdx` → `Creature\Kobold`, where the skin variations live.
@@ -682,16 +686,29 @@ mod tests {
             None,
         ];
         assert_eq!(
-            stage1_skin(Some(&combiner(Some(0))), &skins),
-            Some("ValkierFemaleSkinBlack")
+            stage1_skin_and_wrap(Some(&combiner(Some(0))), &skins),
+            Some(("ValkierFemaleSkinBlack", (false, false)))
         );
         assert_eq!(
-            stage1_skin(Some(&combiner(Some(1))), &skins),
-            Some("ValkierFemaleHairBlack")
+            stage1_skin_and_wrap(Some(&combiner(Some(1))), &skins),
+            Some(("ValkierFemaleHairBlack", (false, false)))
         );
-        assert_eq!(stage1_skin(Some(&combiner(Some(2))), &skins), None);
-        assert_eq!(stage1_skin(Some(&combiner(None)), &skins), None);
-        assert_eq!(stage1_skin(None, &skins), None);
+        assert_eq!(stage1_skin_and_wrap(Some(&combiner(Some(2))), &skins), None);
+        assert_eq!(stage1_skin_and_wrap(Some(&combiner(None)), &skins), None);
+        assert_eq!(stage1_skin_and_wrap(None, &skins), None);
+        // Stage-0 and stage-1 clamped skin URLs carry `@cc`, repeat/repeat keeps the plain URL.
+        assert_eq!(
+            skin_url(
+                "Creature\\Valkier",
+                "ValkierFemaleSkinBlack",
+                (false, false)
+            ),
+            "mpq://creature/valkier/valkierfemaleskinblack@cc.blp"
+        );
+        assert_eq!(
+            skin_url("Creature\\Valkier", "ValkierFemaleSkinBlack", (true, true)),
+            "mpq://creature/valkier/valkierfemaleskinblack.blp"
+        );
     }
 
     /// Both kinds carry the same empty `parts` once built, so only the handle tells a display that
