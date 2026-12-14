@@ -157,12 +157,15 @@ impl Plugin for NetPlugin {
                     mark_spline_drowns,
                     // A finished walk's final facing becomes the pump's raw goal.
                     apply_walk_end_facing,
-                    // The units' smooth facing, which 12340 runs in the world update
-                    // (`0x739630` at `0x4fabb7`), a step the loop does not have yet (#1688).
-                    drive_display_facing,
                 )
                     .chain()
                     .in_set(WorldStage::Net),
+            )
+            // The units' display facing, in the world update after its tail (`0x739630` at
+            // `0x4fabb7`).
+            .add_systems(
+                Update,
+                drive_display_facing.in_set(crate::game_loop::WorldStep::Facing),
             )
             // The movement idle moves the units (`0x6f13e0` at `0x6f14cc`) after the transports
             // (`0x6f14ae`): other players through the frame's update, on their relayed statuses,

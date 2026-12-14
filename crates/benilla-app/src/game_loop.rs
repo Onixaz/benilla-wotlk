@@ -107,8 +107,7 @@ pub(crate) enum LayerDrain {
 /// time of day, the last weather update's intensity); its resolve runs inside the world's update
 /// ([`WorldStep::DayNight`]). 12340's other calls there have no benilla system of their own yet:
 /// the object effect managers and the pending portraits (`0x744140` at `0x4faa47`, `0x616e80` at
-/// `0x4faa4c`), and the units' smooth facing (`0x739630` at `0x4fabb7`), which rides the poll
-/// (#1688).
+/// `0x4faa4c`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum WorldStep {
     /// The passengers' walk (`0x74b130` at `0x4fa7ae`).
@@ -141,6 +140,8 @@ pub(crate) enum WorldStep {
     World,
     /// The tail's missile trajectory update (`0x6fe7e0` at `0x4fabb2`).
     Tail,
+    /// Every unit's display facing turned toward its goal (`0x739630` at `0x4fabb7`).
+    Facing,
     /// The world state UI timers (`0x5488f0` at `0x4fabbc`), the update's last call.
     StateTimers,
 }
@@ -718,9 +719,7 @@ fn map_sets(app: &mut App) {
             )
                 .in_set(GameLoop::Input),
             // The poll: the packet stream, then the session's edges and the handler stand-ins that
-            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase). The units'
-            // display facing still rides `WorldStage::Net`; 12340 turns them in the world update
-            // (`0x4fabb7`) (#1688).
+            // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase).
             (
                 WorldStage::Net,
                 crate::char_select::RealmEntrySet,
@@ -771,6 +770,7 @@ fn map_sets(app: &mut App) {
                 WorldStep::Weather,
                 WorldStep::World,
                 WorldStep::Tail,
+                WorldStep::Facing,
                 WorldStep::StateTimers,
             )
                 .chain()
