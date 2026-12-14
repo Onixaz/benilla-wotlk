@@ -64,8 +64,10 @@ pub(crate) enum GameLoop {
 /// poll (`0x401fd0`, registered last at startup, `0x4042b3`) and the startup ones after it.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NetStep {
-    /// The last paint's present callback (`0x4a8aaa` -> `0x4a8ab0`): benilla's renderer hands the
-    /// capture's outcome back after the paint, so it is taken at the next frame's head.
+    /// The last paint's callbacks, which benilla's render hands back after the paint, so they are
+    /// taken at the next frame's head: the present's (`0x4a8aaa` -> `0x4a8ab0`) with the capture's
+    /// outcome, and a model's animation completion (`[M2+0x70]`), fired in the scene's time
+    /// advance (`0x81c9c0` at `0x79ac08`).
     Present,
     /// The handlers registered at run time, the last first: the sound device change's
     /// (`0x4c66b0`, registered by the device callback at `0x4c6707`), then the glue music's update

@@ -1111,7 +1111,7 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
     };
     let idle = at("benilla_app::game_loop::run_idle");
     for system in [
-        "benilla_app::go_anim::sync_wire_go_state",
+        "benilla_app::go_anim::retire_transient_anim",
         "benilla_app::go_anim::drive_go_anim",
         "benilla_app::go_anim::drive_go_collision",
     ] {

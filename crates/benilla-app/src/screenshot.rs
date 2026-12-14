@@ -247,7 +247,11 @@ impl Plugin for ScreenshotPlugin {
         app.init_resource::<ScreenshotState>().add_systems(
             Update,
             (
-                report_captures.in_set(crate::game_loop::NetStep::Present),
+                // The paint's capture (`0x4a8aaa`) follows its render, whose scene advance fires
+                // the models' completions (`0x81c9c0` at `0x79ac08`).
+                report_captures
+                    .after(crate::go_anim::GoCompletion)
+                    .in_set(crate::game_loop::NetStep::Present),
                 ask_for_captures.in_set(crate::game_loop::LayerDrain::Present),
             ),
         );

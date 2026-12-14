@@ -125,7 +125,6 @@ impl PluginGroup for GamePlugins {
             .add(BlobShadowPlugin)
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
-            .add(crate::go_anim::plugin)
             .add(crate::go_difficulty::plugin)
             .add(crate::scene_keys::plugin)
             .add(PlayerPlugin)
@@ -215,6 +214,9 @@ impl PluginGroup for GamePlugins {
             .add(UiActionPlugin)
             // The cast lifecycle; after UiActionPlugin, whose feeds and cast ladder read it.
             .add(crate::spell::SpellPlugin)
+            // After NetPlugin and SpellPlugin: the GameObject state legs run on a packet behind the
+            // object layer's merge, whose edges they read, and the spell go's own handler.
+            .add(crate::go_anim::plugin)
             // After UiActionPlugin, whose `Spells` catalog it shares.
             .add(UiAuraPlugin)
             // The aura feed every aura reader reads.
