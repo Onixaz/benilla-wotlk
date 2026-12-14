@@ -3,9 +3,12 @@
 //!
 //! Each CVar is also a command under its own name: a bare name prints `CVar "%s" is "%s"`, a name
 //! with a value sets it, looked up after the registered commands. The built-ins are the CVar
-//! system's four (`set`, `cvar_reset`, `cvar_default`, `cvarlist`) plus the registry's `help`.
+//! system's four (`set`, `cvar_reset`, `cvar_default`, `cvarlist`), the registry's `help`, and of
+//! the console's own fourteen (`0x766240`-`0x766265`) the one that is no screen setting, `repeat`,
+//! whose pending line the console's idle runs once a frame ([`console_idle`]).
 //!
-//! The reference's drop-down console screen is not built: output is a system line in chat.
+//! The reference's drop-down console screen is not built: output is a system line in chat, and
+//! its thirteen screen commands are not registered (`docs/DEVIATIONS.md`).
 
 use std::collections::BTreeMap;
 
@@ -77,13 +80,23 @@ impl ConsoleEcho {
     }
 }
 
-/// The built-ins: the reference's four CVar commands and `help`.
+/// The built-ins: the reference's four CVar commands, `help` and `repeat`; the console's idle.
 pub(crate) struct ConsolePlugin;
 
 impl Plugin for ConsolePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ConsoleCommands>()
             .init_resource::<ConsoleEcho>()
+            .init_resource::<ConsoleRepeat>()
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Console),
+                console_idle,
+            )
+            .console_command(
+                "repeat",
+                "Run a command once a frame for a count of frames: `repeat <count> <command>`.",
+                repeat,
+            )
             .console_command("set", "Set the value of a CVar.", set)
             .console_command("cvar_reset", "Reset a CVar to its default.", cvar_default)
             .console_command("cvar_default", "Reset a CVar to its default.", cvar_default)
@@ -241,6 +254,74 @@ fn cvarlist(world: &mut World, args: &str) -> Vec<String> {
         .collect();
     out.push(format!("{} CVar(s)", rows.len()));
     out
+}
+
+/// `repeat`'s pending line and count: the 64-byte line (`0xca1728`) and the count (`0xca186c`) the
+/// console's idle runs it by.
+#[derive(Resource, Default, Debug, PartialEq, Eq)]
+pub(crate) struct ConsoleRepeat {
+    count: u32,
+    line: String,
+}
+
+/// The pending line's buffer, 64 bytes with its terminator (`0x763d26`).
+const REPEAT_LINE_BYTES: usize = 0x40;
+
+/// `repeat [count command]` (`0x763cb0`): with no argument the count is zeroed (`0x763d47`); else the
+/// first word, split off at a tab or space (`0x763cf1`-`0x763d08`), is read as an unsigned count
+/// (`0x763d0c`), and a nonzero count with a non-empty rest stores the rest as the pending line
+/// (`0x763d28`) and the count (`0x763d35`). Anything else stores nothing.
+fn repeat(world: &mut World, args: &str) -> Vec<String> {
+    let mut pending = world.resource_mut::<ConsoleRepeat>();
+    if args.is_empty() {
+        pending.count = 0;
+        return Vec::new();
+    }
+    let (word, rest) = match args.find(['\t', ' ']) {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, ""),
+    };
+    let count = leading_unsigned(word);
+    if count != 0 && !rest.is_empty() {
+        let mut end = rest.len().min(REPEAT_LINE_BYTES - 1);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        pending.line = rest[..end].to_string();
+        pending.count = count;
+    }
+    Vec::new()
+}
+
+/// The count's read (`0x76f140`): the leading decimal digits, wrapping as a 32-bit unsigned; 0
+/// when the word does not start with one.
+fn leading_unsigned(word: &str) -> u32 {
+    word.bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0u32, |n, d| {
+            n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
+        })
+}
+
+/// The console's idle (`0x7659c0`, registered at 7.0 on the idle event at `0x76601d`): while a
+/// count is pending and its line is not empty (`0x7659fd`, `0x765a09`), it runs the line as a
+/// console command (`0x7658a0` at `0x765a1d`) and takes one off the count (`0x765a2a`), once a
+/// call. The take wraps as 12340's does, so a repeated `repeat` that zeroes the count leaves it at
+/// its maximum.
+pub(crate) fn console_idle(world: &mut World) {
+    let line = match world.get_resource::<ConsoleRepeat>() {
+        Some(p) if p.count != 0 && !p.line.is_empty() => p.line.clone(),
+        _ => return,
+    };
+    for text in execute(world, &line) {
+        crate::ui_chat::feed::add(
+            world,
+            crate::ui_chat::ChatEvent::text_only(crate::ui_chat::ChatEventKind::System, text)
+                .into(),
+        );
+    }
+    let mut pending = world.resource_mut::<ConsoleRepeat>();
+    pending.count = pending.count.wrapping_sub(1);
 }
 
 /// `help [command]`: the registry's listing.
@@ -411,6 +492,93 @@ mod tests {
         assert_eq!(
             run(&mut app, "help cvarlist"),
             vec!["cvarlist — List the CVars, optionally matching a string.".to_string()]
+        );
+    }
+
+    /// A command that counts its runs, for the console idle's tests.
+    #[derive(Resource, Default)]
+    struct Ticks(u32);
+
+    fn tick(world: &mut World, _: &str) -> Vec<String> {
+        world.get_resource_or_init::<Ticks>().0 += 1;
+        Vec::new()
+    }
+
+    fn ticks(app: &App) -> u32 {
+        app.world().get_resource::<Ticks>().map_or(0, |t| t.0)
+    }
+
+    /// `repeat 3 x` runs `x` in three successive idle calls and stops (`0x7659fd`-`0x765a2a`).
+    #[test]
+    fn repeat_runs_its_line_once_per_idle_call_and_stops() {
+        let mut app = console_app();
+        app.console_command("tick", "", tick);
+        assert!(run(&mut app, "repeat 3 tick").is_empty());
+        assert_eq!(
+            ticks(&app),
+            0,
+            "the command stores the line; the idle runs it"
+        );
+        for want in [1, 2, 3, 3, 3] {
+            console_idle(app.world_mut());
+            assert_eq!(ticks(&app), want);
+        }
+        assert_eq!(app.world().resource::<ConsoleRepeat>().count, 0);
+    }
+
+    /// `repeat` alone zeroes the count (`0x763d47`); `repeat 0 x` and `repeat 3` store nothing
+    /// (`0x763d15`, `0x763d1e`), and a count is the word's leading digits (`0x76f140`).
+    #[test]
+    fn repeat_parses_as_12340_does() {
+        let mut app = console_app();
+        app.console_command("tick", "", tick);
+        run(&mut app, "repeat 5 tick");
+        run(&mut app, "repeat");
+        console_idle(app.world_mut());
+        assert_eq!(ticks(&app), 0, "a bare repeat clears it");
+        run(&mut app, "repeat 0 tick");
+        run(&mut app, "repeat 3");
+        assert_eq!(
+            *app.world().resource::<ConsoleRepeat>(),
+            ConsoleRepeat {
+                count: 0,
+                line: "tick".to_string()
+            },
+            "neither stores anything; the bare repeat kept the old line"
+        );
+        run(&mut app, "repeat 2x tick");
+        assert_eq!(app.world().resource::<ConsoleRepeat>().count, 2);
+        run(&mut app, "repeat x2 tick");
+        assert_eq!(
+            app.world().resource::<ConsoleRepeat>().count,
+            2,
+            "no leading digit reads 0, which stores nothing"
+        );
+        let long = format!("repeat 1 {}", "a".repeat(100));
+        run(&mut app, &long);
+        assert_eq!(
+            app.world().resource::<ConsoleRepeat>().line.len(),
+            63,
+            "the line fits its 64-byte buffer"
+        );
+    }
+
+    /// The console's idle sits at 7.0 on the idle list (`0x76601d`), ahead of the movement idle's
+    /// 2.0, whatever registered first.
+    #[test]
+    fn the_console_idle_runs_ahead_of_the_movement_idle() {
+        use crate::game_loop::{IdleHandler, IdleList};
+        let mut list = IdleList::default();
+        list.register(IdleHandler::Glue);
+        list.register(IdleHandler::Movement);
+        list.register(IdleHandler::Console);
+        assert_eq!(
+            list.order(),
+            [
+                IdleHandler::Console,
+                IdleHandler::Movement,
+                IdleHandler::Glue
+            ]
         );
     }
 

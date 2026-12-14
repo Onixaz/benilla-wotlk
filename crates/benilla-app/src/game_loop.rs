@@ -18,7 +18,7 @@
 //!
 //! | Handler | Priority | Registered, unregistered | benilla |
 //! |---|---|---|---|
-//! | `0x7659c0`, the console's idle | 7.0 | console make `0x76601d` | not run: it slides the drop-down console, which benilla does not draw, and runs the `repeat` command's pending line once per call (`0x7659fd`-`0x765a2a`), and benilla registers no `repeat` (#1788) |
+//! | `0x7659c0`, the console's idle | 7.0 | console make `0x76601d` (`0x765ff0` at `0x766239`) | [`IdleHandler::Console`]: the `repeat` command's pending line, once per call (`0x7659fd`-`0x765a2a`); the drop-down console's slide it also runs has no screen in benilla |
 //! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleHandler::Movement`]: our player's control, the transports |
 //! | `0x6e2be0`, auto-combat | 0.0 | the combat-mode enter's auto-ranged path `0x6e4b3a`, taken with `autoRangedCombat` on and an auto-ranged spell known (`0x6e4995`-`0x6e49a3`; else the melee enter `0x6e4a99` -> `0x6e2610`); the teardown `0x6e16e5`, the exit `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: [`crate::auto_combat::idle`] |
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
@@ -258,6 +258,9 @@ pub(crate) fn run_world_frame_work(_: &mlua::Lua) {
 /// A handler on 12340's idle list. Its work is the schedule [`IdleWork`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum IdleHandler {
+    /// `0x7659c0`, the console's idle: registered at 7.0 when the console is made (`0x76601d`), at
+    /// process start, never unregistered; its work is [`crate::console::console_idle`].
+    Console,
     /// `0x6f1490`, the movement idle: registered at 2.0 by the movement init (`0x4015d3`, from the
     /// game init at `0x405662`), unregistered by the game's destroy (`0x4065f7`). Our player's
     /// control and its teleport snap, the transports (`0x6f14ae`); the cast a move start ends is the
@@ -305,7 +308,8 @@ pub(crate) struct UiIdleReloaded(pub(crate) bool);
 
 impl IdleHandler {
     /// Every handler benilla has a schedule for.
-    pub(crate) const ALL: [IdleHandler; 6] = [
+    pub(crate) const ALL: [IdleHandler; 7] = [
+        IdleHandler::Console,
         IdleHandler::Movement,
         IdleHandler::AutoCombat,
         IdleHandler::Client,
@@ -314,11 +318,13 @@ impl IdleHandler {
         IdleHandler::WorldFrame,
     ];
 
-    /// The priority each registers with: the movement's 2.0 (`0x4015be` loads it for `0x4015d3`),
+    /// The priority each registers with: the console's 7.0 (`0x766008` loads it for `0x76601d`),
+    /// the movement's 2.0 (`0x4015be` loads it for `0x4015d3`),
     /// the world frame's -1000.0 (`0x4fae86` for `0x4fae91`), and a plain registration's 0.0
     /// (`0x47d770`, the glue's `0x47d3c0` with 0.0 at `0x4dbb17`).
     fn priority(self) -> f32 {
         match self {
+            IdleHandler::Console => 7.0,
             IdleHandler::Movement => 2.0,
             IdleHandler::WorldFrame => -1000.0,
             IdleHandler::AutoCombat | IdleHandler::Client | IdleHandler::Ui | IdleHandler::Glue => {
@@ -501,11 +507,13 @@ impl Plugin for GameLoopPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<IdleList>()
             .init_resource::<UiIdleReloaded>();
-        // The glue init at process start (`0x4041ef` -> `0x4dbb27`), ahead of every other
-        // registration.
-        app.world_mut()
-            .resource_mut::<IdleList>()
-            .register(IdleHandler::Glue);
+        // The console's make and the glue init at process start (`0x766239`, `0x4041ef` ->
+        // `0x4dbb27`), ahead of every other registration.
+        {
+            let mut list = app.world_mut().resource_mut::<IdleList>();
+            list.register(IdleHandler::Console);
+            list.register(IdleHandler::Glue);
+        }
         for handler in IdleHandler::ALL {
             let mut schedule = Schedule::new(IdleWork(handler));
             // The movement's work keeps the parallel width it had in `Update`; every other

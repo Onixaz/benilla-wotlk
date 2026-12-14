@@ -746,6 +746,7 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::Glue,
     ),
     ("::minimap::tick_game_clock", IdleHandler::Client),
+    ("::console::console_idle", IdleHandler::Console),
     (
         "::ui_script::lifecycle::run_pending_reload",
         IdleHandler::Ui,
@@ -2705,9 +2706,10 @@ fn configures_a_slot(text: &str) -> bool {
 
 #[test]
 fn a_new_entry_runs_ahead_of_equal_priorities() {
-    use IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
+    use IdleHandler::{AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame};
     let mut list = IdleList::default();
-    // The glue init at process start (`0x4dbb27`).
+    // The console at 7.0 (`0x76601d`), then the glue init at process start (`0x4dbb27`).
+    list.register(Console);
     list.register(Glue);
     // A fresh login: FrameXML makes the world frame (-1000.0, `0x4fae91`) and the UI init registers
     // the UI idle, then the movement init (2.0, `0x4015d3`) and the world entry the client idle
@@ -2717,27 +2719,36 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
     list.register(Ui);
     list.register(Movement);
     list.register(Client);
-    assert_eq!(list.order(), [Movement, Client, Ui, Glue, WorldFrame]);
+    assert_eq!(
+        list.order(),
+        [Console, Movement, Client, Ui, Glue, WorldFrame]
+    );
     // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`), the world
     // frame going and made again with it.
     list.unregister(Ui);
     list.unregister(WorldFrame);
     list.register(WorldFrame);
     list.register(Ui);
-    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    assert_eq!(
+        list.order(),
+        [Console, Movement, Ui, Client, Glue, WorldFrame]
+    );
     // The auto-ranged combat-mode enter: auto-combat runs first among the 0.0 group while it
     // exists (`0x6e4b3a`, `0x6e16e5`), never ahead of the movement.
     list.register(AutoCombat);
     assert_eq!(
         list.order(),
-        [Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
     );
     list.unregister(AutoCombat);
-    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    assert_eq!(
+        list.order(),
+        [Console, Movement, Ui, Client, Glue, WorldFrame]
+    );
     // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`).
     list.unregister(Client);
     list.unregister(Movement);
-    assert_eq!(list.order(), [Ui, Glue, WorldFrame]);
+    assert_eq!(list.order(), [Console, Ui, Glue, WorldFrame]);
 }
 
 #[derive(Resource, Default)]
@@ -2770,13 +2781,18 @@ fn the_walk_runs_an_entry_registered_ahead_of_it_and_skips_one_removed() {
         list.register(IdleHandler::Client);
         list.register(IdleHandler::Ui);
     }
-    // Ui, Client, AutoCombat, Glue: the re-registered UI idle runs again behind the marker
+    // Console, Ui, Client, AutoCombat, Glue: the re-registered UI idle runs again behind the marker
     // (`0x480ad0`).
     app.update();
     assert_eq!(app.world().resource::<Ran>().0, ["ui", "ui", "client"]);
     assert_eq!(
         app.world().resource::<IdleList>().order(),
-        [IdleHandler::Ui, IdleHandler::Client, IdleHandler::Glue]
+        [
+            IdleHandler::Console,
+            IdleHandler::Ui,
+            IdleHandler::Client,
+            IdleHandler::Glue
+        ]
     );
     app.update();
     assert_eq!(app.world().resource::<Ran>().0[3..], ["ui", "client"]);
@@ -2898,6 +2914,7 @@ fn frame_map() {
                 ));
             }
             let mut list = IdleList::default();
+            list.register(IdleHandler::Console);
             list.register(IdleHandler::Glue);
             out.push_str(&format!("  - at process start: {:?}\n", list.order()));
             list.register(IdleHandler::WorldFrame);
