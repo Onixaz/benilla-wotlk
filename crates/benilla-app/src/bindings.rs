@@ -455,18 +455,21 @@ pub(crate) fn latch_and_dispatch(
             p.state.held.clear();
         }
     }
-    // The reference's two bulk clears: the window deactivate (an `and eax,0xfffff00f`, the
-    // direction bits only, so the mouse pair and autorun survive), which syncs the mover
-    // (`0x5fbbc0` at `0x5fc981`), and the world enter behind the loading cover, which clears every
-    // bit, the started ones too, and sends nothing (`0x5fac60`). A key's latch meets them in the
-    // stuck-latch sweep too, whose up-half runs the Stop.
+    // The reference's two bulk clears: the window deactivate (`and [esi+4],0xfffff00f` at
+    // `0x5fc970`, bits `0x10`-`0x800` only, so the mouse pair, autorun, ascend and descend
+    // survive), which syncs the mover (`0x5fbbc0` at `0x5fc981`), and the world enter behind the
+    // loading cover, which clears every bit, the started ones too, and sends nothing (`0x5fac60`).
+    // A key's latch meets them in the stuck-latch sweep too, whose up-half runs the Stop.
     let covered = p.cover.as_ref().is_some_and(|c| c.covering());
     if covered {
         p.state.held.clear();
     } else if p.focus_lost.read().count() > 0 {
-        p.state
-            .held
-            .retain(|&i| matches!(i, Input::TurnOrAction | Input::CameraOrSelectOrMove));
+        p.state.held.retain(|&i| {
+            matches!(
+                i,
+                Input::TurnOrAction | Input::CameraOrSelectOrMove | Input::Ascend | Input::Descend
+            )
+        });
         resync = true;
     }
     if covered || resync {
@@ -1663,7 +1666,8 @@ mod tests {
         assert_eq!(amount(&app, "CameraZoomIn"), 0.0);
     }
 
-    /// The window deactivate clears the direction bits a Lua Start set and keeps the mouse pair.
+    /// The window deactivate clears the direction bits a Lua Start set and keeps the mouse pair and
+    /// the ascend bit (`and [esi+4],0xfffff00f` at `0x5fc970`, bits `0x10`-`0x800` only).
     #[test]
     fn focus_loss_clears_the_direction_bits_and_keeps_the_mouse_pair() {
         let mut app = harness();
@@ -1677,15 +1681,24 @@ mod tests {
                 .non_send_resource::<UiScript>()
                 .execute_binding("MOVEFORWARD", true)
                 .expect("runs");
+            app.world()
+                .non_send_resource::<UiScript>()
+                .execute_binding("JUMP", true)
+                .expect("runs");
             app.update();
         };
         script_starts(&mut app);
         assert!(state(&app).steering() && state(&app).pressed(Input::MoveForward));
+        assert!(state(&app).pressed(Input::Ascend));
         app.world_mut()
             .write_message(bevy::input::keyboard::KeyboardFocusLost);
         app.update();
         assert!(!state(&app).pressed(Input::MoveForward));
         assert!(state(&app).steering(), "the deactivate masks 0xfffff00f");
+        assert!(
+            state(&app).pressed(Input::Ascend),
+            "the ascend bit is 0x2000"
+        );
     }
 
     /// B opens the backpack and SHIFT-B opens every bag, end to end: a real key event, the
