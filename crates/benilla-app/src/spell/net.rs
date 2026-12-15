@@ -1218,6 +1218,7 @@ fn on_resume_cast_bar(In(ev): In<SessionEvent>, mut l: Lifecycle) {
         if l.index.0.contains_key(&r.caster) {
             l.ui.cast_edge(CastBarEdge::Resume {
                 caster: r.caster,
+                target: (r.target != 0).then_some(r.target),
                 spell_id: r.spell_id,
                 remaining_ms: r.remaining_ms,
                 total_ms: r.total_ms,

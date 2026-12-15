@@ -91,10 +91,15 @@ pub struct UnitCombatStats {
     pub attack_power: i32,
     pub attack_power_pos: i32,
     pub attack_power_neg: i32,
+    /// `UNIT_FIELD_ATTACK_POWER_MULTIPLIER`, the percent bonus less 1.0, which `UnitAttackPower`
+    /// scales all three by (`0x610b60`).
+    pub attack_power_multiplier: f32,
     /// Ranged AP + its split mods.
     pub ranged_attack_power: i32,
     pub ranged_attack_power_pos: i32,
     pub ranged_attack_power_neg: i32,
+    /// `UNIT_FIELD_RANGED_ATTACK_POWER_MULTIPLIER` (`0x610ca0`).
+    pub ranged_attack_power_multiplier: f32,
     /// Ranged attack speed in ms (`UNIT_FIELD_RANGEDATTACKTIME`).
     pub ranged_attack_time_ms: u32,
     /// Ranged damage range (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAXRANGEDDAMAGE`).
@@ -187,9 +192,11 @@ impl Default for UnitCombatStats {
             attack_power: 0,
             attack_power_pos: 0,
             attack_power_neg: 0,
+            attack_power_multiplier: 0.0,
             ranged_attack_power: 0,
             ranged_attack_power_pos: 0,
             ranged_attack_power_neg: 0,
+            ranged_attack_power_multiplier: 0.0,
             ranged_attack_time_ms: 0,
             ranged_min_damage: 0.0,
             ranged_max_damage: 0.0,
@@ -511,7 +518,11 @@ fn with_unit_stats<T>(
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
-    let absent = UnitCombatStats::default();
+    // An unresolved token reads zeros throughout, the damage percent too (`0x610860`, `0x610550`).
+    let absent = UnitCombatStats {
+        damage_percent: 0.0,
+        ..UnitCombatStats::default()
+    };
     let stats = token.as_deref().and_then(|tok| {
         let guid = model.token_guid(tok);
         if let Some(live) = super::read_live(|l| l.unit_combat_stats(guid.unwrap_or(0))).flatten() {
@@ -788,12 +799,18 @@ const RESISTANCE_INDEX_ERROR: &str = "Invalid resistance index in UnitResistance
 const STAT_USAGE: &str = "Usage: UnitStat(\"unit\", statIndex)";
 const RESISTANCE_USAGE: &str = "Usage: UnitResistance(\"unit\", resistanceIndex)";
 
+/// An attack-power term as `UnitAttackPower` pushes it: `(multiplier + 1.0) * value` in f32,
+/// stored by `fistp` to nearest even (`0x610b60`).
+fn scaled_power(multiplier: f32, value: i32) -> i64 {
+    ((multiplier + 1.0) * value as f32).round_ties_even() as i64
+}
+
 /// Register the paper-doll stat/slot globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
-    // UnitStat(unit, 1..=5) → (stat, effectiveStat, posBuff, negBuff): `UNIT_FIELD_STAT0+i` raw,
-    // then clamped at zero, then `POSSTAT0+i` and `NEGSTAT0+i` behind a SELF gate. Unlike
+    // UnitStat(unit, 1..=5) (`0x610300`) → (stat, effectiveStat, posBuff, negBuff) of any held
+    // unit: `UNIT_FIELD_STAT0+i` raw, then clamped at zero, then `POSSTAT0+i` and `NEGSTAT0+i`. Unlike
     // `UnitResistance` it is not decomposed: stock subtracts the buffs itself
     // (`PaperDollFrame.lua:152`). A bad index raises.
     g.set(
@@ -817,8 +834,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitResistance(unit, 0..=6) → (base, resistance, positive, negative), school 0 armor:
-    // `base = raw - pos - neg` before the clamp, `resistance = max(raw, 0)`.
+    // UnitResistance(unit, 0..=6) (`0x6101a0`) → (base, resistance, positive, negative), school 0
+    // armor. The active player's is split, `base = raw - pos - neg` before the clamp and
+    // `resistance = max(raw, 0)`; any other unit's is `(max(raw, 0), max(raw, 0), 0, 0)`.
     g.set(
         "UnitResistance",
         lua.create_function(|lua, (token, school): (Value, Value)| {
@@ -828,7 +846,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::RuntimeError(RESISTANCE_INDEX_ERROR.into()));
             }
             let idx = school as usize;
+            let is_self = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                let me = model.player_guid();
+                token.eq_ignore_ascii_case("player")
+                    || (me != 0 && model.token_guid(&token) == Some(me))
+            };
             Ok(with_unit_stats(lua, &Some(token), |s| {
+                if !is_self {
+                    let total = i64::from(s.resistances[idx].max(0));
+                    return (total, total, 0, 0);
+                }
                 let (raw, pos, neg) = (
                     s.resistances[idx],
                     s.resistance_pos[idx],
@@ -896,30 +926,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitAttackPower(unit) → (base, posBuff, negBuff): `UNIT_FIELD_ATTACK_POWER` and the signed
-    // halves of `_MODS` (vmangos `StatSystem.cpp:335-336`).
+    // UnitAttackPower(unit) (`0x610b60`) → (base, posBuff, negBuff): `UNIT_FIELD_ATTACK_POWER`
+    // and the signed halves of `_MODS`, each times `_MULTIPLIER + 1` in f32 and rounded to nearest.
     g.set(
         "UnitAttackPower",
         lua.create_function(|lua, token: Option<String>| {
             Ok(with_unit_stats(lua, &token, |s| {
+                let m = s.attack_power_multiplier;
                 (
-                    i64::from(s.attack_power),
-                    i64::from(s.attack_power_pos),
-                    i64::from(s.attack_power_neg),
+                    scaled_power(m, s.attack_power),
+                    scaled_power(m, s.attack_power_pos),
+                    scaled_power(m, s.attack_power_neg),
                 )
             }))
         })?,
     )?;
 
-    // UnitRangedAttackPower(unit) → (base, posBuff, negBuff), from the ranged fields.
+    // UnitRangedAttackPower(unit) (`0x610ca0`) → (base, posBuff, negBuff), from the ranged fields
+    // and the ranged multiplier.
     g.set(
         "UnitRangedAttackPower",
         lua.create_function(|lua, token: Option<String>| {
             Ok(with_unit_stats(lua, &token, |s| {
+                let m = s.ranged_attack_power_multiplier;
                 (
-                    i64::from(s.ranged_attack_power),
-                    i64::from(s.ranged_attack_power_pos),
-                    i64::from(s.ranged_attack_power_neg),
+                    scaled_power(m, s.ranged_attack_power),
+                    scaled_power(m, s.ranged_attack_power_pos),
+                    scaled_power(m, s.ranged_attack_power_neg),
                 )
             }))
         })?,
@@ -1519,18 +1552,18 @@ mod tests {
                 .unwrap(),
             (2.9, 1.5)
         );
-        // Another token, or no snapshot: zeros and percent 1.0.
+        // Another token naming no unit, or no snapshot: seven zeros (`0x610860`).
         assert_eq!(
             s.eval::<(f64, f64, f64, f64, i64, i64, f64)>(r#"return UnitDamage("target")"#)
                 .unwrap(),
-            (0.0, 0.0, 0.0, 0.0, 0, 0, 1.0)
+            (0.0, 0.0, 0.0, 0.0, 0, 0, 0.0)
         );
         let fresh = UiScript::new().unwrap();
         assert_eq!(
             fresh
                 .eval::<(f64, f64, f64, f64, i64, i64, f64)>(r#"return UnitDamage("player")"#)
                 .unwrap(),
-            (0.0, 0.0, 0.0, 0.0, 0, 0, 1.0)
+            (0.0, 0.0, 0.0, 0.0, 0, 0, 0.0)
         );
     }
 
@@ -1832,7 +1865,7 @@ mod tests {
         assert_eq!(
             s.eval::<(f64, f64, f64, f64, i64, i64, f64)>(r#"return UnitDamage("pet")"#)
                 .unwrap(),
-            (0.0, 0.0, 0.0, 0.0, 0, 0, 1.0)
+            (0.0, 0.0, 0.0, 0.0, 0, 0, 0.0)
         );
         // The player's is untouched by any of it.
         assert_eq!(

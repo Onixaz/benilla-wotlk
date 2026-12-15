@@ -1040,7 +1040,7 @@ fn self_res_to_spend(
 
 /// Compute `GetResSicknessDuration`'s duration in milliseconds (`0x6118c0`):
 /// - `ChrRaces.dbc` `+0x24` for `race`, else `15007` (`0x6118ea`, `0x611926`);
-/// - `SpellDuration.dbc`: `base + per_level * level`, clamped to `max` (`0x61195a`-`0x611962`);
+/// - `SpellDuration.dbc`: `base + per_level * level`, clamped to `max` (`0x611986`-`0x611990`);
 /// - `SPELLMOD_DURATION` (op 1, `0x6119a0`);
 /// - `None` when `<= 999` ms (`0x6119ab`).
 fn res_sickness_ms(

@@ -429,7 +429,10 @@ impl UnitLive<'_, '_> {
         let me_store = active
             .and_then(|g| self.store(g))
             .filter(|s| matches!(s.0.object_type(), Some(ObjectType::Player)));
-        let viewer_store = self.viewer.colour_store().or(me_store);
+        // The resolver's record unit (`0x5201c8`-`0x5201d3`): the possessed unit, else us; no
+        // vehicle-seat swap, which only the selection colour makes.
+        let actor = self.viewer.actor().map(|(e, _)| e);
+        let viewer_store = actor.and_then(|e| self.stores.get(e).ok()).or(me_store);
         let mode3 = |store: &ObjectStore| -> bool {
             // Mode 3 (`0x518e40`): assist check passes and `UNIT_FIELD_HEALTH > 0`.
             store.0.unit_health().unwrap_or(0) > 0
@@ -451,10 +454,11 @@ impl UnitLive<'_, '_> {
                     .filter(|s| matches!(s.0.object_type(), Some(ObjectType::Player)) && mode3(s)),
                 Ok(_) => None,
                 // Name scan (`0x52027e`, `0x520293`): exact UTF-8 case-insensitive match over held
-                // players passing mode 3, picking the closest 3D distance to our viewer/player.
+                // players passing mode 3, picking the closest 3D distance to the record unit
+                // (`0x52004c`-`0x520050`).
                 Err(()) => {
-                    let origin = active
-                        .and_then(|g| index.0.get(&g).copied())
+                    let origin = actor
+                        .or_else(|| active.and_then(|g| index.0.get(&g).copied()))
                         .and_then(|e| self.transforms.get(e).ok())
                         .map(|t| t.translation);
                     let mut best: Option<(f32, &ObjectStore)> = None;
@@ -1287,6 +1291,11 @@ mod tests {
         const OTHER: u64 = 0x20;
         const STAT3: u16 = benilla_protocol::field::FIELD_UNIT_STAT0 + 3; // Intellect
         const RES0: u16 = benilla_protocol::field::FIELD_UNIT_RESISTANCES; // Armor
+        const RES3: u16 = RES0 + 3; // Nature
+        const RES3_POS: u16 = benilla_protocol::field::FIELD_UNIT_RESISTANCEBUFFMODSPOSITIVE + 3;
+        const AP: u16 = benilla_protocol::field::FIELD_UNIT_ATTACK_POWER;
+        const AP_MODS: u16 = benilla_protocol::field::FIELD_UNIT_ATTACK_POWER_MODS;
+        const AP_MULT: u16 = benilla_protocol::field::FIELD_UNIT_ATTACK_POWER_MULTIPLIER;
 
         let mut app = bare_app();
         app.init_resource::<crate::items::Items>()
@@ -1299,6 +1308,11 @@ mod tests {
                 (LEVEL, 60),
                 (STAT3, 91),
                 (RES0, 479),
+                (RES3, 60),
+                (RES3_POS, 30),
+                (AP, 1000),
+                (AP_MODS, (u32::from((-20i16) as u16) << 16) | 50),
+                (AP_MULT, 0.1f32.to_bits()),
             ])),
         );
         app.world_mut().entity_mut(me).insert(SelfPlayer);
@@ -1311,6 +1325,8 @@ mod tests {
                 (LEVEL, 60),
                 (STAT3, 42),
                 (RES0, 310),
+                (RES3, 60),
+                (RES3_POS, 30),
             ])),
         );
         // Target ourselves first: `"target"` must match `"player"`.
@@ -1342,6 +1358,30 @@ mod tests {
         });
         app.update();
         assert_eq!(read(&mut app, "target"), "42,310,310");
+
+        // `UnitResistance` (`0x6101a0`) splits the buffs out of the active player's only; any other
+        // unit answers its clamped total twice and no buffs.
+        let resist = |app: &mut App, tok: &str| -> String {
+            eval(
+                app,
+                &format!(r#"return string.format("%d,%d,%d,%d", UnitResistance("{tok}", 3))"#),
+            )
+        };
+        assert_eq!(resist(&mut app, "player"), "30,60,30,0");
+        assert_eq!(resist(&mut app, "target"), "60,60,0,0");
+
+        // `UnitAttackPower` (`0x610b60`) scales all three by `_MULTIPLIER + 1`.
+        let ap: String = eval(
+            &mut app,
+            r#"return string.format("%d,%d,%d", UnitAttackPower("player"))"#,
+        );
+        assert_eq!(ap, "1100,55,-22");
+        // An unresolved token answers zeros, the damage percent too (`0x610860`).
+        let none: String = eval(
+            &mut app,
+            r#"return string.format("%g", select(7, UnitDamage("focus")))"#,
+        );
+        assert_eq!(none, "0");
     }
 
     /// `UnitIsInMyGuild` (`0x60c550`):

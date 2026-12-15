@@ -1217,14 +1217,15 @@ pub(crate) fn minimap_view_points(
     subject: Option<&crate::player::ViewSubject>,
     cam_pos: Option<Vec3>,
 ) -> (Vec3, Vec3) {
-    if let Some(remote) = subject.and_then(|s| s.remote) {
-        return (remote.feet, remote.feet);
-    }
+    // An unheld far-sight subject comes first: the camera follows its guid, not a vehicle focus.
     if subject.is_some_and(|s| s.unheld_subject) {
         let pos = cam_pos
             .or_else(|| subject?.camera_pose.map(|p| p.position))
             .unwrap_or(player_pos);
         return (pos, player_pos);
+    }
+    if let Some(remote) = subject.and_then(|s| s.remote) {
+        return (remote.feet, remote.feet);
     }
     (player_pos, player_pos)
 }
@@ -1272,11 +1273,11 @@ impl MinimapLive<'_, '_> {
                 .map(|(_, c)| c.yaw())
                 .or_else(|| subject.and_then(|s| s.camera_pose.map(|p| p.facing)))
         };
-        if let Some(remote) = subject.and_then(|s| s.remote) {
-            return Some(remote.facing.rem_euclid(std::f32::consts::TAU));
-        }
         if subject.is_some_and(|s| s.unheld_subject) {
             return cam_facing().map(|f| f.rem_euclid(std::f32::consts::TAU));
+        }
+        if let Some(remote) = subject.and_then(|s| s.remote) {
+            return Some(remote.facing.rem_euclid(std::f32::consts::TAU));
         }
         let facing = self
             .player

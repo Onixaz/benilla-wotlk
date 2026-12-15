@@ -147,7 +147,7 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
     if !in_my_group(model, guid) {
         return 9;
     }
-    // A held player reads their level (`0x6d76d0`); an unheld member reads the group's remote
+    // A held player reads their level (`0x6d76ad`); an unheld member reads the group's remote
     // stats record (`0x6d769b`-`0x6d76f5`): missing record → 9, offline (`status & 1 == 0`) → 13,
     // level ≥ 61 → 10.
     if unit.is_some_and(|u| u.has_object && u.is_player) {
@@ -158,10 +158,10 @@ pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 
         if status & 1 == 0 {
             return 13;
         }
+        // The record's own `u16` at `+0x18` (`0x6d76ee`), never the unit snapshot's.
         let level = super::read_live(|l| l.group_record_level(guid))
             .flatten()
-            .map(u32::from)
-            .unwrap_or_else(|| unit.map_or(0, |u| u.level));
+            .map_or(0, u32::from);
         if level >= 61 {
             return 10;
         }

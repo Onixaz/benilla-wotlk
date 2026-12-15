@@ -78,6 +78,8 @@ pub(crate) enum CastBarEdge {
     /// after `total_ms` in all.
     Resume {
         caster: u64,
+        /// The packet's target guid, which `0x72ac50` stores at `+0xa70` as the start does.
+        target: Option<u64>,
         spell_id: u32,
         remaining_ms: u32,
         total_ms: u32,
@@ -1232,6 +1234,7 @@ fn edge_system(
         // alone (`0x72ac50`, `0x72ae00`), with cast count 0.
         CastBarEdge::Resume {
             caster,
+            target,
             spell_id,
             remaining_ms,
             total_ms,
@@ -1247,7 +1250,7 @@ fn edge_system(
                 cast_count: 0,
                 start_ms: end_ms - f64::from(total_ms),
                 end_ms,
-                target_guid: None,
+                target_guid: target,
             };
             let (mine, other) = if channel {
                 (&mut units.channels, &mut units.casts)
@@ -2119,6 +2122,7 @@ mod tests {
             .unwrap();
         let resume = |spell_id, remaining_ms, total_ms| CastBarEdge::Resume {
             caster: ME,
+            target: None,
             spell_id,
             remaining_ms,
             total_ms,
@@ -2217,6 +2221,7 @@ mod tests {
         assert_eq!(run(&mut app, vec![update]), "CHANNEL_UPDATE=97000|105000");
         let resume = CastBarEdge::Resume {
             caster: ME,
+            target: None,
             spell_id: ARCANE,
             remaining_ms: 1_000,
             total_ms: 3_000,

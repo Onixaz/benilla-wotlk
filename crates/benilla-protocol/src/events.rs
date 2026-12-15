@@ -844,6 +844,7 @@ pub enum SessionEvent {
         spell_id: u32,
         cast_flags: u32,
         cast_time_ms: u32,
+        /// The cast's object target, a unit's or a GameObject's guid.
         target: Option<u64>,
         /// The `CAST_FLAG_AMMO` tail: nocked ammo for any caster.
         ammo_display_id: Option<u32>,
