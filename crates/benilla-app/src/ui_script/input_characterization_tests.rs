@@ -411,6 +411,56 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
     );
 }
 
+/// Feign death's refused sync holds the stop (`0x73c620`) and its clear syncs nothing (`0x73c5f7`),
+/// but a Click to Move walk begun after it walks at once: the walk's start (`0x72ecf0` at
+/// `0x731edc`) sets its input bit, whose change syncs the mover (`0x5fbe10` at `0x72ed0b`, the sync
+/// at `0x5fbe64`), then its own move start closes an open loot (`0x72e5d0` at `0x72ed2d`,
+/// `0x523640` at `0x72e653`).
+#[test]
+fn a_click_to_move_walk_after_a_feign_walks_at_once() {
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .end_settle(true, 0.0);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 1);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0)])], 1);
+    let halted = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .synced
+        .halts();
+    looting(&mut rig);
+    lua(&mut rig, r#"SetCVar("AutoInteract", "1")"#);
+    rx.try_iter().count();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::PressPick>()
+        .occlusion = crate::target::PickOcclusion {
+        ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
+        ..Default::default()
+    };
+    rig.app
+        .world_mut()
+        .write_message(benilla_world::interact::WorldRightClick);
+    rig.run(4);
+    let seen = rig.take();
+    assert!(halted, "the feign's refused sync holds the stop");
+    assert_eq!(
+        (
+            among(&seen, &["LOOT_CLOSED"]),
+            moves(&rx).contains(&crate::net::MoveKind::StartForward)
+        ),
+        (vec!["LOOT_CLOSED"], true)
+    );
+}
+
 /// A lent call's binding functions act inside the call: the sheath toggle sets the state there
 /// (`0x6e23a0` at `0x51a6d1`), the zoom moves the camera's target there (`0x5ff950` at
 /// `0x60182d`), and a key's body (the binding execute, with the `World` lent as the
@@ -963,6 +1013,40 @@ fn a_key_held_through_a_root_starts_again_at_the_unroot_ack() {
     assert_eq!(
         (rooted, among(&seen, &["LOOT_CLOSED"]), started(&rig)),
         ([0, 0, 0, 0], vec!["LOOT_CLOSED"], [1, 0, 0, 0])
+    );
+}
+
+/// The unroot's ack syncs inside the movement idle's event step (`0x6f1490` -> `0x7413f0`, the sync
+/// at `0x74167a`): its start's `LOOT_CLOSED` fires there, ahead of the `UNIT_AURA` the same
+/// frame's aura packet queued for the UI idle's signal send (`0x614760`), which runs after it.
+#[test]
+fn an_unroot_acks_loot_close_fires_inside_the_movement_idle() {
+    use benilla_protocol::messages::MoveMode;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let root = |counter, apply| SessionEvent::MoveMode {
+        guid: ME,
+        counter,
+        mode: MoveMode::Root,
+        apply,
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    rig.packets(vec![root(1, true)], 2);
+    looting(&mut rig);
+    let seen = rig.packets(
+        vec![
+            root(2, false),
+            super::characterization_tests::own_aura(0, 133),
+        ],
+        1,
+    );
+    assert_eq!(
+        among(&seen, &["LOOT_CLOSED", "UNIT_AURA"]),
+        ["LOOT_CLOSED", "UNIT_AURA"]
     );
 }
 

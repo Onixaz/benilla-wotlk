@@ -4582,7 +4582,7 @@ fn creature_answer(entry: u32, name: &str) -> SessionEvent {
     }
 }
 
-fn own_aura(slot: u8, spell_id: u32) -> SessionEvent {
+pub(super) fn own_aura(slot: u8, spell_id: u32) -> SessionEvent {
     own_auras(false, &[(slot, spell_id)])
 }
 
