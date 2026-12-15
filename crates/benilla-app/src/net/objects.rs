@@ -2596,6 +2596,10 @@ fn entry_watch(sc: &mut Scene, guid: u64) {
 /// Our own unit's watches in field order (`0x4d5550`): critter (`0x6cf6c0`), health (`0x73f330`), flags (`0x60c240`), dynamic and player flags (`0x6e103a`, `0x6e10fb`), honor.
 /// `UNIT_FIELD_FLAGS` bit `0x100000`, taxi flight.
 const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x10_0000;
+/// `UNIT_FIELD_FLAGS_2` bit `0x1`, feign death.
+const UNIT_FLAG2_FEIGN_DEATH: u32 = 0x1;
+/// `UNIT_FIELD_FLAGS_2` bit `0x40`, force movement.
+const UNIT_FLAG2_FORCE_MOVEMENT: u32 = 0x40;
 
 fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     use benilla_protocol::field::{
@@ -2872,6 +2876,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     // the combat bit (`0x728fa3`) the usable update, counted in `usable_updates`, then the regen
     // edge (`0x728fc5` -> `0x524600`); a landing's zone update (`0x728ff9`-`0x729002`); then the
     // callback's reaction and pet arms, then the field's script watch.
+    // Its stun arm first: the mover sync (`0x728f78`, `0x728f91`).
+    if merged.stun_moved {
+        sc.ui
+            .world(|world| crate::player::mover_sync::sync_at_site(world, true));
+    }
     if let Some(in_combat) = merged.combat_moved {
         sc.ui
             .write(move |script| script.set_regen_enabled(!in_combat));
@@ -2880,9 +2889,25 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);
     }
     own_field_steps(sc, guid, &merged, FIELD_UNIT_FLAGS..=FIELD_UNIT_FLAGS);
-    // The flags 2 watch on our player, the comprehend bit moved: the language update (`0x73c66a`), ahead of its script watch.
+    // The flags 2 watch on our player: feign death set stops the mover, a sync that may neither
+    // move nor turn (`0x73c5f3`, `0x73c620`); the comprehend bit moved, the language update
+    // (`0x73c66a`); its last arm, the force-move bit moved, syncs again (`0x73c7eb`, `0x73c817`).
+    let feigned = merged
+        .flags2
+        .is_some_and(|(old, new)| (old ^ new) & new & UNIT_FLAG2_FEIGN_DEATH != 0);
+    if feigned {
+        sc.ui
+            .world(|world| crate::player::mover_sync::sync_at_site(world, false));
+    }
     if merged.comprehend_moved {
         sc.ui.fire("LANGUAGE_LIST_CHANGED", Vec::new());
+    }
+    let forced = merged
+        .flags2
+        .is_some_and(|(old, new)| (old ^ new) & UNIT_FLAG2_FORCE_MOVEMENT != 0);
+    if forced {
+        sc.ui
+            .world(|world| crate::player::mover_sync::sync_at_site(world, true));
     }
     own_field_steps(
         sc,
@@ -3755,6 +3780,12 @@ fn merge_fields(
             {
                 merged.combat_moved = Some(e.new & crate::player::UNIT_FLAG_IN_COMBAT != 0);
             }
+            merged.stun_moved |= own
+                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+                && (e.old ^ e.new) & crate::player::UNIT_FLAG_STUNNED != 0;
+            if own && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2) {
+                merged.flags2 = Some((e.old, e.new));
+            }
             // The active player's flags handler: the taxi bit moved and now clear (`0x728fcd`, `0x728fe6`).
             merged.taxi_landed |= own
                 && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
@@ -4013,6 +4044,10 @@ struct Merged {
     pet_edges: Vec<(u16, u32, u32)>,
     /// Our flags' taxi bit cleared: a landing.
     taxi_landed: bool,
+    /// Our flags' stun bit moved (`0x728f78`).
+    stun_moved: bool,
+    /// Our own `UNIT_FIELD_FLAGS_2` `(old, new)` when it moved (`0x73c5d0`).
+    flags2: Option<(u32, u32)>,
     /// Our own `UNIT_FIELD_DISPLAYID` moved (`0x716860`).
     display_moved: bool,
     /// Our own `UNIT_FIELD_LEVEL` moved (`0x72e40c` -> `0x6d66e0`).

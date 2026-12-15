@@ -75,6 +75,8 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
         debug!("far-sight: {field:?} not held; the cursor stops, the bit stays");
         crate::spell::targeting::stop_targeting_in_world(world);
         set_camera(world, None);
+        // The mover sync past the reset (`0x6e294d`).
+        crate::player::mover_sync::sync_at_site(world, true);
         return false;
     }
     let bit = engaged(world);
@@ -87,6 +89,8 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
             }
             // The combat-mode teardown, past the bit (`0x6e29c9`).
             crate::auto_combat::teardown_ours(world);
+            // The mover sync ahead of the camera's target (`0x6e2a3d`).
+            crate::player::mover_sync::sync_at_site(world, true);
             set_camera(world, Some(guid));
         }
         _ => {
@@ -97,6 +101,8 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
             }
             crate::spell::targeting::stop_targeting_in_world(world);
             set_camera(world, None);
+            // The mover sync past the reset (`0x6e2aef`).
+            crate::player::mover_sync::sync_at_site(world, true);
         }
     }
     true

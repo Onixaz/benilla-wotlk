@@ -458,6 +458,9 @@ pub(crate) struct Player {
     /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
     /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
     pub(crate) synced: super::mover_sync::Synced,
+    /// A site inside a system that calls the mover sync in 12340 ran this step: the system's step
+    /// runs it as it returns ([`super::mover_sync::run_owed_sync`]).
+    pub(crate) sync_owed: bool,
 }
 
 /// The player's attachment to a transport's frame ([`Player::ride`]).

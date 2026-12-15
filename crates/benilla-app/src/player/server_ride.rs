@@ -123,6 +123,13 @@ pub(super) fn drive_self_ride(
     // Held paths first, each built as of its arrival, then this frame's.
     hold(&mut player, &mut created, &mut moves, now_ms);
     take_held(&mut player, &decks, &mut source, &target, &net);
+    // A built path's sync, or its done's, runs as this step's commands apply, ahead of `control`.
+    let owe = |player: &Player, commands: &mut Commands| {
+        if player.sync_owed {
+            commands.queue(super::mover_sync::run_owed_sync);
+        }
+    };
+    owe(&player, &mut commands);
     let riding = player.driven.path.is_some();
     if riding || player.server_riding {
         let ghost = store.is_some_and(|s| s.0.player_flags() & 0x10 != 0);
@@ -135,6 +142,7 @@ pub(super) fn drive_self_ride(
             &target,
             &net,
         );
+        owe(&player, &mut commands);
         let p = &*player;
         let b = &p.driven.block;
         transform.translation = p.pos;
@@ -173,6 +181,7 @@ pub(super) fn drive_self_ride(
         stopped,
         &net,
     );
+    owe(&player, &mut commands);
 }
 
 /// A path named on the unit we drive: our create's, or a monster move's.
@@ -266,9 +275,12 @@ fn take_move(
     d.lists = body.lists;
     d.path = body.path;
     super::move_trace::ride_built(m, d.path.as_ref(), &d.block);
+    // The built path syncs the mover (`0x73d18b`).
+    player.sync_owed = true;
+    let d = &mut player.driven;
     if d.path.as_ref().is_some_and(Path::live) {
-        // `0x73d18b`: the input re-syncs onto the mover, whose path refuses its moves
-        // (`0x5fa060`); the keys it held are let go and taken up again when the path ends.
+        // The sync's mover refuses the input's moves under the path (`0x5fa060`); the keys it held
+        // are let go and taken up again when the path ends.
         d.input = VerbInput {
             walking: d.input.walking,
             ..VerbInput::default()
@@ -365,7 +377,7 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
 /// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`).
 fn send_done(
     net: &NetCommands,
-    p: &Player,
+    p: &mut Player,
     id: u32,
     b: &benilla_movement::block::MoveBlock,
     decks: &[Deck],
@@ -385,6 +397,8 @@ fn send_done(
         seat: -1,
     });
     super::move_trace::ride_done(id, b);
+    // The done syncs the mover after it goes (`0x71f28a`).
+    p.sync_owed = true;
     let _ = net.0.send(ClientCommand::MoveSplineDone {
         flags,
         flags2: p.move_flags2(),
@@ -466,7 +480,9 @@ fn legacy_seat_ride(
 }
 
 /// The seat path's `CMSG_MOVE_SPLINE_DONE`, at rest.
-fn seat_done(net: &NetCommands, p: &Player, pos: [f32; 3], facing: f32, id: u32) {
+fn seat_done(net: &NetCommands, p: &mut Player, pos: [f32; 3], facing: f32, id: u32) {
+    // The done syncs the mover after it goes (`0x71f28a`).
+    p.sync_owed = true;
     let _ = net.0.send(ClientCommand::MoveSplineDone {
         flags: MoveFlags::empty(),
         flags2: p.move_flags2(),

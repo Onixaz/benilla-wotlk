@@ -251,6 +251,11 @@ pub(super) fn stream_self_movement(
             _ => &pose,
         };
         send_ack(sender, ack, words, p);
+        // A root's or unroot's ack syncs the mover as it goes (`0x74167a`).
+        if matches!(ack, OwedAck::Mode { msg, .. } if msg.mode == benilla_protocol::MoveMode::Root)
+        {
+            player.sync_owed = true;
+        }
         // The ack relocates us server-side, so it is a position report too, and it is a movement
         // send (`0x7413f0` -> `0x71f0c0`).
         player.last_pos = p.pos;
@@ -338,6 +343,8 @@ pub(super) fn stream_self_movement(
     if std::mem::take(&mut player.set_fly_owed) {
         send_move!(MoveKind::SetFly);
         send_deferred!();
+        // The report syncs the mover as it goes (`0x741659`).
+        player.sync_owed = true;
     }
     // The vertical channel's command goes out as the executor runs it (`0x6ef860` cases 6-8),
     // ahead of a hop it may end in this same frame.
@@ -945,6 +952,11 @@ pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &mut Player, 
         player
             .reported_angles
             .stamp(pose.orientation, pose.pitch, pitches(words.0, words.1));
+        // A root's or unroot's ack syncs the mover as it goes (`0x74167a`).
+        if matches!(ack, OwedAck::Mode { msg, .. } if msg.mode == benilla_protocol::MoveMode::Root)
+        {
+            player.sync_owed = true;
+        }
     }
 }
 

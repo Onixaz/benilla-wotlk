@@ -105,6 +105,7 @@ fn on_collision_height_changed(
 
 fn on_stand_state_update(
     In(ev): In<SessionEvent>,
+    mut commands: Commands,
     mut out: MessageWriter<ServerStandState>,
     // `Option`: a client built without the player plugin holds no mover.
     player: Option<ResMut<Player>>,
@@ -125,6 +126,8 @@ fn on_stand_state_update(
             &mut asks,
         );
         out.write(ServerStandState { state });
+        // A change to standing syncs the mover in the handler (`0x73f540` -> `0x6e2b71`).
+        commands.queue(super::mover_sync::run_owed_sync);
     }
 }
 

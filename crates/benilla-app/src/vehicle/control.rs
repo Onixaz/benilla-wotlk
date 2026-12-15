@@ -76,6 +76,8 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     }
     global.0 = guid;
     debug!("vehicle: active mover {guid:#x}");
+    // The new mover's sync, ahead of the tail (`0x729205`).
+    crate::player::mover_sync::sync_at_site(world, true);
     on_set_active_mover(world, guid);
 }
 
@@ -101,6 +103,8 @@ pub(crate) fn clear_mover(world: &mut World) {
 pub(crate) fn init_active_mover(world: &mut World, guid: u64) {
     world.get_resource_or_init::<MoverGlobal>().0 = guid;
     debug!("vehicle: active mover {guid:#x} (our create's init)");
+    // Its sync, past the mover's send, ahead of the tail (`0x717ccb`).
+    crate::player::mover_sync::sync_at_site(world, true);
     on_set_active_mover(world, guid);
 }
 

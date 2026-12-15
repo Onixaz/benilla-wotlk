@@ -203,6 +203,7 @@ fn send_and_apply(
 /// idle's turn.
 pub(crate) fn change_stand_state(world: &mut World, s: u8) {
     let _ = world.run_system_cached_with(change_stand_state_now, Some(s));
+    super::mover_sync::run_owed_sync(world);
 }
 
 /// `SitStandOrDescendStart`'s stand toggle inside its call (`0x51b1d0`): skipped while flying
@@ -210,6 +211,7 @@ pub(crate) fn change_stand_state(world: &mut World, s: u8) {
 /// `0x51b223`), else to standing (`0x51b22f`).
 pub(crate) fn sit_or_stand(world: &mut World) {
     let _ = world.run_system_cached_with(change_stand_state_now, None);
+    super::mover_sync::run_owed_sync(world);
 }
 
 /// The setter to `s` (`0x6dcb40`), or with `None` the stand toggle's pick off the echoed
@@ -267,9 +269,10 @@ fn change_stand_state_now(
 
 /// The stand state's local apply, as the reference's, reached from the stand-state setter after its
 /// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
-/// (`[player+0x1d68]`); any call stows a drawn weapon for a state but 0 or 2. Not built: its loot
-/// release and attack stop on a sit, movement re-run on a stand, and follow-camera re-acquire each
-/// call. Returns whether the state changed, the compare that gates the side effects (`0x6e2b50`).
+/// (`[player+0x1d68]`), and a change to standing owes the mover sync (`0x6e2b71`); any call stows a
+/// drawn weapon for a state but 0 or 2. Not built: its loot release and attack stop on a sit, and
+/// follow-camera re-acquire each call. Returns whether the state changed, the compare that gates
+/// the side effects (`0x6e2b50`).
 fn apply_locally(
     player: &mut Player,
     s: u8,
@@ -277,7 +280,7 @@ fn apply_locally(
     body: &BodyQuery,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
 ) -> bool {
-    let changed = predict(&mut player.stand_pending, s, stand_now);
+    let changed = predict_owing(player, s, stand_now);
     if s != 0 && s != 2 {
         if let Ok((e, _, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
@@ -303,7 +306,7 @@ pub(super) fn server_stand_state(
 ) {
     let stand_now = player.committed_stand_state(echoed);
     move_trace::posture("server", s, stand_now, player.move_flags());
-    if predict(&mut player.stand_pending, s, stand_now) && barber.stand_state_set(s) && s != 0 {
+    if predict_owing(player, s, stand_now) && barber.stand_state_set(s) && s != 0 {
         asks.write(StandStateRequest { state: 0 });
     }
 }
@@ -316,6 +319,13 @@ fn predict(pending: &mut Option<u8>, s: u8, stand_now: u8) -> bool {
     }
     *pending = Some(s);
     true
+}
+
+/// [`predict`] on our player: a change to standing owes the mover sync (`0x6e2b60`, `0x6e2b71`).
+fn predict_owing(player: &mut Player, s: u8, stand_now: u8) -> bool {
+    let changed = predict(&mut player.stand_pending, s, stand_now);
+    player.sync_owed |= changed && s == 0;
+    changed
 }
 
 #[cfg(test)]

@@ -798,6 +798,59 @@ fn a_key_held_through_a_death_starts_again_at_the_revive() {
     );
 }
 
+/// A stun's end syncs the mover inside the unit flags' handler (`0x73c36f` -> `0x728f70`, the sync at
+/// `0x728f91`): a turn key held through the stun, whose sync stopped the turn (`0x5fbdc2`), starts
+/// it again there, and the start closes a loot opened meanwhile (`0x72e8c5`), ahead of the field's
+/// own script watch, linked after its type handler (`0x4d5661`, `0x4d567b`).
+#[test]
+fn a_stuns_end_with_a_key_held_closes_the_loot_inside_the_flags_handler() {
+    use benilla_protocol::field::FIELD_UNIT_FLAGS;
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "TURNLEFT");
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS, 0x4_0000)])], 2);
+    looting(&mut rig);
+    let seen = rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS, 0)])], 2);
+    let order: Vec<&str> = seen
+        .iter()
+        .map(|s| s.event.as_str())
+        .filter(|e| ["LOOT_CLOSED", "UNIT_FLAGS"].contains(e))
+        .collect();
+    assert_eq!(order, ["LOOT_CLOSED", "UNIT_FLAGS"]);
+}
+
+/// Feign death set stops the mover in the second flags' handler: its sync may neither move nor turn
+/// (`0x73c5f3`, `0x73c611`, the sync at `0x73c620`), so a held move key's channel stops and its
+/// started bit clears (`0x5fbcba`); the bit's clear syncs nothing (`0x73c5f7`).
+#[test]
+fn feign_death_stops_a_held_move_in_its_handler() {
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    let started = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::player::Player>()
+            .synced
+            .started()
+    };
+    key_body(&mut rig, "MOVEFORWARD");
+    let held = started(&rig);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 1);
+    let feigned = started(&rig);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0)])], 1);
+    assert_eq!(
+        (held, feigned, started(&rig)),
+        ([1, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0])
+    );
+}
+
 /// Each axis's key closes an open loot in its start, inside the key's call: the move
 /// (`0x72e5d0` -> `0x523640` at `0x72e653`), strafe (`0x72e703`) and turn (`0x72e8c5`) starts the
 /// sync's emitters reach (`0x5faf70`, `0x5fb071`, `0x5fb169`); the key's Stop clears its bit

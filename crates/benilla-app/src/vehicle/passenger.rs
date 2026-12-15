@@ -404,9 +404,15 @@ pub(super) fn track_passengers(
         } else {
             commands.entity(e).remove::<Transit>();
         }
-        // Every state change clears our seat's stop (`0x7489c0`).
+        // Every state change clears our seat's stop (`0x7489c0`); our own seated or cleared state
+        // syncs the mover (`0x748fd1`, `0x748ff4`).
         if guid == me {
             stop.at = None;
+            if matches!(to, 0 | 3) {
+                commands.queue(|world: &mut World| {
+                    crate::player::mover_sync::sync_at_site(world, true);
+                });
+            }
         }
         let post = signal(&ctx, guid, from, to, &seat_side, &root, &vehicle_of);
         commands.queue(move |world: &mut World| post.raise(world));

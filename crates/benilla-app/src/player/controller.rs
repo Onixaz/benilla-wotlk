@@ -18,8 +18,8 @@ const BLOCK_HOLD: u32 = 0x200;
 /// mover; the dev chord with `F` toggles free fly.
 pub(super) fn control(world: &mut World) {
     crate::script_calls::raising_step(world, control_body);
-    // A gate this update or the poll changed reaches the sync from its own site.
-    crate::script_calls::in_call_step(world, super::mover_sync::resync_at_gates);
+    // The sync a site in this update owed: an ack's or a report's send, a stand, a spline's done.
+    super::mover_sync::run_owed_sync(world);
 }
 
 /// [`control`]'s body: what it raises fires as the step returns.
@@ -648,7 +648,7 @@ fn control_body(
             player
                 .vertical
                 .resync(ascend, descend, afloat, may_translate, no_strafe);
-            // The flight edge's report resyncs the pitch keys too (`0x7415ce`).
+            // The flight edge's report resyncs the pitch keys too (`0x741659`).
             pitch_cmd = key_resync(&mut player, afloat).or(pitch_cmd);
             move_trace::flight(player.flying, feet);
         }

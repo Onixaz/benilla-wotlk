@@ -293,6 +293,8 @@ pub(super) fn apply_server_moves(
             guid: t.guid,
             counter: t.counter,
         });
+        // The ack syncs the mover as it goes (`0x7415ce`).
+        player.sync_owed = true;
         info!("teleport: snapped to {:?}, acked", t.position);
     }
     // Our body's create forces its mover state in (`0x6f1520`), not a possessed unit's.
