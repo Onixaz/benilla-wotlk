@@ -1223,6 +1223,154 @@ mod tests {
         );
     }
 
+    /// A vendor-row pickup rebuilds the device cursor to the row's icon inside its call
+    /// (`0x616720` at `0x520d93` -> `0x6164b0` at `0x6167cf` -> `0x6162c0` at `0x616506`).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_vendor_pickup_rebuilds_the_device_cursor_inside_its_call() {
+        use benilla_ui::script::{MerchantItem, MerchantState};
+        let path = "Interface\\Icons\\INV_Drink_18";
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.set_merchant(Some(MerchantState {
+            items: vec![MerchantItem {
+                name: Some("Refreshing Spring Water".into()),
+                texture: Some(path.to_string()),
+                price: 25,
+                quantity: 1,
+                num_available: -1,
+                item_id: 159,
+                max_stack: Some(1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let mut app = cursor_app();
+        app.insert_non_send_resource(script);
+        let held = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(benilla_assets::cursor_texture(1, 1, vec![0, 0, 0xFF, 0xFF]));
+        app.world_mut()
+            .resource_mut::<other::PayloadCursorImages>()
+            .0
+            .insert(path.to_string(), held.clone());
+        let point = app.world().resource::<other::CursorImages>().0["Point"].clone();
+        let lua = app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .lua()
+            .clone();
+        install_art_probe(&lua, "ArtIsHeld", held.clone());
+        let inside = crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<bool>("PickupMerchantItem(1) return ArtIsHeld()")
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+        assert!(
+            inside,
+            "the vendor grab composed the row icon before it returned (0x6162c0)"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<other::SoftwareCursor>()
+                .image()
+                .cloned(),
+            Some(held)
+        );
+        let inside = crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<bool>("PickupMerchantItem(1) return ArtIsHeld() == false")
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+        assert!(
+            inside,
+            "the toggle-off cleared the held art inside the call (0x519280 -> 0x6167e0)"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<other::SoftwareCursor>()
+                .image()
+                .cloned(),
+            Some(point)
+        );
+    }
+
+    /// A stable-pet pickup rebuilds the device cursor to the pet's family icon inside its call
+    /// (`0x6165b0` at `0x520d1b` -> `0x6164b0` at `0x616620` -> `0x6162c0`).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_stable_pickup_rebuilds_the_device_cursor_inside_its_call() {
+        use benilla_protocol::messages::StabledPet;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let families =
+            benilla_formats::load_creature_families(&mut chain).expect("creature families");
+        let foods = benilla_formats::load_pet_food_names(&mut chain).expect("pet foods");
+        let icon = families.icon(1).expect("family 1's icon").to_string();
+        let mut names = crate::names::NameCache::default();
+        names.insert_creature(
+            299,
+            Some(crate::names::CreatureRecord {
+                name: "Wolf".into(),
+                pet_family: 1,
+                ..Default::default()
+            }),
+        );
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        let mut app = cursor_app();
+        app.insert_resource(names);
+        app.insert_resource(crate::ui_pet_stats::PetFamilyTables { families, foods });
+        app.insert_resource(crate::ui_stable::StableOpen::default());
+        app.world_mut()
+            .resource_mut::<crate::ui_stable::StableOpen>()
+            .open(
+                0x42,
+                4,
+                vec![StabledPet {
+                    pet_number: 1,
+                    creature_entry: 299,
+                    level: 70,
+                    name: "Rex".into(),
+                    flags: 0,
+                }],
+            );
+        app.insert_non_send_resource(script);
+        let held =
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(benilla_assets::cursor_texture(
+                    1,
+                    1,
+                    vec![0xFF, 0, 0xFF, 0xFF],
+                ));
+        app.world_mut()
+            .resource_mut::<other::PayloadCursorImages>()
+            .0
+            .insert(icon, held.clone());
+        let lua = app
+            .world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .lua()
+            .clone();
+        install_art_probe(&lua, "ArtIsHeld", held.clone());
+        let inside = crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<bool>("PickupStablePet(0) return ArtIsHeld()")
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+        assert!(
+            inside,
+            "the stable grab composed the family icon before it returned (0x6162c0)"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<other::SoftwareCursor>()
+                .image()
+                .cloned(),
+            Some(held)
+        );
+    }
+
     /// A Lua global `name` that answers whether the device cursor's image is `handle`, read off
     /// the lent `World` inside the chunk.
     #[cfg(not(target_os = "macos"))]
