@@ -138,6 +138,9 @@ fn build_submesh_mesh_as(
     if !sub.uvs2.is_empty() && sub.uvs2.len() == sub.positions.len() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, sub.uvs2.clone());
     }
+    if !sub.layer_blend.is_empty() && sub.layer_blend.len() == sub.positions.len() {
+        mesh.insert_attribute(ATTRIBUTE_WOW_LAYER_BLEND, sub.layer_blend.clone());
+    }
     mesh.insert_indices(Indices::U32(sub.indices.clone()));
     if sub.vertex_colors.len() == sub.positions.len() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sub.vertex_colors.clone());
@@ -186,6 +189,15 @@ pub const ATTRIBUTE_WOW_FADE_SPHERE: bevy::mesh::MeshVertexAttribute =
         "Wow_FadeSphere",
         988_540_919,
         bevy::render::render_resource::VertexFormat::Float32x4,
+    );
+
+/// A WMO Composite batch's per-vertex blend between its two textures, the second MOCV's alpha
+/// (`RenderSubmesh::layer_blend`). Shader location 14.
+pub const ATTRIBUTE_WOW_LAYER_BLEND: bevy::mesh::MeshVertexAttribute =
+    bevy::mesh::MeshVertexAttribute::new(
+        "Wow_LayerBlend",
+        988_540_921,
+        bevy::render::render_resource::VertexFormat::Float32,
     );
 
 /// A merged interior-prop blob's per-vertex SH-probe slot, in place of the `MeshTag` payload.

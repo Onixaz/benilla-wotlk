@@ -281,6 +281,9 @@ pub struct RenderSubmesh {
     /// The second UV set (`T2`), per vertex like [`Self::uvs`]; empty unless [`Self::combiner`]
     /// reads it.
     pub uvs2: Vec<[f32; 2]>,
+    /// The Composite effect's per-vertex blend between its textures, the second MOCV's alpha;
+    /// empty elsewhere.
+    pub layer_blend: Vec<f32>,
     /// The M2 batch's transparent sort key ([`BatchSort`]); `None` on WMO.
     pub sort: Option<BatchSort>,
     /// The mouse trace's doodad test takes this batch (`0x81daf0`, mode 1): material layer 0, batch
@@ -350,6 +353,10 @@ pub enum WmoEffect {
     Env,
     /// EnvMetal (5): `2·P·tex0 + tex0.rgb·tex0.a·tex1`, stage 1 as Env's; alpha `P.a`.
     EnvMetal,
+    /// Composite (6, the unified drawer's alone): `2·P·lerp(tex1, tex0, w)`, alpha
+    /// `P.a·lerp(tex1, tex0, w).a`, `w` the second MOCV's alpha and stage 1 on the second MOTV
+    /// (`MapObjUDiffuse_Comp`, `MapObjComposite`).
+    Composite,
 }
 
 /// A texture stage's op, the shader word's 3-bit field (`0xaf5a08`).
@@ -412,6 +419,7 @@ impl CombinerShader {
             CombinerShader::Wmo(WmoEffect::Opaque) => 80,
             CombinerShader::Wmo(WmoEffect::Env) => 81,
             CombinerShader::Wmo(WmoEffect::EnvMetal) => 82,
+            CombinerShader::Wmo(WmoEffect::Composite) => 83,
         }
     }
 
@@ -505,6 +513,7 @@ impl Default for RenderSubmesh {
             section: None,
             combiner: None,
             uvs2: Vec::new(),
+            layer_blend: Vec::new(),
             sort: None,
             hit_test: false,
             hit_skip: false,

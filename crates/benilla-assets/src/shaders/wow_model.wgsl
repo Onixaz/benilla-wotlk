@@ -152,6 +152,10 @@ struct WowVsOut {
 #ifdef WOW_MERGED_SLOT
     @location(10) @interpolate(flat) merged_slot: u32,
 #endif
+#ifdef WOW_LAYER_BLEND
+    // A WMO Composite batch's blend between its textures, the second MOCV's alpha.
+    @location(12) layer_blend: f32,
+#endif
 }
 
 // Zero-safe normalize. M2s author `(0,0,0)` normals (`Creature\QuirajProphet`) and the reference
@@ -238,8 +242,8 @@ fn merged_fade_alpha(radius: f32, horiz_dist: f32) -> f32 {
 #endif
 
 // Bevy 0.18's `forward_io::Vertex` at Bevy's locations, plus the palette joints at 10/11 (appended
-// by `WowModelExt::specialize` for a mesh with `ATTRIBUTE_WOW_JOINT_INDEX`) and the merged-blob
-// attributes at 12/13.
+// by `WowModelExt::specialize` for a mesh with `ATTRIBUTE_WOW_JOINT_INDEX`), the merged-blob
+// attributes at 12/13 and a WMO Composite batch's layer blend at 14.
 struct WowVertex {
     @builtin(instance_index) instance_index: u32,
 #ifdef VERTEX_POSITIONS
@@ -268,6 +272,9 @@ struct WowVertex {
 #ifdef WOW_MERGED_SLOT
     // The interior-prop SH-probe slot, in place of the per-entity MeshTag payload.
     @location(13) merged_slot: u32,
+#endif
+#ifdef WOW_LAYER_BLEND
+    @location(14) layer_blend: f32,
 #endif
 }
 
@@ -628,6 +635,9 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
 #ifdef VERTEX_UVS_B
     out.uv_b = vertex.uv_b;
 #endif
+#ifdef WOW_LAYER_BLEND
+    out.layer_blend = vertex.layer_blend;
+#endif
 
 #ifdef VERTEX_COLORS
     out.color = vertex.color;
@@ -727,19 +737,21 @@ fn wow_combine(code: u32, t0: vec4<f32>, t1: vec4<f32>, pa: f32) -> Combined {
 // A WMO batch's MOMT effect (`benilla_formats::WmoEffect`, `MapObj*.bls`): the texel the light
 // multiplies, alpha included, and the term added after the light.
 // 80 Opaque (Specular, Metal, Opaque): the texture's alpha dropped. 81 Env: `+ tex0.a·tex1`.
-// 82 EnvMetal: `+ tex0.rgb·tex0.a·tex1`.
+// 82 EnvMetal: `+ tex0.rgb·tex0.a·tex1`. 83 Composite: `lerp(tex1, tex0, w)`, w the second MOCV's
+// alpha.
 struct WmoEffectOut {
     texel: vec4<f32>,
     add: vec3<f32>,
 }
 
-fn wow_wmo_effect(code: u32, t0: vec4<f32>, t1: vec4<f32>) -> WmoEffectOut {
+fn wow_wmo_effect(code: u32, t0: vec4<f32>, t1: vec4<f32>, w: f32) -> WmoEffectOut {
     var e: WmoEffectOut;
     e.texel = vec4<f32>(t0.rgb, 1.0);
     e.add = vec3<f32>(0.0);
     switch code {
         case 81u: { e.add = t0.a * t1.rgb; }
         case 82u: { e.add = t0.rgb * t0.a * t1.rgb; }
+        case 83u: { e.texel = mix(t1, t0, w); }
         default: {}
     }
     return e;
@@ -883,8 +895,12 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         let code = u32(m.combiner.x) - 1u;
         if (code >= 80u) {
             // A WMO MOMT effect: its texel keeps the WMO convention, MOCV folded into rgb, and
-            // its alpha is 1, never the MOCV's.
-            let e = wow_wmo_effect(code, tex0, t1);
+            // its alpha is the texel's or 1, never the MOCV's.
+            var w = 1.0;
+#ifdef WOW_LAYER_BLEND
+            w = in.layer_blend;
+#endif
+            let e = wow_wmo_effect(code, tex0, t1, w);
             wmo_tex = e.texel;
             base_color = vec4<f32>(p0 * e.texel.rgb, e.texel.a);
             combine_add = e.add;

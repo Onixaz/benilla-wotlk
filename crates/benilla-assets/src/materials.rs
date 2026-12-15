@@ -424,6 +424,29 @@ impl Material for WowModelMaterial {
             }
             descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
         }
+        // A WMO Composite batch carries its per-vertex layer blend; WMO batches never skin or
+        // merge, so the rebuild is Bevy's conditionals plus location 14.
+        if layout.0.contains(crate::ATTRIBUTE_WOW_LAYER_BLEND) {
+            descriptor.vertex.shader_defs.push("WOW_LAYER_BLEND".into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_LAYER_BLEND".into());
+            }
+            let mut attrs = Vec::with_capacity(7);
+            for (attr, loc) in [
+                (Mesh::ATTRIBUTE_POSITION, 0),
+                (Mesh::ATTRIBUTE_NORMAL, 1),
+                (Mesh::ATTRIBUTE_UV_0, 2),
+                (Mesh::ATTRIBUTE_UV_1, 3),
+                (Mesh::ATTRIBUTE_TANGENT, 4),
+                (Mesh::ATTRIBUTE_COLOR, 5),
+            ] {
+                if layout.0.contains(attr) {
+                    attrs.push(attr.at_shader_location(loc));
+                }
+            }
+            attrs.push(crate::ATTRIBUTE_WOW_LAYER_BLEND.at_shader_location(14));
+            descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
+        }
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.depth_write_enabled = !key.bind_group_data.no_depth_write;
             if key.bind_group_data.no_depth_test {
