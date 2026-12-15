@@ -1851,7 +1851,8 @@ pub(super) fn drive_create_test(
     }
 }
 
-/// [`drive_create_test`]'s bake as a quad over the whole window, above every UI key.
+/// [`drive_create_test`]'s bake as a quad over the whole window, above the loading screen and
+/// the fade and under the device cursor, as its `GlobalZIndex(2000)` node was.
 pub(super) fn show_create_test(
     show: Option<Res<CreateTestShow>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -1862,7 +1863,7 @@ pub(super) fn show_create_test(
     };
     quads.overlays.push(crate::ui_pass::UiQuad {
         rect: Rect::from_corners(Vec2::ZERO, window),
-        z_key: u64::MAX,
+        layer: crate::screen_layer::ScreenLayer::CreateTest,
         texture: Some(show.0.clone()),
         premultiplied: true,
         ..default()

@@ -659,6 +659,22 @@ fn count_material_events(
     }
 }
 
+/// The quad pass's production sort over both lanes: every quad by layer, then `z_key`, stable so
+/// equal keys keep producer order, the base lane before the append lane.
+pub(crate) fn sort_quads<'a>(
+    base: &'a [UiQuad],
+    overlays: &'a [UiQuad],
+) -> Vec<(Option<usize>, &'a UiQuad)> {
+    let mut sorted: Vec<(Option<usize>, &UiQuad)> = base
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (Some(i), q))
+        .chain(overlays.iter().map(|q| (None, q)))
+        .collect();
+    sorted.sort_by_key(|(_, q)| crate::screen_layer::paint_key(q.layer, q.z_key));
+    sorted
+}
+
 /// The rebuild's state across frames, so incremental overlay moves and base-lane colour patches
 /// update the packed vertex buffer in place without re-sorting or re-splitting runs.
 #[derive(Default)]
@@ -899,14 +915,7 @@ fn rebuild_ui_mesh(
     let to_world = move |p: Vec2| Vec2::new(p.x - half_w, half_h - p.y);
 
     // Stable, so equal keys keep producer order, the base lane before the append lane.
-    let mut sorted: Vec<(Option<usize>, &UiQuad)> = q
-        .quads
-        .iter()
-        .enumerate()
-        .map(|(i, q)| (Some(i), q))
-        .chain(q.overlays.iter().map(|q| (None, q)))
-        .collect();
-    sorted.sort_by_key(|(_, q)| (q.layer, q.z_key));
+    let sorted = sort_quads(&q.quads, &q.overlays);
     // An overlay's index in its lane, by address: the lane's entries are distinct elements.
     let overlay_at = |p: &UiQuad| {
         let at = std::ptr::from_ref(p);
