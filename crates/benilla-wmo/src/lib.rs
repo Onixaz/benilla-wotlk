@@ -33,9 +33,17 @@ pub struct WmoRoot {
 /// One MOMT material (the fields the renderer reads).
 pub struct Material {
     pub flags: u32,
+    /// MOMT+0x04: the batch's effect, an index into the classic (`0xd1c3f0`) or unified
+    /// (`0xd1c3d4`) table filled at `0x7aff1d`: 0 Diffuse, 1 Specular, 2 Metal, 3 Env, 4 Opaque,
+    /// 5 EnvMetal, 6 Composite (unified only). 3, 5 and 6 naming no texture 2 load as 4
+    /// (`0x7d776a`).
+    pub shader: u32,
     pub blend_mode: u32,
     /// Byte offset of texture 1's name in the MOTX blob.
     pub texture_1: u32,
+    /// MOMT+0x18: byte offset of texture 2's name in MOTX, loaded for shaders 3, 5 and 6 alone
+    /// (`0x7d7757`): stage 1 of Env, EnvMetal and Composite.
+    pub texture_2: u32,
     /// The SIDN self-illumination colour (MOMT+0x10, BGRA on disk, RGB here): the client scales it
     /// by the night fraction and adds it as emission on batches with `flags & 0x10`, the windows'
     /// glow at night.
@@ -58,6 +66,14 @@ impl Material {
     pub fn get_texture1_index(&self, texture_offset_index_map: &HashMap<u32, u32>) -> u32 {
         texture_offset_index_map
             .get(&self.texture_1)
+            .copied()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Resolve texture 2 to its index in [`WmoRoot::textures`], `u32::MAX` where it names none.
+    pub fn get_texture2_index(&self, texture_offset_index_map: &HashMap<u32, u32>) -> u32 {
+        texture_offset_index_map
+            .get(&self.texture_2)
             .copied()
             .unwrap_or(u32::MAX)
     }
@@ -240,7 +256,8 @@ fn parse_root(b: &[u8]) -> Result<WmoRoot> {
                 root.textures = t;
                 root.texture_offset_index_map = m;
             }
-            // A 64-byte MOMT entry: flags@0, shader@4, blend_mode@8, texture_1@12, sidnColor@16.
+            // A 64-byte MOMT entry: flags@0, shader@4, blend_mode@8, texture_1@12, sidnColor@16,
+            // texture_2@0x18.
             b"TMOM" => {
                 for m in p.as_chunks::<64>().0 {
                     // A BGRA colour on disk, so the LE u32 reads B | G<<8 | R<<16 | A<<24.
@@ -248,8 +265,10 @@ fn parse_root(b: &[u8]) -> Result<WmoRoot> {
                     let diff = m.u32_at(0x1c).ok_or(Error::Truncated("MOMT"))?;
                     root.materials.push(Material {
                         flags: m.u32_at(0).ok_or(Error::Truncated("MOMT"))?,
+                        shader: m.u32_at(4).ok_or(Error::Truncated("MOMT"))?,
                         blend_mode: m.u32_at(8).ok_or(Error::Truncated("MOMT"))?,
                         texture_1: m.u32_at(12).ok_or(Error::Truncated("MOMT"))?,
+                        texture_2: m.u32_at(0x18).ok_or(Error::Truncated("MOMT"))?,
                         sidn_rgb: [(sidn >> 16) as u8, (sidn >> 8) as u8, sidn as u8],
                         diff_color: [(diff >> 16) as u8, (diff >> 8) as u8, diff as u8],
                         ground_type: m.u32_at(0x20).ok_or(Error::Truncated("MOMT"))?,
@@ -500,7 +519,9 @@ mod tests {
         let motx = b"a.blp\0\0b.blp\0";
         let mut momt = vec![0u8; 64];
         momt[8..12].copy_from_slice(&1u32.to_le_bytes()); // blend_mode
+        momt[4..8].copy_from_slice(&3u32.to_le_bytes()); // shader: Env
         momt[12..16].copy_from_slice(&7u32.to_le_bytes()); // texture_1 offset → "b.blp"
+        momt[0x18..0x1c].copy_from_slice(&0u32.to_le_bytes()); // texture_2 offset → "a.blp"
         let mut b = chunk(b"DHOM", &mohd);
         b.extend(chunk(b"XTOM", motx));
         b.extend(chunk(b"TMOM", &momt));
@@ -517,6 +538,11 @@ mod tests {
         );
         assert_eq!(root.materials.len(), 1);
         assert_eq!(root.materials[0].blend_mode, 1);
+        assert_eq!(root.materials[0].shader, 3);
+        assert_eq!(
+            root.materials[0].get_texture2_index(&root.texture_offset_index_map),
+            0
+        );
         assert_eq!(
             root.materials[0].get_texture1_index(&root.texture_offset_index_map),
             1
