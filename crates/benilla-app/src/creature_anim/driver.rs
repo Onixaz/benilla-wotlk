@@ -947,7 +947,12 @@ fn drive_unit(
             cost_resting.fetch_add(1, Ordering::Relaxed);
         }
     }
-    if falling && (!was_falling || launched) {
+    // A landing inside the frame ends the arc even when a later move fell again (`0x73d2b0` runs
+    // per move); the new fall is classified afresh.
+    if mv.landed {
+        drv.jump_arc = false;
+    }
+    if falling && (!was_falling || launched || mv.landed) {
         drv.jump_arc = mv.vertical_speed > JUMP_ARC_MIN_UP;
     }
     // The airborne freeze: keep the current clip iff `FALLING && (FALLING_FAR || vz ≠ 0)`; a

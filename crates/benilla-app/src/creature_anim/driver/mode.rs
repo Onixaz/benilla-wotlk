@@ -180,8 +180,8 @@ pub(super) fn run(
                     rng,
                     &mut drv.loop_window,
                 );
-            } else if mv.flags != flags {
-                // Any movement-flag change re-picks from live state at once.
+            } else if landing_repicks(mv.flags, flags) {
+                // A movement-flag change re-picks from live state at once.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             } else if oneshot_finished(player, anims, id, catalog) {
@@ -535,4 +535,12 @@ fn window_complete(drv: &AnimDriver, player: &AnimationPlayer) -> bool {
             .animation(node)
             .is_none_or(|a| a.completions() >= budget)
     })
+}
+
+/// Whether a flag change cuts the landing for the live pick. A fall that starts and lands again
+/// with no FALLING_FAR picks nothing (`0x73ad00` plays only on FALLING_FAR; `0x73d2b0` re-picks
+/// only on a `0x40F` change), and a step-up's flag is no move event, so neither cuts it.
+fn landing_repicks(now: move_flags::MoveFlags, at_landing: move_flags::MoveFlags) -> bool {
+    let quiet = move_flags::FALLING | move_flags::SPLINE_ELEVATION;
+    now.bits() & !quiet.bits() != at_landing.bits() & !quiet.bits()
 }
