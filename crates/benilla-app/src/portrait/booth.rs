@@ -116,13 +116,25 @@ impl BoothInstance {
     }
 }
 
-/// Marks a booth part whose render-alpha `MeshTag` and `Visibility` its own
-/// [`MatAnim`](benilla_world::doodad_anim::MatAnim) drives ([`push_booth_mat_alpha`]). The world's
-/// visibility writer culls against the world camera, so a booth part stays out of it and this
-/// marker claims sole `Visibility` authority, including the reference's `A <= 0` cull, which fires
-/// before the blend mode is read.
+/// Marks a booth part whose render-alpha `MeshTag` and `Visibility` [`push_booth_mat_alpha`]
+/// drives: the batch's material alpha, the booth instance alpha and its model frame's pane alpha
+/// (`0x95fb40` -> model `+0x178`). The world's visibility writer culls against the world camera, so
+/// a booth part stays out of it and this marker claims sole `Visibility` authority, including the
+/// reference's `A <= 0` cull, which fires before the blend mode is read.
 #[derive(Component)]
-pub(super) struct BoothMatAlpha;
+pub(super) struct BoothMatAlpha {
+    /// The batch's static instance alpha before its material and pane factors.
+    pub(super) base: f32,
+    /// The model frame whose effective alpha multiplies this part; `None` for a round portrait.
+    pub(super) slot: Option<crate::ui_pass::ModelSlot>,
+}
+
+/// Marks an emitter a booth spawned, with the model frame whose pane alpha scales its particles
+/// ([`push_booth_pane_emitters`], 12340's `emitter+0x1a8` from the model's `+0x19c`).
+#[derive(Component)]
+pub(super) struct BoothEmitter {
+    pub(super) slot: Option<crate::ui_pass::ModelSlot>,
+}
 
 /// One bone rider headed into a booth bake ([`PortraitRider`], studio-lit).
 pub(super) struct BoothRider {
@@ -258,6 +270,7 @@ pub(super) fn spawn_booth_effects(
     // An effect model attached to a translucent instance composes onto its alpha.
     instance: BoothInstance,
 ) -> (usize, usize) {
+    let slot = super::booth_slot_of_layer(layer);
     let mut spawned = 0usize;
     let mut frames = 0usize;
     for fx in effects {
@@ -318,7 +331,9 @@ pub(super) fn spawn_booth_effects(
             ) else {
                 continue;
             };
-            commands.entity(e).insert((layer.clone(), ChildOf(host)));
+            commands
+                .entity(e)
+                .insert((layer.clone(), ChildOf(host), BoothEmitter { slot }));
             if let Some(buf) = light {
                 commands
                     .entity(e)
@@ -348,6 +363,7 @@ pub(super) fn spawn_booth_own_emitters(
     light: Option<&bevy::render::render_resource::Buffer>,
     emitters: &[benilla_assets::ModelEmitter],
 ) -> (usize, usize) {
+    let slot = super::booth_slot_of_layer(layer);
     let mut spawned = 0usize;
     let mut frames = 0usize;
     for em in emitters {
@@ -394,7 +410,9 @@ pub(super) fn spawn_booth_own_emitters(
         ) else {
             continue;
         };
-        commands.entity(e).insert((layer.clone(), ChildOf(root)));
+        commands
+            .entity(e)
+            .insert((layer.clone(), ChildOf(root), BoothEmitter { slot }));
         if let Some(buf) = light {
             commands
                 .entity(e)
@@ -447,6 +465,7 @@ pub(super) fn spawn_booth_model(
 ) -> BoothRig {
     // A re-bake must not inherit the previous model's animation state, pose buffer or palette slot.
     clear_booth_rig(commands, root);
+    let pane_slot = super::booth_slot_of_layer(&layer);
     let Some((skeleton, ibp, anims)) = rig.filter(|(s, _, _)| !s.joints.is_empty()) else {
         for p in parts {
             let mut child = commands.spawn((
@@ -459,23 +478,23 @@ pub(super) fn spawn_booth_model(
             mark_mat_anim(&mut child, p);
             insert_sort(&mut child, p.sort, root, SortOrigin::Part);
             // The batch's material alpha times the instance alpha, the reference's
-            // `model+0x180 × the batch factor`.
-            if let Some(anim) = &p.alpha_anim {
+            // `model+0x180 × the batch factor`; the pane alpha multiplies in per frame.
+            let mut tag_alpha = instance.alpha;
+            let mat_anim = p.alpha_anim.as_ref().map(|anim| {
                 let mat_anim =
                     benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-                child.insert((
-                    bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                        0,
-                        mat_anim.current * instance.alpha,
-                    )),
-                    mat_anim,
-                    BoothMatAlpha,
-                ));
-            } else if instance.feathering() {
-                child.insert(bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                    0,
-                    instance.alpha,
-                )));
+                tag_alpha = mat_anim.current * instance.alpha;
+                mat_anim
+            });
+            child.insert((
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, tag_alpha)),
+                BoothMatAlpha {
+                    base: instance.alpha,
+                    slot: pane_slot,
+                },
+            ));
+            if let Some(mat_anim) = mat_anim {
+                child.insert(mat_anim);
             }
             if let Some(fm) = instance.fade_materials(&p.material, &p.twins) {
                 child.insert(fm);
@@ -554,28 +573,29 @@ pub(super) fn spawn_booth_model(
         ));
         mark_mat_anim(&mut child, p);
         insert_sort(&mut child, p.sort, root, SortOrigin::Part);
-        // The material alpha drives the tag's alpha field itself (nothing else writes a booth
-        // part's alpha) beside the rig slot. `alpha_bits` floors a true zero just above 0, so the
-        // shader's all-zero "untagged, opaque" sentinel cannot fire on an invisible batch.
+        // The material alpha drives the tag's alpha field itself beside the rig slot; the pane
+        // alpha multiplies in per frame ([`push_booth_mat_alpha`]). `alpha_bits` floors a true
+        // zero just above 0, so the shader's all-zero "untagged, opaque" sentinel cannot fire on
+        // an invisible batch.
         let tag_slot = if use_rig { rig_slot } else { 0 };
-        if let Some(anim) = &p.alpha_anim {
+        let mut tag_alpha = instance.alpha;
+        let mat_anim = p.alpha_anim.as_ref().map(|anim| {
             // On the root's sequence and seek time, so the batch fades in phase with the pose.
             let mat_anim =
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
                     .following_host(Some(root));
-            child.insert((
-                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                    tag_slot,
-                    mat_anim.current * instance.alpha,
-                )),
-                mat_anim,
-                BoothMatAlpha,
-            ));
-        } else if use_rig || instance.feathering() {
-            child.insert(bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                tag_slot,
-                instance.alpha,
-            )));
+            tag_alpha = mat_anim.current * instance.alpha;
+            mat_anim
+        });
+        child.insert((
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(tag_slot, tag_alpha)),
+            BoothMatAlpha {
+                base: instance.alpha,
+                slot: pane_slot,
+            },
+        ));
+        if let Some(mat_anim) = mat_anim {
+            child.insert(mat_anim);
         }
         // While translucent, `benilla_world::zfill` keeps a colour-masked z-writing child on it, so
         // overlapping limbs blend as one layer (the reference's `M2UseZFill`).
@@ -606,14 +626,14 @@ pub(super) fn spawn_booth_model(
             layer.clone(),
             ChildOf(anchor),
         ));
-        // An attached model composes onto its parent's colour and alpha. Untagged means opaque and
-        // slot 0, so the tag goes up only for a translucent instance or a slot.
-        if instance.feathering() || rig_slot != 0 {
-            child.insert(bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                rig_slot,
-                instance.alpha,
-            )));
-        }
+        // An attached model composes onto its parent's colour and alpha.
+        child.insert((
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, instance.alpha)),
+            BoothMatAlpha {
+                base: instance.alpha,
+                slot: pane_slot,
+            },
+        ));
         if let Some(fm) = instance.fade_materials(&r.material, &r.twins) {
             child.insert(fm);
         }
@@ -636,23 +656,23 @@ pub(super) fn spawn_booth_model(
         if bb.mat_anim {
             card.insert(benilla_world::doodad_anim::AnimMatPart);
         }
-        if let Some(anim) = &bb.alpha_anim {
+        let mut tag_alpha = instance.alpha;
+        let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
             let mat_anim =
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
                     .following_host(Some(root));
-            card.insert((
-                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                    rig_slot,
-                    mat_anim.current * instance.alpha,
-                )),
-                mat_anim,
-                BoothMatAlpha,
-            ));
-        } else if instance.feathering() || rig_slot != 0 {
-            card.insert(bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
-                rig_slot,
-                instance.alpha,
-            )));
+            tag_alpha = mat_anim.current * instance.alpha;
+            mat_anim
+        });
+        card.insert((
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
+            BoothMatAlpha {
+                base: instance.alpha,
+                slot: pane_slot,
+            },
+        ));
+        if let Some(mat_anim) = mat_anim {
+            card.insert(mat_anim);
         }
         if let Some(fm) = instance.fade_materials(&bb.material, &bb.twins) {
             card.insert(fm);
@@ -931,7 +951,8 @@ type UnderCard = (
 /// Faces each [`BoothBillboard`] to the booth camera sharing its render layer: the local rotation
 /// cancels the joint's world rotation. The cards draw with their model frame in this paint
 /// (`0x4a8720`), after Bevy's transform pass, so a turned card and what hangs under it take their
-/// propagated pose here.
+/// propagated pose here. A model frame view draws unculled (`scene_seen` reads flags and layers,
+/// not the pose), so a turn changes no view membership.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn face_booth_billboards(
     cams: Query<(&GlobalTransform, &RenderLayers, &Camera), With<super::BoothCam>>,
@@ -999,43 +1020,94 @@ pub(super) fn face_booth_billboards(
     }
 }
 
-/// Spends each [`BoothMatAlpha`] part's sampled material alpha, as the world's visibility pass
-/// does: `A <= 0` hides it, since the reference culls before reading the blend mode and an opaque
-/// draw ignores the tag alpha (the Voidwalker's shoulder props are keyed to 0 through Stand);
-/// otherwise the alpha field is written alone, keeping the rig slot. Both write on change only.
+/// Spends each [`BoothMatAlpha`] part's alpha, as the world's visibility pass does: the sampled
+/// material alpha, the instance alpha and the model frame's pane alpha (`0x95fb40` -> model
+/// `+0x178`, multiplied into every draw alpha at `0x82f1ad`, `0x82f26e`, `0x82f288`). `A <= 0`
+/// hides it, since the reference culls before reading the blend mode and an opaque draw ignores
+/// the tag alpha (the Voidwalker's shoulder props are keyed to 0 through Stand); otherwise the
+/// alpha field is written alone, keeping the rig slot. A flag change updates the part's view
+/// membership in the same call, after the booth pass's seen set was built. Writes on change only.
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn push_booth_mat_alpha(
+    alphas: Res<crate::model_frame::ModelFrameAlphas>,
     mut parts: Query<
         (
-            &benilla_world::doodad_anim::MatAnim,
+            Entity,
+            &BoothMatAlpha,
+            Option<&benilla_world::doodad_anim::MatAnim>,
             &mut bevy::mesh::MeshTag,
             &mut Visibility,
             Option<&ChildOf>,
             &mut InheritedVisibility,
+            &mut bevy::camera::visibility::ViewVisibility,
+            Option<&bevy::camera::visibility::VisibilityClass>,
+            Option<&RenderLayers>,
         ),
         With<BoothMatAlpha>,
     >,
     parents: Query<&InheritedVisibility, Without<BoothMatAlpha>>,
+    mut views: Query<crate::model_frame::SceneViewNode, With<super::BoothCam>>,
 ) {
-    for (anim, mut tag, mut vis, child_of, mut flag) in &mut parts {
+    for (entity, marker, anim, mut tag, mut vis, child_of, mut flag, mut seen, class, layers) in
+        &mut parts
+    {
+        let anim_alpha = anim.map_or(1.0, |a| a.current);
+        let pane_alpha = marker
+            .slot
+            .and_then(|s| alphas.0.get(&s).copied())
+            .unwrap_or(1.0);
+        let alpha = marker.base * anim_alpha * pane_alpha;
         // `Inherited`, so a hidden bake root still hides its parts.
-        let want = if anim.current > 0.0 {
+        let want = if alpha > 0.0 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        let mut toggled = false;
         if *vis != want {
             *vis = want;
             // The part draws with its model frame in this paint (`0x4a8720`), after Bevy's
             // visibility propagation: a part, a leaf, takes its flag here.
             let parent = child_of.and_then(|c| parents.get(c.parent()).ok().copied());
-            flag.set_if_neq(crate::pass_now::inherited(&vis, parent));
+            let next = crate::pass_now::inherited(&vis, parent);
+            if *flag != next {
+                flag.set_if_neq(next);
+                toggled = true;
+            }
         }
-        let bits = benilla_world::mesh_tag::with_alpha(tag.0, anim.current);
+        if toggled {
+            crate::model_frame::settle_subject(
+                &mut views,
+                entity,
+                layers,
+                class,
+                flag.get(),
+                &mut seen,
+            );
+        }
+        let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
         if tag.0 != bits {
             tag.0 = bits;
         }
+    }
+}
+
+/// Scales each booth emitter's particles by its model frame's pane alpha, 12340's `emitter+0x1a8`
+/// from the model's `+0x19c`, which folds the frame fade `+0x178`.
+pub(super) fn push_booth_pane_emitters(
+    alphas: Res<crate::model_frame::ModelFrameAlphas>,
+    mut emitters: Query<(
+        &BoothEmitter,
+        &mut benilla_world::particles::ParticleEmitter,
+    )>,
+) {
+    for (marker, mut em) in &mut emitters {
+        let alpha = marker
+            .slot
+            .and_then(|s| alphas.0.get(&s).copied())
+            .unwrap_or(1.0);
+        em.set_alpha(alpha);
     }
 }
 
@@ -1061,10 +1133,15 @@ mod tests {
         )
     }
 
+    fn booth_marker(slot: Option<crate::ui_pass::ModelSlot>) -> BoothMatAlpha {
+        BoothMatAlpha { base: 1.0, slot }
+    }
+
     /// A writer that clobbered bits 19..=29 would unbind the skinned part's palette.
     #[test]
     fn the_booth_alpha_writer_preserves_the_rig_slot() {
         let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.add_systems(Update, push_booth_mat_alpha);
         let rig_slot = 7u16;
         let anim = MatAnim::driving_tag(constant_alpha(0.55), 0.0, None);
@@ -1073,7 +1150,7 @@ mod tests {
             .spawn((
                 bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, 1.0)),
                 anim,
-                BoothMatAlpha,
+                booth_marker(None),
                 // A real booth part's `Mesh3d` requires `Visibility` and `Transform`, which the
                 // writer takes with what the passes derive from them.
                 Visibility::Inherited,
@@ -1103,13 +1180,14 @@ mod tests {
     #[test]
     fn a_batch_the_artist_zeroed_in_this_sequence_is_culled_not_merely_dimmed() {
         let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.add_systems(Update, push_booth_mat_alpha);
         let spawn = |app: &mut App, v: f32| {
             app.world_mut()
                 .spawn((
                     bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
                     MatAnim::driving_tag(constant_alpha(v), 0.0, None),
-                    BoothMatAlpha,
+                    booth_marker(None),
                     Visibility::Inherited,
                     Transform::IDENTITY,
                 ))
@@ -1358,6 +1436,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         app.init_resource::<Time>();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.add_systems(
             Update,
             (
@@ -1494,6 +1573,7 @@ mod tests {
     #[test]
     fn the_booth_alpha_writer_ignores_unmarked_parts() {
         let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.add_systems(Update, push_booth_mat_alpha);
         let part = app
             .world_mut()
@@ -1800,6 +1880,128 @@ mod tests {
         assert!(turn.shuffle.is_none(), "no expiry was ever scheduled");
         assert!(turn.fade.is_none(), "and nothing was cross-faded");
         assert_eq!(weight(&player, 1), Some(1.0), "the bake's Stand, untouched");
+    }
+
+    /// A pane at alpha 0.5 draws its parts at half their animated alpha, and the glue scene's
+    /// ModelFFX does the same (`0x95fb40` -> model `+0x178` -> `0x82f1ad`).
+    #[test]
+    fn a_pane_alpha_halves_its_parts_material_alpha_and_the_model_ffx() {
+        use crate::ui_pass::ModelSlot;
+        let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        {
+            let mut alphas = app
+                .world_mut()
+                .resource_mut::<crate::model_frame::ModelFrameAlphas>();
+            alphas.0.insert(ModelSlot::Booth("paperdoll"), 0.5);
+            alphas.0.insert(ModelSlot::GlueScene, 0.5);
+        }
+        let spawn = |app: &mut App, slot: ModelSlot| {
+            app.world_mut()
+                .spawn((
+                    bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                    MatAnim::driving_tag(constant_alpha(0.8), 0.0, None),
+                    booth_marker(Some(slot)),
+                    Visibility::Inherited,
+                    Transform::IDENTITY,
+                ))
+                .id()
+        };
+        let pane = spawn(&mut app, ModelSlot::Booth("paperdoll"));
+        let ffx = spawn(&mut app, ModelSlot::GlueScene);
+        app.update();
+        let alpha_of = |app: &App, e: Entity| {
+            benilla_world::mesh_tag::alpha_of(
+                app.world()
+                    .entity(e)
+                    .get::<bevy::mesh::MeshTag>()
+                    .unwrap()
+                    .0,
+            )
+        };
+        for (name, entity) in [("pane", pane), ("ModelFFX", ffx)] {
+            let got = alpha_of(&app, entity);
+            assert!(
+                (got - 0.4).abs() <= 1.0 / 63.0,
+                "{name}: 0.8 animated × 0.5 pane = 0.4, got {got}"
+            );
+        }
+    }
+
+    /// A part whose combined alpha rises above or falls to zero enters or leaves the booth
+    /// camera's seen set in the same call, after the booth pass built it.
+    #[test]
+    fn a_booth_part_visibility_toggle_updates_the_seen_set_in_the_same_call() {
+        use crate::ui_pass::ModelSlot;
+        let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
+        app.world_mut()
+            .resource_mut::<crate::model_frame::ModelFrameAlphas>()
+            .0
+            .insert(ModelSlot::Booth("paperdoll"), 1.0);
+        app.add_systems(Update, push_booth_mat_alpha);
+        let layer = RenderLayers::layer(9);
+        let cam = app
+            .world_mut()
+            .spawn((
+                super::super::BoothCam("paperdoll".to_string()),
+                Camera {
+                    is_active: true,
+                    ..default()
+                },
+                layer.clone(),
+                bevy::camera::visibility::VisibleEntities::default(),
+            ))
+            .id();
+        let mesh_class = std::any::TypeId::of::<bevy::mesh::Mesh3d>();
+        let mut class = bevy::camera::visibility::VisibilityClass::default();
+        class.0.push(mesh_class);
+        let part = app
+            .world_mut()
+            .spawn((
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                MatAnim::driving_tag(constant_alpha(0.0), 0.0, None),
+                booth_marker(Some(ModelSlot::Booth("paperdoll"))),
+                Visibility::Inherited,
+                Transform::IDENTITY,
+                layer,
+                class,
+            ))
+            .id();
+        let seen = |app: &App| {
+            app.world()
+                .get::<bevy::camera::visibility::VisibleEntities>(cam)
+                .unwrap()
+                .get(mesh_class)
+                .contains(&part)
+        };
+        let shown = |app: &App| {
+            app.world()
+                .get::<bevy::camera::visibility::ViewVisibility>(part)
+                .unwrap()
+                .get()
+        };
+        app.update();
+        assert!(!shown(&app) && !seen(&app), "alpha 0 is hidden");
+
+        app.world_mut()
+            .entity_mut(part)
+            .insert(MatAnim::driving_tag(constant_alpha(1.0), 0.0, None));
+        app.update();
+        assert!(
+            shown(&app) && seen(&app),
+            "rising above 0 enters the view set in the same update"
+        );
+
+        app.world_mut()
+            .entity_mut(part)
+            .insert(MatAnim::driving_tag(constant_alpha(0.0), 0.0, None));
+        app.update();
+        assert!(
+            !shown(&app) && !seen(&app),
+            "falling to 0 leaves it in the same update"
+        );
     }
 }
 

@@ -194,6 +194,9 @@ pub struct ParticleEmitter {
     /// sampler. A doodad multiplies its distance fade.
     alpha_src: Option<Entity>,
     alpha: f32,
+    /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x19c`), set per frame
+    /// by a UI tile or booth pane; 1.0 in the world.
+    pane_alpha: f32,
     /// The model (never the bone joint) whose live translation is this pool's sort point, and
     /// only that: a world-mode store is frozen at birth. `None` sorts at the spawn placement.
     anchor: Option<Entity>,
@@ -255,6 +258,13 @@ pub struct ParticleEmitter {
     /// The def's half of the GPU pool record, built on the first drawn frame; the inner `None`
     /// marks a pool the CPU writer takes.
     gpu_template: Option<Option<Box<buffer::GpuPool>>>,
+}
+
+/// An emitter's drawn alpha: its source model's render alpha, a placed doodad's distance fade,
+/// and its model frame's pane alpha (12340 folds model `+0x178` into `+0x19c` at `0x82f26e` and
+/// clamps that into the emitter's alpha scale at `0x830c05`).
+pub(crate) fn emitter_alpha(source: f32, fade: f32, pane: f32) -> f32 {
+    source * fade * pane
 }
 
 /// A child emitter: the recursion model's def, texture and pool, drawn at the parent's anchor.
@@ -349,6 +359,12 @@ impl ParticleEmitter {
         if self.clip != clip {
             self.clip = clip;
         }
+    }
+
+    /// Scale this cloud by its model frame's pane alpha; 12340 multiplies the model's `+0x178`
+    /// into its effective alpha (`0x82f26e`) and clamps it into the emitter's scale (`0x830c05`).
+    pub fn set_alpha(&mut self, alpha: f32) {
+        self.pane_alpha = alpha;
     }
 
     /// Freeze or thaw this cloud from the owner's side ([`Self::frozen`]). Thawing clears
@@ -642,6 +658,7 @@ pub fn spawn_emitter(
             draining: false,
             alpha_src: frames.alpha,
             alpha: 1.0,
+            pane_alpha: 1.0,
             anchor: frames.anchor,
             light_node: frames.light_node,
             anchor_pos: placement.translation,
@@ -872,6 +889,39 @@ pub(crate) mod tests {
             })
             .unwrap()?;
         app.world().get::<ParticleEmitter>(e).unwrap().seq
+    }
+
+    /// A model frame's pane alpha multiplies the emitter cloud's alpha, as 12340 folds the
+    /// model's `+0x178` into `+0x19c` and copies it to `emitter+0x1a8` (`0x82f26e`).
+    #[test]
+    fn a_pane_alpha_scales_the_emitter_cloud() {
+        assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
+        assert!((emitter_alpha(1.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
+        assert!((emitter_alpha(0.5, 0.5, 0.5) - 0.125).abs() < 1e-6);
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        let e = app
+            .world_mut()
+            .run_system_once(move |mut c: Commands| {
+                spawn_emitter(
+                    &mut c,
+                    &model_emitter(0),
+                    Transform::IDENTITY,
+                    default(),
+                    EmitClock::Pinned,
+                )
+            })
+            .unwrap()
+            .unwrap();
+        app.world_mut()
+            .entity_mut(e)
+            .get_mut::<ParticleEmitter>()
+            .unwrap()
+            .set_alpha(0.5);
+        assert_eq!(
+            app.world().get::<ParticleEmitter>(e).unwrap().pane_alpha,
+            0.5
+        );
     }
 
     /// A Spawn/Stand/Despawn GameObject (the battlefield banners) keeps its idle in slot 1, slot 0

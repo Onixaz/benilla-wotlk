@@ -662,6 +662,7 @@ pub(super) fn simulate_particles(
                     draining,
                     alpha_src,
                     alpha,
+                    pane_alpha,
                     anchor,
                     anchor_pos,
                     particles,
@@ -775,8 +776,11 @@ pub(super) fn simulate_particles(
                 }
                 // The model's render alpha (`emitter+0x1a8 = Model+0x19c`): an entity cloud's composed
                 // model alpha, or a placed doodad's distance fade.
-                *alpha = alpha_src.map_or(1.0, |e| owner_mul.alpha(e))
-                    * fade.as_ref().map_or(1.0, |f| f.distance_alpha(cam_pos));
+                *alpha = crate::particles::emitter_alpha(
+                    alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
+                    fade.as_ref().map_or(1.0, |f| f.distance_alpha(cam_pos)),
+                    *pane_alpha,
+                );
                 // The model's live translation, or the last known while the pool drains.
                 match *anchor {
                     Some(a) => {

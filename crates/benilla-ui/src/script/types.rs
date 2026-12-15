@@ -88,8 +88,8 @@ pub enum QuadContent {
         /// `SetPosition`'s offset, in the ortho leg's layout units (the root is
         /// `T(pos · layoutScale) · R(facing) · S(…)`).
         position: (f32, f32, f32),
-        /// The frame's own alpha, which the model draws at: `Frame:SetAlpha` pushes it into the
-        /// instance without the parent chain.
+        /// The frame's effective alpha, which the model draws at (`0x95fb40`: the frame's own
+        /// alpha times its inherited alpha).
         own_alpha: f32,
         /// `ReplaceIconTexture`'s path, the type-14 texture override.
         icon: Option<String>,

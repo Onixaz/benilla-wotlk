@@ -140,6 +140,23 @@ fn pane_slot(token: &str) -> Option<&'static str> {
         .find(|slot| *slot == token)
 }
 
+/// The model frame slot a booth render layer belongs to: every body pane and the glue scene is a
+/// model frame drawn in place; the round portrait layers are not.
+pub(crate) fn booth_slot_of_layer(layers: &RenderLayers) -> Option<crate::ui_pass::ModelSlot> {
+    let layer = layers.iter().next()?;
+    match layer {
+        PAPERDOLL_LAYER => Some(crate::ui_pass::ModelSlot::Booth(PAPERDOLL_SLOT)),
+        TABARD_LAYER => Some(crate::ui_pass::ModelSlot::Booth(TABARD_SLOT)),
+        INSPECT_LAYER => Some(crate::ui_pass::ModelSlot::Booth(INSPECT_SLOT)),
+        PETDOLL_LAYER => Some(crate::ui_pass::ModelSlot::Booth(PETDOLL_SLOT)),
+        STABLE_LAYER => Some(crate::ui_pass::ModelSlot::Booth(STABLE_SLOT)),
+        COMPANION_LAYER => Some(crate::ui_pass::ModelSlot::Booth(COMPANION_SLOT)),
+        GLUE_LAYER => Some(crate::ui_pass::ModelSlot::GlueScene),
+        DRESSUP_LAYER => Some(crate::ui_pass::ModelSlot::Booth(dressup::DRESSUP_SLOT)),
+        _ => None,
+    }
+}
+
 /// The systems that write [`GluePreview`], the stock glue VM's feed; the glue booth reads it
 /// after them, the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -181,6 +198,7 @@ pub(crate) const WARM_FRAME_LAYER: usize = MINIMAP_COMPOSITE_LAYER + 1;
 /// ladder so it can widen.
 pub(crate) const UI_MODEL_FRAME_LAYER_BASE: usize = WARM_FRAME_LAYER + 1;
 /// How many `<Model>` widgets draw at once; one past it draws nothing.
+/// Deviation: 12340 has no cap; the pool is fixed because the cameras spawn up front.
 pub(crate) const UI_MODEL_FRAMES: usize = 32;
 
 // A booth camera's layer is its identity, for rendering and for the emitter-to-camera match.
@@ -754,6 +772,8 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) panes: ResMut<'w, BoothPanes>,
     /// The model frames' rects, which aim their cameras ([`crate::model_frame`]).
     pub(crate) rects: ResMut<'w, crate::model_frame::ModelFrameRects>,
+    /// The model frames' effective alphas, which scale their models ([`crate::model_frame`]).
+    pub(crate) alphas: ResMut<'w, crate::model_frame::ModelFrameAlphas>,
     /// The file panes' half: a tile request per pane, drawn in place by its model frame.
     pub(crate) tiles: ResMut<'w, crate::ui_models::UiModelTiles>,
 }
@@ -847,6 +867,7 @@ impl Plugin for PortraitPlugin {
             .init_resource::<Booths>()
             .init_resource::<BoothPanes>()
             .init_resource::<crate::model_frame::ModelFrameRects>()
+            .init_resource::<crate::model_frame::ModelFrameAlphas>()
             .init_resource::<GxAspect>()
             .init_resource::<BoothLight>()
             .add_systems(Startup, setup_booths)
@@ -926,6 +947,14 @@ impl Plugin for PortraitPlugin {
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(booth::face_booth_billboards),
             )
+            // Scale each booth emitter's particles by its model frame's pane alpha.
+            .add_systems(
+                PostUpdate,
+                booth::push_booth_pane_emitters
+                    .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .after(booth::push_booth_mat_alpha),
+            )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(
                 PostUpdate,
@@ -992,6 +1021,8 @@ pub(crate) fn booth_view_shape() -> impl Bundle {
         Msaa::Off,
         // No Bevy light reaches a booth, so skip the per-view cluster rebuild.
         bevy::light::cluster::ClusterConfig::None,
+        // A booth draws its own scene, never the world's shadows.
+        bevy::light::NoDirectionalLightCascades,
     )
 }
 
@@ -1786,6 +1817,16 @@ fn sync_paperdoll(
     );
 }
 
+/// The subject a body pane hands its booth: a closed pane hands none, so its booth stays empty
+/// and builds no rig of its own.
+fn drawn_pane_unit(on_screen: bool, unit: Option<Entity>) -> Option<Entity> {
+    if on_screen {
+        unit
+    } else {
+        None
+    }
+}
+
 /// The tabard designer's pane: the self player at [`TabardBooth::yaw`], in a booth of its own.
 fn sync_tabard_pane(
     mut commands: Commands,
@@ -1808,10 +1849,14 @@ fn sync_tabard_pane(
     if test_mode(&mut env_cache) {
         return;
     }
+    let unit = drawn_pane_unit(
+        framing_in.panes.0.contains_key(TABARD_SLOT),
+        self_q.single().ok(),
+    );
     sync_body_booth(
         &mut palettes,
         TABARD_SLOT,
-        self_q.single().ok(),
+        unit,
         tabard.yaw,
         &mut last_pose,
         framing_in.gx.0,
@@ -2678,6 +2723,66 @@ mod tests {
 
     /// The stock pet frame binds `"partypetN"` (`PartyFrameTemplates.xml`, `UnitFrame_Initialize`),
     /// and `SetPortraitTexture` draws only a token a slot bakes.
+    /// A closed tabard pane hands its booth no unit, so no tabard rig is built while the designer
+    /// is closed; an open pane still builds its rig.
+    #[test]
+    fn a_closed_tabard_pane_builds_no_tabard_rig() {
+        let build = |open: bool| -> App {
+            let mut app = App::new();
+            let layer = RenderLayers::layer(TABARD_LAYER);
+            let root = app
+                .world_mut()
+                .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
+                .id();
+            let mut booths = Booths::default();
+            booths.0.insert(
+                TABARD_SLOT.to_string(),
+                Booth::new(layer, root, BoothTarget::Frame),
+            );
+            app.insert_resource(booths);
+            app.insert_resource(PortraitImages::default());
+            app.insert_resource(BoothLight::default());
+            app.insert_resource(TabardBooth::default());
+            app.insert_resource(benilla_world::rig_palette::RigPalettes::default());
+            app.insert_resource(Assets::<WowModelMaterial>::default());
+            let mut panes = BoothPanes::default();
+            if open {
+                panes.0.insert(TABARD_SLOT.to_string(), 1.0);
+            }
+            app.insert_resource(panes);
+            app.insert_resource(GxAspect::default());
+            let unit = app.world_mut().spawn(crate::net::SelfPlayer).id();
+            app.world_mut().spawn((
+                PortraitPart {
+                    static_mesh: Handle::default(),
+                    skinned_mesh: None,
+                    material: Handle::default(),
+                },
+                ChildOf(unit),
+            ));
+            app.add_systems(Update, sync_tabard_pane);
+            app
+        };
+        let mut closed = build(false);
+        closed.update();
+        let booths = closed.world().resource::<Booths>();
+        let tabard = booths.0.get(TABARD_SLOT).expect("the tabard booth exists");
+        assert!(tabard.snap.is_none(), "closed pane builds no tabard rig");
+        assert!(
+            closed
+                .world()
+                .get::<Children>(tabard.root)
+                .is_none_or(|c| c.is_empty()),
+            "closed pane spawns no tabard parts"
+        );
+
+        let mut open = build(true);
+        open.update();
+        let booths = open.world().resource::<Booths>();
+        let tabard = booths.0.get(TABARD_SLOT).expect("the tabard booth exists");
+        assert!(tabard.snap.is_some(), "an open pane builds its tabard rig");
+    }
+
     #[test]
     fn every_party_pet_token_has_a_portrait_slot() {
         for token in crate::ui_party::PARTY_PET_TOKENS {

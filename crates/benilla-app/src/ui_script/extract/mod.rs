@@ -544,6 +544,7 @@ pub(crate) fn tick_script(
             _ => {
                 i.booths.panes.0.clear();
                 i.booths.rects.0.clear();
+                i.booths.alphas.0.clear();
                 None
             }
         }
@@ -1324,6 +1325,7 @@ fn paint_extract(
     // clearing it would put the body panes' cameras to sleep.
     booths.panes.0.clear();
     booths.rects.0.clear();
+    booths.alphas.0.clear();
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     for eq in extracted {
         convert_entry(
@@ -1565,10 +1567,12 @@ fn convert_entry(
                     booths.images.0.get(crate::portrait::GLUE_SLOT),
                     Some(PortraitSource::Frame)
                 ) {
+                    let slot = crate::ui_pass::ModelSlot::GlueScene;
+                    booths.alphas.0.insert(slot, own_alpha);
                     out.push(UiQuad {
                         rect,
                         z_key: eq.z,
-                        model: Some(crate::ui_pass::ModelSlot::GlueScene),
+                        model: Some(slot),
                         ..default()
                     });
                 }
@@ -1647,6 +1651,7 @@ fn convert_entry(
                 Some(PortraitSource::Frame) => {
                     let slot = crate::ui_pass::ModelSlot::Booth(slot);
                     booths.rects.0.insert(slot, rect);
+                    booths.alphas.0.insert(slot, own_alpha);
                     out.push(UiQuad {
                         rect,
                         z_key: eq.z,
@@ -2097,6 +2102,7 @@ mod clip_plumb_tests {
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
         app.init_resource::<crate::model_frame::ModelFrameRects>();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2200,6 +2206,7 @@ mod clip_plumb_tests {
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
         app.init_resource::<crate::model_frame::ModelFrameRects>();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2400,6 +2407,7 @@ mod extract_gate_tests {
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
         app.init_resource::<crate::model_frame::ModelFrameRects>();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2526,6 +2534,17 @@ mod extract_gate_tests {
             .filter(|q| q.model == Some(crate::ui_pass::ModelSlot::GlueScene))
             .collect();
         assert_eq!(scene.len(), 1, "the pane places the glue scene once");
+        let alpha = app
+            .world()
+            .resource::<crate::model_frame::ModelFrameAlphas>()
+            .0
+            .get(&crate::ui_pass::ModelSlot::GlueScene)
+            .copied()
+            .expect("the ModelFFX publishes its effective alpha for the model");
+        assert!(
+            (alpha - 0.8).abs() < 1e-6,
+            "the ModelFFX's effective alpha reached the model map, got {alpha}"
+        );
         let q = scene[0];
         // The ARTWORK callback of the pane's own bucket: after its ARTWORK regions, before its
         // OVERLAY ones and every child frame's (layer 2).
@@ -2559,6 +2578,7 @@ mod extract_gate_tests {
             doll:SetPoint("TOPLEFT", 0, 0)
             doll:SetWidth(233); doll:SetHeight(224)
             doll:SetUnit("player")
+            doll:SetAlpha(0.5)
             local stray = CreateFrame("PlayerModel", "SomeAddonsModelPane")
             stray:SetPoint("TOPLEFT", 300, 0)
             stray:SetWidth(233); stray:SetHeight(224)
@@ -2589,6 +2609,17 @@ mod extract_gate_tests {
         assert_eq!(
             rect, panes[0].rect,
             "the camera aims at the pane's own rect"
+        );
+        let alpha = app
+            .world()
+            .resource::<crate::model_frame::ModelFrameAlphas>()
+            .0
+            .get(&slot)
+            .copied()
+            .expect("the pane publishes its effective alpha for the model");
+        assert!(
+            (alpha - 0.5).abs() < 1e-6,
+            "the booth pane's effective alpha reached the model map, got {alpha}"
         );
         let aspect = app
             .world()

@@ -1002,8 +1002,8 @@ fn place_tiles(
         if !tile.built {
             continue;
         }
-        // The pane's rect clamped to the screen; off it or empty, the frame draws nothing
-        // (`0x95fe13`, `0x95fe37`, `0x95fe57`, `0x95fe77`, `0x95fea2`, `0x95feb5`).
+        // The pane's rect, each edge clamped to the screen (`0x95fe13`, `0x95fe37`, `0x95fe57`,
+        // `0x95fe77`); an empty rect draws nothing (`0x95fea2`, `0x95feb5`).
         let Some(viewport) = screen
             .and_then(|(scale, size)| crate::model_frame::frame_viewport(req.rect, scale, size))
         else {
@@ -1248,6 +1248,8 @@ fn place_tiles(
             if let Ok(mut em) = emitters.get_mut(e) {
                 em.set_size_scale(star);
                 em.set_clip(Some(clip));
+                // The pane alpha folds into the model's effective alpha, which its emitters take.
+                em.set_alpha(req.alpha);
             }
         }
     }
