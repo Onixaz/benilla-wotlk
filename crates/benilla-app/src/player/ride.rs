@@ -45,7 +45,11 @@ fn carry_by(player: &mut Player, cam: &mut FlyCam, boat: Option<&Transform>) {
     player.model_yaw = wrap_pi(player.model_yaw + dyaw);
     cam.yaw += dyaw;
     // The carry is the block's own frame moving, not a write from elsewhere; the mouse's turn on
-    // top of it still is one, and goes into the block as its facing set.
+    // top of it still is one, and goes into the block as its facing set. 12340 keeps the freelook
+    // yaw in the rider's transport-relative frame (`0x601a70` re-bases it on vtable +0x38,
+    // `0x6e6f60`, the block's own facing) and hands it on each frame as that facing
+    // (`0x6023d0` -> `0x5fb260` -> `0x72ea50` -> `0x6ee3a0`, move event 0x13): a deck turn alone
+    // sets nothing, a mouse turn sets the block's facing by the turn.
     let carried = (player.pos, player.face_yaw - looked);
     if let Some(w) = player.driven.wrote.as_mut() {
         *w = carried;
