@@ -91,25 +91,31 @@ pub(super) fn update(
     player.stand_pending.unwrap_or(stand_byte)
 }
 
-/// `ToggleSheath` inside its call (`0x6e23a0`): past its silent guards, the next state through the
-/// one sheath setter, which sends `CMSG_SETSHEATHED` there and leaves the ceremony
-/// (`bInstant = 0`) to the anim layer. Of the 12 guards: dead, in combat, any nonzero stand state,
-/// mid-ceremony (clip 89/90) and mounted; its stunned and channeling guards are not tested here.
+/// `ToggleSheath` inside its call (`0x6e23a0`, called at `0x51a6d1`): past its silent guards, the
+/// next state through the one sheath setter (`0x736d30`), which commits it and sends
+/// `CMSG_SETSHEATHED` there; the draw/stow it starts plays in the display update. Of the 12
+/// guards: dead, in combat, any nonzero stand state, mid-ceremony (clip 89/90) and mounted; its
+/// stunned and channeling guards are not tested here.
 pub(crate) fn toggle_sheath(world: &mut World) {
-    let _ = world.run_system_cached(toggle_sheath_now);
-}
-
-fn toggle_sheath_now(
-    player: Option<Res<Player>>,
-    body: BodyQuery,
-    net: Option<Res<NetCommands>>,
-    mut sheath: MessageWriter<crate::creature_anim::SheathRequest>,
-) {
-    let (Some(player), Some(net)) = (player, net) else {
+    let Ok(Some((body, state))) = world.run_system_cached(toggle_sheath_pick) else {
         return;
     };
+    if let Some(mut drv) = world.get_mut::<crate::creature_anim::AnimDriver>(body) {
+        drv.toggle_sheath_to(state);
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::SetSheathed {
+            state: u32::from(state),
+        });
+    }
+}
+
+/// [`toggle_sheath`]'s guards and pick: our body and the state it sets, `None` where the toggle
+/// makes no call.
+fn toggle_sheath_pick(player: Option<Res<Player>>, body: BodyQuery) -> Option<(Entity, u8)> {
+    let player = player?;
     let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
-        return;
+        return None;
     };
     let stand_now = player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
     let dead = store.is_some_and(|s| s.0.unit_is_dead());
@@ -120,7 +126,7 @@ fn toggle_sheath_now(
              stand {stand_now}, mid-ceremony {})",
             drv.sheath_ceremony_active()
         );
-        return;
+        return None;
     }
     // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all. The weapon
     // getter's held read: a disarmed hand is not worn.
@@ -129,19 +135,8 @@ fn toggle_sheath_now(
         w.armed_main().is_some() || w.armed_off().is_some(),
         w.ranged.is_some(),
     );
-    let Some(state) =
-        crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn)
-    else {
-        return;
-    };
-    let _ = net.0.send(ClientCommand::SetSheathed {
-        state: u32::from(state),
-    });
-    sheath.write(crate::creature_anim::SheathRequest {
-        entity: e,
-        state,
-        ceremony: true,
-    });
+    crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn)
+        .map(|state| (e, state))
 }
 
 /// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]).
@@ -289,7 +284,6 @@ fn apply_locally(
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,
                     state: 0,
-                    ceremony: false,
                 });
             }
         }

@@ -484,7 +484,6 @@ fn attacker_state(
         sheaths.write(SheathRequest {
             entity: e,
             state: 1,
-            ceremony: false,
         });
         let swing = SwingMessage {
             attacker: e,
