@@ -1511,6 +1511,21 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             )]))
         })?,
     )?;
+    // GetTaxiBenchmarkMode() (`0x51d100`): 1 for the active player's `PLAYER_FLAGS` bit 0x20000,
+    // else nil.
+    g.set(
+        "GetTaxiBenchmarkMode",
+        lua.create_function(|lua, ()| {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            Ok(if player_flag(0x20000, &model) {
+                Value::Number(1.0)
+            } else {
+                Value::Nil
+            })
+        })?,
+    )?;
     // PartialPlayTime()/NoPlayTime(): the play-time limit flags, `PLAYER_FLAGS` bits 0x1000
     // (`0x51cb30`) and 0x2000 (`0x51cba0`).
     g.set(
