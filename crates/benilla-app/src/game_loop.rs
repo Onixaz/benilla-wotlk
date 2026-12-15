@@ -229,8 +229,9 @@ pub(crate) enum PostPaint {
     Scene,
     /// The render, in its steps ([`RenderStep`]).
     Render,
-    /// The present (`0x682a00`): Bevy's render sub-app presents after the main schedules, so no
-    /// system runs here.
+    /// The present (`0x682a00`), which Bevy's render sub-app runs after the main schedules: here,
+    /// Bevy's asset flush again for what the render changed ([`flush_after_render`]), so the draw
+    /// that presents prepares it this frame.
     Present,
 }
 
@@ -600,6 +601,74 @@ impl Plugin for GameLoopPlugin {
             schedule.add_build_pass(EngineAroundRender);
         });
     }
+
+    fn finish(&self, app: &mut App) {
+        // Once every asset type is registered.
+        paint_tail_assets(app, &FlushAtPresent);
+    }
+}
+
+/// Something added to an app per asset type.
+pub(crate) trait PerAsset {
+    fn add<A: bevy::asset::Asset>(&self, app: &mut App);
+}
+
+/// Every asset type the paint's tail writes, each handed to `each`: the textures, meshes and
+/// materials of the render's draws, the sky's at the scene, and those the pipelines' warm touches.
+pub(crate) fn paint_tail_assets(app: &mut App, each: &impl PerAsset) {
+    use benilla_assets::materials::{LiquidMaterial, TerrainMaterial, WowModelMaterial};
+    each.add::<Image>(app);
+    each.add::<Mesh>(app);
+    each.add::<StandardMaterial>(app);
+    each.add::<WowModelMaterial>(app);
+    each.add::<TerrainMaterial>(app);
+    each.add::<LiquidMaterial>(app);
+    each.add::<benilla_world::sky::SkyMaterial>(app);
+    each.add::<benilla_world::clouds::CloudMaterial>(app);
+    each.add::<benilla_world::sun::CelestialMaterial>(app);
+    each.add::<benilla_world::sun::StarMaterial>(app);
+    each.add::<crate::ui_pass::UiQuadMaterial>(app);
+}
+
+/// Bevy's asset flush again at the present ([`flush_after_render`]).
+struct FlushAtPresent;
+
+impl PerAsset for FlushAtPresent {
+    fn add<A: bevy::asset::Asset>(&self, app: &mut App) {
+        flush_after_render::<A>(app);
+    }
+}
+
+/// Bevy's asset flush for `A` again at the present ([`PostPaint::Present`]), named
+/// `flush_at_present<A>`: its first run sits ahead of the bounds pass the render reads, so a
+/// change the render makes is queued after it; this one hands it to the draw this frame, as
+/// 12340's paint (`0x4a8720`) draws what each layer set in it. A harness without `A` gets none.
+pub(crate) fn flush_after_render<A: bevy::asset::Asset>(app: &mut App) {
+    if app.world().contains_resource::<Assets<A>>() {
+        let name = format!(
+            "benilla_app::game_loop::flush_at_present<{}>",
+            std::any::type_name::<A>()
+        );
+        app.add_systems(
+            PostUpdate,
+            IntoSystem::into_system(Assets::<A>::asset_events)
+                .with_name(name)
+                .run_if(Assets::<A>::asset_events_condition)
+                .in_set(PresentFlush),
+        );
+    }
+}
+
+/// The present's asset flushes ([`flush_after_render`]), the last of the paint's tail.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PresentFlush;
+
+/// A test app's render and present, chained, with `A` flushed at the present.
+#[cfg(test)]
+pub(crate) fn fixture_present<A: bevy::asset::Asset>(app: &mut App) {
+    app.configure_sets(PostUpdate, (PostPaint::Render, PostPaint::Present).chain())
+        .configure_sets(PostUpdate, PresentFlush.in_set(PostPaint::Present));
+    flush_after_render::<A>(app);
 }
 
 /// Bevy's and its plugins' own `Update` systems (the window close, the terminal's exit, the
@@ -708,10 +777,12 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
 }
 
 /// Bevy's and its plugins' own `PostUpdate` systems against the render ([`PostPaint::Render`]),
-/// for each pair whose access conflicts and that no declared order places: a pass the render
-/// reads (an engine system some render system runs after: propagation, bounds, visibility) runs
-/// ahead of it, and the rest (the materials' and meshes' change marks, the asset events, the UI
-/// stack and clipping) after it, so the draw prepares what the render wrote this frame.
+/// and the present, for each pair whose access conflicts and that no declared order places: a pass
+/// the render reads (an engine system some render system runs after: propagation, the asset
+/// events, bounds, visibility) runs ahead of it, and so does a writer of an asset store the
+/// present flushes (egui's textures); the rest (the materials' and meshes' change marks, the UI
+/// stack and clipping) after it and the present's flush, so the draw prepares what the render
+/// wrote this frame.
 #[derive(Debug)]
 struct EngineAroundRender;
 
@@ -740,7 +811,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
 
     fn build(
         &mut self,
-        _world: &mut World,
+        world: &mut World,
         graph: &mut bevy::ecs::schedule::ScheduleGraph,
         flat: &mut bevy::ecs::schedule::graph::Dag<bevy::ecs::schedule::SystemKey>,
     ) -> Result<(), bevy::ecs::schedule::ScheduleBuildError> {
@@ -761,8 +832,10 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
         let Some(render) = graph.system_sets.get_key(PostPaint::Render.intern()) else {
             return Ok(());
         };
-        // The idle's leftovers at the tail's head are the render's own work, ordered as it is.
+        // The idle's leftovers at the tail's head and the present's flush at its end are ordered
+        // as the render's own work is.
         let ahead = graph.system_sets.get_key(RenderStep::Ahead.intern());
+        let present = graph.system_sets.get_key(PostPaint::Present.intern());
         let hierarchy = graph.hierarchy().graph();
         let above = |key: SystemKey| {
             let (mut found, mut stack) = (HashSet::new(), vec![NodeId::System(key)]);
@@ -782,7 +855,10 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 continue;
             }
             let sets = above(key);
-            if sets.contains(&render) || ahead.is_some_and(|a| sets.contains(&a)) {
+            if sets.contains(&render)
+                || ahead.is_some_and(|a| sets.contains(&a))
+                || present.is_some_and(|p| sets.contains(&p))
+            {
                 renders.push(key);
             } else if !ours.iter().any(|s| sets.contains(s)) {
                 engine.push(key);
@@ -809,6 +885,32 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
         };
         let render_reach: HashMap<SystemKey, HashSet<SystemKey>> =
             renders.iter().map(|&r| (r, reach(r))).collect();
+        // Each present flush's asset store: an engine system that writes it runs ahead of the
+        // flush, so its change reaches this frame's draw; one that reads the events, after.
+        let flush = graph.system_sets.get_key(PresentFlush.intern());
+        let stores: HashMap<SystemKey, Vec<bevy::ecs::component::ComponentId>> = renders
+            .iter()
+            .filter(|&&r| flush.is_some_and(|f| above(r).contains(&f)))
+            .filter_map(|&r| {
+                let access = graph.systems.get(r)?.access.combined_access();
+                let ids = access
+                    .resource_writes()
+                    .filter(|&id| {
+                        world.components().get_name(id).is_some_and(|n| {
+                            n.to_string().starts_with("bevy_asset::assets::Assets<")
+                        })
+                    })
+                    .collect();
+                Some((r, ids))
+            })
+            .collect();
+        let writes_store = |e: SystemKey, r: SystemKey| {
+            let (Some(ids), Some(x)) = (stores.get(&r), graph.systems.get(e)) else {
+                return false;
+            };
+            let access = x.access.combined_access();
+            ids.iter().any(|&id| access.has_resource_write(id))
+        };
         let mut add = Vec::new();
         for &e in &engine {
             let from_engine = reach(e);
@@ -817,7 +919,11 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 if from_engine.contains(&r) || render_reach[&r].contains(&e) || !conflict(e, r) {
                     continue;
                 }
-                add.push(if read_by_render { (e, r) } else { (r, e) });
+                add.push(if read_by_render || writes_store(e, r) {
+                    (e, r)
+                } else {
+                    (r, e)
+                });
             }
         }
         let edges = flat.graph_mut();
@@ -895,6 +1001,11 @@ fn map_post_sets(app: &mut App) {
                 .chain()
                 .in_set(RenderStep::Layers),
             Probe::Read.in_set(RenderStep::Read),
+            // The present: the glyph sheet's cells and its first insert, then the asset flush
+            // that hands what the render changed to this frame's draw.
+            (crate::ui_text::GlyphSheetPublish, PresentFlush)
+                .chain()
+                .in_set(PostPaint::Present),
         ),
     );
 }
