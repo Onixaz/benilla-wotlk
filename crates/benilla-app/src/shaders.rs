@@ -1,15 +1,14 @@
-//! The game's four WGSL shaders, embedded in the binary. Registered from the root of `src/`: the
+//! The game's three WGSL shaders, embedded in the binary. Registered from the root of `src/`: the
 //! macro does not normalize paths, so a call from a submodule would bake its directory into the
 //! served path.
 
 use bevy::prelude::*;
 
-/// Register the four shaders under `embedded://benilla_app/shaders/…`; added after `DefaultPlugins`
+/// Register the three shaders under `embedded://benilla_app/shaders/…`; added after `DefaultPlugins`
 /// creates the registry it fills.
 pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ui_quad.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_pass.wgsl");
-    bevy::asset::embedded_asset!(app, "shaders/ui_add.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_gamma.wgsl");
 }
 
@@ -45,6 +44,6 @@ mod tests {
                  `shaders::plugin`, or was registered from a file that is not directly under src/"
             );
         }
-        assert_eq!(found, 4, "the game's shader set changed size");
+        assert_eq!(found, 3, "the game's shader set changed size");
     }
 }
