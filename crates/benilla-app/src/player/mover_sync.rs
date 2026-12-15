@@ -129,14 +129,7 @@ fn plan(
     };
     // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
     // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
-    let forced = unit.is_some_and(|(store, vehicle)| {
-        let vehicle_flags = vehicle.and_then(|v| Some(tables.as_deref()?.vehicle(v.id)?.flags));
-        super::input::forced_forward(
-            store.0.unit_flags2(),
-            vehicle_flags,
-            player.swimming || player.flying,
-        )
-    });
+    let forced = forced_of(&player, unit, tables.as_deref());
     gates.may_move &= allowed;
     gates.may_turn &= allowed;
     let held = |i| i32::from(binds.pressed(i));
@@ -235,6 +228,32 @@ fn plan(
 /// The second word's `FULL_SPEED_PITCHING`, under which the vertical keys pitch (`0x5fad24`).
 const FULL_SPEED_PITCHING: u16 = 0x10;
 
+/// Our mover runs forward whatever the input: its `UNIT_FIELD_FLAGS_2` `0x40` or its vehicle that
+/// cannot stop (`0x74bb90`).
+fn forced_of(
+    player: &Player,
+    unit: Option<(&ObjectStore, Option<&crate::vehicle::Vehicle>)>,
+    tables: Option<&crate::vehicle::VehicleTables>,
+) -> bool {
+    unit.is_some_and(|(store, vehicle)| {
+        let vehicle_flags = vehicle.and_then(|v| Some(tables?.vehicle(v.id)?.flags));
+        super::input::forced_forward(
+            store.0.unit_flags2(),
+            vehicle_flags,
+            player.swimming || player.flying,
+        )
+    })
+}
+
+/// [`forced_of`] on the world as it stands.
+fn forced_now(
+    player: Res<Player>,
+    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<SelfPlayer>>,
+    tables: Option<Res<crate::vehicle::VehicleTables>>,
+) -> bool {
+    forced_of(&player, mover.single().ok(), tables.as_deref())
+}
+
 /// The sync with the `World` lent, each emitter in its turn: a moving channel stands a seated body,
 /// whose stand syncs again (`0x6e2b71`), clears AFK unforced, then tests its started bit as it
 /// stands now and on a start ends the tracking (`0x7272c0` at `0x72e606`) and closes the loot
@@ -243,11 +262,12 @@ fn run_sync(world: &mut World, allowed: bool) {
     let Ok(sync) = world.run_system_cached_with(plan, allowed) else {
         return;
     };
-    if let (Some(allowed), Some(mut player)) = (sync.ran, world.get_resource_mut::<Player>()) {
-        player.synced.refused = !allowed;
-    }
     if sync.ends_tracking {
         end_tracking(world);
+    }
+    // Past the clear, whose bits' syncs run inside this one: this sync's stops are the last.
+    if let (Some(allowed), Some(mut player)) = (sync.ran, world.get_resource_mut::<Player>()) {
+        player.synced.refused = !allowed;
     }
     for e in sync.emits {
         if e.dir != 0 {
@@ -390,28 +410,45 @@ fn seated(world: &mut World) -> bool {
         .unwrap_or(false)
 }
 
-/// The tracking clear (`0x7272c0`): a follow's `AUTOFOLLOW_END`, and the walk and its steering.
+/// The tracking clear with its stop leg (`0x7272c0` as `0x5fbc88` and `0x72e606` call it): a
+/// follow's `AUTOFOLLOW_END` (`0x727306`), then the walk's stop (`0x71aee0` at `0x727397`), whose
+/// input bit's clear syncs the mover past the forced run's gate (`0x71aef2`-`0x71af03`; `0x5fbe10`
+/// at `0x71af18`, the sync at `0x5fbe64`), then the turn bit's clear with its own sync (`0x5fbe10`
+/// at `0x7273ab`); the pitch bit's (`0x7273bf`) has no state here. Each raise fires at its step.
 pub(super) fn end_tracking(world: &mut World) {
     let ended = world
         .get_resource_mut::<FollowState>()
         .is_some_and(|mut f| f.stop());
+    if ended {
+        info!("follow: cancelled by the player's own movement input");
+        crate::script_calls::in_call_step(world, |world| {
+            world
+                .get_resource_or_init::<UiEvents>()
+                .fire("AUTOFOLLOW_END", Vec::new());
+        });
+    }
     if let Some(mut approach) = world.get_resource_mut::<Approach>() {
         if approach.active() {
             info!("approach: cancelled by the player's own movement input");
             approach.stop();
         }
     }
-    if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.auto_forward = false;
-        player.auto_turning = false;
+    let forced = world.run_system_cached(forced_now).unwrap_or(false);
+    let Some((walked, turned)) = world.get_resource_mut::<Player>().map(|mut player| {
         player.auto_as_move = false;
         player.auto_take_off = false;
+        (
+            std::mem::take(&mut player.auto_forward),
+            std::mem::take(&mut player.auto_turning),
+        )
+    }) else {
+        return;
+    };
+    if walked && !forced {
+        sync_at_site(world, true);
     }
-    if ended {
-        info!("follow: cancelled by the player's own movement input");
-        world
-            .get_resource_or_init::<UiEvents>()
-            .fire("AUTOFOLLOW_END", Vec::new());
+    if turned {
+        sync_at_site(world, true);
     }
 }
 

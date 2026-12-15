@@ -323,6 +323,59 @@ fn a_follow_begun_between_frames_reaches_control_in_the_second_frame() {
     );
 }
 
+/// Feign death while a follow walks with a move key held: the refused sync clears the tracking
+/// (`0x7272c0` at `0x5fbc88`), whose walk stop syncs again inside it (`0x71aee0` at `0x727397`,
+/// `0x5fbe10` at `0x71af18`, the sync at `0x5fbe64`); the refused sync's own stops run after that
+/// nested sync, so the hold stands and the key's move stays stopped. Flown, so the rig's body has
+/// no ground to wait for.
+#[test]
+fn a_feign_while_following_with_a_key_held_holds_the_stop() {
+    use super::characterization_tests::self_values;
+    use super::input_characterization_tests::{airborne, key_body, moves, started};
+    use crate::net::MoveKind;
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    const MID: u64 = 0x23;
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)],
+    ) else {
+        return;
+    };
+    airborne(&mut rig);
+    rig.packets(
+        vec![
+            name_answer(MID, "Meran"),
+            player(MID, [-8935.0, -132.5, 83.5]),
+        ],
+        3,
+    );
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    assert_eq!(
+        call(&mut rig, "FollowUnit('Meran')"),
+        "AUTOFOLLOW_BEGIN:Meran"
+    );
+    rig.run(2);
+    let walking = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .auto_forward();
+    rx.try_iter().count();
+    let feigned = rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 3);
+    let player = rig.app.world().resource::<crate::player::Player>();
+    assert_eq!(
+        (
+            walking,
+            pin(&feigned, &["AUTOFOLLOW_END"], &[]).len(),
+            player.synced.halts(),
+            started(&rig),
+            moves(&rx).last().copied(),
+        ),
+        (true, 1, true, [0, 0, 0, 0], Some(MoveKind::Stop))
+    );
+}
+
 /// A move key's body then a follow, in one call: the key's move start ends no follow yet armed
 /// inside its mover sync (`0x5fc290` -> `0x5fbbc0` at `0x5fc2c4` -> `0x72e5d0` -> `0x7272c0` at
 /// `0x72e606`), so the follow armed after it in the same call stands.
