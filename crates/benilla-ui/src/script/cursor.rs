@@ -185,6 +185,32 @@ pub struct CursorMacro {
 // The transition events
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
+impl CursorPayload {
+    /// The icon the held payload shows at the cursor: the item, spell, action, macro, set, pet
+    /// action, stabled pet, merchant row or guild bank item's texture, or the coin bitmap for
+    /// money (`0x6162c0` composites it over the `Item` cursor); `None` without one.
+    pub fn icon(&self) -> Option<String> {
+        match self {
+            CursorPayload::Item(i) => i.texture.clone(),
+            CursorPayload::Spell(s) => s.texture.clone(),
+            CursorPayload::Action(a) => a.texture.clone(),
+            CursorPayload::Macro(m) => m.texture.clone(),
+            CursorPayload::EquipmentSet(e) => e.texture.clone(),
+            CursorPayload::PetAction(p) => p.texture.clone(),
+            // Mode 10: the stabled pet's family icon; a non-empty path gates the grab.
+            CursorPayload::StablePet(p) => Some(p.texture.clone()),
+            // Mode 2: the coin bitmap by magnitude, `GetCoinIcon`'s table.
+            CursorPayload::Money(m) | CursorPayload::GuildBankMoney(m) => {
+                Some(super::coin_icon(i64::from(m.copper)).to_string())
+            }
+            // Mode 11: the bank item's icon, from its display id as the virtual-item grab does.
+            CursorPayload::GuildBankItem(g) => g.texture.clone(),
+            // Mode 5: the vendor row's icon, resolved from its `ItemDisplayInfo` id.
+            CursorPayload::Merchant(m) => m.texture.clone(),
+        }
+    }
+}
+
 /// Signal `CURSOR_UPDATE` (event 275).
 pub(crate) fn raise_cursor_update(model: &mut crate::script::ModelGuard<'_>) {
     model.raise("CURSOR_UPDATE", Vec::new());
@@ -256,7 +282,10 @@ fn set_cursor_full(
         }
     };
     let sound = sound.then(|| grab_sound(model, &payload)).flatten();
+    let icon = payload.icon();
     model.cursor = Some(payload);
+    // The payload texture setter's device cursor rebuild, inside the call (`0x6164b0` -> `0x6162c0`).
+    super::write_live(|l| l.cursor_payload_changed(icon));
     if let Some(sound) = sound {
         model.play(sound);
     }
@@ -501,6 +530,11 @@ pub(crate) fn clear_cursor_with(
     if let Some(wrap) = model.pending_wrap.take() {
         set_item_lock(model, wrap.bag, wrap.slot, false);
         super::container::write_cursor(model, None);
+    }
+    // The clear drops a held payload's image and restores the mode's cursor, inside the call
+    // (`0x6167e0` at `0x519292` -> `0x6162c0`).
+    if model.cursor.is_some() {
+        super::write_live(|l| l.cursor_payload_changed(None));
     }
     let held = model.cursor.clone();
     let mode = held.as_ref().map_or(0, mode_of);

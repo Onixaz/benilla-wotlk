@@ -81,6 +81,11 @@ pub(crate) enum LayerDrain {
     /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
     /// takes' pickup sounds (`0x58907f` in `0x588f90`).
     Idle,
+    /// The cursor's park under the loading cover and with no VM (the character screen), the
+    /// plain arrow as the world frame's exit resets the mode (`0x4f5c62` -> `0x616920`, the base
+    /// cell's own writers pending in #1757); every cursor write and payload change rebuilds the
+    /// device cursor inside its call (`0x616818`, `0x616937`, `0x616506`, `0x6167f3` -> `0x6162c0`).
+    Cursor,
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
     /// #1707).
     Cvars,
@@ -950,6 +955,7 @@ fn map_sets(app: &mut App) {
             (
                 (
                     LayerDrain::Idle,
+                    LayerDrain::Cursor,
                     LayerDrain::Cvars,
                     LayerDrain::Map,
                     LayerDrain::Barber,

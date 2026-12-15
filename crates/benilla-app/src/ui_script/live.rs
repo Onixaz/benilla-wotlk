@@ -64,7 +64,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// The main-thread state a verb writes inside its call.
     pub(crate) lent: MainState<'w>,
     /// The cursor's mode cell (`[0xc26de8]`), which the cursor verbs write in their call.
-    cursor: crate::cursor::CursorLive<'w>,
+    cursor: crate::cursor::CursorLive<'w, 's>,
     /// The model files the panes name, whose load a `SetModel` starts in its call.
     pub(crate) model_files: crate::ui_models::ModelFilesLive<'w>,
     companions: crate::ui_companion::CompanionLive<'w, 's>,
@@ -750,6 +750,10 @@ impl LiveState for LiveView<'_, '_> {
     fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> bool {
         let targeting = self.cast.targeting.as_deref().is_some_and(|t| t.active());
         self.cursor.write(write, targeting)
+    }
+
+    fn cursor_payload_changed(&mut self, icon: Option<String>) {
+        self.cursor.payload_changed(icon);
     }
 
     fn model_file(&mut self, key: &str) -> Option<Option<benilla_ui::widget::ModelFileFacts>> {
@@ -4322,9 +4326,16 @@ pub(crate) fn with_world_view<R>(world: &mut World, f: impl FnOnce(&mut LiveView
         world,
         state: Some(state),
     };
-    let state = held.state.as_mut().expect("held until the drop");
-    let mut view = state.0.get_mut(held.world);
-    f(&mut view)
+    let HeldState { world, state } = &mut held;
+    let state = state.as_mut().expect("held until the drop");
+    let out = {
+        let mut view = state.0.get_mut(world);
+        f(&mut view)
+    };
+    // The queued commands a write made inside its call (the cursor's window icon, `0x6162c0`)
+    // apply before the call returns.
+    state.0.apply(world);
+    out
 }
 
 #[cfg(test)]

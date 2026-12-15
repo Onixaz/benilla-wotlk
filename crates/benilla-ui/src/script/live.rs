@@ -270,10 +270,17 @@ pub trait LiveState {
     /// A console line (`0x512090`).
     fn console_print(&mut self, _text: String) {}
 
-    /// A cursor verb's write of the mode cell, inside its call (`0x616800`, `0x616920`); `false` where no cell is lent.
+    /// A cursor verb's write of the mode cell, inside its call (`0x616800`, `0x616920`), with
+    /// the device cursor rebuilt in the same call (`0x6162c0`); `false` where no cell is lent.
     fn cursor_write(&mut self, _write: super::CursorWrite) -> bool {
         false
     }
+
+    /// The held payload changed inside its call: 12340 rebuilds the device cursor from the mode
+    /// cell and the payload's image (`0x6162c0`) at the payload setter's texture release
+    /// (`0x6164b0` at `0x616506`) and at the clear's drop (`0x6167e0` at `0x6167f3`); `icon` is
+    /// the held payload's icon path, `None` with no payload.
+    fn cursor_payload_changed(&mut self, _icon: Option<String>) {}
 
     /// A pane named the model file `key` (`0x95f9c2` -> `0x81f8f0`): its facts when the file is resident, and with `Some(None)` its load is under way; `None` where no loader is lent.
     fn model_file(&mut self, _key: &str) -> Option<Option<crate::widget::ModelFileFacts>> {
