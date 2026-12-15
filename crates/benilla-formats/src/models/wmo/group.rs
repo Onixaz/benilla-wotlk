@@ -535,22 +535,13 @@ fn white_lerp_byte(ch: u8, t: f64) -> u8 {
     ((s.to_bits() >> 14) & 0xff) as u8
 }
 
-/// The reference's bright-doorway fade, run once per group in place over its MOCV before any draw;
+/// The reference's bright-doorway fade, run once per group in place over the MOCV of its
+/// TRANS-batch vertices (`colors`, a prefix of the group's vertices) before any draw;
 /// transition corridors are authored near-black and rely on it. Per vertex, `dist` is the nearest
 /// [`portal_distance`] over portals to exterior neighbours (`MOGI.flags & 0x48 != 0`): at 0 the
 /// vertex goes white-opaque, under [`DOORWAY_FADE_REACH`] with alpha 0 it is white-lerped by
 /// `t = 1 − 0.15·dist` with alpha `t·255`, else it is untouched. The MOPY pre-pass is gated on a
 /// static flag and a reference capture shows it unrun, so it is not run here.
-fn fix_color_vertex_alpha(
-    colors: &mut [Color],
-    group: &WmoGroup,
-    root: &WmoRoot,
-    header_refs: (u16, u16),
-) {
-    fade_doorway_vertices(colors, group, root, header_refs);
-}
-
-/// The fade's kernel over `colors`, a prefix of the group's vertices.
 fn fade_doorway_vertices(
     colors: &mut [Color],
     group: &WmoGroup,
@@ -678,19 +669,24 @@ fn trans_vertex_end(group: &WmoGroup, group_bytes: &[u8]) -> usize {
         .map_or(0, |b| usize::from(b.max_index) + 1)
 }
 
-/// The MOCV as the group draws it. The 1.12-derived law fades the authored bytes; under MOHD `0x2`
-/// the 3.3.5a load's fix-up runs first unless MOHD `0x8`, then the fade unless MOHD `0x1`, which in
-/// 3.3.5a walks the TRANS-batch vertices alone (`0x7d78c0`, up to the last one's `maxIndex`).
+/// The MOCV as the group draws it. 12340's load runs the fix-up (`0x7d7380`) on every group with a
+/// MOCV unless MOHD `0x8` (`0x7d7d0c`), whatever MOHD `0x2` says, and the fade at the first draw
+/// unless MOHD `0x1` (`0x7d841d`, `0x7abf80`), walking the TRANS-batch vertices alone (`0x7d78c0`,
+/// up to the last one's `maxIndex`). A root without `0x2` keeps its authored bytes here instead
+/// of the fix-up: its interior shader (`tex·MOCV·(1 + 4·MOCV.a)`) folds the fix-up and Mod2x
+/// together, so the fade runs on the authored bytes of its TRANS vertices.
 fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
     let mut colors = parallel_colors(group)?;
     let refs =
         wmo_group_header(group_bytes).map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count));
     let law = root.light_law();
+    let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
     if law.unified.is_none() {
-        fix_color_vertex_alpha(&mut colors, group, root, refs);
+        if law.doorway_fade {
+            fade_doorway_vertices(&mut colors[..trans_end], group, root, refs);
+        }
         return Some(colors);
     }
-    let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
     if law.mocv_fixup {
         fix_up_mocv(&mut colors, trans_end);
     }
@@ -705,8 +701,8 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
         return Ok(Vec::new());
     };
-    // The reference fades once per group, gated on its `+0xbc` done-byte; a group loads once, so
-    // the load is the gate.
+    // The reference fades once per group, gated on its done bit `+0x198 & 2` (`0x7abf80`); a group
+    // loads once, so the load is the gate.
     let colors = fixed_colors(&group, group_bytes, root).unwrap_or_default();
     let law = root.light_law();
     let ParsedWmo::Root(root) = &root.parsed else {

@@ -88,3 +88,53 @@ fn dire_maul_entrance_corridor_floors_are_lit() {
         }
     }
 }
+
+/// One past the last TRANS-batch vertex, read from the group file: MOGP `+0x28` TRANS batches,
+/// the last one's MOBA `maxIndex` (`+0x14`) plus one.
+fn trans_vertex_end(gbytes: &[u8]) -> usize {
+    let find = |tag: &[u8; 4], from: usize| {
+        gbytes[from..]
+            .windows(4)
+            .position(|w| w == tag)
+            .map(|p| from + p + 8)
+    };
+    let mogp = find(b"PGOM", 0).expect("MOGP");
+    let trans = usize::from(u16::from_le_bytes([
+        gbytes[mogp + 0x28],
+        gbytes[mogp + 0x29],
+    ]));
+    let Some(last) = trans.checked_sub(1) else {
+        return 0;
+    };
+    let moba = find(b"ABOM", mogp + 0x44).expect("MOBA") + last * 24;
+    usize::from(u16::from_le_bytes([
+        gbytes[moba + 0x14],
+        gbytes[moba + 0x15],
+    ])) + 1
+}
+
+/// The Westfall guard tower's root has no MOHD flag, so 12340 fades its doorways, over the
+/// TRANS-batch vertices alone (`0x7d78c0`): the top room's hatch to the outside whitens its own
+/// frame and leaves the room's interior walls within reach of it as authored.
+#[test]
+fn the_doorway_fade_leaves_the_interior_vertices_as_authored() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let reader = Chain::open(&data).expect("open the patch chain");
+    let stem = "World\\wmo\\Azeroth\\Buildings\\Westfall_GuardTower\\Westfall_GuardTower";
+    let root = parse_wmo_root(&reader.read(&format!("{stem}.wmo")).expect("read root"))
+        .expect("parse root");
+    let gbytes = reader.read(&format!("{stem}_001.wmo")).expect("read group");
+    let raw = benilla_formats::wmo_group_raw_colors(&gbytes).expect("MOCV");
+    let fixed = wmo_group_fixed_colors(&gbytes, &root).expect("MOCV");
+    let trans_end = trans_vertex_end(&gbytes);
+    let changed: Vec<usize> = (0..raw.len()).filter(|&i| raw[i] != fixed[i]).collect();
+    assert!(!changed.is_empty(), "the hatch's TRANS frame fades");
+    assert!(
+        changed.iter().all(|&i| i < trans_end),
+        "the fade reached past the TRANS vertices (end {trans_end}): {:?}",
+        changed
+            .iter()
+            .filter(|&&i| i >= trans_end)
+            .collect::<Vec<_>>()
+    );
+}
