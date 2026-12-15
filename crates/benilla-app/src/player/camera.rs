@@ -921,8 +921,6 @@ pub(super) struct WorldMouse {
     down: [bool; 2],
     /// `MouselookStart` holds the TurnOrAction channel.
     scripted: bool,
-    /// A `MouselookStart`/`Stop` ran this frame; each disarms the pending click.
-    disarmed: bool,
 }
 
 impl WorldMouse {
@@ -953,11 +951,6 @@ impl WorldMouse {
         self.turn() && self.held(LookButton::Left)
     }
 
-    /// A `MouselookStart`/`Stop` this frame: no click may settle from the gesture in flight.
-    pub(super) fn disarmed(&self) -> bool {
-        self.disarmed
-    }
-
     /// Latch this frame; `world_press` says whether a down edge belongs to the world. A held bit
     /// rides to its release, including a cover's emptying of the button planes.
     fn update(&mut self, buttons: &ButtonInput<MouseButton>, world_press: bool) {
@@ -971,7 +964,6 @@ impl WorldMouse {
     /// `MouselookStart` (`on`) or `MouselookStop`: one bit, whoever set it, so a stop also ends
     /// a right drag in flight, whose release then clears nothing.
     fn mouselook(&mut self, on: bool) {
-        self.disarmed = true;
         if on {
             self.scripted = true;
         } else {
@@ -1009,6 +1001,10 @@ fn latch_world_buttons(
     mut settle: ClickSettle,
     // The default action's charm test, on the pick the left legs read (`0x4f78ac`-`0x4f78b8`).
     press: Option<ResMut<crate::target::PressPick>>,
+    // The inspector takes the left press; a left press the UI claimed for a cursor-payload world
+    // drop settles as the drop.
+    inspect: Option<Res<crate::ui_script::InspectMode>>,
+    click_consumed: Option<Res<crate::ui_script::PlayerUiClickConsumed>>,
     me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
 ) -> Option<bool> {
     let Ok(camera) = cameras.single() else {
@@ -1041,6 +1037,13 @@ fn latch_world_buttons(
         settle.time.elapsed_secs(),
         &mut settle.clicks,
     );
+    arm_click_tests(
+        &rig,
+        &mut settle.tests,
+        inspect.is_some_and(|i| i.enabled),
+        click_consumed.is_some_and(|c| c.0),
+        settle.time.elapsed_secs(),
+    );
     // A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
     // `0x5278c0`): every left leg reads the press pick, so it becomes the sky.
     if settled == Some(LookButton::Left) && me.iter().any(|s| s.0.unit_charmed_by().is_some()) {
@@ -1049,6 +1052,31 @@ fn latch_world_buttons(
         }
     }
     Some(rig.world_mouse.turn())
+}
+
+/// A world press arms its click test at its binding, with no look session running: the right
+/// button's action unless the left is held (`0x5fc625`, `0x5fc632`), else the left button's select
+/// (`0x5fc6e2`), a cursor-payload drop's too.
+pub(super) fn arm_click_tests(
+    rig: &CameraControl,
+    tests: &mut WorldClickTests,
+    inspect_enabled: bool,
+    click_consumed: bool,
+    now: f32,
+) {
+    let wm = &rig.world_mouse;
+    if rig.look.is_some() {
+        return;
+    }
+    if wm.down(LookButton::Right) {
+        tests.right = (!wm.held(LookButton::Left)).then(|| PressGesture::new(now));
+    } else if !wm.turn() && wm.down(LookButton::Left) && !inspect_enabled {
+        tests.right = None;
+        tests.left = Some(PressGesture {
+            drop: click_consumed,
+            ..PressGesture::new(now)
+        });
+    }
 }
 
 /// `MouselookStart` (`on`) or `MouselookStop` inside its call (`0x5fcc10`, `0x5fc890`): the pending
@@ -1061,12 +1089,6 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         rig.world_mouse.mouselook(on);
     }
-}
-
-/// End the frame's disarm once its readers (the look session and the click settle in the movement
-/// idle) have read it; a call after them keeps its edge for the next frame's.
-pub(crate) fn end_world_mouse_edges(mut rig: ResMut<CameraControl>) {
-    rig.world_mouse.disarmed = false;
 }
 
 /// The right button's down edge in the world, before the press is judged a click or a drag: the
@@ -1090,6 +1112,12 @@ pub(crate) struct FlyCam {
 }
 
 impl FlyCam {
+    /// Point the camera, for a test.
+    #[cfg(test)]
+    pub(crate) fn set_yaw_for_test(&mut self, yaw: f32) {
+        self.yaw = yaw;
+    }
+
     /// Point the rig at an absolute world yaw and pitch, for `capture::probe_cam`.
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;
@@ -1118,9 +1146,8 @@ pub(crate) struct CameraPivot {
 }
 
 /// The mouse-look session: start, stop and hand-off between the buttons, cursor grab and restore,
-/// the look rotation, and the click tests behind [`WorldClick`]/[`WorldRightClick`]. Orbit and
-/// select are independent: each primary press engages its session at once and arms a click test,
-/// and the release decides on [`PressGesture::is_click`] alone. A session lasts while its
+/// and the look rotation. Orbit and select are independent: each primary press engages its
+/// session at once, its click test armed in the input pass ([`arm_click_tests`]). A session lasts while its
 /// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session.
 pub(super) fn run_look_session(
     mouse_motion: &AccumulatedMouseMotion,
@@ -1131,16 +1158,10 @@ pub(super) fn run_look_session(
     window: &mut Window,
     cursor_opts: &mut CursorOptions,
     inspect_enabled: bool,
-    // A left press the UI claimed for a cursor-payload world drop, which must not also select.
-    click_consumed: bool,
-    left_click: &mut Option<PressGesture>,
-    right_click: &mut Option<PressGesture>,
     look_cfg: LookConfig,
     // `cameraPivot`'s routing lives here because the reference's does: the mouse-motion handler
     // sends each motion event to the pitch or the bias.
     dynamics: &DynamicsInput,
-    // Seconds on the app clock, for the press predicate's two time gates.
-    now: f32,
     // The primary window has the OS focus.
     focused: bool,
 ) {
@@ -1151,9 +1172,7 @@ pub(super) fn run_look_session(
     } else {
         Vec2::ZERO
     };
-    // The click tests were charged and settled in the input pass ([`ClickSettle`]); a
-    // `MouselookStart` or `Stop` arms none here either.
-    let disarmed = rig.world_mouse.disarmed();
+    // The click tests were armed, charged and settled in the input pass ([`ClickSettle`]).
     let (yaw_rate, pitch_rate) = (look_cfg.yaw_rate(), look_cfg.pitch_rate());
 
     // Both buttons engage their session on the down edge, with no threshold; the click test rides
@@ -1175,11 +1194,9 @@ pub(super) fn run_look_session(
         }
     } else {
         // `WorldMouse` has already dropped a press over the UI, the dev overlay or outside the
-        // viewport. Right-drag turns, and arms its click test unless left is held.
+        // viewport. Right-drag turns.
         if rig.world_mouse.down(LookButton::Right) {
             engage_look(rig, LookButton::Right, focused, window, cursor_opts);
-            *right_click = (!rig.world_mouse.held(LookButton::Left) && !disarmed)
-                .then(|| PressGesture::new(now));
         } else if rig.world_mouse.turn() {
             // `MouselookStart` with no button: the channel's rise enters the same freelook, and no
             // click is armed.
@@ -1188,12 +1205,6 @@ pub(super) fn run_look_session(
             // Left-drag orbits, engaged on the press like right; the select settles at the release.
             // While the inspector is armed, left belongs to it.
             engage_look(rig, LookButton::Left, focused, window, cursor_opts);
-            // A cursor-payload world drop still orbits, and takes the same click test.
-            *right_click = None;
-            *left_click = (!rig.world_mouse.turn() && !disarmed).then(|| PressGesture {
-                drop: click_consumed,
-                ..PressGesture::new(now)
-            });
         }
     }
 
@@ -1334,10 +1345,9 @@ pub(super) fn settle_click_tests(
     ),
 ) -> Option<LookButton> {
     // A chord is a both-button run, never a select: the reference kills the pending click and arms
-    // none while another primary's binding is held. A `MouselookStart` or `Stop` disarms it too,
-    // ahead of the channel's move (the disarm stores mode 0 unguarded), so a stop's release, or the
-    // button's after it, selects nothing.
-    if rig.world_mouse.both() || rig.world_mouse.disarmed() {
+    // none while another primary's binding is held. A `MouselookStart` or `Stop` disarms it in its
+    // call ([`mouselook_in_call`]).
+    if rig.world_mouse.both() {
         tests.left = None;
         tests.right = None;
     }

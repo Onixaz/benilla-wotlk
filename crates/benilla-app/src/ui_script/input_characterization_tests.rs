@@ -411,8 +411,9 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
     );
 }
 
-/// A lent call's binding functions act inside the call: the zoom moves the camera's target there
-/// (`0x5ff950` at `0x60182d`), and a key's body (the binding execute, with the `World` lent as the
+/// A lent call's binding functions act inside the call: the sheath toggle sets the state there
+/// (`0x6e23a0` at `0x51a6d1`), the zoom moves the camera's target there (`0x5ff950` at
+/// `0x60182d`), and a key's body (the binding execute, with the `World` lent as the
 /// binding pass lends it) sets its bit with its Start (`0x5fa170`), whose sync owes the movement
 /// idle its resync (`0x5fbbc0` at `0x5fc234`), and clears it with its Stop (`0x5fa450`), each
 /// before the call returns, with no call recorded unlent.
@@ -423,6 +424,7 @@ fn a_lent_binding_call_against_the_binding_pass() {
         return;
     };
     rig.run(1);
+    let body = armed(&mut rig);
     let target = |rig: &Rig| {
         rig.app
             .world()
@@ -430,7 +432,13 @@ fn a_lent_binding_call_against_the_binding_pass() {
             .target_distance()
     };
     let before = target(&rig);
-    lua(&mut rig, "CameraZoomIn(2)");
+    lua(&mut rig, "ToggleSheath() CameraZoomIn(2)");
+    let sheathed_in_call = rig
+        .app
+        .world()
+        .get::<crate::creature_anim::AnimDriver>(body)
+        .and_then(|d| d.sheath_state())
+        == Some(1);
     let zoomed_in_call = target(&rig) < before;
     let key = |rig: &mut Rig, down: bool| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -466,8 +474,14 @@ fn a_lent_binding_call_against_the_binding_pass() {
         "no call recorded unlent"
     );
     assert_eq!(
-        (zoomed_in_call, start_in_call, resync_owed, stop_in_call),
-        (true, true, true, true)
+        (
+            sheathed_in_call,
+            zoomed_in_call,
+            start_in_call,
+            resync_owed,
+            stop_in_call
+        ),
+        (true, true, true, true, true)
     );
 }
 
@@ -601,4 +615,386 @@ fn a_move_keys_body_stands_inside_its_call() {
     let in_call = stands(&rx);
     rig.run(1);
     assert_eq!((in_call, stands(&rx)), (1, 0));
+}
+
+/// Our body as the sheath toggle reads it: a model's driver and a sword in the main hand.
+fn armed(rig: &mut Rig) -> bevy::prelude::Entity {
+    use bevy::prelude::{Entity, With};
+    let world = rig.app.world_mut();
+    let body = world
+        .query_filtered::<Entity, With<crate::net::Embodied>>()
+        .single(world)
+        .expect("our body");
+    world.entity_mut(body).insert((
+        crate::creature_anim::AnimDriver::default(),
+        crate::creature_anim::Wielded {
+            main: Some((2, 7)),
+            main_sheath: 3,
+            ..Default::default()
+        },
+    ));
+    body
+}
+
+/// The sheath states the tap saw sent.
+fn sheaths(rx: &Receiver<ClientCommand>) -> Vec<u32> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::SetSheathed { state } => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The move packets' kinds the tap saw.
+fn moves(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Move { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `ToggleSheath()` sets the sheath inside its call (`0x6e23a0` at `0x51a6d1`), through the setter
+/// that commits the state and sends `CMSG_SETSHEATHED` there (`0x736d30`): the read after the call
+/// sees the drawn sword and the tap has the packet before the call returns. A second toggle in the
+/// same chunk finds the draw the first started on the bones and makes no call (`0x6e23a0`), so
+/// one packet goes, never two of the same state; the frame after sends nothing more.
+#[test]
+fn toggle_sheath_sets_and_sends_inside_its_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    let body = armed(&mut rig);
+    rx.try_iter().count();
+    lua(&mut rig, "ToggleSheath() ToggleSheath()");
+    let sent = sheaths(&rx);
+    let state = rig
+        .app
+        .world()
+        .get::<crate::creature_anim::AnimDriver>(body)
+        .and_then(|d| d.sheath_state());
+    assert_eq!((sent, state), (vec![1], Some(1)));
+}
+
+/// `JumpOrAscendStart()` jumps inside its call (`0x5fbf80`): the stand, the AFK clear and the jump
+/// start, which closes the loot there (`0x72eb80` -> `0x523640` at `0x72ebd2`) and queues the
+/// jump's event (`0x6ecc20` -> `0x6ec090`), so no packet leaves in the call; the movement idle's
+/// update sends it (`0x6ef860` at `0x6f0b58`).
+#[test]
+fn a_jump_closes_the_loot_inside_its_call_and_queues_its_event() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    looting(&mut rig);
+    rx.try_iter().count();
+    let inside = key_body(&mut rig, "JUMP");
+    let owed = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .owed
+        .jump;
+    assert_eq!(
+        (pin(&inside, &["LOOT_CLOSED"], &[]), owed, moves(&rx)),
+        (vec!["LOOT_CLOSED".to_string()], true, Vec::new())
+    );
+}
+
+/// `ToggleAutoRun()` flips the autorun bit and syncs inside its call (`0x5fc190`, the sync at
+/// `0x5fc1ea`): the forward channel's start closes the loot there (`0x72e5d0` -> `0x523640` at
+/// `0x72e653`), and its move start waits on the mover's queue for the movement idle.
+#[test]
+fn toggle_autorun_starts_the_run_inside_its_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    looting(&mut rig);
+    rx.try_iter().count();
+    let inside = key_body(&mut rig, "TOGGLEAUTORUN");
+    let player = rig.app.world().resource::<crate::player::Player>();
+    let (autorun, owed) = (player.autorun, player.owed.resync);
+    assert_eq!(
+        (
+            pin(&inside, &["LOOT_CLOSED"], &[]),
+            autorun,
+            owed,
+            moves(&rx)
+        ),
+        (vec!["LOOT_CLOSED".to_string()], true, true, Vec::new())
+    );
+}
+
+/// `ToggleRun()` queues the walk toggle's event inside its call (`0x71ae50` -> `0x6ecf10`), which
+/// the movement idle's update runs and sends; nothing leaves in the call. Each of these is called
+/// from its binding, as its hardware gate asks.
+#[test]
+fn toggle_run_queues_its_event_inside_its_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    rx.try_iter().count();
+    key_body(&mut rig, "TOGGLERUN");
+    let owed = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .owed
+        .walk_toggle;
+    assert_eq!((owed, moves(&rx)), (true, Vec::new()));
+}
+
+/// A window deactivate clears the direction bits and syncs the mover (`0x5fc960`, the sync at
+/// `0x5fc981`), whose stop clears the move's started bit (`0x5faede`): the next press of the key
+/// starts again, and its start closes a loot opened in between (`0x5faf70` -> `0x72e5d0` ->
+/// `0x523640` at `0x72e653`).
+#[test]
+fn a_key_pressed_again_after_a_focus_loss_starts_again() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "MOVEBACKWARD");
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::keyboard::KeyboardFocusLost);
+    rig.run(1);
+    looting(&mut rig);
+    let inside = key_body(&mut rig, "MOVEBACKWARD");
+    assert_eq!(pin(&inside, &["LOOT_CLOSED"], &[]), ["LOOT_CLOSED"]);
+}
+
+/// A death syncs the mover from the health update (`0x73f330`, the sync at `0x73f3f3`): a mover
+/// that may not move stops its channels and clears their started bits (`0x5fbcba`). The revive
+/// syncs again (`0x73f42b`), and a key held through it starts the move there (`0x5faf70`), with
+/// no call of the key's.
+#[test]
+fn a_key_held_through_a_death_starts_again_at_the_revive() {
+    use benilla_protocol::field::FIELD_UNIT_HEALTH;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    let started = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::player::Player>()
+            .synced
+            .started()
+    };
+    key_body(&mut rig, "MOVEFORWARD");
+    let held = started(&rig);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_HEALTH, 0)])], 2);
+    let dead = started(&rig);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_HEALTH, 100)])], 2);
+    assert_eq!(
+        (held, dead, started(&rig)),
+        ([1, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0])
+    );
+}
+
+/// Each axis's key closes an open loot in its start, inside the key's call: the move
+/// (`0x72e5d0` -> `0x523640` at `0x72e653`), strafe (`0x72e703`) and turn (`0x72e8c5`) starts the
+/// sync's emitters reach (`0x5faf70`, `0x5fb071`, `0x5fb169`); the key's Stop clears its bit
+/// before the next.
+#[test]
+fn each_axis_keys_start_closes_the_loot_inside_its_call() {
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let mut seen = Vec::new();
+    for command in [
+        "MOVEFORWARD",
+        "MOVEBACKWARD",
+        "STRAFELEFT",
+        "STRAFERIGHT",
+        "TURNLEFT",
+        "TURNRIGHT",
+    ] {
+        looting(&mut rig);
+        let inside = key_body(&mut rig, command);
+        super::live::with_live_world(rig.app.world_mut(), |s| s.execute_binding(command, false))
+            .expect("a VM")
+            .expect("the body runs");
+        seen.push((command, pin(&inside, &["LOOT_CLOSED"], &[])));
+    }
+    let closed = vec!["LOOT_CLOSED".to_string()];
+    assert_eq!(
+        seen,
+        [
+            ("MOVEFORWARD", closed.clone()),
+            ("MOVEBACKWARD", closed.clone()),
+            ("STRAFELEFT", closed.clone()),
+            ("STRAFERIGHT", closed.clone()),
+            ("TURNLEFT", closed.clone()),
+            ("TURNRIGHT", closed),
+        ]
+    );
+}
+
+/// The facing our control left this frame.
+#[derive(bevy::prelude::Resource, Default)]
+struct FacingAfterControl(Vec<f32>);
+
+fn capture_facing(
+    player: bevy::prelude::Res<crate::player::Player>,
+    mut seen: bevy::prelude::ResMut<FacingAfterControl>,
+) {
+    seen.0.push(player.wobble_facing().1);
+}
+
+/// The drunk wobble's facing set, queued by the world frame's idle on the mover's events (`0x72ea50`
+/// -> `0x6ec840`), is run by the next frame's movement idle before it moves (`0x6ef860` at
+/// `0x6f0b58`): that frame's control leaves the facing the set named, and takes the set.
+#[test]
+fn the_wobbles_queued_facing_is_the_next_controls() {
+    use bevy::prelude::IntoScheduleConfigs;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app.init_resource::<FacingAfterControl>().add_systems(
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_facing.after(crate::player::PlayerControlSet),
+    );
+    rig.run(1);
+    let facing = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .wobble_facing()
+        .1
+        + 0.25;
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .queue_wobble_facing(facing);
+    rig.run(1);
+    let (owed, _) = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .wobble_facing();
+    let moved = *rig
+        .app
+        .world()
+        .resource::<FacingAfterControl>()
+        .0
+        .last()
+        .unwrap();
+    assert_eq!((owed, moved), (None, facing));
+}
+
+/// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,
+/// strafe and turn emitters set their started bits on the start (`0x5faf70`, `0x5fb071`,
+/// `0x5fb169`) and clear them on the stop (`0x5faede`, `0x5fb004`, `0x5fb0ff`).
+#[test]
+fn each_axis_key_starts_and_stops_its_channel_in_its_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    let started = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::player::Player>()
+            .synced
+            .started()
+    };
+    let mut seen = Vec::new();
+    for command in [
+        "MOVEFORWARD",
+        "MOVEBACKWARD",
+        "STRAFELEFT",
+        "STRAFERIGHT",
+        "TURNLEFT",
+        "TURNRIGHT",
+    ] {
+        key_body(&mut rig, command);
+        let on = started(&rig);
+        super::live::with_live_world(rig.app.world_mut(), |s| s.execute_binding(command, false))
+            .expect("a VM")
+            .expect("the body runs");
+        seen.push((command, on, started(&rig)));
+    }
+    let off = [0; 4];
+    assert_eq!(
+        seen,
+        [
+            ("MOVEFORWARD", [1, 0, 0, 0], off),
+            ("MOVEBACKWARD", [-1, 0, 0, 0], off),
+            ("STRAFELEFT", [0, -1, 0, 0], off),
+            ("STRAFERIGHT", [0, 1, 0, 0], off),
+            ("TURNLEFT", [0, 0, 0, 1], off),
+            ("TURNRIGHT", [0, 0, 0, -1], off),
+        ]
+    );
+}
+
+/// A seated player's move key under the mouse look stands it and faces the camera inside the call:
+/// the move emitter's stand syncs the free look's facing (`0x5faf05`, then `0x6023d0` at
+/// `0x5faf21`); with no look the facing stays.
+#[test]
+fn a_seated_move_under_the_look_faces_the_camera_inside_its_call() {
+    use bevy::prelude::With;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let mut seen = Vec::new();
+    for look in [false, true] {
+        rig.run(1);
+        lua(&mut rig, "SitStandOrDescendStart()");
+        rig.run(1);
+        if look {
+            lua(&mut rig, "MouselookStart()");
+        }
+        let facing = rig
+            .app
+            .world()
+            .resource::<crate::player::Player>()
+            .wobble_facing()
+            .1;
+        let world = rig.app.world_mut();
+        let cam = {
+            let mut q =
+                world.query_filtered::<&mut crate::player::FlyCam, With<bevy::prelude::Camera>>();
+            let mut cam = q.single_mut(world).expect("the camera");
+            cam.set_yaw_for_test(facing + 1.0);
+            facing + 1.0
+        };
+        key_body(&mut rig, "MOVEFORWARD");
+        let now = rig
+            .app
+            .world()
+            .resource::<crate::player::Player>()
+            .wobble_facing()
+            .1;
+        seen.push((look, now == cam, now == facing));
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.execute_binding("MOVEFORWARD", false)?;
+            s.run("MouselookStop()")
+        })
+        .expect("a VM")
+        .expect("the body runs");
+    }
+    assert_eq!(seen, [(false, false, true), (true, true, false)]);
+}
+
+/// The rig streams no terrain, so its loading cover never drops on its own: it is down from the
+/// next frame on, as a live login's is by now.
+pub(super) fn uncovered(rig: &mut Rig) {
+    use bevy::prelude::ResMut;
+    rig.app.add_systems(
+        bevy::prelude::First,
+        |mut screen: ResMut<crate::loading_screen::LoadingScreen>| {
+            if screen.covering() {
+                *screen = crate::loading_screen::LoadingScreen::default();
+            }
+        },
+    );
 }

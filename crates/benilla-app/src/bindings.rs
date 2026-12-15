@@ -447,22 +447,38 @@ pub(crate) fn latch_and_dispatch(
     // VM's table and releasing it against a new one would run another load's up-half. The
     // reference keeps a held key running through `ReloadUI`; here it re-latches on its next press.
     // The held bits die with it, as the key's Stop would have cleared them.
+    let mut resync = false;
     if let Some(script) = script.as_ref() {
         if locals.same_vm.claim(script) {
             p.state.latched.clear();
+            resync = !p.state.held.is_empty();
             p.state.held.clear();
         }
     }
     // The reference's two bulk clears: the window deactivate (an `and eax,0xfffff00f`, the
-    // direction bits only, so the mouse pair and autorun survive) and the world enter behind the
-    // loading cover, which clears every bit. A key's latch meets them in the stuck-latch sweep too,
-    // whose up-half runs the Stop.
-    if p.cover.as_ref().is_some_and(|c| c.covering()) {
+    // direction bits only, so the mouse pair and autorun survive), which syncs the mover
+    // (`0x5fbbc0` at `0x5fc981`), and the world enter behind the loading cover, which clears every
+    // bit, the started ones too, and sends nothing (`0x5fac60`). A key's latch meets them in the
+    // stuck-latch sweep too, whose up-half runs the Stop.
+    let covered = p.cover.as_ref().is_some_and(|c| c.covering());
+    if covered {
         p.state.held.clear();
     } else if p.focus_lost.read().count() > 0 {
         p.state
             .held
             .retain(|&i| matches!(i, Input::TurnOrAction | Input::CameraOrSelectOrMove));
+        resync = true;
+    }
+    if covered || resync {
+        crate::ui_script::safe_world::release(p);
+        if covered {
+            if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
+                player.synced.reset();
+            }
+        } else {
+            crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
+        }
+        p = inputs.get_mut(world);
     }
     if let Some(s) = script.as_mut() {
         // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).

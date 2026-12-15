@@ -18,6 +18,8 @@ const BLOCK_HOLD: u32 = 0x200;
 /// mover; the dev chord with `F` toggles free fly.
 pub(super) fn control(world: &mut World) {
     crate::script_calls::raising_step(world, control_body);
+    // A gate this update or the poll changed reaches the sync from its own site.
+    crate::script_calls::in_call_step(world, super::mover_sync::resync_at_gates);
 }
 
 /// [`control`]'s body: what it raises fires as the step returns.
@@ -69,7 +71,6 @@ fn control_body(
         Res<MoveSpeed>,
         Res<InspectMode>,
         Res<crate::ui_script::UiKeyboardCapture>,
-        Res<crate::ui_script::PlayerUiClickConsumed>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
         Res<crate::bindings::BindingsState>,
         // The far-sight subject, resolved earlier since this system holds our `Transform` mutably.
@@ -77,8 +78,6 @@ fn control_body(
         // Tells a revoked body from a granted creature in the control handoff.
         Res<crate::net::SelfGuid>,
         Res<scoped_view::ScopedView>,
-        // The loading cover blanks input at the source; a gesture in flight is unwound below.
-        Res<crate::loading_screen::LoadingScreen>,
         // Our body's create-block mover state, forced in as the reference's create does.
         MessageReader<crate::net::SelfCreateMover>,
         // The driven body's guid, own modes and second word, for the hand-over (`wire_in`).
@@ -106,8 +105,6 @@ fn control_body(
     // The body we drive, a possessed creature's included ([`BodyQuery`]).
     mut body: BodyQuery,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
-    // A press starts a look and arms a click test, which the input pass settles at the release.
-    mut click_tests: ResMut<camera::WorldClickTests>,
     // This frame's camera inputs, which the camera update [`seat`] reads in the world update.
     mut seat: ResMut<CameraSeat>,
     // The liquid query, the transports, the world's facets and the body's collision radius.
@@ -132,10 +129,6 @@ fn control_body(
     ),
 ) {
     let (world, transports, facets) = (&world_q.0, &world_q.1, &world_q.2);
-    let camera::WorldClickTests {
-        left: left_click,
-        right: right_click,
-    } = &mut *click_tests;
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
         return;
     };
@@ -144,13 +137,11 @@ fn control_body(
     let look_cfg = *pointer.1;
     let (zoom_bounds, zoom_floor) = (pointer.2.bounds(&pointer.6), pointer.2.barber_floor);
     let vehicle_zoom = pointer.6.ask;
-    let (move_speed, inspect, ui_capture, click_consumed) =
-        (&speed_ui.0, &speed_ui.1, &speed_ui.2, &speed_ui.3);
-    let binds = &speed_ui.4;
-    let view_subject = &speed_ui.5;
-    let self_guid = speed_ui.6 .0;
-    let scoped = &speed_ui.7;
-    let covered = speed_ui.8.covering();
+    let (move_speed, inspect, ui_capture) = (&speed_ui.0, &speed_ui.1, &speed_ui.2);
+    let binds = &speed_ui.3;
+    let view_subject = &speed_ui.4;
+    let self_guid = speed_ui.5 .0;
+    let scoped = &speed_ui.6;
     let dt = super::mover::move_step(&time).as_secs_f32();
     // Free fly reads no keys while an EditBox is `typing` (not the per-key `consumed`, a binding's
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
@@ -249,12 +240,6 @@ fn control_body(
     let may_turn = mover.may_turn(stunned);
     // `may_turn` and standing; a turn key stands a seated body up instead.
     let mouse_turns_body = mover.mouse_may_turn_body(stunned, stand_state);
-    // A loading cover cancels a gesture in flight: ending the look session would settle its click
-    // test and click the world we just left, so the tests are dropped first.
-    if covered {
-        *left_click = None;
-        *right_click = None;
-    }
     let focused = window.focused;
     let was_looking = rig.look.is_some();
     run_look_session(
@@ -266,12 +251,8 @@ fn control_body(
         &mut window,
         &mut opts_shadow,
         inspect.enabled,
-        click_consumed.0,
-        left_click,
-        right_click,
         look_cfg,
         &dynamics,
-        time.elapsed_secs(),
         focused,
     );
     // The look's end is the freelook disable with its keep flag (`0x604850`): the sticky stop keeps
@@ -327,14 +308,14 @@ fn control_body(
         &mut net.11,
         &mut net.8,
         &mut net.10,
-        &mut speed_ui.9,
+        &mut speed_ui.7,
         self_guid,
         transports,
         body.single()
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
         // The second word: the create block's, with the swim-to-fly bit its own grants keep.
-        speed_ui.10.single().ok().map(|(g, m, m2, swim_fly, _)| {
+        speed_ui.8.single().ok().map(|(g, m, m2, swim_fly, _)| {
             let swim_fly = if swim_fly {
                 benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
             } else {
@@ -372,14 +353,14 @@ fn control_body(
     // A teleport ends the auto-move and closes the loot (`0x72d2d0` calls `0x72aec0(1, 0)`).
     let teleported = std::mem::take(&mut player.teleported);
     if teleported {
-        let ended = speed_ui.11.stop();
+        let ended = speed_ui.9.stop();
         if ended {
             crate::ui_follow::announce_end(&mut commands);
         }
-        if ended || speed_ui.12.active() {
+        if ended || speed_ui.10.active() {
             move_trace::auto_move("teleport", player.pos, player.pos);
         }
-        speed_ui.12.stop();
+        speed_ui.10.stop();
         commands.queue(crate::ui_loot::close_on_move_start_now);
     }
 
@@ -478,7 +459,7 @@ fn control_body(
         let may_translate = mover.may_translate(player.modes.rooted);
         // The mover's second word refuses strafes, and turns the turn keys under mouselook.
         let no_strafe = player.move_flags2() & input::NO_STRAFE != 0;
-        let vehicle_flags = speed_ui.10.single().ok().and_then(|q| q.4).and_then(|v| {
+        let vehicle_flags = speed_ui.8.single().ok().and_then(|q| q.4).and_then(|v| {
             let tables = pointer.8.as_deref()?;
             Some(tables.vehicle(v.id)?.flags)
         });
@@ -547,7 +528,7 @@ fn control_body(
             &mut net.3,
             &mut net.9,
             &mut net.12,
-            &mut speed_ui.13,
+            &mut speed_ui.11,
             moving,
             turned,
         );
@@ -741,11 +722,11 @@ fn control_body(
         // ends (AUTOFOLLOW_END for a follow) and the loot window closes as on a step,
         // `CloseLoot(1, 1, 0)`.
         if knockback.is_some() {
-            if speed_ui.11.stop() {
+            if speed_ui.9.stop() {
                 info!("follow: ended by a knockback");
                 crate::ui_follow::announce_end(&mut commands);
             }
-            speed_ui.12.stop();
+            speed_ui.10.stop();
             commands.queue(crate::ui_loot::close_on_move_start_now);
         }
         let knock_launch = knockback.map(|k| {

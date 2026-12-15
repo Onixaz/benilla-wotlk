@@ -831,6 +831,47 @@ fn a_cast_behind_a_move_key_survives_the_moves_abort() {
     assert_eq!(casts_and_cancels(&rx), [format!("cast {HEARTHSTONE}")]);
 }
 
+/// A move key pressed during a cast, ahead of a packet whose handler sends: the key's call ends
+/// the cast there (`0x5fc22a`) and only queues its move start on the mover (`0x5faf70` ->
+/// `0x72e5d0` -> `0x6ecb50` -> `0x6ec090`), so nothing else of the key leaves in the call; the
+/// poll's handler sends next, and the movement idle's update sends the start after the poll
+/// (`0x6ef860` at `0x6f0b58`).
+#[test]
+fn a_move_key_during_a_cast_sends_its_cancel_in_the_call_and_queues_its_start() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:RegisterEvent("PLAYERBANKBAGSLOTS_CHANGED")
+           f:SetScript("OnEvent", function() SendChatMessage("hi", "SAY") end)"#,
+    );
+    key_code(&mut rig, KeyCode::F7, true);
+    rig.run(1);
+    key_code(&mut rig, KeyCode::F7, false);
+    rig.run(1);
+    rx.try_iter().count();
+    let sent = |rx: &Receiver<ClientCommand>| -> Vec<&'static str> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::CancelCast { .. } => Some("cancel"),
+                ClientCommand::Chat { .. } => Some("say"),
+                ClientCommand::Move { .. } => Some("move"),
+                _ => None,
+            })
+            .collect()
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.execute_binding("MOVEFORWARD", true)
+    })
+    .expect("a VM")
+    .expect("the body runs");
+    let in_call = sent(&rx);
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)])], 1);
+    assert_eq!((in_call, sent(&rx)), (vec!["cancel"], vec!["say"]));
+}
+
 /// The AFK mirror each frame's movement idle read, captured just ahead of our control.
 #[derive(Resource, Default)]
 struct ControlAfk(Vec<u32>);

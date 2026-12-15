@@ -296,7 +296,6 @@ const CENSUS: &[(&str, &str)] = &[
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
     ("benilla_app::game_loop::run_idle", "Idle"),
-    ("benilla_app::player::camera::end_world_mouse_edges", "Idle"),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
@@ -1409,6 +1408,33 @@ fn the_world_frames_work_runs_in_its_order_in_its_own_schedule() {
         "the world frame's work runs in its order: {:?}",
         WORLD_FRAME_WORK.iter().zip(&order).collect::<Vec<_>>()
     );
+}
+
+/// The world frame's idle's display update runs the drunk wobble ahead of the tracking walk
+/// (`0x6deb30`: the wobble's read at `0x6deb45`, the walk at `0x6deb8c`), by a declared order.
+#[test]
+fn the_drunk_wobble_runs_ahead_of_the_tracking_walk_in_the_world_frames_idle() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let idle = census(
+        &mut app,
+        IdleWork(IdleHandler::WorldFrame),
+        SyncPoints::Declared,
+    );
+    if !idle
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::wobble_mover"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    for walk in ["::follow::steer_follow", "::approach::steer_approach"] {
+        assert!(
+            declared_before(&idle, "::drunk::wobble_mover", walk),
+            "the wobble runs ahead of {walk}"
+        );
+    }
 }
 
 /// A model pane draws in the frame's UI render (`0x495410` -> `0x960240` -> `0x95fc30`), the

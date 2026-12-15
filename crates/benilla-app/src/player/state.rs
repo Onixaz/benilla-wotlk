@@ -455,8 +455,8 @@ pub(crate) struct Player {
     /// update to run (`0x6ef860`): the jump (`0x6ecc20`), the walk toggle (`0x6ecf10`) and the
     /// channel resync a bit change owes.
     pub(crate) owed: super::mover_sync::Owed,
-    /// The direction each channel's last sync started (`[InputControl+0x8]`), which a sync's start
-    /// tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
+    /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
+    /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
     pub(crate) synced: super::mover_sync::Synced,
 }
 
@@ -595,6 +595,18 @@ impl Player {
     }
 
     /// The mover's second flags word, which every status it sends carries (`0x987153`).
+    /// The drunk wobble's facing set queued for the next movement idle, and the facing now.
+    #[cfg(test)]
+    pub(crate) fn wobble_facing(&self) -> (Option<f32>, f32) {
+        (self.wobble_owed.facing.map(|(f, _)| f), self.face_yaw)
+    }
+
+    /// Queue a wobble facing set, as the world frame's idle does.
+    #[cfg(test)]
+    pub(crate) fn queue_wobble_facing(&mut self, facing: f32) {
+        self.wobble_owed.facing = Some((facing, facing - self.face_yaw));
+    }
+
     pub(crate) fn move_flags2(&self) -> u16 {
         self.modes.flags2
     }

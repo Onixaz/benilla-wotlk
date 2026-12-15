@@ -76,15 +76,16 @@ pub(crate) use camera_saved::{
 };
 use controller::control;
 
-/// The world mouse latch and the click tests' settle, in the press pass.
+/// The world mouse latch and the click tests' settle and arm, in the press pass.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
 pub(crate) use camera::{
-    clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, VehicleChase, VehicleFade,
+    clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, FlyCam, VehicleChase,
+    VehicleFade,
 };
-use camera::{model_pivot_height, run_look_session, CollisionArm, FlyCam, LookButton};
+use camera::{model_pivot_height, run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
@@ -389,8 +390,8 @@ impl Plugin for PlayerPlugin {
         )
         // Which mouse buttons the world owns, decoded in the press pass ahead of its readers: the
         // click tests' settle, `/follow`'s both-button cancel, the look session and the camera's
-        // command word. The settle runs there too, before the frame's `OnUpdate` scripts, as
-        // 12340's input pass settles a world click (`0x480410`) before the paint's walk
+        // command word. The settle and a press's arm run there too, before the frame's `OnUpdate`
+        // scripts, as 12340's input pass settles a world click (`0x480410`) before the paint's walk
         // (`0x495320`).
         .add_systems(
             Update,
@@ -400,14 +401,6 @@ impl Plugin for PlayerPlugin {
                 .after(crate::ui_script::PointerArbiter)
                 .after(crate::bindings::BindingSet)
                 .in_set(crate::char_select::InWorldGated),
-        )
-        // The world mouse's script edges end after the idle handlers that read them (the movement,
-        // the world frame's walk); ungated, so none outlives the session.
-        .add_systems(
-            Update,
-            camera::end_world_mouse_edges
-                .in_set(crate::game_loop::GameLoop::Idle)
-                .after(crate::game_loop::run_idle),
         )
         // The world's right mouse-down, off that latch in the input pass, as the world frame's
         // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
