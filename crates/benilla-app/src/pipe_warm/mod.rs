@@ -268,7 +268,7 @@ fn describe(desc: &PipelineDescriptor) -> String {
 #[derive(Component)]
 struct WarmRig;
 
-/// Marker on the menagerie's twin booth camera, for [`warm_effect_lane`]; it is also a
+/// Marker on the menagerie's twin booth cameras, for [`warm_effect_lane`]; each is also a
 /// [`WarmRig`].
 #[derive(Component)]
 struct WarmBoothCam;
@@ -413,26 +413,38 @@ fn run_warm_pass(
         warm.last_reveal = now;
         warm.revealed = 0;
         warm.reveal_frames = 0;
-        // The twin booth warms the custom-projection view key real bakes install; the real
-        // booths warm the Perspective one.
+        // The twins warm the custom-projection view keys real bakes and model frames install; the
+        // real booths warm the Perspective ones.
         let warm_booth = crate::portrait::spawn_warm_booth(&mut commands, &mut lanes.images);
-        commands
-            .entity(warm_booth.0)
-            .insert((WarmRig, WarmBoothCam));
-        // The orthographic twin, the projection class the UI model tile atlas draws through.
+        let warm_frame = crate::portrait::spawn_warm_frame(&mut commands, &mut lanes.images);
+        for twin in [warm_booth.0, warm_frame.0] {
+            commands.entity(twin).insert((WarmRig, WarmBoothCam));
+        }
+        // The orthographic twin, the projection class an orthographic UI model tile draws through.
         let warm_ortho = crate::ui_models::spawn_warm_tile_cam(&mut commands, &mut lanes.images);
         commands.entity(warm_ortho.0).insert(WarmRig);
         // The effect lane's stand-in texture, held for the life of the pass.
         warm.effect_tex = Some(lanes.images.add(Image::default()));
+        // One real booth of each view key: a bake's (HDR) and a model frame's (not).
+        let booths: Vec<(Entity, bevy::camera::visibility::RenderLayers)> = [true, false]
+            .into_iter()
+            .filter_map(|hdr| {
+                booth
+                    .iter()
+                    .find(|(_, _, h)| *h == hdr)
+                    .map(|(e, l, _)| (e, l.clone()))
+            })
+            .collect();
         // Every camera the menagerie hangs rigs on, for the census.
-        warm.anchors = vec![cam, warm_booth.0, warm_ortho.0];
-        warm.anchors.extend(booth.iter().next().map(|(e, _)| e));
+        warm.anchors = vec![cam, warm_booth.0, warm_frame.0, warm_ortho.0];
+        warm.anchors.extend(booths.iter().map(|(e, _)| *e));
         warm.warming_views.clear();
+        let twins = [warm_booth.clone(), warm_frame.clone()];
         let count = spawn_menagerie(
             &mut commands,
             cam,
-            booth.iter().next(),
-            &warm_booth,
+            &booths,
+            &twins,
             &warm_ortho,
             &mut meshes,
             &mut materials,
@@ -443,7 +455,10 @@ fn run_warm_pass(
         info!("pipeline warm: menagerie up ({count} variants, {WARM_REVEAL_PER_FRAME}/frame)");
         // Spawned after the transform pass: every tree the menagerie lands in takes its frames,
         // flags and poses, and the twin cameras their targets and lenses, for this frame's draw.
-        let (anchors, twins) = (warm.anchors.clone(), [warm_booth.0, warm_ortho.0]);
+        let (anchors, twins) = (
+            warm.anchors.clone(),
+            [warm_booth.0, warm_frame.0, warm_ortho.0],
+        );
         commands.queue(move |world: &mut World| {
             let mut roots = world.query_filtered::<Entity, (With<WarmRig>, Without<ChildOf>)>();
             let mut roots: Vec<Entity> = roots.iter(world).collect();
@@ -836,11 +851,11 @@ mod census_tests {
     #[test]
     fn the_census_fires_for_an_unwarmed_orthographic_camera() {
         let warm = warm_set_without_an_orthographic_arm();
-        let tile_cam = view_class(Some(&orthographic()), Some(&Msaa::Off), true);
+        let tile_cam = view_class(Some(&orthographic()), Some(&Msaa::Off), false);
         assert!(
             !warm.contains(&tile_cam),
-            "the ui_models tile camera's view key must read as unwarmed against a warm set that \
-             has no orthographic arm — the census must report it"
+            "an orthographic ui_models tile's view key must read as unwarmed against a warm set \
+             that has no orthographic arm — the census must report it"
         );
         assert_eq!(
             tile_cam.samples, 1,

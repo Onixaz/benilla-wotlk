@@ -343,7 +343,7 @@ pub(crate) fn settle_in(world: &mut World, root: Entity) {
 
 /// Bevy's transform, visibility propagation and bounds passes over `root`'s subtree; returns the
 /// subtree's entities that a view can draw (its UI nodes draw off their flags alone).
-fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
+pub(crate) fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
     let parent = world.get::<ChildOf>(root).map(ChildOf::parent);
     let parent_global = parent.and_then(|p| world.get::<GlobalTransform>(p).copied());
     let parent_flag = parent.and_then(|p| world.get::<InheritedVisibility>(p).copied());
@@ -376,19 +376,6 @@ fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
         bound(world, e);
     }
     walked
-}
-
-/// The render's scene views and the model trees they draw, moved after the passes: each tree
-/// settled ([`settle_tree_in`]) and its rigs re-posed, then each view refreshed
-/// ([`refresh_view_in`]).
-pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Entity]) {
-    for &tree in trees {
-        let walked = settle_tree_in(world, tree);
-        benilla_world::rig_anim::repose_now(world, &walked);
-    }
-    for &view in views {
-        refresh_view_in(world, view);
-    }
 }
 
 /// [`ViewNow::refresh`] on a `World`, for a root view whose pose, lens, target or switch moved:
@@ -486,38 +473,6 @@ fn place_in_views(world: &mut World, entities: &[Entity]) {
             check_subject(&mut views, e, &subject, class, &mut seen);
         }
     });
-}
-
-// --- The asset events. ---
-
-/// Bevy's asset flush for the images a render writer changes: the flush runs ahead of the render,
-/// so the writer publishes the `Modified` event, and the draw prepares the image this frame.
-#[derive(SystemParam)]
-pub(crate) struct ImagesNow<'w> {
-    pub(crate) images: ResMut<'w, Assets<Image>>,
-    events: MessageWriter<'w, bevy::asset::AssetEvent<Image>>,
-}
-
-impl ImagesNow<'_> {
-    /// Write `handle`'s image when `changed` holds for it, published as the flush would; whether
-    /// it wrote.
-    pub(crate) fn write_gated(
-        &mut self,
-        handle: &Handle<Image>,
-        changed: impl FnOnce(&Image) -> bool,
-        write: impl FnOnce(&mut Image),
-    ) -> bool {
-        let Some(image) = self.images.get_mut_untracked(handle) else {
-            return false;
-        };
-        if !changed(image) {
-            return false;
-        }
-        write(image);
-        self.events
-            .write(bevy::asset::AssetEvent::Modified { id: handle.id() });
-        true
-    }
 }
 
 // --- The UI layout. ---

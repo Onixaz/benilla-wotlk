@@ -254,6 +254,12 @@ pub(super) fn dump_booth_target(
         *phase = DONE;
         return;
     };
+    let super::BoothTarget::Image(image) = &booth.target else {
+        warn!("WOW_BOOTH_DUMP: booth {token:?} draws in place in its pane; shoot the window");
+        *phase = DONE;
+        return;
+    };
+    let image = image.clone();
     // Hold the gate open across the lead and the capture frame.
     booth.wake = booth.wake.max(super::BOOTH_SETTLE_FRAMES);
     if *phase < WAKE_LEAD {
@@ -268,7 +274,7 @@ pub(super) fn dump_booth_target(
     info!("WOW_BOOTH_DUMP: shooting booth {token:?} -> {path}");
     let out = std::path::PathBuf::from(path.clone());
     commands
-        .spawn(Screenshot::image(booth.target.clone()))
+        .spawn(Screenshot::image(image))
         .observe(move |shot: On<ScreenshotCaptured>| {
             let Some(img) = encode_target_readback(&shot.image) else {
                 warn!("WOW_BOOTH_DUMP: unexpected target format, nothing saved");

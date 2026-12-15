@@ -24,6 +24,10 @@
 //!   software cursor's node against its laid-out centre.
 //! - `SAME_FRAME booth f=<frame> e=<entity> local=(x,y,z) global=(x,y,z) gap=<yd>`: on a change, a
 //!   booth camera's pose against its propagated one, which its frustum and the draw read.
+//! - `SAME_FRAME frame f=<frame> e=<entity> slot=<slot> scene=<bool> active=<bool> window=(w,h)
+//!   target=<size> viewport=<pos,size>`: on a change, each model frame's camera and the glue scene's
+//!   against the window's physical size that frame: a resize reaches the draw on its own frame when
+//!   the window and the camera's target move on one `f`, and the viewport stays inside the target.
 //!
 //! Traced: our player and the mount it rides, and every seated V-plate.
 
@@ -42,7 +46,7 @@ pub(crate) struct SameFramePlugin;
 impl Plugin for SameFramePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PostUpdate, read_frame.in_set(crate::game_loop::Probe::Read))
-            .add_systems(Last, (pose_frame, overlay_frame));
+            .add_systems(Last, (pose_frame, overlay_frame, frame_views));
     }
 }
 
@@ -271,5 +275,44 @@ fn overlay_frame(
                 l.distance(g)
             ),
         );
+    }
+}
+
+/// The `SAME_FRAME frame` lines: each model frame's camera and the glue scene's against the window.
+fn frame_views(
+    frame: Res<FrameCount>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    views: Query<(
+        Entity,
+        &Camera,
+        Option<&crate::ui_pass::ModelSlotView>,
+        Has<crate::world_backdrop::SceneBackdrop>,
+    )>,
+    mut last: Local<std::collections::HashMap<Entity, String>>,
+) {
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    for (e, camera, slot, scene) in &views {
+        if slot.is_none() && !scene {
+            continue;
+        }
+        let viewport = camera
+            .viewport
+            .as_ref()
+            .map(|v| (v.physical_position, v.physical_size));
+        let line = format!(
+            "slot={:?} scene={scene} active={} window=({},{}) target={:?} viewport={:?}",
+            slot.map(|s| s.0),
+            camera.is_active,
+            window.physical_width(),
+            window.physical_height(),
+            camera.physical_target_size(),
+            viewport,
+        );
+        if last.get(&e) != Some(&line) {
+            info!("SAME_FRAME frame f={} e={e} {line}", frame.0);
+            last.insert(e, line);
+        }
     }
 }

@@ -1,0 +1,271 @@
+//! A model frame's camera: the view whose scene the UI pass draws in place at the frame's
+//! [`ModelSlot`] (`0x960240` -> `0x95fc30`), onto the UI's own target between the quads before and
+//! after it, with no image of its own.
+//!
+//! The camera's render graph ([`InlineViewGraph`]) runs only its meshes' preprocess: Bevy extracts
+//! it, prepares its view and depth and queues its phases, and the UI camera's main pass draws them
+//! ([`benilla_world::inline_view`]). It targets the window with the UI camera's key (not HDR, no
+//! MSAA), so its pipelines write the UI's target format; the scene's shaders already write gamma
+//! bytes, as the UI composites.
+
+use bevy::camera::primitives::Frustum;
+use bevy::camera::visibility::{
+    NoCpuCulling, RenderLayers, SetViewVisibility, VisibilityClass, VisibleEntities,
+};
+use bevy::camera::{CameraOutputMode, MsaaWriteback, RenderTargetInfo, Viewport};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::ecs::query::QueryFilter;
+use bevy::prelude::*;
+use bevy::render::camera::CameraRenderGraph;
+use bevy::render::view::Msaa;
+
+use benilla_world::inline_view::InlineViewGraph;
+
+use crate::ui_pass::ModelSlot;
+
+/// Each model frame's rect this frame, in logical window px (y down), as the extract converted it:
+/// the frame's camera aims at it ([`frame_viewport`]). Kept while the converted quads are, as the
+/// pane geometry is.
+#[derive(Resource, Default)]
+pub(crate) struct ModelFrameRects(pub(crate) std::collections::HashMap<ModelSlot, Rect>);
+
+/// A model frame view's pipeline key: not HDR, no MSAA, no tonemap or dither, the UI camera's.
+/// The warm pass's twins spawn it too, so they compile what the frames draw with.
+pub(crate) fn model_frame_shape() -> impl Bundle {
+    (
+        Camera3d::default(),
+        Msaa::Off,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        // No Bevy light reaches a model frame, so skip the per-view cluster rebuild.
+        bevy::light::cluster::ClusterConfig::None,
+    )
+}
+
+/// A model frame camera's shape, inactive until its frame draws; the caller names its
+/// [`crate::ui_pass::ModelSlotView`]. `order` only keeps cameras on the window distinct: the view draws inside the
+/// UI camera's pass, not at its order.
+pub(crate) fn model_frame_view(order: isize) -> impl Bundle {
+    (
+        // Depth clears on the view's first use: the frame's depth clear (`0x6813b0` at
+        // `0x95ff0a`, mask 2), its colour kept.
+        model_frame_shape(),
+        CameraRenderGraph::new(InlineViewGraph),
+        Camera {
+            order,
+            clear_color: ClearColorConfig::None,
+            output_mode: CameraOutputMode::Skip,
+            msaa_writeback: MsaaWriteback::Off,
+            is_active: false,
+            ..default()
+        },
+        // The scene is the frame's alone, on its own layer: its view culls nothing by frustum, so
+        // its seen set is its layer's.
+        NoCpuCulling,
+    )
+}
+
+/// The frame's viewport: its rect in physical px clamped to the screen, or `None` when nothing is
+/// left, which 12340 skips (`0x95fe13`, `0x95fe37`, `0x95fe57`, `0x95fe77` off-screen, `0x95fea2`
+/// and `0x95feb5` empty). The projection is not refitted to the clamp.
+pub(crate) fn frame_viewport(rect: Rect, scale_factor: f32, screen: UVec2) -> Option<Viewport> {
+    let screen = screen.as_vec2();
+    let min = (rect.min * scale_factor).round().clamp(Vec2::ZERO, screen);
+    let max = (rect.max * scale_factor).round().clamp(Vec2::ZERO, screen);
+    let size = (max - min).max(Vec2::ZERO);
+    (size.x >= 1.0 && size.y >= 1.0).then(|| Viewport {
+        physical_position: min.as_uvec2(),
+        physical_size: size.as_uvec2(),
+        ..default()
+    })
+}
+
+/// Point a model frame's camera at this frame's draw: on with its viewport while the frame draws,
+/// off otherwise. Writes only on a change; whether it changed.
+pub(crate) fn aim_frame(camera: &mut Camera, viewport: Option<Viewport>) -> bool {
+    let active = viewport.is_some();
+    let mut changed = false;
+    if camera.is_active != active {
+        camera.is_active = active;
+        changed = true;
+    }
+    if let Some(v) = viewport {
+        let same = camera.viewport.as_ref().is_some_and(|o| {
+            o.physical_position == v.physical_position
+                && o.physical_size == v.physical_size
+                && o.depth == v.depth
+        });
+        if !same {
+            camera.viewport = Some(v);
+            changed = true;
+        }
+    }
+    changed
+}
+
+// --- The frame's scene, set in the paint. ---
+
+/// What a model scene's seen set reads of one subject.
+pub(crate) type SceneSubject = (
+    Entity,
+    &'static InheritedVisibility,
+    &'static mut ViewVisibility,
+    Option<&'static VisibilityClass>,
+    &'static RenderLayers,
+);
+
+/// A model scene view's seen set: every subject on its layers that is shown in its hierarchy,
+/// unculled, as a model frame draws its whole scene (`0x823cb0` at `0x95ff49`). An inactive view
+/// keeps its set, as Bevy's check skips it.
+pub(crate) fn scene_seen<F: QueryFilter>(
+    camera: &Camera,
+    layers: Option<&RenderLayers>,
+    visible: &mut VisibleEntities,
+    subjects: &mut Query<SceneSubject, F>,
+) {
+    if !camera.is_active {
+        return;
+    }
+    let view = layers.cloned().unwrap_or_default();
+    visible.clear_all();
+    for (entity, flag, mut seen, class, on) in subjects.iter_mut() {
+        if !view.intersects(on) {
+            continue;
+        }
+        if flag.get() {
+            seen.set_visible();
+            for class in class.into_iter().flat_map(|c| c.iter()) {
+                visible.push(entity, *class);
+            }
+        } else if seen.get() {
+            *seen = ViewVisibility::HIDDEN;
+        }
+    }
+}
+
+/// What Bevy's camera, frustum and visibility passes derive for a model scene's view the paint
+/// moved (`0x4a8720`, after the passes): its lens fitted to its viewport, its frustum and its seen
+/// set ([`scene_seen`]). `target` is its target's size now, `None` to keep the one it has.
+#[allow(clippy::too_many_arguments)] // a view's lens and what its passes derive
+pub(crate) fn settle_view<F: QueryFilter>(
+    camera: &mut Camera,
+    lens: &mut Projection,
+    global: &GlobalTransform,
+    frustum: &mut Frustum,
+    layers: Option<&RenderLayers>,
+    visible: &mut VisibleEntities,
+    subjects: &mut Query<SceneSubject, F>,
+    target: Option<RenderTargetInfo>,
+) {
+    crate::pass_now::frame_camera(camera, lens, target);
+    *frustum = crate::pass_now::frustum_of(lens, global);
+    scene_seen(camera, layers, visible, subjects);
+}
+
+/// What [`settle_scene_in`] reads: the views off the world's layer, and their subjects.
+type SceneNow = (
+    Query<
+        'static,
+        'static,
+        (
+            Entity,
+            &'static mut Camera,
+            &'static mut Projection,
+            &'static GlobalTransform,
+            &'static mut Frustum,
+            &'static RenderLayers,
+            &'static mut VisibleEntities,
+        ),
+    >,
+    Query<'static, 'static, SceneSubject, (With<RenderLayers>, Without<Camera>)>,
+);
+
+/// The model scenes the paint built or moved after Bevy's passes: each tree's transforms, flags
+/// and bounds set and its rigs posed; each of `views` settled ([`settle_view`]); and every other
+/// active view on a tree's layers given its seen set again.
+pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Entity]) {
+    let mut on = RenderLayers::none();
+    for &tree in trees {
+        let walked = crate::pass_now::settle_tree_in(world, tree);
+        benilla_world::rig_anim::repose_now(world, &walked);
+        for &e in &walked {
+            if let Some(layers) = world.get::<RenderLayers>(e) {
+                on = on.union(layers);
+            }
+        }
+    }
+    benilla_world::held_state::with_held::<SceneNow, _>(world, |state, world| {
+        let (mut cams, mut subjects) = state.get_mut(world);
+        for (e, mut cam, mut lens, global, mut frustum, layers, mut visible) in &mut cams {
+            if views.contains(&e) {
+                settle_view(
+                    &mut cam,
+                    &mut lens,
+                    global,
+                    &mut frustum,
+                    Some(layers),
+                    &mut visible,
+                    &mut subjects,
+                    None,
+                );
+            } else if cam.is_active && layers.intersects(&on) {
+                scene_seen(&cam, Some(layers), &mut visible, &mut subjects);
+            }
+        }
+    });
+}
+
+/// [`settle_scene_in`] for one tree, queued on its root after the commands that build it.
+pub(crate) fn settle_scene(mut root: EntityWorldMut) {
+    let tree = root.id();
+    root.world_scope(|world| settle_scene_in(world, &[tree], &[]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: UVec2 = UVec2::new(1920, 1080);
+
+    /// A frame inside the screen keeps its rect, scaled to physical px.
+    #[test]
+    fn a_frame_on_screen_is_its_rect_in_physical_px() {
+        let v = frame_viewport(Rect::new(100.0, 50.0, 300.0, 250.0), 2.0, SCREEN).unwrap();
+        assert_eq!(v.physical_position, UVec2::new(200, 100));
+        assert_eq!(v.physical_size, UVec2::new(400, 400));
+    }
+
+    /// A frame over the screen's edge is clamped to it, as 12340 clamps each edge.
+    #[test]
+    fn a_frame_over_the_edge_is_clamped_to_the_screen() {
+        let v = frame_viewport(Rect::new(-50.0, 1000.0, 150.0, 1200.0), 1.0, SCREEN).unwrap();
+        assert_eq!(v.physical_position, UVec2::new(0, 1000));
+        assert_eq!(v.physical_size, UVec2::new(150, 80));
+    }
+
+    /// A frame wholly off the screen, or with no area, draws nothing.
+    #[test]
+    fn a_frame_off_screen_or_empty_draws_nothing() {
+        assert!(frame_viewport(Rect::new(2000.0, 0.0, 2100.0, 100.0), 1.0, SCREEN).is_none());
+        assert!(frame_viewport(Rect::new(10.0, 10.0, 10.0, 90.0), 1.0, SCREEN).is_none());
+    }
+
+    /// The camera is on exactly while its frame draws, and keeps its last viewport when off.
+    #[test]
+    fn the_camera_is_on_while_its_frame_draws() {
+        let mut camera = Camera {
+            is_active: false,
+            ..default()
+        };
+        let v = frame_viewport(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, SCREEN);
+        aim_frame(&mut camera, v.clone());
+        assert!(camera.is_active);
+        assert_eq!(
+            camera.viewport.as_ref().map(|v| v.physical_size),
+            Some(UVec2::new(10, 10))
+        );
+        aim_frame(&mut camera, None);
+        assert!(!camera.is_active);
+        assert!(camera.viewport.is_some(), "the last viewport is kept");
+    }
+}

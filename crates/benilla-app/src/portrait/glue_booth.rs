@@ -8,7 +8,6 @@ use benilla_assets::M2Model;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::PerspectiveProjection;
 use bevy::prelude::*;
-use bevy::render::render_resource::Extent3d;
 use bevy::window::PrimaryWindow;
 
 use crate::entities::Creatures;
@@ -20,17 +19,14 @@ use super::framing::{
     stock_pane_view, ArtExtent, GLUE_AUTHORED_ASPECT, PORTRAIT_ASPECT,
 };
 use super::{
-    aim, body_frame, new_target_image, spawn_booth_effects, spawn_booth_model, Booth,
-    BoothBillboardSpec, BoothCam, BoothCams, BoothEffects, BoothInstance, BoothLight, BoothMotion,
-    BoothPart, BoothRider, BoothTwins, Booths, PortraitImages, PortraitSource, VariantLane,
-    GLUE_LAYER,
+    aim, body_frame, spawn_booth_effects, spawn_booth_model, Booth, BoothBillboardSpec, BoothCam,
+    BoothCams, BoothEffects, BoothInstance, BoothLight, BoothMotion, BoothPart, BoothRider,
+    BoothTwins, Booths, PortraitImages, PortraitSource, VariantLane, GLUE_LAYER,
 };
 
 /// The glue booth slot token (its key in [`super::PortraitImages`] / [`Booths`]).
 pub(crate) const GLUE_SLOT: &str = "glue";
 // `GLUE_LAYER` lives with the other booth layers in [`super`], so no two booths share one.
-/// The scene-less fallback target size; with a scene up the target follows the window.
-const GLUE_SIZE: u32 = 1024;
 
 /// The create screen's look: race, sex, class and the five appearance dials. The body wears the
 /// (race, class, sex) `CharStartOutfit`, so a class change re-dresses it, as the reference's class
@@ -680,14 +676,12 @@ pub(crate) struct GluePetBake {
 /// Stand up the glue booth (called from [`super::setup_booths`]).
 pub(super) fn spawn_glue_booth(
     commands: &mut Commands,
-    images: &mut Assets<Image>,
     portraits: &mut PortraitImages,
     booths: &mut Booths,
 ) {
-    let image = images.add(new_target_image(GLUE_SIZE));
     portraits
         .0
-        .insert(GLUE_SLOT.to_string(), PortraitSource::Live(image.clone()));
+        .insert(GLUE_SLOT.to_string(), PortraitSource::Frame);
     let layer = RenderLayers::layer(GLUE_LAYER);
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
@@ -697,21 +691,17 @@ pub(super) fn spawn_glue_booth(
         super::booth_view_shape(),
         Camera {
             order: -100 + GLUE_LAYER as isize,
-            // Transparent: the glue screens composite the scene straight over the page, and
-            // FfxGlow's combine carries the scene alpha through.
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            // The output clear outside a pillarboxed viewport: black, not Bevy's default global
-            // `ClearColor`, which the world sets to the fog colour.
-            output_mode: bevy::camera::CameraOutputMode::Write {
-                blend_state: None,
-                clear_color: ClearColorConfig::Custom(Color::BLACK),
-            },
+            // The FFX frame clears the screen before its scene (`0x6813b0` at `0x4e61ad`, mask 3):
+            // black about a pillarboxed box, not Bevy's global `ClearColor`, the world's fog.
+            clear_color: ClearColorConfig::Custom(Color::BLACK),
+            // Its combine is the UI pass's ground ([`crate::world_backdrop::SceneBackdrop`]).
+            output_mode: bevy::camera::CameraOutputMode::Skip,
             ..default()
         },
-        bevy::camera::RenderTarget::Image(image.clone().into()),
-        // The reference's glue FFX pass pair around the scene; the GlueXML frames draw over it, so
-        // a ghost selection tints the scene and not the UI.
+        // The reference's glue FFX pass pair around the scene (`0x8c1770`, `0x8c1010`); the
+        // GlueXML frames draw over it, so a ghost selection tints the scene and not the UI.
         benilla_world::ffx_glow::FfxGlow::GLUE_SCENE,
+        crate::world_backdrop::SceneBackdrop,
         // Placeholder: `sync_glue_booth` sets transform and projection on the first bake.
         Projection::from(bevy::camera::PerspectiveProjection {
             fov: super::PORTRAIT_FOV,
@@ -724,27 +714,8 @@ pub(super) fn spawn_glue_booth(
     ));
     booths.0.insert(
         GLUE_SLOT.to_string(),
-        Booth {
-            layer: layer.clone(),
-            root,
-            target: image,
-            baked: None,
-            baked_guid: None,
-            snap: None,
-            shown: false,
-            show_rev: 0,
-            // `gate_booth_cameras` keeps the glue camera live while a scene shows.
-            wake: 0,
-            live: false,
-            pending: Vec::new(),
-            pending_since: None,
-            pipes_settling: false,
-            pipes_since: None,
-            aspect: 1.0,
-            rigged: false,
-            parked: false,
-            turn: super::Turn::default(),
-        },
+        // `gate_booth_cameras` keeps the glue camera live while a scene shows.
+        Booth::new(layer.clone(), root, super::BoothTarget::Ground),
     );
     // The background scene's own root; the character root yaws, this one never does.
     let scene_root = commands
@@ -803,8 +774,8 @@ fn glue_ffx(
     }
 }
 
-/// Drive the background scene ([`CreateScene`]): load and spawn the race's `UI_*` model, size the
-/// target to the window, seat the character, and hold the booth camera on the scene's camera 0.
+/// Drive the background scene ([`CreateScene`]): load and spawn the race's `UI_*` model, seat the
+/// character, and hold the booth camera on the scene's camera 0.
 #[allow(clippy::type_complexity)]
 pub(super) fn sync_glue_scene(
     mut commands: Commands,
@@ -815,7 +786,6 @@ pub(super) fn sync_glue_scene(
     m2s: Res<Assets<M2Model>>,
     booth_light: Res<BoothLight>,
     mut mats: benilla_world::model_render::M2BatchMaterials,
-    mut images: crate::pass_now::ImagesNow,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut cams: BoothCams,
     window: Query<&Window, With<PrimaryWindow>>,
@@ -852,7 +822,7 @@ pub(super) fn sync_glue_scene(
         return;
     };
     let Some(which) = preview.scene else {
-        // Off the glue screens: tear the scene down, free the model, square target back.
+        // Off the glue screens: tear the scene down and free the model.
         if scene.token.is_some() {
             commands.entity(scene.root).despawn_related::<Children>();
             // Strip the rig state (pose buffer, player, palette slot): the root outlives its bakes.
@@ -867,9 +837,6 @@ pub(super) fn sync_glue_scene(
             scene.char_facing = Quat::IDENTITY;
             scene.char_scale = 1.0;
             clear_pet(&mut commands, &mut scene);
-            if resize_target(&mut images, &booth.target, GLUE_SIZE, GLUE_SIZE) {
-                retarget_glue(&mut cams, UVec2::splat(GLUE_SIZE));
-            }
         }
         return;
     };
@@ -877,10 +844,6 @@ pub(super) fn sync_glue_scene(
     // The frame box is set from the window alone, before a token resolves, so it neither moves
     // with the race nor flickers during a swap.
     if let Ok(w) = window.single() {
-        let size = UVec2::new(w.physical_width().max(1), w.physical_height().max(1));
-        if resize_target(&mut images, &booth.target, size.x, size.y) {
-            retarget_glue(&mut cams, size);
-        }
         // A stock pane is its own frame ([`pillarbox_glue_scene`]).
         let box_aspect =
             glue_box_aspect(w.width() / w.height().max(1.0)).filter(|_| preview.pane.is_none());
@@ -1264,13 +1227,12 @@ pub(super) fn pillarbox_glue_scene(
         ),
     };
     let BoothCams { cams, subjects } = &mut cams;
-    for (booth, _, mut lens, global, mut cam, mut frustum, (layers, no_cull, mut seen)) in
-        cams.iter_mut()
-    {
+    for (booth, _, mut lens, global, mut cam, mut frustum, (layers, mut seen)) in cams.iter_mut() {
         if booth.0 != GLUE_SLOT {
             continue;
         }
-        // The box clamped to the target the camera has, as Bevy's camera pass clamps a viewport.
+        // The box clamped to the target the camera has, as Bevy's camera pass clamps a viewport:
+        // the size it gave the UI camera that grounds on this scene.
         let mut viewport = viewport.clone();
         if let (Some(v), Some(size)) = (viewport.as_mut(), cam.physical_target_size()) {
             v.clamp_to_size(size);
@@ -1284,69 +1246,20 @@ pub(super) fn pillarbox_glue_scene(
         };
         if !same {
             cam.viewport = viewport;
-            // The model frame draws in this paint (`0x4a8720`), after Bevy's camera pass: the lens
-            // fits the new box, and the view its seen set, here.
-            crate::pass_now::frame_camera(&mut cam, &mut lens, None);
-            *frustum = crate::pass_now::frustum_of(&lens, &global);
-            let view = crate::pass_now::View {
-                frustum: &frustum,
+            // The model frame draws in this paint (`0x4a8720`), after Bevy's passes: the lens fits
+            // the new box, and the frustum and seen set follow, here.
+            crate::model_frame::settle_view(
+                &mut cam,
+                &mut lens,
+                &global,
+                &mut frustum,
                 layers,
-                no_cpu_culling: no_cull,
-            };
-            crate::pass_now::check_view(&cam, &view, &mut seen, subjects);
+                &mut seen,
+                subjects,
+                None,
+            );
         }
     }
-}
-
-/// The glue camera's target resized to `size`: Bevy's camera pass ran before the render, so the
-/// camera takes the target's size, its lens and its frustum here, drawn in this paint (`0x4a8720`).
-fn retarget_glue(cams: &mut BoothCams, size: UVec2) {
-    let BoothCams { cams, subjects } = cams;
-    for (cam, _, mut lens, global, mut camera, mut frustum, (layers, no_cull, mut seen)) in
-        cams.iter_mut()
-    {
-        if cam.0 != GLUE_SLOT {
-            continue;
-        }
-        let scale_factor = camera
-            .computed
-            .target_info
-            .as_ref()
-            .map_or(1.0, |t| t.scale_factor);
-        let info = bevy::camera::RenderTargetInfo {
-            physical_size: size,
-            scale_factor,
-        };
-        crate::pass_now::frame_camera(&mut camera, &mut lens, Some(info));
-        *frustum = crate::pass_now::frustum_of(&lens, &global);
-        let view = crate::pass_now::View {
-            frustum: &frustum,
-            layers,
-            no_cpu_culling: no_cull,
-        };
-        crate::pass_now::check_view(&camera, &view, &mut seen, subjects);
-    }
-}
-
-/// Resize the booth's render target if it is not already `w`×`h`; whether it resized. Published
-/// this frame, as the camera takes the new size this frame ([`retarget_glue`]).
-fn resize_target(
-    images: &mut crate::pass_now::ImagesNow,
-    target: &Handle<Image>,
-    w: u32,
-    h: u32,
-) -> bool {
-    images.write_gated(
-        target,
-        |image| image.width() != w || image.height() != h,
-        |image| {
-            image.resize(Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            });
-        },
-    )
 }
 
 /// Re-bake the glue booth when the parts or the scene's rig change, relit onto the scene's rig
@@ -1801,9 +1714,9 @@ fn stage_frame(model: &M2Model, bone: u16) -> (Quat, f32) {
     (rot, scale)
 }
 
-/// The booth image [`drive_create_test`] shows full-screen, over the glue UI.
+/// [`drive_create_test`] shows the scene alone, over the glue UI.
 #[derive(Resource)]
-pub(super) struct CreateTestShow(Handle<Image>);
+pub(super) struct CreateTestShow;
 
 /// The create preview instrument:
 /// `WOW_CREATE_TEST="race,sex[,class,skin,face,hairStyle,hairColor,facialHair]"` sets the look
@@ -1811,7 +1724,6 @@ pub(super) struct CreateTestShow(Handle<Image>);
 pub(super) fn drive_create_test(
     mut commands: Commands,
     mut preview: ResMut<GluePreview>,
-    portraits: Res<PortraitImages>,
     mut done: Local<bool>,
 ) {
     if *done {
@@ -1845,26 +1757,22 @@ pub(super) fn drive_create_test(
         look.facial_hair
     );
     preview.show_create(look.race, look);
-    // Show the booth's render target full-screen, so a live shot shows the body.
-    if let Some(PortraitSource::Live(image)) = portraits.0.get(GLUE_SLOT) {
-        commands.insert_resource(CreateTestShow(image.clone()));
-    }
+    // Show the scene alone, so a live shot shows the body.
+    commands.insert_resource(CreateTestShow);
 }
 
-/// [`drive_create_test`]'s bake as a quad over the whole window, above every UI key.
+/// [`drive_create_test`]'s scene marker above every UI key: the scene's clear drops every quad
+/// under it ([`crate::ui_pass::ModelSlot::GlueScene`]).
 pub(super) fn show_create_test(
     show: Option<Res<CreateTestShow>>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut quads: ResMut<crate::ui_pass::UiQuads>,
 ) {
-    let (Some(show), Some(window)) = (show, crate::screen_layer::window_size(&windows)) else {
+    if show.is_none() {
         return;
-    };
+    }
     quads.overlays.push(crate::ui_pass::UiQuad {
-        rect: Rect::from_corners(Vec2::ZERO, window),
         z_key: u64::MAX,
-        texture: Some(show.0.clone()),
-        premultiplied: true,
+        model: Some(crate::ui_pass::ModelSlot::GlueScene),
         ..default()
     });
 }
@@ -2104,65 +2012,6 @@ mod tests {
             facial_hair: 0,
         });
         assert_eq!(create.pet(), None);
-    }
-
-    #[test]
-    fn a_resize_reaches_the_draw_the_frame_it_lands_and_a_same_size_one_never() {
-        use bevy::asset::{AssetEvent, AssetEventSystems};
-        use bevy::image::Image;
-
-        #[derive(Resource)]
-        struct Want(Handle<Image>, UVec2);
-        #[derive(Resource, Default)]
-        struct Seen(Vec<AssetEvent<Image>>);
-
-        // The resize in the render, after Bevy's flush; the reader where the draw extracts, after
-        // `Last`.
-        fn resize(want: Res<Want>, mut images: crate::pass_now::ImagesNow) {
-            resize_target(&mut images, &want.0, want.1.x, want.1.y);
-        }
-        fn read(mut events: MessageReader<AssetEvent<Image>>, mut seen: ResMut<Seen>) {
-            seen.0.extend(events.read().copied());
-        }
-
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
-            .init_asset::<Image>()
-            .init_resource::<Seen>()
-            .add_systems(PostUpdate, resize.after(AssetEventSystems))
-            .add_systems(Last, read);
-        let handle =
-            app.world_mut()
-                .resource_mut::<Assets<Image>>()
-                .add(Image::new_target_texture(
-                    64,
-                    64,
-                    bevy::render::render_resource::TextureFormat::bevy_default(),
-                    None,
-                ));
-        app.insert_resource(Want(handle.clone(), UVec2::splat(64)));
-        app.update();
-        app.world_mut().resource_mut::<Seen>().0.clear();
-
-        // Same size, ten frames: silence, as every event re-uploads the whole target.
-        for _ in 0..10 {
-            app.update();
-        }
-        assert!(app.world().resource::<Seen>().0.is_empty());
-
-        // A real resize is published the frame it lands, once.
-        app.world_mut().resource_mut::<Want>().1 = UVec2::new(128, 96);
-        app.update();
-        assert_eq!(
-            app.world().resource::<Seen>().0,
-            vec![AssetEvent::Modified { id: handle.id() }]
-        );
-        let images = app.world().resource::<Assets<Image>>();
-        let image = images.get(&handle).expect("target still there");
-        assert_eq!((image.width(), image.height()), (128, 96));
-        app.world_mut().resource_mut::<Seen>().0.clear();
-        app.update();
-        assert!(app.world().resource::<Seen>().0.is_empty());
     }
 
     fn light(

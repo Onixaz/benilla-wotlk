@@ -24,13 +24,6 @@ use sim::simulate_particles;
 // The water-plane classification, shared with the ribbon sim.
 pub(crate) use sim::{far_side_of_water, model_far_side, water_height, WaterInterleave};
 
-/// A camera our own pacing (`boothHalfRate`) skips on some frames while its scene poses at full
-/// rate. The reference's draw-set law (a tick only in a drawn frame, no catch-up) keys on its cull,
-/// not this skip, so emitters keep simulating through it. `portrait::gate_booth_cameras` keeps it
-/// on for as long as the camera is paced, so the archetype does not churn.
-#[derive(Component)]
-pub struct ViewThrottled;
-
 /// A backstop cap on one emitter's live particles; a campfire's steady state is about 30 + 24.
 const MAX_PARTICLES: usize = 1024;
 

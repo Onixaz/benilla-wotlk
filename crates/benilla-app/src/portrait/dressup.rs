@@ -15,11 +15,10 @@ use benilla_assets::materials::WowModelMaterial;
 
 use super::light::BoothLight;
 use super::{
-    aim, body_frame, booth_anchors, new_target_image, spawn_booth_effects, spawn_booth_model,
-    wake_booth, Booth, BoothBillboardSpec, BoothCam, BoothCams, BoothEffects, BoothInstance,
-    BoothMotion, BoothPart, BoothRider, BoothTwins, Booths, PortraitImages, PortraitSource,
-    PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider, BOOTH_SETTLE_FRAMES,
-    DRESSUP_LAYER, PAPERDOLL_SIZE,
+    aim, body_frame, booth_anchors, spawn_booth_effects, spawn_booth_model, wake_booth, Booth,
+    BoothBillboardSpec, BoothCam, BoothCams, BoothEffects, BoothInstance, BoothMotion, BoothPart,
+    BoothRider, BoothTwins, Booths, PortraitImages, PortraitSource, PreviewBillboard,
+    PreviewEffects, PreviewPart, PreviewRider, BOOTH_SETTLE_FRAMES, DRESSUP_LAYER,
 };
 
 /// The dressing-room booth's key in [`PortraitImages`] and [`Booths`].
@@ -78,35 +77,25 @@ pub(crate) struct DressUpBake {
     pub(crate) revision: u64,
 }
 
-/// Stand the dressing-room booth up: a [`PAPERDOLL_SIZE`]² target with no glow on its own layer,
-/// framed per bake, and transparent.
+/// Stand the dressing-room booth up: a model frame on its own layer, framed per bake, drawn in
+/// place in its pane.
 pub(super) fn spawn_dressup_booth(
     commands: &mut Commands,
-    images: &mut Assets<Image>,
     portraits: &mut PortraitImages,
     booths: &mut Booths,
 ) {
-    let image = images.add(new_target_image(PAPERDOLL_SIZE));
-    portraits.0.insert(
-        DRESSUP_SLOT.to_string(),
-        PortraitSource::Live(image.clone()),
-    );
+    portraits
+        .0
+        .insert(DRESSUP_SLOT.to_string(), PortraitSource::Frame);
     let layer = RenderLayers::layer(DRESSUP_LAYER);
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
         .id();
     commands.spawn((
-        super::booth_view_shape(),
-        Camera {
-            order: -100 + DRESSUP_LAYER as isize,
-            // Transparent: `<DressUpModel>` draws only its model, and the room behind it is the
-            // window's `DressUpBackground-<Race>` art at a lower frame level, which only
-            // compositing can show through.
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            ..default()
-        },
-        bevy::camera::RenderTarget::Image(image.clone().into()),
-        benilla_world::ffx_glow::FfxGlow::UI_PANE,
+        // `<DressUpModel>` draws only its model, in place over the window's
+        // `DressUpBackground-<Race>` art at a lower frame level (`0x95fc30`).
+        crate::model_frame::model_frame_view(-100 + DRESSUP_LAYER as isize),
+        crate::ui_pass::ModelSlotView(crate::ui_pass::ModelSlot::Booth(DRESSUP_SLOT)),
         // Placeholder: `sync_dressup_booth` frames it from the body's bounds on the first bake.
         Projection::from(PerspectiveProjection {
             fov: super::PORTRAIT_FOV,
@@ -119,26 +108,7 @@ pub(super) fn spawn_dressup_booth(
     ));
     booths.0.insert(
         DRESSUP_SLOT.to_string(),
-        Booth {
-            layer,
-            root,
-            target: image,
-            baked: None,
-            baked_guid: None,
-            snap: None,
-            shown: false,
-            show_rev: 0,
-            wake: 0,
-            live: false,
-            pending: Vec::new(),
-            pending_since: None,
-            pipes_settling: false,
-            pipes_since: None,
-            aspect: 1.0,
-            rigged: false,
-            parked: false,
-            turn: super::Turn::default(),
-        },
+        Booth::new(layer, root, super::BoothTarget::Frame),
     );
 }
 
@@ -333,7 +303,7 @@ pub(super) fn sync_dressup_booth(
     commands
         .entity(booth.root)
         .insert(Transform::from_rotation(Quat::from_rotation_y(preview.yaw)))
-        .queue(crate::pass_now::settle);
+        .queue(crate::model_frame::settle_scene);
     booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
     *last = Some((bake.revision, preview.yaw));
 }

@@ -337,7 +337,7 @@ fn get_ping_position_answers_two_numbers_always() {
 /// the cell draws every frame in the overlay lane, even when nothing in the interface moves.
 #[test]
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
+fn a_shown_ping_pane_asks_for_a_tile_and_places_its_frame() {
     use bevy::prelude::*;
     use bevy::window::PrimaryWindow;
 
@@ -410,6 +410,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
     app.init_resource::<Assets<Image>>();
     app.init_resource::<crate::portrait::PortraitImages>();
     app.init_resource::<crate::portrait::BoothPanes>();
+    app.init_resource::<crate::model_frame::ModelFrameRects>();
     app.init_resource::<UiModelTiles>();
     app.init_resource::<crate::minimap::MinimapWidget>();
     app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -425,7 +426,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
         },
         PrimaryWindow,
     ));
-    // The app's order: extract, then compose after `sync_tiles`, whose cells this harness hands
+    // The app's order: extract, then compose after `sync_tiles`, whose frames this harness hands
     // over by hand; the lane is cleared between frames, as `clear_ui_overlays` does.
     app.add_systems(
         Update,
@@ -437,16 +438,16 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
     );
     app.update();
 
-    let premultiplied = |app: &App| {
+    let placed = |app: &App| {
         let quads = app.world().resource::<UiQuads>();
         assert!(
-            quads.quads.iter().all(|q| !q.premultiplied),
+            quads.quads.iter().all(|q| q.model.is_none()),
             "the base lane never carries a tile: the composite is not the extract's"
         );
         quads
             .overlays
             .iter()
-            .filter(|q| q.premultiplied)
+            .filter(|q| q.model.is_some())
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -488,18 +489,12 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
             req.rect
         );
         assert!((req.alpha - 1.0).abs() < 1e-6);
-        assert!(premultiplied(&app).is_empty(), "no cell yet: nothing drawn");
+        assert!(placed(&app).is_empty(), "no frame yet: nothing placed");
     }
 
-    // The renderer hands a cell back and nothing else changes; the next frame still draws it.
+    // The renderer hands a frame back and nothing else changes; the next frame still places it.
     {
-        let atlas = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
         let mut tiles = app.world_mut().resource_mut::<UiModelTiles>();
-        tiles.atlas = Some(atlas);
-        tiles.atlas_size = UVec2::splat(512);
         tiles.cells.insert(
             pane.handle,
             Cell {
@@ -509,22 +504,14 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
         );
     }
     next_frame(&mut app);
-    let drawn = premultiplied(&app);
-    assert_eq!(drawn.len(), 1, "the cell, once, on a quiet frame");
+    let drawn = placed(&app);
+    assert_eq!(drawn.len(), 1, "the frame, once, on a quiet frame");
     let q = &drawn[0];
     assert!((q.rect.width() - 50.0).abs() < 1e-3 && (q.rect.height() - 50.0).abs() < 1e-3);
-    let [tl, _, br, _] = q.uv.corners;
-    assert!((tl[0] - 2.0 / 512.0).abs() < 1e-6 && (tl[1] - 2.0 / 512.0).abs() < 1e-6);
-    assert!((br[0] - 52.0 / 512.0).abs() < 1e-6 && (br[1] - 52.0 / 512.0).abs() < 1e-6);
-    assert_eq!(q.color, [1.0, 1.0, 1.0, 1.0], "the frame's own alpha");
-    assert!(q.texture.is_some());
+    assert_eq!(q.model, Some(crate::ui_pass::ModelSlot::Tile(pane.handle)));
     // The lane is re-emitted every frame, not on change.
     next_frame(&mut app);
-    assert_eq!(
-        premultiplied(&app).len(),
-        1,
-        "still drawn on the frame after"
-    );
+    assert_eq!(placed(&app).len(), 1, "still placed on the frame after");
 
     {
         // `Minimap_OnUpdate` re-seats the frame from `GetPingPosition()` (`Minimap.lua:74`), read
@@ -541,7 +528,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
         ping_at(&mut script, -0.125, 0.25);
     }
     next_frame(&mut app);
-    let moved = premultiplied(&app);
-    assert_eq!(moved.len(), 1, "one quad after the pane moved");
-    assert_ne!(moved[0].rect, q.rect, "the composite followed the pane");
+    let moved = placed(&app);
+    assert_eq!(moved.len(), 1, "one frame after the pane moved");
+    assert_ne!(moved[0].rect, q.rect, "the frame followed the pane");
 }

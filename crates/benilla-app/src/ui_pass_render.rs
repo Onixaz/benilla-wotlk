@@ -1,6 +1,8 @@
 //! Custom batched 2D renderer for the player UI (`PlayerUiCamera`): replaces per-run `Mesh2d` /
 //! `UiQuadMaterial` entities with one streaming vertex buffer, one index buffer, one storage buffer
-//! of per-run uniforms, and cached texture bind groups drawn in a single `Transparent2d` command.
+//! of per-run uniforms, and cached texture bind groups drawn as one `Transparent2d` command per
+//! segment between the model frames, whose views draw in place between them
+//! ([`benilla_world::inline_view`]).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -27,6 +29,8 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderSystems};
+
+use benilla_world::inline_view::{InlineView, InlineViews};
 
 use crate::ui_pass::PlayerUiCamera;
 
@@ -83,6 +87,29 @@ pub(crate) struct UiDrawGeom {
     pub indices: Vec<u32>,
     pub gpu_runs: Vec<UiRunGpu>,
     pub draws: Vec<UiRunDraw>,
+    /// The model frames in draw order, each between two segments of [`Self::draws`].
+    pub slots: Vec<UiSlotDraw>,
+}
+
+impl UiDrawGeom {
+    /// The draws of segment `k`: those after slot `k - 1` and before slot `k`.
+    pub(crate) fn segment(&self, k: usize) -> std::ops::Range<u32> {
+        let at = |i: usize| {
+            self.slots
+                .get(i)
+                .map_or(self.draws.len() as u32, |s| s.after_draw)
+        };
+        let start = k.checked_sub(1).map_or(0, at);
+        start..at(k).max(start)
+    }
+}
+
+/// A model frame's place in the draw: its scene draws after the first `after_draw` runs
+/// (`0x960240` -> `0x95fc30`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UiSlotDraw {
+    pub after_draw: u32,
+    pub slot: crate::ui_pass::ModelSlot,
 }
 
 /// Main-world published UI draw frame extracted into the render world.
@@ -110,6 +137,7 @@ impl Plugin for UiLanePlugin {
         app.init_resource::<UiDrawFrame>().add_plugins((
             ExtractResourcePlugin::<UiDrawFrame>::default(),
             ExtractComponentPlugin::<PlayerUiCamera>::default(),
+            ExtractComponentPlugin::<crate::ui_pass::ModelSlotView>::default(),
         ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -122,6 +150,7 @@ impl Plugin for UiLanePlugin {
                 Render,
                 (
                     prepare_ui_buffers.in_set(RenderSystems::PrepareResources),
+                    prepare_inline_views.in_set(RenderSystems::PrepareResources),
                     prepare_ui_bind_groups.in_set(RenderSystems::PrepareBindGroups),
                     queue_ui_pass.in_set(RenderSystems::Queue),
                 ),
@@ -418,34 +447,67 @@ fn queue_ui_pass(
             TextureFormat::bevy_default()
         };
         let pipeline_id = pipelines.specialize(&pipeline_cache, &pipeline, format);
-        phase.add(Transparent2d {
-            sort_key: FloatOrd(0.0),
-            entity: (view_entity, MainEntity::from(Entity::PLACEHOLDER)),
-            pipeline: pipeline_id,
-            draw_function: draw_fn,
-            batch_range: 0..1,
-            extra_index: PhaseItemExtraIndex::None,
-            extracted_index: 0,
-            indexed: true,
-        });
+        // One item per segment, keyed by its index, so a model frame's view breaks the pass
+        // after the segment before it ([`prepare_inline_views`]); the range names the segment.
+        for segment in 0..=frame.geom.slots.len() {
+            phase.add(Transparent2d {
+                sort_key: FloatOrd(segment as f32),
+                entity: (view_entity, MainEntity::from(Entity::PLACEHOLDER)),
+                pipeline: pipeline_id,
+                draw_function: draw_fn,
+                batch_range: segment as u32..segment as u32 + 1,
+                extra_index: PhaseItemExtraIndex::None,
+                extracted_index: 0,
+                indexed: true,
+            });
+        }
+    }
+}
+
+/// The UI camera's model frames: each slot's view, drawn in place after the segment before it
+/// (`0x960240` -> `0x95fc30`). A slot whose camera is not drawing this frame draws nothing.
+fn prepare_inline_views(
+    mut commands: Commands,
+    frame: Res<UiDrawFrame>,
+    slot_views: Query<(Entity, &crate::ui_pass::ModelSlotView), With<ExtractedView>>,
+    ui_views: Query<Entity, (With<PlayerUiCamera>, With<ExtractedView>)>,
+) {
+    let views: Vec<InlineView> = frame
+        .geom
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(k, s)| {
+            let view = slot_views
+                .iter()
+                .find_map(|(e, v)| (v.0 == s.slot).then_some(e))?;
+            Some(InlineView {
+                after_key: k as f32,
+                view,
+            })
+        })
+        .collect();
+    for e in &ui_views {
+        commands.entity(e).insert(InlineViews(views.clone()));
     }
 }
 
 struct DrawUiPass;
 
 impl<P: PhaseItem> RenderCommand<P> for DrawUiPass {
-    type Param = SRes<UiPassMeta>;
+    type Param = (SRes<UiPassMeta>, SRes<UiDrawFrame>);
     type ViewQuery = &'static ViewUniformOffset;
     type ItemQuery = ();
 
     fn render<'w>(
-        _item: &P,
+        item: &P,
         view_offset: &'w ViewUniformOffset,
         _entity: Option<()>,
-        meta: SystemParamItem<'w, '_, Self::Param>,
+        (meta, frame): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let meta = meta.into_inner();
+        let runs = frame.geom.segment(item.batch_range().start as usize);
         let (Some(vbuf), Some(ibuf), Some(view_bg)) = (
             meta.vertices.buffer(),
             meta.indices.buffer(),
@@ -457,7 +519,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawUiPass {
         pass.set_vertex_buffer(0, vbuf.slice(..));
         pass.set_index_buffer(ibuf.slice(..), IndexFormat::Uint32);
         let mut last_bg: Option<usize> = None;
-        for draw in &meta.resolved {
+        for draw in meta.resolved.iter().filter(|d| runs.contains(&d.run_idx)) {
             if last_bg != Some(draw.tex_bg_idx) {
                 pass.set_bind_group(1, &meta.tex_bgs[draw.tex_bg_idx], &[]);
                 last_bg = Some(draw.tex_bg_idx);

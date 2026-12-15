@@ -14,6 +14,10 @@
 //! Quads are stable-sorted by `(layer, z_key)`, CPU-clipped and split into contiguous runs of one texture
 //! and material state, one `Mesh2d` draw each. A run never spans a quad of another state, so the
 //! total order holds and interleaved textures pay one draw per switch.
+//!
+//! A model frame is no quad but a [`ModelSlot`] in the order: the runs split there into segments,
+//! and the pass draws the frame's scene in place between them (`0x960240` -> `0x95fc30`), as
+//! 12340 draws it onto the back buffer between the quads before and after it.
 
 use std::sync::Arc;
 
@@ -33,7 +37,7 @@ use bevy::sprite_render::{Material2d, Material2dKey, Material2dPlugin};
 use bevy::window::PrimaryWindow;
 
 use crate::screen_layer::ScreenLayer;
-use crate::ui_pass_render::{UiDrawFrame, UiDrawGeom, UiRunDraw, UiRunGpu, UiVertex};
+use crate::ui_pass_render::{UiDrawFrame, UiDrawGeom, UiRunDraw, UiRunGpu, UiSlotDraw, UiVertex};
 
 /// One `(u, v)` per screen corner, in [`Run::push_quad`]'s winding (top-left, top-right,
 /// bottom-right, bottom-left), not a `(min, max)` rect: a `<TexCoords>` with `left > right` (the
@@ -119,7 +123,29 @@ pub(crate) struct UiQuad {
     /// Explicit screen corners (y-down px) drawn as the fan `(0,1,2)(0,2,3)` (the cooldown pie's
     /// wedge), bypassing `rotation`, `clip` and `rect`, which should still bound them.
     pub corners: Option<[Vec2; 4]>,
+    /// Not a quad: a model frame's scene, drawn in place at this quad's place in the order. Its
+    /// camera holds the viewport, so `rect` only orders it.
+    pub model: Option<ModelSlot>,
 }
+
+/// A model frame's draw in the quad order, naming the camera whose scene draws there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum ModelSlot {
+    /// A named `<PlayerModel>` pane's booth, by slot token ([`crate::portrait::model_pane_booth`]).
+    Booth(&'static str),
+    /// A `<Model>` pane with a file, by frame ([`crate::ui_models`]).
+    Tile(benilla_ui::widget::FrameHandle),
+    /// The glue screens' `ModelFFX` scene (`0x4e6190`): it clears the screen (`0x6813b0` at
+    /// `0x4e61ad`, mask 3) before its draw, so it is the pass's ground and wipes the quads under
+    /// it.
+    GlueScene,
+}
+
+/// Marks a camera that draws a [`ModelSlot`] in place, extracted so the UI pass finds its view.
+#[derive(
+    Component, Clone, Copy, PartialEq, Debug, bevy::render::extract_component::ExtractComponent,
+)]
+pub(crate) struct ModelSlotView(pub(crate) ModelSlot);
 
 /// A screen-anchored alpha mask over a [`UiQuad`].
 #[derive(Clone, PartialEq)]
@@ -150,6 +176,7 @@ impl Default for UiQuad {
             rotation: 0.0,
             mask: None,
             corners: None,
+            model: None,
         }
     }
 }
@@ -193,6 +220,7 @@ impl UiQuad {
             rotation,
             mask,
             corners,
+            model,
         } = self;
         *rect == o.rect
             && *layer == o.layer
@@ -210,6 +238,7 @@ impl UiQuad {
             && *rotation == o.rotation
             && *mask == o.mask
             && *corners == o.corners
+            && *model == o.model
     }
 }
 
@@ -948,10 +977,26 @@ fn rebuild_ui_mesh(
         }
     }
 
+    // The glue scene clears the screen before it draws (`0x6813b0` at `0x4e61ad`), so the quads
+    // under it are gone; the scene itself is the pass's ground ([`crate::world_backdrop`]).
+    let ground = sorted
+        .iter()
+        .rposition(|(_, q)| q.model == Some(ModelSlot::GlueScene))
+        .map_or(0, |g| g + 1);
     // Split into contiguous runs, clipping each quad on the way in; a quad clipped to nothing is
-    // never pushed and does not break a run.
+    // never pushed and does not break a run. A model frame breaks it: its scene draws between the
+    // runs before and after it (`0x95fc30`).
     let mut runs: Vec<Run> = Vec::new();
-    for (base_index, q) in sorted {
+    let mut slots: Vec<(usize, ModelSlot)> = Vec::new();
+    let mut split = false;
+    for (base_index, q) in sorted.into_iter().skip(ground) {
+        if let Some(slot) = q.model {
+            if slot != ModelSlot::GlueScene {
+                slots.push((runs.len(), slot));
+                split = true;
+            }
+            continue;
+        }
         // Explicit corners (the cooldown pie's wedge) are exact: no clip, rotation or reprojection.
         let plain = if q.corners.is_none() {
             match q.clip {
@@ -965,17 +1010,18 @@ fn rebuild_ui_mesh(
             None
         };
         let texture = q.texture.clone().unwrap_or_else(|| white.0.clone());
-        let same_run = runs.last().is_some_and(|r| {
-            (r.texture == texture || one_texture_probe())
-                && r.additive == q.additive
-                && r.circular == q.circular
-                && r.desaturated == q.desaturated
-                && r.premultiplied == q.premultiplied
-                && r.gamma_texel == q.gamma_texel
-                && r.alpha_test == q.alpha_test
-                && r.mask == q.mask
-                && r.uv_clamp == q.uv_clamp
-        });
+        let same_run = !std::mem::take(&mut split)
+            && runs.last().is_some_and(|r| {
+                (r.texture == texture || one_texture_probe())
+                    && r.additive == q.additive
+                    && r.circular == q.circular
+                    && r.desaturated == q.desaturated
+                    && r.premultiplied == q.premultiplied
+                    && r.gamma_texel == q.gamma_texel
+                    && r.alpha_test == q.alpha_test
+                    && r.mask == q.mask
+                    && r.uv_clamp == q.uv_clamp
+            });
         if !same_run {
             runs.push(Run::new(texture, q));
             run_members.push((0, None));
@@ -1014,10 +1060,26 @@ fn rebuild_ui_mesh(
     let total_verts: usize = runs.iter().map(|r| r.positions.len()).sum();
     let total_indices: usize = runs.iter().map(|r| r.indices.len()).sum();
     let mut vertices = Vec::with_capacity(total_verts);
+    // A slot's place counted in packed draws: an empty run packs none.
+    let n_runs = runs.len();
+    let packed_before = |at: usize| {
+        runs[..at.min(n_runs)]
+            .iter()
+            .filter(|r| !r.indices.is_empty())
+            .count()
+    };
+    let slots: Vec<UiSlotDraw> = slots
+        .into_iter()
+        .map(|(at, slot)| UiSlotDraw {
+            after_draw: packed_before(at) as u32,
+            slot,
+        })
+        .collect();
     let mut geom = UiDrawGeom {
         indices: Vec::with_capacity(total_indices),
         gpu_runs: Vec::with_capacity(runs.len()),
         draws: Vec::with_capacity(runs.len()),
+        slots,
     };
     let scale = window.scale_factor();
     let mut run_vertex_base: Vec<Option<u32>> = vec![None; runs.len()];

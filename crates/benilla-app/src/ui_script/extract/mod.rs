@@ -543,6 +543,7 @@ pub(crate) fn tick_script(
             // camera rendering behind a dead UI.
             _ => {
                 i.booths.panes.0.clear();
+                i.booths.rects.0.clear();
                 None
             }
         }
@@ -1322,6 +1323,7 @@ fn paint_extract(
     // Cleared only on the full-conversion path: a settled frame's map is still true, and
     // clearing it would put the body panes' cameras to sleep.
     booths.panes.0.clear();
+    booths.rects.0.clear();
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     for eq in extracted {
         convert_entry(
@@ -1538,7 +1540,7 @@ fn convert_entry(
         }
         // A `<Model>`/`<PlayerModel>` pane draws itself, as the stock files declare a bare pane
         // with no Texture: a glue `ModelFFX` is the glue booth's scene, a file pane is a model
-        // tile, a unit pane samples its window's body bake square
+        // tile, a unit pane is its window's body booth drawn in place
         // ([`crate::portrait::model_pane_booth`]), and an unclaimed pane draws nothing.
         QuadContent::ModelPane {
             handle,
@@ -1555,40 +1557,25 @@ fn convert_entry(
             ffx,
         } => {
             use crate::portrait::PortraitSource;
-            // A `ModelFFX`'s scene draws once, at its own bucket's ARTWORK callback, so every UI
-            // region paints over it. The scene is the glue booth's, which renders the window's view
-            // of the stage the glue VM feeds it (`crate::ui_script::glue_scene`); the pane shows
-            // its part of it.
+            // A `ModelFFX`'s scene draws once, at its own bucket's ARTWORK callback (`0x4e6330`),
+            // so every UI region paints over it. The scene is the glue booth's, which renders the
+            // stage the glue VM feeds it (`crate::ui_script::glue_scene`) as the pass's ground.
             if ffx {
-                let Some(PortraitSource::Live(image)) =
-                    booths.images.0.get(crate::portrait::GLUE_SLOT)
-                else {
-                    return;
-                };
-                if w <= 0.0 || h <= 0.0 {
-                    return;
+                if matches!(
+                    booths.images.0.get(crate::portrait::GLUE_SLOT),
+                    Some(PortraitSource::Frame)
+                ) {
+                    out.push(UiQuad {
+                        rect,
+                        z_key: eq.z,
+                        model: Some(crate::ui_pass::ModelSlot::GlueScene),
+                        ..default()
+                    });
                 }
-                out.push(UiQuad {
-                    rect,
-                    z_key: eq.z,
-                    texture: Some(image.clone()),
-                    uv: UvRect::from_tex_coords([
-                        rect.min.x / w,
-                        rect.max.x / w,
-                        rect.min.y / h,
-                        rect.max.y / h,
-                    ]),
-                    // The scene draws at the widget's own alpha.
-                    color: [1.0, 1.0, 1.0, own_alpha],
-                    // The booth's target is premultiplied.
-                    premultiplied: true,
-                    clip,
-                    ..default()
-                });
                 return;
             }
-            // A file pane publishes an idempotent tile request; `ui_models::compose_tiles` draws
-            // its quad each frame, so a cell packed later needs no re-conversion.
+            // A file pane publishes an idempotent tile request; `ui_models::compose_tiles` places
+            // its model frame each frame, so a tile built later needs no re-conversion.
             if let Some(path) = model.as_deref() {
                 let tiles = &mut booths.tiles;
                 let dpi = tiles.dpi.max(0.01);
@@ -1626,12 +1613,11 @@ fn convert_entry(
                         z_key: eq.z,
                         // The instance draws at the widget's own alpha.
                         alpha: own_alpha,
-                        clip,
                     },
                 );
                 if crate::ui_models::trace_on() {
                     info!(
-                        "tile-trace: composite {path} pane {handle:?} {} rect=({:.1},{:.1})-({:.1},{:.1}) size_px={}x{} z={:?} alpha={own_alpha:.2} cell={:?} atlas={:?}",
+                        "tile-trace: composite {path} pane {handle:?} {} rect=({:.1},{:.1})-({:.1},{:.1}) size_px={}x{} z={:?} alpha={own_alpha:.2} frame={:?}",
                         name.as_deref().unwrap_or("<anonymous>"),
                         rect.min.x,
                         rect.min.y,
@@ -1640,8 +1626,7 @@ fn convert_entry(
                         size_px.x,
                         size_px.y,
                         eq.z,
-                        tiles.cells.get(&handle),
-                        tiles.atlas_size
+                        tiles.cells.get(&handle)
                     );
                 }
                 return;
@@ -1658,6 +1643,18 @@ fn convert_entry(
             }
             // The bake is premultiplied; the 2D stand-in while a model streams is straight alpha.
             let (handle, premultiplied) = match booths.images.0.get(slot) {
+                // A model frame: its scene draws in place here, at the pane's rect (`0x95fc30`).
+                Some(PortraitSource::Frame) => {
+                    let slot = crate::ui_pass::ModelSlot::Booth(slot);
+                    booths.rects.0.insert(slot, rect);
+                    out.push(UiQuad {
+                        rect,
+                        z_key: eq.z,
+                        model: Some(slot),
+                        ..default()
+                    });
+                    return;
+                }
                 Some(PortraitSource::Live(h)) => (Some(h.clone()), true),
                 Some(PortraitSource::File(p)) => (
                     assets.as_mut().and_then(|a| a.sprite_texture(p, images)),
@@ -1705,6 +1702,8 @@ fn convert_entry(
                 // would premultiply the bake twice and erase what it draws over empty space.
                 let (handle, premultiplied) = match booths.images.0.get(token) {
                     Some(PortraitSource::Live(h)) => (Some(h.clone()), true),
+                    // A portrait is a bake; a model frame's slot is never a portrait's token.
+                    Some(PortraitSource::Frame) => (None, false),
                     Some(PortraitSource::File(p)) => (
                         assets.as_mut().and_then(|a| a.sprite_texture(p, images)),
                         false,
@@ -2097,6 +2096,7 @@ mod clip_plumb_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2199,6 +2199,7 @@ mod clip_plumb_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2398,6 +2399,7 @@ mod extract_gate_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2471,11 +2473,10 @@ mod extract_gate_tests {
         );
     }
 
-    /// A glue `ModelFFX` draws the glue booth's image over its own rect, sampling the window's
-    /// part of the booth's view, at its bucket's callback rank, and asks the UI model tiles for
-    /// nothing; a plain `Model` beside it is still a tile.
+    /// A glue `ModelFFX` places the glue scene's marker at its bucket's callback rank (`0x4e6330`)
+    /// and asks the UI model tiles for nothing; a plain `Model` beside it is still a tile.
     #[test]
-    fn a_model_ffx_draws_the_glue_booth_and_asks_for_no_tile() {
+    fn a_model_ffx_places_the_glue_scene_and_asks_for_no_tile() {
         let script = UiScript::new_glue().unwrap();
         script
             .run(
@@ -2504,13 +2505,9 @@ mod extract_gate_tests {
             )
             .unwrap();
         let mut app = app_over(script);
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
         app.world_mut().resource_mut::<PortraitImages>().0.insert(
             crate::portrait::GLUE_SLOT.to_string(),
-            crate::portrait::PortraitSource::Live(image.clone()),
+            crate::portrait::PortraitSource::Frame,
         );
         app.update();
 
@@ -2526,14 +2523,10 @@ mod extract_gate_tests {
         let quads = &app.world().resource::<UiQuads>().quads;
         let scene: Vec<_> = quads
             .iter()
-            .filter(|q| q.texture.as_ref() == Some(&image))
+            .filter(|q| q.model == Some(crate::ui_pass::ModelSlot::GlueScene))
             .collect();
-        assert_eq!(scene.len(), 1, "the pane draws the glue booth's image once");
+        assert_eq!(scene.len(), 1, "the pane places the glue scene once");
         let q = scene[0];
-        assert!(q.premultiplied);
-        // The widget's own alpha; `SetAlpha` writes the raw value down the subtree with no product,
-        // so the holder's earlier 0.5 is gone.
-        assert!((q.color[3] - 0.8).abs() < 1e-3, "{:?}", q.color);
         // The ARTWORK callback of the pane's own bucket: after its ARTWORK regions, before its
         // OVERLAY ones and every child frame's (layer 2).
         let z_of = |rgb: [f32; 3]| {
@@ -2553,23 +2546,13 @@ mod extract_gate_tests {
             "{art} {} {over} {child}",
             q.z_key
         );
-        assert!(q.rect.width() > 0.0 && q.rect.height() > 0.0);
-        let (w, h) = (1024.0, 768.0);
-        assert!(
-            q.uv == super::UvRect::from_tex_coords([
-                q.rect.min.x / w,
-                q.rect.max.x / w,
-                q.rect.min.y / h,
-                q.rect.max.y / h,
-            ]),
-            "the pane samples its own part of the window's view"
-        );
+        assert!(q.texture.is_none(), "the scene is no textured quad");
     }
 
     /// `PaperDollFrame.xml:204` declares a bare `<PlayerModel name="CharacterModelFrame">`; a pane
     /// no window claims ([`crate::portrait::model_pane_booth`]) must not borrow a bake.
     #[test]
-    fn a_named_model_pane_samples_its_booth_and_an_unclaimed_one_draws_nothing() {
+    fn a_named_model_pane_places_its_booth_and_an_unclaimed_one_draws_nothing() {
         let mut app = app_from_script(
             r#"
             local doll = CreateFrame("PlayerModel", "CharacterModelFrame")
@@ -2582,29 +2565,30 @@ mod extract_gate_tests {
             stray:SetUnit("player")
         "#,
         );
-        let bake = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
         app.world_mut().resource_mut::<PortraitImages>().0.insert(
             "paperdoll".to_string(),
-            crate::portrait::PortraitSource::Live(bake.clone()),
+            crate::portrait::PortraitSource::Frame,
         );
         app.update();
 
+        let slot = crate::ui_pass::ModelSlot::Booth(crate::portrait::PAPERDOLL_SLOT);
         let quads = &app.world().resource::<UiQuads>().quads;
-        let panes: Vec<_> = quads
-            .iter()
-            .filter(|q| q.texture.as_ref() == Some(&bake))
-            .collect();
+        let panes: Vec<_> = quads.iter().filter(|q| q.model == Some(slot)).collect();
         assert_eq!(
             panes.len(),
             1,
-            "exactly the claimed pane draws the paper doll's bake"
+            "exactly the claimed pane places the paper doll's model frame"
         );
-        assert!(
-            panes[0].premultiplied,
-            "a render-target bake carries premultiplied colour"
+        let rect = app
+            .world()
+            .resource::<crate::model_frame::ModelFrameRects>()
+            .0
+            .get(&slot)
+            .copied()
+            .expect("the pane publishes its rect for the camera");
+        assert_eq!(
+            rect, panes[0].rect,
+            "the camera aims at the pane's own rect"
         );
         let aspect = app
             .world()

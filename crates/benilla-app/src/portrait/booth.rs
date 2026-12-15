@@ -220,7 +220,9 @@ impl BoothRig {
         if let Some(rig) = self.rig {
             commands.entity(self.root).insert((rig, super::StageRig));
         }
-        commands.entity(self.root).queue(crate::pass_now::settle);
+        commands
+            .entity(self.root)
+            .queue(crate::model_frame::settle_scene);
     }
 }
 
@@ -919,28 +921,17 @@ fn step_turn(
     }
 }
 
-/// What a booth subject's place in its views reads and writes.
-type SeenNode = (
-    &'static InheritedVisibility,
-    &'static mut bevy::camera::visibility::ViewVisibility,
-    Option<&'static bevy::camera::visibility::VisibilityClass>,
-    Option<&'static bevy::camera::primitives::Aabb>,
-    Has<bevy::camera::visibility::NoFrustumCulling>,
-);
-
-/// A node under a billboard: its pose, its children and, for a drawn one, its place in the views.
+/// A node under a billboard: its pose and its children.
 type UnderCard = (
     &'static Transform,
     &'static mut GlobalTransform,
     Option<&'static Children>,
-    Option<&'static RenderLayers>,
-    Option<SeenNode>,
 );
 
 /// Faces each [`BoothBillboard`] to the booth camera sharing its render layer: the local rotation
 /// cancels the joint's world rotation. The cards draw with their model frame in this paint
-/// (`0x4a8720`), after Bevy's passes, so a turned card and what hangs under it take their
-/// propagated pose and their place in the booth's view here.
+/// (`0x4a8720`), after Bevy's transform pass, so a turned card and what hangs under it take their
+/// propagated pose here.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn face_booth_billboards(
     cams: Query<(&GlobalTransform, &RenderLayers, &Camera), With<super::BoothCam>>,
@@ -950,21 +941,18 @@ pub(super) fn face_booth_billboards(
     )>,
     mut cards: Query<
         (
-            Entity,
             &BoothBillboard,
             &ChildOf,
             &RenderLayers,
             &mut Transform,
             &mut GlobalTransform,
             Option<&Children>,
-            Option<SeenNode>,
         ),
         Without<super::BoothCam>,
     >,
-    mut views: Query<crate::pass_now::ViewNode, With<super::BoothCam>>,
 ) {
     let mut under: Vec<(Entity, GlobalTransform)> = Vec::new();
-    for (entity, card, child_of, layers, mut tf, mut global, children, seen_node) in &mut cards {
+    for (card, child_of, layers, mut tf, mut global, children) in &mut cards {
         let Some((cam, _, _)) = cams
             .iter()
             // A parked camera's cards re-face on its first awake frame.
@@ -988,16 +976,6 @@ pub(super) fn face_booth_billboards(
         }
         tf.rotation = rotation;
         *global = crate::pass_now::propagated(Some(&joint), &tf);
-        if let Some((flag, mut seen, class, aabb, no_cull)) = seen_node {
-            let subject = crate::pass_now::Seen {
-                inherited: flag.get(),
-                layers: Some(layers),
-                aabb,
-                global: &global,
-                no_frustum_culling: no_cull,
-            };
-            crate::pass_now::check_subject(&mut views, entity, &subject, class, &mut seen);
-        }
         under.extend(
             children
                 .into_iter()
@@ -1008,20 +986,10 @@ pub(super) fn face_booth_billboards(
     // What hangs under a turned card follows it.
     let mut below = nodes.p1();
     while let Some((e, parent)) = under.pop() {
-        let Ok((local, mut global, children, layers, seen_node)) = below.get_mut(e) else {
+        let Ok((local, mut global, children)) = below.get_mut(e) else {
             continue;
         };
         *global = crate::pass_now::propagated(Some(&parent), local);
-        if let Some((flag, mut seen, class, aabb, no_cull)) = seen_node {
-            let subject = crate::pass_now::Seen {
-                inherited: flag.get(),
-                layers,
-                aabb,
-                global: &global,
-                no_frustum_culling: no_cull,
-            };
-            crate::pass_now::check_subject(&mut views, e, &subject, class, &mut seen);
-        }
         under.extend(
             children
                 .into_iter()
@@ -1040,35 +1008,17 @@ pub(super) fn face_booth_billboards(
 pub(super) fn push_booth_mat_alpha(
     mut parts: Query<
         (
-            Entity,
             &benilla_world::doodad_anim::MatAnim,
             &mut bevy::mesh::MeshTag,
             &mut Visibility,
             Option<&ChildOf>,
-            (
-                &mut InheritedVisibility,
-                &mut bevy::camera::visibility::ViewVisibility,
-                Option<&bevy::camera::visibility::VisibilityClass>,
-                Option<&RenderLayers>,
-                Option<&bevy::camera::primitives::Aabb>,
-                &GlobalTransform,
-                Has<bevy::camera::visibility::NoFrustumCulling>,
-            ),
+            &mut InheritedVisibility,
         ),
         With<BoothMatAlpha>,
     >,
     parents: Query<&InheritedVisibility, Without<BoothMatAlpha>>,
-    mut views: Query<crate::pass_now::ViewNode>,
 ) {
-    for (
-        entity,
-        anim,
-        mut tag,
-        mut vis,
-        child_of,
-        (mut flag, mut seen, class, layers, aabb, global, no_cull),
-    ) in &mut parts
-    {
+    for (anim, mut tag, mut vis, child_of, mut flag) in &mut parts {
         // `Inherited`, so a hidden bake root still hides its parts.
         let want = if anim.current > 0.0 {
             Visibility::Inherited
@@ -1078,17 +1028,9 @@ pub(super) fn push_booth_mat_alpha(
         if *vis != want {
             *vis = want;
             // The part draws with its model frame in this paint (`0x4a8720`), after Bevy's
-            // visibility passes: a part, a leaf, takes its flag and its place in its view here.
+            // visibility propagation: a part, a leaf, takes its flag here.
             let parent = child_of.and_then(|c| parents.get(c.parent()).ok().copied());
             flag.set_if_neq(crate::pass_now::inherited(&vis, parent));
-            let subject = crate::pass_now::Seen {
-                inherited: flag.get(),
-                layers,
-                aabb,
-                global,
-                no_frustum_culling: no_cull,
-            };
-            crate::pass_now::check_subject(&mut views, entity, &subject, class, &mut seen);
         }
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, anim.current);
         if tag.0 != bits {

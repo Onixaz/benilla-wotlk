@@ -666,7 +666,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::portrait::test_bake::dump_booth_target",
         "Render/Read",
     ),
-    ("benilla_app::ui_models::dump_atlas", "Render/Read"),
     ("benilla_app::capture::depth_probe::", "Render/Read"),
     ("benilla_app::capture::live_shot::", "Render/Read"),
     ("benilla_app::capture::phase_probe::", "Render/Read"),
@@ -2319,7 +2318,7 @@ const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     // The minimap's draw (`0x581e80`) into its own images, and its zoom event (`0x7f5d53`).
     "::minimap::draw_minimap",
     // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees settled and their cameras
-    // refreshed after the placement (`pass_now::settle_scene_in`).
+    // refreshed after the placement (`model_frame::settle_scene_in`).
     "::ui_models::sync_tiles",
     // The cinematic's begin edges (`0x5ed429`), raised to Lua.
     "::cinematic::feed_ui",

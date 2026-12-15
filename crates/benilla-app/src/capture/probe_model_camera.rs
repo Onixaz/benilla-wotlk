@@ -22,7 +22,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use super::probes::ProbeClock;
 use crate::net::SelfPlayer;
-use crate::ui_models::{TilePerspectiveCamera, TileRoot, UiModelTiles};
+use crate::ui_models::{TileFrameCamera, TileRoot, UiModelTiles};
 
 /// The file framed. `Creature\Wolf\Wolf.m2` carries two cameras (`benilla-extract m2cam`: index
 /// 0 type 0, eye `(1.6927, 0.7238, 0.8837)`, fov `0.95002`; index 1 type 1, eye
@@ -141,13 +141,12 @@ fn probe_points() -> [Vec3; 3] {
 /// Projects the points through the active perspective camera and the tile root on its layer;
 /// `None` with no perspective camera aimed, the orthographic leg.
 fn read_leg(
-    cams: &Query<
-        (&Camera, &GlobalTransform, &Projection, &RenderLayers),
-        With<TilePerspectiveCamera>,
-    >,
+    cams: &Query<(&Camera, &GlobalTransform, &Projection, &RenderLayers), With<TileFrameCamera>>,
     roots: &Query<(&GlobalTransform, &RenderLayers), With<TileRoot>>,
 ) -> Option<Reading> {
-    let (_, cam_tf, proj, layers) = cams.iter().find(|(c, _, _, _)| c.is_active)?;
+    let (_, cam_tf, proj, layers) = cams
+        .iter()
+        .find(|(c, _, p, _)| c.is_active && !matches!(p, Projection::Orthographic(_)))?;
     // The root on the camera's own layer: other tiles (the minimap ping, the map arrow) are up.
     let (root, _) = roots.iter().find(|(_, l)| *l == layers)?;
     let clip = proj.get_clip_from_view() * cam_tf.to_matrix().inverse() * root.to_matrix();
@@ -178,10 +177,7 @@ fn model_camera_probe(
     mut chunks: ResMut<super::probes::ProbeChunks>,
     tiles: Res<UiModelTiles>,
     self_player: Query<(), With<SelfPlayer>>,
-    cams: Query<
-        (&Camera, &GlobalTransform, &Projection, &RenderLayers),
-        With<TilePerspectiveCamera>,
-    >,
+    cams: Query<(&Camera, &GlobalTransform, &Projection, &RenderLayers), With<TileFrameCamera>>,
     roots: Query<(&GlobalTransform, &RenderLayers), With<TileRoot>>,
     mut exit: MessageWriter<AppExit>,
 ) {

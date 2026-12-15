@@ -46,14 +46,18 @@ pub(super) struct WarmLanes<'w> {
     ui_quads: ResMut<'w, Assets<crate::ui_pass::UiQuadMaterial>>,
 }
 
-/// A portrait booth camera and its layer. Booths run `Msaa::Off`, so each model pipeline has a
-/// samples=1 twin per projection class: a real booth's Perspective placeholder, and the custom
-/// projection its first bake installs, which the twin booth
-/// ([`crate::portrait::spawn_warm_booth`]) carries.
+/// A booth camera, its layer and whether it is a bake (HDR) or a model frame (not). Booths run
+/// `Msaa::Off`, so each model pipeline has a samples=1 twin per projection class and HDR bit: a
+/// real booth's Perspective placeholder, and the custom projection its first bake installs, which
+/// the twins ([`crate::portrait::spawn_warm_booth`], [`crate::portrait::spawn_warm_frame`]) carry.
 pub(super) type BoothCamQuery<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static bevy::camera::visibility::RenderLayers),
+    (
+        Entity,
+        &'static bevy::camera::visibility::RenderLayers,
+        Has<bevy::render::view::Hdr>,
+    ),
     With<crate::portrait::BoothCam>,
 >;
 
@@ -63,8 +67,8 @@ pub(super) type BoothCamQuery<'w, 's> = Query<
 pub(super) fn spawn_menagerie(
     commands: &mut Commands,
     cam: Entity,
-    booth: Option<(Entity, &bevy::camera::visibility::RenderLayers)>,
-    warm_booth: &(Entity, bevy::camera::visibility::RenderLayers),
+    booths: &[(Entity, bevy::camera::visibility::RenderLayers)],
+    twins: &[(Entity, bevy::camera::visibility::RenderLayers)],
     warm_ortho: &(Entity, bevy::camera::visibility::RenderLayers),
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<WowModelMaterial>,
@@ -371,10 +375,10 @@ pub(super) fn spawn_menagerie(
         for mat in &mats {
             spawn_model_rig(commands, cam, None, mesh, aabb, *skinned, mat);
             count += 1;
-            if let Some((booth_cam, layers)) = booth {
+            for (booth_cam, layers) in booths {
                 spawn_model_rig(
                     commands,
-                    booth_cam,
+                    *booth_cam,
                     Some(layers.clone()),
                     mesh,
                     aabb,
@@ -385,18 +389,18 @@ pub(super) fn spawn_menagerie(
             }
         }
     }
-    // The main cross and its far twins ride every layout, on the world camera, one real booth and
-    // the twin booth; the orthographic twin (the UI model tile camera) takes the main cross only,
-    // as no water classify runs over a tile. Shard rows ride the static layouts on the world
-    // camera only: shard models are static and never on a booth.
+    // The main cross and its far twins ride every layout, on the world camera, a real bake and a
+    // real model frame booth, and the twins; the orthographic twin (an orthographic UI model tile's
+    // camera) takes the main cross only, as no water classify runs over a tile. Shard rows ride
+    // the static layouts on the world camera only: shard models are static and never on a booth.
     for (mesh, aabb, skinned) in &layouts {
         for mat in mats.iter().chain(far_mats.iter()) {
             spawn_model_rig(commands, cam, None, mesh, aabb, *skinned, mat);
             count += 1;
-            if let Some((booth_cam, layers)) = booth {
+            for (booth_cam, layers) in booths {
                 spawn_model_rig(
                     commands,
-                    booth_cam,
+                    *booth_cam,
                     Some(layers.clone()),
                     mesh,
                     aabb,
@@ -405,16 +409,18 @@ pub(super) fn spawn_menagerie(
                 );
                 count += 1;
             }
-            spawn_model_rig(
-                commands,
-                warm_booth.0,
-                Some(warm_booth.1.clone()),
-                mesh,
-                aabb,
-                *skinned,
-                mat,
-            );
-            count += 1;
+            for (twin, layers) in twins {
+                spawn_model_rig(
+                    commands,
+                    *twin,
+                    Some(layers.clone()),
+                    mesh,
+                    aabb,
+                    *skinned,
+                    mat,
+                );
+                count += 1;
+            }
         }
         for mat in &mats {
             spawn_model_rig(
@@ -575,10 +581,10 @@ pub(super) fn spawn_menagerie(
                 mat.clone(),
                 &mut count,
             );
-            if let Some((booth_cam, layers)) = booth {
+            for (booth_cam, layers) in booths {
                 spawn_lane_rig(
                     commands,
-                    booth_cam,
+                    *booth_cam,
                     Some(layers.clone()),
                     &cube_mesh,
                     None,
@@ -586,15 +592,17 @@ pub(super) fn spawn_menagerie(
                     &mut count,
                 );
             }
-            spawn_lane_rig(
-                commands,
-                warm_booth.0,
-                Some(warm_booth.1.clone()),
-                &cube_mesh,
-                None,
-                mat,
-                &mut count,
-            );
+            for (twin, layers) in twins {
+                spawn_lane_rig(
+                    commands,
+                    *twin,
+                    Some(layers.clone()),
+                    &cube_mesh,
+                    None,
+                    mat.clone(),
+                    &mut count,
+                );
+            }
         }
     }
     let plate = lanes.standard.add(StandardMaterial {

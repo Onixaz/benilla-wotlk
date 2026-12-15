@@ -427,18 +427,17 @@ fn is_above(d: f32, r: f32) -> bool {
 }
 
 /// Does a booth-layered emitter freeze this frame (the camera's half of [`scene_frozen`])? A
-/// sleeping booth camera freezes it, as the reference ticks an emitter only inside a draw; a
-/// rate-throttled one ([`super::ViewThrottled`]) does not, its scene still running at full rate. A
+/// sleeping booth camera freezes it, as the reference ticks an emitter only inside a draw. A
 /// draining pool never freezes, or it could never empty.
-fn booth_frozen(cam_active: bool, throttled: bool, draining: bool) -> bool {
-    !cam_active && !throttled && !draining
+fn booth_frozen(cam_active: bool, draining: bool) -> bool {
+    !cam_active && !draining
 }
 
 /// Does this emitter's scene freeze it: its booth camera, or its owner
 /// ([`super::ParticleEmitter::set_frozen`]), since one tile-atlas camera draws many panes?
-/// `booth` is `(cam_active, throttled)`, `None` in the world; draining overrides both.
-fn scene_frozen(booth: Option<(bool, bool)>, owner_frozen: bool, draining: bool) -> bool {
-    booth.is_some_and(|(cam_active, throttled)| booth_frozen(cam_active, throttled, draining))
+/// `booth` is whether the booth camera is active, `None` in the world; draining overrides both.
+fn scene_frozen(booth: Option<bool>, owner_frozen: bool, draining: bool) -> bool {
+    booth.is_some_and(|cam_active| booth_frozen(cam_active, draining))
         || (owner_frozen && !draining)
 }
 
@@ -484,13 +483,7 @@ pub(super) fn simulate_particles(
     >,
     // Booth cameras: a booth-layered emitter faces its own, matched by layer.
     booth_cams: Query<
-        (
-            Entity,
-            &GlobalTransform,
-            &RenderLayers,
-            &Camera,
-            Has<super::ViewThrottled>,
-        ),
+        (Entity, &GlobalTransform, &RenderLayers, &Camera),
         (
             With<Camera3d>,
             Without<WorldCamera>,
@@ -570,7 +563,7 @@ pub(super) fn simulate_particles(
                 let is_booth = booth.is_some();
                 // A frozen scene holds pool and age, pushes no quads, and hides model instances once.
                 if scene_frozen(
-                    booth.map(|(_, _, _, c, throttled)| (c.is_active, throttled)),
+                    booth.map(|(_, _, _, c)| c.is_active),
                     emitter.frozen,
                     emitter.draining,
                 ) {
@@ -1839,19 +1832,15 @@ mod tests {
         assert!(!is_above(f32::NAN, 2.0));
     }
 
-    /// A throttled camera skips renders of a scene still posing at full rate: no freeze.
+    /// A sleeping booth camera freezes its emitters, as the reference ticks one only in a draw.
     #[test]
-    fn a_throttled_booth_camera_does_not_freeze_its_emitters() {
+    fn a_sleeping_booth_camera_freezes_its_emitters() {
         // Asleep: the pane closed, the reference's cull.
-        assert!(booth_frozen(false, false, false));
-        // Paced, on a skipped frame: not frozen.
-        assert!(!booth_frozen(false, true, false));
-        // Paced, on a drawn frame.
-        assert!(!booth_frozen(true, true, false));
-        assert!(!booth_frozen(true, false, false));
+        assert!(booth_frozen(false, false));
+        // Drawn.
+        assert!(!booth_frozen(true, false));
         // A draining pool runs out on any camera.
-        assert!(!booth_frozen(false, false, true));
-        assert!(!booth_frozen(false, true, true));
+        assert!(!booth_frozen(false, true));
     }
 
     /// The tile atlas's one camera stays active while any cell is packed, so only the owner can
@@ -1859,22 +1848,18 @@ mod tests {
     #[test]
     fn an_owner_freezes_a_cloud_whose_camera_still_says_drawn() {
         // The tile atlas's own shape: the camera is up, and the pane is not.
-        assert!(!scene_frozen(Some((true, false)), false, false), "drawing");
+        assert!(!scene_frozen(Some(true), false, false), "drawing");
         assert!(
-            scene_frozen(Some((true, false)), true, false),
+            scene_frozen(Some(true), true, false),
             "the owner parked the pane — the camera cannot see that"
         );
         // A booth camera still freezes its own scene.
-        assert!(scene_frozen(Some((false, false)), false, false));
-        assert!(
-            !scene_frozen(Some((false, true)), false, false),
-            "…and a throttled camera is awake"
-        );
+        assert!(scene_frozen(Some(false), false, false));
         // A world-lane emitter has no booth camera; the owner still reaches it.
         assert!(!scene_frozen(None, false, false));
         assert!(scene_frozen(None, true, false));
         // Draining overrides both.
-        assert!(!scene_frozen(Some((false, false)), true, true));
+        assert!(!scene_frozen(Some(false), true, true));
         assert!(!scene_frozen(None, true, true));
     }
 
