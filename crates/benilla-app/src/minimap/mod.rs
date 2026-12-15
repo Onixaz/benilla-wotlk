@@ -614,13 +614,10 @@ fn emit_minimap(
     let inside_zoom = zoom_override.unwrap_or(inside_zoom);
     let center = (slot.rect.min + slot.rect.max) * 0.5;
 
-    // The draw's point: the camera's followed object, a far-sight subject when one is published,
-    // else our body (`0x581eb8`-`0x581f2c`); it centres the map and takes the indoor query
-    // (`0x581f17` -> `0x7f5c4b`).
-    let followed = subject
-        .as_ref()
-        .and_then(|s| s.remote)
-        .map_or(player.pos, |v| v.feet);
+    // The draw's point (`0x581ed9`-`0x581ef6`): the held followed object when one resolves, else
+    // the active camera's own position (`[cam+0x8]`), never our body while following an unheld
+    // guid. The indoor query (`0x581f17`-`0x581f2c`) reads the held followed object, else our body.
+    let (followed, indoor_point) = minimap_view_points(player.pos, subject.as_deref(), None);
     let wow = bevy_to_wow(followed);
     let (wx, wy) = (wow[0], wow[1]);
     // The draw turns by the facing the layer update stored, the followed object's (`0x5820e5`).
@@ -632,7 +629,14 @@ fn emit_minimap(
         texture: disc_mask,
         rect: slot.rect,
     });
-    let interior = minimap_interior(&player, followed, &instances, &wmos, &world, &asset_server);
+    let interior = minimap_interior(
+        &player,
+        indoor_point,
+        &instances,
+        &wmos,
+        &world,
+        &asset_server,
+    );
     // A held indoor verdict over a building since unloaded draws the terrain.
     // The gossip point's expiry heads the update (`0x7f5bb7`-`0x7f5bec`).
     let expired = poi_marker.expire(real_clock.elapsed_secs_f64());
@@ -1203,11 +1207,34 @@ impl IndoorMemo {
     }
 }
 
+/// The minimap draw's `(map_center, indoor_query_point)` (`0x581ed9`-`0x581f2c`):
+/// - held followed object: both use the followed object's position (`0x581ef2`, `0x581f17`);
+/// - unheld followed subject: map center uses the camera's own position `[cam+0x8]` (`0x581ef6`),
+///   indoor query falls back to the active player (`0x581f1f`-`0x581f2c`);
+/// - default (following our body): both use `player_pos`.
+pub(crate) fn minimap_view_points(
+    player_pos: Vec3,
+    subject: Option<&crate::player::ViewSubject>,
+    cam_pos: Option<Vec3>,
+) -> (Vec3, Vec3) {
+    if let Some(remote) = subject.and_then(|s| s.remote) {
+        return (remote.feet, remote.feet);
+    }
+    if subject.is_some_and(|s| s.unheld_subject) {
+        let pos = cam_pos
+            .or_else(|| subject?.camera_pose.map(|p| p.position))
+            .unwrap_or(player_pos);
+        return (pos, player_pos);
+    }
+    (player_pos, player_pos)
+}
+
 /// What the minimap and clock verbs read at the call, and the mask `SetMaskTexture` loads in it.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct MinimapLive<'w> {
+pub(crate) struct MinimapLive<'w, 's> {
     player: Option<Res<'w, Player>>,
     subject: Option<Res<'w, crate::player::ViewSubject>>,
+    cams: Query<'w, 's, (&'static Transform, &'static crate::player::FlyCam)>,
     inside: Option<Res<'w, MinimapInside>>,
     zoom: Option<ResMut<'w, MinimapLiveZoom>>,
     clock: Option<Res<'w, ClientGameTime>>,
@@ -1217,7 +1244,7 @@ pub(crate) struct MinimapLive<'w> {
     images: Option<ResMut<'w, Assets<Image>>>,
 }
 
-impl MinimapLive<'_> {
+impl MinimapLive<'_, '_> {
     /// The game clock's hour and minute as stored (`0x608230` reads `0xd37f9c`, `0xd37f98`),
     /// `None` before the first time set.
     pub(crate) fn game_time(&self) -> Option<(i32, i32)> {
@@ -1231,21 +1258,32 @@ impl MinimapLive<'_> {
         self.clock.as_ref()?.0
     }
 
-    /// The facing of what the camera follows (`0x60a490`): a far-sight subject or a vehicle when
-    /// one is published, else our body, normalized to `[0, 2π)`, at file scope of the entry load
-    /// too; `None` with no player, as the glue has no camera.
+    /// The facing of what the camera follows (`0x60a490`, `0x57c6a0`):
+    /// - a held followed object (far-sight target or vehicle) answers its facing (`0x60a4e6`);
+    /// - an unheld followed guid answers the active camera's own facing `[cam+0x11c]` (`0x60a4ea`),
+    ///   never our body, and `None` (0.0) with no active camera (`0x60a494`);
+    /// - otherwise our body's facing when present, else the camera's own facing, else `None`.
     pub(crate) fn camera_target_facing(&self) -> Option<f32> {
-        let player = self.player.as_ref()?;
-        let followed = self
-            .subject
-            .as_deref()
-            .and_then(|s| s.remote)
-            .map(|v| v.facing);
-        Some(
-            followed
-                .unwrap_or_else(|| player.facing())
-                .rem_euclid(std::f32::consts::TAU),
-        )
+        let subject = self.subject.as_deref();
+        let cam_facing = || {
+            self.cams
+                .iter()
+                .next()
+                .map(|(_, c)| c.yaw())
+                .or_else(|| subject.and_then(|s| s.camera_pose.map(|p| p.facing)))
+        };
+        if let Some(remote) = subject.and_then(|s| s.remote) {
+            return Some(remote.facing.rem_euclid(std::f32::consts::TAU));
+        }
+        if subject.is_some_and(|s| s.unheld_subject) {
+            return cam_facing().map(|f| f.rem_euclid(std::f32::consts::TAU));
+        }
+        let facing = self
+            .player
+            .as_ref()
+            .map(|p| p.facing())
+            .or_else(cam_facing)?;
+        Some(facing.rem_euclid(std::f32::consts::TAU))
     }
 
     /// The indoor flag the minimap's draw last wrote (`0x7f5ba0`).
@@ -2050,5 +2088,70 @@ mod mask_tests {
                 .unwrap(),
             "5"
         );
+    }
+
+    /// `GetPlayerFacing` (`0x60a490`) and the minimap (`0x57c6a0`, `0x581e80`) fall back to the
+    /// active camera's own facing and position when the followed guid does not resolve to a held
+    /// object, never our body, and `GetPlayerFacing` answers `None` (0) with no camera (`0x60a494`).
+    #[test]
+    fn unheld_followed_subject_falls_back_to_camera_pose_not_body() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        // No player, no camera → None (0).
+        let mut live = SystemState::<super::MinimapLive>::new(&mut world);
+        assert_eq!(live.get_mut(&mut world).camera_target_facing(), None);
+
+        // Player at facing 1.0, camera at facing 2.5 and pos (10, 20, 30), following unheld subject.
+        let mut player = crate::player::Player::default();
+        player.turn_aim(1.0);
+        player.pos = Vec3::new(1.0, 2.0, 3.0);
+        world.insert_resource(player);
+        world.insert_resource(crate::player::ViewSubject {
+            remote: None,
+            unheld_subject: true,
+            camera_pose: Some(crate::player::CameraPose {
+                position: Vec3::new(10.0, 20.0, 30.0),
+                facing: 2.5,
+            }),
+        });
+        assert_eq!(live.get_mut(&mut world).camera_target_facing(), Some(2.5));
+        let (draw_pt, indoor_pt) = super::minimap_view_points(
+            Vec3::new(1.0, 2.0, 3.0),
+            Some(world.resource::<crate::player::ViewSubject>()),
+            None,
+        );
+        assert_eq!(draw_pt, Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(indoor_pt, Vec3::new(1.0, 2.0, 3.0));
+
+        // Unheld subject with no camera at all → None (0), not body.
+        world
+            .resource_mut::<crate::player::ViewSubject>()
+            .camera_pose = None;
+        assert_eq!(live.get_mut(&mut world).camera_target_facing(), None);
+
+        // Held remote subject → remote facing and position for both draw and indoor query.
+        let dummy = world.spawn_empty().id();
+        world.insert_resource(crate::player::ViewSubject {
+            remote: Some(crate::player::RemoteView {
+                entity: dummy,
+                feet: Vec3::new(50.0, 60.0, 70.0),
+                pivot_height: 1.5,
+                facing: 4.0,
+            }),
+            unheld_subject: false,
+            camera_pose: Some(crate::player::CameraPose {
+                position: Vec3::new(10.0, 20.0, 30.0),
+                facing: 2.5,
+            }),
+        });
+        assert_eq!(live.get_mut(&mut world).camera_target_facing(), Some(4.0));
+        let (draw_pt, indoor_pt) = super::minimap_view_points(
+            Vec3::new(1.0, 2.0, 3.0),
+            Some(world.resource::<crate::player::ViewSubject>()),
+            None,
+        );
+        assert_eq!(draw_pt, Vec3::new(50.0, 60.0, 70.0));
+        assert_eq!(indoor_pt, Vec3::new(50.0, 60.0, 70.0));
     }
 }

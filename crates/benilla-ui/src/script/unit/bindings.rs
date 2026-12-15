@@ -233,8 +233,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             }
             let unit = token.as_deref().and_then(|t| model.unit(t));
+            let guid = token
+                .as_deref()
+                .and_then(|t| model.token_guid(t))
+                .or_else(|| unit.as_deref().map(|u| u.guid))
+                .unwrap_or(0);
             Ok(flag(crate::script::unit_menu::is_raf_player(
                 &model,
+                guid,
                 unit.as_deref(),
             )))
         })?,

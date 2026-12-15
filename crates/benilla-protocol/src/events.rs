@@ -613,6 +613,10 @@ pub enum SessionEvent {
         type_id: u32,
         display_id: u32,
         name: String,
+        /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
+        open_text: String,
+        /// Close-lock cast bar text (`+0x10`, `0x70ba90`).
+        close_text: String,
         data: [i32; 24],
     },
     /// `SMSG_GAMEOBJECT_CUSTOM_ANIM`: the reference arms substate `8 + anim_id`, AnimationData

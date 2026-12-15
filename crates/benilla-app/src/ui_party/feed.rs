@@ -287,7 +287,7 @@ pub(crate) fn member_unit_state(
 ) -> UnitState {
     let mut s = match store {
         Some(store) => {
-            crate::ui_unit::snapshot(store, m.guid, Some(m.name.clone()), 0, classes, types)
+            crate::ui_unit::snapshot(store, m.guid, Some(m.name.clone()), 0, true, classes, types)
         }
         // Unstreamed: the roster record, snapshotted from the descriptor at despawn, seated at 1/1
         // for a member never seen and patched by the wire. The reference's getters read the

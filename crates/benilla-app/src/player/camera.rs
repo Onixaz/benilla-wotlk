@@ -1102,8 +1102,7 @@ impl FlyCam {
         self.pitch = pitch;
     }
 
-    /// The rig's yaw, for a test comparing it with the seated transform.
-    #[cfg(test)]
+    /// The rig's yaw (`[cam+0x11c]` in WoW convention, matching `player.facing()`).
     pub(crate) fn yaw(&self) -> f32 {
         self.yaw
     }

@@ -512,19 +512,23 @@ fn with_unit_stats<T>(
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     let absent = UnitCombatStats::default();
-    let player;
-    let pushed = match token.as_deref() {
-        Some("player") => {
-            player = player_combat_stats(&model);
-            player.as_ref()
+    let stats = token.as_deref().and_then(|tok| {
+        let guid = model.token_guid(tok);
+        if let Some(live) = super::read_live(|l| l.unit_combat_stats(guid.unwrap_or(0))).flatten() {
+            return live;
         }
-        Some("pet") => {
-            player = pet_combat_stats(&model);
-            player.as_ref()
+        // No live unit store lent (a fixture test): match resolved guid or literal token.
+        let player_guid = model.player_guid();
+        let pet_guid = model.token_guid("pet").unwrap_or(0);
+        if (player_guid != 0 && guid == Some(player_guid)) || tok.eq_ignore_ascii_case("player") {
+            player_combat_stats(&model)
+        } else if (pet_guid != 0 && guid == Some(pet_guid)) || tok.eq_ignore_ascii_case("pet") {
+            pet_combat_stats(&model)
+        } else {
+            None
         }
-        _ => None,
-    };
-    f(pushed.unwrap_or(&absent))
+    });
+    f(stats.as_ref().unwrap_or(&absent))
 }
 
 /// The player's sheet figures read off the active player at the call (`0x610300`, `0x60ddb0`); with no view lent, a test's pushed figures.
@@ -921,26 +925,40 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitAttackBothHands(unit) → (mainBase, mainMod, offBase, offMod): `[vtbl+0x144]` per hand; a pet's body gives `(level * 5, 0)` twice.
+    // UnitAttackBothHands(unit) (`0x610450`) → (mainBase, mainMod, offBase, offMod): resolves the
+    // token (`0x60c1f0`), gates on self or our summon, then `[vtbl+0x144]` per hand.
     g.set(
         "UnitAttackBothHands",
         lua.create_function(|lua, token: Option<String>| {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(match token.as_deref() {
-                Some("player") => player_combat_stats(&model)
+            let Some(tok) = token.as_deref() else {
+                return Ok((0, 0, 0, 0));
+            };
+            let guid = model.token_guid(tok);
+            let player_guid = model.player_guid();
+            let pet_guid = model.token_guid("pet").unwrap_or(0);
+            if (player_guid != 0 && guid == Some(player_guid)) || tok.eq_ignore_ascii_case("player")
+            {
+                return Ok(player_combat_stats(&model)
                     .as_ref()
                     .map_or((0, 0, 0, 0), |s| {
                         let (mb, mm) = skill_clamped(s.rated_weapon(s.main_weapon_skill, 0));
                         let (ob, om) = skill_clamped(s.rated_weapon(s.offhand_weapon_skill, 1));
                         (mb, mm, ob, om)
-                    }),
-                Some("pet") => {
-                    let base = cgunit_skill(&model, "pet");
-                    (base, 0, base, 0)
-                }
-                _ => (0, 0, 0, 0),
+                    }));
+            }
+            let is_own_summon = guid
+                .and_then(|g| super::read_live(|l| l.unit_summoned_by_active(g)).flatten())
+                .unwrap_or_else(|| {
+                    (pet_guid != 0 && guid == Some(pet_guid)) || tok.eq_ignore_ascii_case("pet")
+                });
+            Ok(if is_own_summon {
+                let base = cgunit_skill(&model, tok);
+                (base, 0, base, 0)
+            } else {
+                (0, 0, 0, 0)
             })
         })?,
     )?;
@@ -956,19 +974,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitDefense(unit) → (base, modifier): self or our summon, then `[vtbl+0x140]`, the player's rated Defense or a unit's `(level * 5, 0)`.
+    // UnitDefense(unit) (`0x610de0`) → (base, modifier): resolves the token (`0x60c1f0`), gates on
+    // self or our summon, then `[vtbl+0x140]`.
     g.set(
         "UnitDefense",
         lua.create_function(|lua, token: Option<String>| {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            Ok(match token.as_deref() {
-                Some("player") => player_combat_stats(&model)
+            let Some(tok) = token.as_deref() else {
+                return Ok((0, 0));
+            };
+            let guid = model.token_guid(tok);
+            let player_guid = model.player_guid();
+            let pet_guid = model.token_guid("pet").unwrap_or(0);
+            if (player_guid != 0 && guid == Some(player_guid)) || tok.eq_ignore_ascii_case("player")
+            {
+                return Ok(player_combat_stats(&model)
                     .as_ref()
-                    .map_or((0, 0), |s| skill_clamped(s.rated_defense())),
-                Some("pet") => (cgunit_skill(&model, "pet"), 0),
-                _ => (0, 0),
+                    .map_or((0, 0), |s| skill_clamped(s.rated_defense())));
+            }
+            let is_own_summon = guid
+                .and_then(|g| super::read_live(|l| l.unit_summoned_by_active(g)).flatten())
+                .unwrap_or_else(|| {
+                    (pet_guid != 0 && guid == Some(pet_guid)) || tok.eq_ignore_ascii_case("pet")
+                });
+            Ok(if is_own_summon {
+                (cgunit_skill(&model, tok), 0)
+            } else {
+                (0, 0)
             })
         })?,
     )?;

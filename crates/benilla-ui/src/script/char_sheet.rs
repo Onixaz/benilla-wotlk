@@ -26,17 +26,21 @@ fn player_stats<T>(lua: &Lua, absent: T, f: impl FnOnce(&UnitCombatStats) -> T) 
         .map_or(absent, f)
 }
 
-/// The player's or the pet's figures read at the call behind a unit-taking verb; any other token is absent.
+/// The player's or the pet's figures read at the call behind a unit-taking verb; resolves the
+/// token to a guid first so `"target"` naming us or our pet matches (`0x60e130`).
 fn unit_stats<T>(lua: &Lua, token: &str, absent: T, f: impl FnOnce(&UnitCombatStats) -> T) -> T {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
-    if token.eq_ignore_ascii_case("player") {
+    let guid = model.token_guid(token);
+    let player_guid = model.player_guid();
+    let pet_guid = model.token_guid("pet").unwrap_or(0);
+    if (player_guid != 0 && guid == Some(player_guid)) || token.eq_ignore_ascii_case("player") {
         return super::char_stats::player_combat_stats(&model)
             .as_ref()
             .map_or(absent, f);
     }
-    if token.eq_ignore_ascii_case("pet") {
+    if (pet_guid != 0 && guid == Some(pet_guid)) || token.eq_ignore_ascii_case("pet") {
         return super::char_stats::pet_combat_stats(&model)
             .as_ref()
             .map_or(absent, f);

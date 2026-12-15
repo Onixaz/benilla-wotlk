@@ -148,6 +148,14 @@ pub(crate) struct ActivePlayerInit(pub(crate) bool);
 /// The forced-release window, 360000 ms (`0x6dc0b6`); never on the wire.
 const RELEASE_WINDOW_SECS: f64 = 360.0;
 
+/// `ChrRaces.dbc` column 9 (`+0x24`, `ResSicknessSpellID`), read by `GetResSicknessDuration`
+/// (`0x611926`).
+#[derive(Resource, Default)]
+pub(crate) struct RaceResSickness(pub(crate) std::collections::HashMap<u8, u32>);
+
+/// The default resurrection-sickness spell when no player or `ChrRaces.dbc` row exists (`0x6118ea`).
+const DEFAULT_RES_SICKNESS_SPELL: u32 = 15007;
+
 /// What the death verbs read at call time, part of the VM's live view: only state no system
 /// holding the VM writes, so every holder can lend it.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -173,6 +181,8 @@ pub(crate) struct DeathView<'w, 's> {
     objects: Option<Objects<'w, 's>>,
     items: Option<Res<'w, crate::items::Items>>,
     spells: Option<Res<'w, Spells>>,
+    spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    race_res_sickness: Option<Res<'w, RaceResSickness>>,
     net: Option<Res<'w, NetCommands>>,
     arena: crate::ui_arena::ArenaInstance<'w>,
 }
@@ -223,10 +233,19 @@ impl DeathView<'_, '_> {
             .is_ok_and(|at| within_spirit_healer_reach(at.translation, reach))
     }
 
-    /// The minutes a spirit-healer res would apply at our level ([`sickness_minutes`]).
-    pub(crate) fn res_sickness_minutes(&self) -> Option<u32> {
-        let (store, _) = self.me.single().ok()?;
-        sickness_minutes(store.0.unit_level().unwrap_or(0))
+    /// The resurrection-sickness duration in ms (`GetResSicknessDuration`, `0x6118c0`), reading
+    /// our race's `ChrRaces.dbc` `+0x24` spell (else 15007), its `SpellDuration.dbc` row at our
+    /// level, and `SPELLMOD_DURATION` (op 1); `None` at 999 ms or less.
+    pub(crate) fn res_sickness_duration_ms(&self) -> Option<u32> {
+        let spells = self.spells.as_deref()?;
+        let me = self.me.single().ok().map(|(store, _)| &store.0);
+        res_sickness_ms(
+            me.and_then(|f| f.unit_race()),
+            me.and_then(|f| f.unit_level()).unwrap_or(0),
+            self.race_res_sickness.as_deref().map(|r| &r.0),
+            spells,
+            self.spell_mods.as_deref(),
+        )
     }
 
     /// `HasSoulstone` (`0x51acd0`); the dead gate is first, so the inventory walk runs only while
@@ -1019,17 +1038,33 @@ fn self_res_to_spend(
     })
 }
 
-/// The minutes of sickness a spirit-healer res applies at `level`, per vmangos
-/// `Player::ResurrectPlayer`: none below 11, `level - 10` through 19, 10 from 20.
-///
-/// Deviation: the server's table, not spell 15007's `Spell.dbc` duration, because the aura the
-/// server applies is what the dialog must warn about.
-fn sickness_minutes(level: u32) -> Option<u32> {
-    match level {
-        0..=10 => None,
-        11..=19 => Some(level - 10),
-        _ => Some(10),
+/// Compute `GetResSicknessDuration`'s duration in milliseconds (`0x6118c0`):
+/// - `ChrRaces.dbc` `+0x24` for `race`, else `15007` (`0x6118ea`, `0x611926`);
+/// - `SpellDuration.dbc`: `base + per_level * level`, clamped to `max` (`0x61195a`-`0x611962`);
+/// - `SPELLMOD_DURATION` (op 1, `0x6119a0`);
+/// - `None` when `<= 999` ms (`0x6119ab`).
+fn res_sickness_ms(
+    race: Option<u8>,
+    level: u32,
+    race_spells: Option<&std::collections::HashMap<u8, u32>>,
+    spells: &Spells,
+    mods: Option<&crate::spell::SpellModifiers>,
+) -> Option<u32> {
+    let spell_id = race
+        .and_then(|r| race_spells?.get(&r).copied())
+        .unwrap_or(DEFAULT_RES_SICKNESS_SPELL);
+    let display = spells.catalog.get(spell_id)?;
+    let row = spells.durations.get(display.duration_index)?;
+    let mut ms = row
+        .base_ms
+        .wrapping_add(row.per_level_ms.wrapping_mul(level as i32));
+    if ms >= row.max_ms {
+        ms = row.max_ms;
     }
+    if let Some(mods) = mods {
+        ms = mods.apply(display, crate::spell::OP_DURATION, ms);
+    }
+    (ms > 999).then_some(ms as u32)
 }
 
 /// Drive the FFXDeath screen pass off `PLAYER_FLAGS_GHOST`, instant both ways; in the reference the
@@ -1583,13 +1618,52 @@ mod tests {
         assert_eq!(corpse_range_event(cp(0, 36)), "CORPSE_IN_INSTANCE");
     }
 
-    /// The server's sickness table: none through 10, `level - 10` minutes through 19, then 10.
+    /// `GetResSicknessDuration` (`0x6118c0`) reads the race's `ChrRaces.dbc` `+0x24` spell and its
+    /// `SpellDuration.dbc` row at our level, nil at 999 ms or less.
     #[test]
-    fn the_sickness_minutes_follow_the_servers_table() {
-        assert_eq!(sickness_minutes(10), None);
-        assert_eq!(sickness_minutes(11), Some(1));
-        assert_eq!(sickness_minutes(19), Some(9));
-        assert_eq!(sickness_minutes(80), Some(10));
+    fn res_sickness_duration_reads_chr_races_and_spell_duration() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let race_spells =
+            benilla_formats::load_race_res_sickness_spells(&mut chain).expect("ChrRaces.dbc");
+        assert_eq!(race_spells.get(&1), Some(&15007));
+        let Some(spells) = crate::ui_action::real_spells() else {
+            return;
+        };
+
+        // Spell 15007 uses SpellDuration row 427: base -600_000, per_level 60_000, max 600_000.
+        assert_eq!(
+            res_sickness_ms(Some(1), 1, Some(&race_spells), &spells, None),
+            None
+        );
+        assert_eq!(
+            res_sickness_ms(Some(1), 10, Some(&race_spells), &spells, None),
+            None
+        );
+        assert_eq!(
+            res_sickness_ms(Some(1), 11, Some(&race_spells), &spells, None),
+            Some(60_000)
+        );
+        assert_eq!(
+            res_sickness_ms(Some(1), 20, Some(&race_spells), &spells, None),
+            Some(600_000)
+        );
+        assert_eq!(
+            res_sickness_ms(Some(1), 80, Some(&race_spells), &spells, None),
+            Some(600_000)
+        );
+        // No player or no race row defaults to spell 15007 (`0x6118ea`).
+        assert_eq!(
+            res_sickness_ms(None, 80, Some(&race_spells), &spells, None),
+            Some(600_000)
+        );
+        // A race row naming another spell (e.g. Arcane Intellect 1459, 30 min) uses that spell.
+        let mut custom = race_spells.clone();
+        custom.insert(1, 1459);
+        assert_eq!(
+            res_sickness_ms(Some(1), 10, Some(&custom), &spells, None),
+            Some(1_800_000)
+        );
     }
 }
 

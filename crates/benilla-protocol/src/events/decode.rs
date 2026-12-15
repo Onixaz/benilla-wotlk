@@ -1418,6 +1418,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     type_id: i.type_id,
                     display_id: i.display_id,
                     name: i.name,
+                    open_text: i.cast_bar_caption,
+                    close_text: i.close_text,
                     data: i.data,
                 },
                 None => SessionEvent::GameObjectInfo {
@@ -1425,6 +1427,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     type_id: 0,
                     display_id: 0,
                     name: String::new(),
+                    open_text: String::new(),
+                    close_text: String::new(),
                     data: [0; 24],
                 },
             };

@@ -1828,6 +1828,7 @@ fn spell_start(
         spell_id,
         cast_count,
         cast_time_ms,
+        target,
         immunities,
         hidden,
     });

@@ -32,6 +32,8 @@ pub(crate) enum CastBarEdge {
         spell_id: u32,
         cast_count: u8,
         cast_time_ms: u32,
+        /// The cast's target guid (`+0xa70`), read by `UnitCastingInfo` for lock-cast text (`0x611df0`).
+        target: Option<u64>,
         /// The `CAST_FLAG_IMMUNITY` pair, `(school, mechanic)`, kept on the caster until the next.
         immunities: Option<(u32, u32)>,
         /// `castFlags & 1`: the immunities are kept, nothing else runs (`0x80694e`).
@@ -464,6 +466,7 @@ impl UnitCasts {
         channel: bool,
         spells: Option<&Spells>,
         schools: InterruptSchools,
+        lock_sources: LockTextSources<'_, '_>,
     ) -> Option<UnitCast> {
         let run = *if channel {
             self.channels.get(&guid)
@@ -475,6 +478,7 @@ impl UnitCasts {
             run,
             channel,
             self.reads_not_interruptible(guid, schools),
+            Some(&lock_sources),
         ))
     }
 
@@ -621,12 +625,61 @@ fn not_interruptible_bit<'a>(
     !m.any()
 }
 
+/// What `UnitCastingInfo` (`0x611df0`) reads to resolve a lock cast's open/close text off its
+/// target GameObject.
+pub(crate) struct LockTextSources<'a, 's> {
+    pub(crate) index: Option<&'a GuidIndex>,
+    pub(crate) stores: &'a Query<'a, 's, &'static ObjectStore>,
+    pub(crate) go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
+    pub(crate) locks: Option<&'a crate::go_templates::Locks>,
+}
+
+impl LockTextSources<'_, '_> {
+    /// `UnitCastingInfo` (`0x611df0`): when the cast targets a held GameObject whose `Lock.dbc`
+    /// row has a `LOCK_KEY_SKILL` (2) entry matching an `OPEN_LOCK` (33) effect's misc value,
+    /// returns the GameObject's open text (`0x70ba70`) for action 0 or 1, or close text
+    /// (`0x70ba90`) for action 2, when non-empty.
+    fn lock_text(&self, target_guid: u64, display: &SpellDisplay) -> Option<String> {
+        let entity = *self.index?.0.get(&target_guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if !matches!(
+            store.0.object_type(),
+            Some(benilla_protocol::messages::ObjectType::GameObject)
+        ) {
+            return None;
+        }
+        let tpl = self.go_templates?.get(target_guid)?;
+        if tpl.lock_id == 0 {
+            return None;
+        }
+        let slots = self.locks?.0.slots(tpl.lock_id)?;
+        let mut text = "";
+        for (&effect, &misc) in display.effects.iter().zip(&display.effect_misc_value) {
+            if effect != 0x21 {
+                continue;
+            }
+            for slot in slots {
+                if slot.key_type == benilla_formats::LOCK_KEY_SKILL && misc == slot.index as i32 {
+                    match slot.action {
+                        0 | 1 => text = &tpl.open_text,
+                        2 => text = &tpl.close_text,
+                        _ => {}
+                    }
+                    break;
+                }
+            }
+        }
+        (!text.is_empty()).then(|| text.to_string())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Running {
     spell_id: u32,
     cast_count: u8,
     start_ms: f64,
     end_ms: f64,
+    target_guid: Option<u64>,
 }
 
 /// Whether a cast or channel raises its events, the gate both the start (`0x80540f`) and the
@@ -703,13 +756,21 @@ fn unit_cast(
     run: Running,
     channel: bool,
     not_interruptible: bool,
+    lock_sources: Option<&LockTextSources<'_, '_>>,
 ) -> UnitCast {
     let display = spells.and_then(|s| s.catalog.get(run.spell_id));
     let (name, rank) = name_rank(spells, run.spell_id);
-    let text = match display {
+    let mut text = match display {
         Some(d) if !channel && d.no_casting_bar_text() => String::new(),
         _ => name.clone(),
     };
+    if !channel {
+        if let (Some(target), Some(d), Some(sources)) = (run.target_guid, display, lock_sources) {
+            if let Some(lock_text) = sources.lock_text(target, d) {
+                text = lock_text;
+            }
+        }
+    }
     UnitCast {
         channeling_text: channel && display.is_some_and(|d| !d.channel_bar_own_name()),
         name,
@@ -1024,6 +1085,7 @@ fn edge_system(
             spell_id,
             cast_count,
             cast_time_ms,
+            target,
             immunities,
             hidden,
         } => {
@@ -1042,6 +1104,7 @@ fn edge_system(
                 cast_count,
                 start_ms: now_ms,
                 end_ms: now_ms + f64::from(cast_time_ms),
+                target_guid: target,
             };
             // The cast setter (`0x72ab60`) sets the cast, evaluates the bit for the target, the
             // focus and an arena opponent (`0x72aba5`-`0x72ac0c`), and clears the channel
@@ -1146,6 +1209,7 @@ fn edge_system(
                 cast_count: 0,
                 start_ms: now_ms,
                 end_ms: now_ms + f64::from(duration_ms),
+                target_guid: None,
             };
             // The channel setter (`0x72ad20`) sets the channel, evaluates the bit for the target,
             // the focus and an arena opponent, and clears the cast.
@@ -1183,6 +1247,7 @@ fn edge_system(
                 cast_count: 0,
                 start_ms: end_ms - f64::from(total_ms),
                 end_ms,
+                target_guid: None,
             };
             let (mine, other) = if channel {
                 (&mut units.channels, &mut units.casts)
@@ -1480,6 +1545,7 @@ impl UnitCasts {
                 cast_count: 0,
                 start_ms: 0.0,
                 end_ms: f64::MAX,
+                target_guid: None,
             },
         );
     }
@@ -1603,6 +1669,7 @@ mod tests {
             spell_id: HEAL,
             cast_count,
             cast_time_ms: 1500,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -1664,6 +1731,7 @@ mod tests {
             spell_id: HEAL,
             cast_count: 11,
             cast_time_ms: 0,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -1683,6 +1751,7 @@ mod tests {
             spell_id: HEAL,
             cast_count: 12,
             cast_time_ms: 1500,
+            target: None,
             immunities: Some((1, 2)),
             hidden: true,
         };
@@ -1857,6 +1926,7 @@ mod tests {
             spell_id: BOLT,
             cast_count: 0,
             cast_time_ms: 2000,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -1928,6 +1998,7 @@ mod tests {
             spell_id: BOLT,
             cast_count: 0,
             cast_time_ms: 2000,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -1992,6 +2063,7 @@ mod tests {
             spell_id: HEAL,
             cast_count: 1,
             cast_time_ms: 1500,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -2116,6 +2188,7 @@ mod tests {
             spell_id: HEAL,
             cast_count: 2,
             cast_time_ms: 2_000,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -2165,6 +2238,7 @@ mod tests {
             spell_id: HEAL,
             cast_count: 3,
             cast_time_ms: 1500,
+            target: None,
             immunities: None,
             hidden: false,
         };
@@ -2310,6 +2384,122 @@ mod tests {
         assert_eq!(
             seen,
             "SPELLS_CHANGED UI_ERROR_MESSAGE:Rooted ACTIONBAR_UPDATE_STATE"
+        );
+    }
+
+    /// `UnitCastingInfo` (`0x611df0`): on a cast at a held GameObject whose `Lock.dbc` row has a
+    /// skill slot (`LOCK_KEY_SKILL` = 2) matching an `OPEN_LOCK` (33) effect's misc value, the
+    /// text return is the GameObject's open text for action 0 or 1 and close text for action 2,
+    /// falling back to the spell's name when empty.
+    #[test]
+    fn unit_casting_info_reads_gameobject_open_and_close_text_for_lock_casts() {
+        use benilla_formats::{LockCatalog, LockSlot, LOCK_KEY_SKILL};
+        use benilla_protocol::messages::{ObjectFields, ObjectType};
+
+        const CHEST: u64 = 0xF110_0000_7B00_0001;
+        const OPEN_SPELL: u32 = 3365;
+        const LOCK_OPEN: u32 = 10;
+        const LOCK_CLOSE: u32 = 11;
+
+        let make_app = |lock_id: u32, open_text: &str, close_text: &str| {
+            let mut app = feed_app();
+            let spell = SpellDisplay {
+                name: "Opening".into(),
+                effects: [0x21, 0, 0],         // OPEN_LOCK
+                effect_misc_value: [13, 0, 0], // LockType 13
+                ..Default::default()
+            };
+            app.insert_resource(Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(OPEN_SPELL, spell)].into_iter().collect(),
+                ),
+                ..Spells::empty_for_tests()
+            });
+
+            let mut open_slots = [LockSlot::default(); 8];
+            open_slots[0] = LockSlot {
+                key_type: LOCK_KEY_SKILL,
+                index: 13,
+                skill: 0,
+                action: 0,
+            };
+            let mut close_slots = [LockSlot::default(); 8];
+            close_slots[0] = LockSlot {
+                key_type: LOCK_KEY_SKILL,
+                index: 13,
+                skill: 0,
+                action: 2,
+            };
+            app.insert_resource(crate::go_templates::Locks(LockCatalog::from_rows([
+                (LOCK_OPEN, open_slots),
+                (LOCK_CLOSE, close_slots),
+            ])));
+
+            let mut data = [0i32; 24];
+            data[0] = lock_id as i32; // CHEST (type 3) lockId at data[0]
+            let mut templates = crate::go_templates::GameObjectTemplates::default();
+            templates.insert_with_texts(
+                0x7B,
+                3,
+                0,
+                "Chest".into(),
+                open_text.into(),
+                close_text.into(),
+                &data,
+            );
+            app.insert_resource(templates);
+
+            let go_entity = app
+                .world_mut()
+                .spawn(ObjectStore(
+                    ObjectFields::from_pairs(&[(2, 0x21)]).into_created(ObjectType::GameObject),
+                ))
+                .id();
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(CHEST, go_entity);
+
+            run(
+                &mut app,
+                vec![CastBarEdge::Start {
+                    caster: ME,
+                    spell_id: OPEN_SPELL,
+                    cast_count: 1,
+                    cast_time_ms: 2000,
+                    target: Some(CHEST),
+                    immunities: None,
+                    hidden: false,
+                }],
+            );
+            app
+        };
+
+        let mut app_open = make_app(LOCK_OPEN, "Unlocking Chest", "Closing Chest");
+        assert_eq!(
+            live::<String>(
+                &mut app_open,
+                r#"return select(3, UnitCastingInfo("player"))"#
+            ),
+            "Unlocking Chest"
+        );
+
+        let mut app_close = make_app(LOCK_CLOSE, "Unlocking Chest", "Closing Chest");
+        assert_eq!(
+            live::<String>(
+                &mut app_close,
+                r#"return select(3, UnitCastingInfo("player"))"#
+            ),
+            "Closing Chest"
+        );
+
+        let mut app_empty = make_app(LOCK_OPEN, "", "");
+        assert_eq!(
+            live::<String>(
+                &mut app_empty,
+                r#"return select(3, UnitCastingInfo("player"))"#
+            ),
+            "Opening"
         );
     }
 }

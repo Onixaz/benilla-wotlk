@@ -962,6 +962,11 @@ impl CharLive<'_, '_> {
         )
     }
 
+    /// Any held unit's descriptor-only combat stats at the call (`0x610300`, `0x610ec0`).
+    pub(crate) fn unit_combat_stats(&self, store: &ObjectStore) -> UnitCombatStats {
+        unit_combat_stats(store, self.tables.as_deref())
+    }
+
     /// The pet page's figures off the pet's `store` at the call: its descriptor-only core, with the
     /// health and power modifiers of [`crate::ui_pet_doll::pet_modifiers`].
     pub(crate) fn pet_combat_stats(

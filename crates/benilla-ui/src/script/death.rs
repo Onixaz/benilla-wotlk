@@ -101,28 +101,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_flag(lua, "IsOutOfBounds", |l| l.out_of_bounds())?;
     install_flag(lua, "CannotBeResurrected", |l| l.cannot_be_resurrected())?;
 
+    // GetResSicknessDuration() (`0x6118c0`): formats durations > 999 ms through `0x61a9e0` with
+    // prefix `"INT_GENERAL_DURATION"`, rounding minutes/hours/days up (`param_7 = 1`, `param_8 = 0`).
     g.set(
         "GetResSicknessDuration",
         lua.create_function(|lua, ()| {
-            let Some(minutes) = read_live(|l| l.res_sickness_minutes()).flatten() else {
+            let Some(ms) = read_live(|l| l.res_sickness_duration_ms()).flatten() else {
                 return Ok(Value::Nil);
             };
-            // `GetText(token, nil, ordinal)`'s plural pick, through the shared primitive.
+            if ms <= 999 {
+                return Ok(Value::Nil);
+            }
             let get = |key: &str| {
                 lua.globals()
                     .get::<String>(key)
                     .ok()
                     .filter(|t| !t.is_empty())
             };
-            Ok(
-                match crate::strings::plural("GENERIC_MIN", Some(minutes), &get) {
-                    Some(template) => Value::String(lua.create_string(crate::strings::fill(
-                        &template,
-                        &[crate::strings::Arg::D(i64::from(minutes))],
-                    ))?),
-                    None => Value::Nil,
-                },
-            )
+            Ok(match format_general_duration(ms, &get) {
+                Some(text) => Value::String(lua.create_string(text)?),
+                None => Value::Nil,
+            })
         })?,
     )?;
 
@@ -139,4 +138,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     Ok(())
+}
+
+/// The duration formatter (`0x61a9e0`) as `GetResSicknessDuration` calls it (`0x6119cc`): prefix
+/// `"INT_GENERAL_DURATION"`, millisecond input (`param_8 = 0`), rounding minutes/hours/days up
+/// (`param_7 = 1`).
+fn format_general_duration(ms: u32, get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    const MIN_MS: u32 = 60_000;
+    const HOUR_MS: u32 = 3_600_000;
+    const DAY_MS: u32 = 86_400_000;
+    let (n, key) = if ms < MIN_MS {
+        (ms / 1000, "INT_GENERAL_DURATION_SEC")
+    } else if ms < HOUR_MS {
+        let n = (ms - 1) / MIN_MS + 1;
+        if n == 60 {
+            (1, "INT_GENERAL_DURATION_HOURS")
+        } else {
+            (n, "INT_GENERAL_DURATION_MIN")
+        }
+    } else if ms < DAY_MS {
+        let n = (ms - 1) / HOUR_MS + 1;
+        if n == 24 {
+            (1, "INT_GENERAL_DURATION_DAYS")
+        } else {
+            (n, "INT_GENERAL_DURATION_HOURS")
+        }
+    } else {
+        ((ms - 1) / DAY_MS + 1, "INT_GENERAL_DURATION_DAYS")
+    };
+    let template = crate::strings::plural(key, Some(n), get)?;
+    Some(crate::strings::fill(
+        &template,
+        &[crate::strings::Arg::D(i64::from(n))],
+    ))
 }

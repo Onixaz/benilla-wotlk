@@ -28,8 +28,10 @@ pub struct GameObjectQueryInfo {
     pub name: String,
     /// The icon name (AzerothCore `IconName`).
     pub icon: String,
-    /// The cast bar text while the object is opened (AzerothCore `castBarCaption`).
+    /// The cast bar text while the object is opened (`+0xc`, `0x70ba70`).
     pub cast_bar_caption: String,
+    /// The cast bar text while the object is closed (`+0x10`, `0x70ba90`).
+    pub close_text: String,
     pub data: [i32; 24],
     pub scale: f32,
     /// The quest items the object can drop.
@@ -54,7 +56,7 @@ pub(super) fn read_gameobject_query_response(
     }
     let icon = read_cstring(r)?;
     let cast_bar_caption = read_cstring(r)?;
-    let _ = read_cstring(r)?; // AzerothCore `unk1`
+    let close_text = read_cstring(r)?;
     let mut data = [0i32; 24];
     for slot in &mut data {
         *slot = read_i32_le(r)?;
@@ -72,6 +74,7 @@ pub(super) fn read_gameobject_query_response(
             name,
             icon,
             cast_bar_caption,
+            close_text,
             data,
             scale,
             quest_items,
