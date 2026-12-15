@@ -411,10 +411,11 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
     );
 }
 
-/// A lent call's binding functions move their bits inside the call: the ungated one-shots fire
-/// from a script's chunk, and a key's body (the binding execute, with the `World` lent as the
-/// binding pass lends it) sets its bit and edge with its Start (`0x5fa170`) and clears it with its
-/// Stop (`0x5fa450`), each before the call returns, with no call recorded unlent.
+/// A lent call's binding functions act inside the call: the zoom moves the camera's target there
+/// (`0x5ff950` at `0x60182d`), and a key's body (the binding execute, with the `World` lent as the
+/// binding pass lends it) sets its bit with its Start (`0x5fa170`), whose sync owes the movement
+/// idle its resync (`0x5fbbc0` at `0x5fc234`), and clears it with its Stop (`0x5fa450`), each
+/// before the call returns, with no call recorded unlent.
 #[test]
 fn a_lent_binding_call_against_the_binding_pass() {
     use crate::bindings::{BindingsState, Input};
@@ -422,13 +423,15 @@ fn a_lent_binding_call_against_the_binding_pass() {
         return;
     };
     rig.run(1);
-    lua(&mut rig, "ToggleSheath() CameraZoomIn(2)");
-    let in_call = {
-        let state = rig.app.world().resource::<BindingsState>();
-        assert!(state.fired(Input::CameraZoomIn));
-        assert_eq!(state.amount(Input::CameraZoomIn), 2.0);
-        state.fired(Input::ToggleSheath)
+    let target = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::player::CameraControl>()
+            .target_distance()
     };
+    let before = target(&rig);
+    lua(&mut rig, "CameraZoomIn(2)");
+    let zoomed_in_call = target(&rig) < before;
     let key = |rig: &mut Rig, down: bool| {
         super::live::with_live_world(rig.app.world_mut(), |s| {
             s.execute_binding("MOVEFORWARD", down)
@@ -437,12 +440,17 @@ fn a_lent_binding_call_against_the_binding_pass() {
         .expect("the body runs")
     };
     assert!(key(&mut rig, true));
-    let start_in_call = {
-        let state = rig.app.world().resource::<BindingsState>();
-        assert!(state.just_pressed(Input::MoveForward), "the Start's edge");
-        assert!(state.control_changed());
-        state.pressed(Input::MoveForward)
-    };
+    let start_in_call = rig
+        .app
+        .world()
+        .resource::<BindingsState>()
+        .pressed(Input::MoveForward);
+    let resync_owed = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .owed
+        .resync;
     assert!(key(&mut rig, false));
     let stop_in_call = !rig
         .app
@@ -457,7 +465,10 @@ fn a_lent_binding_call_against_the_binding_pass() {
             .is_empty(),
         "no call recorded unlent"
     );
-    assert_eq!((in_call, start_in_call, stop_in_call), (true, true, true));
+    assert_eq!(
+        (zoomed_in_call, start_in_call, resync_owed, stop_in_call),
+        (true, true, true, true)
+    );
 }
 
 /// An open loot with `F6` bound to `MOVEBACKWARD`: the corpse's window shown, the observer cleared.
@@ -502,7 +513,7 @@ fn a_move_key_closes_the_loot_ahead_of_a_same_frame_packets_event() {
     let seen = rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)])], 1);
     assert_eq!(
         pin(&seen, &["LOOT_CLOSED", "PLAYERBANKBAGSLOTS_CHANGED"], &[]),
-        ["PLAYERBANKBAGSLOTS_CHANGED"]
+        ["LOOT_CLOSED", "PLAYERBANKBAGSLOTS_CHANGED"]
     );
 }
 
@@ -536,7 +547,7 @@ fn a_move_keys_body_closes_the_loot_inside_its_call() {
             pin(&inside, &["LOOT_CLOSED"], &[]),
             pin(&after, &["LOOT_CLOSED"], &[])
         ),
-        (Vec::<String>::new(), Vec::<String>::new())
+        (vec!["LOOT_CLOSED".to_string()], Vec::<String>::new())
     );
 }
 
@@ -568,7 +579,7 @@ fn a_move_keys_body_clears_afk_inside_its_call() {
         .world()
         .resource::<crate::ui_chat::away::AfkMirror>()
         .is_afk();
-    assert_eq!((in_call, after), (false, true));
+    assert_eq!((in_call, after), (true, true));
 }
 
 /// A move key's body stands a seated player inside its call: the mover sync's move emitter stands
@@ -589,5 +600,5 @@ fn a_move_keys_body_stands_inside_its_call() {
     .expect("the body runs");
     let in_call = stands(&rx);
     rig.run(1);
-    assert_eq!((in_call, stands(&rx)), (0, 0));
+    assert_eq!((in_call, stands(&rx)), (1, 0));
 }

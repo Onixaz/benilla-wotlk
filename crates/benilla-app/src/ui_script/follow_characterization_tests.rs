@@ -220,11 +220,10 @@ fn control_saw_follow(rig: &Rig) -> bool {
         .expect("the movement idle ran")
 }
 
-/// A move key ends a follow in the press's input pass, after the binding pass (12340 clears inside
-/// the call: `0x5fc200` -> `0x5fbbc0` at `0x5fc234` -> `0x5fae70` at `0x5fbd7f` -> `0x72e5d0` at
-/// `0x5faf70` -> `0x7272c0` at `0x72e606`; #1694 moves it there). `AUTOFOLLOW_END` fires in the
-/// press's frame, and that frame's movement idle (`0x6f1490`) already sees no follow, so its control
-/// reads the key alone.
+/// A move key ends a follow inside its call in the press's input pass (`0x5fc290` -> `0x5fbbc0` at
+/// `0x5fc2c4` -> `0x5fae70` at `0x5fbd7f` -> `0x72e5d0` at `0x5faf70` -> `0x7272c0` at
+/// `0x72e606`). `AUTOFOLLOW_END` fires in the press's frame, and that frame's movement idle
+/// (`0x6f1490`) already sees no follow, so its control reads the key alone.
 #[test]
 fn a_move_key_ends_the_follow_ahead_of_the_movement_idle() {
     let Some(mut rig) = following() else {
@@ -340,6 +339,6 @@ fn a_move_key_then_a_follow_in_one_call_keeps_the_follow() {
     let after = rig.packets(Vec::new(), 1);
     assert_eq!(
         pin(&after, &["AUTOFOLLOW_END", "AUTOFOLLOW_BEGIN"], &[]),
-        ["AUTOFOLLOW_BEGIN Galas", "AUTOFOLLOW_END"]
+        ["AUTOFOLLOW_BEGIN Galas"]
     );
 }

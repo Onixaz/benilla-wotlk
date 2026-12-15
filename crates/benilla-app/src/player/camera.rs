@@ -855,6 +855,12 @@ impl CameraControl {
         self.zoom_glide = (duration > 0.0).then(|| (target - self.distance).abs() / duration);
     }
 
+    /// The wheel's target distance, which the glide heads for.
+    #[cfg(test)]
+    pub(crate) fn target_distance(&self) -> f32 {
+        self.target_distance
+    }
+
     /// A seat's exit has a distance to restore.
     pub(crate) fn keeps_exit_zoom(&self) -> bool {
         self.vehicle_exit_zoom.is_some()
@@ -915,8 +921,6 @@ pub(super) struct WorldMouse {
     down: [bool; 2],
     /// `MouselookStart` holds the TurnOrAction channel.
     scripted: bool,
-    /// This frame's `MouselookStart` raised the channel.
-    scripted_rise: bool,
     /// A `MouselookStart`/`Stop` ran this frame; each disarms the pending click.
     disarmed: bool,
 }
@@ -949,12 +953,6 @@ impl WorldMouse {
         self.turn() && self.held(LookButton::Left)
     }
 
-    /// A channel rose this frame, by a press or a `MouselookStart`: with [`Self::both`], the
-    /// transition into the both-button run (the reference's is in the set helper both reach).
-    pub(super) fn rose(&self) -> bool {
-        self.down(LookButton::Left) || self.down(LookButton::Right) || self.scripted_rise
-    }
-
     /// A `MouselookStart`/`Stop` this frame: no click may settle from the gesture in flight.
     pub(super) fn disarmed(&self) -> bool {
         self.disarmed
@@ -975,7 +973,6 @@ impl WorldMouse {
     fn mouselook(&mut self, on: bool) {
         self.disarmed = true;
         if on {
-            self.scripted_rise |= !self.turn();
             self.scripted = true;
         } else {
             self.scripted = false;
@@ -1066,12 +1063,9 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
     }
 }
 
-/// End the frame's scripted rise and disarm once their readers (the both-button run's follow
-/// cancel after the binding pass, the look session and the run in the movement idle) have read
-/// them; a call after them keeps its edge for the next frame's. #1694 moves those readers' work
-/// into the call and this clear goes.
+/// End the frame's disarm once its readers (the look session and the click settle in the movement
+/// idle) have read it; a call after them keeps its edge for the next frame's.
 pub(crate) fn end_world_mouse_edges(mut rig: ResMut<CameraControl>) {
-    rig.world_mouse.scripted_rise = false;
     rig.world_mouse.disarmed = false;
 }
 
@@ -2897,7 +2891,9 @@ mod tests {
             let cancels = world
                 .run_system_once(
                     |input: super::super::follow::FollowInput,
-                     player: Res<super::super::Player>| input.cancels(&player),
+                     player: Res<super::super::Player>| {
+                        input.level_cancels(&player)
+                    },
                 )
                 .unwrap();
             assert_eq!(cancels, held, "right button held {held}");

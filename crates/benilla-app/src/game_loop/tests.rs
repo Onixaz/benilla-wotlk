@@ -226,12 +226,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
     ("benilla_app::player::camera::", "Input"),
-    // A move start ends a follow or a walk after the binding pass; #1694 moves it into the call
-    // (`0x72e606`).
-    (
-        "benilla_app::player::follow::end_auto_move_on_start",
-        "Input",
-    ),
     ("benilla_app::spell::", "Input"),
     ("benilla_app::target::click::act_on_right_click", "Input"),
     ("benilla_app::target::click::select_on_click", "Input"),
@@ -302,7 +296,6 @@ const CENSUS: &[(&str, &str)] = &[
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
     ("benilla_app::game_loop::run_idle", "Idle"),
-    ("benilla_app::bindings::clear_binding_edges", "Idle"),
     ("benilla_app::player::camera::end_world_mouse_edges", "Idle"),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
@@ -744,6 +737,7 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::go_anim::publish_ghost_door_exclusions",
         IdleHandler::Movement,
     ),
+    ("::player::drunk::wobble_mover", IdleHandler::WorldFrame),
     ("::player::follow::steer_follow", IdleHandler::WorldFrame),
     (
         "::player::approach::steer_approach",
@@ -1248,6 +1242,33 @@ fn the_poll_has_no_undeclared_order() {
         .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
         .collect();
     assert!(left.is_empty(), "undeclared in the poll: {left:#?}");
+}
+
+/// The input pass runs in its order (`0x480410` at `0x47f12d`): every pair in it with a conflict no
+/// class explains is ordered, by the event's order (the layers' hit test, the world frame's
+/// mouse-down `0x4f6c10`, its binding `0x563150` at `0x4f6c76`, a release's action `0x5fa68d` ->
+/// `0x4f7880` whole before the next down) or the last pass's edges ahead of it. The player's
+/// client, as the ratchet counts it: the dev instruments drive the pass from outside.
+#[test]
+fn the_input_pass_has_no_undeclared_order() {
+    use crate::game_plugins::schedule_tests::{census, SyncPoints};
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let c = census(&mut app, Update, SyncPoints::Declared);
+    if !c.systems.values().any(|s| s.name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let in_input = |k: SystemKey| c.systems.get(&k).and_then(|s| s.slot) == Some("Input");
+    let left: Vec<String> = c
+        .conflicts
+        .iter()
+        .filter(|(a, b, what)| {
+            let both_hold_vm = c.holds_vm.contains(a) && c.holds_vm.contains(b);
+            c.classes.class_of(what, both_hold_vm).is_none() && (in_input(*a) || in_input(*b))
+        })
+        .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
+        .collect();
+    assert!(left.is_empty(), "undeclared in the input pass: {left:#?}");
 }
 
 /// The client's init loads every table before the loop's first frame (`0x6337d0`, from `0x634e00`

@@ -8,12 +8,11 @@ use bevy::prelude::*;
 
 use super::{move_trace, state, BodyQuery, ClientCommand, NetCommands, Player, StandStateRequest};
 
-/// Runs this frame's stand-state decision and sheath toggle, and returns the committed stand
+/// Runs this frame's stand-state decision, and returns the committed stand
 /// state: the local commit over the server's echoed byte, which the pose and sheath guard read.
 pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
-    binds: &crate::bindings::BindingsState,
     net: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
     asks: &mut MessageReader<StandStateRequest>,
@@ -51,17 +50,15 @@ pub(super) fn update(
     // The queued asks (the `/sit` family): the last writer wins, on the single commit below. The X
     // key's toggle commits inside its call ([`sit_or_stand`]).
     let mut request_stand = asks.read().last().map(|r| r.state);
-    // Movement stands us up, volunteered, as the server never does: translation, a keyboard turn
-    // and jump reach the stand wrapper from any nonzero state; a left-drag orbit does not, nor a
+    // Movement stands us up, volunteered, as the server never does: translation and a keyboard turn
+    // reach the stand wrapper from any nonzero state (a key's and a jump's inside their call,
+    // [`super::mover_sync`]); a left-drag orbit does not, nor a
     // right-drag turn (the reference skips its stand arm while the button is held), though a
     // release within 200 ms is a right-click, whose action stands you. A knockback's move event
     // stands us too (through the stand wrapper's state read), read off the latch
     // [`super::wire_in::apply_server_moves`] armed this frame, as the mover runs later.
     let knocked_out_of_it = !player.knockback.is_empty();
-    if (moving || turned || knocked_out_of_it || binds.fired(crate::bindings::Input::Jump))
-        && stand_state != 0
-        && request_stand.is_none()
-    {
+    if (moving || turned || knocked_out_of_it) && stand_state != 0 && request_stand.is_none() {
         request_stand = Some(0);
     }
     // The reference stand-state setter's gate ([`state::stand_state_refused`]), silent and before
@@ -91,47 +88,60 @@ pub(super) fn update(
             barber,
         );
     }
-    let stand_now = player.stand_pending.unwrap_or(stand_byte);
-    // The sheath toggle (Z) cycles the anim layer's committed sheath state through its one setter
-    // ([`crate::creature_anim::SheathRequest`]), which sends `CMSG_SETSHEATHED`; only it plays the
-    // ceremony (`bInstant = 0` in `ToggleSheath`). No body model yet drops the press.
-    if binds.fired(crate::bindings::Input::ToggleSheath) {
-        if let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() {
-            // Of `ToggleSheath`'s 12 silent guards: dead, in combat, any nonzero stand state,
-            // mid-ceremony (clip 89/90) and mounted; its stunned and channeling guards are not
-            // tested here.
-            let dead = store.is_some_and(|s| s.0.unit_is_dead());
-            let mounted = store.is_some_and(|s| s.0.unit_mount_display_id() != 0);
-            let refused =
-                dead || mounted || engaged || stand_now != 0 || drv.sheath_ceremony_active();
-            if refused {
-                debug!(
-                    "sheath toggle refused (dead {dead}, mounted {mounted}, engaged {engaged}, \
-                     stand {stand_now}, mid-ceremony {})",
-                    drv.sheath_ceremony_active()
-                );
-            } else {
-                // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all.
-                let w = wielded.copied().unwrap_or_default();
-                // The weapon getter's held read: a disarmed hand is not worn.
-                let worn = (
-                    w.armed_main().is_some() || w.armed_off().is_some(),
-                    w.ranged.is_some(),
-                );
-                let next =
-                    crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn);
-                if let Some(state) = next {
-                    sheath.write(crate::creature_anim::SheathRequest {
-                        entity: e,
-                        state,
-                        ceremony: true,
-                    });
-                }
-            }
-        }
-    }
+    player.stand_pending.unwrap_or(stand_byte)
+}
 
-    stand_now
+/// `ToggleSheath` inside its call (`0x6e23a0`): past its silent guards, the next state through the
+/// one sheath setter, which sends `CMSG_SETSHEATHED` there and leaves the ceremony
+/// (`bInstant = 0`) to the anim layer. Of the 12 guards: dead, in combat, any nonzero stand state,
+/// mid-ceremony (clip 89/90) and mounted; its stunned and channeling guards are not tested here.
+pub(crate) fn toggle_sheath(world: &mut World) {
+    let _ = world.run_system_cached(toggle_sheath_now);
+}
+
+fn toggle_sheath_now(
+    player: Option<Res<Player>>,
+    body: BodyQuery,
+    net: Option<Res<NetCommands>>,
+    mut sheath: MessageWriter<crate::creature_anim::SheathRequest>,
+) {
+    let (Some(player), Some(net)) = (player, net) else {
+        return;
+    };
+    let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
+        return;
+    };
+    let stand_now = player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
+    let dead = store.is_some_and(|s| s.0.unit_is_dead());
+    let mounted = store.is_some_and(|s| s.0.unit_mount_display_id() != 0);
+    if dead || mounted || engaged || stand_now != 0 || drv.sheath_ceremony_active() {
+        debug!(
+            "sheath toggle refused (dead {dead}, mounted {mounted}, engaged {engaged}, \
+             stand {stand_now}, mid-ceremony {})",
+            drv.sheath_ceremony_active()
+        );
+        return;
+    }
+    // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all. The weapon
+    // getter's held read: a disarmed hand is not worn.
+    let w = wielded.copied().unwrap_or_default();
+    let worn = (
+        w.armed_main().is_some() || w.armed_off().is_some(),
+        w.ranged.is_some(),
+    );
+    let Some(state) =
+        crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn)
+    else {
+        return;
+    };
+    let _ = net.0.send(ClientCommand::SetSheathed {
+        state: u32::from(state),
+    });
+    sheath.write(crate::creature_anim::SheathRequest {
+        entity: e,
+        state,
+        ceremony: true,
+    });
 }
 
 /// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]).

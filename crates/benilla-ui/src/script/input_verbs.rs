@@ -272,6 +272,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     if changed && start_cancels(lua, input.bit()) {
                         cancel_by_movement(lua, false);
                     }
+                    if changed {
+                        push_call(lua, ScriptCall::MoverResync);
+                    }
                 }
                 Ok(())
             })?,
@@ -282,8 +285,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if in_binding(lua) {
                     let sticky = input == HeldInput::CameraOrSelectOrMove
                         && bool_or_default(args.front(), false);
-                    clear_bit(lua, input.bit());
+                    let changed = clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, sticky));
+                    if changed {
+                        push_call(lua, ScriptCall::MoverResync);
+                    }
                 }
                 Ok(())
             })?,
@@ -313,6 +319,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     if armed {
                         cancel_by_movement(lua, false);
                     }
+                    if input == FiredInput::ToggleAutoRun {
+                        push_call(lua, ScriptCall::MoverResync);
+                    }
                 }
                 Ok(())
             })?,
@@ -327,8 +336,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "JumpOrAscendStart",
         lua.create_function(|lua, _: MultiValue| {
             if in_binding(lua) {
-                set_bit(lua, HeldInput::Ascend.bit());
-                push(lua, BindingInput::Start(HeldInput::Ascend));
+                if set_bit(lua, HeldInput::Ascend.bit()) {
+                    push(lua, BindingInput::Start(HeldInput::Ascend));
+                    push_call(lua, ScriptCall::MoverResync);
+                } else {
+                    push(lua, BindingInput::Start(HeldInput::Ascend));
+                }
                 // The abort whether or not the bit moved, skipped afloat (`0x5fbfed` -> `0x5fbffa`).
                 cancel_by_movement(lua, true);
                 push(lua, BindingInput::Fire(FiredInput::Jump));
@@ -344,8 +357,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, _: MultiValue| {
                 if in_binding(lua) {
-                    clear_bit(lua, input.bit());
+                    let changed = clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, false));
+                    if changed {
+                        push_call(lua, ScriptCall::MoverResync);
+                    }
                 }
                 Ok(())
             })?,
@@ -552,8 +568,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SitStandOrDescendStart",
         lua.create_function(|lua, _: MultiValue| {
             if in_binding(lua) {
-                set_bit(lua, HeldInput::Descend.bit());
+                let changed = set_bit(lua, HeldInput::Descend.bit());
                 push(lua, BindingInput::Start(HeldInput::Descend));
+                // Its sync on a change, ahead of the abort (`0x5fc122`).
+                if changed {
+                    push_call(lua, ScriptCall::MoverResync);
+                }
             }
             // `0x5fc0f0` runs the abort past its gate either way (`0x5fc103` -> `0x5fc128`).
             cancel_by_movement(lua, false);

@@ -1029,7 +1029,6 @@ mod tests {
         world.init_resource::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>();
         world.init_resource::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>();
         world.init_resource::<crate::player::Player>();
-        world.init_resource::<super::super::LootMoveStart>();
         world.spawn((
             SelfPlayer,
             Guid(1),

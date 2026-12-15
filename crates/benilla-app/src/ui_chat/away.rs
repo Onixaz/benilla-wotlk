@@ -131,35 +131,6 @@ pub(crate) fn seed_on_enter_world(world: &mut World) {
     }
 }
 
-/// The movement AFK clears: jump, forward/back, strafe and keyboard turn, each calling the AFK
-/// clear unforced in its own turn (`0x5fae0c`, `0x5faf49`, `0x5fb056`, `0x5fb14e`, `0x5fc069`).
-/// They sit in the movement emitters, so only a key press clears; mouse-look turning never reaches
-/// the keyboard-turn emitter, and knockback, fear and splines press nothing. Jump is here but not
-/// in `player::follow`'s cancel set: two separate reference tables. It runs after the binding
-/// pass, not in the verb's call, so a script's own `MoveForwardStart()` does not clear; #1694 moves
-/// the clear into the verb's mover sync.
-pub(crate) fn movement_clears_afk(world: &mut World) {
-    use crate::bindings::Input;
-    let moved = world
-        .get_resource::<crate::bindings::BindingsState>()
-        .is_some_and(|binds| {
-            [
-                Input::Jump,
-                Input::MoveForward,
-                Input::MoveBackward,
-                Input::StrafeLeft,
-                Input::StrafeRight,
-                Input::TurnLeft,
-                Input::TurnRight,
-            ]
-            .iter()
-            .any(|&c| binds.just_pressed(c))
-        });
-    if moved {
-        super::input::clear_afk(world, false);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

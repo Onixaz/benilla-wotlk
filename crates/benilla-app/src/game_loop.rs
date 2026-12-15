@@ -111,9 +111,8 @@ pub(crate) enum PaintStep {
 /// movement idle's, the world frame's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
-    /// The loot's close on a move start, seen by the controller in the movement idle (`0x6f1490`
-    /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
-    /// takes' pickup sounds (`0x58907f` in `0x588f90`).
+    /// The pickup sounds of the loot takes made outside a window step (`0x58907f` in
+    /// `0x588f90`).
     Idle,
     /// The world frame's cursor, on its hit test's verdict (`0x4fa314` in the world frame's update
     /// `0x4fa040`), the lowest slot of the walk these drains stand in for (#1817).

@@ -230,6 +230,10 @@ pub enum ScriptCall {
     /// ends a cast its movement interrupts. `unless_afloat`: `JumpOrAscendStart`'s, skipped while
     /// swimming or flying (`0x5fbfed`).
     CancelByMovement { unless_afloat: bool },
+    /// A binding verb's mover sync inside its call, after its bit changed (`0x5fbbc0`): at
+    /// `0x5fc234` after a move Start's abort, `0x5fc281` after a Stop, `0x5fbfe2` and `0x5fc122` ahead of
+    /// the jump's and the descent's abort, `0x5fc1ea` after autorun's toggle.
+    MoverResync,
     /// `CastSpell(index, "spell" [, onSelf])` (`0x541250`), `CastSpellByName(name [, unit])`
     /// (`0x540310`) and `CastSpellByID(id [, unit])` (`0x53e060`), aimed at `at`. `via_book`: the
     /// book's dispatcher `0x53bc40`, whose cancel forks a re-press runs into; a `!name` and

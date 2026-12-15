@@ -51,6 +51,7 @@ pub(crate) mod land;
 mod move_trace;
 pub(crate) use move_trace::{path_json, status_json, unit_applies_on, unit_apply};
 mod movement_net;
+pub(crate) mod mover_sync;
 mod posture;
 // `pub(crate)`: a remote mover's dead-reckon (`crate::net::motion::remote`) steps through the same
 // walk resolve, as the reference runs every mover through one controller.
@@ -88,7 +89,7 @@ use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
-pub(crate) use posture::{change_stand_state, sit_or_stand};
+pub(crate) use posture::{change_stand_state, sit_or_stand, toggle_sheath};
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
@@ -410,31 +411,27 @@ impl Plugin for PlayerPlugin {
         )
         // The world's right mouse-down, off that latch in the input pass, as the world frame's
         // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
-        // binding (`0x4f6c76`); off in capture mode, like `control`.
+        // binding (`0x4f6c76`), and after the release before it acted whole (`0x5fa68d` ->
+        // `0x4f7880`); off in capture mode, like `control`.
         .add_systems(
             Update,
             camera::send_world_right_press
                 .in_set(crate::ui_script::UiPress)
                 .after(WorldClickSet)
+                .after(crate::spell::targeting::commit_object_cast_on_click)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
                 .in_set(crate::char_select::InWorldGated),
         )
-        // The player's own movement start ends `/follow` and Click to Move after the binding pass,
-        // off its latched edges, ahead of `control`; 12340 clears in the verb's mover sync
-        // (`0x5fc234` -> `0x5fbbc0`, `0x5faf70` -> `0x72e5d0`, the clear at `0x72e606`), and #1694
-        // moves this leg into that call.
-        .add_systems(
-            Update,
-            follow::end_auto_move_on_start
-                .in_set(crate::ui_script::UiPress)
-                .after(camera::latch_world_mouse)
-                .in_set(crate::char_select::InWorldGated),
-        )
-        // `/follow` and Click to Move walk in the world frame's idle (`0x7317a0` at `0x6deb8c`),
-        // behind every 0.0 handler; the next frame's `control` reads their steering.
+        // The world frame's idle's display update (`0x6deb30`): with no walk on, the drunk
+        // wobble's sets; with one, `/follow` and Click to Move walk instead (`0x7317a0` at
+        // `0x6deb8c`), behind every 0.0 handler. The next frame's `control` reads both.
         .add_systems(
             crate::game_loop::IdleWork(crate::game_loop::IdleHandler::WorldFrame),
-            (follow::steer_follow, approach::steer_approach)
+            (
+                drunk::wobble_mover,
+                follow::steer_follow,
+                approach::steer_approach,
+            )
                 .chain()
                 .in_set(crate::char_select::InWorldGated),
         )

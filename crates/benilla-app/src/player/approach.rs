@@ -514,6 +514,7 @@ pub(super) fn takes_flight(player: &Player, delta: Vec3) -> bool {
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(
+    mut commands: Commands,
     time: Res<Time>,
     mut approach: ResMut<Approach>,
     mut player: ResMut<Player>,
@@ -526,7 +527,7 @@ pub(super) fn steer_approach(
     if !approach.active() {
         return;
     }
-    // The start edges ended it after the binding pass ([`follow::end_auto_move_on_start`]).
+    // A key's move start ended it inside its call ([`super::mover_sync::resync_mover`]).
     if input.level_cancels(&player) {
         info!("approach: cancelled by the player's own movement input");
         approach.stop();
@@ -675,6 +676,11 @@ pub(super) fn steer_approach(
     }
     // Rooted, or a pitch far off its aim, lets go of forward, which spares the stuck test.
     let hold = !player.modes.rooted && !(pitch.pitching && pitch.overshoot);
+    // The walk's start is a move start (`0x72ecf0` at `0x731edc` -> `0x72e5d0` at `0x72ed2d`),
+    // which closes the loot (`0x523640` at `0x72e653`).
+    if hold && !goal.held {
+        commands.queue(crate::ui_loot::close_on_move_start_now);
+    }
     goal.held = hold;
     player.auto_forward = hold;
 }
@@ -813,15 +819,7 @@ mod tests {
                 env_override: false,
             })
             .add_message::<super::super::StandStateRequest>()
-            .add_systems(
-                Update,
-                (
-                    follow::end_auto_move_on_start,
-                    follow::steer_follow,
-                    steer_approach,
-                )
-                    .chain(),
-            );
+            .add_systems(Update, (follow::steer_follow, steer_approach).chain());
         app.world_mut().resource_mut::<Approach>().enabled = true;
         app.world_mut().spawn((
             SelfPlayer,
@@ -992,10 +990,8 @@ mod tests {
             Ok(())
         );
         frame(&mut app, true);
-        // Autorun's on edge, `BUTTON4`'s default binding.
-        app.world_mut()
-            .resource_mut::<crate::bindings::BindingsState>()
-            .fire_for_test(crate::bindings::Input::ToggleAutoRun);
+        // Autorun's on edge, `BUTTON4`'s default binding: its sync's move start clears the tracking.
+        super::super::mover_sync::end_tracking(app.world_mut());
         frame(&mut app, true);
         let approach = app.world().resource::<Approach>();
         assert!(!approach.active() && approach.arrived.is_none());

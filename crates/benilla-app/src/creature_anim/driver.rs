@@ -1168,7 +1168,9 @@ fn drive_unit(
     // `CMSG_SETSHEATHED` for the local player, and for the manual toggle play the ceremony, per-arm
     // masked overlays by each item's stow family (hip 90, back 89).
     if let Some(req) = pending_sheath.get(&entity) {
-        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, net) {
+        // The manual toggle sent inside its call ([`crate::player::toggle_sheath`]).
+        let sends = is_self && !req.ceremony;
+        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, sends, net) {
             debug!(
                 "sheath: unit {entity} {cur} -> {} (request, ceremony {})",
                 req.state, req.ceremony

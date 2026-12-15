@@ -448,6 +448,16 @@ pub(crate) struct Player {
     /// Seated in a vehicle: its transport tail as the server gave it, which every move of ours
     /// carries so the server relays us as a rider.
     pub(crate) seat_tail: Option<benilla_protocol::messages::TransportPose>,
+    /// The drunk wobble's facing and pitch sets, queued by the world frame's idle on the mover's
+    /// event queue (`0x6ec840`), which the next movement idle's update runs (`0x6ef860`).
+    pub(super) wobble_owed: super::drunk::WobbleSets,
+    /// The move events a verb's call queued on the mover (`0x6ec840`) for the next movement idle's
+    /// update to run (`0x6ef860`): the jump (`0x6ecc20`), the walk toggle (`0x6ecf10`) and the
+    /// channel resync a bit change owes.
+    pub(crate) owed: super::mover_sync::Owed,
+    /// The direction each channel's last sync started (`[InputControl+0x8]`), which a sync's start
+    /// tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
+    pub(crate) synced: super::mover_sync::Synced,
 }
 
 /// The player's attachment to a transport's frame ([`Player::ride`]).

@@ -462,7 +462,6 @@ fn mouselook_start_under_a_left_drag_is_the_both_button_run() {
     {
         let wm = &w.resource::<CameraControl>().world_mouse;
         assert!(wm.both(), "both channels held");
-        assert!(wm.rose(), "the transition into the run");
     }
     w.run_system_once(look_frame).unwrap();
     w.resource_mut::<ButtonInput<MouseButton>>().clear();
@@ -534,7 +533,7 @@ fn mouselook_start_and_stop_against_the_latch() {
     lua(&mut w, "MouselookStart()");
     let in_call = {
         let wm = &w.resource::<CameraControl>().world_mouse;
-        assert!(wm.rose() && wm.disarmed(), "the rise and the disarm");
+        assert!(wm.disarmed(), "the disarm");
         (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
     };
     w.run_system_once(latch_world_mouse).unwrap();

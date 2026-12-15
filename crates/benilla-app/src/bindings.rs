@@ -115,16 +115,6 @@ pub(crate) struct BindingsState {
     latched: Vec<(Held, String)>,
     /// The held bits a Start set and no Stop has cleared.
     held: Vec<Input>,
-    /// Inputs whose Start, or whose one-shot, came this frame (the press edge).
-    just: Vec<Input>,
-    /// One-shots fired this frame.
-    fired: Vec<Input>,
-    /// Amount per one-shot this frame: a zoom's yards, else 1.0.
-    amounts: Vec<(Input, f32)>,
-    /// A held bit was set or cleared this frame: the reference's setter and clearer (`0x5fa170`,
-    /// `0x5fa450`) return 1 only on a change, and only then does the caller resync the mover's
-    /// channels (`0x5fbbc0`).
-    control_changed: bool,
     /// The keys we believe are down: a press of one is a repeat. The reference classifies
     /// auto-repeat off its own list, never the Win32 `lParam` repeat bit. Normalized like
     /// [`latched`](Self::latched) and reconciled against `ButtonInput` every pass, so a window
@@ -154,48 +144,16 @@ impl BindingsState {
     pub(crate) fn pressed(&self, i: Input) -> bool {
         self.held.contains(&i)
     }
-    /// Did this bit's Start, or this one-shot, come this frame (the key-down edge)?
-    pub(crate) fn just_pressed(&self, i: Input) -> bool {
-        self.just.contains(&i)
-    }
-    /// Did this one-shot fire this frame?
-    pub(crate) fn fired(&self, i: Input) -> bool {
-        self.fired.contains(&i)
-    }
 
     /// A held bit set, as its key's Start leaves it.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&mut self, i: Input) {
         self.held.push(i);
     }
-    /// A one-shot fired this frame, as its key's press dispatches it.
-    #[cfg(test)]
-    pub(crate) fn fire_for_test(&mut self, i: Input) {
-        self.just.push(i);
-        self.fired.push(i);
-    }
-    /// Did a held bit change this frame, the edge on which the reference resyncs (`0x5fbbc0`)?
-    pub(crate) fn control_changed(&self) -> bool {
-        self.control_changed
-    }
-    /// Total amount for a one-shot this frame (0.0 when idle): the camera zoom's yards.
-    pub(crate) fn amount(&self, i: Input) -> f32 {
-        self.amounts
-            .iter()
-            .filter(|&&(a, _)| a == i)
-            .map(|&(_, v)| v)
-            .sum()
-    }
     /// Both mouse bits held by their Lua Starts, the both-button run: MOVEANDSTEER's body
     /// (`Bindings.xml:3-11`) runs `CameraOrSelectOrMoveStart` and `TurnOrActionStart`.
     pub(crate) fn steering(&self) -> bool {
         self.pressed(Input::TurnOrAction) && self.pressed(Input::CameraOrSelectOrMove)
-    }
-    /// [`Self::steering`] began this frame.
-    pub(crate) fn steering_began(&self) -> bool {
-        self.steering()
-            && (self.just_pressed(Input::TurnOrAction)
-                || self.just_pressed(Input::CameraOrSelectOrMove))
     }
 }
 
@@ -221,12 +179,6 @@ impl Plugin for BindingsPlugin {
                         .in_set(crate::ui_script::UiPress)
                         .in_set(BindingSet)
                         .in_set(InWorldGated),
-                    // After the idle handlers that read the edges (the movement, the world frame's
-                    // follow cancel); ungated, so no edge outlives the session into the next one's
-                    // first frame.
-                    clear_binding_edges
-                        .in_set(crate::game_loop::GameLoop::Idle)
-                        .after(crate::game_loop::run_idle),
                 ),
             );
     }
@@ -670,18 +622,6 @@ pub(crate) fn latch_and_dispatch(
     }
 }
 
-/// End the frame's binding edges once their readers (the follow cancel after the binding pass,
-/// `control` and posture in the movement idle) have read them. Temporary: a binding function moves
-/// its bit inside its call (`0x5fa170`, `0x5fa450`), but the mover's resync it owes runs off these
-/// edges (#1694), and the sheath, zoom, jump
-/// and run toggles act off their edge there (#1710); this clear goes with both.
-pub(crate) fn clear_binding_edges(mut state: ResMut<BindingsState>) {
-    state.just.clear();
-    state.fired.clear();
-    state.amounts.clear();
-    state.control_changed = false;
-}
-
 /// Is this input physically down, per bevy's button planes? The stuck-latch sweep and the
 /// pressed-key reconcile must agree, so both ask here. `ENTER` is down while either physical
 /// key is, since [`chord::normalize_key`] folds `NUMPADENTER` into it.
@@ -841,18 +781,100 @@ mod tests {
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
             .init_resource::<LayoutNames>()
-            // The edges end ahead of the next pass here, the frame's readers being the tests.
+            .init_resource::<FrameEdges>()
+            // The frame's edges, read off the word and the one-shot verbs' calls by the tests.
             .add_systems(
                 Update,
                 (
-                    clear_binding_edges,
                     latch_and_dispatch,
                     apply_waiting_binding_calls,
+                    observe_frame_edges,
                 )
                     .chain(),
             );
+        script
+            .run(
+                "SEEN = {} \
+                 for _, n in ipairs({ 'JumpOrAscendStart', 'ToggleRun', 'ToggleAutoRun', \
+                   'ToggleSheath', 'CameraZoomIn', 'CameraZoomOut' }) do \
+                   local f = _G[n] \
+                   _G[n] = function(...) \
+                     SEEN[n] = (SEEN[n] or 0) + (tonumber((...)) or 1) return f(...) end \
+                 end",
+            )
+            .expect("the one-shot watch loads");
         app.insert_non_send_resource(script);
         app
+    }
+
+    /// What a frame moved: the bits its Starts set, whether the word changed, whether the
+    /// both-button run began, and the one-shot verbs called since the last frame, with amounts.
+    #[derive(Resource, Default)]
+    struct FrameEdges {
+        word: u32,
+        set: u32,
+        changed: bool,
+        steering: bool,
+        steering_began: bool,
+        fired: Vec<(String, f64)>,
+    }
+
+    fn observe_frame_edges(
+        script: NonSend<UiScript>,
+        state: Res<BindingsState>,
+        mut edges: ResMut<FrameEdges>,
+    ) {
+        let word = state.control_word();
+        edges.set = word & !edges.word;
+        edges.changed = word != edges.word;
+        edges.word = word;
+        edges.steering_began = state.steering() && !edges.steering;
+        edges.steering = state.steering();
+        edges.fired = script
+            .eval::<Vec<String>>(
+                "local t = {} for n, v in pairs(SEEN) do t[#t + 1] = n .. '=' .. v end SEEN = {} \
+                 return t",
+            )
+            .expect("the watch reads")
+            .iter()
+            .filter_map(|l| l.split_once('='))
+            .map(|(n, v)| (n.to_string(), v.parse().expect("an amount")))
+            .collect();
+    }
+
+    /// The amount the frame's calls of `verb` carried, 0.0 when none ran.
+    fn amount(app: &App, verb: &str) -> f64 {
+        app.world()
+            .resource::<FrameEdges>()
+            .fired
+            .iter()
+            .filter(|(n, _)| n == verb)
+            .map(|(_, v)| v)
+            .sum()
+    }
+
+    /// Whether the one-shot `verb` ran in the frame.
+    fn fired(app: &App, verb: &str) -> bool {
+        app.world()
+            .resource::<FrameEdges>()
+            .fired
+            .iter()
+            .any(|(n, _)| n == verb)
+    }
+
+    /// Whether the frame's Starts set `i`'s bit.
+    fn just_pressed(app: &App, i: Input) -> bool {
+        let mut probe = BindingsState::default();
+        probe.held.push(i);
+        app.world().resource::<FrameEdges>().set & probe.control_word() != 0
+    }
+
+    fn control_changed(app: &App) -> bool {
+        app.world().resource::<FrameEdges>().changed
+    }
+
+    fn steering_began(app: &App) -> bool {
+        app.world().resource::<FrameEdges>().steering_began
     }
 
     /// The frame's call apply after the pass, which this world has no appliers for but the
@@ -1069,13 +1091,13 @@ mod tests {
         let mut app = harness();
         press_key(&mut app, KeyCode::Space);
         app.update();
-        assert!(state(&app).fired(Input::Jump), "the first press jumps");
+        assert!(fired(&app, "JumpOrAscendStart"), "the first press jumps");
 
         // (1) Only the pressed-key set stops a jump per repeat.
         repeat_key(&mut app, KeyCode::Space);
         app.update();
         assert!(
-            !state(&app).fired(Input::Jump),
+            !fired(&app, "JumpOrAscendStart"),
             "a repeat of a key already down is not a press"
         );
 
@@ -1132,16 +1154,13 @@ mod tests {
         press_key(&mut app, KeyCode::KeyW);
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
-        assert!(
-            state(&app).just_pressed(Input::MoveForward),
-            "the press edge"
-        );
+        assert!(just_pressed(&app, Input::MoveForward), "the press edge");
         app.update();
         assert!(
             state(&app).pressed(Input::MoveForward),
             "held across frames"
         );
-        assert!(!state(&app).just_pressed(Input::MoveForward));
+        assert!(!just_pressed(&app, Input::MoveForward));
         release_key(&mut app, KeyCode::KeyW);
         app.update();
         assert!(!state(&app).pressed(Input::MoveForward));
@@ -1173,11 +1192,16 @@ mod tests {
             .non_send_resource::<UiScript>()
             .run("MoveForwardStart() JumpOrAscendStart() ToggleAutoRun() RunBinding('MOVEFORWARD')")
             .expect("the calls answer");
+        assert!(
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .take_script_calls()
+                .is_empty(),
+            "no call made: no jump, no autorun toggle"
+        );
         app.update();
         assert!(!state(&app).pressed(Input::MoveForward));
-        assert!(!state(&app).fired(Input::Jump));
         assert!(!state(&app).pressed(Input::Ascend));
-        assert!(!state(&app).fired(Input::ToggleAutoRun));
     }
 
     /// The stock 3.3.5a `JUMP` and `SITORSTAND` on SPACE and X: the press starts its vertical half
@@ -1188,10 +1212,10 @@ mod tests {
     fn space_and_x_hold_their_vertical_half_until_released() {
         let mut app = harness();
         for (key, half, one_shot) in [
-            (KeyCode::Space, Input::Ascend, Some(Input::Jump)),
+            (KeyCode::Space, Input::Ascend, Some("JumpOrAscendStart")),
             (KeyCode::KeyX, Input::Descend, None),
         ] {
-            let fired = |app: &App| one_shot.is_some_and(|i| state(app).fired(i));
+            let fired = |app: &App| one_shot.is_some_and(|i| fired(app, i));
             press_key(&mut app, key);
             app.update();
             assert!(state(&app).pressed(half), "{half:?} starts on the press");
@@ -1200,16 +1224,16 @@ mod tests {
                 one_shot.is_some(),
                 "{one_shot:?} fires on the press"
             );
-            assert!(state(&app).control_changed());
+            assert!(control_changed(&app));
             app.update();
             assert!(state(&app).pressed(half), "held across frames");
             assert!(!fired(&app), "once per press");
-            assert!(!state(&app).control_changed());
+            assert!(!control_changed(&app));
             release_key(&mut app, key);
             app.update();
             assert!(!state(&app).pressed(half), "{half:?} stops on the release");
             assert!(!fired(&app), "the release fires nothing");
-            assert!(state(&app).control_changed());
+            assert!(control_changed(&app));
         }
     }
 
@@ -1227,17 +1251,13 @@ mod tests {
             app.update();
         };
         run(&mut app, "CameraZoomIn(3)");
-        assert!(state(&app).fired(Input::CameraZoomIn));
-        assert_eq!(state(&app).amount(Input::CameraZoomIn), 3.0);
+        assert!(fired(&app, "CameraZoomIn"));
+        assert_eq!(amount(&app, "CameraZoomIn"), 3.0);
         run(&mut app, "CameraZoomOut()");
-        assert_eq!(state(&app).amount(Input::CameraZoomOut), 1.0);
-        assert_eq!(
-            state(&app).amount(Input::CameraZoomIn),
-            0.0,
-            "one frame only"
-        );
+        assert_eq!(amount(&app, "CameraZoomOut"), 1.0);
+        assert_eq!(amount(&app, "CameraZoomIn"), 0.0, "one frame only");
         run(&mut app, "ToggleSheath()");
-        assert!(state(&app).fired(Input::ToggleSheath));
+        assert!(fired(&app, "ToggleSheath"));
     }
 
     /// Two keys on one command share its one bit: W and UP both run MOVEFORWARD's body, so the
@@ -1248,12 +1268,12 @@ mod tests {
         press_key(&mut app, KeyCode::KeyW);
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
-        assert!(state(&app).just_pressed(Input::MoveForward), "press edge");
+        assert!(just_pressed(&app, Input::MoveForward), "press edge");
         press_key(&mut app, KeyCode::ArrowUp);
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
         assert!(
-            !state(&app).just_pressed(Input::MoveForward),
+            !just_pressed(&app, Input::MoveForward),
             "second key on an already-held command is no new edge"
         );
         release_key(&mut app, KeyCode::KeyW);
@@ -1271,7 +1291,7 @@ mod tests {
         repeat_key(&mut app, KeyCode::KeyW);
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
-        assert!(!state(&app).just_pressed(Input::MoveForward));
+        assert!(!just_pressed(&app, Input::MoveForward));
     }
 
     /// The two-probe lookup: the exact chord, then one retry with the leftmost modifier dropped,
@@ -1298,7 +1318,7 @@ mod tests {
         let mut app = harness();
         press_key(&mut app, KeyCode::KeyZ);
         app.update();
-        assert!(state(&app).fired(Input::ToggleSheath));
+        assert!(fired(&app, "ToggleSheath"));
         assert_eq!(lua_count(&app, "UITOGGLES"), 0);
         release_key(&mut app, KeyCode::KeyZ);
         press_key(&mut app, KeyCode::AltLeft);
@@ -1309,14 +1329,14 @@ mod tests {
             1,
             "ALT-Z is TOGGLEUI: the exact chord probes first"
         );
-        assert!(!state(&app).fired(Input::ToggleSheath));
+        assert!(!fired(&app, "ToggleSheath"));
         // CTRL-ALT-Z reduces to `CTRL-Z`, unbound, then `ALT-Z` (`0x5622e0`).
         release_key(&mut app, KeyCode::KeyZ);
         press_key(&mut app, KeyCode::ControlLeft);
         press_key(&mut app, KeyCode::KeyZ);
         app.update();
         assert!(
-            lua_count(&app, "UITOGGLES") == 2 && !state(&app).fired(Input::ToggleSheath),
+            lua_count(&app, "UITOGGLES") == 2 && !fired(&app, "ToggleSheath"),
             "ALT-CTRL-Z runs on through CTRL-Z to ALT-Z, short of the bare Z"
         );
         // TAB and SHIFT-TAB are both bound, so each resolves exactly.
@@ -1335,7 +1355,7 @@ mod tests {
         press_key(&mut app, KeyCode::SuperLeft);
         press_key(&mut app, KeyCode::KeyZ);
         app.update();
-        assert!(!state(&app).fired(Input::ToggleSheath));
+        assert!(!fired(&app, "ToggleSheath"));
     }
 
     /// What the layout names `k`, as `layout::record_layout_names` records it from the key's own
@@ -1375,10 +1395,7 @@ mod tests {
         layout_key(&mut app, KeyCode::KeyZ, 'W');
         type_key(&mut app, KeyCode::KeyW, "z");
         app.update();
-        assert!(
-            state(&app).fired(Input::ToggleSheath),
-            "the key labelled Z is Z"
-        );
+        assert!(fired(&app, "ToggleSheath"), "the key labelled Z is Z");
         assert!(!state(&app).pressed(Input::MoveForward));
         release_key(&mut app, KeyCode::KeyW);
         type_key(&mut app, KeyCode::KeyZ, "w");
@@ -1418,7 +1435,7 @@ mod tests {
         layout_key(&mut app, KeyCode::KeyW, 'Z');
         type_key(&mut app, KeyCode::KeyW, "z");
         app.update();
-        assert!(state(&app).fired(Input::ToggleSheath));
+        assert!(fired(&app, "ToggleSheath"));
         release_key(&mut app, KeyCode::KeyW);
         app.update();
         // Back on a US layout, the key's next message reports `w`.
@@ -1426,7 +1443,7 @@ mod tests {
         type_key(&mut app, KeyCode::KeyW, "w");
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
-        assert!(!state(&app).fired(Input::ToggleSheath));
+        assert!(!fired(&app, "ToggleSheath"));
     }
 
     /// The dev plane spends the keyboard's fallback probe and nothing else, asserted on
@@ -1578,22 +1595,22 @@ mod tests {
         // BUTTON4 (winit Forward) is TOGGLEAUTORUN's second default.
         mouse(&mut app, MouseButton::Forward, ButtonState::Pressed);
         app.update();
-        assert!(state(&app).fired(Input::ToggleAutoRun));
+        assert!(fired(&app, "ToggleAutoRun"));
         // Over a UI frame the press belongs to the frame.
         mouse(&mut app, MouseButton::Forward, ButtonState::Released);
         app.update();
         app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
         mouse(&mut app, MouseButton::Forward, ButtonState::Pressed);
         app.update();
-        assert!(!state(&app).fired(Input::ToggleAutoRun));
+        assert!(!fired(&app, "ToggleAutoRun"));
         // MOVEANDSTEER (BUTTON3): its body holds both mouse bits, the both-button run, until the
         // release's Stops.
         let mut app = harness();
         mouse(&mut app, MouseButton::Middle, ButtonState::Pressed);
         app.update();
-        assert!(state(&app).steering() && state(&app).steering_began());
+        assert!(state(&app).steering() && steering_began(&app));
         app.update();
-        assert!(state(&app).steering() && !state(&app).steering_began());
+        assert!(state(&app).steering() && !steering_began(&app));
         mouse(&mut app, MouseButton::Middle, ButtonState::Released);
         app.update();
         assert!(!state(&app).steering());
@@ -1602,15 +1619,12 @@ mod tests {
         let mut app = harness();
         wheel(&mut app, 2.0);
         app.update();
-        assert!(state(&app).fired(Input::CameraZoomIn));
-        assert_eq!(state(&app).amount(Input::CameraZoomIn), 2.0, "two notches");
+        assert!(fired(&app, "CameraZoomIn"));
+        assert_eq!(amount(&app, "CameraZoomIn"), 2.0, "two notches");
         app.world_mut().resource_mut::<PointerOverUiPanel>().0 = true;
         wheel(&mut app, 2.0);
         app.update();
-        assert!(
-            !state(&app).fired(Input::CameraZoomIn),
-            "a UI wheel is the frame's"
-        );
+        assert!(!fired(&app, "CameraZoomIn"), "a UI wheel is the frame's");
     }
 
     /// A trackpad's fractional lines carry to whole notches, each one `CameraZoomIn(1.0)`, and a
@@ -1622,15 +1636,15 @@ mod tests {
             wheel(&mut app, 0.4);
             app.update();
             assert_eq!(
-                state(&app).amount(Input::CameraZoomIn),
+                amount(&app, "CameraZoomIn"),
                 want,
                 "0.4 lines a frame: the third completes the notch"
             );
         }
         wheel(&mut app, -1.0);
         app.update();
-        assert_eq!(state(&app).amount(Input::CameraZoomOut), 1.0);
-        assert_eq!(state(&app).amount(Input::CameraZoomIn), 0.0);
+        assert_eq!(amount(&app, "CameraZoomOut"), 1.0);
+        assert_eq!(amount(&app, "CameraZoomIn"), 0.0);
     }
 
     /// The window deactivate clears the direction bits a Lua Start set and keeps the mouse pair.

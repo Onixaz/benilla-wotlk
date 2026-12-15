@@ -23,14 +23,10 @@ pub(super) fn toggle_refused(dead: bool, rooted: bool, on_spline: bool) -> bool 
     dead || rooted || on_spline
 }
 
-/// Runs this frame's `TOGGLERUN` press; the only other writer of [`Player::walking`] is the
-/// server-authored merge in [`super::wire_in`].
-pub(super) fn update(
-    player: &mut Player,
-    body: &BodyQuery,
-    binds: &crate::bindings::BindingsState,
-) {
-    if !binds.fired(crate::bindings::Input::ToggleRun) {
+/// Runs the `ToggleRun` move event its call queued (`0x6ecf10`); the only other writer of
+/// [`Player::walking`] is the server-authored merge in [`super::wire_in`].
+pub(super) fn update(player: &mut Player, body: &BodyQuery) {
+    if !std::mem::take(&mut player.owed.walk_toggle) {
         return;
     }
     let dead = body
