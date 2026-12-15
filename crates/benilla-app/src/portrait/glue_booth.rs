@@ -815,7 +815,7 @@ pub(super) fn sync_glue_scene(
     m2s: Res<Assets<M2Model>>,
     booth_light: Res<BoothLight>,
     mut mats: benilla_world::model_render::M2BatchMaterials,
-    mut images: crate::pass_now::ImagesNow,
+    mut images: ResMut<Assets<Image>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut cams: BoothCams,
     window: Query<&Window, With<PrimaryWindow>>,
@@ -1328,25 +1328,26 @@ fn retarget_glue(cams: &mut BoothCams, size: UVec2) {
     }
 }
 
-/// Resize the booth's render target if it is not already `w`×`h`; whether it resized. Published
-/// this frame, as the camera takes the new size this frame ([`retarget_glue`]).
-fn resize_target(
-    images: &mut crate::pass_now::ImagesNow,
-    target: &Handle<Image>,
-    w: u32,
-    h: u32,
-) -> bool {
-    images.write_gated(
-        target,
-        |image| image.width() != w || image.height() != h,
-        |image| {
-            image.resize(Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            });
-        },
-    )
+/// Resize the booth's render target if it is not already `w`×`h`; whether it resized. The
+/// present's asset flush publishes it this frame, as the camera takes the new size this frame
+/// ([`retarget_glue`]); a same-size call publishes nothing.
+fn resize_target(images: &mut Assets<Image>, target: &Handle<Image>, w: u32, h: u32) -> bool {
+    // `get_mut` queues a change, which re-uploads the whole target: reached only on a new size.
+    let stale = images
+        .get(target)
+        .is_some_and(|image| image.width() != w || image.height() != h);
+    if !stale {
+        return false;
+    }
+    let Some(image) = images.get_mut(target) else {
+        return false;
+    };
+    image.resize(Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    });
+    true
 }
 
 /// Re-bake the glue booth when the parts or the scene's rig change, relit onto the scene's rig
@@ -2103,21 +2104,26 @@ mod tests {
         #[derive(Resource, Default)]
         struct Seen(Vec<AssetEvent<Image>>);
 
-        // The resize in the render, after Bevy's flush; the reader where the draw extracts, after
-        // `Last`.
-        fn resize(want: Res<Want>, mut images: crate::pass_now::ImagesNow) {
+        // The resize in the render, after Bevy's flush; the present's flush; the reader where the
+        // draw extracts, after `Last`.
+        fn resize(want: Res<Want>, mut images: ResMut<Assets<Image>>) {
             resize_target(&mut images, &want.0, want.1.x, want.1.y);
         }
         fn read(mut events: MessageReader<AssetEvent<Image>>, mut seen: ResMut<Seen>) {
             seen.0.extend(events.read().copied());
         }
 
+        use crate::game_loop::PostPaint;
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
             .init_asset::<Image>()
             .init_resource::<Seen>()
-            .add_systems(PostUpdate, resize.after(AssetEventSystems))
+            .add_systems(
+                PostUpdate,
+                resize.after(AssetEventSystems).in_set(PostPaint::Render),
+            )
             .add_systems(Last, read);
+        crate::game_loop::fixture_present::<Image>(&mut app);
         let handle =
             app.world_mut()
                 .resource_mut::<Assets<Image>>()

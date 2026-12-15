@@ -703,6 +703,13 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::capture::probes::world_census::",
         "Render/Read",
     ),
+    // The present (`0x682a00`): the glyph sheet's hand-off, then Bevy's asset flush again, for
+    // what the render changed.
+    (
+        "benilla_app::ui_text::engine::gpu::publish_sheet",
+        "Post/Present",
+    ),
+    ("benilla_app::game_loop::flush_at_present", "Post/Present"),
     // Engine systems: transform propagation, visibility, animation, UI layout and the render's
     // extraction prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
@@ -2455,6 +2462,115 @@ fn no_render_system_writes_what_a_bevy_pass_draws_after_it() {
         after.is_empty(),
         "exclusive render systems after Bevy's passes: {after:#?}"
     );
+}
+
+/// The image asset's type path.
+const IMAGE: &str = "bevy_image::image::Image";
+
+/// The paint tail's exclusive systems that write an asset, which their declared access cannot show,
+/// each with the asset types it writes, by type path.
+const EXCLUSIVE_ASSET_WRITERS: &[(&str, &[&str])] = &[
+    // Each lends the `World` to Lua, whose texture verbs load images.
+    ("::vplates::drive_vplates", &[IMAGE]),
+    ("::ui_script::extract::paint_script", &[IMAGE]),
+    ("::minimap::draw_minimap", &[IMAGE]),
+    ("::cinematic::feed_ui", &[IMAGE]),
+    // The model panes' tiles: their atlas image, their meshes and their batch materials.
+    (
+        "::ui_models::sync_tiles",
+        &[
+            IMAGE,
+            "bevy_mesh::mesh::Mesh",
+            "benilla_assets::materials::WowModelMaterial",
+        ],
+    ),
+    // The movie's frame uploaded into its image.
+    ("::ui_movie::player::drive_movie", &[IMAGE]),
+];
+
+/// Every asset type a system of the paint's tail writes (`Assets<A>`), by `A`'s path, with its
+/// writers: declared by the non-exclusive ones, listed for the exclusive ones.
+fn paint_tail_asset_writes(app: &mut App) -> std::collections::BTreeMap<String, Vec<String>> {
+    let post = slotted_access(app, PostUpdate);
+    let components = app.world().components();
+    let mut writes: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (name, slot, access, exclusive) in &post {
+        let Some(slot) = slot else {
+            continue;
+        };
+        if *slot == "Post/Present" {
+            continue;
+        }
+        if *exclusive {
+            for (_, kinds) in EXCLUSIVE_ASSET_WRITERS
+                .iter()
+                .filter(|(k, _)| name.contains(k))
+            {
+                for kind in *kinds {
+                    writes
+                        .entry(kind.to_string())
+                        .or_default()
+                        .push(name.clone());
+                }
+            }
+            continue;
+        }
+        for id in access.resource_writes() {
+            let Some(resource) = components.get_name(id) else {
+                continue;
+            };
+            let resource = resource.to_string();
+            let Some(kind) = resource
+                .strip_prefix("bevy_asset::assets::Assets<")
+                .and_then(|k| k.strip_suffix('>'))
+            else {
+                continue;
+            };
+            writes
+                .entry(kind.to_string())
+                .or_default()
+                .push(name.clone());
+        }
+    }
+    writes
+}
+
+/// Every asset type the paint's tail writes is flushed again at the present, after every writer:
+/// a render-step `get_mut` reaches the draw the frame it lands.
+#[test]
+fn every_asset_the_paint_tail_writes_is_flushed_at_the_present() {
+    let mut app = census_client();
+    let writes = paint_tail_asset_writes(&mut app);
+    let post = slotted_access(&mut app, PostUpdate);
+    if !post.iter().any(|(n, ..)| n.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let flushed: BTreeSet<String> = post
+        .iter()
+        .filter(|(_, slot, ..)| *slot == Some("Post/Present"))
+        .filter_map(|(n, ..)| {
+            let kind = n
+                .strip_prefix("benilla_app::game_loop::flush_at_present<")?
+                .strip_suffix('>')?;
+            Some(kind.to_string())
+        })
+        .collect();
+    let missing: Vec<String> = writes
+        .iter()
+        .filter(|(kind, _)| !flushed.contains(*kind))
+        .map(|(kind, writers)| format!("{kind}: {writers:#?}"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "asset types the paint's tail writes with no flush at the present: {missing:#?}"
+    );
+    // Every flush stands for a writer.
+    let idle: Vec<&String> = flushed
+        .iter()
+        .filter(|k| !writes.contains_key(*k))
+        .collect();
+    assert!(idle.is_empty(), "flushes with no writer: {idle:?}");
 }
 
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`

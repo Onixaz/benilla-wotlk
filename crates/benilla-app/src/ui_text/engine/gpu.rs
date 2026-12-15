@@ -28,14 +28,19 @@ struct GlyphUploadQueue(Vec<CellUpload>);
 #[derive(Resource, Default)]
 struct GlyphUploads(Vec<CellUpload>);
 
+/// The glyph sheet's hand-off to the draw ([`publish_sheet`]).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GlyphSheetPublish;
+
 /// Loads the client's TTFs and drives the on-demand glyph cache.
 pub(crate) struct UiTextPlugin;
 
 impl Plugin for UiTextPlugin {
     fn build(&self, app: &mut App) {
         // `init` retries each Update until the patch chain and the window's real `scale_factor`
-        // exist. `publish_sheet` runs in `Last`, after every producer of text quads, so a cell
-        // rasterized this frame is queued before the render extract.
+        // exist. `publish_sheet` runs at the present, after every producer of text quads and
+        // ahead of its asset flush, so a cell rasterized this frame and the sheet's first insert
+        // both reach this frame's draw.
         app.init_resource::<GlyphUploadQueue>()
             // The text engine's build, no 12340 counterpart, ahead of the UI render's first draw.
             .add_systems(
@@ -43,7 +48,7 @@ impl Plugin for UiTextPlugin {
                 init.before(crate::area::ZoneEventsSet)
                     .in_set(crate::game_loop::RenderStep::Ahead),
             )
-            .add_systems(Last, publish_sheet);
+            .add_systems(PostUpdate, publish_sheet.in_set(GlyphSheetPublish));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
