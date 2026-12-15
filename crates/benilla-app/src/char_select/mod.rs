@@ -49,7 +49,7 @@ pub(crate) struct CharSelectPlugin {
 
 /// Mirror the session's screen onto the engine's one-bit "is there a world" fact, in one place so
 /// no transition can forget it.
-fn publish_world_live(
+pub(crate) fn publish_world_live(
     state: Res<State<ClientState>>,
     mut live: ResMut<benilla_world::schedule::WorldLive>,
 ) {
@@ -68,16 +68,16 @@ impl Plugin for CharSelectPlugin {
             // Ahead of every world stage, so `WorldLive` and its falling edge are this frame's.
             .add_systems(
                 Update,
-                publish_world_live
-                    .in_set(crate::game_loop::GameLoop::Net)
-                    .before(benilla_world::schedule::WorldStage::Net),
+                publish_world_live.in_set(crate::game_loop::NetStep::Runtime),
             )
             .add_systems(
                 Update,
-                // A dev smoke with no 12340 counterpart, with the session's edges in the poll.
+                // A dev smoke with no 12340 counterpart, with the session's edges in the poll; it
+                // reads the residency and the mover the game's destroy released (`0x406510`).
                 debug_logout_smoke
-                    .in_set(crate::game_loop::GameLoop::Net)
-                    .after(RealmEntrySet),
+                    .in_set(crate::game_loop::NetStep::Handlers)
+                    .after(RealmEntrySet)
+                    .after(benilla_world::schedule::WorldWork::Net),
             )
             .add_systems(
                 Update,
@@ -314,7 +314,7 @@ fn back_on_logout(
 /// enter the world again and close the window. The second entry streams a map
 /// `terrain_stream::release_world` tore down. It ends by a window close, not an `AppExit`, since
 /// only the close reaches the shutdown tail that saves variables and addon files.
-fn debug_logout_smoke(
+pub(crate) fn debug_logout_smoke(
     state: Res<State<ClientState>>,
     player: Res<crate::player::Player>,
     commands: Res<crate::net::NetCommands>,

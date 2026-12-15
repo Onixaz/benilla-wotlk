@@ -18,7 +18,7 @@
 //!
 //! | Handler | Priority | Registered, unregistered | benilla |
 //! |---|---|---|---|
-//! | `0x7659c0`, the console's idle | 7.0 | console make `0x76601d` | not run: it slides the drop-down console, which benilla does not draw, and runs the `repeat` command's pending line once per call (`0x7659fd`-`0x765a2a`), and benilla registers no `repeat` (#1788) |
+//! | `0x7659c0`, the console's idle | 7.0 | console make `0x76601d` (`0x765ff0` at `0x766239`) | [`IdleHandler::Console`]: the `repeat` command's pending line, once per call (`0x7659fd`-`0x765a2a`); the drop-down console's slide it also runs has no screen in benilla |
 //! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleHandler::Movement`]: our player's control, the transports, then the other players |
 //! | `0x6e2be0`, auto-combat | 0.0 | the combat-mode enter's auto-ranged path `0x6e4b3a`, taken with `autoRangedCombat` on and an auto-ranged spell known (`0x6e4995`-`0x6e49a3`; else the melee enter `0x6e4a99` -> `0x6e2610`); the teardown `0x6e16e5`, the exit `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: [`crate::auto_combat::idle`] |
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
@@ -57,6 +57,40 @@ pub(crate) enum GameLoop {
     /// The paint (`0x47dc50` at `0x47f163` -> `0x4a8720`): the layer update and the world update
     /// ([`PaintStep`]); the rest of it runs in `PostUpdate` ([`PostPaint`]).
     Paint,
+}
+
+/// The poll's steps (`0x47dc20` at `0x47f149`), in [`GameLoop::Net`]: its event's handlers run
+/// last-registered-first (`0x47d770`), so their order is the registration history's. The network
+/// poll (`0x401fd0`) registers at startup (`0x4042b3`) after the sound's two handlers, and the
+/// run-time ones after it; benilla keeps that first order as fixed steps, because the handlers
+/// whose place moves are the sound's (its device, music, volume and voice work), which hold no
+/// state a handler or the UI reads in the frame. 12340 re-registers the sound's two on every sound restart, which then runs them ahead of
+/// the poll, and its two run-time ones in the order they happened to register.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NetStep {
+    /// The last paint's present callback (`0x4a8aaa` -> `0x4a8ab0`) with the capture's outcome,
+    /// which benilla's render hands back after the paint, so it is taken at the next frame's head.
+    Present,
+    /// The handlers registered at run time, ahead of the poll: the sound device change's
+    /// (`0x4c66b0`, registered by the device callback at `0x4c6707`) and the glue music's update
+    /// (`0x986080`, registered at `0x9862b0` when the music starts), each ahead of the other when
+    /// it registered last; benilla runs the device change first.
+    Runtime,
+    /// The network poll (`0x401fd0`): the packet stream ([`WorldStage::Net`]).
+    Packets,
+    /// What the packets' handlers do in their calls, run by benilla after the stream from what it
+    /// wrote, until each moves into its handler: the data first, then the passes that raise
+    /// events, which fire as each returns.
+    Handlers,
+    /// The passes of [`NetStep::Handlers`] that raise events.
+    Raise,
+    /// The sound's two handlers as startup registers them, ahead of the network poll so behind it
+    /// in the run: the sound interface's update (`0x4ca7b0`, `0x4c84eb`) and the sound engine's
+    /// heartbeat (`0x87c4b0`, `0x87c9c5`). A sound restart unregisters both (`0x4c7c2c`,
+    /// `0x87e017` from `0x4c7c3d`) and its init (`0x4c82e0`, from `0x4c7c50`, `0x4c7dc7`,
+    /// `0x4c7f55`, the device check's `0x4c6692` and the panel's restart `0x985d43`) registers
+    /// them again, after the poll; benilla keeps them behind it.
+    Startup,
 }
 
 /// The paint's steps (`0x4a8720`) in `Update`; its render and present follow the world update's
@@ -259,6 +293,9 @@ pub(crate) fn run_world_frame_work(_: &mlua::Lua) {
 /// A handler on 12340's idle list. Its work is the schedule [`IdleWork`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum IdleHandler {
+    /// `0x7659c0`, the console's idle: registered at 7.0 when the console is made (`0x76601d`), at
+    /// process start, never unregistered; its work is [`crate::console::console_idle`].
+    Console,
     /// `0x6f1490`, the movement idle: registered at 2.0 by the movement init (`0x4015d3`, from the
     /// game init at `0x405662`), unregistered by the game's destroy (`0x4065f7`). Our player's
     /// control and its teleport snap, the transports (`0x6f14ae`); the cast a move start ends is the
@@ -306,7 +343,8 @@ pub(crate) struct UiIdleReloaded(pub(crate) bool);
 
 impl IdleHandler {
     /// Every handler benilla has a schedule for.
-    pub(crate) const ALL: [IdleHandler; 6] = [
+    pub(crate) const ALL: [IdleHandler; 7] = [
+        IdleHandler::Console,
         IdleHandler::Movement,
         IdleHandler::AutoCombat,
         IdleHandler::Client,
@@ -315,11 +353,13 @@ impl IdleHandler {
         IdleHandler::WorldFrame,
     ];
 
-    /// The priority each registers with: the movement's 2.0 (`0x4015be` loads it for `0x4015d3`),
+    /// The priority each registers with: the console's 7.0 (`0x766008` loads it for `0x76601d`),
+    /// the movement's 2.0 (`0x4015be` loads it for `0x4015d3`),
     /// the world frame's -1000.0 (`0x4fae86` for `0x4fae91`), and a plain registration's 0.0
     /// (`0x47d770`, the glue's `0x47d3c0` with 0.0 at `0x4dbb17`).
     fn priority(self) -> f32 {
         match self {
+            IdleHandler::Console => 7.0,
             IdleHandler::Movement => 2.0,
             IdleHandler::WorldFrame => -1000.0,
             IdleHandler::AutoCombat | IdleHandler::Client | IdleHandler::Ui | IdleHandler::Glue => {
@@ -430,17 +470,27 @@ pub(crate) fn run_idle(world: &mut World) {
 }
 
 /// A client timer (`0x403370`) on the event timers' queue, by its callback.
-/// The area-trigger check (`0x6dbe30`) and the account-data save (`0x6b9340`) join it in #1736.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientTimer {
     /// `0x573670`, the ready check's 30 s close, armed for the initiator (`0x57486b`).
     ReadyCheck,
     /// `0x5cf870`, the duel countdown's next line, armed 1 s out by its own run (`0x5cf8e2`).
     DuelCountdown,
+    /// `0x6dbe30`, the area-trigger check, armed 100 ms out by the game init (`0x6d2fe2`) and by
+    /// its own run (`0x6dbe42`).
+    AreaTrigger,
+    /// `0x6b9340`, a slot's account-data save, armed 30 s out by each save (`0x6b94a1`); the
+    /// earliest slot's stands for the slot timers.
+    AccountData,
 }
 
 impl ClientTimer {
-    const ALL: [ClientTimer; 2] = [ClientTimer::ReadyCheck, ClientTimer::DuelCountdown];
+    const ALL: [ClientTimer; 4] = [
+        ClientTimer::ReadyCheck,
+        ClientTimer::DuelCountdown,
+        ClientTimer::AreaTrigger,
+        ClientTimer::AccountData,
+    ];
 
     /// When it comes due on the timer clock, `None` while it is not armed.
     fn due(self, world: &World) -> Option<f64> {
@@ -449,6 +499,8 @@ impl ClientTimer {
                 .get_non_send_resource::<benilla_ui::script::UiScript>()?
                 .ready_check_timer_due(),
             ClientTimer::DuelCountdown => crate::ui_duel::countdown_due(world),
+            ClientTimer::AreaTrigger => crate::area_trigger::area_trigger_timer_due(world),
+            ClientTimer::AccountData => crate::account_data::save_timer_due(world),
         }
     }
 
@@ -457,6 +509,8 @@ impl ClientTimer {
         match self {
             ClientTimer::ReadyCheck => crate::ui_party::ready_check_timer(world),
             ClientTimer::DuelCountdown => crate::ui_duel::tick_countdown(world),
+            ClientTimer::AreaTrigger => crate::area_trigger::check_area_triggers(world),
+            ClientTimer::AccountData => crate::account_data::run_save_timer(world),
         }
     }
 }
@@ -473,16 +527,22 @@ pub(crate) fn timer_clock_now(world: &World) -> f64 {
     }
 }
 
+/// The queue's head (`0x481163`): the armed timer due first, the earlier in [`ClientTimer::ALL`]
+/// on a tie.
+fn earliest(timers: [(ClientTimer, Option<f64>); 4]) -> Option<(f64, ClientTimer)> {
+    timers
+        .into_iter()
+        .filter_map(|(t, due)| due.map(|due| (due, t)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
 /// The event timers' dispatch (`0x481100`): the clock is read once (`0x48113c`), then the queue's
 /// head, its earliest timer (`0x481163`), runs while it is due at that read (`0x4811a4`-`0x4811ab`),
 /// off the queue before its callback (`0x4811ce`). One a callback arms is due after the read.
 pub(crate) fn run_timers(world: &mut World) {
     let now = timer_clock_now(world);
     loop {
-        let head = ClientTimer::ALL
-            .into_iter()
-            .filter_map(|t| t.due(world).map(|due| (due, t)))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let head = earliest(ClientTimer::ALL.map(|t| (t, t.due(world))));
         let Some((due, timer)) = head.filter(|h| h.0 <= now) else {
             break;
         };
@@ -502,11 +562,13 @@ impl Plugin for GameLoopPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<IdleList>()
             .init_resource::<UiIdleReloaded>();
-        // The glue init at process start (`0x4041ef` -> `0x4dbb27`), ahead of every other
-        // registration.
-        app.world_mut()
-            .resource_mut::<IdleList>()
-            .register(IdleHandler::Glue);
+        // The console's make and the glue init at process start (`0x766239`, `0x4041ef` ->
+        // `0x4dbb27`), ahead of every other registration.
+        {
+            let mut list = app.world_mut().resource_mut::<IdleList>();
+            list.register(IdleHandler::Console);
+            list.register(IdleHandler::Glue);
+        }
         for handler in IdleHandler::ALL {
             let mut schedule = Schedule::new(IdleWork(handler));
             // The movement's work keeps the parallel width it had in `Update`; every other
@@ -867,6 +929,15 @@ fn map_post_sets(app: &mut App) {
             )
                 .chain()
                 .in_set(WorldWork::Scene),
+            // A model's completion callback, queued behind its keys (`0x8323dc` after `0x8323bf`)
+            // and called inside the advance (`0x832415`), so ahead of the animate. A unit's and a
+            // GameObject's are called each at its model's place in the walk, on disjoint models;
+            // the impacts' raise lends the whole World, so the GameObject's take theirs after it.
+            crate::go_anim::GoCompletion
+                .after(crate::go_anim::AnimKeyFire)
+                .after(crate::creature_anim::route_swing_impacts)
+                .before(benilla_world::rig_anim::evaluate_rig_poses)
+                .in_set(WorldWork::Scene),
             // The world render's readers of the keys, the sounds and shakes the scene's keys play,
             // then its draws (`0x823cb0` at `0x4f911d`).
             (
@@ -922,16 +993,25 @@ fn map_sets(app: &mut App) {
             // The poll: the packet stream, then the session's edges and the handler stand-ins that
             // read what the packets wrote (`UnitFeed` is `UiFeed`'s own sub-phase).
             (
-                WorldStage::Net,
+                NetStep::Present,
+                NetStep::Runtime,
+                NetStep::Packets,
+                NetStep::Handlers,
+                NetStep::Raise,
+                NetStep::Startup,
+            )
+                .chain()
+                .in_set(GameLoop::Net),
+            WorldStage::Net.in_set(NetStep::Packets),
+            (
                 crate::char_select::RealmEntrySet,
-                UiFeed,
-                crate::ui_action::ActionRanks,
                 // What follows the stream into entities: a world left released (the game's
                 // destroy at `0x406510`), a map change announced and its far clip validated
                 // (`0x781430`).
                 WorldWork::Net,
             )
-                .in_set(GameLoop::Net),
+                .in_set(NetStep::Handlers),
+            (crate::ui_action::ActionRanks, UiFeed).in_set(NetStep::Raise),
             // A world left is released, and a map change validated, once the stream into entities
             // published the edge and named the map.
             WorldWork::Net.after(WorldStage::Net),

@@ -49,8 +49,8 @@ impl Plugin for ProbeShieldPlugin {
         app.init_resource::<ProbeShield>().add_systems(
             Update,
             drive_shield
-                .in_set(crate::game_loop::GameLoop::Net)
-                .after(benilla_world::schedule::WorldStage::Net),
+                .in_set(crate::game_loop::NetStep::Raise)
+                .after(crate::ui_script::UiFeed),
         );
     }
 }

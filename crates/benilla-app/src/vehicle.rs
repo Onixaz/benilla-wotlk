@@ -176,9 +176,7 @@ impl Plugin for VehiclePlugin {
                 Update,
                 (
                     // The seats the frame's packets changed, in the packets' turn.
-                    passenger::track_passengers
-                        .in_set(crate::game_loop::GameLoop::Net)
-                        .after(benilla_world::schedule::WorldStage::Net),
+                    passenger::track_passengers.in_set(crate::game_loop::NetStep::Handlers),
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
                     // Behind the far sight's leg (`0x4fa76c`).

@@ -480,8 +480,11 @@ impl Plugin for TutorialPlugin {
             .add_systems(
                 Update,
                 // The banks stand before the entry's triggers run (`0x52837d`).
-                // The world entry the poll's packet brings.
-                on_world_enter.in_set(crate::game_loop::GameLoop::Net),
+                // The world entry the poll's packet brings, after the glue's Enter World wrote
+                // its CVar at the click, frames ahead of the entry.
+                on_world_enter
+                    .after(crate::char_select::RealmEntrySet)
+                    .in_set(crate::game_loop::NetStep::Handlers),
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);
     }

@@ -38,20 +38,11 @@ impl TaxiCatalogs {
     }
 }
 
-/// Load [`TaxiCatalogs`] once, when the patch chain is open; nothing reads them before a flight
-/// master opens the map.
-pub(super) fn load_taxi_catalogs(
-    mut done: Local<bool>,
-    world_assets: Option<Res<WorldAssets>>,
-    mut commands: Commands,
-) {
-    if *done {
-        return;
-    }
+/// Load [`TaxiCatalogs`] at startup, once the patch chain is open.
+pub(super) fn load_taxi_catalogs(world_assets: Option<Res<WorldAssets>>, mut commands: Commands) {
     let Some(assets) = world_assets else {
         return;
     };
-    *done = true;
     let mut chain = assets.chain.lock_recover();
     let loaded = TaxiCatalogs::load(&mut chain);
     drop(chain);

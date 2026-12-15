@@ -527,7 +527,7 @@ impl Plugin for QuestMarkersPlugin {
                 // In the poll, before the unit feed, which reads the giver it writes for
                 // `"questnpc"`.
                 query_statuses
-                    .in_set(crate::game_loop::GameLoop::Net)
+                    .in_set(crate::game_loop::NetStep::Handlers)
                     .before(crate::ui_unit::UnitFeed),
                 // After the UI's calls land, as the booths: the markers draw what the tick read, in
                 // the objects' display (`0x4d4b30` at `0x4faa74`).

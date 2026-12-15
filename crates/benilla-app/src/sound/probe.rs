@@ -388,7 +388,10 @@ pub(super) fn plugin(app: &mut App) {
         Update,
         // An instrument with no 12340 counterpart, on the sound engine's heartbeat (`0x87c9be` ->
         // `0x87c4b0`).
-        (tick, marker).in_set(crate::game_loop::GameLoop::Net),
+        (tick, marker)
+            .chain()
+            .after(super::zone::report_stream_voices)
+            .in_set(crate::game_loop::NetStep::Startup),
     );
 }
 

@@ -63,6 +63,6 @@ pub(super) fn plugin(app: &mut App) {
     // The coinage field's change, read after the poll's values update.
     app.add_systems(
         Update,
-        play_coin_on_coinage_change.in_set(crate::game_loop::GameLoop::Net),
+        play_coin_on_coinage_change.in_set(crate::game_loop::NetStep::Handlers),
     );
 }

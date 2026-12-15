@@ -8,8 +8,6 @@
 use bevy::prelude::*;
 
 use crate::char_select::ClientState;
-use crate::ui_unit::UnitFeed;
-use benilla_world::schedule::WorldStage;
 
 mod bind_gates;
 mod cast_send;
@@ -127,14 +125,11 @@ impl Plugin for SpellPlugin {
                     // After the packets, so the next press's casts read this frame's cost inputs.
                     (mods::track_class_family, mods::track_cost_inputs)
                         .chain()
-                        .in_set(crate::game_loop::GameLoop::Net)
-                        .after(WorldStage::Net)
-                        .before(UnitFeed),
+                        .in_set(crate::game_loop::NetStep::Handlers),
                     // The party slots and raid roster the party and raid words read, after the
                     // packets.
                     group_relation::publish_group_roster
-                        .in_set(crate::game_loop::GameLoop::Net)
-                        .after(WorldStage::Net),
+                        .in_set(crate::game_loop::NetStep::Handlers),
                 ),
             )
             .add_systems(OnEnter(ClientState::InWorld), mods::clear_on_world_enter)
