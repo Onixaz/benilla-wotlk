@@ -234,7 +234,7 @@ pub(crate) fn load_from_cvars(world: &mut World) {
 }
 
 /// The barber chair's view (view 7): level, facing the character from `distance`; the close
-/// restores the view the chair left in its own call (`0x52ea2e`, [`seat_view`]). Not one of the
+/// restores the view the chair left in its own call (`0x52ea2f`, [`seat_view`]). Not one of the
 /// five saved views, so it writes no CVar.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub(crate) enum BarberView {

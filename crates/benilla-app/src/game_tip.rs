@@ -33,13 +33,13 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline, TextWrap};
 use crate::ui_pass::UiQuad;
 use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
 
-/// The wrap width's numerator and the reference width `515 / (a · 1024)` of the window width
-/// (`0x40ab8a`).
+/// The wrap width's numerator and the reference width: `a · 1024` (`0x40abc2`), then
+/// `515 /` that (`0x40abcb`), giving `515 / (a · 1024)` of the window width (`0x40abbd`-`0x40abd4`).
 const TIP_WRAP_BASE: f32 = 515.0;
 const TIP_REFERENCE_WIDTH: f32 = 1024.0;
 
-/// The block's bottom from the bottom of the window, bottom-justified (`0x40aca8`). The reference
-/// builds it as `0.05·0.5 + 0.075`, the progress bar's top edge, so the block sits on the bar.
+/// The bottom margin's constant, added to the aspect offset at `0x40ac24`; `0x40aca8` is only the
+/// bottom-justify argument (`push 0x2`).
 const TIP_BOTTOM: f32 = 0.1;
 
 /// The font height as a fraction of the window height (`0x40ab8a`).
@@ -454,6 +454,44 @@ mod tests {
             r.max.y
         );
         assert!((tip_font_px(window) - 18.4).abs() < 0.05, "font 18.4 px");
+    }
+
+    /// The wrap is `515 / (a·1024)` of the window width (`0x40abbd`-`0x40abd4`, `515·H/768` px),
+    /// and the bottom is the single constant `0.1` at `0x40ac24` plus the aspect offset.
+    #[test]
+    fn the_wrap_and_bottom_are_the_reference_formulas() {
+        for (w, h) in [
+            (1024.0, 768.0),
+            (1920.0, 1080.0),
+            (1440.0, 1080.0),
+            (1024.0, 1024.0),
+            (1280.0, 1024.0),
+        ] {
+            let window = Vec2::new(w, h);
+            let a = (w / h) * 0.75;
+            let r = tip_rect(window);
+            let wrap = TIP_WRAP_BASE / (a * TIP_REFERENCE_WIDTH) * w;
+            assert!(
+                (wrap - 515.0 * h / 768.0).abs() < 1e-3,
+                "{w}x{h}: 515·H/768"
+            );
+            assert!(
+                (r.width() - wrap).abs() < 1e-3,
+                "{w}x{h}: wrap {}",
+                r.width()
+            );
+            assert!(
+                (r.min.x - (w * 0.5 - wrap * 0.5)).abs() < 1e-3,
+                "{w}x{h}: left {}",
+                r.min.x
+            );
+            let bottom = TIP_BOTTOM + if a < 1.0 { (1.0 - a) * 0.5 } else { 0.0 };
+            assert!(
+                (r.max.y - (h - bottom * h)).abs() < 1e-3,
+                "{w}x{h}: bottom {}",
+                r.max.y
+            );
+        }
     }
 
     /// The real system: a pick reaches the shown row and the cursor in its own frame.
