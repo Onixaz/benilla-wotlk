@@ -102,6 +102,21 @@ fn the_loading_cover_draws_on_a_map_change() {
         needs_ack: true,
     });
     rig.run(4);
+    assert!(covering(&rig), "the map change raises the cover");
+    // The cover's quads, in its layer over the UI's, start with the window black (`0x40a35c`).
+    let quads = rig.app.world().resource::<crate::ui_pass::UiQuads>();
+    let cover: Vec<_> = quads
+        .overlays
+        .iter()
+        .filter(|q| q.layer == crate::screen_layer::ScreenLayer::LoadingScreen)
+        .collect();
+    assert!(
+        cover
+            .first()
+            .is_some_and(|q| q.texture.is_none() && q.color == [0.0, 0.0, 0.0, 1.0]),
+        "the cover paints this frame: {} quads",
+        cover.len()
+    );
 }
 
 /// The in-frame cursor shown with `gxCursor` off and moved.

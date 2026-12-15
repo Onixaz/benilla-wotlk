@@ -72,47 +72,6 @@ fn the_pose_walk_matches_the_transform_pass() {
     }
 }
 
-/// The subtree's inherited flags equal the visibility propagation's for the same switches, on a
-/// twin the helper never touches (the propagation only walks below a flag that moved).
-#[test]
-fn the_flag_walk_matches_the_visibility_propagation() {
-    fn tree(world: &mut World) -> [Entity; 6] {
-        let root = world.spawn(Visibility::Visible).id();
-        let child = world.spawn((Visibility::Inherited, ChildOf(root))).id();
-        let leaf = world.spawn((Visibility::Inherited, ChildOf(child))).id();
-        let pinned = world.spawn((Visibility::Visible, ChildOf(child))).id();
-        let off = world.spawn((Visibility::Hidden, ChildOf(root))).id();
-        let under_off = world.spawn((Visibility::Inherited, ChildOf(off))).id();
-        [root, child, leaf, pinned, off, under_off]
-    }
-    let mut app = pass_app();
-    let ours = tree(app.world_mut());
-    let twin = tree(app.world_mut());
-    app.update();
-    let flags = |w: &World, t: [Entity; 6]| t.map(|e| *w.get::<InheritedVisibility>(e).unwrap());
-    for (at, to) in [
-        (0, Visibility::Hidden),
-        (0, Visibility::Inherited),
-        (1, Visibility::Hidden),
-        (4, Visibility::Inherited),
-        (1, Visibility::Inherited),
-    ] {
-        let world = app.world_mut();
-        *world.get_mut::<Visibility>(ours[at]).unwrap() = to;
-        *world.get_mut::<Visibility>(twin[at]).unwrap() = to;
-        let root = ours[0];
-        world
-            .run_system_once(move |mut nodes: Query<ShowNode>| {
-                inherit_subtree(&mut nodes, root, None)
-            })
-            .unwrap();
-        let mine = flags(app.world(), ours);
-        app.update();
-        assert_eq!(mine, flags(app.world(), twin), "after {at} -> {to:?}");
-        assert_eq!(mine, flags(app.world(), ours));
-    }
-}
-
 /// Bevy's camera pass on its own, with the image targets it sizes from.
 fn camera_app() -> App {
     let mut app = pass_app();

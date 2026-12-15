@@ -94,8 +94,7 @@ impl ScreenFade {
         self.phase == Phase::Out
     }
 
-    /// The cover's alpha, for tests.
-    #[cfg(test)]
+    /// The cover's alpha, for tests and the same-frame probe.
     pub(crate) fn alpha(&self) -> f32 {
         self.alpha
     }
@@ -147,9 +146,6 @@ impl ScreenFade {
     }
 }
 
-#[derive(Component)]
-struct FadeCover;
-
 /// The fading screen's tick and draw, its layer over the UI's (z 10.0, `0x5ed53e`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FadeCoverLayer;
@@ -158,52 +154,37 @@ pub(crate) struct ScreenFadePlugin;
 
 impl Plugin for ScreenFadePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ScreenFade>()
-            .add_systems(Startup, spawn_cover)
-            // `PostUpdate`: after this frame's boundary steps, so the cover matches their state.
-            // The fading screen's draw, a layer of the paint (`0x5ed480` arms it).
-            .add_systems(
-                PostUpdate,
-                // Its tick and draw (`0x5ed219`, `0x5ed3a4`), over the loading screen's (z 9.0), ahead
-                // of the start its end calls (`0x5ed429`).
-                drive_cover
-                    .in_set(FadeCoverLayer)
-                    .in_set(crate::game_loop::RenderStep::Layers)
-                    .after(crate::loading_screen::LoadingCoverLayer)
-                    .before(crate::cinematic::FadeLayer),
-            );
+        app.init_resource::<ScreenFade>().add_systems(
+            PostUpdate,
+            // Its tick and draw (`0x5ed219`, `0x5ed3a4`), over the loading screen's (z 9.0), ahead
+            // of the start its end calls (`0x5ed429`).
+            drive_cover
+                .in_set(FadeCoverLayer)
+                .in_set(crate::screen_layer::LayerPaints)
+                .in_set(crate::game_loop::RenderStep::Layers)
+                .after(crate::loading_screen::LoadingCoverLayer)
+                .before(crate::cinematic::FadeLayer),
+        );
     }
 }
 
-/// One full-screen black node, spawned once and parked hidden.
-fn spawn_cover(mut commands: Commands) {
-    commands.spawn((
-        FadeCover,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            ..default()
-        },
-        BackgroundColor(Color::NONE),
-        // Above the loading cover's z-index, 1000: the world enter dismisses the loading screen at
-        // full black. Below the glue screens' 1100, so leaving the world is never trapped.
-        GlobalZIndex(1050),
-        Visibility::Hidden,
-    ));
+/// The fading screen's quad: the whole screen black at the ramp's alpha (`0x5ed120`'s one strip
+/// over `[0, 1]`, its texture `0xFF000000` under the vertex alpha); `None` once clear.
+fn cover_quad(alpha: f32, window: Vec2) -> Option<crate::ui_pass::UiQuad> {
+    (alpha > 0.0).then(|| crate::ui_pass::UiQuad {
+        rect: Rect::from_corners(Vec2::ZERO, window),
+        layer: crate::screen_layer::ScreenLayer::Fade,
+        color: [0.0, 0.0, 0.0, alpha],
+        ..default()
+    })
 }
 
+/// The fading screen's paint: tick the ramp, then draw its black at this frame's alpha.
 fn drive_cover(
     time: Res<Time>,
     mut fade: ResMut<ScreenFade>,
-    mut cover: Query<
-        (
-            &mut BackgroundColor,
-            &mut Visibility,
-            &mut InheritedVisibility,
-        ),
-        With<FadeCover>,
-    >,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut quads: ResMut<crate::ui_pass::UiQuads>,
     mut was: Local<Option<Phase>>,
 ) {
     fade.tick(time.delta_secs());
@@ -220,31 +201,10 @@ fn drive_cover(
         }
         *was = Some(fade.phase);
     }
-    for (mut color, mut vis, mut inherited) in &mut cover {
-        let shown = fade.alpha > 0.0;
-        let want = if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != want {
-            *vis = want;
-        }
-        // The render runs after Bevy's visibility pass: the cover, a root with no child, takes its
-        // inherited flag here, so the draw this frame reads it.
-        let flag = if shown {
-            InheritedVisibility::VISIBLE
-        } else {
-            InheritedVisibility::HIDDEN
-        };
-        if *inherited != flag {
-            *inherited = flag;
-        }
-        let next = Color::srgba(0.0, 0.0, 0.0, fade.alpha);
-        if color.0 != next {
-            color.0 = next;
-        }
-    }
+    let window = crate::screen_layer::window_size(&windows);
+    quads
+        .overlays
+        .extend(window.and_then(|w| cover_quad(fade.alpha, w)));
 }
 
 #[cfg(test)]
@@ -353,6 +313,21 @@ mod tests {
         assert!(fade.is_black(), "no frames to ramp over: black now");
         fade.fade_in(0.0);
         assert!(fade.is_clear());
+    }
+
+    /// The fade's layer draws the whole window black at the ramp's alpha, and nothing once clear.
+    #[test]
+    fn the_cover_is_the_window_black_at_the_ramp_alpha() {
+        let window = Vec2::new(1280.0, 720.0);
+        assert!(
+            cover_quad(0.0, window).is_none(),
+            "a clear screen draws nothing"
+        );
+        let q = cover_quad(0.4, window).expect("a ramp draws");
+        assert_eq!(q.layer, crate::screen_layer::ScreenLayer::Fade);
+        assert_eq!(q.rect, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        assert_eq!(q.color, [0.0, 0.0, 0.0, 0.4]);
+        assert!(q.texture.is_none(), "the shared white, tinted black");
     }
 
     #[test]

@@ -410,21 +410,11 @@ fn check_subjects(
 }
 
 /// Bevy's UI layout for each root whose tree holds a node a writer restyled: the tree laid out
-/// again and every node's size and place compared. The loading tip's text-sized node is the one
-/// accepted exception (`game_tip`): only bevy_ui's text measure sizes it, a frame late.
+/// again and every node's size and place compared.
 fn check_nodes(world: &mut World, restyled: &[Entity], misses: &mut Vec<Miss>) {
-    let tip = |world: &World, mut e: Entity| loop {
-        if world.get::<crate::loading_screen::LoadingTip>(e).is_some() {
-            return true;
-        }
-        match world.get::<ChildOf>(e) {
-            Some(p) => e = p.parent(),
-            None => return false,
-        }
-    };
     let mut roots: Vec<(Entity, Vec<Entity>)> = Vec::new();
     for &e in restyled {
-        if tip(world, e) || world.get::<ComputedNode>(e).is_none() {
+        if world.get::<ComputedNode>(e).is_none() {
             continue;
         }
         let mut root = e;
@@ -444,7 +434,6 @@ fn check_nodes(world: &mut World, restyled: &[Entity], misses: &mut Vec<Miss>) {
         subtree(world, root, &mut tree);
         let before: Vec<(Entity, Vec2, Affine2)> = tree
             .iter()
-            .filter(|&&e| !tip(world, e))
             .filter_map(|&e| {
                 Some((
                     e,

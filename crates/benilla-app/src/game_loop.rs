@@ -162,11 +162,11 @@ pub(crate) enum StreamStep {
 /// at a time (`0x494ee0` at `0x49544f`, `0x494f30` at `0x495456`, looped at `0x495461`): the world
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
 /// world update and the world render under every other frame, whose strata build after it; then
-/// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`).
-/// Bevy runs its camera, animation, UI, propagation and visibility passes once per frame, ahead of
-/// the render, whose world half reads them; a later step that writes their inputs (a booth's
-/// camera, the loading cover's nodes) sets what they derive for its own entities (`pass_now`), so
-/// each strata's writes draw in its paint as 12340's do.
+/// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`),
+/// every layer drawn through the one quad pass ([`crate::screen_layer`]). Bevy runs its camera,
+/// animation, propagation and visibility passes once per frame, ahead of the render, whose world
+/// half reads them; a later step that writes their inputs (a booth's camera) sets what they derive
+/// for its own entities (`pass_now`), so each strata's writes draw in its paint as 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
@@ -190,8 +190,8 @@ pub(crate) enum RenderStep {
     UiRender,
     /// The layers over the UI's, in z order: the loading screen's cover (z 9.0, `0x40aa83`), then
     /// the fading screen's tick and draw (z 10.0, `0x5ed53e`; `0x5ed219`, `0x5ed3a4`) and the
-    /// cinematic its end starts (`0x5ed429`);
-    /// then the world camera's switch and the software cursor, benilla's own, which read the cover.
+    /// cinematic its end starts (`0x5ed429`); then the world camera's switch and the software
+    /// cursor, which read the cover, and the quads of every layer packed for the draw.
     Layers,
     /// The instruments that read the drawn frame ([`Probe::Read`]), after everything they read.
     Read,
@@ -710,8 +710,8 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
 /// Bevy's and its plugins' own `PostUpdate` systems against the render ([`PostPaint::Render`]),
 /// for each pair whose access conflicts and that no declared order places: a pass the render
 /// reads (an engine system some render system runs after: propagation, bounds, visibility) runs
-/// ahead of it, and the rest (the materials' and meshes' change marks, the asset events, the UI
-/// stack and clipping) after it, so the draw prepares what the render wrote this frame.
+/// ahead of it, and the rest (the materials' and meshes' change marks, the asset events) after it,
+/// so the draw prepares what the render wrote this frame.
 #[derive(Debug)]
 struct EngineAroundRender;
 

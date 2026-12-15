@@ -519,8 +519,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_world::rig_anim::compose::finalize_rig_worlds",
         "Post/Scene",
     ),
-    // The shadow's light aimed along the sun (`0x7816f0`), and Bevy's text marks, both ahead of
-    // the transform pass.
+    // The shadow's light aimed along the sun (`0x7816f0`), ahead of the transform pass.
     (
         "benilla_world::ext_shadow::sync_shadow_light",
         "Post/WorldUpdate",
@@ -537,7 +536,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_world::ext_shadow::aim_shadow_light",
         "Post/WorldUpdate",
     ),
-    ("benilla_app::text_reshape::", "Post/WorldUpdate"),
     // The world render's inputs (`0x4f8ea0`): the shadow, the lights, the static pass, the plates'
     // and marks' seats.
     ("benilla_app::blob_shadow::", "Render/World"),
@@ -632,7 +630,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_dressup::", "Render/UiRender"),
     ("benilla_app::ui_gamma::", "Render/UiRender"),
     ("benilla_app::ui_models::", "Render/UiRender"),
-    ("benilla_app::ui_pass::", "Render/UiRender"),
     ("benilla_app::ui_pet_doll::", "Render/UiRender"),
     ("benilla_app::ui_stable::", "Render/UiRender"),
     ("benilla_app::ui_script::glue_scene::", "Render/UiRender"),
@@ -644,7 +641,8 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_movie::", "Render/Layers"),
     // The layers over the UI's: the loading screen's (z 9.0) and its tip, the fading screen's
     // (z 10.0) with the cinematic's begin and edges (`0x5ed429`), then the camera's switch and the
-    // cursor.
+    // cursor; every layer's quads packed after their paints (`0x4a8720`).
+    ("benilla_app::ui_pass::rebuild_ui_mesh", "Render/Layers"),
     ("benilla_app::loading_screen::", "Render/Layers"),
     ("benilla_app::game_tip::", "Render/Layers"),
     ("benilla_app::screen_fade::", "Render/Layers"),
@@ -2333,17 +2331,8 @@ const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     "::perf::hud::refresh_hud_snapshot",
 ];
 
-/// The one render write that lays out in the next frame's UI pass, a kept deviation (its comment in
-/// `game_tip`): the loading tip's text node, whose size is its glyphs', which only bevy_ui's text
-/// measure and layout systems compute, neither callable for one node.
-const TEXT_SIZED_NODE: (&str, &str) = (
-    "benilla_app::game_tip::drive_game_tip",
-    "bevy_ui::ui_node::Node",
-);
-
 /// No render system writes what one of Bevy's passes draws after that pass has run without also
-/// setting what the pass derives, but the [`TEXT_SIZED_NODE`]: every render write reaches this
-/// frame's draw.
+/// setting what the pass derives: every render write reaches this frame's draw.
 #[test]
 fn no_render_system_writes_what_a_bevy_pass_draws_after_it() {
     let mut app = census_client();
@@ -2353,15 +2342,8 @@ fn no_render_system_writes_what_a_bevy_pass_draws_after_it() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    // The text-sized node is still one, or the exception goes.
-    assert!(
-        late.iter()
-            .any(|(n, c, _)| (n.as_str(), c.as_str()) == TEXT_SIZED_NODE),
-        "the tip's node lays out this frame: drop TEXT_SIZED_NODE"
-    );
     let found: Vec<String> = late
         .iter()
-        .filter(|(n, c, _)| (n.as_str(), c.as_str()) != TEXT_SIZED_NODE)
         .map(|(n, c, p)| format!("{n} writes {c} after {p}"))
         .collect();
     assert!(

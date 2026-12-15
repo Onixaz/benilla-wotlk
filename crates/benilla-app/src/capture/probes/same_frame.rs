@@ -15,9 +15,11 @@
 //!   unit's overhead anchor as the frame left it, after the plate step's own `vpl` line for that
 //!   unit; the two anchors match when the plate step read the frame's own pose.
 //!
-//! - `SAME_FRAME cover f=<frame> up=<bool> drawn=<bool> size=(w,h)`: in `Last`, on a change, the
-//!   loading screen's state against its cover root's inherited flag and laid-out size, the values
-//!   the UI extract draws: a raise draws on its own frame when both flip on one `f`.
+//! - `SAME_FRAME cover f=<frame> up=<bool> quads=<n> size=(w,h)`: in `Last`, on a change, the
+//!   loading screen's state against the quads its layer left for this frame's draw and their
+//!   extent: a raise draws on its own frame when both flip on one `f`.
+//! - `SAME_FRAME fade f=<frame> alpha=<a> drawn=<a>`: on a change, the fading screen's alpha
+//!   against the alpha its layer's quad draws this frame.
 //! - `SAME_FRAME cursor f=<frame> node=(left,top) drawn=(x,y) shown=<bool>`: on a change, the
 //!   software cursor's node against its laid-out centre.
 //! - `SAME_FRAME booth f=<frame> e=<entity> local=(x,y,z) global=(x,y,z) gap=<yd>`: on a change, a
@@ -186,7 +188,8 @@ fn pose_frame(
 fn overlay_frame(
     frame: Res<FrameCount>,
     screen: Option<Res<crate::loading_screen::LoadingScreen>>,
-    cover: Query<(&InheritedVisibility, &ComputedNode), With<crate::loading_screen::LoadingRoot>>,
+    fade: Option<Res<crate::screen_fade::ScreenFade>>,
+    quads: Option<Res<crate::ui_pass::UiQuads>>,
     #[cfg(not(target_os = "macos"))] cursor: Query<
         (&Node, &UiGlobalTransform, &InheritedVisibility),
         With<crate::cursor::SoftwareCursor>,
@@ -203,17 +206,38 @@ fn overlay_frame(
             last.insert(key, line);
         }
     };
-    if let (Some(screen), Ok((flag, node))) = (screen.as_deref(), cover.single()) {
-        let size = node.size();
+    // The quads a layer left in the append lane for this frame's draw.
+    let layer = |l: crate::screen_layer::ScreenLayer| {
+        quads
+            .iter()
+            .flat_map(|q| q.overlays.iter())
+            .filter(move |q| q.layer == l)
+    };
+    if let Some(screen) = screen.as_deref() {
+        let cover: Vec<_> = layer(crate::screen_layer::ScreenLayer::LoadingScreen).collect();
+        let size = cover
+            .iter()
+            .map(|q| q.rect)
+            .reduce(|a, b| a.union(b))
+            .map_or(Vec2::ZERO, |r| r.size());
         log(
             0,
             format!(
-                "cover f={{f}} up={} drawn={} size=({:.0},{:.0})",
+                "cover f={{f}} up={} quads={} size=({:.0},{:.0})",
                 screen.covering(),
-                flag.get(),
+                cover.len(),
                 size.x,
                 size.y
             ),
+        );
+    }
+    if let Some(fade) = fade.as_deref() {
+        let drawn = layer(crate::screen_layer::ScreenLayer::Fade)
+            .next()
+            .map_or(0.0, |q| q.color[3]);
+        log(
+            2,
+            format!("fade f={{f}} alpha={:.3} drawn={drawn:.3}", fade.alpha()),
         );
     }
     #[cfg(not(target_os = "macos"))]

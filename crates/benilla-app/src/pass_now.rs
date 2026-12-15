@@ -68,33 +68,6 @@ pub(crate) fn inherited(
     }
 }
 
-/// The visibility propagation's inputs and output for a subtree walk.
-pub(crate) type ShowNode = (
-    &'static Visibility,
-    &'static mut InheritedVisibility,
-    Option<&'static Children>,
-);
-
-/// Propagates `entity`'s subtree's flags from `parent` (its parent's flag, `None` for a root), as
-/// Bevy's visibility propagation does, writing only a flag that moved.
-pub(crate) fn inherit_subtree<F: QueryFilter>(
-    nodes: &mut Query<ShowNode, F>,
-    entity: Entity,
-    parent: Option<InheritedVisibility>,
-) {
-    let mut stack = vec![(entity, parent)];
-    while let Some((e, parent)) = stack.pop() {
-        let Ok((own, mut flag, children)) = nodes.get_mut(e) else {
-            continue;
-        };
-        let now = inherited(own, parent);
-        flag.set_if_neq(now);
-        if let Some(children) = children {
-            stack.extend(children.iter().map(|c| (c, Some(now))));
-        }
-    }
-}
-
 // --- The camera pass and the frusta. ---
 
 /// Bevy's camera pass for one camera whose target, viewport or projection moved: the viewport
@@ -447,40 +420,6 @@ pub(crate) fn refresh_view_in(world: &mut World, view: Entity) {
             state.apply(world);
         });
     }
-}
-
-/// [`settle`] for a UI subtree the render spawned or rebuilt: its flags, then its UI root's layout
-/// with the subtree's nodes and its parent's child list taken in.
-pub(crate) fn settle_ui(mut entity: EntityWorldMut) {
-    let e = entity.id();
-    entity.world_scope(|world| {
-        settle_in(world, e);
-        let parent = |w: &World, n: Entity| {
-            w.get::<ChildOf>(n)
-                .map(ChildOf::parent)
-                .filter(|p| w.get::<Node>(*p).is_some())
-        };
-        let mut root = e;
-        while let Some(p) = parent(world, root) {
-            root = p;
-        }
-        let mut subtree = Vec::new();
-        let mut stack = vec![e];
-        while let Some(n) = stack.pop() {
-            if world.get::<Node>(n).is_none() {
-                continue;
-            }
-            subtree.push(n);
-            if let Some(children) = world.get::<Children>(n) {
-                stack.extend(children.iter());
-            }
-        }
-        let relinked: Vec<Entity> = subtree.iter().copied().chain(parent(world, e)).collect();
-        with_held::<UiNow, _>(world, |state, world| {
-            state.get_mut(world).lay_out(root, &subtree, &relinked);
-            state.apply(world);
-        });
-    });
 }
 
 /// Bevy's bounds pass for one entity: a mesh with no bound takes its mesh's.
