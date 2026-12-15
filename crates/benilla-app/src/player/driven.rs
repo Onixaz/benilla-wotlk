@@ -202,6 +202,25 @@ impl Unit for PlayerUnit<'_> {
         b.apply_pending().0 != 0
     }
 
+    /// `0x6f0b74`: with no flag keeping the body moving, the update takes it off the movers list
+    /// (`0x6eaf50` with 1), which stops a live path on it (`0x6eae70`): dropped, a fall tried and
+    /// its done owed, as when it runs out. A path on a block that never moves (our create's, with
+    /// `SPLINE_ENABLED` alone) ends here, else it would hold the input for good (`0x5fa060`).
+    /// A hoverer stays listed until it stands at its height, which this side cannot measure: it
+    /// keeps its path.
+    fn run_commands(&mut self, b: &mut MoveBlock, _: u32) -> bool {
+        if b.flags & (mf::KEEPS_LISTED | mf::HOVER) != 0 {
+            return true;
+        }
+        if let Some(p) = self.path.as_mut().filter(|p| p.live()) {
+            let id = p.id;
+            p.stop(b);
+            *self.path = None;
+            self.asked.spline_done = Some((id, drop_path(b)));
+        }
+        false
+    }
+
     fn traces_frames(&self) -> bool {
         super::move_trace::frames_on()
     }

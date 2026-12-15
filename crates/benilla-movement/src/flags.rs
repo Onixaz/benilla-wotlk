@@ -19,6 +19,9 @@ pub const RIGHT: u32 = 0x20;
 pub const PITCH_UP: u32 = 0x40;
 /// `MOVEMENTFLAG_PITCH_DOWN`.
 pub const PITCH_DOWN: u32 = 0x80;
+/// The flags that keep a unit on the movers list (`0x6eaf50`, `0x6ef860`): the moves, turns and
+/// pitches, a fall, an ascent or descent.
+pub const KEEPS_LISTED: u32 = 0x00c0_10ff;
 /// `MOVEMENTFLAG_WALKING`: walk mode.
 pub const WALKING: u32 = 0x100;
 /// `MOVEMENTFLAG_ONTRANSPORT`.
