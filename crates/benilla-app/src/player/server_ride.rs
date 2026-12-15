@@ -690,6 +690,51 @@ mod tests {
         );
     }
 
+    /// Our create's path on a block that never moves, as AzerothCore sends a vehicle exit the
+    /// character never finished (logged back in after closing the client in a seat):
+    /// `SPLINE_ENABLED` alone and a 1 ms exit at 0 ms. The update takes the still body off the
+    /// movers list, which stops the path and acks it (`0x6f0b74` -> `0x6eaf50` -> `0x6eae70`),
+    /// so the input takes the body back; nothing plots it, so it would otherwise hold for good.
+    #[test]
+    fn a_created_path_on_a_still_block_is_stopped_and_acked() {
+        let (net, rx) = net();
+        let mut p = standing(MVec3::new(5.0, 5.0, 0.0));
+        let at = [5.0, 5.0, 0.0];
+        let exit = benilla_protocol::CreateSpline {
+            path: vec![at, at],
+            id: 969_546_607,
+            time_passed_ms: 0,
+            duration_ms: 1,
+            flying: false,
+            cyclic: false,
+            enter_cycle: false,
+            duration_mods: [1.0, 1.0],
+            phantoms: [at, at],
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            final_facing: benilla_protocol::MonsterMoveFacing::Angle(2.1),
+            catmull_rom: false,
+            flags: 0x0102_0000,
+            effect_start_ms: 0,
+        };
+        p.held_rides.push((1000, HeldRide::Create(exit)));
+        let mut world = floor;
+        take_held(&mut p, &[], &mut world, &|_| None, &net);
+        assert!(p.driven.path.as_ref().is_some_and(Path::live));
+        assert_eq!(
+            p.driven.block.flags & benilla_movement::flags::KEEPS_LISTED,
+            0
+        );
+        ride_frame(&mut p, 1100, false, &[], &mut world, &|_| None, &net);
+        assert_eq!(done_of(&rx).map(|d| d.0), Some(969_546_607));
+        assert!(!p.server_riding, "the input has the body again");
+        assert!(p.driven.path.is_none() && p.driven.block.spline.is_none());
+        ride_frame(&mut p, 1200, false, &[], &mut world, &|_| None, &net);
+        assert!(done_of(&rx).is_none(), "acked once");
+    }
+
     /// A new path in flight replaces the old with no ack for it (`0x6eb680` -> `0x6eaf50`).
     #[test]
     fn a_new_path_replaces_the_old_without_an_ack() {

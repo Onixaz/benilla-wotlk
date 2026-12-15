@@ -390,11 +390,11 @@ pub(super) fn build_parts(
             // Not the render sphere (`0xCC`), which sizes the corpse decal.
             ground_radius_local = model.bounds.map_or(0.0, |b| b.ring_footprint);
             // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
-            // the vertex-box Z extent, a box that spans every animation.
+            // the collision box's Z extent (`0x60505d`-`0x60509b` read the header's +0xbc box).
             pivot_height_local = model.bounds.map_or(0.0, |b| {
-                b.pivot_z
-                    .map(|z| z + 0.0972)
-                    .unwrap_or_else(|| 0.9 * (b.bbox_max[2] - b.bbox_min[2]).max(0.0))
+                b.pivot_z.map(|z| z + 0.0972).unwrap_or_else(|| {
+                    0.9 * (b.collision_box_max[2] - b.collision_box_min[2]).max(0.0)
+                })
             });
             swim_pivot_drop_local = model.bounds.map_or(0.0, |b| b.swim_pivot_drop);
             bbox_z_local = model
