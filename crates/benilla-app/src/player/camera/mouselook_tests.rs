@@ -61,6 +61,7 @@ fn world(over_ui: bool) -> World {
     world.init_resource::<crate::ui_script::PlayerUiClickConsumed>();
     world.init_resource::<LookConfig>();
     world.init_resource::<WorldClickTests>();
+    world.init_resource::<crate::bindings::BindingsState>();
     world.init_resource::<Time>();
     world.init_resource::<Messages<WorldClick>>();
     world.init_resource::<Messages<WorldDropClick>>();
@@ -134,12 +135,32 @@ fn cursor(world: &mut World) -> CursorOptions {
         .clone()
 }
 
+/// The binding the button runs in the input pass, when the world owns the press: its verb's half.
+fn binding(world: &mut World, b: MouseButton, down: bool) {
+    let owned = !world.resource::<crate::ui_script::PointerOverUi>().0
+        || world.resource::<CameraControl>().look.is_some();
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let held = match b {
+        MouseButton::Right => HeldInput::TurnOrAction,
+        _ => HeldInput::CameraOrSelectOrMove,
+    };
+    if down && owned {
+        crate::player::mover_sync::start(world, held);
+    } else if !down {
+        world
+            .resource_mut::<crate::bindings::BindingsState>()
+            .apply_script_input(BindingInput::Stop(held, false));
+    }
+}
+
 fn press(world: &mut World, b: MouseButton) {
     world.resource_mut::<ButtonInput<MouseButton>>().press(b);
+    binding(world, b, true);
 }
 
 fn release(world: &mut World, b: MouseButton) {
     world.resource_mut::<ButtonInput<MouseButton>>().release(b);
+    binding(world, b, false);
 }
 
 /// The UI claims the next left press for a cursor-payload drop, or not.
@@ -563,4 +584,29 @@ fn a_charmed_players_left_click_settles_on_the_sky() {
         assert_eq!(press.hovered.target, expect, "{charm}");
         assert!(press.occlusion.distance.is_infinite(), "{charm}");
     }
+}
+
+/// A right press whose binding runs in the same input pass as a mouselook call arms no click,
+/// either way round: a `MouselookStop` after the press disarms it inside its call (`0x5fc890`),
+/// and a `MouselookStart` ahead of it holds the word's turn bit, so the press's
+/// `TurnOrActionStart` arms nothing (`0x5fc625`); the short release clicks nothing.
+#[test]
+fn a_press_beside_a_mouselook_call_in_one_pass_arms_no_click() {
+    let mut w = world(false);
+    press(&mut w, MouseButton::Right);
+    lua(&mut w, "MouselookStop()");
+    frame(&mut w, 0.0);
+    release(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    let stopped = w.resource::<Messages<WorldRightClick>>().len();
+
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    press(&mut w, MouseButton::Right);
+    let armed = w.resource::<WorldClickTests>().right.is_some();
+    frame(&mut w, 0.0);
+    release(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    let started = w.resource::<Messages<WorldRightClick>>().len();
+    assert_eq!((stopped, armed, started), (0, false, 0));
 }

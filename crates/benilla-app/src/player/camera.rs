@@ -1001,10 +1001,6 @@ fn latch_world_buttons(
     mut settle: ClickSettle,
     // The default action's charm test, on the pick the left legs read (`0x4f78ac`-`0x4f78b8`).
     press: Option<ResMut<crate::target::PressPick>>,
-    // The inspector takes the left press; a left press the UI claimed for a cursor-payload world
-    // drop settles as the drop.
-    inspect: Option<Res<crate::ui_script::InspectMode>>,
-    click_consumed: Option<Res<crate::ui_script::PlayerUiClickConsumed>>,
     me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
 ) -> Option<bool> {
     let Ok(camera) = cameras.single() else {
@@ -1037,13 +1033,6 @@ fn latch_world_buttons(
         settle.time.elapsed_secs(),
         &mut settle.clicks,
     );
-    arm_click_tests(
-        &rig,
-        &mut settle.tests,
-        inspect.is_some_and(|i| i.enabled),
-        click_consumed.is_some_and(|c| c.0),
-        settle.time.elapsed_secs(),
-    );
     // A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
     // `0x5278c0`): every left leg reads the press pick, so it becomes the sky.
     if settled == Some(LookButton::Left) && me.iter().any(|s| s.0.unit_charmed_by().is_some()) {
@@ -1054,29 +1043,45 @@ fn latch_world_buttons(
     Some(rig.world_mouse.turn())
 }
 
-/// A world press arms its click test at its binding, with no look session running: the right
-/// button's action unless the left is held (`0x5fc625`, `0x5fc632`), else the left button's select
-/// (`0x5fc6e2`), a cursor-payload drop's too.
-pub(super) fn arm_click_tests(
-    rig: &CameraControl,
-    tests: &mut WorldClickTests,
-    inspect_enabled: bool,
-    click_consumed: bool,
-    now: f32,
-) {
-    let wm = &rig.world_mouse;
-    if rig.look.is_some() {
+/// `TurnOrActionStart` (`right`) or `CameraOrSelectOrMoveStart` inside its call, ahead of its bit's
+/// set: with neither mouse bit of the word held (`0x5fc625`, `0x5fc6d5`), the one pending click is
+/// armed, the action (`0x5fc632`) or the select (`0x5fc6e2`), a cursor-payload drop's too; the
+/// inspector takes the left press.
+pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
+    let word = world
+        .get_resource::<crate::bindings::BindingsState>()
+        .map_or(0, crate::bindings::BindingsState::control_word);
+    let scripted = world
+        .get_resource::<CameraControl>()
+        .is_some_and(|r| r.world_mouse.scripted);
+    if word & 0x3 != 0 || scripted {
         return;
     }
-    if wm.down(LookButton::Right) {
-        tests.right = (!wm.held(LookButton::Left)).then(|| PressGesture::new(now));
-    } else if !wm.turn() && wm.down(LookButton::Left) && !inspect_enabled {
-        tests.right = None;
-        tests.left = Some(PressGesture {
-            drop: click_consumed,
-            ..PressGesture::new(now)
-        });
+    let inspecting = world
+        .get_resource::<crate::ui_script::InspectMode>()
+        .is_some_and(|i| i.enabled);
+    if !right && inspecting {
+        return;
     }
+    let drop = world
+        .get_resource::<crate::ui_script::PlayerUiClickConsumed>()
+        .is_some_and(|c| c.0);
+    let now = world.get_resource::<Time>().map_or(0.0, Time::elapsed_secs);
+    let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() else {
+        return;
+    };
+    let press = PressGesture::new(now);
+    *tests = if right {
+        WorldClickTests {
+            left: None,
+            right: Some(press),
+        }
+    } else {
+        WorldClickTests {
+            left: Some(PressGesture { drop, ..press }),
+            right: None,
+        }
+    };
 }
 
 /// `MouselookStart` (`on`) or `MouselookStop` inside its call (`0x5fcc10`, `0x5fc890`): the pending
@@ -1147,7 +1152,7 @@ pub(crate) struct CameraPivot {
 
 /// The mouse-look session: start, stop and hand-off between the buttons, cursor grab and restore,
 /// and the look rotation. Orbit and select are independent: each primary press engages its
-/// session at once, its click test armed in the input pass ([`arm_click_tests`]). A session lasts while its
+/// session at once, its click test armed by its binding's call ([`arm_click_in_call`]). A session lasts while its
 /// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session.
 pub(super) fn run_look_session(
     mouse_motion: &AccumulatedMouseMotion,

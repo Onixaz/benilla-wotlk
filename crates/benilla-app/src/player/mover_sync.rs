@@ -395,6 +395,12 @@ fn both_held(world: &World) -> bool {
 /// nothing.
 pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
     use benilla_ui::script::HeldInput;
+    if matches!(
+        input,
+        HeldInput::TurnOrAction | HeldInput::CameraOrSelectOrMove
+    ) {
+        super::camera::arm_click_in_call(world, input == HeldInput::TurnOrAction);
+    }
     let was_both = both_held(world);
     let Some(mut binds) = world.get_resource_mut::<BindingsState>() else {
         return;
