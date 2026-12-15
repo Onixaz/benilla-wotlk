@@ -27,10 +27,10 @@ fn control_body(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     // Tupled parameters keep this system under Bevy's limit of 16.
-    pointer: (
+    mut pointer: (
         Res<AccumulatedMouseMotion>,
         Res<camera::LookConfig>,
-        Res<camera_zoom::ZoomLimit>,
+        ResMut<camera_zoom::ZoomLimit>,
         Res<camera::FollowConfig>,
         Res<camera_dynamics::CameraOptions>,
         // Only `nearclip` is read here, for the self-avatar fade.
@@ -42,6 +42,8 @@ fn control_body(
         Option<Res<crate::vehicle::VehicleTables>>,
         // The pitch keys, `PitchUpStart` and `PitchDownStart`'s `0x400` and `0x800`.
         Option<Res<crate::vehicle::VehicleAim>>,
+        // The barber close's view restore (`0x52ea2f`).
+        ResMut<crate::player::camera_view::CameraViews>,
     ),
     mut net: (
         Res<NetCommands>,
@@ -562,6 +564,13 @@ fn control_body(
         // mover reads its `+0x40` word after the input phase.
         walk::update(&mut player, &body, binds);
         // The stand state and the sheath toggle, which interlock; returns the committed stand.
+        let mut barber_view = crate::ui_barber::BarberViewRefs {
+            views: Some(&mut pointer.10),
+            rig: Some(&mut rig),
+            cam: Some(&mut cam),
+            zoom: Some(&mut pointer.2),
+            capture: false,
+        };
         let stand_now = posture::update(
             &mut player,
             &body,
@@ -571,6 +580,7 @@ fn control_body(
             &mut net.9,
             &mut net.13,
             &mut speed_ui.13,
+            &mut barber_view,
             moving,
             turned,
         );

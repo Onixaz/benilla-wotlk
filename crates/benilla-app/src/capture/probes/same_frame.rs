@@ -20,8 +20,8 @@
 //!   extent: a raise draws on its own frame when both flip on one `f`.
 //! - `SAME_FRAME fade f=<frame> alpha=<a> drawn=<a>`: on a change, the fading screen's alpha
 //!   against the alpha its layer's quad draws this frame.
-//! - `SAME_FRAME cursor f=<frame> node=(left,top) drawn=(x,y) shown=<bool>`: on a change, the
-//!   software cursor's node against its laid-out centre.
+//! - `SAME_FRAME cursor f=<frame> drawn=(x,y) size=(w,h) shown=<bool>`: on a change, the software
+//!   cursor's quad in its layer, at the pointer the draw read.
 //! - `SAME_FRAME booth f=<frame> e=<entity> local=(x,y,z) global=(x,y,z) gap=<yd>`: on a change, a
 //!   booth camera's pose against its propagated one, which its frustum and the draw read.
 //! - `SAME_FRAME frame f=<frame> e=<entity> slot=<slot> scene=<bool> active=<bool> window=(w,h)
@@ -194,10 +194,6 @@ fn overlay_frame(
     screen: Option<Res<crate::loading_screen::LoadingScreen>>,
     fade: Option<Res<crate::screen_fade::ScreenFade>>,
     quads: Option<Res<crate::ui_pass::UiQuads>>,
-    #[cfg(not(target_os = "macos"))] cursor: Query<
-        (&Node, &UiGlobalTransform, &InheritedVisibility),
-        With<crate::cursor::SoftwareCursor>,
-    >,
     booths: Query<(Entity, &Transform, &GlobalTransform), With<crate::portrait::BoothCam>>,
     mut last: Local<std::collections::HashMap<u64, String>>,
 ) {
@@ -245,22 +241,20 @@ fn overlay_frame(
         );
     }
     #[cfg(not(target_os = "macos"))]
-    if let Ok((node, at, flag)) = cursor.single() {
-        let px = |v: Val| match v {
-            Val::Px(p) => p,
-            _ => f32::NAN,
-        };
-        let c = at.translation;
+    {
+        let quad = layer(crate::screen_layer::ScreenLayer::Cursor).next();
         log(
             1,
-            format!(
-                "cursor f={{f}} node=({:.1},{:.1}) drawn=({:.1},{:.1}) shown={}",
-                px(node.left),
-                px(node.top),
-                c.x,
-                c.y,
-                flag.get()
-            ),
+            match quad {
+                Some(q) => format!(
+                    "cursor f={{f}} drawn=({:.1},{:.1}) size=({:.1},{:.1}) shown=true",
+                    q.rect.min.x,
+                    q.rect.min.y,
+                    q.rect.width(),
+                    q.rect.height()
+                ),
+                None => "cursor f={{f}} drawn=(0.0,0.0) size=(0.0,0.0) shown=false".to_string(),
+            },
         );
     }
     for (e, local, global) in &booths {

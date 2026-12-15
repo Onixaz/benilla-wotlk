@@ -74,25 +74,27 @@ pub(crate) enum PaintStep {
 
 /// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each standing
 /// in for work 12340 runs in a call, each step with the open issue that moves it there: the
-/// movement idle's, the world frame's, then the frames above it, then the present's.
+/// movement idle's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
     /// The loot's close on a move start, seen by the controller in the movement idle (`0x6f1490`
     /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
     /// takes' pickup sounds (`0x58907f` in `0x588f90`).
     Idle,
-    /// The world frame's cursor, on its hit test's verdict (`0x4fa314` in the world frame's update
-    /// `0x4fa040`), the lowest slot of the walk these drains stand in for (#1817).
-    WorldFrame,
+    /// The cursor's park on the arrow under the loading cover and with no VM (the glue screens),
+    /// where 12340 writes the mode only inside calls: the glue's arrow from the cursor init
+    /// (`0x6163c3`, art `0x616499`) (#1929). Every other cursor write and payload change rebuilds
+    /// the device cursor inside its call (`0x616818`, `0x616937`, `0x616506`, `0x6167f3` ->
+    /// `0x6162c0`).
+    Cursor,
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
     /// #1707).
     Cvars,
     /// The world map's feed and the dev jump off its click, a `UIParent` panel whose verbs 12340
     /// reads live (#1808).
     Map,
-    /// The barber's close effects, owed by the close's call (`0x52e9f0`) that runs them in 12340
-    /// (the view's leave #1817, the stand request #1712); only the camera's seat after the
-    /// walk reads them.
+    /// The barber close's owed stand request, which 12340 runs inside the close (`0x52e9f0` ->
+    /// `0x52ea5f`, #1712); the posture queue reads it.
     Barber,
     /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`, #1674).
     Present,
@@ -593,6 +595,11 @@ impl Plugin for GameLoopPlugin {
         );
         map_sets(app);
         map_post_sets(app);
+        // The asset events publish what the scene's keys and effects changed, after its step.
+        app.configure_sets(
+            PostUpdate,
+            PostPaint::Scene.before(bevy::asset::AssetEventSystems),
+        );
         app.edit_schedule(Update, |schedule| {
             schedule.add_build_pass(EngineAfterLoop);
         });
@@ -949,7 +956,7 @@ fn map_sets(app: &mut App) {
             (
                 (
                     LayerDrain::Idle,
-                    LayerDrain::WorldFrame,
+                    LayerDrain::Cursor,
                     LayerDrain::Cvars,
                     LayerDrain::Map,
                     LayerDrain::Barber,

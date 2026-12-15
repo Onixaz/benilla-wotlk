@@ -680,7 +680,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             });
             // The grab's item pickup sound (`0x520d9b`) and `CURSOR_UPDATE` signal; mode 5 skips
             // the mode-7 `ACTIONBAR_SHOWGRID` branch.
+            let icon = payload.icon();
             model.cursor = Some(payload);
+            // The grab's device cursor rebuild, inside the call (`0x616720` -> `0x6164b0` at `0x6167cf` -> `0x6162c0` at `0x616506`).
+            super::write_live(|l| l.cursor_payload_changed(icon));
             model.play(crate::script::SoundRequest::ItemPickup(item.item_id));
             crate::script::cursor::raise_cursor_update(&mut model);
             Ok(())

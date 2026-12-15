@@ -24,7 +24,6 @@ use bevy::render::render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases}
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages, MapMode};
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::{Render, RenderApp, RenderSystems};
-use bevy::ui_render::TransparentUi;
 use wgpu::{QuerySet, QuerySetDescriptor, QueryType};
 
 /// Whether the meter is armed, read once.
@@ -81,7 +80,6 @@ fn count_draws(
     mask: Option<Res<ViewBinnedRenderPhases<AlphaMask3d>>>,
     transparent: Option<Res<ViewSortedRenderPhases<Transparent3d>>>,
     shadow: Option<Res<ViewBinnedRenderPhases<Shadow>>>,
-    ui: Option<Res<ViewSortedRenderPhases<TransparentUi>>>,
     two_d: Option<Res<ViewSortedRenderPhases<Transparent2d>>>,
     opaque_2d: Option<Res<ViewBinnedRenderPhases<Opaque2d>>>,
 ) {
@@ -133,10 +131,8 @@ fn count_draws(
     c.draws_transparent
         .store(sorted(transparent), Ordering::Relaxed);
     c.draws_shadow.store(binned(shadow), Ordering::Relaxed);
-    c.draws_ui.store(
-        sorted(ui) + sorted(two_d) + binned(opaque_2d),
-        Ordering::Relaxed,
-    );
+    c.draws_ui
+        .store(sorted(two_d) + binned(opaque_2d), Ordering::Relaxed);
 }
 
 const RING: usize = 4;

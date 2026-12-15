@@ -265,7 +265,8 @@ fn a_cursor_verbs_write_reaches_the_displayed_cursor() {
 
 /// `SetCursor` from an `OnUpdate`, the pointer over no frame: the cursor each frame ends on. The
 /// world frame's update writes ahead of the frames above it in the walk (`0x4fa31e`, stratum
-/// WORLD first, `0x4953a0`), so the handler's write stands (`0x616800`) until the next walk.
+/// WORLD first, `0x4953a0`), so the handler's write is the mode each frame ends on (`0x616800`,
+/// which rebuilds the device cursor in its call, `0x616818` -> `0x6162c0`).
 #[test]
 fn an_on_update_cursor_write_stands_at_the_frames_end() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {

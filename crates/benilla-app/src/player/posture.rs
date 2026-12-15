@@ -19,6 +19,7 @@ pub(super) fn update(
     asks: &mut MessageReader<StandStateRequest>,
     server: &mut MessageReader<super::ServerStandState>,
     barber: &mut crate::ui_barber::BarberStand,
+    view: &mut dyn crate::ui_barber::BarberRestore,
     moving: bool,
     turned: bool,
 ) -> u8 {
@@ -89,6 +90,7 @@ pub(super) fn update(
             net,
             sheath,
             barber,
+            view,
         );
     }
     let stand_now = player.stand_pending.unwrap_or(stand_byte);
@@ -146,6 +148,7 @@ fn commit(
     net: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
     barber: &mut crate::ui_barber::BarberStand,
+    view: &mut dyn crate::ui_barber::BarberRestore,
 ) {
     if s == stand_state {
         return;
@@ -159,6 +162,7 @@ fn commit(
         net,
         sheath,
         barber,
+        view,
     );
 }
 
@@ -175,6 +179,7 @@ fn send_and_apply(
     net: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
     barber: &mut crate::ui_barber::BarberStand,
+    view: &mut dyn crate::ui_barber::BarberRestore,
 ) {
     move_trace::posture("commit", s, stand_state, player.move_flags());
     // The reference sends, then calls the local apply.
@@ -182,11 +187,8 @@ fn send_and_apply(
         state: u32::from(s),
     });
     let changed = apply_locally(player, s, stand_state, body, sheath);
-    if changed
-        && barber.stand_state_set(s)
-        && s != 0
-        && !state::stand_state_refused(reads_dead, player.move_flags(), 0)
-    {
+    let closed = changed && barber.stand_state_set(s, view, player.facing());
+    if closed && s != 0 && !state::stand_state_refused(reads_dead, player.move_flags(), 0) {
         move_trace::posture("commit", 0, s, player.move_flags());
         let _ = net.0.send(ClientCommand::StandStateChange { state: 0 });
         apply_locally(player, 0, s, body, sheath);
@@ -217,6 +219,7 @@ fn change_stand_state_now(
     net: Option<Res<NetCommands>>,
     mut sheath: MessageWriter<crate::creature_anim::SheathRequest>,
     mut barber: crate::ui_barber::BarberStand,
+    mut view: crate::ui_barber::BarberViewRestore,
 ) {
     let (Some(mut player), Some(net)) = (player, net) else {
         return;
@@ -257,6 +260,7 @@ fn change_stand_state_now(
         &net,
         &mut sheath,
         &mut barber,
+        &mut view,
     );
 }
 
@@ -296,10 +300,14 @@ pub(super) fn server_stand_state(
     echoed: u8,
     barber: &mut crate::ui_barber::BarberStand,
     asks: &mut MessageWriter<StandStateRequest>,
+    view: &mut dyn crate::ui_barber::BarberRestore,
 ) {
     let stand_now = player.committed_stand_state(echoed);
     move_trace::posture("server", s, stand_now, player.move_flags());
-    if predict(&mut player.stand_pending, s, stand_now) && barber.stand_state_set(s) && s != 0 {
+    if predict(&mut player.stand_pending, s, stand_now)
+        && barber.stand_state_set(s, view, player.facing())
+        && s != 0
+    {
         asks.write(StandStateRequest { state: 0 });
     }
 }

@@ -47,8 +47,6 @@ pub(crate) struct BarberShop {
     /// The rows of our race and sex in file order and the grid the dials walk, set by the open.
     styles: Vec<BarberStyle>,
     grid: Option<GlueCustomizeGrid>,
-    /// A close inside a call or the stand-state setter owes the view and the zoom floor, which [`close_effects`] runs.
-    owed_view: bool,
     /// A close from `CancelBarberShop()` owes the stand-up too; the setter stands up itself.
     owed_stand: bool,
 }
@@ -58,6 +56,95 @@ impl BarberShop {
     fn close(&mut self) -> bool {
         std::mem::take(&mut self.open)
     }
+}
+
+/// A barber close's view restore and zoom floor (`0x52e9f0` -> `0x52ea2f`), run inside the
+/// close's call: the view the chair left back on the rig, or nothing without a camera to hand.
+pub(crate) trait BarberRestore {
+    /// Restores the view the chair left to `face_yaw` and drops the chair's zoom floor; capture
+    /// parks the camera itself and only the zoom floor clears.
+    fn restore(&mut self, face_yaw: f32);
+}
+
+/// [`BarberRestore`] over the camera pieces a caller already holds, for a system whose other
+/// parameters borrow the same resources.
+pub(crate) struct BarberViewRefs<'a> {
+    pub(crate) views: Option<&'a mut crate::player::camera_view::CameraViews>,
+    pub(crate) rig: Option<&'a mut crate::player::camera::CameraControl>,
+    pub(crate) cam: Option<&'a mut crate::player::camera::FlyCam>,
+    pub(crate) zoom: Option<&'a mut ZoomLimit>,
+    pub(crate) capture: bool,
+}
+
+impl BarberRestore for BarberViewRefs<'_> {
+    fn restore(&mut self, face_yaw: f32) {
+        if let Some(zoom) = self.zoom.as_deref_mut() {
+            zoom.barber_floor = None;
+        }
+        if self.capture {
+            return;
+        }
+        let (Some(views), Some(rig), Some(cam)) = (
+            self.views.as_deref_mut(),
+            self.rig.as_deref_mut(),
+            self.cam.as_deref_mut(),
+        ) else {
+            return;
+        };
+        if let Some(view) = views.barber_left.take() {
+            crate::player::camera_view::seat_view(views, rig, cam, face_yaw, view);
+        }
+    }
+}
+
+/// [`BarberRestore`] as a system parameter, for the close and the stand-state setter.
+#[derive(SystemParam)]
+pub(crate) struct BarberViewRestore<'w, 's> {
+    views: Option<ResMut<'w, crate::player::camera_view::CameraViews>>,
+    rig: Option<ResMut<'w, crate::player::camera::CameraControl>>,
+    cam: Query<
+        'w,
+        's,
+        &'static mut crate::player::camera::FlyCam,
+        With<benilla_world::view::WorldCamera>,
+    >,
+    zoom: Option<ResMut<'w, ZoomLimit>>,
+    capture: Option<Res<'w, crate::run_mode::CaptureMode>>,
+}
+
+impl BarberRestore for BarberViewRestore<'_, '_> {
+    fn restore(&mut self, face_yaw: f32) {
+        if let Some(zoom) = self.zoom.as_mut() {
+            zoom.barber_floor = None;
+        }
+        if self.capture.is_some() {
+            return;
+        }
+        let Some(views) = self.views.as_deref_mut() else {
+            return;
+        };
+        let Some(rig) = self.rig.as_deref_mut() else {
+            return;
+        };
+        let Ok(mut cam) = self.cam.single_mut() else {
+            return;
+        };
+        if let Some(view) = views.barber_left.take() {
+            crate::player::camera_view::seat_view(views, rig, &mut cam, face_yaw, view);
+        }
+    }
+}
+
+/// [`BarberRestore::restore`] over the `World`, for a close that holds the `World`.
+fn restore_barber_view(world: &mut World) {
+    let face_yaw = world
+        .get_resource::<crate::player::Player>()
+        .map_or(0.0, |p| p.facing());
+    let _ = world.run_system_cached_with(restore_barber_view_now, face_yaw);
+}
+
+fn restore_barber_view_now(In(face_yaw): In<f32>, mut view: BarberViewRestore) {
+    view.restore(face_yaw);
 }
 
 /// The stand-state setter's barber leg (`0x6e2b30`), which the client's own change (`0x6dcb40`)
@@ -71,40 +158,39 @@ pub(crate) struct BarberStand<'w> {
 }
 
 impl BarberStand<'_> {
-    /// A new client stand state (`0x6e2ba3`): any but a chair's closes an open shop (`0x6e2bb6`) and fires `BARBER_SHOP_CLOSE`; the close's stand-up (`0x52ea5f`) is the caller's. True when it closed.
-    pub(crate) fn stand_state_set(&mut self, state: u8) -> bool {
+    /// A new client stand state (`0x6e2ba3`): any but a chair's closes an open shop (`0x6e2bb6`),
+    /// fires `BARBER_SHOP_CLOSE` and restores the view and zoom floor (`0x52e9f0` -> `0x52ea2f`)
+    /// in its turn; the close's stand-up (`0x52ea5f`) is the caller's. True when it closed.
+    pub(crate) fn stand_state_set(
+        &mut self,
+        state: u8,
+        view: &mut dyn BarberRestore,
+        face_yaw: f32,
+    ) -> bool {
         if CHAIR_STAND_STATES.contains(&state) {
             return false;
         }
-        let Some(shop) = self.shop.as_mut() else {
-            return false;
-        };
-        if !shop.close() {
-            return false;
+        {
+            let Some(shop) = self.shop.as_mut() else {
+                return false;
+            };
+            if !shop.close() {
+                return false;
+            }
         }
-        shop.owed_view = true;
         if let Some(ui) = self.ui.as_mut() {
             ui.fire("BARBER_SHOP_CLOSE", vec![]);
         }
         if let Some(b) = self.body.as_mut() {
             **b = BarberBody::default();
         }
+        view.restore(face_yaw);
         true
     }
 }
 
-/// The view the chair left and the zoom floor (`0x52ea2f`), owed by a close that had no camera at
-/// hand, and a cancel's stand-up (`0x52ea5f`), run before the camera seats the view.
-fn close_effects(
-    mut shop: ResMut<BarberShop>,
-    mut view: MessageWriter<BarberView>,
-    mut zoom: ResMut<ZoomLimit>,
-    mut stand: MessageWriter<StandStateRequest>,
-) {
-    if std::mem::take(&mut shop.owed_view) {
-        view.write(BarberView::Leave);
-        zoom.barber_floor = None;
-    }
+/// A cancel's stand-up (`0x52ea5f`), owed by the verb's close; #1712 runs it inside the call.
+fn close_effects(mut shop: ResMut<BarberShop>, mut stand: MessageWriter<StandStateRequest>) {
     if std::mem::take(&mut shop.owed_stand) {
         stand.write(StandStateRequest { state: 0 });
     }
@@ -131,6 +217,8 @@ pub(crate) struct BarberLive<'w, 's> {
     catalog: Option<Res<'w, crate::entities::CharCreate>>,
     commands: Option<Res<'w, NetCommands>>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    player: Option<Res<'w, crate::player::Player>>,
+    view: BarberViewRestore<'w, 's>,
 }
 
 impl BarberLive<'_, '_> {
@@ -177,19 +265,24 @@ impl BarberLive<'_, '_> {
         }
     }
 
-    /// `CancelBarberShop()`'s close (`0x52e9f0`): the flag and our body put back in the call, the camera's and the stand-up's effects owed to [`close_effects`].
+    /// `CancelBarberShop()`'s close (`0x52e9f0`): the flag and our body put back and the view and
+    /// zoom floor restored (`0x52ea2f`) in the call; the stand-up stays with [`close_effects`]
+    /// (#1712).
     pub(crate) fn close(&mut self) -> bool {
-        let Some(shop) = self.shop.as_mut() else {
-            return false;
-        };
-        if !shop.close() {
-            return false;
+        {
+            let Some(shop) = self.shop.as_mut() else {
+                return false;
+            };
+            if !shop.close() {
+                return false;
+            }
+            shop.owed_stand = true;
         }
-        shop.owed_view = true;
-        shop.owed_stand = true;
         if let Some(b) = self.body.as_mut() {
             **b = BarberBody::default();
         }
+        let face_yaw = self.player.as_deref().map_or(0.0, |p| p.facing());
+        self.view.restore(face_yaw);
         true
     }
 
@@ -226,10 +319,7 @@ fn close_in_turn(world: &mut World) -> bool {
     if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
         ui.fire("BARBER_SHOP_CLOSE", vec![]);
     }
-    world.write_message(BarberView::Leave);
-    if let Some(mut z) = world.get_resource_mut::<ZoomLimit>() {
-        z.barber_floor = None;
-    }
+    restore_barber_view(world);
     world.write_message(StandStateRequest { state: 0 });
     true
 }
@@ -384,7 +474,7 @@ impl Plugin for BarberUiPlugin {
     }
 }
 
-/// The close's owed effects, run before the camera seats the view.
+/// The cancel's owed stand-up (`0x52ea5f`), which 12340 runs inside the close (#1712).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BarberDrain;
 
@@ -401,8 +491,9 @@ mod tests {
         assert!(!s.close(), "a second close is silent");
     }
 
-    #[test]
-    fn a_chair_keeps_it_open_and_any_other_stand_state_closes_it() {
+    /// A world with an open shop, the camera rig on view 4 saved as the chair's left view, and
+    /// the chair's zoom floor set.
+    fn close_world() -> World {
         let mut world = World::new();
         world.insert_resource(BarberShop {
             open: true,
@@ -413,10 +504,62 @@ mod tests {
             preview: Some([1; 5]),
         });
         world.init_resource::<UiEvents>();
+        world.init_resource::<bevy::ecs::message::Messages<StandStateRequest>>();
+        world.insert_resource(crate::player::Player::default());
+        let mut views = crate::player::camera_view::CameraViews::default();
+        views.barber_left = Some(4);
+        world.insert_resource(views);
+        world.insert_resource(crate::player::camera::CameraControl::default());
+        let mut zoom = ZoomLimit::default();
+        zoom.barber_floor = Some(2.0);
+        world.insert_resource(zoom);
+        world.spawn((
+            crate::player::camera::FlyCam::test_default(),
+            benilla_world::view::WorldCamera,
+        ));
+        world
+    }
+
+    /// The camera is back on view 4 and the chair's zoom floor is gone, inside the call.
+    fn assert_view_restored(world: &mut World) {
+        assert_eq!(
+            world
+                .resource::<crate::player::camera_view::CameraViews>()
+                .live(),
+            4
+        );
+        assert!(
+            world
+                .resource::<crate::player::camera_view::CameraViews>()
+                .barber_left
+                .is_none(),
+            "the left view is consumed"
+        );
+        assert_eq!(
+            world
+                .resource::<crate::player::camera::CameraControl>()
+                .target_distance_for_test(),
+            13.88,
+            "view 4's distance"
+        );
+        let mut q = world.query_filtered::<&crate::player::camera::FlyCam, With<benilla_world::view::WorldCamera>>();
+        let cam = q.single(world).expect("the world camera");
+        assert!(cam.pitch_for_test() < 0.0, "view 4's pitch");
+        assert!(
+            world.resource::<ZoomLimit>().barber_floor.is_none(),
+            "the chair's zoom floor is dropped"
+        );
+    }
+
+    #[test]
+    fn a_chair_keeps_it_open_and_any_other_stand_state_closes_it() {
+        let mut world = close_world();
         let set = |world: &mut World, state: u8| {
             world
                 .run_system_cached_with(
-                    |In(state): In<u8>, mut b: BarberStand| b.stand_state_set(state),
+                    |In(state): In<u8>, mut b: BarberStand, mut view: BarberViewRestore| {
+                        b.stand_state_set(state, &mut view, 0.0)
+                    },
                     state,
                 )
                 .unwrap()
@@ -432,8 +575,33 @@ mod tests {
         );
         assert!(world.resource::<BarberBody>() == &BarberBody::default());
         let shop = world.resource::<BarberShop>();
-        assert!(!shop.open && shop.owed_view && !shop.owed_stand);
+        assert!(!shop.open && !shop.owed_stand);
+        assert_view_restored(&mut world);
         assert!(!set(&mut world, 0), "a closed shop closes once");
         assert_eq!(world.resource::<UiEvents>().names().len(), 1);
+    }
+
+    /// `CancelBarberShop()`'s close restores the view and zoom floor inside its call
+    /// (`0x52e9f0` -> `0x52ea2f`): no drain or frame tick runs between close and read.
+    #[test]
+    fn the_close_restores_the_view_and_zoom_in_its_call() {
+        let mut world = close_world();
+        let closed = world
+            .run_system_cached(|mut live: BarberLive| live.close())
+            .expect("the close runs");
+        assert!(closed, "the open shop closed");
+        assert!(!world.resource::<BarberShop>().open);
+        assert!(world.resource::<BarberShop>().owed_stand);
+        assert_view_restored(&mut world);
+    }
+
+    /// A watch or handler's close (`close_in_turn`) restores the view and zoom floor too, before it
+    /// returns.
+    #[test]
+    fn the_turn_close_restores_the_view_and_zoom_before_returning() {
+        let mut world = close_world();
+        assert!(close_in_turn(&mut world));
+        assert!(!world.resource::<BarberShop>().open);
+        assert_view_restored(&mut world);
     }
 }

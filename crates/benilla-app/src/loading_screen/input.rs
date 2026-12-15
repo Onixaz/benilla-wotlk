@@ -52,6 +52,18 @@ pub(crate) struct CoveredPointer {
     left: bool,
 }
 
+impl CoveredPointer {
+    /// The pointer's logical position while the cover has blanked the window's: the stash, unless
+    /// the pointer left the window.
+    pub(crate) fn position(&self, window: &Window) -> Option<Vec2> {
+        if !self.blanked || self.left {
+            return None;
+        }
+        let stashed = self.stashed?;
+        Some((stashed / f64::from(window.scale_factor())).as_vec2())
+    }
+}
+
 /// One frame's swallow of one button plane: a press arriving under the cover is erased, and a
 /// button held from before it is released once with a real edge, so a gesture in flight unwinds.
 /// Later covered frames find nothing pressed, so the edge comes once per cover.

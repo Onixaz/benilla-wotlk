@@ -137,14 +137,15 @@ fn a_moved_software_cursor_draws_in_its_frame() {
             w.set_cursor_position(Some(p));
         }
         rig.run(1);
-        let mut q = rig
-            .app
-            .world_mut()
-            .query_filtered::<&Node, With<crate::cursor::SoftwareCursor>>();
-        let node = q.single(rig.app.world()).expect("the in-frame cursor");
+        let quads = rig.app.world().resource::<crate::ui_pass::UiQuads>();
+        let q = quads
+            .overlays
+            .iter()
+            .find(|q| q.layer == crate::screen_layer::ScreenLayer::Cursor)
+            .expect("the in-frame cursor");
         assert_eq!(
-            (node.display, node.left),
-            (Display::Flex, Val::Px(p.x)),
+            (q.rect.min, q.rect.width()),
+            (p, 32.0),
             "the cursor shows at the pointer"
         );
     };

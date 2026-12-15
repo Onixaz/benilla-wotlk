@@ -1761,8 +1761,8 @@ pub(super) fn drive_create_test(
     commands.insert_resource(CreateTestShow);
 }
 
-/// [`drive_create_test`]'s scene marker above every UI key: the scene's clear drops every quad
-/// under it ([`crate::ui_pass::ModelSlot::GlueScene`]).
+/// [`drive_create_test`]'s scene marker over every 12340 layer and under the device cursor: the
+/// scene's clear drops every quad under it ([`crate::ui_pass::ModelSlot::GlueScene`]).
 pub(super) fn show_create_test(
     show: Option<Res<CreateTestShow>>,
     mut quads: ResMut<crate::ui_pass::UiQuads>,
@@ -1771,7 +1771,7 @@ pub(super) fn show_create_test(
         return;
     }
     quads.overlays.push(crate::ui_pass::UiQuad {
-        z_key: u64::MAX,
+        layer: crate::screen_layer::ScreenLayer::CreateTest,
         model: Some(crate::ui_pass::ModelSlot::GlueScene),
         ..default()
     });

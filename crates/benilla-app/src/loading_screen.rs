@@ -1041,17 +1041,18 @@ pub(crate) fn paint_loading_screen(
                 route_quads(area, route, screen.displayed, &data.elements, out);
             }
             _ => {
-                // The art (`0x4085a0`), or black: a null handle draws no quad; then the tip on it
-                // (`0x40867f`).
+                // The art (`0x4085a0`), or black: a null handle draws no quad. The tip draws only
+                // with the resolved art (`0x4085a3`-`0x4085b2`), laid out in window space and
+                // clipped to the art area (`0x40867f`); the bar draws either way.
                 if let Some(art) = &screen.art {
                     out.push(UiQuad {
                         rect: area,
                         texture: Some(art.clone()),
                         ..default()
                     });
-                }
-                if let Some(atlas) = atlas.as_deref() {
-                    out.extend_from_slice(tips.quads(atlas, area));
+                    if let Some(atlas) = atlas.as_deref() {
+                        out.extend_from_slice(tips.quads(atlas, window, area));
+                    }
                 }
                 if let Some(bar) = bar.as_deref() {
                     bar_quads(area, screen.displayed, bar, out);
@@ -1343,5 +1344,75 @@ mod tests {
         // The dismiss is the only thing that lets the next screen resolve its own.
         screen.dismiss();
         assert!(screen.art.is_none());
+    }
+
+    /// The tip draws only with the resolved backdrop (`0x4085a3`-`0x4085b2`); with no backdrop the
+    /// bar still draws.
+    #[test]
+    fn the_tip_draws_only_with_the_resolved_backdrop() {
+        use bevy::ecs::system::RunSystemOnce;
+        benilla_formats::wow_data_or_skip!();
+        let Some(atlas) = crate::ui_text::UiFontAtlas::for_test(1.0) else {
+            return;
+        };
+        let sheet = atlas.image();
+        let mut tips = crate::game_tip::GameTips::default();
+        tips.set_shown_for_test(Some("|cffffd100Tip:|r Talk to the innkeeper.\r\n"));
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<UiQuads>();
+        app.insert_resource(tips);
+        app.insert_resource(atlas);
+        app.insert_resource(LoadingBar {
+            border: Handle::default(),
+            fill: Handle::default(),
+        });
+        app.world_mut().spawn((
+            Window {
+                resolution: UVec2::new(1024, 768).into(),
+                ..default()
+            },
+            bevy::window::PrimaryWindow,
+        ));
+        let run = |app: &mut App, art: Option<Handle<Image>>| -> Vec<UiQuad> {
+            let mut screen = LoadingScreen::test_covering();
+            screen.art = art;
+            screen.displayed = 0.5;
+            app.world_mut().resource_mut::<UiQuads>().overlays.clear();
+            app.insert_resource(screen);
+            app.world_mut()
+                .run_system_once(paint_loading_screen)
+                .expect("the paint runs");
+            app.world().resource::<UiQuads>().overlays.clone()
+        };
+
+        let without = run(&mut app, None);
+        assert_eq!(
+            without.len(),
+            3,
+            "black cover, the bar's fill and its border"
+        );
+        assert!(
+            without.iter().all(|q| q.texture.as_ref() != Some(&sheet)),
+            "no tip without the backdrop"
+        );
+        assert!(
+            without.iter().any(|q| q.texture.is_some()),
+            "the bar's border still draws"
+        );
+
+        let with = run(&mut app, Some(Handle::default()));
+        assert!(
+            with.iter()
+                .filter(|q| q.texture.as_ref() == Some(&sheet))
+                .count()
+                > 2,
+            "the tip draws over the resolved backdrop"
+        );
+        let area = Rect::new(0.0, 0.0, 1024.0, 768.0);
+        assert!(with
+            .iter()
+            .filter(|q| q.texture.as_ref() == Some(&sheet))
+            .all(|q| q.layer == ScreenLayer::LoadingScreen && q.clip == Some(area)));
     }
 }
