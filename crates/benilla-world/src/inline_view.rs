@@ -17,6 +17,7 @@ use bevy::render::render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases}
 use bevy::render::render_resource::{RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 use bevy::render::renderer::RenderContext;
 use bevy::render::view::{ExtractedView, ViewDepthTexture};
+use std::sync::Arc;
 
 /// The render graph of an inline view's camera: its meshes' per-view preprocess alone, as its draw
 /// is its host pass's.
@@ -24,9 +25,9 @@ use bevy::render::view::{ExtractedView, ViewDepthTexture};
 pub struct InlineViewGraph;
 
 /// The 3D views a 2D view's main pass draws between its phase items, ascending by key. A
-/// render-world component on the host view.
+/// render-world component on the host view, shared by every host view this frame.
 #[derive(Component, Default, Clone)]
-pub struct InlineViews(pub Vec<InlineView>);
+pub struct InlineViews(pub Arc<Vec<InlineView>>);
 
 /// One 3D view drawn inside a 2D main pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +41,12 @@ pub struct InlineView {
 /// How many of `keys` (ascending) a break at `after_key` draws before it.
 pub fn items_before(keys: impl Iterator<Item = f32>, after_key: f32) -> usize {
     keys.take_while(|k| *k <= after_key).count()
+}
+
+/// Whether a segment from `next` to `end` opens a render pass: it has items to draw, or it is
+/// segment 0 with the ground to draw. An empty segment draws nothing and opens no pass.
+pub fn segment_opens_pass(next: usize, end: usize, segment: usize, ground: bool) -> bool {
+    end > next || (segment == 0 && ground)
 }
 
 /// Draw `view`'s opaque, alpha-mask and transparent phases into `color` at its viewport, over a
@@ -115,5 +122,15 @@ mod tests {
         assert_eq!(items_before(keys.iter().copied(), 0.0), 1);
         assert_eq!(items_before(keys.iter().copied(), 1.5), 2);
         assert_eq!(items_before(keys.iter().copied(), 3.0), 4);
+    }
+
+    /// A segment with items opens a pass; an empty one skips it, except segment 0 for the ground.
+    #[test]
+    fn an_empty_segment_skips_its_pass_except_the_ground() {
+        assert!(segment_opens_pass(0, 1, 0, false));
+        assert!(!segment_opens_pass(1, 1, 1, false));
+        assert!(segment_opens_pass(0, 0, 0, true), "the ground draws here");
+        assert!(!segment_opens_pass(0, 0, 1, true), "only segment 0");
+        assert!(segment_opens_pass(0, 1, 1, false));
     }
 }

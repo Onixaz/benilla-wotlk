@@ -447,9 +447,13 @@ fn queue_ui_pass(
             TextureFormat::bevy_default()
         };
         let pipeline_id = pipelines.specialize(&pipeline_cache, &pipeline, format);
-        // One item per segment, keyed by its index, so a model frame's view breaks the pass
-        // after the segment before it ([`prepare_inline_views`]); the range names the segment.
+        // One item per segment that has draws, keyed by its index, so a model frame's view breaks
+        // the pass after the segment before it ([`prepare_inline_views`]); the range names the
+        // segment. An empty segment queues nothing, so its pass is skipped unless it draws ground.
         for segment in 0..=frame.geom.slots.len() {
+            if !queues_segment(&frame.geom, segment) {
+                continue;
+            }
             phase.add(Transparent2d {
                 sort_key: FloatOrd(segment as f32),
                 entity: (view_entity, MainEntity::from(Entity::PLACEHOLDER)),
@@ -464,6 +468,11 @@ fn queue_ui_pass(
     }
 }
 
+/// Whether segment `k` queues a UI phase item: an empty segment draws nothing and opens no pass.
+pub(crate) fn queues_segment(geom: &UiDrawGeom, segment: usize) -> bool {
+    !geom.segment(segment).is_empty()
+}
+
 /// The UI camera's model frames: each slot's view, drawn in place after the segment before it
 /// (`0x960240` -> `0x95fc30`). A slot whose camera is not drawing this frame draws nothing.
 fn prepare_inline_views(
@@ -472,21 +481,23 @@ fn prepare_inline_views(
     slot_views: Query<(Entity, &crate::ui_pass::ModelSlotView), With<ExtractedView>>,
     ui_views: Query<Entity, (With<PlayerUiCamera>, With<ExtractedView>)>,
 ) {
-    let views: Vec<InlineView> = frame
-        .geom
-        .slots
-        .iter()
-        .enumerate()
-        .filter_map(|(k, s)| {
-            let view = slot_views
-                .iter()
-                .find_map(|(e, v)| (v.0 == s.slot).then_some(e))?;
-            Some(InlineView {
-                after_key: k as f32,
-                view,
+    let views: Arc<Vec<InlineView>> = Arc::new(
+        frame
+            .geom
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(k, s)| {
+                let view = slot_views
+                    .iter()
+                    .find_map(|(e, v)| (v.0 == s.slot).then_some(e))?;
+                Some(InlineView {
+                    after_key: k as f32,
+                    view,
+                })
             })
-        })
-        .collect();
+            .collect(),
+    );
     for e in &ui_views {
         commands.entity(e).insert(InlineViews(views.clone()));
     }
@@ -518,8 +529,10 @@ impl<P: PhaseItem> RenderCommand<P> for DrawUiPass {
         pass.set_bind_group(0, view_bg, &[view_offset.offset]);
         pass.set_vertex_buffer(0, vbuf.slice(..));
         pass.set_index_buffer(ibuf.slice(..), IndexFormat::Uint32);
+        let first = meta.resolved.partition_point(|d| d.run_idx < runs.start);
+        let last = meta.resolved.partition_point(|d| d.run_idx < runs.end);
         let mut last_bg: Option<usize> = None;
-        for draw in meta.resolved.iter().filter(|d| runs.contains(&d.run_idx)) {
+        for draw in &meta.resolved[first..last] {
             if last_bg != Some(draw.tex_bg_idx) {
                 pass.set_bind_group(1, &meta.tex_bgs[draw.tex_bg_idx], &[]);
                 last_bg = Some(draw.tex_bg_idx);

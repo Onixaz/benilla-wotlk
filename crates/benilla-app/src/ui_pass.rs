@@ -688,6 +688,15 @@ fn count_material_events(
     }
 }
 
+/// A slot's place counted in packed draws: `runs[..at]`'s non-empty runs, an empty run packing
+/// none.
+fn packed_before(runs: &[Run], at: usize) -> u32 {
+    runs[..at.min(runs.len())]
+        .iter()
+        .filter(|r| !r.indices.is_empty())
+        .count() as u32
+}
+
 /// The quad pass's production sort over both lanes: every quad by layer, then `z_key`, stable so
 /// equal keys keep producer order, the base lane before the append lane.
 pub(crate) fn sort_quads<'a>(
@@ -1069,18 +1078,10 @@ fn rebuild_ui_mesh(
     let total_verts: usize = runs.iter().map(|r| r.positions.len()).sum();
     let total_indices: usize = runs.iter().map(|r| r.indices.len()).sum();
     let mut vertices = Vec::with_capacity(total_verts);
-    // A slot's place counted in packed draws: an empty run packs none.
-    let n_runs = runs.len();
-    let packed_before = |at: usize| {
-        runs[..at.min(n_runs)]
-            .iter()
-            .filter(|r| !r.indices.is_empty())
-            .count()
-    };
     let slots: Vec<UiSlotDraw> = slots
         .into_iter()
         .map(|(at, slot)| UiSlotDraw {
-            after_draw: packed_before(at) as u32,
+            after_draw: packed_before(&runs, at),
             slot,
         })
         .collect();
@@ -1614,6 +1615,112 @@ mod tests {
         assert!((tr[0] - 0.546_875).abs() < 1e-6); // lerp(1.0, 0.09375, 0.5)
         assert_eq!(tl[1], 0.0);
         assert_eq!(cuv.corners[3][1], 0.78125); // BL.v
+    }
+
+    /// The glue scene drops everything under its last marker, a marker breaks the run, and
+    /// adjacent slots share an empty segment between them.
+    #[test]
+    fn model_markers_split_runs_and_leave_their_segments() {
+        let mut app = rebuild_app();
+        let quad = |z: u64| UiQuad {
+            rect: Rect::new(0.0, 0.0, 64.0, 64.0),
+            z_key: z,
+            ..default()
+        };
+        let marker = |z: u64, slot: ModelSlot| UiQuad {
+            z_key: z,
+            model: Some(slot),
+            ..default()
+        };
+        let mut quads = app.world_mut().resource_mut::<UiQuads>();
+        quads.quads = vec![
+            quad(0),
+            marker(1, ModelSlot::GlueScene),
+            marker(2, ModelSlot::Booth("inspect")),
+            quad(3),
+            marker(4, ModelSlot::GlueScene),
+            quad(5),
+            marker(6, ModelSlot::Booth("paperdoll")),
+            quad(7),
+            marker(8, ModelSlot::Booth("tabard")),
+            marker(9, ModelSlot::Booth("stable")),
+            quad(10),
+            marker(11, ModelSlot::Booth("companion")),
+            quad(12),
+        ];
+        quads.dirty = true;
+        app.update();
+        let frame = app.world().resource::<UiDrawFrame>();
+        let geom = &frame.geom;
+        assert_eq!(geom.draws.len(), 4, "each quad after the marker breaks");
+        let slots: Vec<(u32, ModelSlot)> =
+            geom.slots.iter().map(|s| (s.after_draw, s.slot)).collect();
+        assert_eq!(
+            slots,
+            vec![
+                (1, ModelSlot::Booth("paperdoll")),
+                (2, ModelSlot::Booth("tabard")),
+                (2, ModelSlot::Booth("stable")),
+                (3, ModelSlot::Booth("companion")),
+            ],
+            "the quads under the last glue marker are dropped and adjacent slots keep their place"
+        );
+        assert_eq!(geom.segment(0), 0..1);
+        assert_eq!(geom.segment(1), 1..2);
+        assert_eq!(
+            geom.segment(2),
+            2..2,
+            "between the adjacent tabard and stable slots"
+        );
+        assert_eq!(geom.segment(3), 2..3);
+        assert_eq!(geom.segment(4), 3..4);
+        assert!(
+            !crate::ui_pass_render::queues_segment(geom, 2),
+            "an empty segment queues no item"
+        );
+        assert!(crate::ui_pass_render::queues_segment(geom, 1));
+    }
+
+    /// A leading slot sits before any draw, adjacent slots share an empty segment, and an empty
+    /// run packs no draw before a later slot.
+    #[test]
+    fn segments_handle_leading_and_adjacent_slots_and_skip_empty_runs() {
+        let draw = || UiRunDraw {
+            index_start: 0,
+            index_count: 0,
+            texture: Handle::default(),
+            mask: None,
+        };
+        let slot = |after_draw| UiSlotDraw {
+            after_draw,
+            slot: ModelSlot::Booth("paperdoll"),
+        };
+        let geom = UiDrawGeom {
+            draws: vec![draw(), draw(), draw()],
+            slots: vec![slot(0), slot(0), slot(2)],
+            ..default()
+        };
+        assert_eq!(geom.segment(0), 0..0, "a leading slot is before every draw");
+        assert_eq!(geom.segment(1), 0..0, "adjacent to the leading slot");
+        assert_eq!(geom.segment(2), 0..2);
+        assert_eq!(geom.segment(3), 2..3);
+
+        let empty = UiQuad::default();
+        let with_indices = |indices: Vec<u32>| {
+            let mut run = Run::new(Handle::default(), &empty);
+            run.indices = indices;
+            run
+        };
+        let runs = [
+            with_indices(vec![0; 6]),
+            with_indices(Vec::new()),
+            with_indices(vec![0; 6]),
+        ];
+        assert_eq!(packed_before(&runs, 0), 0);
+        assert_eq!(packed_before(&runs, 1), 1);
+        assert_eq!(packed_before(&runs, 2), 1, "the empty run packs none");
+        assert_eq!(packed_before(&runs, 3), 2);
+        assert_eq!(packed_before(&runs, 9), 2);
     }
 
     // A backdrop top edge maps atlas u to screen Y and v to screen X reversed, so clipping the left
