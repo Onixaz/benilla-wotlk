@@ -530,7 +530,7 @@ fn control_body(
         // yaw conventions grow leftward, and it joins `turn_delta`, so the camera follows the
         // meander.
         if drunk_wobble != 0.0 && translating && !turning {
-            player.face_yaw += drunk_wobble;
+            player.face_yaw = wrap_pi(player.face_yaw + drunk_wobble);
             turn_delta = drunk_wobble;
             // Every facing write on a limited vehicle clamps into its range (`0x6ee3a0`).
             if let Some(limit) = rig
@@ -990,7 +990,8 @@ fn control_body(
         let bf = b.flags;
         p.pos = p.driven.world_pos(&decks);
         let plotted = wrap_pi(p.driven.world_facing(&decks) - p.face_yaw);
-        p.face_yaw += plotted;
+        // The facing store wraps into one turn (`0x98c480`).
+        p.face_yaw = wrap_pi(p.face_yaw + plotted);
         turn_delta += plotted;
         // A vehicle's key turn runs to its facing limit and stops there (`0x6f0f70`).
         if let Some(limit) = rig
