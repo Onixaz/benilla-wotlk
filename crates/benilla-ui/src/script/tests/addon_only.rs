@@ -23,7 +23,6 @@ const ADDON_ONLY_UNBUILT: &[&str] = &[
     "GetNumDeclensionSets",
     "GetRunningMacro",
     "GetRunningMacroButton",
-    "GetTaxiBenchmarkMode",
     "GetUnitPitch",
     "GetUnitSpeed",
     "InteractUnit",

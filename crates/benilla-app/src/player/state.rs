@@ -383,6 +383,9 @@ pub(crate) struct Player {
     /// When the current airborne phase began (`Time::elapsed_secs`): the wire `fall_time`, and the
     /// take-off and landing edges that emit `MSG_MOVE_JUMP` and `MSG_MOVE_FALL_LAND`.
     pub(super) airborne_since: Option<f32>,
+    /// A fall ended on the ground in one of this frame's moves (`0x6eb0b0`), though a later
+    /// one may have left it again: the landing the animation plays (`0x73d2b0`).
+    pub(super) landed: bool,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,

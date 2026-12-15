@@ -36,6 +36,27 @@ pub(crate) fn install(app: &mut App) {
                 .before(PostPaint::Render),
         )
         .add_systems(Last, check_frame);
+    crate::game_loop::paint_tail_assets(app, &CheckFlushed);
+}
+
+/// The asset flush's check: in `Last`, a change still queued in an asset store the present
+/// flushes was made after that flush, and reaches the draw a frame late.
+struct CheckFlushed;
+
+impl crate::game_loop::PerAsset for CheckFlushed {
+    fn add<A: bevy::asset::Asset>(&self, app: &mut App) {
+        if app.world().contains_resource::<Assets<A>>() {
+            app.add_systems(Last, check_flushed::<A>);
+        }
+    }
+}
+
+fn check_flushed<A: bevy::asset::Asset>(assets: Res<Assets<A>>) {
+    assert!(
+        !Assets::<A>::asset_events_condition(assets),
+        "a change to an {} after the present's asset flush reaches the draw a frame late",
+        std::any::type_name::<A>()
+    );
 }
 
 fn mark_passes(ticks: SystemChangeTick, mut done: ResMut<PassesDone>) {

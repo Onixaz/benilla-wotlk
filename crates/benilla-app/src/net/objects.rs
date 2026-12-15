@@ -1654,9 +1654,13 @@ fn object_create(
     if let Some(d) = deck {
         entity.insert(d);
     }
-    // The create position, where the facet query places a static GameObject (`0x70cbe0`).
+    // The create position and facing, where the facet query places a static GameObject
+    // (`0x70cbe0`, `0x7bf120`).
     if kind == EntityKind::GameObject {
-        entity.insert(crate::facet_objects::WirePosition::next(position));
+        entity.insert(crate::facet_objects::WirePosition::next(
+            position,
+            orientation,
+        ));
     }
     if let Some(s) = walk {
         entity.insert(s);
