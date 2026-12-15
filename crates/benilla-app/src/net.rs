@@ -2917,8 +2917,8 @@ pub(crate) struct LoginFailedMessage {
     pub(crate) terminal: bool,
 }
 
-/// A same-map teleport of our player: snap, then ack. Read by the controller in `Input`.
-#[derive(Message, Clone, Copy)]
+/// A same-map teleport of our player: snapped at its receipt, acked as the drain runs its event.
+#[derive(Message, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct TeleportMessage {
     pub(crate) guid: u64,
     pub(crate) counter: u32,
@@ -2927,6 +2927,8 @@ pub(crate) struct TeleportMessage {
     /// `(transport guid, pose in its frame, facing in its frame)`, set when the teleport keeps us
     /// aboard: a transport's own same-map jump moves its passengers this way.
     pub(crate) transport: Option<(u64, [f32; 3], f32)>,
+    /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
+    pub(crate) arrival: u64,
 }
 
 /// A monster move on the unit we drive, for the mover to build onto its own block at once

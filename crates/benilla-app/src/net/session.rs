@@ -289,7 +289,7 @@ fn disconnected_edge(
 fn on_mover_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
-    b: Bridge,
+    mut b: Bridge,
     movers: Query<&super::Guid, With<super::ActiveMover>>,
     mut arrivals: ResMut<super::ForcedMoveArrivals>,
 ) {
@@ -307,7 +307,9 @@ fn on_mover_edge(
             transport,
             orientation,
             &b.self_guid,
+            &mut arrivals,
             &mut e.teleports,
+            &mut b.commands,
         ),
         SessionEvent::KnockBack {
             guid,
@@ -321,6 +323,7 @@ fn on_mover_edge(
             movers.single().ok().map(|g| g.0),
             &mut arrivals,
             &mut e.knockbacks,
+            &mut b.commands,
         ),
         SessionEvent::ClientControl { mover, allow_move } => {
             e.client_control
@@ -746,7 +749,9 @@ fn disconnected(
 }
 
 /// `MSG_MOVE_TELEPORT_ACK`: only our own is forwarded to the controller, whose ack resumes our
-/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`).
+/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`). Its
+/// receipt ends the movement under way (`0x72aec0` at `0x72d33b`), in this handler's step.
+#[allow(clippy::too_many_arguments)]
 fn teleport(
     guid: u64,
     counter: u32,
@@ -754,7 +759,9 @@ fn teleport(
     transport: Option<benilla_protocol::TransportPose>,
     orientation: f32,
     self_guid: &SelfGuid,
+    arrivals: &mut super::ForcedMoveArrivals,
     teleports: &mut MessageWriter<TeleportMessage>,
+    commands: &mut Commands,
 ) {
     if self_guid.0 == Some(guid) {
         teleports.write(TeleportMessage {
@@ -763,13 +770,18 @@ fn teleport(
             position,
             orientation,
             transport: transport.map(|t| (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation)),
+            arrival: arrivals.next(),
+        });
+        commands.queue(move |world: &mut World| {
+            crate::player::mover_sync::movement_initiated(world, guid, "teleport");
         });
     }
 }
 
 /// `SMSG_MOVE_KNOCK_BACK`: a ballistic launch our controller flies and acks, for our body or the
 /// unit we drive (`0x72d1b0`); AzerothCore names a possessed unit when it is our mover. Observers
-/// get `MSG_MOVE_KNOCK_BACK`, so one naming any other unit is dropped.
+/// get `MSG_MOVE_KNOCK_BACK`, so one naming any other unit is dropped. Its receipt ends the
+/// movement under way (`0x72d1be`-`0x72d236`), in this handler's step.
 fn knock_back(
     guid: u64,
     counter: u32,
@@ -778,6 +790,7 @@ fn knock_back(
     active_mover: Option<u64>,
     arrivals: &mut super::ForcedMoveArrivals,
     knockbacks: &mut MessageWriter<KnockBackMessage>,
+    commands: &mut Commands,
 ) {
     if self_guid.0 == Some(guid) || active_mover == Some(guid) {
         knockbacks.write(KnockBackMessage {
@@ -785,6 +798,9 @@ fn knock_back(
             counter,
             launch,
             arrival: arrivals.next(),
+        });
+        commands.queue(move |world: &mut World| {
+            crate::player::mover_sync::movement_initiated(world, guid, "knockback");
         });
     }
 }
@@ -1051,17 +1067,20 @@ mod knock_back_tests {
         let mut world = World::new();
         world.init_resource::<Messages<KnockBackMessage>>();
         world
-            .run_system_once(move |mut out: MessageWriter<KnockBackMessage>| {
-                knock_back(
-                    guid,
-                    1,
-                    JumpInfo::default(),
-                    &SelfGuid(Some(ME)),
-                    active_mover,
-                    &mut Default::default(),
-                    &mut out,
-                );
-            })
+            .run_system_once(
+                move |mut out: MessageWriter<KnockBackMessage>, mut commands: Commands| {
+                    knock_back(
+                        guid,
+                        1,
+                        JumpInfo::default(),
+                        &SelfGuid(Some(ME)),
+                        active_mover,
+                        &mut Default::default(),
+                        &mut out,
+                        &mut commands,
+                    );
+                },
+            )
             .unwrap();
         world.resource::<Messages<KnockBackMessage>>().len()
     }

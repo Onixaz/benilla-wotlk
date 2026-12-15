@@ -35,6 +35,8 @@ pub(crate) struct Synced {
     /// keys held or not, until the next sync, since no per-frame step re-reads the word
     /// (`0x5fab70`).
     refused: bool,
+    /// The walk's tracking move and turn bits as their last toggle left them.
+    track: (bool, bool),
 }
 
 /// What a sync reads besides the bits: whether its mover may move and turn (`0x5fac90` at
@@ -308,23 +310,90 @@ pub(crate) fn resync_mover(world: &mut World) {
 /// unit flags' stun bit (`0x728f91`), a death and a revive (`0x73f3f3`, `0x73f42b`), the second
 /// flags' feign death with `allowed` false (`0x73c620`) and force-move bit (`0x73c817`), a new
 /// active mover (`0x729205`, `0x717ccb`), a vehicle seat (`0x748ff4`) and far sight (`0x6e294d`,
-/// `0x6e2a3d`, `0x6e2aef`).
+/// `0x6e2a3d`, `0x6e2aef`), and each send that syncs: an ack (`0x74167a`, `0x7415ce`), the flight
+/// report (`0x741659`), a spline's done (`0x71f28a`) and a monster move on the mover (`0x73d18b`).
 pub(crate) fn sync_at_site(world: &mut World, allowed: bool) {
     crate::script_calls::in_call_step(world, |world| run_sync(world, allowed));
 }
 
-/// The sync a send inside a system's step runs, queued on the step's commands at the send, so it
-/// runs with the `World` lent in order with the step's other work and its raises fire there: a
-/// root's or unroot's ack (`0x74167a`), the flight report (`0x741659`), a teleport's ack
-/// (`0x7415ce`), a spline's done (`0x71f28a`) and a monster move on the mover (`0x73d18b`).
-pub(crate) fn sync_at_send(commands: &mut Commands) {
-    commands.queue(|world: &mut World| sync_at_site(world, true));
+/// The `World` lent to the movement idle's sends: the sync a send runs (`0x74167a`, `0x741659`,
+/// `0x7415ce`) runs there with it, its raises fired before the next send.
+impl super::movement_net::StreamHost for World {
+    fn player(&mut self) -> &mut Player {
+        self.resource_mut::<Player>().into_inner()
+    }
+
+    fn sync(&mut self) {
+        sync_at_site(self, true);
+    }
+}
+
+/// A movement the server starts on `guid`, at its receipt (`0x72aec0(1, 0)`: a teleport's at
+/// `0x72d33b`, a knockback's inlined at `0x72d1be`-`0x72d236`): on our active mover, the tracking
+/// clear with its stop leg (`0x72aefc`, `0x72d1e9`), then an open loot's close (`0x523640`).
+pub(crate) fn movement_initiated(world: &mut World, guid: u64, what: &str) {
+    let own = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    let mover = world
+        .get_resource::<Player>()
+        .and_then(|p| p.foreign_mover)
+        .or(own);
+    if mover != Some(guid) {
+        return;
+    }
+    let tracking = world
+        .get_resource::<FollowState>()
+        .is_some_and(|f| f.guid.is_some())
+        || world
+            .get_resource::<Approach>()
+            .is_some_and(Approach::active);
+    if let (true, Some(player)) = (tracking, world.get_resource::<Player>()) {
+        super::move_trace::auto_move(what, player.pos, player.pos);
+    }
+    end_tracking(world);
+    crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now);
+}
+
+/// The walk's tracking bits as the world frame's idle's tracking tick left them (`0x7317a0` at
+/// `0x6deb8c`), each toggled through `0x5fbe10`, which syncs the mover on a change (`0x5fbe64`):
+/// the turn bit on in the facing step (`0x731674`) or off past it (`0x731aef`), then the walk's
+/// start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`); a tick that cleared the
+/// tracking (`0x7272c0` at `0x731969`, `0x731c62`, `0x732053`) stops the walk before the turn.
+/// The tick's other work after a toggle raises and sends nothing, so each sync runs here, its
+/// raises fired, before the next idle.
+pub(super) fn sync_tracking_bits(world: &mut World) {
+    let Some((was, now)) = world.get_resource_mut::<Player>().map(|mut p| {
+        let now = (p.auto_forward, p.auto_turning);
+        (std::mem::replace(&mut p.synced.track, now), now)
+    }) else {
+        return;
+    };
+    let (walk, turn) = (was.0 != now.0, was.1 != now.1);
+    let tracking = world
+        .get_resource::<FollowState>()
+        .is_some_and(|f| f.guid.is_some())
+        || world
+            .get_resource::<Approach>()
+            .is_some_and(Approach::active);
+    if !tracking {
+        stop_leg(world, walk && was.0, turn);
+        return;
+    }
+    if turn {
+        sync_at_site(world, true);
+    }
+    match (walk, now.0) {
+        (true, true) => tracking_start(world),
+        (true, false) => stop_leg(world, true, false),
+        _ => {}
+    }
 }
 
 /// A tracking walk's start (`0x72ecf0`): its input bit's change syncs the mover (`0x5fbe10` at
 /// `0x72ed0b`, the sync at `0x5fbe64`), which lifts a refused sync's hold, then its own move start
 /// closes the loot (`0x72e5d0` at `0x72ed2d`, `0x523640` at `0x72e653`).
-pub(super) fn tracking_start(world: &mut World) {
+fn tracking_start(world: &mut World) {
     sync_at_site(world, true);
     crate::ui_loot::close_on_move_start_now(world);
 }
@@ -420,7 +489,7 @@ pub(super) fn end_tracking(world: &mut World) {
         .get_resource_mut::<FollowState>()
         .is_some_and(|mut f| f.stop());
     if ended {
-        info!("follow: cancelled by the player's own movement input");
+        info!("follow: ended by the tracking clear");
         crate::script_calls::in_call_step(world, |world| {
             world
                 .get_resource_or_init::<UiEvents>()
@@ -429,14 +498,14 @@ pub(super) fn end_tracking(world: &mut World) {
     }
     if let Some(mut approach) = world.get_resource_mut::<Approach>() {
         if approach.active() {
-            info!("approach: cancelled by the player's own movement input");
+            info!("approach: ended by the tracking clear");
             approach.stop();
         }
     }
-    let forced = world.run_system_cached(forced_now).unwrap_or(false);
     let Some((walked, turned)) = world.get_resource_mut::<Player>().map(|mut player| {
         player.auto_as_move = false;
         player.auto_take_off = false;
+        player.synced.track = (false, false);
         (
             std::mem::take(&mut player.auto_forward),
             std::mem::take(&mut player.auto_turning),
@@ -444,6 +513,15 @@ pub(super) fn end_tracking(world: &mut World) {
     }) else {
         return;
     };
+    stop_leg(world, walked, turned);
+}
+
+/// The tracking clear's stop leg once its bits are taken (`0x7272c0` with its second flag): the
+/// walk's stop clears a set walk bit past the forced run's gate (`0x71aee0` at `0x727397`, gated at
+/// `0x71aef2`-`0x71af03`; `0x5fbe10` at `0x71af18`), then the turn bit's clear (`0x5fbe10` at
+/// `0x7273ab`), each change syncing the mover (`0x5fbe64`).
+pub(super) fn stop_leg(world: &mut World, walked: bool, turned: bool) {
+    let forced = world.run_system_cached(forced_now).unwrap_or(false);
     if walked && !forced {
         sync_at_site(world, true);
     }

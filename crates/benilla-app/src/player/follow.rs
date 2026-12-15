@@ -288,10 +288,8 @@ pub(super) fn steer_follow(
             follow.traced_pos = Some(player.pos);
         }
     }
-    // The walk's start (`0x72ecf0` at `0x731edc`): its bit's sync, then its move start.
-    if moving && !follow.moving {
-        commands.queue(super::mover_sync::tracking_start);
-    }
+    // The walk's start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`) syncs in
+    // [`super::mover_sync::sync_tracking_bits`].
     follow.moving = moving;
     player.auto_forward = moving;
 }

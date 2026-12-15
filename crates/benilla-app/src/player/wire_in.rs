@@ -247,6 +247,7 @@ pub(super) fn apply_server_moves(
         }
     }
     // Same-map teleport: snap and echo the ack, without which the server freezes our movement.
+    let mut teleport_acks = Vec::new();
     for t in teleports.read() {
         player.teleported = true;
         // A transport's own same-map jump keeps its passengers aboard: the packet's tail names the
@@ -286,16 +287,10 @@ pub(super) fn apply_server_moves(
             }
             _ => snap_near_teleport(player, &mut cam.yaw, t, time.elapsed_secs()),
         }
-        // The echo is the whole handshake: the reference echoes on its next movement tick
-        // (`0x6ed686`) and sends nothing else, and vmangos relocates us only when it lands
-        // (`ExecuteTeleportNear`, `MovementHandler.cpp:237`).
-        let _ = net_cmds.0.send(ClientCommand::TeleportAck {
-            guid: t.guid,
-            counter: t.counter,
-        });
-        // The ack syncs the mover as it goes (`0x7415ce`).
-        super::mover_sync::sync_at_send(commands);
-        info!("teleport: snapped to {:?}, acked", t.position);
+        // The echo goes out as the movement idle's drain runs the teleport's event (`0x6ed686`),
+        // in wire order with the frame's other acks.
+        teleport_acks.push(movement_net::OwedAck::Teleport(*t));
+        info!("teleport: snapped to {:?}, ack owed", t.position);
     }
     // Our body's create forces its mover state in (`0x6f1520`), not a possessed unit's.
     for c in &creates {
@@ -569,6 +564,7 @@ pub(super) fn apply_server_moves(
             owed.push(movement_net::OwedAck::Height(h));
         }
     }
+    owed.extend(teleport_acks);
     owed.sort_by_key(movement_net::OwedAck::arrival);
     // Our body's acks go out from its own status, in wire order among its own changes, as its
     // block drains its own queue (`0x6ed5bd`, `0x6ed605`).
@@ -1124,6 +1120,7 @@ mod teleport_tests {
             position: [-8_913.0, -136.0, 81.0],
             orientation: 1.25,
             transport: None,
+            arrival: 0,
         };
         snap_near_teleport(&mut player, &mut cam_yaw, &t, 10.0);
         assert!(player.ride.is_none(), "the snap deboards");
@@ -1293,7 +1290,7 @@ mod handover_tests {
             .filter(|a| matches!(a, movement_net::OwedAck::Mode { .. }))
             .copied()
             .collect();
-        movement_net::ack_undriven(&net.0, &mut player, &modes);
+        movement_net::ack_undriven(&net.0, &mut *player, &modes);
         out.0 = acks;
     }
 
@@ -1308,6 +1305,7 @@ mod handover_tests {
             position: [1.0, 2.0, 3.0],
             orientation: 0.0,
             transport: None,
+            arrival: 0,
         });
         app.update();
         assert!(app.world().resource::<Player>().teleported);

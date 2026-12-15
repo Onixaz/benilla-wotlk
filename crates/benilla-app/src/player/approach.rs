@@ -514,7 +514,6 @@ pub(super) fn takes_flight(player: &Player, delta: Vec3) -> bool {
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(
-    mut commands: Commands,
     time: Res<Time>,
     mut approach: ResMut<Approach>,
     mut player: ResMut<Player>,
@@ -676,10 +675,8 @@ pub(super) fn steer_approach(
     }
     // Rooted, or a pitch far off its aim, lets go of forward, which spares the stuck test.
     let hold = !player.modes.rooted && !(pitch.pitching && pitch.overshoot);
-    // The walk's start (`0x72ecf0` at `0x731edc`): its bit's sync, then its move start.
-    if hold && !goal.held {
-        commands.queue(super::mover_sync::tracking_start);
-    }
+    // The walk's start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`) syncs in
+    // [`super::mover_sync::sync_tracking_bits`].
     goal.held = hold;
     player.auto_forward = hold;
 }
@@ -818,7 +815,15 @@ mod tests {
                 env_override: false,
             })
             .add_message::<super::super::StandStateRequest>()
-            .add_systems(Update, (follow::steer_follow, steer_approach).chain());
+            .add_systems(
+                Update,
+                (
+                    follow::steer_follow,
+                    steer_approach,
+                    super::super::mover_sync::sync_tracking_bits,
+                )
+                    .chain(),
+            );
         app.world_mut().resource_mut::<Approach>().enabled = true;
         app.world_mut().spawn((
             SelfPlayer,

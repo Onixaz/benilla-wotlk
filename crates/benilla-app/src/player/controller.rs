@@ -15,12 +15,45 @@ const SPLINE_TIME_SKIP: u32 = 0x400;
 const BLOCK_HOLD: u32 = 0x200;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
-/// mover; the dev chord with `F` toggles free fly.
+/// mover; the dev chord with `F` toggles free fly. A server path on our mover runs first
+/// ([`server_ride::drive_self_ride`]), then the body, then the sends it owes.
 pub(super) fn control(world: &mut World) {
-    crate::script_calls::raising_step(world, control_body);
+    server_ride::drive_self_ride(world);
+    if let Some(Some(sends)) = crate::script_calls::raising_step_out(world, control_body) {
+        send_owed(world, sends);
+    }
 }
 
-/// [`control`]'s body: what it raises fires as the step returns.
+/// What the movement idle's drain and update send once the frame's move is decided, each event
+/// whole before the next (`0x7413f0`).
+// One per frame, moved once: a box would allocate each frame.
+#[allow(clippy::large_enum_variant)]
+enum Sends {
+    /// A frame the controller does not drive: the acks alone, from the parked status.
+    Undriven(Vec<movement_net::OwedAck>),
+    /// A driven frame's stream, and the time its sends re-arm the heartbeat from.
+    Stream(movement_net::StreamJob, u32),
+}
+
+/// The sends with the `World` lent, so a send that syncs the mover (`0x74167a`, `0x741659`,
+/// `0x7415ce`) runs the sync, its raises fired, before the next send.
+fn send_owed(world: &mut World, sends: Sends) {
+    let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
+        return;
+    };
+    match sends {
+        Sends::Undriven(owed) => movement_net::ack_undriven(&sender, world, &owed),
+        Sends::Stream(job, now_ms) => {
+            // Every movement send sets the heartbeat's deadline (`0x6e9b70`).
+            if movement_net::stream(&sender, world, job) {
+                world.resource_mut::<Player>().driven.deadline =
+                    now_ms.wrapping_add(driven::HEARTBEAT_MS);
+            }
+        }
+    }
+}
+
+/// [`control`]'s body: what it raises fires as the step returns, ahead of the sends it hands on.
 #[allow(clippy::type_complexity)]
 fn control_body(
     time: Res<Time>,
@@ -89,9 +122,6 @@ fn control_body(
             ),
             With<Embodied>,
         >,
-        // The one auto-move cell, follow or a Click to Move walk, which a knockback clears.
-        ResMut<super::follow::FollowState>,
-        ResMut<super::approach::Approach>,
     ),
     mut commands: Commands,
     mut player: ResMut<Player>,
@@ -123,10 +153,10 @@ fn control_body(
             ),
         >,
     ),
-) {
+) -> Option<Sends> {
     let (world, transports, facets) = (&world_q.0, &world_q.1, &world_q.2);
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
-        return;
+        return None;
     };
     let (mut window, mut cursor_opts) = window.into_inner();
     let mouse_motion = &pointer.0;
@@ -346,19 +376,9 @@ fn control_body(
             }),
     );
 
-    // A teleport ends the auto-move and closes the loot (`0x72d2d0` calls `0x72aec0(1, 0)`).
+    // A teleport's receipt ended the auto-move and closed the loot in its handler
+    // ([`super::mover_sync::movement_initiated`]).
     let teleported = std::mem::take(&mut player.teleported);
-    if teleported {
-        let ended = speed_ui.9.stop();
-        if ended {
-            crate::ui_follow::announce_end(&mut commands);
-        }
-        if ended || speed_ui.10.active() {
-            move_trace::auto_move("teleport", player.pos, player.pos);
-        }
-        speed_ui.10.stop();
-        commands.queue(crate::ui_loot::close_on_move_start_now);
-    }
 
     // A pose written from outside the move (the server's, a snap) goes into the block before the
     // deck carries it; a teleport is the block's own (`0x98ba90`).
@@ -441,10 +461,7 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
-            for _ in 0..movement_net::ack_undriven(&net.0 .0, &mut player, &acks) {
-                super::mover_sync::sync_at_send(&mut commands);
-            }
-            return;
+            return Some(Sends::Undriven(acks));
         }
         // After `apply_server_moves`, so this frame's root edge is already in `modes`.
         let may_translate = mover.may_translate(player.modes.rooted);
@@ -713,17 +730,8 @@ fn control_body(
         // `−zspeed`, since the wire's take-off speed is down-positive, as in the jump tail.
         let knockbacks = player.take_knockbacks();
         let knockback = knockbacks.last().copied();
-        // A knockback opens with the movement-start teardown (`0x72d1be`-`0x72d236`): the auto-move
-        // ends (AUTOFOLLOW_END for a follow) and the loot window closes as on a step,
-        // `CloseLoot(1, 1, 0)`.
-        if knockback.is_some() {
-            if speed_ui.9.stop() {
-                info!("follow: ended by a knockback");
-                crate::ui_follow::announce_end(&mut commands);
-            }
-            speed_ui.10.stop();
-            commands.queue(crate::ui_loot::close_on_move_start_now);
-        }
+        // Its receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
+        // ([`super::mover_sync::movement_initiated`]).
         let knock_launch = knockback.map(|k| {
             let (c, sn, xy) = (k.launch.cos_angle, k.launch.sin_angle, k.launch.xy_speed);
             wow_to_bevy([c * xy, sn * xy, -k.launch.zspeed])
@@ -1150,12 +1158,10 @@ fn control_body(
             owed.sort_by_key(movement_net::OwedAck::arrival);
         }
         let wire_pitch = player.wire_pitch();
-        let streamed = movement_net::stream_self_movement(
-            &net.0 .0,
-            &mut player,
+        let job = movement_net::StreamJob {
             move_flags_now,
-            wire_pitch,
-            movement_net::ArcEdges {
+            pitch: wire_pitch,
+            arc: movement_net::ArcEdges {
                 jumped,
                 // A knockback sends its ack instead of `MSG_MOVE_JUMP`.
                 wire_launch: knocked,
@@ -1172,24 +1178,19 @@ fn control_body(
                 verb: Some(verb_status),
             },
             now,
-            &owed,
+            owed,
             pre_launch,
-            wire_transport,
+            transport: wire_transport,
             skip,
-        );
-        for _ in 0..streamed.syncs {
-            super::mover_sync::sync_at_send(&mut commands);
-        }
-        // Every movement send sets the heartbeat's deadline (`0x6e9b70`).
-        if streamed.sent {
-            player.driven.deadline = now_ms.wrapping_add(driven::HEARTBEAT_MS);
-        }
+        };
+        Some(Sends::Stream(job, now_ms))
     } else {
         // Free fly. Park the mover first, so a detach mid-move leaves no stale flags for observers
         // to extrapolate; a no-op once stopped.
         movement_net::park_mover(&net.0 .0, &mut player);
         seat.0 = None;
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
+        None
     }
 }
 

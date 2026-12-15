@@ -1103,6 +1103,53 @@ fn an_unroot_acks_loot_close_fires_inside_the_movement_idle() {
     );
 }
 
+/// Each event of the movement idle's drain runs whole before the next (`0x7413f0`): the unroot's
+/// ack syncs the mover at `0x74167a`, whose start closes the loot (`0x523640` at `0x72e653`), so
+/// `CMSG_LOOT_RELEASE` goes out between the unroot's ack and the speed ack of the packet after it.
+#[test]
+fn an_unroot_acks_loot_close_goes_out_ahead_of_the_next_ack() {
+    use crate::net::ClientCommand;
+    use benilla_protocol::messages::{MoveMode, SpeedKind};
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let root = |counter, apply| SessionEvent::MoveMode {
+        guid: ME,
+        counter,
+        mode: MoveMode::Root,
+        apply,
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    rig.packets(vec![root(1, true)], 2);
+    looting(&mut rig);
+    rx.try_iter().count();
+    rig.packets(
+        vec![
+            root(2, false),
+            SessionEvent::ForceSpeedChange {
+                guid: ME,
+                kind: SpeedKind::Run,
+                counter: 3,
+                speed: 8.0,
+            },
+        ],
+        1,
+    );
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::MoveModeAck { .. } => Some("unroot ack"),
+            ClientCommand::LootRelease { .. } => Some("loot release"),
+            ClientCommand::ForceSpeedAck { .. } => Some("speed ack"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["unroot ack", "loot release", "speed ack"]);
+}
+
 /// A flight edge's report syncs the mover as it goes (`0x741659`): `JUMP` under `CAN_FLY` holds the
 /// ascend bit, whose vertical channel the call's own sync refuses on the ground (`0x5facf3`), then
 /// takes flight in the movement idle (`0x5fc08a` -> `0x718860`), and the report's sync starts the
@@ -1161,6 +1208,38 @@ fn a_teleport_ack_starts_a_held_key() {
         (among(&seen, &["LOOT_CLOSED"]), started(&rig)),
         (vec!["LOOT_CLOSED"], [1, 0, 0, 0])
     );
+}
+
+/// A teleport's receipt ends the movement under way and closes the loot (`0x72aec0` at
+/// `0x72d33b`, `0x523640`); its ack goes out after, as the movement idle's drain runs its event
+/// (`0x6ed686`).
+#[test]
+fn a_teleport_closes_the_loot_at_its_receipt_ahead_of_its_ack() {
+    use crate::net::ClientCommand;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    looting(&mut rig);
+    rx.try_iter().count();
+    rig.packets(
+        vec![SessionEvent::Teleport {
+            guid: ME,
+            counter: 1,
+            position: [-8949.95, -132.493, 83.5312],
+            orientation: 0.0,
+            transport: None,
+        }],
+        2,
+    );
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::LootRelease { .. } => Some("loot release"),
+            ClientCommand::TeleportAck { .. } => Some("teleport ack"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["loot release", "teleport ack"]);
 }
 
 /// A server path on our mover syncs it where the path is built (`0x73c8e0`, the sync at

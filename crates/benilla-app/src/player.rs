@@ -343,16 +343,6 @@ impl Plugin for PlayerPlugin {
                 .before(control)
                 .in_set(crate::char_select::InWorldGated),
         )
-        // A server spline driving us (Charge, knockback, taxi) is mirrored into `Player` before
-        // `control` reads `pos`; gated as `control` is.
-        .add_systems(
-            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-            server_ride::drive_self_ride
-                .in_set(WorldStage::Input)
-                .before(control)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
-        )
         // A session end (a `/logout` or a lost session) drops `active`, re-arming the take-control
         // latch for the next login: the game's destroy drops the movement's state (`0x4065e6` in
         // `0x406510`), here off the session's end in the poll, with the handlers' data ahead of
@@ -424,6 +414,7 @@ impl Plugin for PlayerPlugin {
                 drunk::wobble_mover,
                 follow::steer_follow,
                 approach::steer_approach,
+                mover_sync::sync_tracking_bits,
             )
                 .chain()
                 .in_set(crate::char_select::InWorldGated),

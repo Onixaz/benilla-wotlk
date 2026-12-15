@@ -749,6 +749,10 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::player::approach::steer_approach",
         IdleHandler::WorldFrame,
     ),
+    (
+        "::player::mover_sync::sync_tracking_bits",
+        IdleHandler::WorldFrame,
+    ),
     ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
     ("::login::to_select_on_auth", IdleHandler::Glue),
     ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
