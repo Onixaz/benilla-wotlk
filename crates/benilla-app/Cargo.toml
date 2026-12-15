@@ -27,9 +27,14 @@ bevy.workspace = true
 # `noop`: the characterization rig's stub device (`Device::noop`), which seats the render device
 # headless frames' main-world systems take; a normal dependency so tests and builds share artifacts.
 wgpu = { workspace = true, features = ["noop"] }
-# The debug panel's overlay, `dev` only: bevy_egui pulls bevy_ui_render (and bevy_ui) in, which
-# the player build has no use for.
-bevy_egui = { version = "0.39", optional = true }
+# The debug panel's overlay, `dev` only. Its `bevy_ui` feature only orders egui against bevy_ui,
+# which benilla does not build, so it stays off.
+bevy_egui = { version = "0.39", optional = true, default-features = false, features = ["default_fonts", "manage_clipboard", "open_url", "picking", "render"] }
+# What bevy_egui switches on in crates both builds share, switched on in every build, so the player
+# build compiles them identically and dev and player share their compiled Bevy.
+bevy_picking = { version = "0.18.1", default-features = false, features = ["mesh_picking"] }
+bevy_winit = "0.18.1"
+ttf-parser = { version = "0.25", default-features = false, features = ["gvar-alloc"] }
 bytemuck = { version = "1", features = ["derive"] }
 # `f16` decode for the `WOW_BOOTH_DUMP` dump of the `Rgba16Float` booth targets.
 half = "2"
