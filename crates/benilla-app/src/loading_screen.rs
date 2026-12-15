@@ -1393,9 +1393,7 @@ mod tests {
             "black cover, the bar's fill and its border"
         );
         assert!(
-            without
-                .iter()
-                .all(|q| q.texture.as_ref() != Some(&sheet)),
+            without.iter().all(|q| q.texture.as_ref() != Some(&sheet)),
             "no tip without the backdrop"
         );
         assert!(
@@ -1405,7 +1403,10 @@ mod tests {
 
         let with = run(&mut app, Some(Handle::default()));
         assert!(
-            with.iter().filter(|q| q.texture.as_ref() == Some(&sheet)).count() > 2,
+            with.iter()
+                .filter(|q| q.texture.as_ref() == Some(&sheet))
+                .count()
+                > 2,
             "the tip draws over the resolved backdrop"
         );
         let area = Rect::new(0.0, 0.0, 1024.0, 768.0);

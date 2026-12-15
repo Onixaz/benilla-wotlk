@@ -126,12 +126,7 @@ impl GameTips {
     /// The shown tip's glyphs in `window`, clipped to `clip` (the loading screen's art area),
     /// shadow first: laid out in this call when the tip, the clip, the window, the font's dpi or
     /// the glyph cache moved, so a tip set this frame draws this frame. Empty with no tip.
-    pub(crate) fn quads(
-        &mut self,
-        atlas: &UiFontAtlas,
-        window: Vec2,
-        clip: Rect,
-    ) -> &[UiQuad] {
+    pub(crate) fn quads(&mut self, atlas: &UiFontAtlas, window: Vec2, clip: Rect) -> &[UiQuad] {
         let Some(tip) = self.shown.as_deref() else {
             return &[];
         };
@@ -536,7 +531,9 @@ mod tests {
                 );
                 let shadow = &glyphs[..glyphs.len() / 2];
                 assert!(
-                    shadow.iter().all(|q| q.color == [0.0, 0.0, 0.0, TIP_COLOR[3]]),
+                    shadow
+                        .iter()
+                        .all(|q| q.color == [0.0, 0.0, 0.0, TIP_COLOR[3]]),
                     "the shadow's alpha is the font colour's 215/255"
                 );
                 let offset = shadow[0].rect.min - body[0].rect.min;
@@ -563,9 +560,6 @@ mod tests {
         assert!(!at_one.is_empty());
         atlas.set_dpi_for_test(2.0);
         let at_two = t.quads(&atlas, window, clip).to_vec();
-        assert!(
-            at_two != at_one,
-            "the dpi change re-lays the glyphs out"
-        );
+        assert!(at_two != at_one, "the dpi change re-lays the glyphs out");
     }
 }
