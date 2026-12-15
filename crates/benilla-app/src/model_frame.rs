@@ -29,6 +29,13 @@ use crate::ui_pass::ModelSlot;
 #[derive(Resource, Default)]
 pub(crate) struct ModelFrameRects(pub(crate) std::collections::HashMap<ModelSlot, Rect>);
 
+/// Each model frame's effective alpha this frame, in `0..=1`: the frame's own alpha times its
+/// inherited alpha (`0x95fb40`, `0x95fb57`..`0x95fb7b`), scaled (`0x95fb84`) into the model's
+/// `+0x178` (`0x95fb8a`), which its animate multiplies into every draw alpha (`0x82f1ad`,
+/// `0x82f26e`, `0x82f288`). Kept while the converted quads are, beside [`ModelFrameRects`].
+#[derive(Resource, Default)]
+pub(crate) struct ModelFrameAlphas(pub(crate) std::collections::HashMap<ModelSlot, f32>);
+
 /// A model frame view's pipeline key: not HDR, no MSAA, no tonemap or dither, the UI camera's.
 /// The warm pass's twins spawn it too, so they compile what the frames draw with.
 pub(crate) fn model_frame_shape() -> impl Bundle {
@@ -37,8 +44,12 @@ pub(crate) fn model_frame_shape() -> impl Bundle {
         Msaa::Off,
         Tonemapping::None,
         DebandDither::Disabled,
+        // The inline graph runs only the early preprocess node, with no indirect parameter pass.
+        bevy::render::view::NoIndirectDrawing,
         // No Bevy light reaches a model frame, so skip the per-view cluster rebuild.
         bevy::light::cluster::ClusterConfig::None,
+        // The frame draws its own scene, never the world's shadows.
+        bevy::light::NoDirectionalLightCascades,
     )
 }
 
@@ -65,9 +76,9 @@ pub(crate) fn model_frame_view(order: isize) -> impl Bundle {
     )
 }
 
-/// The frame's viewport: its rect in physical px clamped to the screen, or `None` when nothing is
-/// left, which 12340 skips (`0x95fe13`, `0x95fe37`, `0x95fe57`, `0x95fe77` off-screen, `0x95fea2`
-/// and `0x95feb5` empty). The projection is not refitted to the clamp.
+/// The frame's viewport: its rect in physical px, each edge clamped to the screen (`0x95fe13`,
+/// `0x95fe37`, `0x95fe57`, `0x95fe77`), or `None` when the rect is empty and draws nothing
+/// (`0x95fea2`, `0x95feb5`). The projection is not refitted to the clamp.
 pub(crate) fn frame_viewport(rect: Rect, scale_factor: f32, screen: UVec2) -> Option<Viewport> {
     let screen = screen.as_vec2();
     let min = (rect.min * scale_factor).round().clamp(Vec2::ZERO, screen);
@@ -162,6 +173,50 @@ pub(crate) fn settle_view<F: QueryFilter>(
     scene_seen(camera, layers, visible, subjects);
 }
 
+/// One booth camera as [`settle_subject`] reads it.
+pub(crate) type SceneViewNode = (
+    &'static Camera,
+    &'static RenderLayers,
+    &'static mut VisibleEntities,
+);
+
+/// One subject's place after its visibility flag or layers changed, as [`scene_seen`] gives it:
+/// every active view sharing its layers receives it when shown and drops it otherwise.
+pub(crate) fn settle_subject<FV: QueryFilter>(
+    views: &mut Query<SceneViewNode, FV>,
+    entity: Entity,
+    layers: Option<&RenderLayers>,
+    class: Option<&VisibilityClass>,
+    shown: bool,
+    seen: &mut Mut<ViewVisibility>,
+) {
+    let mask = layers.cloned().unwrap_or_default();
+    let mut any = false;
+    for (camera, view_layers, mut visible) in views.iter_mut() {
+        if !camera.is_active {
+            continue;
+        }
+        let want = shown && view_layers.intersects(&mask);
+        any |= want;
+        for class in class.into_iter().flat_map(|c| c.iter()) {
+            let set = visible.bypass_change_detection().get_mut(*class);
+            let at = set.iter().position(|e| *e == entity);
+            match (at, want) {
+                (None, true) => visible.get_mut(*class).push(entity),
+                (Some(i), false) => {
+                    visible.get_mut(*class).swap_remove(i);
+                }
+                _ => {}
+            }
+        }
+    }
+    if any {
+        seen.set_visible();
+    } else if seen.get() {
+        **seen = ViewVisibility::HIDDEN;
+    }
+}
+
 /// What [`settle_scene_in`] reads: the views off the world's layer, and their subjects.
 type SceneNow = (
     Query<
@@ -171,7 +226,8 @@ type SceneNow = (
             Entity,
             &'static mut Camera,
             &'static mut Projection,
-            &'static GlobalTransform,
+            &'static Transform,
+            &'static mut GlobalTransform,
             &'static mut Frustum,
             &'static RenderLayers,
             &'static mut VisibleEntities,
@@ -196,12 +252,14 @@ pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Enti
     }
     benilla_world::held_state::with_held::<SceneNow, _>(world, |state, world| {
         let (mut cams, mut subjects) = state.get_mut(world);
-        for (e, mut cam, mut lens, global, mut frustum, layers, mut visible) in &mut cams {
+        for (e, mut cam, mut lens, local, mut global, mut frustum, layers, mut visible) in &mut cams
+        {
             if views.contains(&e) {
+                global.set_if_neq(crate::pass_now::propagated(None, local));
                 settle_view(
                     &mut cam,
                     &mut lens,
-                    global,
+                    &global,
                     &mut frustum,
                     Some(layers),
                     &mut visible,
@@ -248,6 +306,120 @@ mod tests {
     fn a_frame_off_screen_or_empty_draws_nothing() {
         assert!(frame_viewport(Rect::new(2000.0, 0.0, 2100.0, 100.0), 1.0, SCREEN).is_none());
         assert!(frame_viewport(Rect::new(10.0, 10.0, 10.0, 90.0), 1.0, SCREEN).is_none());
+    }
+
+    /// A tile camera moved in the same frame is settled from its new local pose: its
+    /// `GlobalTransform` and frustum match the new `Transform` inside the call.
+    #[test]
+    fn a_moved_view_settles_its_global_and_frustum_in_the_call() {
+        use bevy::camera::PerspectiveProjection;
+        let mut world = World::new();
+        let local = Transform::from_xyz(3.0, 4.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let cam = world
+            .spawn((
+                Camera {
+                    is_active: true,
+                    ..default()
+                },
+                Projection::from(PerspectiveProjection {
+                    fov: 1.0,
+                    near: 0.1,
+                    far: 50.0,
+                    ..default()
+                }),
+                local,
+                GlobalTransform::IDENTITY,
+                Frustum::default(),
+                RenderLayers::layer(3),
+                VisibleEntities::default(),
+            ))
+            .id();
+        settle_scene_in(&mut world, &[], &[cam]);
+        let global = *world.get::<GlobalTransform>(cam).unwrap();
+        assert_eq!(global, crate::pass_now::propagated(None, &local));
+        let lens = world.get::<Projection>(cam).unwrap();
+        let frustum = *world.get::<Frustum>(cam).unwrap();
+        let expected = crate::pass_now::frustum_of(lens, &global);
+        assert_eq!(format!("{frustum:?}"), format!("{expected:?}"));
+    }
+
+    /// A model frame camera draws with no indirect parameters and takes no world shadow cascades.
+    #[test]
+    fn a_model_frame_camera_skips_indirect_drawing_and_world_shadow_cascades() {
+        use bevy::camera::PerspectiveProjection;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::{
+            CascadeShadowConfig, Cascades, DirectionalLight, DirectionalLightShadowMap,
+        };
+        let mut world = World::new();
+        let view = world.spawn(model_frame_view(0)).id();
+        assert!(
+            world
+                .entity(view)
+                .contains::<bevy::render::view::NoIndirectDrawing>(),
+            "the inline graph has no indirect parameter pass, so the view draws directly"
+        );
+        assert!(world
+            .entity(view)
+            .contains::<bevy::light::NoDirectionalLightCascades>());
+        world.init_resource::<DirectionalLightShadowMap>();
+        let light = world
+            .spawn((
+                Transform::IDENTITY,
+                GlobalTransform::IDENTITY,
+                DirectionalLight {
+                    shadows_enabled: true,
+                    ..default()
+                },
+                CascadeShadowConfig::default(),
+                Cascades::default(),
+                bevy::camera::primitives::CascadesFrusta::default(),
+                Visibility::Visible,
+            ))
+            .id();
+        world
+            .get_mut::<ViewVisibility>(light)
+            .unwrap()
+            .set_visible();
+        world.entity_mut(view).insert(Camera {
+            is_active: true,
+            ..default()
+        });
+        let world_view = world
+            .spawn((
+                Camera {
+                    is_active: true,
+                    ..default()
+                },
+                Projection::from(PerspectiveProjection::default()),
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
+        world
+            .run_system_once(bevy::light::cascade::build_directional_light_cascades)
+            .expect("cascades build");
+        let cascades = world
+            .get::<Cascades>(light)
+            .expect("the light has cascades");
+        assert!(
+            cascades.cascades.contains_key(&world_view),
+            "an ordinary camera still takes world shadow cascades"
+        );
+        assert!(
+            !cascades.cascades.contains_key(&view),
+            "a model frame takes none"
+        );
+        world
+            .run_system_once(bevy::light::update_directional_light_frusta)
+            .expect("frusta update");
+        let frusta = world
+            .get::<bevy::camera::primitives::CascadesFrusta>(light)
+            .expect("the light has frusta");
+        assert!(frusta.frusta.contains_key(&world_view));
+        assert!(
+            !frusta.frusta.contains_key(&view),
+            "and builds no shadow-caster frusta or visibility pass for it"
+        );
     }
 
     /// The camera is on exactly while its frame draws, and keeps its last viewport when off.

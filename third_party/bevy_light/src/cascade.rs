@@ -161,6 +161,13 @@ impl From<CascadeShadowConfigBuilder> for CascadeShadowConfig {
     }
 }
 
+/// A camera that takes no directional-light shadow cascades: a UI model frame draws its own scene
+/// with no world shadows, so it skips cascade building and the per-view shadow-caster visibility
+/// pass.
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
+#[reflect(Component, Debug, Default, Clone)]
+pub struct NoDirectionalLightCascades;
+
 #[derive(Component, Clone, Debug, Default, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 pub struct Cascades {
@@ -194,7 +201,13 @@ pub fn clear_directional_light_cascades(mut lights: Query<(&DirectionalLight, &m
 
 pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
-    views: Query<(Entity, &GlobalTransform, &Projection, &Camera)>,
+    views: Query<(
+        Entity,
+        &GlobalTransform,
+        &Projection,
+        &Camera,
+        Has<NoDirectionalLightCascades>,
+    )>,
     mut lights: Query<(
         &GlobalTransform,
         &DirectionalLight,
@@ -204,8 +217,8 @@ pub fn build_directional_light_cascades(
 ) {
     let views = views
         .iter()
-        .filter_map(|(entity, transform, projection, camera)| {
-            if camera.is_active {
+        .filter_map(|(entity, transform, projection, camera, no_cascades)| {
+            if camera.is_active && !no_cascades {
                 Some((entity, projection, transform.to_matrix()))
             } else {
                 None

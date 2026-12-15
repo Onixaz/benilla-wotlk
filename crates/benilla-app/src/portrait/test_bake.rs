@@ -217,7 +217,8 @@ fn bake_test(
 }
 
 /// `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: after `secs` of app time, save the named booth's render
-/// target (e.g. `paperdoll`) to `path` as a PNG, once; inert without the env.
+/// target (a round portrait token, e.g. `player`) to `path` as a PNG, once; inert without the env.
+/// A body pane draws in place and has no target of its own: shoot the window instead.
 ///
 /// It must wake the booth first: `Screenshot::image` returns only what renders during the capture
 /// frame (`bevy_render`'s `prepare_screenshots`), and a settled booth's camera is inactive, so a

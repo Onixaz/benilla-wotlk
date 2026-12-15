@@ -16,3 +16,11 @@ In `check_dir_light_mesh_visibility`:
 - Skip queueing the command when `defer_queue` has no entities.
 - Inside the closure, mark each entity directly with `world.get_mut::<ViewVisibility>(entity)`
   instead of constructing a fresh `QueryState`.
+
+## Patch — `src/cascade.rs`
+
+- Add `NoDirectionalLightCascades`, a per-camera opt-out from directional-light shadow cascades
+  (and so from the per-view shadow-caster visibility pass and shadow views): a UI model frame
+  draws no world shadows. `build_directional_light_cascades` skips a camera carrying it, and
+  `update_directional_light_frusta` and `check_dir_light_mesh_visibility` drop its entries as
+  they drop any view without cascades.
