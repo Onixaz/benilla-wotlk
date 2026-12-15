@@ -128,7 +128,7 @@ impl GlueLook {
 }
 
 /// Which glue background scene shows, by its model's token, `UI_<token>`: the login screen's main
-/// menu (`AccountLogin.xml`'s `ModelFFX`) or a race's stage.
+/// menu (`AccountLogin.xml`'s `ModelFFX`), a race's stage, or any other model a pane loads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GlueScene {
     /// `UI_MainMenu`, the streaming trial's login scene.
@@ -147,6 +147,9 @@ pub(crate) enum GlueScene {
     DeathKnight,
     /// The trial's select and create stage.
     CharacterSelect,
+    /// A model the stock GlueXML never names, by the path the pane holds: `SetModel` loads
+    /// whatever file it is given (`0x960530`), such as `UI_MainMenu_BurningCrusade`.
+    Other(&'static str),
 }
 
 impl GlueScene {
@@ -165,9 +168,16 @@ impl GlueScene {
         GlueScene::CharacterSelect,
     ];
 
-    /// The model-name token, `Interface\Glues\Models\UI_<token>\UI_<token>.mdx`.
+    /// The model-name token, `Interface\Glues\Models\UI_<token>\UI_<token>.mdx`; another model's
+    /// file stem, less any `UI_`.
     pub(crate) fn token(self) -> &'static str {
         match self {
+            GlueScene::Other(path) => {
+                let stem = file_stem(path);
+                stem.get(..3)
+                    .filter(|p| p.eq_ignore_ascii_case("UI_"))
+                    .map_or(stem, |_| &stem[3..])
+            }
             GlueScene::MainMenu => "MainMenu",
             GlueScene::MainMenuNorthrend => "MainMenu_Northrend",
             GlueScene::Human => "Human",
@@ -198,16 +208,33 @@ impl GlueScene {
         }
     }
 
-    /// The scene a model path names, by its file stem (`UI_<token>`, any case, any extension);
-    /// `None` for a file that is none of the shipped scenes.
+    /// The model file the scene loads.
+    pub(crate) fn model_path(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            GlueScene::Other(path) => path.into(),
+            stock => {
+                let token = stock.token();
+                format!("Interface\\Glues\\Models\\UI_{token}\\UI_{token}.mdx").into()
+            }
+        }
+    }
+
+    /// The scene a model path names: a shipped scene by its file stem (`UI_<token>`, any case, any
+    /// extension), else [`GlueScene::Other`]; `None` for a path with no file name.
     pub(crate) fn from_model_path(path: &str) -> Option<Self> {
-        let file = path.rsplit(['\\', '/']).next()?;
-        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-        let token = stem.get(..3).filter(|p| p.eq_ignore_ascii_case("UI_"))?;
-        let token = &stem[token.len()..];
-        Self::ALL
-            .into_iter()
-            .find(|s| s.token().eq_ignore_ascii_case(token))
+        let stem = file_stem(path);
+        if stem.is_empty() {
+            return None;
+        }
+        let shipped = stem
+            .get(..3)
+            .filter(|p| p.eq_ignore_ascii_case("UI_"))
+            .and_then(|_| {
+                Self::ALL
+                    .into_iter()
+                    .find(|s| s.token().eq_ignore_ascii_case(&stem[3..]))
+            });
+        Some(shipped.unwrap_or_else(|| GlueScene::Other(intern_model_path(path))))
     }
 
     /// The fog the stock files give the scene, near 0: the race rows are `GlueParent.lua`'s
@@ -222,7 +249,10 @@ impl GlueScene {
             GlueScene::Scourge => ([0.0, 0.22, 0.22], 26.0),
             GlueScene::Tauren => ([1.0, 0.61, 0.42], 153.0),
             GlueScene::Human | GlueScene::CharacterSelect => ([0.8, 0.65, 0.73], 222.0),
-            GlueScene::BloodElf | GlueScene::Draenei | GlueScene::DeathKnight => return None,
+            GlueScene::BloodElf
+            | GlueScene::Draenei
+            | GlueScene::DeathKnight
+            | GlueScene::Other(_) => return None,
         };
         Some(SceneFog {
             rgb,
@@ -230,6 +260,27 @@ impl GlueScene {
             far,
         })
     }
+}
+
+/// A model path's file name without its extension.
+fn file_stem(path: &str) -> &str {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+}
+
+/// `path` as a `'static` string, one allocation per distinct path (any case), so [`GlueScene`]
+/// stays `Copy`. The glue screens load a handful of scene files, so the set stays small.
+fn intern_model_path(path: &str) -> &'static str {
+    static PATHS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut paths = PATHS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(held) = paths.iter().find(|p| p.eq_ignore_ascii_case(path)) {
+        return held;
+    }
+    let held: &'static str = Box::leak(path.into());
+    paths.push(held);
+    held
 }
 
 /// A scene's fog: the colour and the span the fog fill callback reads off the pane.
@@ -300,7 +351,7 @@ impl GluePreview {
 #[derive(Resource)]
 pub(crate) struct CreateScene {
     root: Entity,
-    token: Option<&'static str>,
+    which: Option<GlueScene>,
     handle: Option<Handle<M2Model>>,
     spawned: bool,
     /// The authored camera 0, captured at spawn.
@@ -355,7 +406,7 @@ impl CreateScene {
     fn empty(root: Entity, pet_root: Entity) -> Self {
         CreateScene {
             root,
-            token: None,
+            which: None,
             handle: None,
             spawned: false,
             cam: None,
@@ -386,8 +437,8 @@ impl CreateScene {
 /// wrong stage; the reference's `SelectCharacter` loads both in one blocking call. The loads start
 /// on the click; only the commit waits.
 struct PendingSwap {
-    /// The requested scene token (`UI_<token>`).
-    token: &'static str,
+    /// The requested scene.
+    which: GlueScene,
     /// Its model, loading since the click.
     handle: Handle<M2Model>,
     /// `Time<Real>` at the click, for [`GLUE_SWAP_HOLD_SECS`].
@@ -824,11 +875,11 @@ pub(super) fn sync_glue_scene(
     };
     let Some(which) = preview.scene else {
         // Off the glue screens: tear the scene down and free the model.
-        if scene.token.is_some() {
+        if scene.which.is_some() {
             commands.entity(scene.root).despawn_related::<Children>();
             // Strip the rig state (pose buffer, player, palette slot): the root outlives its bakes.
             super::clear_booth_rig(&mut commands, scene.root);
-            scene.token = None;
+            scene.which = None;
             scene.handle = None;
             scene.spawned = false;
             scene.cam = None;
@@ -860,20 +911,18 @@ pub(super) fn sync_glue_scene(
         preview.look,
         Some(GlueLook::Select(l)) if l.flags & benilla_protocol::CHARACTER_FLAG_GHOST != 0
     );
-    if scene.token == Some(token) {
+    if scene.which == Some(which) {
         // The requested stage is already standing: no swap pends.
         scene.pending = None;
     }
-    if scene.token != Some(token) {
+    if scene.which != Some(which) {
         // The pair swaps together or not at all ([`PendingSwap`]).
         let now = real.elapsed_secs();
         let pending = match scene.pending.take() {
-            Some(p) if p.token == token => p,
+            Some(p) if p.which == which => p,
             _ => PendingSwap {
-                token,
-                handle: asset_server.load(m2_url(&format!(
-                    "Interface\\Glues\\Models\\UI_{token}\\UI_{token}.mdx"
-                ))),
+                which,
+                handle: asset_server.load(m2_url(&which.model_path())),
                 since: now,
             },
         };
@@ -893,7 +942,7 @@ pub(super) fn sync_glue_scene(
                  {art_ready}, body {body_ready}) — the bound is GLUE_SWAP_HOLD_SECS"
             );
         }
-        scene.token = Some(token);
+        scene.which = Some(which);
         scene.handle = Some(pending.handle);
         scene.spawned = false;
         scene.cam = None;
@@ -1310,9 +1359,7 @@ pub(super) fn sync_glue_booth(
     let (last_rev, last_yaw, last_scene) = last.unwrap_or((u64::MAX, f32::NAN, u64::MAX));
     // `sync_glue_scene` runs first and commits a stage only beside its character, so a standing
     // stage matching the request means this bake may show ([`PendingSwap`]).
-    let staged = scene
-        .as_deref()
-        .is_none_or(|s| s.token == preview.scene.map(GlueScene::token));
+    let staged = scene.as_deref().is_none_or(|s| s.which == preview.scene);
     let rebake = staged && (last_rev != bake.revision || last_scene != scene_rev);
     let reyaw = last_yaw != preview.yaw;
     if !rebake && !reyaw {
@@ -1961,14 +2008,34 @@ mod tests {
             GlueScene::from_model_path("interface/glues/models/ui_nightelf/UI_NIGHTELF.M2"),
             Some(GlueScene::NightElf)
         );
-        for odd in [
-            "",
-            "UI_",
-            "UI_Gnome.mdx",
-            "Interface\\Glues\\Models\\Orc.mdx",
-        ] {
-            assert_eq!(GlueScene::from_model_path(odd), None, "{odd}");
-        }
+        assert_eq!(GlueScene::from_model_path(""), None);
+        assert_eq!(
+            GlueScene::from_model_path("Interface\\Glues\\Models\\"),
+            None
+        );
+        // Any other file is a scene of its own, loaded from the path the pane holds.
+        let tbc =
+            "Interface\\Glues\\Models\\UI_MainMenu_BurningCrusade\\UI_MainMenu_BurningCrusade.m2";
+        let other = GlueScene::from_model_path(tbc).expect("a scene");
+        assert_eq!(other, GlueScene::Other(tbc));
+        assert_eq!(other.token(), "MainMenu_BurningCrusade");
+        assert_eq!(other.model_path(), tbc);
+        assert_eq!(
+            GlueScene::from_model_path(&tbc.to_ascii_lowercase()),
+            Some(other),
+            "the same file in another case is the same scene"
+        );
+        let alt =
+            GlueScene::from_model_path("Interface\\Glues\\Models\\UI_Alliance\\UI_Alliance2.m2");
+        assert_eq!(alt.map(GlueScene::token), Some("Alliance2"));
+        assert_eq!(
+            GlueScene::from_model_path("Interface\\Glues\\Models\\Orc.mdx").map(GlueScene::token),
+            Some("Orc")
+        );
+        assert_eq!(
+            GlueScene::Human.model_path(),
+            "Interface\\Glues\\Models\\UI_Human\\UI_Human.mdx"
+        );
         assert_eq!(GlueScene::of_race(8), GlueScene::Orc);
         assert_eq!(GlueScene::of_race(7), GlueScene::Dwarf);
         assert_eq!(GlueScene::of_race(1), GlueScene::Human);
