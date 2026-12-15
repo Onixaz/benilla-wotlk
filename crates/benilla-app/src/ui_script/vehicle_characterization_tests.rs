@@ -268,6 +268,35 @@ fn boarding_and_leaving_a_demolisher() {
     );
 }
 
+/// Our own seat's change to cleared syncs the mover inside the state setter (`0x7489c0`, our unit at
+/// `0x748fd1`, states 0 and 3 at `0x748ff4`), ahead of the transition's events its caller raises
+/// (`0x749650`): a held key's stopped move starts there, its loot close ahead of the seat-to-none
+/// step's `UNIT_EXITING_VEHICLE` and `UNIT_EXITED_VEHICLE`.
+#[test]
+fn our_seat_cleared_syncs_the_mover_ahead_of_its_signals() {
+    use super::input_characterization_tests as input;
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 1)), 2);
+    input::held_but_stopped(&mut rig);
+    input::looting(&mut rig);
+    let leave = ride(&mut rig, ME, None, 2);
+    assert_eq!(
+        (
+            input::among(
+                &leave,
+                &["UNIT_EXITING_VEHICLE", "LOOT_CLOSED", "UNIT_EXITED_VEHICLE"]
+            ),
+            input::started(&rig)
+        ),
+        (
+            vec!["LOOT_CLOSED", "UNIT_EXITING_VEHICLE", "UNIT_EXITED_VEHICLE"],
+            [1, 0, 0, 0]
+        )
+    );
+}
+
 /// A player vehicle's data, gained and lost by `SMSG_PLAYER_VEHICLE_DATA` (`0x716db0`).
 #[test]
 fn a_player_vehicle_s_data_comes_and_goes() {

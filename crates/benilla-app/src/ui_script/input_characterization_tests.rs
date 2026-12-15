@@ -2,11 +2,11 @@
 //! binding setter's `UPDATE_BINDINGS` fires, and in which frame a handler's input call reaches the
 //! engine, read off the observer's log and the `login_full` tap.
 
-use benilla_protocol::field::FIELD_PLAYER_BYTES_2;
+use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_UNIT_BYTES_1};
 use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
-use super::characterization_tests::{pin, self_values, Rig, Seen, OBJECT_TYPE_PLAYER};
+use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
 
 /// Run `chunk` with the `World` lent, as a script call between frames runs, and what the observer
@@ -486,7 +486,7 @@ fn a_lent_binding_call_against_the_binding_pass() {
 }
 
 /// An open loot with `F6` bound to `MOVEBACKWARD`: the corpse's window shown, the observer cleared.
-fn looting(rig: &mut Rig) {
+pub(super) fn looting(rig: &mut Rig) {
     use benilla_protocol::field::FIELD_UNIT_HEALTH;
     const CORPSE: u64 = 0x0000_0000_0000_0888;
     rig.packets(
@@ -533,7 +533,7 @@ fn a_move_key_closes_the_loot_ahead_of_a_same_frame_packets_event() {
 
 /// A key's body with the `World` lent, as the binding pass runs it, and what the observer saw
 /// inside it.
-fn key_body(rig: &mut Rig, command: &str) -> Vec<Seen> {
+pub(super) fn key_body(rig: &mut Rig, command: &str) -> Vec<Seen> {
     super::live::with_live_world(rig.app.world_mut(), |s| {
         assert!(s.execute_binding(command, true)?);
         s.eval::<Vec<String>>("local t = CHARZ_LOG or {}; CHARZ_LOG = {}; return t")
@@ -823,31 +823,443 @@ fn a_stuns_end_with_a_key_held_closes_the_loot_inside_the_flags_handler() {
 }
 
 /// Feign death set stops the mover in the second flags' handler: its sync may neither move nor turn
-/// (`0x73c5f3`, `0x73c611`, the sync at `0x73c620`), so a held move key's channel stops and its
-/// started bit clears (`0x5fbcba`); the bit's clear syncs nothing (`0x73c5f7`).
+/// (`0x73c5f3`, `0x73c611`, the sync at `0x73c620`), so a held move key's channel stops there
+/// (`0x5fbcb5`) and its started bit clears (`0x5fbcba`). The stop holds, the key still held, since
+/// no per-frame step re-reads the keys (`0x5fab70`): no start goes out again, and the bit's clear
+/// syncs nothing (`0x73c5f7`). Flown, so the rig's body has no ground to wait for.
 #[test]
 fn feign_death_stops_a_held_move_in_its_handler() {
+    use crate::net::MoveKind;
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    airborne(&mut rig);
+    rx.try_iter().count();
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(3);
+    let held = (started(&rig), moves(&rx));
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 2);
+    let feigned = (started(&rig), moves(&rx));
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0)])], 3);
+    let after = (started(&rig), moves(&rx));
+    assert_eq!(
+        (held, feigned, after),
+        (
+            ([1, 0, 0, 0], vec![MoveKind::StartForward]),
+            ([0, 0, 0, 0], vec![MoveKind::Stop]),
+            ([0, 0, 0, 0], Vec::new())
+        )
+    );
+}
+
+/// Our body flying in the open, its settle hold over: `CAN_FLY`, then `JUMP`'s take-off
+/// (`0x5fc08a` -> `0x718860`), its key let go.
+fn airborne(rig: &mut Rig) {
+    uncovered(rig);
+    rig.run(1);
+    rig.packets(
+        vec![SessionEvent::MoveMode {
+            guid: ME,
+            counter: 1,
+            mode: benilla_protocol::messages::MoveMode::CanFly,
+            apply: true,
+        }],
+        2,
+    );
+    key_body(rig, "JUMP");
+    rig.run(2);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.execute_binding("JUMP", false))
+        .expect("a VM")
+        .expect("the body runs");
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .end_settle(true, 0.0);
+    rig.run(1);
+}
+
+/// Each channel's started bit as the last sync left it: move, strafe, vertical, turn.
+pub(super) fn started(rig: &Rig) -> [i8; 4] {
+    rig.app
+        .world()
+        .resource::<crate::player::Player>()
+        .synced
+        .started()
+}
+
+/// Our body's position.
+fn pos(rig: &Rig) -> bevy::prelude::Vec3 {
+    rig.app.world().resource::<crate::player::Player>().pos
+}
+
+/// `MOVEFORWARD` held with its move stopped: feign death's refused sync stopped it (`0x73c620`) and
+/// the feign's clear syncs nothing (`0x73c5f7`), so the mover is free, the key held and its bit
+/// clear until a site syncs.
+pub(super) fn held_but_stopped(rig: &mut Rig) {
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    uncovered(rig);
+    rig.run(1);
+    key_body(rig, "MOVEFORWARD");
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 1);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0)])], 1);
+    assert_eq!(started(rig), [0, 0, 0, 0], "the feign stopped the move");
+}
+
+/// The events of `seen` among `names`, in order.
+pub(super) fn among<'a>(seen: &'a [Seen], names: &[&str]) -> Vec<&'a str> {
+    seen.iter()
+        .map(|s| s.event.as_str())
+        .filter(|e| names.contains(e))
+        .collect()
+}
+
+/// The second flags' force-move bit moved syncs the mover (`0x73c7eb`, the sync at `0x73c817`),
+/// whose move emitter takes forward with no key held (`0x5fae81`-`0x5fae8f`, `0x5faeec`): its start
+/// closes an open loot inside the handler (`0x72e653`). The bit's clear syncs again and the
+/// channel, now without a direction, stops (`0x5faed9`).
+#[test]
+fn the_force_move_bit_starts_the_move_with_no_key_inside_its_handler() {
     use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     uncovered(&mut rig);
     rig.run(1);
-    let started = |rig: &Rig| {
-        rig.app
-            .world()
-            .resource::<crate::player::Player>()
-            .synced
-            .started()
-    };
-    key_body(&mut rig, "MOVEFORWARD");
-    let held = started(&rig);
-    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 1);
-    let feigned = started(&rig);
+    looting(&mut rig);
+    let set = rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x40)])], 1);
+    let forced = started(&rig);
     rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0)])], 1);
     assert_eq!(
-        (held, feigned, started(&rig)),
-        ([1, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0])
+        (among(&set, &["LOOT_CLOSED"]), forced, started(&rig)),
+        (vec!["LOOT_CLOSED"], [1, 0, 0, 0], [0, 0, 0, 0])
+    );
+}
+
+/// A root's and an unroot's ack each sync the mover as they go (`0x74167a`): the root's stops a
+/// held key's move (`0x5fbcba`), and the unroot's starts it again with no call of the key's, its
+/// start closing a loot opened meanwhile (`0x72e653`).
+#[test]
+fn a_key_held_through_a_root_starts_again_at_the_unroot_ack() {
+    use benilla_protocol::messages::MoveMode;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let root = |counter, apply| SessionEvent::MoveMode {
+        guid: ME,
+        counter,
+        mode: MoveMode::Root,
+        apply,
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    rig.packets(vec![root(1, true)], 2);
+    let rooted = started(&rig);
+    looting(&mut rig);
+    let seen = rig.packets(vec![root(2, false)], 2);
+    assert_eq!(
+        (rooted, among(&seen, &["LOOT_CLOSED"]), started(&rig)),
+        ([0, 0, 0, 0], vec!["LOOT_CLOSED"], [1, 0, 0, 0])
+    );
+}
+
+/// A flight edge's report syncs the mover as it goes (`0x741659`): `JUMP` under `CAN_FLY` holds the
+/// ascend bit, whose vertical channel the call's own sync refuses on the ground (`0x5facf3`), then
+/// takes flight in the movement idle (`0x5fc08a` -> `0x718860`), and the report's sync starts the
+/// held ascent.
+#[test]
+fn a_take_off_starts_the_held_ascent_at_its_report() {
+    use benilla_protocol::messages::MoveMode;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    rig.packets(
+        vec![SessionEvent::MoveMode {
+            guid: ME,
+            counter: 1,
+            mode: MoveMode::CanFly,
+            apply: true,
+        }],
+        2,
+    );
+    rx.try_iter().count();
+    key_body(&mut rig, "JUMP");
+    let grounded = started(&rig)[2];
+    rig.run(2);
+    assert_eq!(
+        (
+            grounded,
+            moves(&rx).contains(&crate::net::MoveKind::SetFly),
+            started(&rig)[2]
+        ),
+        (0, true, 1)
+    );
+}
+
+/// A same-map teleport's ack syncs the mover as it goes (`0x7415ce`): a held key whose move was
+/// stopped starts again there, its start closing an open loot (`0x72e653`).
+#[test]
+fn a_teleport_ack_starts_a_held_key() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    held_but_stopped(&mut rig);
+    looting(&mut rig);
+    let seen = rig.packets(
+        vec![SessionEvent::Teleport {
+            guid: ME,
+            counter: 1,
+            position: [-8949.95, -132.493, 83.5312],
+            orientation: 0.0,
+            transport: None,
+        }],
+        2,
+    );
+    assert_eq!(
+        (among(&seen, &["LOOT_CLOSED"]), started(&rig)),
+        (vec!["LOOT_CLOSED"], [1, 0, 0, 0])
+    );
+}
+
+/// A server path on our mover syncs it where the path is built (`0x73c8e0`, the sync at
+/// `0x73d18b`), whose mover on a spline may not move (`0x5fa08e`): a held key's move stops there.
+/// The path's done syncs again after it goes (`0x71f210`, the sync at `0x71f28a`), and the key's
+/// move starts with no call of its own. (A loot opened on the path closes at once, the body moving:
+/// the window's open runs the move start's close.)
+#[test]
+fn a_server_path_stops_a_held_key_and_its_done_starts_it_again() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    let held = started(&rig);
+    let start = benilla_assets::coords::bevy_to_wow(pos(&rig));
+    let end = [start[0] + 1.0, start[1], start[2]];
+    rig.packets(
+        vec![SessionEvent::MonsterMove {
+            guid: ME,
+            transport: None,
+            seat: -1,
+            start,
+            spline_id: 7,
+            path: vec![start, end],
+            facing: benilla_protocol::MonsterMoveFacing::None,
+            stop: false,
+            duration_ms: 200,
+            flying: false,
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            animation: None,
+            cycle: None,
+            spline_flags: 0,
+            waypoints: vec![end],
+        }],
+        1,
+    );
+    let riding = started(&rig);
+    // The path runs on the clock, so the frames wait it out.
+    for _ in 0..300 {
+        if started(&rig) != riding {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rig.run(1);
+    }
+    assert_eq!(
+        (held, riding, started(&rig)),
+        ([1, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0])
+    );
+}
+
+/// The mover setter syncs the new mover ahead of its tail (`0x729010`, the sync at `0x729205`, the
+/// tail `0x747f40`): a held key's stopped move starts there, its loot close ahead of the tail's
+/// `VEHICLE_UPDATE`.
+#[test]
+fn the_mover_setter_syncs_ahead_of_its_tail() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    held_but_stopped(&mut rig);
+    looting(&mut rig);
+    crate::vehicle::mover_disabled(rig.app.world_mut(), ME);
+    crate::vehicle::set_active_mover(rig.app.world_mut(), ME);
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        (
+            among(&seen, &["LOOT_CLOSED", "VEHICLE_UPDATE"]),
+            started(&rig)
+        ),
+        (vec!["LOOT_CLOSED", "VEHICLE_UPDATE"], [1, 0, 0, 0])
+    );
+}
+
+/// Our create's mover init syncs ahead of the setter's tail (`0x717c50`, the sync at `0x717ccb`):
+/// a held key's stopped move starts there, its loot close ahead of the tail's `VEHICLE_UPDATE`.
+#[test]
+fn our_creates_mover_init_syncs_ahead_of_its_tail() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    held_but_stopped(&mut rig);
+    looting(&mut rig);
+    crate::vehicle::mover_disabled(rig.app.world_mut(), ME);
+    crate::vehicle::init_active_mover(rig.app.world_mut(), ME);
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        (
+            among(&seen, &["LOOT_CLOSED", "VEHICLE_UPDATE"]),
+            started(&rig)
+        ),
+        (vec!["LOOT_CLOSED", "VEHICLE_UPDATE"], [1, 0, 0, 0])
+    );
+}
+
+/// Our `PLAYER_FARSIGHT` as a values delta.
+fn farsight(guid: u64) -> SessionEvent {
+    use benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+    self_values(&[
+        (FIELD_PLAYER_FARSIGHT, guid as u32),
+        (FIELD_PLAYER_FARSIGHT + 1, (guid >> 32) as u32),
+    ])
+}
+
+/// Far sight's engage syncs the mover after it sets the bit (`0x6e298e`-`0x6e29b5`, the sync at
+/// `0x6e2a3d`), and the bit refuses the active player's move (`0x5fa0ad`): a held key's move stops.
+/// The release clears the bit and syncs again (`0x6e2a5f`, the sync at `0x6e2aef`): the move starts
+/// with no call of the key's, closing a loot opened meanwhile (`0x72e653`).
+#[test]
+fn far_sight_stops_a_held_key_and_its_release_starts_it_again() {
+    const EYE: u64 = 0x0000_0000_0000_0777;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    rig.packets(
+        vec![super::characterization_tests::player_create_with(EYE, &[])],
+        2,
+    );
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    rig.packets(vec![farsight(EYE)], 2);
+    let viewing = started(&rig);
+    looting(&mut rig);
+    let seen = rig.packets(vec![farsight(0)], 2);
+    assert_eq!(
+        (viewing, among(&seen, &["LOOT_CLOSED"]), started(&rig)),
+        ([0, 0, 0, 0], vec!["LOOT_CLOSED"], [1, 0, 0, 0])
+    );
+}
+
+/// The far-sight toggle with our `PLAYER_FARSIGHT` naming an object not held syncs past the
+/// camera's reset (`0x6e28e6`-`0x6e28ff`, the sync at `0x6e294d`): a held key's stopped move starts
+/// there, closing an open loot (`0x72e653`).
+#[test]
+fn far_sight_on_an_unheld_object_syncs_the_mover() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    held_but_stopped(&mut rig);
+    looting(&mut rig);
+    rig.packets(vec![farsight(0x0000_0000_0000_0999)], 1);
+    let unheld = crate::far_sight::switch_view(rig.app.world_mut(), true);
+    rig.run(1);
+    let seen = rig.take();
+    assert!(!unheld, "the unheld leg");
+    assert_eq!(
+        (among(&seen, &["LOOT_CLOSED"]), started(&rig)),
+        (vec!["LOOT_CLOSED"], [1, 0, 0, 0])
+    );
+}
+
+/// `SMSG_STANDSTATE_UPDATE` to standing syncs the mover in its handler (`0x73f540` -> `0x73f060` ->
+/// `0x6e2b30`, the sync at `0x6e2b71`): a held key's stopped move starts there, closing an open
+/// loot (`0x72e653`) ahead of the next packet's event; a sit syncs nothing (`0x6e2b60`).
+#[test]
+fn a_server_stand_syncs_the_mover() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    held_but_stopped(&mut rig);
+    rig.packets(vec![SessionEvent::StandStateUpdate { state: 1 }], 2);
+    let seated = started(&rig);
+    looting(&mut rig);
+    let seen = rig.packets(
+        vec![
+            SessionEvent::StandStateUpdate { state: 0 },
+            self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)]),
+        ],
+        2,
+    );
+    assert_eq!(
+        (
+            seated,
+            among(&seen, &["LOOT_CLOSED", "PLAYERBANKBAGSLOTS_CHANGED"]),
+            started(&rig)
+        ),
+        (
+            [0, 0, 0, 0],
+            vec!["LOOT_CLOSED", "PLAYERBANKBAGSLOTS_CHANGED"],
+            [1, 0, 0, 0]
+        )
+    );
+}
+
+/// The stand-state setter's local apply to standing syncs the mover (`0x6dcb40` -> `0x73f060` ->
+/// `0x6e2b30`, the sync at `0x6e2b71`): `SitStandOrDescendStart` from a seat stands (`0x51b22f`),
+/// and a held key's stopped move starts inside the call, closing an open loot (`0x72e653`).
+#[test]
+fn the_stand_setters_stand_syncs_the_mover_inside_its_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    held_but_stopped(&mut rig);
+    rig.packets(vec![SessionEvent::StandStateUpdate { state: 1 }], 2);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_BYTES_1, 1)])], 2);
+    looting(&mut rig);
+    let inside = lua(&mut rig, "SitStandOrDescendStart()");
+    assert_eq!(
+        (among(&inside, &["LOOT_CLOSED"]), started(&rig)),
+        (vec!["LOOT_CLOSED"], [1, 0, 0, 0])
+    );
+}
+
+/// A seated body's move key: the move emitter's stand (`0x5faf05` -> `0x71a360` -> `0x6dcb40`)
+/// changes the stand to standing, whose sync (`0x6e2b71`) runs the emitters again inside it and owns
+/// the move's start; the outer emitter then finds its bit set and starts nothing (`0x5faf62`). The
+/// loot closes once, and inside the key's call.
+#[test]
+fn a_seated_move_keys_stand_owns_the_start() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    rig.packets(vec![SessionEvent::StandStateUpdate { state: 1 }], 2);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_BYTES_1, 1)])], 2);
+    looting(&mut rig);
+    let inside = key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    let after = rig.take();
+    assert_eq!(
+        (
+            among(&inside, &["LOOT_CLOSED"]),
+            among(&after, &["LOOT_CLOSED"]),
+            started(&rig)
+        ),
+        (vec!["LOOT_CLOSED"], Vec::<&str>::new(), [1, 0, 0, 0])
     );
 }
 
