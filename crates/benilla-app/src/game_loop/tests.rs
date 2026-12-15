@@ -698,8 +698,8 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::capture::probes::world_census::",
         "Render/Read",
     ),
-    // Engine systems: transform propagation, visibility, animation, UI layout and the render's
-    // extraction prep, all of it Bevy's or another crate's.
+    // Engine systems: transform propagation, visibility, animation and the render's extraction
+    // prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
     ("bevy_app::", "Engine"),
     ("bevy_asset::", "Engine"),
@@ -713,9 +713,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("bevy_render::", "Engine"),
     ("bevy_sprite::", "Engine"),
     ("bevy_sprite_render::", "Engine"),
-    ("bevy_text::", "Engine"),
     ("bevy_transform::", "Engine"),
-    ("bevy_ui::", "Engine"),
 ];
 
 /// The idle handlers' work, by a suffix of each system's name.
@@ -2151,9 +2149,9 @@ fn no_render_system_reads_the_world_update_a_frame_old() {
 /// The render's writers of what Bevy's own passes draw, each run after a pass that reads it, as
 /// `(system, input, pass)`: such a write reaches the draw a frame late. A writer that also sets
 /// every value the pass derives from it (the propagated transform for a `Transform`, the inherited
-/// flag for a `Visibility`, the layout for a `Node`, the camera's lens and frustum for a
-/// `Projection`, its target size for a `RenderTarget`, its seen set for a `Camera`, the rig's pose
-/// for an `AnimationPlayer`) lands this frame, and so does not count.
+/// flag for a `Visibility`, the camera's lens and frustum for a `Projection`, its target size for a
+/// `RenderTarget`, its seen set for a `Camera`, the rig's pose for an `AnimationPlayer`) lands this
+/// frame, and so does not count.
 fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)> {
     use bevy::ecs::component::ComponentId;
     use bevy::ecs::query::ComponentAccessKind;
@@ -2161,13 +2159,6 @@ fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)
     app.world_mut().schedule_scope(label, |world, schedule| {
         // Each input Bevy's passes read, with the values its pass derives from it.
         let inputs: Vec<(ComponentId, Vec<ComponentId>)> = vec![
-            (
-                world.register_component::<bevy::ui::Node>(),
-                vec![
-                    world.register_component::<bevy::ui::ComputedNode>(),
-                    world.register_component::<bevy::ui::UiGlobalTransform>(),
-                ],
-            ),
             (
                 world.register_component::<Visibility>(),
                 vec![world.register_component::<InheritedVisibility>()],

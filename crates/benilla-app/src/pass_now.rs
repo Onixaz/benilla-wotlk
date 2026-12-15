@@ -1,10 +1,10 @@
 //! What Bevy's `PostUpdate` passes derive from a write, set by a render writer for its own entities.
 //!
 //! 12340's paint (`0x4a8720`) draws what a layer decides in that paint, each layer's render callback
-//! called at `0x4a8a40`. Bevy runs its transform, visibility, camera and UI layout passes once,
-//! ahead of the render, whose world half reads them. A render writer of a pass's input therefore
-//! also sets, for the entities it touched, the value that pass derives: one helper per derived
-//! value, each equal to the pass's own result (the tests run the pass and compare).
+//! called at `0x4a8a40`. Bevy runs its transform, visibility and camera passes once, ahead of the
+//! render, whose world half reads them. A render writer of a pass's input therefore also sets, for
+//! the entities it touched, the value that pass derives: one helper per derived value, each equal
+//! to the pass's own result (the tests run the pass and compare).
 
 use bevy::camera::primitives::{Aabb, Frustum, MeshAabb, Sphere};
 use bevy::camera::visibility::{
@@ -15,7 +15,6 @@ use bevy::camera::{Camera, Projection, RenderTarget, RenderTargetInfo};
 use bevy::ecs::query::QueryFilter;
 use bevy::ecs::system::SystemParam;
 use bevy::ecs::world::EntityWorldMut;
-use bevy::math::Affine2;
 use bevy::prelude::*;
 
 use benilla_world::held_state::with_held;
@@ -342,7 +341,7 @@ pub(crate) fn settle_in(world: &mut World, root: Entity) {
 }
 
 /// Bevy's transform, visibility propagation and bounds passes over `root`'s subtree; returns the
-/// subtree's entities that a view can draw (its UI nodes draw off their flags alone).
+/// subtree's entities that a view can draw.
 fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
     let parent = world.get::<ChildOf>(root).map(ChildOf::parent);
     let parent_global = parent.and_then(|p| world.get::<GlobalTransform>(p).copied());
@@ -364,9 +363,7 @@ fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
         if let (Some(flag), Some(mut f)) = (flag, node.get_mut::<InheritedVisibility>()) {
             f.set_if_neq(flag);
         }
-        if !node.contains::<Node>() {
-            walked.push(e);
-        }
+        walked.push(e);
         if let Some(children) = node.get::<Children>() {
             let (g, f) = (global.or(parent_global), flag.or(parent_flag));
             stack.extend(children.iter().map(|c| (c, g, f)));
@@ -518,175 +515,6 @@ impl ImagesNow<'_> {
             .write(bevy::asset::AssetEvent::Modified { id: handle.id() });
         true
     }
-}
-
-// --- The UI layout. ---
-
-/// Bevy's UI layout for the roots a render writer moved: the layout engine run on each root alone
-/// and its nodes' geometry written, as `ui_layout_system` does for every root. Put it in a
-/// `ParamSet` with the writer's own `Node` queries.
-#[derive(SystemParam)]
-pub(crate) struct UiNow<'w, 's> {
-    surface: ResMut<'w, bevy::ui::ui_surface::UiSurface>,
-    children: bevy::ui::experimental::UiChildren<'w, 's>,
-    styles: Query<'w, 's, (&'static Node, &'static bevy::ui::ComputedUiRenderTargetInfo)>,
-    geometry: Query<'w, 's, UiGeometry>,
-    texts: Query<'w, 's, &'static mut bevy::text::ComputedTextBlock>,
-    fonts: ResMut<'w, bevy::text::CosmicFontSystem>,
-}
-
-/// What `ui_layout_system` writes per node, with what it reads to do so.
-type UiGeometry = (
-    &'static mut ComputedNode,
-    &'static UiTransform,
-    &'static mut UiGlobalTransform,
-    &'static Node,
-    Option<&'static bevy::ui::LayoutConfig>,
-    Option<&'static Outline>,
-    Option<&'static ScrollPosition>,
-    Option<&'static bevy::ui::IgnoreScroll>,
-);
-
-impl UiNow<'_, '_> {
-    /// Re-lays-out `root`'s tree after `moved` (nodes of it whose `Node` changed or that were
-    /// spawned) took their styles and `relinked` (nodes whose children changed) their children.
-    pub(crate) fn lay_out(&mut self, root: Entity, moved: &[Entity], relinked: &[Entity]) {
-        let Ok((_, target)) = self.styles.get(root) else {
-            return;
-        };
-        let (scale, size) = (target.scale_factor(), target.physical_size());
-        for &e in moved {
-            let Ok((node, target)) = self.styles.get(e) else {
-                continue;
-            };
-            let context = bevy::ui::LayoutContext {
-                scale_factor: target.scale_factor(),
-                physical_size: target.physical_size().as_vec2(),
-            };
-            self.surface.upsert_node(&context, e, node, None);
-        }
-        for &e in relinked {
-            if self.styles.contains(e) {
-                self.surface
-                    .update_children(e, self.children.iter_ui_children(e));
-            }
-        }
-        self.surface
-            .compute_layout(root, size, &mut self.texts, &mut self.fonts);
-        let mut stack = vec![(root, Affine2::IDENTITY, Vec2::ZERO, Vec2::ZERO, true)];
-        while let Some((e, inherited, parent_size, parent_scroll, rounding)) = stack.pop() {
-            let Some(next) = place_ui_node(
-                &mut self.surface,
-                &mut self.geometry,
-                e,
-                rounding,
-                size.as_vec2(),
-                inherited,
-                scale.recip(),
-                parent_size,
-                parent_scroll,
-            ) else {
-                continue;
-            };
-            for child in self.children.iter_ui_children(e) {
-                stack.push((child, next.0, next.1, next.2, next.3));
-            }
-        }
-    }
-}
-
-/// `ui_layout_system`'s geometry for one node off its computed layout; returns what its children
-/// inherit: its transform, size, scroll and rounding.
-#[allow(clippy::too_many_arguments)] // the pass's own recursion state, one argument each
-fn place_ui_node(
-    surface: &mut bevy::ui::ui_surface::UiSurface,
-    nodes: &mut Query<UiGeometry>,
-    entity: Entity,
-    inherited_rounding: bool,
-    target_size: Vec2,
-    mut inherited: Affine2,
-    inverse_scale: f32,
-    parent_size: Vec2,
-    parent_scroll: Vec2,
-) -> Option<(Affine2, Vec2, Vec2, bool)> {
-    let (mut node, transform, mut global, style, config, outline, scroll, sticky) =
-        nodes.get_mut(entity).ok()?;
-    let rounding = config.map_or(inherited_rounding, |c| c.use_rounding);
-    let (layout, unrounded) = surface.get_layout(entity, rounding).ok()?;
-    let size = Vec2::new(layout.size.width, layout.size.height);
-    let location = Vec2::new(layout.location.x, layout.location.y);
-    let parent_scroll = sticky.map_or(parent_scroll, |s| parent_scroll * Vec2::from(!s.0));
-    let center = location - parent_scroll + 0.5 * (size - parent_size);
-    if node.size != size
-        || node.unrounded_size != unrounded
-        || node.inverse_scale_factor != inverse_scale
-    {
-        node.size = size;
-        node.unrounded_size = unrounded;
-        node.inverse_scale_factor = inverse_scale;
-    }
-    {
-        let (b, p) = (layout.border, layout.padding);
-        let n = node.bypass_change_detection();
-        n.content_size = Vec2::new(layout.content_size.width, layout.content_size.height);
-        n.border = bevy::sprite::BorderRect {
-            min_inset: Vec2::new(b.left, b.top),
-            max_inset: Vec2::new(b.right, b.bottom),
-        };
-        n.padding = bevy::sprite::BorderRect {
-            min_inset: Vec2::new(p.left, p.top),
-            max_inset: Vec2::new(p.right, p.bottom),
-        };
-    }
-    let mut local = transform.compute_affine(inverse_scale.recip(), size, target_size);
-    local.translation += center;
-    inherited *= local;
-    if inherited != **global {
-        *global = inherited.into();
-    }
-    node.bypass_change_detection().border_radius =
-        style
-            .border_radius
-            .resolve(inverse_scale.recip(), node.size, target_size);
-    if let Some(outline) = outline {
-        let n = node.bypass_change_detection();
-        n.outline_width = if style.display != Display::None {
-            outline
-                .width
-                .resolve(inverse_scale.recip(), n.size().x, target_size)
-                .unwrap_or(0.)
-                .max(0.)
-        } else {
-            0.
-        };
-        n.outline_offset = outline
-            .offset
-            .resolve(inverse_scale.recip(), n.size().x, target_size)
-            .unwrap_or(0.)
-            .max(0.);
-    }
-    node.bypass_change_detection().scrollbar_size =
-        Vec2::new(layout.scrollbar_size.width, layout.scrollbar_size.height);
-    let wanted = scroll
-        .map(|s| {
-            Vec2::new(
-                if style.overflow.x == OverflowAxis::Scroll {
-                    s.x * inverse_scale.recip()
-                } else {
-                    0.0
-                },
-                if style.overflow.y == OverflowAxis::Scroll {
-                    s.y * inverse_scale.recip()
-                } else {
-                    0.0
-                },
-            )
-        })
-        .unwrap_or_default();
-    let max = (node.content_size - size + node.scrollbar_size).max(Vec2::ZERO);
-    let scroll = wanted.clamp(Vec2::ZERO, max).floor();
-    node.bypass_change_detection().scroll_position = scroll;
-    Some((inherited, size, scroll, rounding))
 }
 
 #[cfg(test)]
