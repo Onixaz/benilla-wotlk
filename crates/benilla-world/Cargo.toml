@@ -50,3 +50,5 @@ objc2 = "0.5"
 [dev-dependencies]
 # The facet test reads the ADTs by their own parser, beside the app's.
 benilla-adt = { path = "../benilla-adt" }
+# The texture-pool tests build arrays on a device that renders nothing.
+wgpu = { workspace = true, features = ["noop"] }
