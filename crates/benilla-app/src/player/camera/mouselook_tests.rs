@@ -275,6 +275,30 @@ fn mouselook_start_turns_the_camera_and_the_character_with_no_button_held() {
     assert!(w.resource::<CameraControl>().is_looking());
 }
 
+/// A long right drag keeps the camera's yaw, and the facing it syncs, inside one turn: the mouse
+/// step lands wrapped (`0x6020b0` → `0x5fe5f0`), so neither loses resolution as turns pile up.
+#[test]
+fn a_long_right_drag_keeps_the_yaw_inside_one_turn() {
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    press(&mut w, MouseButton::Right);
+    let (mut turned, mut last) = (0.0, yaw(&mut w));
+    while turned < 20.0 * std::f32::consts::TAU {
+        frame(&mut w, 400.0);
+        let now = yaw(&mut w);
+        let step = wrap_pi(now - last);
+        assert!(step < 0.0, "the drag turns the camera every frame: {step}");
+        turned -= step;
+        last = now;
+        let pi = std::f32::consts::PI;
+        assert!(
+            now > -pi && now <= pi,
+            "the camera yaw left one turn: {now}"
+        );
+        assert_eq!(w.resource::<Hand>().face_yaw, now, "the facing syncs to it");
+    }
+}
+
 /// `MouselookStop` ends the session: the cursor comes back and the mouse turns nothing, and
 /// `IsMouselooking` answers nil.
 #[test]

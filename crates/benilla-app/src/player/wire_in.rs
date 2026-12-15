@@ -198,9 +198,9 @@ pub(super) fn apply_server_moves(
                 ride.boat_yaw = boat_yaw;
                 player.pos = boat.translation + boat.rotation * ride.local_pos;
                 let dyaw = wrap_pi(w.orientation + boat_yaw - player.face_yaw);
-                player.face_yaw += dyaw;
+                player.face_yaw = wrap_pi(player.face_yaw + dyaw);
                 player.model_yaw = wrap_pi(player.model_yaw + dyaw);
-                cam.yaw += dyaw;
+                cam.yaw = wrap_pi(cam.yaw + dyaw);
             } else {
                 warn!("worldport: riding but the boat entity is missing — using raw pose");
                 player.pos = wow_to_bevy(w.position);
@@ -407,7 +407,7 @@ pub(super) fn apply_server_moves(
             // (`0x6066e0` takes the new target's): it keeps its side of the new mover, so boarding
             // a vehicle from behind puts the camera behind the vehicle.
             if !first {
-                cam.yaw += wrap_pi(yaw - player.face_yaw);
+                cam.yaw = wrap_pi(cam.yaw + wrap_pi(yaw - player.face_yaw));
             }
             player.face_yaw = yaw;
             player.model_yaw = yaw;
@@ -651,9 +651,9 @@ fn reseat_on_deck(
     ride.boat_yaw = boat_yaw;
     player.pos = boat.translation + boat.rotation * ride.local_pos;
     let dyaw = wrap_pi(local_yaw + boat_yaw - player.face_yaw);
-    player.face_yaw += dyaw;
+    player.face_yaw = wrap_pi(player.face_yaw + dyaw);
     player.model_yaw = wrap_pi(player.model_yaw + dyaw);
-    *cam_yaw += dyaw;
+    *cam_yaw = wrap_pi(*cam_yaw + dyaw);
     player.move_flags = MoveFlags::empty();
     player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
 }
@@ -739,7 +739,7 @@ fn apply_self_move(
     let dyaw = wrap_pi(m.orientation - player.face_yaw);
     player.face_yaw = wrap_pi(player.face_yaw + dyaw);
     player.model_yaw = wrap_pi(player.model_yaw + dyaw);
-    cam.yaw += dyaw;
+    cam.yaw = wrap_pi(cam.yaw + dyaw);
     player.mover_pitch = m.pitch;
 
     // On a deck the packet moved us within the platform frame (`ON_TRANSPORT` is outside the mask):

@@ -225,7 +225,8 @@ fn control_body(
     let wobble = std::mem::take(&mut player.wobble_owed);
     let mut wobble_turn = 0.0;
     if let Some((facing, turn)) = wobble.facing {
-        player.face_yaw = facing;
+        // The facing store wraps into one turn (`0x98c480`).
+        player.face_yaw = wrap_pi(facing);
         wobble_turn = turn;
     }
     if let Some(pitch) = wobble.pitch {
@@ -961,7 +962,8 @@ fn control_body(
         let bf = b.flags;
         p.pos = p.driven.world_pos(&decks);
         let plotted = wrap_pi(p.driven.world_facing(&decks) - p.face_yaw);
-        p.face_yaw += plotted;
+        // The facing store wraps into one turn (`0x98c480`).
+        p.face_yaw = wrap_pi(p.face_yaw + plotted);
         turn_delta += plotted;
         // A vehicle's key turn runs to its facing limit and stops there (`0x6f0f70`).
         if let Some(limit) = rig
