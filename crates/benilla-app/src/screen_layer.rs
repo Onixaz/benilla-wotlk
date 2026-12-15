@@ -24,6 +24,9 @@ pub(crate) enum ScreenLayer {
     LoadingScreen,
     /// The fading screen's (z 10.0, `0x5ed53e`, paint `0x5ed120`).
     Fade,
+    /// Not one of 12340's layers: the device draws the software cursor (`0x687a90`) over every
+    /// presented frame, so its quad sorts above every layer's.
+    Cursor,
 }
 
 #[cfg(test)]
@@ -31,12 +34,13 @@ impl ScreenLayer {
     /// Every layer, in paint order.
     const ALL: [Self; 3] = [Self::Ui, Self::LoadingScreen, Self::Fade];
 
-    /// The z its create call passes (`0x4a8bb0`).
-    const fn z(self) -> f32 {
+    /// The z its create call passes (`0x4a8bb0`); the cursor is no layer.
+    const fn z(self) -> Option<f32> {
         match self {
-            Self::Ui => 1.0,
-            Self::LoadingScreen => 9.0,
-            Self::Fade => 10.0,
+            Self::Ui => Some(1.0),
+            Self::LoadingScreen => Some(9.0),
+            Self::Fade => Some(10.0),
+            Self::Cursor => None,
         }
     }
 }
@@ -67,12 +71,13 @@ mod tests {
         let mut sorted = ScreenLayer::ALL;
         sorted.sort();
         assert_eq!(sorted, ScreenLayer::ALL, "ALL is the derived order");
-        let zs: Vec<f32> = ScreenLayer::ALL.iter().map(|l| l.z()).collect();
+        let zs: Vec<Option<f32>> = ScreenLayer::ALL.iter().map(|l| l.z()).collect();
         assert_eq!(
             zs,
-            [1.0, 9.0, 10.0],
+            [Some(1.0), Some(9.0), Some(10.0)],
             "the create calls' z values, ascending"
         );
+        assert_eq!(ScreenLayer::Cursor.z(), None, "the cursor is no layer");
     }
 
     /// A quad of a higher layer sorts over a UI quad of any key, the scripted UI's highest included.
@@ -81,5 +86,9 @@ mod tests {
         let key = |layer: ScreenLayer, z: u64| (layer, z);
         assert!(key(ScreenLayer::Ui, u64::MAX) < key(ScreenLayer::LoadingScreen, 0));
         assert!(key(ScreenLayer::LoadingScreen, u64::MAX) < key(ScreenLayer::Fade, 0));
+        assert!(
+            key(ScreenLayer::Fade, u64::MAX) < key(ScreenLayer::Cursor, 0),
+            "the device cursor draws over every layer (0x687a90)"
+        );
     }
 }

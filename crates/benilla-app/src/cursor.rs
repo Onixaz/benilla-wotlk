@@ -341,18 +341,16 @@ impl Plugin for CursorPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // After the controller's look grab and the loading cover: the frame's last word on
-                // where the pointer is and whether it shows.
+                // The device's cursor draw, over every presented frame (`0x687a90`), last in the
+                // frame's paint: the cursor's quad is packed with the layers'.
                 other::place_software_cursor
+                    .in_set(crate::screen_layer::LayerPaints)
                     .in_set(crate::game_loop::RenderStep::Layers)
                     .run_if(resource_exists::<crate::video::VideoConfig>)
                     .after(crate::cinematic::FadeLayer),
             );
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) use other::SoftwareCursor;
 
 /// Non-macOS: winit's custom cursor, swapped on change; hide-on-look is in `player::control`. With
 /// `gxCursor` off the OS cursor is a transparent image and the cursor draws in the frame instead,
@@ -374,11 +372,12 @@ mod other {
     #[derive(Resource, Default)]
     pub(super) struct PayloadCursorImages(HashMap<String, Handle<Image>>);
 
-    /// The in-frame cursor `gxCursor` off draws, and the transparent image the OS cursor shows
-    /// meanwhile.
-    #[derive(Component)]
+    /// The in-frame cursor `gxCursor` off draws: the transparent OS cursor shown meanwhile, and
+    /// the image the quad pass paints over every layer (`0x687a90`).
+    #[derive(Resource)]
     pub(crate) struct SoftwareCursor {
         blank: Handle<Image>,
+        image: Option<Handle<Image>>,
     }
 
     pub(super) fn setup(
@@ -387,17 +386,10 @@ mod other {
         mut images: ResMut<Assets<Image>>,
     ) {
         let blank = images.add(cursor_texture(1, 1, vec![0; 4]));
-        commands.spawn((
-            SoftwareCursor { blank },
-            ImageNode::default(),
-            Node {
-                position_type: PositionType::Absolute,
-                display: Display::None,
-                ..default()
-            },
-            // Above every other UI node, the loading cover included, as the device draws it last.
-            GlobalZIndex(i32::MAX),
-        ));
+        commands.insert_resource(SoftwareCursor {
+            blank,
+            image: None,
+        });
         let Some(mut world_assets) = world_assets else {
             return;
         };
@@ -427,7 +419,7 @@ mod other {
     pub(super) fn drive(
         mut commands: Commands,
         video: Res<crate::video::VideoConfig>,
-        mut sprite: Query<(&SoftwareCursor, &mut ImageNode)>,
+        mut software: Option<ResMut<SoftwareCursor>>,
         cursor: Res<super::DisplayedCursor>,
         cursors: Option<ResMut<CursorImages>>,
         script: Option<NonSend<benilla_ui::script::UiScript>>,
@@ -467,10 +459,10 @@ mod other {
         };
         // A hardware/software flip re-sends whatever is showing.
         let mode = if video.hw_cursor { "hw" } else { "sw" };
-        let mut show = |commands: &mut Commands, handle: Handle<Image>| match sprite.single_mut() {
-            Ok((sw, mut node)) if !video.hw_cursor => {
+        let mut show = |commands: &mut Commands, handle: Handle<Image>| match software.as_mut() {
+            Some(sw) if !video.hw_cursor => {
                 set_custom_cursor(commands, *window, sw.blank.clone());
-                node.image = handle;
+                sw.image = Some(handle);
             }
             _ => set_custom_cursor(commands, *window, handle),
         };
@@ -538,51 +530,65 @@ mod other {
         *last_set = Some(key);
     }
 
-    /// Keep the in-frame cursor at the pointer, 32 physical px square with its tip at the top-left
-    /// as the OS cursor's hotspot `(0, 0)`, and shown only with `gxCursor` off, the pointer over
-    /// the window and the OS cursor not hidden by mouselook. It runs after Bevy's UI layout, so a
-    /// moved cursor lays its own root out, drawn in this paint (`0x4a8720`).
-    #[allow(clippy::type_complexity)] // one Bevy system's full input set
+    /// The cursor's hot spot inside its 32×32 image, in physical px: the vanilla cursors'
+    /// top-left tip, the OS cursor's hotspot `(0, 0)`.
+    pub(super) const CURSOR_HOTSPOT: Vec2 = Vec2::ZERO;
+
+    /// The software cursor's quad: 32 physical px square, its hot spot at the pointer, the
+    /// texture's top-left at the pointer minus the hot spot (`0x687a90`).
+    pub(super) fn software_cursor_quad(
+        image: Handle<Image>,
+        pointer: Vec2,
+        scale: f32,
+    ) -> crate::ui_pass::UiQuad {
+        let side = super::CURSOR_SIDE as f32 / scale;
+        let min = pointer - CURSOR_HOTSPOT / scale;
+        crate::ui_pass::UiQuad {
+            rect: Rect::from_corners(min, min + Vec2::splat(side)),
+            layer: crate::screen_layer::ScreenLayer::Cursor,
+            texture: Some(image),
+            ..default()
+        }
+    }
+
+    /// Paint the in-frame cursor over every screen layer, the pointer read at the draw
+    /// (`0x687a90`), shown only with `gxCursor` off, the pointer inside the window and the OS
+    /// cursor not hidden by mouselook.
     pub(super) fn place_software_cursor(
         video: Res<crate::video::VideoConfig>,
+        cursor: Option<Res<SoftwareCursor>>,
+        covered: Option<Res<crate::loading_screen::input::CoveredPointer>>,
         window: Option<Single<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>>,
-        mut ui: ParamSet<(
-            Query<(Entity, &mut Node), With<SoftwareCursor>>,
-            crate::pass_now::UiNow,
-        )>,
+        mut quads: ResMut<crate::ui_pass::UiQuads>,
     ) {
-        let mut sprite = ui.p0();
-        let Ok((entity, mut node)) = sprite.single_mut() else {
+        let Some(cursor) = cursor else {
             return;
         };
-        let at = window.as_ref().and_then(|w| {
-            let (window, options) = **w;
-            (options.visible && !video.hw_cursor)
-                .then(|| window.cursor_position())
-                .flatten()
-                .map(|p| (p, window.resolution.scale_factor()))
-        });
-        let Some((p, scale)) = at else {
-            if node.display != Display::None {
-                node.display = Display::None;
-                ui.p1().lay_out(entity, &[entity], &[]);
-            }
+        let Some(image) = cursor.image.clone() else {
             return;
         };
-        let side = Val::Px(32.0 / scale);
-        let (left, top) = (Val::Px(p.x), Val::Px(p.y));
-        if node.display != Display::Flex
-            || node.left != left
-            || node.top != top
-            || node.width != side
-        {
-            node.display = Display::Flex;
-            node.left = left;
-            node.top = top;
-            node.width = side;
-            node.height = side;
-            ui.p1().lay_out(entity, &[entity], &[]);
+        if video.hw_cursor {
+            return;
         }
+        let Some((window, options)) = window.as_ref().map(|w| **w) else {
+            return;
+        };
+        if !options.visible {
+            return;
+        }
+        let at = window
+            .cursor_position()
+            .or_else(|| covered.and_then(|c| c.position(window)));
+        let Some(p) = at else {
+            return;
+        };
+        // `0x687a90` draws nothing with the pointer off the client rect.
+        if p.x < 0.0 || p.y < 0.0 || p.x >= window.width() || p.y >= window.height() {
+            return;
+        }
+        quads
+            .overlays
+            .push(software_cursor_quad(image, p, window.scale_factor()));
     }
 
     /// Insert a custom cursor with hotspot `(0, 0)`, the vanilla cursors' top-left tip.
@@ -900,6 +906,31 @@ mod tests {
         assert!(cursor_image(16, 16, &[0xFF; 16 * 16 * 4])
             .iter()
             .all(|&b| b == 0));
+    }
+
+    /// The software cursor's quad sorts over every screen layer and sits at the pointer minus its
+    /// hot spot, 32 physical px square (`0x687a90`).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_software_cursor_quad_sorts_over_every_layer_at_the_pointer() {
+        use crate::screen_layer::ScreenLayer;
+        let pointer = Vec2::new(300.0, 220.0);
+        let q = other::software_cursor_quad(Handle::default(), pointer, 2.0);
+        assert_eq!(q.layer, ScreenLayer::Cursor);
+        let min = pointer - other::CURSOR_HOTSPOT / 2.0;
+        assert_eq!(q.rect.min, min, "the hot spot is at the pointer");
+        assert_eq!(q.rect.size(), Vec2::splat(16.0), "32 physical px at dpi 2");
+        let key = |layer: ScreenLayer, z: u64| (layer, z);
+        for layer in [
+            ScreenLayer::Ui,
+            ScreenLayer::LoadingScreen,
+            ScreenLayer::Fade,
+        ] {
+            assert!(
+                key(layer, u64::MAX) < key(q.layer, q.z_key),
+                "{layer:?}: the cursor draws over every layer (0x687a90)"
+            );
+        }
     }
 
     /// The held cursor is the `Item` cursor with the icon in each of its alpha-0 texels (`0x6162c0`).
