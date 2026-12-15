@@ -457,6 +457,10 @@ fn control_body(
         }
         // After `apply_server_moves`, so this frame's root edge is already in `modes`.
         let may_translate = mover.may_translate(player.modes.rooted);
+        // A refused sync's stops hold until the next sync (`0x5fbcb5`, `0x73c611`): the keys
+        // neither move nor turn the mover, as no per-frame step re-reads them (`0x5fab70`).
+        let halted = player.synced.halts();
+        let (keys_translate, keys_turn) = (may_translate && !halted, may_turn && !halted);
         // The mover's second word refuses strafes, and turns the turn keys under mouselook.
         let no_strafe = player.move_flags2() & input::NO_STRAFE != 0;
         let vehicle_flags = speed_ui.8.single().ok().and_then(|q| q.4).and_then(|v| {
@@ -477,8 +481,8 @@ fn control_body(
             &mut player,
             &rig,
             both_buttons,
-            may_translate,
-            may_turn,
+            keys_translate,
+            keys_turn,
             no_strafe,
             forced_forward,
         );
@@ -511,7 +515,7 @@ fn control_body(
         // Translation dies here, but a root leaves turning live: the reference's allow-list permits
         // the turn, pitch, run/walk and SetFacing commands. A stun, which vmangos applies with a
         // root (`SpellAuras.cpp:3502`), or death stops the turn as well.
-        let moving = may_translate && (fwd_axis != 0 || side_axis != 0);
+        let moving = keys_translate && (fwd_axis != 0 || side_axis != 0);
         // A keyboard turn stands a seated body; a mouse turn does not, since the facing commit
         // refuses a seated player and the turn emitter skips its stand arm while the right button
         // is held. A right-click stands you instead (`camera::PressGesture::is_click`;
@@ -814,17 +818,17 @@ fn control_body(
         let p = &mut *player;
         let wrote_facing = p.driven.wrote.map_or(p.face_yaw, |(_, f)| f);
         let intent = driven::Intent {
-            fwd: if may_translate && !held {
+            fwd: if keys_translate && !held {
                 fwd_axis.signum() as i8
             } else {
                 0
             },
-            side: if may_translate && !held {
+            side: if keys_translate && !held {
                 side_axis.signum() as i8
             } else {
                 0
             },
-            turn: if may_turn && !held { key_turn } else { 0 },
+            turn: if keys_turn && !held { key_turn } else { 0 },
             walking: p.walking,
             facing: (p.face_yaw != wrote_facing).then_some(p.face_yaw),
             pitch: (p.mover_pitch != p.driven.block.pitch).then_some(p.mover_pitch),
@@ -832,7 +836,7 @@ fn control_body(
             // swim in its launch (`0x6e9ff0`).
             swim: swimming || breach || knock_breach,
             fly: flying,
-            vertical: if may_translate && (swimming || flying) {
+            vertical: if keys_translate && (swimming || flying) {
                 p.vertical.direction() as i8
             } else {
                 0

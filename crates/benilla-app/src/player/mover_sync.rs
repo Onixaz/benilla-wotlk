@@ -31,6 +31,10 @@ pub(crate) struct Synced {
     forward: i8,
     strafe: i8,
     vertical: i8,
+    /// The last sync past its mover read ran refused (`0x73c611`): its stops hold the mover still,
+    /// keys held or not, until the next sync, since no per-frame step re-reads the word
+    /// (`0x5fab70`).
+    refused: bool,
 }
 
 /// What a sync reads besides the bits: whether its mover may move and turn (`0x5fac90` at
@@ -94,6 +98,8 @@ struct Emit {
 struct Sync {
     emits: Vec<Emit>,
     ends_tracking: bool,
+    /// The sync got past its mover read (`0x5fbbed`) and ran with this `allowed`.
+    ran: Option<bool>,
 }
 
 /// The sync's head (`0x5fbbc0`) over the input word, the mover's gates and its flags; with
@@ -106,18 +112,31 @@ fn plan(
     binds: Res<BindingsState>,
     mut player: ResMut<Player>,
     rig: Option<Res<CameraControl>>,
-    mover: Query<&ObjectStore, With<SelfPlayer>>,
-    view_subject: Option<Res<super::view_subject::ViewSubject>>,
+    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<SelfPlayer>>,
+    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     global: Option<Res<crate::vehicle::MoverGlobal>>,
+    tables: Option<Res<crate::vehicle::VehicleTables>>,
 ) -> Sync {
     use benilla_movement::flags as mf;
     if global.is_some_and(|g| g.0 == 0) {
         return Sync::default();
     }
-    let remote_view = view_subject.is_some_and(|v| v.remote.is_some());
-    let Some(mut gates) = gates_of(&player, mover.single().ok(), remote_view) else {
+    // The active player's far-sight bit, as the far-sight toggle left it (`0x5fa0ad`).
+    let remote_view = mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0);
+    let unit = mover.single().ok();
+    let Some(mut gates) = gates_of(&player, unit.map(|u| u.0), remote_view) else {
         return Sync::default();
     };
+    // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
+    // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
+    let forced = unit.is_some_and(|(store, vehicle)| {
+        let vehicle_flags = vehicle.and_then(|v| Some(tables.as_deref()?.vehicle(v.id)?.flags));
+        super::input::forced_forward(
+            store.0.unit_flags2(),
+            vehicle_flags,
+            player.swimming || player.flying,
+        )
+    });
     gates.may_move &= allowed;
     gates.may_turn &= allowed;
     let held = |i| i32::from(binds.pressed(i));
@@ -128,12 +147,16 @@ fn plan(
     if !gates.may_move {
         player.autorun = false;
     }
-    let forward = super::state::forward_axis(
-        binds.pressed(Input::MoveForward),
-        binds.pressed(Input::MoveBackward),
-        both,
-        player.autorun,
-    );
+    let forward = if forced {
+        1
+    } else {
+        super::state::forward_axis(
+            binds.pressed(Input::MoveForward),
+            binds.pressed(Input::MoveBackward),
+            both,
+            player.autorun,
+        )
+    };
     // Under the look the turn keys strafe too, `NO_STRAFE` or not (`0x5fafbc`); the mover refuses
     // that strafe (`0x988b00`).
     let strafe = held(Input::StrafeRight) - held(Input::StrafeLeft)
@@ -205,6 +228,7 @@ fn plan(
     Sync {
         emits,
         ends_tracking: !gates.may_move && !gates.may_turn,
+        ran: Some(allowed),
     }
 }
 
@@ -219,6 +243,9 @@ fn run_sync(world: &mut World, allowed: bool) {
     let Ok(sync) = world.run_system_cached_with(plan, allowed) else {
         return;
     };
+    if let (Some(allowed), Some(mut player)) = (sync.ran, world.get_resource_mut::<Player>()) {
+        player.synced.refused = !allowed;
+    }
     if sync.ends_tracking {
         end_tracking(world);
     }
@@ -269,7 +296,8 @@ pub(crate) fn sync_at_site(world: &mut World, allowed: bool) {
 /// The sync a site inside a system owed ([`Player::sync_owed`]), run as that system's step
 /// returns: the stand to standing (`0x6e2b71`), a root's, unroot's or flight's report
 /// (`0x74167a`, `0x741659`), a teleport's ack (`0x7415ce`), a spline's done (`0x71f28a`) and a
-/// monster move on the mover (`0x73d18b`).
+/// monster move on the mover (`0x73d18b`). Interim: 12340 runs each at its send, inside the step;
+/// see [`Player::sync_owed`] for the step that removes it.
 pub(crate) fn run_owed_sync(world: &mut World) {
     let owed = world
         .get_resource_mut::<Player>()
@@ -302,6 +330,11 @@ impl Synced {
     #[cfg(test)]
     pub(crate) fn started(&self) -> [i8; 4] {
         [self.forward, self.strafe, self.vertical, self.turn]
+    }
+
+    /// A refused sync's stops still hold: the keys neither move nor turn the mover.
+    pub(crate) fn halts(&self) -> bool {
+        self.refused
     }
 
     /// The world entry's reset clears every bit of the word, the started ones with it, and sends
