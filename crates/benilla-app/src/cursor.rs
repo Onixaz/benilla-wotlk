@@ -328,7 +328,16 @@ impl Plugin for CursorPlugin {
             );
         #[cfg(not(target_os = "macos"))]
         app.init_resource::<other::PayloadCursorImages>()
+            .init_resource::<other::CursorApplied>()
             .add_systems(Startup, other::setup.after(AssetSet::Open))
+            // The world frame's update, after its hit test's mode write (`0x4fa314`, `0x4fa31e`),
+            // sets the cursor art in the walk's own slot.
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                other::drive
+                    .after(write_world_cursor)
+                    .run_if(resource_exists::<crate::video::VideoConfig>),
+            )
             .add_systems(
                 Update,
                 (
@@ -336,8 +345,12 @@ impl Plugin for CursorPlugin {
                     other::drive.run_if(resource_exists::<crate::video::VideoConfig>),
                 )
                     .chain()
-                    // After the tick, whose calls and world frame wrote the cell this frame.
-                    .in_set(crate::game_loop::LayerDrain::WorldFrame),
+                    // After the tick: the glue screens have no world frame, and a handler's write
+                    // above the world frame lingers to the frame's end. In the drains' old place,
+                    // after the movement idle's and before the engine's CVar callbacks.
+                    .in_set(crate::ui_script::UiDrain)
+                    .after(crate::game_loop::LayerDrain::Idle)
+                    .before(crate::game_loop::LayerDrain::Cvars),
             )
             .add_systems(
                 PostUpdate,
@@ -366,7 +379,7 @@ mod other {
 
     /// Stem → decoded cursor image, preloaded at startup.
     #[derive(Resource, Default)]
-    pub(super) struct CursorImages(HashMap<String, Handle<Image>>);
+    pub(super) struct CursorImages(pub(super) HashMap<String, Handle<Image>>);
 
     /// Held-payload icon path → its 32×32 cursor, built on first use and cached.
     #[derive(Resource, Default)]
@@ -380,16 +393,33 @@ mod other {
         image: Option<Handle<Image>>,
     }
 
+    impl SoftwareCursor {
+        /// The image the frame draws, for tests.
+        #[cfg(test)]
+        pub(super) fn image(&self) -> Option<&Handle<Image>> {
+            self.image.as_ref()
+        }
+    }
+
+    /// What `drive` has handed the window and the payload icons that failed to decode: shared by
+    /// the world frame's drive and the layer update's so one cursor change reaches the window once.
+    #[derive(Resource, Default)]
+    pub(super) struct CursorApplied {
+        /// The key of the cursor last handed the window: OS state, so not a
+        /// [`crate::ui_script::VmMemo`].
+        last_set: Option<String>,
+        decode_failed: HashSet<String>,
+        /// `WOW_CURSOR_TRACE=1`: the hit test's verdict last printed.
+        last_pick: Option<crate::target::WorldCursor>,
+    }
+
     pub(super) fn setup(
         mut commands: Commands,
         world_assets: Option<ResMut<WorldAssets>>,
         mut images: ResMut<Assets<Image>>,
     ) {
         let blank = images.add(cursor_texture(1, 1, vec![0; 4]));
-        commands.insert_resource(SoftwareCursor {
-            blank,
-            image: None,
-        });
+        commands.insert_resource(SoftwareCursor { blank, image: None });
         let Some(mut world_assets) = world_assets else {
             return;
         };
@@ -405,13 +435,11 @@ mod other {
         commands.insert_resource(CursorImages(map));
     }
 
-    /// `WOW_CURSOR_TRACE=1`: the frame, and the hit test's verdict last printed, which is the
-    /// trace's own memory and none about the VM.
+    /// `WOW_CURSOR_TRACE=1`: the frame, and the hit test's verdict.
     #[derive(bevy::ecs::system::SystemParam)]
-    pub(super) struct CursorTrace<'w, 's> {
+    pub(super) struct CursorTrace<'w> {
         frame: Res<'w, bevy::diagnostic::FrameCount>,
         pick: Option<Res<'w, crate::target::WorldCursor>>,
-        last_pick: Local<'s, Option<crate::target::WorldCursor>>,
     }
 
     /// Show the held payload's icon when it resolves, else the displayed mode (then its base stem,
@@ -428,10 +456,7 @@ mod other {
         mut payload_cursors: ResMut<PayloadCursorImages>,
         screen: Res<crate::loading_screen::LoadingScreen>,
         window: Option<Single<Entity, With<PrimaryWindow>>>,
-        // The key of the cursor last handed the window: OS state, so not a
-        // [`crate::ui_script::VmMemo`].
-        mut last_set: Local<Option<String>>,
-        mut decode_failed: Local<HashSet<String>>,
+        mut applied: ResMut<CursorApplied>,
         trace: CursorTrace,
     ) {
         let Some(window) = window else {
@@ -439,18 +464,14 @@ mod other {
         };
         // `WOW_CURSOR_TRACE=1`: a line per change of the hit test's verdict and per cursor handed
         // to the window, each with its frame, so a verdict and its cursor read in one frame.
-        let CursorTrace {
-            frame,
-            pick,
-            mut last_pick,
-        } = trace;
+        let CursorTrace { frame, pick } = trace;
         let tracing = std::env::var_os("WOW_CURSOR_TRACE").is_some();
         if let Some(pick) = pick
             .as_deref()
-            .filter(|p| tracing && *last_pick != Some(**p))
+            .filter(|p| tracing && applied.last_pick != Some(**p))
         {
             eprintln!("[cursor-trace] frame {} pick {}", frame.0, pick.stem());
-            *last_pick = Some(*pick);
+            applied.last_pick = Some(*pick);
         }
         let traced = |key: &str| {
             if tracing {
@@ -471,10 +492,10 @@ mod other {
             .and_then(|s| payload_icon(s, screen.covering()));
         if let Some(icon) = held_icon {
             let key = format!("{mode}:{icon}");
-            if last_set.as_deref() == Some(key.as_str()) {
+            if applied.last_set.as_deref() == Some(key.as_str()) {
                 return; // already showing this icon
             }
-            if !payload_cursors.0.contains_key(&icon) && !decode_failed.contains(&icon) {
+            if !payload_cursors.0.contains_key(&icon) && !applied.decode_failed.contains(&icon) {
                 let built = world_assets.as_mut().and_then(|a| {
                     let rgba = super::decode_payload_cursor_rgba(a, &icon)?;
                     Some(images.add(cursor_texture(32, 32, rgba)))
@@ -485,14 +506,14 @@ mod other {
                     }
                     None => {
                         warn!("cursor payload icon {icon} missing/undecodable — mode cursor kept");
-                        decode_failed.insert(icon.clone());
+                        applied.decode_failed.insert(icon.clone());
                     }
                 }
             }
             if let Some(handle) = payload_cursors.0.get(&icon) {
                 show(&mut commands, handle.clone());
                 traced(&key);
-                *last_set = Some(key);
+                applied.last_set = Some(key);
                 return;
             }
             // Decode failed: fall through to the mode cursor.
@@ -503,7 +524,7 @@ mod other {
         };
         let stem = cursor.0.stem();
         let key = format!("{mode}:{stem}");
-        if last_set.as_deref() == Some(key.as_str()) {
+        if applied.last_set.as_deref() == Some(key.as_str()) {
             return;
         }
         if super::named_stem(&cursor) && !cursors.0.contains_key(&stem) {
@@ -527,7 +548,7 @@ mod other {
             show(&mut commands, handle.clone());
             traced(&key);
         }
-        *last_set = Some(key);
+        applied.last_set = Some(key);
     }
 
     /// The cursor's hot spot inside its 32×32 image, in physical px: the vanilla cursors'
@@ -931,6 +952,64 @@ mod tests {
                 "{layer:?}: the cursor draws over every layer (0x687a90)"
             );
         }
+    }
+
+    /// The world frame's update drives the cursor's art after its hit test's mode write
+    /// (`0x4fa314`): running the schedule alone hands the mode to the window cursor.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_world_frame_work_drives_the_cursor_after_its_hit_test() {
+        use crate::target::{CursorKind, WorldCursor};
+        use bevy::window::PrimaryWindow;
+        let attack = WorldCursor {
+            kind: CursorKind::Attack,
+            unable: false,
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::asset::AssetPlugin::default());
+        app.init_asset::<Image>();
+        app.init_resource::<bevy::diagnostic::FrameCount>();
+        app.init_resource::<crate::ui_pass::UiQuads>();
+        app.add_schedule(Schedule::new(crate::game_loop::WorldFrameWork));
+        app.insert_resource(crate::video::VideoConfig {
+            hw_cursor: false,
+            ..default()
+        });
+        app.insert_resource(attack);
+        app.insert_resource(crate::ui_script::PointerOverUi(false));
+        app.insert_resource(crate::loading_screen::LoadingScreen::default());
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.add_plugins(CursorPlugin);
+        app.update();
+        let handle = Handle::<Image>::default();
+        app.insert_resource(other::CursorImages(
+            [("Attack".to_string(), handle.clone())]
+                .into_iter()
+                .collect(),
+        ));
+        assert!(
+            app.world()
+                .resource::<other::SoftwareCursor>()
+                .image()
+                .is_none(),
+            "no cursor driven before the world frame's update"
+        );
+        app.world_mut()
+            .run_schedule(crate::game_loop::WorldFrameWork);
+        assert_eq!(
+            app.world().resource::<DisplayedCursor>().0,
+            attack,
+            "the hit test's verdict is the mode"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<other::SoftwareCursor>()
+                .image()
+                .cloned(),
+            Some(handle),
+            "the mode's cursor art is driven inside the world frame's update"
+        );
     }
 
     /// The held cursor is the `Item` cursor with the icon in each of its alpha-0 texels (`0x6162c0`).

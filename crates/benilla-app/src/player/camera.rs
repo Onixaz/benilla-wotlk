@@ -787,6 +787,12 @@ pub(crate) struct CameraControl {
 }
 
 impl CameraControl {
+    /// The target orbit distance, for a test reading a restored view.
+    #[cfg(test)]
+    pub(crate) fn target_distance_for_test(&self) -> f32 {
+        self.target_distance
+    }
+
     /// The TurnOrAction channel, `[input+4] & 1`, for readers outside the player: the vehicle aim
     /// preview's turn and free-look terms.
     pub(crate) fn turn_or_action(&self) -> bool {
@@ -1106,6 +1112,22 @@ impl FlyCam {
     #[cfg(test)]
     pub(crate) fn yaw(&self) -> f32 {
         self.yaw
+    }
+
+    /// The rig's pitch, for a test reading a restored view.
+    #[cfg(test)]
+    pub(crate) fn pitch_for_test(&self) -> f32 {
+        self.pitch
+    }
+
+    /// A camera rig at zero pose and speed, for tests.
+    #[cfg(test)]
+    pub(crate) fn test_default() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            speed: 0.0,
+        }
     }
 }
 

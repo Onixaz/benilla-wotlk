@@ -698,10 +698,9 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::capture::probes::world_census::",
         "Render/Read",
     ),
-    // Engine systems: transform propagation, visibility, animation and the render's extraction
-    // prep, all of it Bevy's or another crate's.
+    // Engine systems: transform propagation, visibility, animation, text (the dev overlay's) and
+    // the render's extraction prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
-    ("bevy_app::", "Engine"),
     ("bevy_asset::", "Engine"),
     ("bevy_camera::", "Engine"),
     ("bevy_core_pipeline::", "Engine"),
@@ -713,6 +712,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("bevy_render::", "Engine"),
     ("bevy_sprite::", "Engine"),
     ("bevy_sprite_render::", "Engine"),
+    ("bevy_text::", "Engine"),
     ("bevy_transform::", "Engine"),
 ];
 

@@ -127,7 +127,7 @@ pub(crate) struct CameraViews {
     /// The live view, persisted as [`CVAR_ACTIVE_VIEW`].
     current: usize,
     /// The view the barber chair left, restored by its close (`[0xacc784]`).
-    barber_left: Option<usize>,
+    pub(crate) barber_left: Option<usize>,
 }
 
 impl Default for CameraViews {
@@ -143,6 +143,12 @@ impl Default for CameraViews {
 }
 
 impl CameraViews {
+    /// The live view index, for tests.
+    #[cfg(test)]
+    pub(crate) fn live(&self) -> usize {
+        self.current
+    }
+
     fn pose(&self, view: usize) -> ViewPose {
         self.views[view]
     }
@@ -227,13 +233,12 @@ pub(crate) fn load_from_cvars(world: &mut World) {
     });
 }
 
-/// The barber chair's view (view 7): level, facing the character from `distance`; the close goes
-/// back to the view the chair left (`0x52ea2e`). Not one of the five saved views, so it writes no
-/// CVar.
+/// The barber chair's view (view 7): level, facing the character from `distance`; the close
+/// restores the view the chair left in its own call (`0x52ea2e`, [`seat_view`]). Not one of the
+/// five saved views, so it writes no CVar.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub(crate) enum BarberView {
     Enter { distance: f32 },
-    Leave,
 }
 
 /// Everything one drained request may write.
@@ -259,17 +264,6 @@ fn drain_view_requests(mut targets: ViewTargets, mut barber: MessageReader<Barbe
                 targets.rig.target_distance = distance.clamp(CAM_DIST_MIN, CAM_DIST_MAX);
                 cam.pitch = 0.0;
                 cam.yaw = wrap_pi(face_yaw + std::f32::consts::PI);
-            }
-            BarberView::Leave => {
-                if let Some(view) = targets.views.barber_left.take() {
-                    apply(
-                        &mut targets.views,
-                        &mut targets.rig,
-                        &mut cam,
-                        face_yaw,
-                        view,
-                    );
-                }
             }
         }
     }
@@ -302,7 +296,7 @@ fn apply_request(
 
     match request {
         CameraViewRequest::Set(n) => {
-            write_active |= apply(
+            write_active |= seat_view(
                 &mut targets.views,
                 &mut targets.rig,
                 &mut cam,
@@ -326,7 +320,7 @@ fn apply_request(
         CameraViewRequest::Reset(n) => {
             let view = usize::from(n);
             if targets.views.reset(view) {
-                apply(
+                seat_view(
                     &mut targets.views,
                     &mut targets.rig,
                     &mut cam,
@@ -339,7 +333,7 @@ fn apply_request(
         CameraViewRequest::Next | CameraViewRequest::Prev => {
             let forward = request == CameraViewRequest::Next;
             if let Some(view) = targets.views.step(forward) {
-                write_active |= apply(
+                write_active |= seat_view(
                     &mut targets.views,
                     &mut targets.rig,
                     &mut cam,
@@ -376,7 +370,8 @@ fn apply_request(
 }
 
 /// Seat one view; the distance glides through `target_distance`. `true` when the live index moved.
-fn apply(
+/// The barber close calls it inside its own call (`0x52e9f0` -> `0x52ea2f`).
+pub(crate) fn seat_view(
     views: &mut CameraViews,
     rig: &mut CameraControl,
     cam: &mut FlyCam,
