@@ -25,8 +25,7 @@ pub(crate) mod live;
 #[cfg(test)]
 pub(crate) mod live_tests;
 pub(crate) mod safe_world;
-// The press-frame tests run the input pass as a system of their own.
-#[cfg(test)]
+// The press pass orders against it, and the press-frame tests run it as a system of their own.
 pub(crate) use input::feed_ui_input;
 #[cfg(test)]
 mod characterization_tests;
@@ -547,13 +546,16 @@ impl Plugin for UiScriptPlugin {
                     .in_set(crate::game_loop::RenderStep::UiBatches)
                     .after(crate::vplates::VPlateSet),
             )
-            // After the hover is known and before the world mouse latch reads `PointerOverUi`.
+            // After the hover is known and before the world mouse latch reads `PointerOverUi`, and
+            // before the bindings' wheel reads the panel bit: the layers hand the world frame only
+            // a press no frame above took, so its binding (`0x563150` at `0x4f6c76`) comes after.
             .add_systems(
                 Update,
                 arbitrate_pointer_over_ui
                     .in_set(PointerArbiter)
                     .in_set(UiPress)
-                    .after(input::feed_ui_input),
+                    .after(input::feed_ui_input)
+                    .before(crate::bindings::BindingSet),
             );
     }
 }
