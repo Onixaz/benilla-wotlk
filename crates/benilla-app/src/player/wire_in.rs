@@ -294,7 +294,7 @@ pub(super) fn apply_server_moves(
             counter: t.counter,
         });
         // The ack syncs the mover as it goes (`0x7415ce`).
-        player.sync_owed = true;
+        super::mover_sync::sync_at_send(commands);
         info!("teleport: snapped to {:?}, acked", t.position);
     }
     // Our body's create forces its mover state in (`0x6f1520`), not a possessed unit's.

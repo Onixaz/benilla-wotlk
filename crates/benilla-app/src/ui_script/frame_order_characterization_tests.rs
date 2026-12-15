@@ -1038,6 +1038,37 @@ fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
     assert_eq!(sent, ["time sync 7", "stop", "time sync 8"]);
 }
 
+/// A sit in melee tears the combat mode down inside the setter's call: the setter sends
+/// (`0x6dcc84`), and its local apply's melee test (`0x71af90` at `0x6e2b93`) runs the teardown
+/// (`0x6e1660`), whose stop goes out before the call returns (`0x6e1690`).
+#[test]
+fn a_sit_in_melee_stops_the_attack_inside_its_call() {
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 1.0);
+    lua(&mut rig, "StartAttack()");
+    rig.run(2);
+    rig.packets(
+        vec![SessionEvent::AttackStart {
+            attacker: ME,
+            victim: PREY,
+        }],
+        1,
+    );
+    rx.try_iter().count();
+    lua(&mut rig, "SitStandOrDescendStart()");
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AttackStop => Some("stop".to_string()),
+            ClientCommand::StandStateChange { state } => Some(format!("stand {state}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["stand 1", "stop"]);
+}
+
 /// A hunter's `StartAttack` at range with no ranged weapon: auto-combat's cast of Auto Shot fails
 /// and the line shows once; the auto-ranged spell's kept reason makes every later failure on it a
 /// repeat at any time (`0x8083eb`-`0x808405`), so it stays silent past 3 s. `StopAttack`'s teardown

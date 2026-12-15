@@ -351,12 +351,18 @@ fn refuse_locked_out(mut ui: ResMut<UiEvents>) {
 /// The combat-mode teardown (`0x6e1660`) on our own look, as the far sight's engage runs it
 /// (`0x6e29c9`): its stop gated on our engaged or swing-sent state (`0x6e167c`-`0x6e168c`).
 pub(crate) fn teardown_ours(world: &mut World) {
-    let attacking = world
+    let attacking = attack_target_set(world);
+    step(world, teardown, attacking);
+}
+
+/// The melee test on our player (`0x71af90`): its attack target set, by the server's attack start
+/// or our swing send.
+pub(crate) fn attack_target_set(world: &mut World) -> bool {
+    world
         .query_filtered::<(Has<Engaged>, Has<AttackSent>), With<SelfPlayer>>()
         .iter(world)
         .next()
-        .is_some_and(|(engaged, sent)| engaged || sent);
-    step(world, teardown, attacking);
+        .is_some_and(|(engaged, sent)| engaged || sent)
 }
 
 /// The combat-mode teardown (`0x6e1660`), its stop gated on `attacking`.

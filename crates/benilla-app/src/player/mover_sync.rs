@@ -293,18 +293,12 @@ pub(crate) fn sync_at_site(world: &mut World, allowed: bool) {
     crate::script_calls::in_call_step(world, |world| run_sync(world, allowed));
 }
 
-/// The sync a site inside a system owed ([`Player::sync_owed`]), run as that system's step
-/// returns: the stand to standing (`0x6e2b71`), a root's, unroot's or flight's report
-/// (`0x74167a`, `0x741659`), a teleport's ack (`0x7415ce`), a spline's done (`0x71f28a`) and a
-/// monster move on the mover (`0x73d18b`). Interim: 12340 runs each at its send, inside the step;
-/// see [`Player::sync_owed`] for the step that removes it.
-pub(crate) fn run_owed_sync(world: &mut World) {
-    let owed = world
-        .get_resource_mut::<Player>()
-        .is_some_and(|mut p| std::mem::take(&mut p.sync_owed));
-    if owed {
-        sync_at_site(world, true);
-    }
+/// The sync a send inside a system's step runs, queued on the step's commands at the send, so it
+/// runs with the `World` lent in order with the step's other work and its raises fire there: a
+/// root's or unroot's ack (`0x74167a`), the flight report (`0x741659`), a teleport's ack
+/// (`0x7415ce`), a spline's done (`0x71f28a`) and a monster move on the mover (`0x73d18b`).
+pub(crate) fn sync_at_send(commands: &mut Commands) {
+    commands.queue(|world: &mut World| sync_at_site(world, true));
 }
 
 /// A tracking walk's start (`0x72ecf0`): its input bit's change syncs the mover (`0x5fbe10` at

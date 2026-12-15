@@ -18,8 +18,6 @@ const BLOCK_HOLD: u32 = 0x200;
 /// mover; the dev chord with `F` toggles free fly.
 pub(super) fn control(world: &mut World) {
     crate::script_calls::raising_step(world, control_body);
-    // The sync a site in this update owed: an ack's or a report's send, a stand, a spline's done.
-    super::mover_sync::run_owed_sync(world);
 }
 
 /// [`control`]'s body: what it raises fires as the step returns.
@@ -94,8 +92,6 @@ fn control_body(
         // The one auto-move cell, follow or a Click to Move walk, which a knockback clears.
         ResMut<super::follow::FollowState>,
         ResMut<super::approach::Approach>,
-        // The stand-state setter's barber leg.
-        crate::ui_barber::BarberStand,
     ),
     mut commands: Commands,
     mut player: ResMut<Player>,
@@ -445,7 +441,9 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
-            movement_net::ack_undriven(&net.0 .0, &mut player, &acks);
+            for _ in 0..movement_net::ack_undriven(&net.0 .0, &mut player, &acks) {
+                super::mover_sync::sync_at_send(&mut commands);
+            }
             return;
         }
         // After `apply_server_moves`, so this frame's root edge is already in `modes`.
@@ -525,7 +523,7 @@ fn control_body(
             &mut net.3,
             &mut net.9,
             &mut net.12,
-            &mut speed_ui.11,
+            &mut commands,
             moving,
             turned,
         );
@@ -1152,7 +1150,7 @@ fn control_body(
             owed.sort_by_key(movement_net::OwedAck::arrival);
         }
         let wire_pitch = player.wire_pitch();
-        let sent = movement_net::stream_self_movement(
+        let streamed = movement_net::stream_self_movement(
             &net.0 .0,
             &mut player,
             move_flags_now,
@@ -1179,8 +1177,11 @@ fn control_body(
             wire_transport,
             skip,
         );
+        for _ in 0..streamed.syncs {
+            super::mover_sync::sync_at_send(&mut commands);
+        }
         // Every movement send sets the heartbeat's deadline (`0x6e9b70`).
-        if sent {
+        if streamed.sent {
             player.driven.deadline = now_ms.wrapping_add(driven::HEARTBEAT_MS);
         }
     } else {

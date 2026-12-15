@@ -122,18 +122,20 @@ pub(super) fn drive_self_ride(
     let mut source = world.facets.source();
     // Held paths first, each built as of its arrival, then this frame's.
     hold(&mut player, &mut created, &mut moves, now_ms);
-    take_held(&mut player, &decks, &mut source, &target, &net);
-    // A built path's sync, or its done's, runs as this step's commands apply, ahead of `control`.
-    let owe = |player: &Player, commands: &mut Commands| {
-        if player.sync_owed {
-            commands.queue(super::mover_sync::run_owed_sync);
+    // A built path's sync, or its done's, runs at its send as this step's commands apply.
+    let owe = |syncs: u8, commands: &mut Commands| {
+        for _ in 0..syncs {
+            super::mover_sync::sync_at_send(commands);
         }
     };
-    owe(&player, &mut commands);
+    owe(
+        take_held(&mut player, &decks, &mut source, &target, &net),
+        &mut commands,
+    );
     let riding = player.driven.path.is_some();
     if riding || player.server_riding {
         let ghost = store.is_some_and(|s| s.0.player_flags() & 0x10 != 0);
-        ride_frame(
+        let syncs = ride_frame(
             &mut player,
             now_ms,
             ghost,
@@ -142,7 +144,7 @@ pub(super) fn drive_self_ride(
             &target,
             &net,
         );
-        owe(&player, &mut commands);
+        owe(syncs, &mut commands);
         let p = &*player;
         let b = &p.driven.block;
         transform.translation = p.pos;
@@ -182,7 +184,6 @@ pub(super) fn drive_self_ride(
         stopped,
         &net,
     );
-    owe(&player, &mut commands);
 }
 
 /// A path named on the unit we drive: our create's, or a monster move's.
@@ -208,14 +209,15 @@ fn hold(
     held.extend(moves.read().map(|m| (now_ms, HeldRide::Move(m.clone()))));
 }
 
-/// Builds the held paths in arrival order, each as of its arrival time.
+/// Builds the held paths in arrival order, each as of its arrival time; returns the syncs they owe.
 fn take_held(
     player: &mut Player,
     decks: &[Deck],
     world: &mut dyn FacetSource,
     target: &dyn Fn(u64) -> Option<MVec3>,
     net: &NetCommands,
-) {
+) -> u8 {
+    let mut syncs = 0;
     for (at, ride) in std::mem::take(&mut player.held_rides) {
         match ride {
             HeldRide::Create(c) => {
@@ -229,15 +231,16 @@ fn take_held(
                     ..VerbInput::default()
                 };
             }
-            HeldRide::Move(m) => take_move(player, &m, at, decks, world, target, net),
+            HeldRide::Move(m) => syncs += take_move(player, &m, at, decks, world, target, net),
         }
     }
+    syncs
 }
 
 /// A monster move on the unit we drive (`0x73c8e0`): the packet's transport forced on
 /// (`0x73c926`), the path built against the block and started, or the block put at its end; a
 /// path that does not start is dropped from our block and owed back at once (`0x6f11b0` ->
-/// `0x6eae70`).
+/// `0x6eae70`). Returns the syncs it owes.
 fn take_move(
     player: &mut Player,
     m: &DrivenMove,
@@ -246,7 +249,7 @@ fn take_move(
     world: &mut dyn FacetSource,
     target: &dyn Fn(u64) -> Option<MVec3>,
     net: &NetCommands,
-) {
+) -> u8 {
     let d = &mut player.driven;
     d.take_transport(m.transport.unwrap_or(0), decks);
     let mut body = crate::net::UnitBody {
@@ -276,8 +279,6 @@ fn take_move(
     d.lists = body.lists;
     d.path = body.path;
     super::move_trace::ride_built(m, d.path.as_ref(), &d.block);
-    // The built path syncs the mover (`0x73d18b`).
-    player.sync_owed = true;
     let d = &mut player.driven;
     if d.path.as_ref().is_some_and(Path::live) {
         // The sync's mover refuses the input's moves under the path (`0x5fa060`); the keys it held
@@ -287,18 +288,21 @@ fn take_move(
             ..VerbInput::default()
         };
         player.server_riding = true;
-        return;
+        // The built path syncs the mover (`0x73d18b`).
+        return 1;
     }
+    let mut syncs = 1;
     if let Some(p) = d.path.take() {
         let b = driven::drop_path(&mut d.block);
         player.server_riding = false;
         mirror(player, decks);
-        send_done(net, player, p.id, &b, decks);
+        syncs += send_done(net, player, p.id, &b, decks);
     }
+    syncs
 }
 
 /// The path's frame: the block's update (`0x6f09f0`) plots it and moves the body; the block goes
-/// back into [`Player`], and a path that ran out is owed back (`0x6eae70`).
+/// back into [`Player`], and a path that ran out is owed back (`0x6eae70`). Returns the syncs it owes.
 fn ride_frame(
     player: &mut Player,
     now_ms: u32,
@@ -307,7 +311,7 @@ fn ride_frame(
     world: &mut dyn FacetSource,
     target: &dyn Fn(u64) -> Option<MVec3>,
     net: &NetCommands,
-) {
+) -> u8 {
     let mover = benilla_movement::query::Mover {
         locally_controlled: true,
         active_mover: true,
@@ -323,15 +327,17 @@ fn ride_frame(
     mirror(player, decks);
     if let Some((id, b)) = asked.spline_done {
         player.server_riding = false;
-        send_done(net, player, id, &b, decks);
+        let syncs = send_done(net, player, id, &b, decks);
         // `0x71f280`: the input takes up the keys still held from the next frame.
         let walking = player.driven.input.walking;
         player.driven.input = VerbInput {
             walking,
             ..VerbInput::default()
         };
+        syncs
     } else {
         player.server_riding = player.driven.path.is_some();
+        0
     }
 }
 
@@ -375,14 +381,15 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
     }
 }
 
-/// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`).
+/// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`);
+/// returns the sync it owes.
 fn send_done(
     net: &NetCommands,
     p: &mut Player,
     id: u32,
     b: &benilla_movement::block::MoveBlock,
     decks: &[Deck],
-) {
+) -> u8 {
     use benilla_movement::flags as bf;
     let flags = movement_net::outbound_flags(b.flags, b.transport != 0);
     let deck = decks.iter().find(|d| d.guid == b.transport);
@@ -398,8 +405,6 @@ fn send_done(
         seat: -1,
     });
     super::move_trace::ride_done(id, b);
-    // The done syncs the mover after it goes (`0x71f28a`).
-    p.sync_owed = true;
     let _ = net.0.send(ClientCommand::MoveSplineDone {
         flags,
         flags2: p.move_flags2(),
@@ -420,6 +425,8 @@ fn send_done(
         transport,
         spline_id: id,
     });
+    // The done syncs the mover after it goes (`0x71f28a`).
+    1
 }
 
 /// A vehicle seat's path on the unit we drive, which the vehicle's rider walk still moves: its
@@ -460,6 +467,7 @@ fn legacy_seat_ride(
             seat_done(
                 net,
                 player,
+                commands,
                 bevy_to_wow(player.pos),
                 player.face_yaw,
                 spline_id,
@@ -471,6 +479,7 @@ fn legacy_seat_ride(
             seat_done(
                 net,
                 player,
+                commands,
                 bevy_to_wow(transform.translation),
                 yaw_of(transform.rotation),
                 id,
@@ -481,9 +490,14 @@ fn legacy_seat_ride(
 }
 
 /// The seat path's `CMSG_MOVE_SPLINE_DONE`, at rest.
-fn seat_done(net: &NetCommands, p: &mut Player, pos: [f32; 3], facing: f32, id: u32) {
-    // The done syncs the mover after it goes (`0x71f28a`).
-    p.sync_owed = true;
+fn seat_done(
+    net: &NetCommands,
+    p: &mut Player,
+    commands: &mut Commands,
+    pos: [f32; 3],
+    facing: f32,
+    id: u32,
+) {
     let _ = net.0.send(ClientCommand::MoveSplineDone {
         flags: MoveFlags::empty(),
         flags2: p.move_flags2(),
@@ -495,6 +509,8 @@ fn seat_done(net: &NetCommands, p: &mut Player, pos: [f32; 3], facing: f32, id: 
         transport: None,
         spline_id: id,
     });
+    // The done syncs the mover after it goes (`0x71f28a`).
+    super::mover_sync::sync_at_send(commands);
 }
 
 #[cfg(test)]

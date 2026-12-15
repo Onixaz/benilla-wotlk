@@ -173,7 +173,7 @@ pub(super) fn stream_self_movement(
     pre_launch: Option<AckStatus>,
     transport: Option<TransportPose>,
     skip: SkipClock,
-) -> bool {
+) -> Streamed {
     let ArcEdges {
         jumped,
         wire_launch,
@@ -245,6 +245,7 @@ pub(super) fn stream_self_movement(
     let words = ack_flags(owed, wire_flags, pre)
         .into_iter()
         .zip(ack_flags2(owed, flags2));
+    let mut syncs = 0;
     for (i, (ack, words)) in owed.iter().zip(words).enumerate() {
         let p = match &pre_launch {
             Some(p) if i < launched_at => &p.pose,
@@ -252,10 +253,7 @@ pub(super) fn stream_self_movement(
         };
         send_ack(sender, ack, words, p);
         // A root's or unroot's ack syncs the mover as it goes (`0x74167a`).
-        if matches!(ack, OwedAck::Mode { msg, .. } if msg.mode == benilla_protocol::MoveMode::Root)
-        {
-            player.sync_owed = true;
-        }
+        syncs += u8::from(ack.syncs());
         // The ack relocates us server-side, so it is a position report too, and it is a movement
         // send (`0x7413f0` -> `0x71f0c0`).
         player.last_pos = p.pos;
@@ -344,7 +342,7 @@ pub(super) fn stream_self_movement(
         send_move!(MoveKind::SetFly);
         send_deferred!();
         // The report syncs the mover as it goes (`0x741659`).
-        player.sync_owed = true;
+        syncs += 1;
     }
     // The vertical channel's command goes out as the executor runs it (`0x6ef860` cases 6-8),
     // ahead of a hop it may end in this same frame.
@@ -534,7 +532,15 @@ pub(super) fn stream_self_movement(
         jump: wire_jump,
         transport,
     };
-    sent
+    Streamed { sent, syncs }
+}
+
+/// What one [`stream_self_movement`] did: whether anything went out, and the mover syncs its sends
+/// owe, run at those sends in the caller's step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Streamed {
+    pub(super) sent: bool,
+    pub(super) syncs: u8,
 }
 
 /// The parts of a `MSG_MOVE_*` payload the stream derives each frame beyond flags, position and
@@ -704,6 +710,11 @@ pub(super) enum OwedAck {
 }
 
 impl OwedAck {
+    /// A root's or unroot's ack syncs the mover as it goes (`0x74167a`).
+    fn syncs(&self) -> bool {
+        matches!(self, Self::Mode { msg, .. } if msg.mode == benilla_protocol::MoveMode::Root)
+    }
+
     /// Its place in the wire order ([`crate::net::ForcedMoveArrivals`]).
     pub(super) fn arrival(&self) -> u64 {
         match self {
@@ -918,9 +929,15 @@ pub(super) fn ack_body(
 /// Unacked, vmangos enforces a speed change after 4 s, counts the miss for anticheat and holds the
 /// graveyard repop (`Player.cpp:1332`). The payload is the parked status: our last reported flags
 /// with the modes as they now stand, the airborne pair dropped as no arc runs.
-pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &mut Player, owed: &[OwedAck]) {
+/// Returns the syncs its acks owe, run at the sends in the caller's step.
+pub(super) fn ack_undriven(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    owed: &[OwedAck],
+) -> u8 {
+    let mut syncs = 0;
     if owed.is_empty() {
-        return;
+        return syncs;
     }
     let transport = wire_transport(player);
     let flying = if player.flying {
@@ -953,11 +970,9 @@ pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &mut Player, 
             .reported_angles
             .stamp(pose.orientation, pose.pitch, pitches(words.0, words.1));
         // A root's or unroot's ack syncs the mover as it goes (`0x74167a`).
-        if matches!(ack, OwedAck::Mode { msg, .. } if msg.mode == benilla_protocol::MoveMode::Root)
-        {
-            player.sync_owed = true;
-        }
+        syncs += u8::from(ack.syncs());
     }
+    syncs
 }
 
 #[cfg(test)]

@@ -163,6 +163,59 @@ fn a_repeated_sit_before_the_echo_keeps_the_barber_shop_open() {
     assert_ne!(open, 0, "the shop is still open");
 }
 
+/// The setter's sit closes an open loot inside its call: its local apply's non-zero leg
+/// (`0x6dcb40` -> `0x6e2b30`; `0x71b6b0` at `0x6e2b7a`, `0x523640` at `0x6e2b89`).
+#[test]
+fn a_sit_while_looting_closes_the_loot_inside_its_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    looting(&mut rig);
+    let inside = lua(&mut rig, "SitStandOrDescendStart()");
+    assert_eq!(among(&inside, &["LOOT_CLOSED"]), ["LOOT_CLOSED"]);
+}
+
+/// `SMSG_STANDSTATE_UPDATE` runs the local apply's non-zero leg in its handler (`0x73f540` ->
+/// `0x73f060` -> `0x6e2b30`): a chair's height closes an open loot (`0x6e2b89`) and stops before
+/// the barber shop's close (`0x6e2ba3`), and a sit on the ground closes the shop (`0x6e2bb6`), each
+/// ahead of the next packet's event.
+#[test]
+fn a_chair_height_skips_the_barber_close() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    rig.packets(vec![SessionEvent::EnableBarberShop], 1);
+    looting(&mut rig);
+    let names = [
+        "LOOT_CLOSED",
+        "BARBER_SHOP_CLOSE",
+        "PLAYERBANKBAGSLOTS_CHANGED",
+    ];
+    let chair = rig.packets(
+        vec![
+            SessionEvent::StandStateUpdate { state: 5 },
+            self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)]),
+        ],
+        1,
+    );
+    let ground = rig.packets(
+        vec![
+            SessionEvent::StandStateUpdate { state: 1 },
+            self_values(&[(FIELD_PLAYER_BYTES_2, 2 << 16)]),
+        ],
+        1,
+    );
+    assert_eq!(
+        (among(&chair, &names), among(&ground, &names)),
+        (
+            vec!["LOOT_CLOSED", "PLAYERBANKBAGSLOTS_CHANGED"],
+            vec!["BARBER_SHOP_CLOSE", "PLAYERBANKBAGSLOTS_CHANGED"]
+        )
+    );
+}
+
 /// The stand state sends the tap saw.
 fn stands(rx: &Receiver<ClientCommand>) -> usize {
     rx.try_iter()
@@ -905,7 +958,7 @@ fn feign_death_stops_a_held_move_in_its_handler() {
 
 /// Our body flying in the open, its settle hold over: `CAN_FLY`, then `JUMP`'s take-off
 /// (`0x5fc08a` -> `0x718860`), its key let go.
-fn airborne(rig: &mut Rig) {
+pub(super) fn airborne(rig: &mut Rig) {
     uncovered(rig);
     rig.run(1);
     rig.packets(
