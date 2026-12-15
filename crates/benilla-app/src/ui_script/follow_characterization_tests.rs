@@ -442,3 +442,93 @@ fn a_follow_after_a_feign_walks_at_once() {
     assert!(halted, "the feign's refused sync holds the stop");
     assert_eq!(moves(&rx), [MoveKind::StartForward]);
 }
+
+/// Whether the last frame's control saw the walk's forward steering.
+fn control_saw_steer(rig: &Rig) -> bool {
+    *rig.app
+        .world()
+        .resource::<ControlSeesSteer>()
+        .0
+        .last()
+        .expect("the movement idle ran")
+}
+
+/// [`following`], with each frame's control's view of the walk's forward steering captured.
+fn following_steered() -> Option<Rig> {
+    use bevy::prelude::IntoScheduleConfigs;
+    let mut rig = following()?;
+    rig.app.init_resource::<ControlSeesSteer>().add_systems(
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        capture_steer.before(crate::player::PlayerControlSet),
+    );
+    rig.run(1);
+    assert!(control_saw_steer(&rig), "the follow walks");
+    Some(rig)
+}
+
+/// Our own attack round ends a walking follow inside its handler, through the tracking clear with
+/// both flags (`0x7272c0(1, 1)` at `0x7569b6`): `AUTOFOLLOW_END` (`0x727306`), then the walk's bit
+/// cleared with its sync (`0x71aee0` at `0x727397`), so the round's frame's movement idle
+/// (`0x6f1490`) already steers no walk.
+#[test]
+fn our_own_round_ends_the_follows_walk_ahead_of_the_movement_idle() {
+    let Some(mut rig) = following_steered() else {
+        return;
+    };
+    let seen = rig.packets(vec![super::characterization_tests::swing(NEAR, 1)], 1);
+    assert_eq!(
+        (
+            pin(&seen, &["AUTOFOLLOW_END"], &[]),
+            control_saw_steer(&rig)
+        ),
+        (vec!["AUTOFOLLOW_END".to_string()], false)
+    );
+}
+
+/// The mover setter clears the outgoing mover's tracking with its stop leg (`0x729010`,
+/// `0x7272c0(0, 1)` at `0x72908d`): a lost control's store of no mover (`0x72cca0` -> `0x729010` at
+/// `0x72cd0f`) ends a walking follow inside the call, its walk's bit already clear as it returns.
+#[test]
+fn the_mover_setter_ends_a_walking_follow_inside_its_call() {
+    let Some(mut rig) = following_steered() else {
+        return;
+    };
+    call(&mut rig, "");
+    crate::vehicle::set_active_mover(rig.app.world_mut(), 0);
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("return table.concat(LOG, ',')")
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    let player = rig.app.world().resource::<crate::player::Player>();
+    assert_eq!(
+        (
+            log.as_str(),
+            player.auto_forward(),
+            rig.app
+                .world()
+                .resource::<crate::player::FollowState>()
+                .guid
+        ),
+        ("AUTOFOLLOW_END:nil", false, None)
+    );
+}
+
+/// A knockback's receipt ends a follow in its handler (`0x72d1b0`, the tracking clear at
+/// `0x72d1e9`): `AUTOFOLLOW_END` fires there, and the frame's movement idle (`0x6f1490`), which
+/// flies the launch and sends its ack, already sees no follow.
+#[test]
+fn a_knockback_ends_the_follow_at_its_receipt_ahead_of_the_movement_idle() {
+    let Some(mut rig) = following() else {
+        return;
+    };
+    assert!(control_saw_follow(&rig), "the follow is armed");
+    let seen = rig.packets(vec![super::input_characterization_tests::knock_back()], 1);
+    assert_eq!(
+        (
+            pin(&seen, &["AUTOFOLLOW_END"], &[]),
+            control_saw_follow(&rig)
+        ),
+        (vec!["AUTOFOLLOW_END".to_string()], false)
+    );
+}

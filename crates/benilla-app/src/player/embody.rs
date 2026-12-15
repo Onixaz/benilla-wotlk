@@ -15,8 +15,6 @@
 
 use bevy::prelude::*;
 
-use super::approach::Approach;
-use super::follow::FollowState;
 use super::state::Player;
 use crate::creature_anim::MovementState;
 use crate::net::{ActiveMover, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfPlayer};
@@ -26,8 +24,6 @@ use crate::net::{ActiveMover, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfP
 pub(super) fn maintain_embodiment(
     mut commands: Commands,
     mut player: ResMut<Player>,
-    mut follow: ResMut<FollowState>,
-    mut approach: ResMut<Approach>,
     guids: (Res<SelfGuid>, Res<GuidIndex>),
     self_body: Query<Entity, With<SelfPlayer>>,
     attached: Query<Entity, With<Embodied>>,
@@ -47,13 +43,9 @@ pub(super) fn maintain_embodiment(
     if *held != want_guid {
         *held = want_guid;
         if want_guid.is_some() {
-            // `Player` holds the old body's pose; the controller adopts the new one's first.
+            // `Player` holds the old body's pose; the controller adopts the new one's first. The
+            // outgoing mover's tracking clear runs in the setter below.
             player.reseat = true;
-            // The active-mover setter cancels click-to-move and follow on the outgoing mover.
-            if follow.stop() {
-                crate::ui_follow::announce_end(&mut commands);
-            }
-            approach.stop();
         }
     }
 
@@ -107,6 +99,8 @@ pub(super) fn maintain_embodiment(
 
 #[cfg(test)]
 mod tests {
+    use super::super::approach::Approach;
+    use super::super::follow::FollowState;
     use super::*;
     use crate::creature_anim::move_flags::MoveFlags;
     use crate::net::RemoteMotion;

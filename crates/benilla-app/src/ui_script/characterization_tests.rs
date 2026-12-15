@@ -14981,7 +14981,7 @@ const KOBOLD: u64 = 0xF130_0006_0100_0002;
 const KOBOLD_ENTRY: u32 = 0x601;
 
 /// A landed melee swing of ours on `victim`.
-fn swing(victim: u64, damage: u32) -> SessionEvent {
+pub(super) fn swing(victim: u64, damage: u32) -> SessionEvent {
     SessionEvent::AttackerState(benilla_protocol::messages::AttackerState {
         attacker: ME,
         victim,

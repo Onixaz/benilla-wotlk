@@ -1242,6 +1242,47 @@ fn a_teleport_closes_the_loot_at_its_receipt_ahead_of_its_ack() {
     assert_eq!(sent, ["loot release", "teleport ack"]);
 }
 
+/// A knockback's receipt ends the movement under way and closes the loot in its handler
+/// (`0x72d1b0`: the tracking clear at `0x72d1e9`, the close `0x523640` at `0x72d236`); its ack goes
+/// out after, from the launch the movement idle flies.
+#[test]
+fn a_knockback_closes_the_loot_at_its_receipt_ahead_of_its_ack() {
+    use crate::net::ClientCommand;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    looting(&mut rig);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .end_settle(true, 0.0);
+    rx.try_iter().count();
+    rig.packets(vec![knock_back()], 2);
+    let sent: Vec<&str> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::LootRelease { .. } => Some("loot release"),
+            ClientCommand::KnockBackAck { .. } => Some("knockback ack"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["loot release", "knockback ack"]);
+}
+
+/// A knockback on our body, up and away.
+pub(super) fn knock_back() -> SessionEvent {
+    SessionEvent::KnockBack {
+        guid: ME,
+        counter: 1,
+        launch: benilla_protocol::messages::JumpInfo {
+            zspeed: -8.0,
+            cos_angle: 1.0,
+            sin_angle: 0.0,
+            xy_speed: 4.0,
+        },
+    }
+}
+
 /// A server path on our mover syncs it where the path is built (`0x73c8e0`, the sync at
 /// `0x73d18b`), whose mover on a spline may not move (`0x5fa08e`): a held key's move stops there.
 /// The path's done syncs again after it goes (`0x71f210`, the sync at `0x71f28a`), and the key's

@@ -359,9 +359,11 @@ pub(crate) fn movement_initiated(world: &mut World, guid: u64, what: &str) {
 /// `0x6deb8c`), each toggled through `0x5fbe10`, which syncs the mover on a change (`0x5fbe64`):
 /// the turn bit on in the facing step (`0x731674`) or off past it (`0x731aef`), then the walk's
 /// start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`); a tick that cleared the
-/// tracking (`0x7272c0` at `0x731969`, `0x731c62`, `0x732053`) stops the walk before the turn.
-/// The tick's other work after a toggle raises and sends nothing, so each sync runs here, its
-/// raises fired, before the next idle.
+/// tracking (`0x7272c0` at `0x731969`, `0x731c62`) stops the walk before the turn. A clear
+/// outside the tick runs its stop leg at its call ([`end_tracking`], [`clear_tracking`]) and
+/// leaves its bits synced here; a refused arm's cancel (`0x727400`) toggles no bit and is caught
+/// here. The tick's other work after a toggle raises and sends nothing, so each sync runs here,
+/// its raises fired, before the next idle.
 pub(super) fn sync_tracking_bits(world: &mut World) {
     let Some((was, now)) = world.get_resource_mut::<Player>().map(|mut p| {
         let now = (p.auto_forward, p.auto_turning);
@@ -479,12 +481,22 @@ fn seated(world: &mut World) -> bool {
         .unwrap_or(false)
 }
 
-/// The tracking clear with its stop leg (`0x7272c0` as `0x5fbc88` and `0x72e606` call it): a
-/// follow's `AUTOFOLLOW_END` (`0x727306`), then the walk's stop (`0x71aee0` at `0x727397`), whose
-/// input bit's clear syncs the mover past the forced run's gate (`0x71aef2`-`0x71af03`; `0x5fbe10`
-/// at `0x71af18`, the sync at `0x5fbe64`), then the turn bit's clear with its own sync (`0x5fbe10`
-/// at `0x7273ab`); the pitch bit's (`0x7273bf`) has no state here. Each raise fires at its step.
-pub(super) fn end_tracking(world: &mut World) {
+/// The tracking clear with its stop leg (`0x7272c0(0, 1)` at `0x5fbc88`, `0x72e606`, `0x72908d`,
+/// `0x72aefc`, `0x72d1e9`): a follow's `AUTOFOLLOW_END` (`0x727306`), then the walk's stop
+/// (`0x71aee0` at `0x727397`), whose input bit's clear syncs the mover past the forced run's gate
+/// (`0x71aef2`-`0x71af03`; `0x5fbe10` at `0x71af18`, the sync at `0x5fbe64`), then the turn bit's
+/// clear with its own sync (`0x5fbe10` at `0x7273ab`); the pitch bit's (`0x7273bf`) has no state
+/// here. Each raise fires at its step.
+pub(crate) fn end_tracking(world: &mut World) {
+    clear_tracking(world, false);
+}
+
+/// The tracking clear (`0x7272c0`) with its stop leg, `face` its first flag: on the active mover
+/// with an auto-move on, a follow's `AUTOFOLLOW_END` (`0x727306`), then with `face` and the tracked
+/// object in view the turn bit's set (`0x5fbe10` at `0x727379`, the sync at `0x5fbe64`; the facing
+/// global it writes at `0x727360` has no state here), then the stop leg ([`stop_leg`]).
+pub(crate) fn clear_tracking(world: &mut World, face: bool) {
+    let faces = face && tracked_in_view(world);
     let ended = world
         .get_resource_mut::<FollowState>()
         .is_some_and(|mut f| f.stop());
@@ -513,7 +525,21 @@ pub(super) fn end_tracking(world: &mut World) {
     }) else {
         return;
     };
-    stop_leg(world, walked, turned);
+    if faces && !turned {
+        sync_at_site(world, true);
+    }
+    stop_leg(world, walked, turned || faces);
+}
+
+/// The tracked guid the clear reads (`0x72731a`) resolves to a unit in view (`0x727333`): the
+/// followee, or the object or enemy an approach walks to.
+fn tracked_in_view(world: &World) -> bool {
+    let guid = world
+        .get_resource::<FollowState>()
+        .and_then(|f| f.guid)
+        .or_else(|| world.get_resource::<Approach>().and_then(Approach::tracked));
+    let index = world.get_resource::<crate::net::GuidIndex>();
+    guid.is_some_and(|g| index.is_some_and(|i| i.0.contains_key(&g)))
 }
 
 /// The tracking clear's stop leg once its bits are taken (`0x7272c0` with its second flag): the

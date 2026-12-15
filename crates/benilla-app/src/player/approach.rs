@@ -171,6 +171,14 @@ impl Approach {
         self.goal = None;
     }
 
+    /// The object or enemy the walk heads for: the tracked guid the clear reads (`0x72731a`).
+    pub(crate) fn tracked(&self) -> Option<u64> {
+        match self.goal.as_ref()?.toward {
+            Toward::Object { guid, .. } | Toward::Melee { guid, .. } => Some(guid),
+            _ => None,
+        }
+    }
+
     /// The point a ground or melee walk heads for, the destination ring's anchor (`0x7275c0`).
     pub(crate) fn marker(&self) -> Option<Vec3> {
         self.goal.as_ref().and_then(|g| g.marker)
@@ -184,21 +192,8 @@ impl Approach {
     }
 
     /// Our own attack round ends any auto-move but the facing turn (`0x75699a`, `0x7569a3`).
-    /// Our own attack round's cancel (`0x7569b6`); whether it ended a follow, whose
-    /// `AUTOFOLLOW_END` the caller fires.
-    pub(crate) fn end_on_own_round(&mut self, follow: &mut FollowState) -> bool {
-        if self.facing() {
-            return false;
-        }
-        if self.active() {
-            info!("approach: ended by our own attack round");
-            self.stop();
-        }
-        if follow.guid.is_some() {
-            info!("follow: ended by our own attack round");
-            return follow.stop();
-        }
-        false
+    pub(crate) fn ends_on_own_round(&self, follow: &FollowState) -> bool {
+        !self.facing() && (self.active() || follow.guid.is_some())
     }
 
     #[cfg(test)]
@@ -1319,11 +1314,13 @@ mod tests {
             .run_system_once(move |mut auto: AutoMove| auto.face(at))
             .unwrap());
         let end = |app: &mut App| {
-            app.world_mut()
-                .run_system_once(|mut a: ResMut<Approach>, mut f: ResMut<FollowState>| {
-                    a.end_on_own_round(&mut f);
-                })
-                .unwrap();
+            let world = app.world_mut();
+            if world
+                .resource::<Approach>()
+                .ends_on_own_round(world.resource::<FollowState>())
+            {
+                super::super::mover_sync::clear_tracking(world, true);
+            }
         };
         end(&mut app);
         assert!(app.world().resource::<Approach>().facing());

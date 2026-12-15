@@ -262,28 +262,25 @@ fn on_attacker_state(
         if on_us {
             ui.world(move |world| crate::target::select_round_attacker(world, attacker));
         }
-        // Our own round ends the auto-move after the select (`0x75699a`, `0x7569b6`), `AUTOFOLLOW_END` next.
-        ui.world(move |world| {
-            crate::net::handlers::step(world, end_auto_move_step, attacker);
-        });
+        // Our own round ends the auto-move after the select (`0x75699a`, `0x7569b6`).
+        ui.world(move |world| end_auto_move_on_own_round(world, attacker));
     }
 }
 
-/// Our own round ends the auto-move (`0x75699a`), the swing request does not.
-fn end_auto_move_step(
-    In(attacker): In<u64>,
-    self_guid: Res<SelfGuid>,
-    player: Option<Res<crate::player::Player>>,
-    approach: Option<ResMut<crate::player::Approach>>,
-    follow: Option<ResMut<crate::player::FollowState>>,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
-) {
-    let (Some(player), Some(mut approach), Some(mut follow)) = (player, approach, follow) else {
-        return;
-    };
-    let mover = player.foreign_mover.or(self_guid.0);
-    if Some(attacker) == mover && approach.end_on_own_round(&mut follow) {
-        ui.fire("AUTOFOLLOW_END", Vec::new());
+/// Our own round on the active mover ends any auto-move but the facing turn (`0x75699a`,
+/// `0x7569a3`) through the tracking clear with both flags (`0x7272c0(1, 1)` at `0x7569b6`), which
+/// acts on the mover global alone (`0x7272ce`): its `AUTOFOLLOW_END` and its bits' syncs run here,
+/// inside the handler; the swing request does not.
+fn end_auto_move_on_own_round(world: &mut World, attacker: u64) {
+    let mover = world
+        .get_resource::<crate::vehicle::MoverGlobal>()
+        .map(|g| g.0);
+    let ends = world
+        .get_resource::<crate::player::Approach>()
+        .zip(world.get_resource::<crate::player::FollowState>())
+        .is_some_and(|(a, f)| a.ends_on_own_round(f));
+    if Some(attacker) == mover && ends {
+        crate::player::mover_sync::clear_tracking(world, true);
     }
 }
 
