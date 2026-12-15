@@ -474,7 +474,7 @@ impl Plugin for BarberUiPlugin {
     }
 }
 
-/// The cancel's owed stand-up (`0x52ea5f`), run before the camera seats the view (#1712).
+/// The cancel's owed stand-up (`0x52ea5f`), which 12340 runs inside the close (#1712).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BarberDrain;
 

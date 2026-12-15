@@ -292,9 +292,9 @@ pub(crate) fn write_world_cursor(
     }
 }
 
-/// Under the loading cover, and with no VM (the character screen), the cursor is the plain arrow:
-/// the world transition parks index 1 before it raises the screen, and no world frame writes.
-/// The device cursor follows the park (`0x6162c0`); with no VM it is the frame's first art.
+/// Under the loading cover, and with no VM (the glue screens), the cursor is parked on the plain
+/// arrow, mode 1, and the device cursor follows (`0x6162c0`): a drain where 12340 writes in
+/// calls (#1929).
 fn park_displayed_cursor(world: &mut World) {
     let covering = world
         .get_resource::<crate::loading_screen::LoadingScreen>()
@@ -679,8 +679,8 @@ mod other {
         refresh_cursor_art(world, cursor, icon);
     }
 
-    /// The cursor's hot spot inside its 32×32 image, in physical px: the vanilla cursors'
-    /// top-left tip, the OS cursor's hotspot `(0, 0)`.
+    /// The cursor's hot spot inside its 32×32 image, in physical px: `(0, 0)`, the top-left tip,
+    /// as the art rebuild hands it to the device (`0x6163a6`).
     pub(super) const CURSOR_HOTSPOT: Vec2 = Vec2::ZERO;
 
     /// The software cursor's quad: 32 physical px square, its hot spot at the pointer, the

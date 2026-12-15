@@ -26,8 +26,8 @@ pub(crate) enum ScreenLayer {
     LoadingScreen,
     /// The fading screen's (z 10.0, `0x5ed53e`, paint `0x5ed120`).
     Fade,
-    /// Not a 12340 layer: the create-test instrument's full-screen bake, over the loading screen
-    /// and the fade as its `GlobalZIndex(2000)` node was.
+    /// Not a 12340 layer: the create-test instrument's full-screen bake, over every 12340 layer and
+    /// under the device cursor.
     CreateTest,
     /// Not one of 12340's layers: the device draws the software cursor (`0x687a90`) over every
     /// presented frame, so its quad sorts above every layer's.
@@ -56,7 +56,7 @@ impl ScreenLayer {
 }
 
 /// Every layer's paint, which leaves its quads in [`crate::ui_pass::UiQuads`] before the frame's
-/// quads are packed: the loading screen's and the fading screen's.
+/// quads are packed: the loading screen's, the fading screen's and the device's software cursor.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct LayerPaints;
 

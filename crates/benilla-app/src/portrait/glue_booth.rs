@@ -1852,7 +1852,7 @@ pub(super) fn drive_create_test(
 }
 
 /// [`drive_create_test`]'s bake as a quad over the whole window, above the loading screen and
-/// the fade and under the device cursor, as its `GlobalZIndex(2000)` node was.
+/// the fade and under the device cursor.
 pub(super) fn show_create_test(
     show: Option<Res<CreateTestShow>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
