@@ -313,9 +313,9 @@ impl Plugin for CursorPlugin {
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
-                // In the UI drain, as on the other platforms: a handler's write after it stands at
-                // the frame's end.
-                park_displayed_cursor.in_set(crate::ui_script::UiDrain),
+                // The world frame's cursor slot of the UI drain, as on the other platforms: a
+                // handler's write after it stands at the frame's end.
+                park_displayed_cursor.in_set(crate::game_loop::LayerDrain::WorldFrame),
             )
             .add_systems(
                 PostUpdate,
