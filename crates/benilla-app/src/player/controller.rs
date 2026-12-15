@@ -392,13 +392,6 @@ fn control_body(
     }
     // On a transport, recompose the rider from the deck's pose this frame, before input integrates.
     ride::carry(&mut player, &mut cam, transports);
-    // The deck's carry is the block's own frame moving, not a write from elsewhere.
-    if player.ride.is_some() {
-        let carried = (player.pos, player.face_yaw);
-        if let Some(w) = player.driven.wrote.as_mut() {
-            *w = carried;
-        }
-    }
 
     if player.active && !player.detached {
         // Not driving, while the camera stays on the body and input, physics and the stream yield:
