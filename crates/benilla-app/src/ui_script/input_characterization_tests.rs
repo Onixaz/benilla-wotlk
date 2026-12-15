@@ -647,7 +647,7 @@ fn sheaths(rx: &Receiver<ClientCommand>) -> Vec<u32> {
 }
 
 /// The move packets' kinds the tap saw.
-fn moves(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
+pub(super) fn moves(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
     rx.try_iter()
         .filter_map(|c| match c {
             ClientCommand::Move { kind, .. } => Some(kind),

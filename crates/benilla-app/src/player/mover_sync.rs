@@ -307,6 +307,14 @@ pub(crate) fn run_owed_sync(world: &mut World) {
     }
 }
 
+/// A tracking walk's start (`0x72ecf0`): its input bit's change syncs the mover (`0x5fbe10` at
+/// `0x72ed0b`, the sync at `0x5fbe64`), which lifts a refused sync's hold, then its own move start
+/// closes the loot (`0x72e5d0` at `0x72ed2d`, `0x523640` at `0x72e653`).
+pub(super) fn tracking_start(world: &mut World) {
+    sync_at_site(world, true);
+    crate::ui_loot::close_on_move_start_now(world);
+}
+
 /// The sync's gates on our own mover; `None` with no active mover of ours to steer, where the
 /// sync returns at once (`0x5fbbed`).
 fn gates_of(player: &Player, store: Option<&ObjectStore>, remote_view: bool) -> Option<Gates> {

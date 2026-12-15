@@ -342,3 +342,50 @@ fn a_move_key_then_a_follow_in_one_call_keeps_the_follow() {
         ["AUTOFOLLOW_BEGIN Galas"]
     );
 }
+
+/// Feign death's refused sync holds the keys' stop (`0x73c620`), and its clear syncs nothing
+/// (`0x73c5f7`), but a follow begun after it walks at once: the walk's start sets its input bit,
+/// whose change syncs the mover again (`0x72ecf0` -> `0x5fbe10` at `0x72ed0b`, the sync at
+/// `0x5fbe64`), and starts the move itself (`0x72e5d0` at `0x72ed2d`).
+#[test]
+fn a_follow_after_a_feign_walks_at_once() {
+    use super::characterization_tests::self_values;
+    use super::input_characterization_tests::{moves, uncovered};
+    use crate::net::MoveKind;
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    const MID: u64 = 0x23;
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        Vec::new(),
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)],
+    ) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.packets(
+        vec![
+            name_answer(MID, "Meran"),
+            player(MID, [-8935.0, -132.5, 83.5]),
+        ],
+        3,
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .end_settle(true, 0.0);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0x1)])], 1);
+    rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, 0)])], 1);
+    let halted = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .synced
+        .halts();
+    rx.try_iter().count();
+    assert_eq!(
+        call(&mut rig, "FollowUnit('Meran')"),
+        "AUTOFOLLOW_BEGIN:Meran"
+    );
+    rig.run(4);
+    assert!(halted, "the feign's refused sync holds the stop");
+    assert_eq!(moves(&rx), [MoveKind::StartForward]);
+}

@@ -288,15 +288,9 @@ pub(super) fn steer_follow(
             follow.traced_pos = Some(player.pos);
         }
     }
-    // The walk's start is a move start (`0x72ecf0` at `0x731edc` -> `0x72e5d0` at `0x72ed2d`),
-    // which closes the loot (`0x523640` at `0x72e653`).
+    // The walk's start (`0x72ecf0` at `0x731edc`): its bit's sync, then its move start.
     if moving && !follow.moving {
-        commands.queue(crate::ui_loot::close_on_move_start_now);
-    }
-    // The walk's start is a move start (`0x72ecf0` at `0x731edc` -> `0x72e5d0` at `0x72ed2d`),
-    // which closes the loot (`0x523640` at `0x72e653`).
-    if moving && !follow.moving {
-        commands.queue(crate::ui_loot::close_on_move_start_now);
+        commands.queue(super::mover_sync::tracking_start);
     }
     follow.moving = moving;
     player.auto_forward = moving;

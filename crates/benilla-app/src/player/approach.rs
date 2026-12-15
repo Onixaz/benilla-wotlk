@@ -676,10 +676,9 @@ pub(super) fn steer_approach(
     }
     // Rooted, or a pitch far off its aim, lets go of forward, which spares the stuck test.
     let hold = !player.modes.rooted && !(pitch.pitching && pitch.overshoot);
-    // The walk's start is a move start (`0x72ecf0` at `0x731edc` -> `0x72e5d0` at `0x72ed2d`),
-    // which closes the loot (`0x523640` at `0x72e653`).
+    // The walk's start (`0x72ecf0` at `0x731edc`): its bit's sync, then its move start.
     if hold && !goal.held {
-        commands.queue(crate::ui_loot::close_on_move_start_now);
+        commands.queue(super::mover_sync::tracking_start);
     }
     goal.held = hold;
     player.auto_forward = hold;
