@@ -133,10 +133,9 @@ struct GxVsOut {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) word: u32,
-    @location(4) point_lit: vec3<f32>,
+    // The lit primary colour (`gx_lit_primary`), per vertex as wow_model.wgsl's `lit_primary`.
+    @location(4) lit_primary: vec3<f32>,
     @location(5) color: vec4<f32>,
-    // 1 at a vertex with a normal, 0 at an authored `(0,0,0)` one (wow_model.wgsl's `normal_w`).
-    @location(6) normal_w: f32,
 }
 
 @vertex
@@ -150,9 +149,8 @@ fn vertex(v: GxVertex) -> GxVsOut {
         out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
         out.uv = vec2<f32>(0.0);
         out.word = v.word;
-        out.point_lit = vec3<f32>(0.0);
+        out.lit_primary = vec3<f32>(0.0);
         out.color = vec4<f32>(1.0);
-        out.normal_w = 1.0;
         return out;
     }
     // Camera-relative for f32 precision: the recentred vertex plus (cell origin - camera).
@@ -171,18 +169,146 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // reverse-Z GreaterEqual in any draw order, because the draw sort does not keep authored order.
     out.position.z *= 1.0 + f32(recs[v.word & 0xffffu].x >> 16u) * 1.1920929e-7;
     out.world_normal = v.normal;
-    out.normal_w = select(0.0, 1.0, dot(v.normal, v.normal) > 1e-12);
     out.uv = v.uv;
     out.word = v.word;
     out.color = v.color;
     // Up to 3 nearest point lights, chosen from the placement origin. WMO surfaces take none,
     // as in the reference; interior props neither: the probe holds their group's MOLR lights.
-    if ((v.word & (WORD_WMO | WORD_INTERIOR)) != 0u) {
-        out.point_lit = vec3<f32>(0.0);
-    } else {
-        out.point_lit = point_light_sum(world, v.normal, v.anchor);
+    var point_lit = vec3<f32>(0.0);
+    if ((v.word & (WORD_WMO | WORD_INTERIOR)) == 0u) {
+        point_lit = point_light_sum(world, v.normal, v.anchor);
     }
+    out.lit_primary = gx_lit_primary(v.word, recs[v.word & 0xffffu], v.normal, point_lit, v.color);
     return out;
+}
+
+// The lit primary colour of one vertex: wow_model.wgsl's `wow_lit_primary` (which cites the
+// reference's vertex programs) over this pass's flag words. The fragment modulates the texel by it.
+// A unified WMO item (MOHD 0x2) gets its lit pass's V instead.
+fn gx_lit_primary(
+    word: u32,
+    rec: vec4<u32>,
+    normal: vec3<f32>,
+    point_lit: vec3<f32>,
+    color: vec4<f32>,
+) -> vec3<f32> {
+    // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference).
+    // A zero normal lights with the DC terms alone.
+    let n_lit = wow_normalize(normal);
+    let L = -normalize(wow_light.light_sun.xyz);
+    let ndotl = max(dot(n_lit, L), 0.0);
+    let lit_nl = clamp(
+        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+    let has_vc = (word & WORD_HAS_VC) != 0u;
+    let vc = select(vec4<f32>(1.0), color, has_vc);
+    let window = (word & WORD_WINDOW) != 0u;
+    // WINDOW (MOMT 0x20), interior drawer only: GL_LIGHT0 becomes the Direct/Ambient
+    // midpoint pair, ambient +16/255 saturating.
+    let window_mid = 0.5 * (wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb);
+    let lit_window = clamp(
+        window_mid + vec3<f32>(16.0 / 255.0) + window_mid * ndotl,
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+    let sidn_rgb = vec3<f32>(
+        f32(rec.z & 0xffu),
+        f32((rec.z >> 8u) & 0xffu),
+        f32((rec.z >> 16u) & 0xffu),
+    ) / 255.0;
+    if ((word & WORD_WMO) != 0u) {
+        if ((rec.y & 16777216u) != 0u) {
+            // A unified WMO item (MOHD 0x2): the lit pass's V(L) = clamp(L·127/255 + M + e/2).
+            // No MOCV adds no light.
+            let mocv = select(vec3<f32>(0.0), color.rgb, has_vc);
+            let e = 0.5 * sidn_rgb * wow_light.grade.x;
+            let lit_dn = clamp(lit_nl + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
+            let lit_a = select(lit_dn, lit_window, window);
+            return clamp(lit_a * (127.0 / 255.0) + mocv + e, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        // ---- WMO surfaces: wow_model.wgsl's is_wmo branch ----
+        let interior = (word & WORD_INTERIOR) != 0u;
+        let class_int = (word & WORD_CLASS_INT) != 0u;
+        let class_trans = (word & WORD_CLASS_TRANS) != 0u;
+        let trans_a = vc.a; // 1.0 where no MOCV is authored
+        let lit_int_base = select(lit_nl, lit_window, window);
+        // Interior batch classes: INT is unlit (the bake is the room's light), TRANS lerps lit
+        // to bake by MOCV alpha, EXT is plain lit_nl. Exterior groups take lit_nl at sun scale 1,
+        // no terrain shade and no SH lobe (prog 198/VS 151).
+        var lit_wmo_interior = vec3<f32>(1.0);
+        if (class_trans) {
+            lit_wmo_interior = mix(vec3<f32>(1.0), lit_int_base, trans_a);
+        } else if (!class_int) {
+            lit_wmo_interior = lit_int_base;
+        }
+        let lit_wmo = select(lit_nl, lit_wmo_interior, interior);
+        // SIDN night glow (MOMT 0x10): authored emissive × night fraction, an emission term
+        // inside the clamp and never MOCV-multiplied; zero on INT, MOCV-alpha weighted on TRANS.
+        var sidn_w = 1.0;
+        if (interior) {
+            if (class_trans) {
+                sidn_w = trans_a;
+            } else if (class_int) {
+                sidn_w = 0.0;
+            }
+        }
+        let sidn_e = sidn_rgb * (wow_light.grade.x * sidn_w);
+        // GL_COLOR_MATERIAL: MOCV multiplies the lit terms inside the clamp; emission adds beside.
+        return clamp(vc.rgb * (lit_wmo + point_lit) + sidn_e, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
+    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
+    if ((word & WORD_INTERIOR) != 0u) {
+        // ---- interior M2 props: wow_model.wgsl's interior-prop branch ----
+        // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse, the group's MOLR lobes);
+        // its soft wrap is the reference's, not a hard max(N·L, 0).
+        let probe = 7u * ((rec.w >> 1u) & 0x1fffu);
+        let n1 = vec4<f32>(n_lit, 1.0);
+        let lit_prop = clamp(
+            vec3<f32>(
+                dot(wow_light.prop_probes[probe + 0u], n1)
+                    + dot(wow_light.prop_probes[probe + 3u], quad)
+                    + wow_light.prop_probes[probe + 6u].x * x2y2,
+                dot(wow_light.prop_probes[probe + 1u], n1)
+                    + dot(wow_light.prop_probes[probe + 4u], quad)
+                    + wow_light.prop_probes[probe + 6u].y * x2y2,
+                dot(wow_light.prop_probes[probe + 2u], n1)
+                    + dot(wow_light.prop_probes[probe + 5u], quad)
+                    + wow_light.prop_probes[probe + 6u].z * x2y2,
+            ),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+        return clamp(lit_prop + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    // ---- exterior ADT doodads and exterior MODD props ----
+    // Model2.bls order-2 SH sun lobe at intensity 0.5 Shaded (MCSH), 1.0 Matte, 2.5 Lit.
+    // Deviation: the `min(I, 1)` cap, as in wow_model.wgsl, since lifting it takes sun-facing
+    // surfaces past 1.0; Matte keeps its own bit so it stays 1.0 if the cap goes.
+    let shade_t = select(1.0, 0.0, (word & WORD_SHADE_LIT) != 0u);
+    let intensity = min(select(mix(2.5, 0.5, shade_t), 1.0, (word & WORD_MATTE) != 0u), 1.0);
+    let sun_dc = wow_light.grade.yzw * intensity;
+    let sun_lobe = vec3<f32>(
+        wow_light.sh_c10_r.w + sun_dc.x
+            + intensity
+                * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
+                    + wow_light.sh_c16.x * x2y2),
+        wow_light.sh_c10_g.w + sun_dc.y
+            + intensity
+                * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
+                    + wow_light.sh_c16.y * x2y2),
+        wow_light.sh_c10_b.w + sun_dc.z
+            + intensity
+                * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
+                    + wow_light.sh_c16.z * x2y2),
+    );
+    let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Sun disabled (light_sun.w) falls back to the FFP matte, like the entity path.
+    let lit = select(lit_nl, lit_doodad, wow_light.light_sun.w > 0.5);
+    // FFP combine: the light sum saturates first, then the texture modulates it.
+    return clamp(lit + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
@@ -234,145 +360,27 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         discard;
     }
 #endif
-    // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference);
-    // this pipeline never negates back faces, so it has no front-face select like wow_model.wgsl.
-    let n_lit = wow_normalize(in.world_normal);
-    let L = -normalize(wow_light.light_sun.xyz);
-    // The normal's terms fade toward an authored zero normal, as wow_model.wgsl's `n_w`.
-    let n_w = in.normal_w;
-    let ndotl = max(dot(n_lit, L), 0.0) * n_w;
-    let lit_nl = clamp(
-        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
     let has_vc = (in.word & WORD_HAS_VC) != 0u;
     let vc = select(vec4<f32>(1.0), in.color, has_vc);
     let folded = select(base.rgb, base.rgb * vc.rgb, has_vc);
-    var rgb: vec3<f32>;
+    // The pixel combiner: the texel modulated by the interpolated vertex light (`gx_lit_primary`).
+    var rgb = folded * in.lit_primary;
     if ((in.word & WORD_WMO) != 0u) {
-        // ---- WMO surfaces: wow_model.wgsl's is_wmo branch ----
-        let interior = (in.word & WORD_INTERIOR) != 0u;
-        let class_int = (in.word & WORD_CLASS_INT) != 0u;
-        let class_trans = (in.word & WORD_CLASS_TRANS) != 0u;
-        let trans_a = vc.a; // 1.0 where no MOCV is authored
-        // WINDOW (MOMT 0x20), interior drawer only: GL_LIGHT0 becomes the Direct/Ambient
-        // midpoint pair, ambient +16/255 saturating.
-        let window_mid = 0.5 * (wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb);
-        let lit_window = clamp(
-            window_mid + vec3<f32>(16.0 / 255.0) + window_mid * ndotl,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        let lit_int_base = select(lit_nl, lit_window, (in.word & WORD_WINDOW) != 0u);
-        // Interior batch classes: INT is unlit (the bake is the room's light), TRANS lerps lit
-        // to bake by MOCV alpha, EXT is plain lit_nl. Exterior groups take lit_nl at sun scale 1,
-        // no terrain shade and no SH lobe (prog 198/VS 151).
-        var lit_wmo_interior = vec3<f32>(1.0);
-        if (class_trans) {
-            lit_wmo_interior = mix(vec3<f32>(1.0), lit_int_base, trans_a);
-        } else if (!class_int) {
-            lit_wmo_interior = lit_int_base;
-        }
-        let lit_wmo = select(lit_nl, lit_wmo_interior, interior);
-        // SIDN night glow (MOMT 0x10): authored emissive × night fraction, an emission term
-        // inside the clamp and never MOCV-multiplied; zero on INT, MOCV-alpha weighted on TRANS.
-        let sidn_rgb = vec3<f32>(
-            f32(rec.z & 0xffu),
-            f32((rec.z >> 8u) & 0xffu),
-            f32((rec.z >> 16u) & 0xffu),
-        ) / 255.0;
-        var sidn_w = 1.0;
-        if (interior) {
-            if (class_trans) {
-                sidn_w = trans_a;
-            } else if (class_int) {
-                sidn_w = 0.0;
-            }
-        }
-        let sidn_e = sidn_rgb * (wow_light.grade.x * sidn_w);
-        // GL_COLOR_MATERIAL: MOCV multiplies the lit terms inside the clamp; emission adds beside.
-        let primary = clamp(
-            vc.rgb * (lit_wmo + in.point_lit) + sidn_e,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
         // The entity path's algebra: (tex×vc)/max(vc, 1/255) is not tex in floats; keep it.
         let tex_rgb = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
-        rgb = tex_rgb * primary;
-        if (interior && class_int && has_vc) {
+        rgb = tex_rgb * in.lit_primary;
+        let interior = (in.word & WORD_INTERIOR) != 0u;
+        if (interior && (in.word & WORD_CLASS_INT) != 0u && has_vc) {
             // INT self-illumination, the reference's interior pixel shader (literal 4.0):
             // tex·MOCV·(1 + 4·MOCV.a), clamped once. A colour-less INT batch keeps tex × lit.
             rgb = clamp(
-                tex_rgb * vc.rgb * (1.0 + 4.0 * trans_a),
+                tex_rgb * vc.rgb * (1.0 + 4.0 * vc.a),
                 vec3<f32>(0.0),
                 vec3<f32>(1.0),
             );
         }
-    } else if ((in.word & WORD_INTERIOR) != 0u) {
-        // ---- interior M2 props: wow_model.wgsl's interior-prop branch ----
-        // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse, the group's MOLR lobes)
-        // over the fragment normal; its soft wrap is the reference's, not a hard max(N·L, 0).
-        let n_sh = n_lit * n_w;
-        let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
-            * n_w;
-        let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
-        let probe = 7u * ((rec.w >> 1u) & 0x1fffu);
-        let n1 = vec4<f32>(n_sh, 1.0);
-        let lit_prop = clamp(
-            vec3<f32>(
-                dot(wow_light.prop_probes[probe + 0u], n1)
-                    + dot(wow_light.prop_probes[probe + 3u], quad)
-                    + wow_light.prop_probes[probe + 6u].x * x2y2,
-                dot(wow_light.prop_probes[probe + 1u], n1)
-                    + dot(wow_light.prop_probes[probe + 4u], quad)
-                    + wow_light.prop_probes[probe + 6u].y * x2y2,
-                dot(wow_light.prop_probes[probe + 2u], n1)
-                    + dot(wow_light.prop_probes[probe + 5u], quad)
-                    + wow_light.prop_probes[probe + 6u].z * x2y2,
-            ),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        let primary = clamp(lit_prop + in.point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
-        rgb = folded * primary;
-    } else {
-        // ---- exterior ADT doodads and exterior MODD props ----
-        // Model2.bls order-2 SH sun lobe at intensity 0.5 Shaded (MCSH), 1.0 Matte, 2.5 Lit.
-        // Deviation: the `min(I, 1)` cap, as in wow_model.wgsl, since lifting it takes sun-facing
-        // surfaces past 1.0; Matte keeps its own bit so it stays 1.0 if the cap goes.
-        let n_sh = n_lit * n_w;
-        let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z)
-            * n_w;
-        let x2y2 = (n_lit.x * n_lit.x - n_lit.y * n_lit.y) * n_w;
-        let shade_t = select(1.0, 0.0, (in.word & WORD_SHADE_LIT) != 0u);
-        let intensity = min(
-            select(mix(2.5, 0.5, shade_t), 1.0, (in.word & WORD_MATTE) != 0u),
-            1.0,
-        );
-        let sun_dc = wow_light.grade.yzw * intensity;
-        let sun_lobe = vec3<f32>(
-            wow_light.sh_c10_r.w + sun_dc.x
-                + intensity
-                    * (dot(wow_light.sh_c10_r.xyz, n_sh) + dot(wow_light.sh_c13_r, quad)
-                        + wow_light.sh_c16.x * x2y2),
-            wow_light.sh_c10_g.w + sun_dc.y
-                + intensity
-                    * (dot(wow_light.sh_c10_g.xyz, n_sh) + dot(wow_light.sh_c13_g, quad)
-                        + wow_light.sh_c16.y * x2y2),
-            wow_light.sh_c10_b.w + sun_dc.z
-                + intensity
-                    * (dot(wow_light.sh_c10_b.xyz, n_sh) + dot(wow_light.sh_c13_b, quad)
-                        + wow_light.sh_c16.z * x2y2),
-        );
-        let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
-        // Sun disabled (light_sun.w) falls back to the FFP matte, like the entity path.
-        let lit = select(lit_nl, lit_doodad, wow_light.light_sun.w > 0.5);
-        // FFP combine: the light sum saturates first, then the texture modulates it.
-        let primary = clamp(lit + in.point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
-        rgb = folded * primary;
     }
     // Unlit (M2 UNLIT 0x01, WMO UNLIT on an exterior group): texture × vertex colour, no light.
     if ((in.word & WORD_UNLIT) != 0u) {
@@ -403,17 +411,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let e = 0.5 * sidn_rgb * wow_light.grade.x;
         let window = (in.word & WORD_WINDOW) != 0u;
         let unlit = (in.word & WORD_UNLIT) != 0u;
-        let window_mid = 0.5 * (wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb);
-        let lit_window = clamp(
-            window_mid + vec3<f32>(16.0 / 255.0) + window_mid * ndotl,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        let lit_dn = clamp(lit_nl + in.point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
-        let lit_a = select(lit_dn, lit_window, window);
         let v_unlit = clamp(mocv.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         let v_amb = clamp(amb * k + mocv.rgb + e, vec3<f32>(0.0), vec3<f32>(1.0));
-        let v_lit = clamp(lit_a * k + mocv.rgb + e, vec3<f32>(0.0), vec3<f32>(1.0));
+        // The lit pass's V, per vertex (`gx_lit_primary`).
+        let v_lit = in.lit_primary;
         if ((in.word & WORD_CLASS_TRANS) != 0u) {
             two_pass = true;
             trans_w = mocv.a;
@@ -433,8 +434,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             rgb = clamp(2.0 * base.rgb * v, vec3<f32>(0.0), vec3<f32>(1.0));
         }
     }
-    // The shadow maps on a lit item, wow_model.wgsl's receive (`benilla_world::ext_shadow`).
+    // The shadow maps on a lit item, wow_model.wgsl's receive (`benilla_world::ext_shadow`); its
+    // edge-on ease reads the pixel's normal.
     if ((in.word & WORD_UNLIT) == 0u) {
+        let n_lit = wow_normalize(in.world_normal);
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
             (in.word & WORD_INTERIOR) != 0u,
