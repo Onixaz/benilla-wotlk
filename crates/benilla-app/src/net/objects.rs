@@ -1437,6 +1437,8 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
         type_id,
         display_id,
         name,
+        open_text,
+        close_text,
         data,
     } = ev
     {
@@ -1445,6 +1447,8 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             type_id,
             display_id,
             name,
+            open_text,
+            close_text,
             &data,
             &mut sc.go_templates,
         );
@@ -2218,11 +2222,15 @@ fn gameobject_info(
     type_id: u32,
     display_id: u32,
     name: String,
+    open_text: String,
+    close_text: String,
     data: &[i32; 24],
     go_templates: &mut GameObjectTemplates,
 ) {
     debug!("net: gameobject template {entry} type {type_id} display {display_id} {name:?}");
-    go_templates.insert(entry, type_id, display_id, name, data);
+    go_templates.insert_with_texts(
+        entry, type_id, display_id, name, open_text, close_text, data,
+    );
 }
 
 /// A field watch on any object, run in the values walk's field order (`0x4d5620`-`0x4d56d7`).

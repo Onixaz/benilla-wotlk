@@ -616,6 +616,10 @@ pub enum SessionEvent {
         type_id: u32,
         display_id: u32,
         name: String,
+        /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
+        open_text: String,
+        /// Close-lock cast bar text (`+0x10`, `0x70ba90`).
+        close_text: String,
         data: [i32; 24],
     },
     /// `SMSG_GAMEOBJECT_CUSTOM_ANIM`: the reference arms substate `8 + anim_id`, AnimationData
@@ -843,6 +847,7 @@ pub enum SessionEvent {
         spell_id: u32,
         cast_flags: u32,
         cast_time_ms: u32,
+        /// The cast's object target, a unit's or a GameObject's guid.
         target: Option<u64>,
         /// The `CAST_FLAG_AMMO` tail: nocked ammo for any caster.
         ammo_display_id: Option<u32>,

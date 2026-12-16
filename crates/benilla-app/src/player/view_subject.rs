@@ -15,11 +15,27 @@ use super::{head_height, CameraPivot};
 use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
 use benilla_protocol::EntityKind;
 
+/// The active camera's own world position (`[cam+0x8]`) and facing (`[cam+0x11c]`), used by
+/// `GetPlayerFacing` (`0x60a4ea`), the minimap layer update (`0x57c6fa`) and the minimap draw
+/// (`0x581ef6`) when the camera's followed guid does not resolve to a held object.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CameraPose {
+    pub(crate) position: Vec3,
+    pub(crate) facing: f32,
+}
+
 /// Where the camera rig sits this frame when it is not our body; `None` is the body. It carries a
 /// resolved pose because the controller, holding our own `Transform`, cannot query another's.
 #[derive(Resource, Default)]
 pub(crate) struct ViewSubject {
     pub(crate) remote: Option<RemoteView>,
+    /// `true` when the camera's followed guid (`[cam+0x88]`/`[cam+0x8c]`) does not resolve to a
+    /// held object (for instance, a far-sight target that despawned or left the stream before the
+    /// clear). `GetPlayerFacing` (`0x60a4ea`) and the minimap (`0x57c6fa`, `0x581ef6`) then read
+    /// the camera's own pose instead of our body.
+    pub(crate) unheld_subject: bool,
+    /// Last published active camera pose; `None` when no active camera exists (`0x60a494`).
+    pub(crate) camera_pose: Option<CameraPose>,
 }
 
 /// A vehicle seat's camera focus (`0x759200`), which the camera orbits while no far sight does:
@@ -138,6 +154,7 @@ pub(super) fn publish_view_subject(
     index: Res<GuidIndex>,
     // The pivot height takes the raw `OBJECT_FIELD_SCALE_X`, not the eased render scale.
     poses: Query<SubjectPose>,
+    cams: Query<(&Transform, &super::camera::FlyCam)>,
     vehicle: Option<Res<VehicleFocus>>,
     clear: Res<FarSightClear>,
 ) {
@@ -146,7 +163,7 @@ pub(super) fn publish_view_subject(
         .next()
         .and_then(|store| store.0.player_farsight());
     let anchor = field.filter(|&f| !clear.cuts(f));
-    subject.remote = anchor
+    let resolved_anchor = anchor
         .and_then(|guid| index.0.get(&guid).copied())
         .and_then(|entity| Some((entity, poses.get(entity).ok()?)))
         .map(|(entity, (t, pivot, net, height))| RemoteView {
@@ -162,8 +179,13 @@ pub(super) fn publish_view_subject(
                 head_height(pivot, net.map_or(1.0, |n| n.scale))
             },
             facing: t.rotation.to_euler(EulerRot::YXZ).0,
-        })
-        .or_else(|| vehicle.as_deref().and_then(|v| v.0));
+        });
+    subject.unheld_subject = anchor.is_some() && resolved_anchor.is_none();
+    subject.remote = resolved_anchor.or_else(|| vehicle.as_deref().and_then(|v| v.0));
+    subject.camera_pose = cams.iter().next().map(|(t, c)| CameraPose {
+        position: t.translation,
+        facing: c.yaw(),
+    });
 }
 
 #[cfg(test)]

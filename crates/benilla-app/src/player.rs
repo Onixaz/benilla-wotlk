@@ -81,6 +81,7 @@ use controller::control;
 pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
+pub(crate) use camera::FlyCam;
 pub(crate) use camera::{
     clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, FlyCam, VehicleChase,
     VehicleFade,
@@ -116,6 +117,8 @@ pub(crate) use state::{
 pub(crate) use swim::{may_swim, swim_enter_depth};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
+#[cfg(test)]
+pub(crate) use view_subject::CameraPose;
 pub(crate) use view_subject::{RemoteView, VehicleFocus, ViewSubject};
 
 /// The camera subject's publish, which the vehicle camera's feed precedes.
