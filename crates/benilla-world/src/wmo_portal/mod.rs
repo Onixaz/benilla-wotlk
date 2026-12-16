@@ -8,8 +8,9 @@
 //! District but draws from the gates.
 //!
 //! From inside, exterior shells draw only through deferred windows, doorways the flood reached onto
-//! an `0x8` group (none skips the pass): per window, every `0x8` group inside a frustum clipped to
-//! that doorway becomes a flood root, carrying its rect on.
+//! a `0x10008` destination — an exterior (`0x8`) or callback-pass (`0x10000`) group (none skips
+//! the pass): per window, every `0x8` group inside a frustum clipped to that doorway becomes a
+//! flood root, carrying its rect on.
 //!
 //! This module computes each group's visible bit ([`WmoPortalInstance::visible`]); the one
 //! `Visibility` authority, `crate::model_render`'s `apply_model_visibility`, ANDs it with the rest.
@@ -90,11 +91,14 @@ const NEAREST_TIE_EPS: f32 = 1.0e-4 * MAX_FLOOR_DROP;
 /// two agree here and on [`EXTERIOR`]. 24 groups carry it: 14 in `stormwind.wmo`, 6 in Dire Maul
 /// and the 4 Razorfen enclosing shells.
 const CALLBACK_PASS: u32 = 0x10000;
-/// Destination flags whose interior-pass portal ref records an exterior portal view: the inside
-/// leg tests `0x50148` before the exterior-view push (`0x7ac3bd`-`0x7ac3d8`).
+/// Destination flags whose interior-pass portal ref calls the exterior portal view: the inside
+/// leg tests `0x50148` before the call (`0x7ac3c0`-`0x7ac3d8`), which stamps the portal record
+/// (`0x7a8f3b`) for any of them and merges into the frustum rect only on `0x10008`
+/// (`0x7a9069`-`0x7a9072`).
 const EXTERIOR_VIEW: u32 = 0x50148;
-/// Destination flags that end the portal recursion: an exterior (`0x8`) or callback-pass
-/// (`0x10000`) group is never entered through a doorway (`0x7ac3ce`, `0x7ac3ea`).
+/// Destination flags that merge the portal view into the frustum rect and end the portal
+/// recursion: an exterior (`0x8`) or callback-pass (`0x10000`) group is never entered through a
+/// doorway (`0x7ac3ce`, `0x7ac3ea`).
 const NO_RECURSE: u32 = 0x10008;
 /// The client's deferred-window worklist holds a fixed 16 records with no bound check. Shipped data
 /// never nears it, so a flood past it is flagged as our bug.
@@ -487,8 +491,8 @@ fn compute_wmo_pvs(
                     });
                     // The exterior windows are the claiming placement's alone: the reference floods
                     // the containing map object and defers that flood's windows, the list Pass 2
-                    // already used. Its push test is `0x8` alone (`opens_a_window`), not the
-                    // `0x148` of `exterior_visible` above.
+                    // already used. Its push test is `0x10008` (`opens_a_window`), not the `0x148`
+                    // of `exterior_visible` above.
                     windows = Some(std::mem::take(&mut fresh.windows));
                 }
             }
@@ -555,11 +559,12 @@ impl FloodTrace for SeedTap {
     }
 }
 
-/// The deferred-window push test: a flood step opens a window onto the open world exactly when its
-/// destination group carries `0x8`. Not [`EXTERIOR_LIT`], and not the weather flag's `0x148`, a
-/// correlated but different signal.
+/// The deferred-window push test: a flood step merges its portal view into the exterior frustum
+/// rect exactly when its destination carries `0x10008` — an exterior (`0x8`) or callback-pass
+/// (`0x10000`) group (`0x7a9069`-`0x7a9072`). The portal record is stamped (`0x7a8f3b`) for any
+/// `0x50148` destination, [`EXTERIOR_LIT`] included, whether or not it merges.
 fn opens_a_window(nav: &[WmoGroupNav], to: usize) -> bool {
-    nav.get(to).is_some_and(|n| n.flags & EXTERIOR != 0)
+    nav.get(to).is_some_and(|n| n.flags & NO_RECURSE != 0)
 }
 
 /// A tap on the flood's per-portal decisions: `()` is the per-frame no-op, and the probe dump and
@@ -694,8 +699,9 @@ pub(crate) struct GroupPvs {
     /// Per absolute group index: draws with the interior fog triple.
     pub(crate) interior_fog: Vec<bool>,
     /// The deferred exterior-window worklist this flood left, the client's window records: one
-    /// clipped NDC rect per doorway reached onto an `0x8` group. Pass 2 and [`ExteriorWindows`]
-    /// both read it, as the reference feeds both from one list.
+    /// clipped NDC rect per doorway reached onto a `0x10008` destination (an exterior `0x8` or
+    /// callback-pass `0x10000` group). Pass 2 and [`ExteriorWindows`] both read it, as the
+    /// reference feeds both from one list.
     pub(crate) windows: Vec<Rect>,
     /// Each visit's group and the screen rect it carried in, in visit order.
     pub(crate) views: Vec<(u16, Rect)>,
@@ -822,13 +828,15 @@ impl Flood<'_> {
             trace.entered(g, r.portal, neighbour, inter, on_plane);
             let dest_flags = nav.get(neighbour).map(|n| n.flags).unwrap_or(0);
             if record_windows {
-                // The interior pass records an exterior portal view for a `0x50148` destination
-                // and ends the recursion when it carries `0x10008` (`0x7ac3bd`-`0x7ac3df`).
+                // The interior pass calls the exterior portal view for any `0x50148` destination,
+                // which stamps the portal record (`0x7a8f3b`) before it clips; only a `0x10008`
+                // destination merges its rect into the frustum window and ends the recursion
+                // (`0x7ac3bd`-`0x7ac3df`, `0x7a9069`-`0x7a9072`).
                 if dest_flags & EXTERIOR_VIEW != 0 {
-                    if opens_a_window(nav, neighbour) {
-                        if let Some(stamp) = self.portal_pushed.get_mut(r.portal as usize) {
-                            if !*stamp {
-                                *stamp = true;
+                    if let Some(stamp) = self.portal_pushed.get_mut(r.portal as usize) {
+                        if !*stamp {
+                            *stamp = true;
+                            if opens_a_window(nav, neighbour) {
                                 self.windows.push(inter);
                             }
                         }
