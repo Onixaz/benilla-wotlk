@@ -528,17 +528,28 @@ fn stamp_arrivals(
     time: Res<Time>,
     mut cursor: Local<MapLinkCursor>,
     queued: Option<ResMut<MapLinkQueue>>,
-    nets: Query<&NetEntity>,
+    names: Option<Res<crate::names::NameCache>>,
+    nets: Query<(&NetEntity, Option<&crate::net::ObjectStore>)>,
     arrived: Query<Entity, (Added<NetEntity>, Without<Arrival>)>,
 ) {
     if let Some(mut queued) = queued {
         for entity in queued.0.drain(..) {
-            let Ok(net) = nets.get(entity) else {
+            let Ok((net, store)) = nets.get(entity) else {
                 continue;
             };
-            // GameObjects and dynamic objects head-link the map entity list; units and corpses
-            // tail-link it (`0x7c0670`, `0x743760`).
-            let order = if matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject) {
+            // GameObjects, dynamic objects and units whose template `type_flags` has `0x400000`
+            // head-link the map entity list; other units and corpses tail-link it (`0x7c0670`,
+            // `0x743760`, `0x715d90`).
+            let heads = matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject)
+                || (net.kind == EntityKind::Unit
+                    && store
+                        .and_then(|s| s.0.object_entry())
+                        .zip(names.as_deref())
+                        .and_then(|(entry, n)| n.creature_record(entry))
+                        .is_some_and(|r| {
+                            r.type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0
+                        }));
+            let order = if heads {
                 cursor.head -= 1;
                 cursor.head
             } else {

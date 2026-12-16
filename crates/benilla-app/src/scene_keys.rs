@@ -7,9 +7,10 @@
 //!
 //! Within a lane the walk runs 12340's set order backwards, and that order is the map's link order:
 //! the map entity list's order for objects (`0xaeedd0`, reversed by a bucket's head link at
-//! `0x792f46`), the listing group's MODR order for doodads (`0x7bf740`), and the portal walk's
-//! visit order for rooms (`0x799310`); the chunk lane orders by entity until the chunks' MCRF
-//! references are read (#1804).
+//! `0x792f46`; the room's objects use it in place of the group's entity link list, which
+//! head-links GameObjects at `0x7c1ff0` and relinks on move at `0x7c2f80`), the listing group's
+//! MODR order for doodads (`0x7bf740`), and the portal walk's visit order for rooms (`0x799310`);
+//! the chunk lane orders by entity until the chunks' MCRF references are read (#1804).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects

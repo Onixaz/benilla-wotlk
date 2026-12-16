@@ -52,6 +52,10 @@ pub(crate) mod type_flags {
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;
+
+    /// `0x400000`: the unit head-links the map entity list (`0x743760` passes flag 8 to `0x7c0670`,
+    /// read through `0x715d90`) and links into every overlapping interior group (`0x7c2f80`).
+    pub(crate) const HEADS_MAP_ENTITY_LIST: u32 = 0x40_0000;
 }
 
 /// The name cache: players by guid, creatures by template entry, pets by pet number.

@@ -21,8 +21,10 @@
 //! (`0x7998a0`). Within one lane the reference keeps the map's link order: a bucket's objects are
 //! walked from the map entity list (`0x7b5590`) and linked at its head (`0x792f46`), an exterior
 //! group's doodads follow its MODR list in the order groups are culled (`0x79995f`), and the room
-//! walk takes groups in the portal walk's visit order (`0x799310`) with each group's MODR or entity
-//! list. The walk runs the set order backwards, so [`SetStep`] carries each lane's set order; the
+//! walk takes groups in the portal walk's visit order (`0x799310`) with each group's MODR list.
+//! benilla orders the room's objects by the map entity list instead of the group's entity link
+//! list, which head-links GameObjects (`0x7c1ff0`) and is refilled on every move (`0x7c2f80`).
+//! The walk runs the set order backwards, so [`SetStep`] carries each lane's set order; the
 //! chunk lane still orders by entity until the chunks' MCRF references are read (#1804).
 //! The reference keeps the list across frames, a set model staying at its first link (`0x823f39`);
 //! benilla rebuilds it each frame from that frame's culls (#1799).
@@ -81,9 +83,10 @@ pub enum RoomLane {
     Object,
 }
 
-/// An entity's place in the map's entity list (`0xaeedd0`), ascending from its head. Stamped when
-/// the entity enters the map: what the reference head-links (`0x7c0670`: GameObjects, `0x743760`)
-/// takes decreasing negative keys, what it tail-links (units) increasing positive keys.
+/// An entity's place in the map entity list (`0xaeedd0`), ascending from its head. Stamped when
+/// the entity enters the map: what the reference head-links (`0x7c0670` via `0x743760`:
+/// GameObjects, dynamic objects, units whose template `type_flags` has `0x400000`) takes
+/// decreasing negative keys, what it tail-links (other units, corpses) increasing positive keys.
 #[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]
 pub struct MapLinkOrder(pub i64);
 
@@ -120,8 +123,9 @@ pub enum RoomTie {
     Entity,
     /// The doodad lane: the doodad's MODR index in the group (`0x7bf740`).
     Doodad(u16),
-    /// The object lane: the map entity list's order (`0xaeedd0`), which the group's link list
-    /// keeps (`0x7c1ff0`).
+    /// The object lane: benilla passes the map entity list's order (`0xaeedd0`); 12340 walks the
+    /// group's entity link list, which head-links GameObjects (`0x7c1ff0`) and tail-links the
+    /// rest, refilled on every move (`0x7c2f80`).
     Object(MapLinkOrder),
 }
 

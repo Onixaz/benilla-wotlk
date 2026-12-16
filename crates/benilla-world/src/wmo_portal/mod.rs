@@ -753,6 +753,7 @@ impl Flood<'_> {
             let chain_on = chain && nav_g.flags & (EXTERIOR | EXTERIOR_LIT) == 0;
             let start = nav_g.ref_start as usize;
             let end = (start + nav_g.ref_count as usize).min(model.portal_refs.len());
+            let pushed = stack.len();
             // A start past the table (a portal-less group's) reads no refs, not a panic.
             for r in model.portal_refs.get(start..end).unwrap_or(&[]) {
                 let neighbour = r.group as usize;
@@ -814,6 +815,10 @@ impl Flood<'_> {
                 }
                 stack.push((neighbour, g, inter, depth + 1, chain_on));
             }
+            // The reference runs the group's callback then recurses its portal refs in table order
+            // (`0x7ac0ea`, `0x7ac48d`, `0x7ac4a1`-`0x7ac4ad`); reverse the pushes so ref 0 pops
+            // first.
+            stack[pushed..].reverse();
         }
     }
 }
@@ -856,14 +861,17 @@ fn compute_pvs_traced<T: FloodTrace>(
         .is_some_and(|n| n.flags & EXTERIOR == 0);
     match seeds.in_group {
         Some(c) => {
-            stack.push((c, usize::MAX, FULL_SCREEN, 0, true));
+            // The containing-group set is walked in order, the seed group then the across group
+            // (`0x795d40` at `0x7ad261`-`0x7ad2b5`); push reversed so the first pops first.
             if let Some(a) = seeds.across {
                 stack.push((a, usize::MAX, FULL_SCREEN, 0, true));
             }
+            stack.push((c, usize::MAX, FULL_SCREEN, 0, true));
         }
         None => {
-            // The outside leg: no containing map object, so no interior fog.
-            for (gi, g) in nav.iter().enumerate() {
+            // The outside leg: no containing map object, so no interior fog; its roots pop in
+            // ascending group order, so push them reversed.
+            for (gi, g) in nav.iter().enumerate().rev() {
                 if g.flags & EXTERIOR != 0 {
                     stack.push((gi, usize::MAX, FULL_SCREEN, 0, false));
                 }
@@ -898,6 +906,9 @@ fn compute_pvs_traced<T: FloodTrace>(
                 roots.push((gi, usize::MAX, *rect, 0, false));
             }
         }
+        // The pop order is LIFO: push the admitted roots reversed so they flood in ascending
+        // group order, as the group loop reads them.
+        roots.reverse();
         flood.walk(&mut roots, false, trace);
     }
     flood.windows = worklist;
@@ -1395,14 +1406,7 @@ mod tests {
             [[-10.0, -10.0, 0.0], [0.0, -10.0, 0.0], [0.0, 10.0, 0.0]],
             [[-10.0, -10.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
         ];
-        let door = |x: f32| {
-            vec![
-                [x, -1.0, 0.0],
-                [x, 1.0, 0.0],
-                [x, 1.0, 2.0],
-                [x, -1.0, 2.0],
-            ]
-        };
+        let door = |x: f32| vec![[x, -1.0, 0.0], [x, 1.0, 0.0], [x, 1.0, 2.0], [x, -1.0, 2.0]];
         WmoModel {
             portal_vertices: [door(0.0), door(1.0)].concat(),
             portal_infos: vec![
