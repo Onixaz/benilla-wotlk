@@ -831,11 +831,12 @@ impl Default for GxAspect {
 fn feed_gx_aspect(
     mut gx: ResMut<GxAspect>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    pass: Option<Res<crate::ui_script::UiPassState>>,
 ) {
-    let Ok(w) = window.single() else {
+    let Some(raster) = crate::ui_script::frame_raster(pass.as_deref(), window.single().ok()) else {
         return;
     };
-    let (px_w, px_h) = (w.resolution.width(), w.resolution.height());
+    let (px_w, px_h) = (raster.logical.x, raster.logical.y);
     if px_h > 0.0 {
         let a = px_w / px_h;
         if (a - gx.0).abs() > 1e-4 {
@@ -2371,6 +2372,7 @@ fn gate_booth_cameras(
     preview: Res<GluePreview>,
     rects: Res<crate::model_frame::ModelFrameRects>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    pass: Option<Res<crate::ui_script::UiPassState>>,
     images: Res<Assets<Image>>,
     warm: Res<crate::pipe_warm::WarmPass>,
     cover: Res<crate::loading_screen::EntryCover>,
@@ -2385,12 +2387,11 @@ fn gate_booth_cameras(
     // Only once the loading cover is on the glass: the flip frame owes it a loading screen,
     // not fifteen booth passes.
     let warming = !warm.satisfied() && cover.presented();
-    let screen = windows.single().ok().map(|w| {
-        (
-            w.scale_factor(),
-            UVec2::new(w.physical_width(), w.physical_height()),
-        )
-    });
+    // The pane rects were converted against the tick's raster, so the viewport clamps to the
+    // same frame's window size and scale.
+    let raster = crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok());
+    let screen = raster.map(|r| (r.scale_factor, r.physical));
+    let window_target_info = crate::model_frame::window_target(pass.as_deref(), windows.single().ok());
     let BoothCams { cams, subjects } = &mut cams;
     for (BoothCam(token), _, mut lens, global, mut cam, mut frustum, (layers, mut seen)) in
         cams.iter_mut()
@@ -2493,6 +2494,11 @@ fn gate_booth_cameras(
         // on, moved or over a scene still landing takes its lens, frustum and seen set here. It
         // keeps the target size Bevy's camera pass gave the UI camera it draws inside.
         if active && (turned_on || moved || booth.wake > 0) {
+            let target = if booth.in_place() {
+                window_target_info.clone()
+            } else {
+                None
+            };
             crate::model_frame::settle_view(
                 &mut cam,
                 &mut lens,
@@ -2501,7 +2507,7 @@ fn gate_booth_cameras(
                 layers,
                 &mut seen,
                 subjects,
-                None,
+                target,
             );
         }
         // Park the scene with its camera; a woken rig takes its pose for the wake window's first

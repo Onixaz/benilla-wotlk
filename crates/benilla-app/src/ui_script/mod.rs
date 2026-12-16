@@ -223,6 +223,36 @@ mod script_error_tally_tests {
     }
 }
 
+/// The window raster one tick's layout, the paint's quads and the model frames are all produced
+/// against: logical px, physical px and the scale factor between them, read once in
+/// [`extract::tick_script`] so a window change mid-frame cannot mix two rasters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FrameRaster {
+    pub(crate) logical: Vec2,
+    pub(crate) physical: UVec2,
+    pub(crate) scale_factor: f32,
+}
+
+/// The raster a window has right now.
+pub(crate) fn frame_raster_of(window: &Window) -> FrameRaster {
+    FrameRaster {
+        logical: Vec2::new(window.width(), window.height()),
+        physical: UVec2::new(window.physical_width(), window.physical_height()),
+        scale_factor: window.scale_factor(),
+    }
+}
+
+/// The frame's raster: the tick's snapshot while the pass is live, else the window read now (a
+/// harness that runs only part of the pass).
+pub(crate) fn frame_raster(
+    pass: Option<&UiPassState>,
+    window: Option<&Window>,
+) -> Option<FrameRaster> {
+    pass.filter(|p| p.live)
+        .and_then(|p| p.raster)
+        .or_else(|| window.map(frame_raster_of))
+}
+
 /// What [`extract::tick_script`] hands [`extract::paint_script`]; with `live` false (no VM or
 /// window) the paint does nothing.
 #[derive(Resource, Default)]
@@ -231,6 +261,8 @@ pub(crate) struct UiPassState {
     /// The 768-virtual seam scale this frame was ticked under.
     pub(crate) seam: f32,
     pub(crate) dpi: f32,
+    /// The window raster this tick's layout and screen size were produced against.
+    pub(crate) raster: Option<FrameRaster>,
     /// The meter's first three phases, so one `[ui-cost]` row still describes one frame.
     pub(crate) us_tick: u128,
     pub(crate) us_resolve: u128,

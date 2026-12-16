@@ -866,6 +866,7 @@ fn rebuild_ui_mesh(
     mut pools: Local<BatchPools>,
     white: Option<Res<UiWhiteTexture>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    pass: Option<Res<crate::ui_script::UiPassState>>,
     mut mesh_cost: ResMut<UiMeshCost>,
     cost_wanted: Res<crate::ui_script::UiCostWanted>,
 ) {
@@ -883,10 +884,8 @@ fn rebuild_ui_mesh(
             .map_or(0, |t| t.elapsed().as_micros())
     };
     let q = quads.as_mut();
-    let window_size = windows
-        .single()
-        .ok()
-        .map(|w| Vec2::new(w.width(), w.height()));
+    let window_size = crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok())
+        .map(|r| r.logical);
     if !q.dirty
         && (q.overlays == q.last_overlays
             || pan_overlays_frame(&mut pools, &q.overlays, window_size, &mut frame))

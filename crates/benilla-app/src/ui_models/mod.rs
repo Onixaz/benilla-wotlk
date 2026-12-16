@@ -973,6 +973,7 @@ fn place_tiles(
     assets: TileAssets,
     mut render: TileRender,
     windows: Query<&Window, With<PrimaryWindow>>,
+    pass: Option<Res<crate::ui_script::UiPassState>>,
     mut cams: Query<
         (
             Entity,
@@ -1019,12 +1020,10 @@ fn place_tiles(
         return;
     };
     let name_of = |h: &FrameHandle| names.get(h).map_or("", |n| n.0.as_str());
-    let screen = windows.single().ok().map(|w| {
-        (
-            w.scale_factor(),
-            UVec2::new(w.physical_width(), w.physical_height()),
-        )
-    });
+    // The pane rects were converted against the tick's raster, so the viewport clamps to the
+    // same frame's window size and scale, not a window written since.
+    let screen = crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok())
+        .map(|r| (r.scale_factor, r.physical));
     bridge.cells.clear();
 
     // ── 4. Place every drawing tile: its frame, unit ladder, facing, play head ──────────

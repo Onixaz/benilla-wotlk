@@ -488,7 +488,8 @@ pub(crate) struct TickInputs<'w, 's> {
     // The booth seam's DPI, and the pane map cleared when the VM or the window is gone.
     booths: crate::portrait::BoothBridge<'w>,
     ui_cost_wanted: Res<'w, super::UiCostWanted>,
-    ui_scale: Res<'w, super::UiScaleCvar>,
+    ui_scale: Option<ResMut<'w, super::UiScaleCvar>>,
+    ui_scale_setting: Option<Res<'w, super::UiScaleSetting>>,
 }
 
 /// [`tick_script`]'s memory across frames.
@@ -504,8 +505,18 @@ pub(crate) struct TickLocals {
     me: Option<QueryState<(), With<crate::net::SelfPlayer>>>,
 }
 
-/// One frame's window and clock reads: width, height, DPI, delta, anchor, cost wanted, UI scale.
-type TickRead = (f32, f32, f32, f32, std::time::Instant, bool, f32);
+/// One frame's window and clock reads: width, height, DPI, physical size, delta, anchor, cost
+/// wanted, UI scale.
+type TickRead = (
+    f32,
+    f32,
+    f32,
+    UVec2,
+    f32,
+    std::time::Instant,
+    bool,
+    f32,
+);
 
 /// The UI pass's first half, the paint's layer update (`0x495320`): screen size, `tick` (whose walk
 /// runs the world frame's work in its slot, [`crate::game_loop::WorldFrameWork`]), the measure
@@ -526,14 +537,30 @@ pub(crate) fn tick_script(
         match (has_vm, i.window.single()) {
             (true, Ok(window)) => {
                 let dpi = window.scale_factor();
+                let (w, h) = (window.width(), window.height());
+                let physical = UVec2::new(window.physical_width(), window.physical_height());
+                // The scale follows the same window read, so a resolution written earlier in this
+                // `Update` reaches this frame's layout (`0x513240`, `0x51fb80`).
+                let ui_scale = match (i.ui_scale.as_mut(), i.ui_scale_setting.as_deref()) {
+                    (Some(cvar), Some(setting)) => {
+                        let want = setting.resolve(physical.x as f32, physical.y as f32);
+                        if cvar.0 != want {
+                            cvar.0 = want;
+                        }
+                        want
+                    }
+                    (Some(cvar), None) => cvar.0,
+                    (None, _) => 1.0,
+                };
                 let out = (
-                    window.width(),
-                    window.height(),
+                    w,
+                    h,
                     dpi,
+                    physical,
                     i.time.delta_secs(),
                     i.time.last_update().unwrap_or_else(std::time::Instant::now),
                     i.ui_cost_wanted.0,
-                    i.ui_scale.0,
+                    ui_scale,
                 );
                 // The tile renderer sizes its cells in device pixels off this.
                 i.booths.tiles.dpi = dpi;
@@ -594,7 +621,7 @@ fn tick_lent(
     mut font_atlas: Option<&mut UiFontAtlas>,
     ui_cost: &mut super::UiFrameCost,
     locals: &mut TickLocals,
-    (w, h, dpi, delta, anchor, cost_wanted, ui_scale): TickRead,
+    (w, h, dpi, physical, delta, anchor, cost_wanted, ui_scale): TickRead,
 ) -> Option<(super::UiPassState, f64)> {
     let painted = ui_layer_painted(world, &mut locals.me);
     crate::ui_script::safe_world::lend(world, |script| {
@@ -736,6 +763,11 @@ fn tick_lent(
             live: true,
             seam: s,
             dpi,
+            raster: Some(super::FrameRaster {
+                logical: Vec2::new(w, h),
+                physical,
+                scale_factor: dpi,
+            }),
             us_tick,
             us_resolve,
             us_measure,
@@ -821,9 +853,12 @@ fn paint_measure(
             ui_cost_wanted.0,
         );
     }
+    // The raster the tick laid out against: a window written after the tick still paints this
+    // frame's quads at the tick's width and y-flip.
+    let raster = super::frame_raster(Some(&pass), Some(window))?;
     Some(PaintStart {
-        w: window.width(),
-        h: window.height(),
+        w: raster.logical.x,
+        h: raster.logical.y,
         s: pass.seam,
         dpi: pass.dpi,
         epoch_feeds,
@@ -2179,6 +2214,84 @@ mod clip_plumb_tests {
         assert_eq!(
             clip_at_half_dial(""),
             Some(Rect::new(0.0, 100.0, 300.0, 300.0)),
+        );
+    }
+
+    /// A window resolution written in `Update` ahead of the tick (the resize probe's write, after
+    /// `PreUpdate`) reaches the same frame's scale and layout.
+    #[test]
+    fn a_window_resolution_written_before_the_tick_scales_and_lays_out_in_the_same_frame() {
+        let mut app = app_with_scrolled_marker();
+        app.insert_resource(crate::ui_script::UiScaleSetting::default());
+        let script = app.world().non_send_resource::<UiScript>();
+        script
+            .run(r#"CreateFrame("Frame", "UIParent"):SetAllPoints() SF:SetParent(UIParent)"#)
+            .unwrap();
+        app.add_systems(
+            Update,
+            (|mut once: Local<bool>, mut windows: Query<&mut Window, With<PrimaryWindow>>| {
+                if !*once {
+                    *once = true;
+                    windows
+                        .single_mut()
+                        .unwrap()
+                        .resolution
+                        .set(1024.0, 900.0);
+                }
+            })
+            .before(tick_script),
+        );
+        app.update();
+        let scale = app.world().resource::<crate::ui_script::UiScaleCvar>().0;
+        assert!(
+            (scale - 0.9).abs() < 1e-4,
+            "768/900 resolves to 0.9 in the same tick, got {scale}"
+        );
+        let quads = &app.world().resource::<UiQuads>().quads;
+        let marker = quads
+            .iter()
+            .find(|q| q.color[0] == 1.0 && q.color[1] == 0.0 && q.color[2] == 0.0)
+            .expect("the colored marker quad extracted");
+        let s = 900.0 / 768.0;
+        let want = Rect::new(0.0, 90.0 * s, 270.0 * s, 270.0 * s);
+        assert!(
+            (marker.clip.unwrap_or(marker.rect).min.y - want.min.y).abs() < 0.05
+                && (marker.clip.unwrap_or(marker.rect).max.x - want.max.x).abs() < 0.05,
+            "the layout is on the new window and scale this frame: {:?} vs {want:?}",
+            marker.clip.unwrap_or(marker.rect)
+        );
+    }
+
+    /// A window written between the tick and the paint leaves the paint on the tick's raster:
+    /// the quads keep the tick's width, height and scale for the frame they were laid out in.
+    #[test]
+    fn a_window_written_after_the_tick_keeps_the_ticks_raster_for_the_paint() {
+        let mut app = app_with_scrolled_marker();
+        app.add_systems(
+            Update,
+            (|mut once: Local<bool>, mut windows: Query<&mut Window, With<PrimaryWindow>>| {
+                if !*once {
+                    *once = true;
+                    windows
+                        .single_mut()
+                        .unwrap()
+                        .resolution
+                        .set(1024.0, 900.0);
+                }
+            })
+            .after(tick_script)
+            .before(paint_script),
+        );
+        app.update();
+        let quads = &app.world().resource::<UiQuads>().quads;
+        let marker = quads
+            .iter()
+            .find(|q| q.color[0] == 1.0 && q.color[1] == 0.0 && q.color[2] == 0.0)
+            .expect("the colored marker quad extracted");
+        assert_eq!(
+            marker.clip,
+            Some(Rect::new(0.0, 100.0, 300.0, 300.0)),
+            "the paint flips against the tick's 768-tall raster, not the window written since"
         );
     }
 

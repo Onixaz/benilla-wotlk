@@ -34,6 +34,17 @@ the pipeline warm pass and still timed out. Async, the warm drains and the login
 8.5–9.0 s instead of 11.1–12.5 s. Upstream's exclusion rests on an unmeasured recollection
 (bevyengine/bevy#10812); bevyengine/bevy#26151 proposes the same deletion.
 
+## Patch — `src/camera.rs`
+
+`camera_system` refreshes a camera targeting a window when the window's physical size or scale
+factor differs from the camera's computed target, not only on `WindowCreated`/`WindowResized`/
+`WindowScaleFactorChanged` messages. A system that writes `Window.resolution` directly (a
+scripted resize, a video option) sends no such message, so every window-target camera — the UI,
+the world and the inline model frames — kept rendering against the old target size until winit's
+OS event arrived frames later. `window_target_stale` in the camera loop closes that lag; a test in
+`benilla-app`'s `pass_now` tests writes the window's resolution with no message and checks the
+camera's target size on the next update.
+
 ## Patch — `src/pipelined_rendering.rs`
 
 `renderer_extract` takes the finished render app back as ever, and on a frame with an `AppExit`
@@ -46,7 +57,7 @@ in that drop. A `WOW_LIVE_FPS` run on an M1 sat at 0% CPU after its last saved-v
 
 ## How to check
 
-`diff -ru <registry>/bevy_render-0.18.1/src third_party/bevy_render/src` shows the three patches and
+`diff -ru <registry>/bevy_render-0.18.1/src third_party/bevy_render/src` shows the four patches and
 nothing else; every other file is byte-identical to the registry crate. `benilla-app`'s `video`
 tests drive the window's latency through `gxTripleBuffer` and a `RestartGx`. The pipeline patch
 shows on a login as `pipeline warm: N rigs drained` where it used to print `TIMED OUT`.

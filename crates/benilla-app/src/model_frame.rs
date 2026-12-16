@@ -18,6 +18,7 @@ use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 use bevy::render::camera::CameraRenderGraph;
 use bevy::render::view::Msaa;
+use bevy::window::{PrimaryWindow, Window};
 
 use benilla_world::inline_view::InlineViewGraph;
 
@@ -217,7 +218,8 @@ pub(crate) fn settle_subject<FV: QueryFilter>(
     }
 }
 
-/// What [`settle_scene_in`] reads: the views off the world's layer, and their subjects.
+/// What [`settle_scene_in`] reads: the views off the world's layer, their subjects, and the
+/// frame's window raster for a window-target view's target size.
 type SceneNow = (
     Query<
         'static,
@@ -234,7 +236,22 @@ type SceneNow = (
         ),
     >,
     Query<'static, 'static, SceneSubject, (With<RenderLayers>, Without<Camera>)>,
+    Query<'static, 'static, &'static Window, With<PrimaryWindow>>,
+    Option<Res<'static, crate::ui_script::UiPassState>>,
 );
+
+/// A window-target camera's target info from this frame's raster, so settling a view and its
+/// render target are the same frame's window size (`pass_now::frame_camera`).
+pub(crate) fn window_target(
+    pass: Option<&crate::ui_script::UiPassState>,
+    window: Option<&Window>,
+) -> Option<RenderTargetInfo> {
+    let raster = crate::ui_script::frame_raster(pass, window)?;
+    Some(RenderTargetInfo {
+        physical_size: raster.physical,
+        scale_factor: raster.scale_factor,
+    })
+}
 
 /// The model scenes the paint built or moved after Bevy's passes: each tree's transforms, flags
 /// and bounds set and its rigs posed; each of `views` settled ([`settle_view`]); and every other
@@ -251,7 +268,8 @@ pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Enti
         }
     }
     benilla_world::held_state::with_held::<SceneNow, _>(world, |state, world| {
-        let (mut cams, mut subjects) = state.get_mut(world);
+        let (mut cams, mut subjects, windows, pass) = state.get_mut(world);
+        let target = window_target(pass.as_deref(), windows.single().ok());
         for (e, mut cam, mut lens, local, mut global, mut frustum, layers, mut visible) in &mut cams
         {
             if views.contains(&e) {
@@ -264,7 +282,7 @@ pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Enti
                     Some(layers),
                     &mut visible,
                     &mut subjects,
-                    None,
+                    target.clone(),
                 );
             } else if cam.is_active && layers.intersects(&on) {
                 scene_seen(&cam, Some(layers), &mut visible, &mut subjects);
@@ -373,6 +391,58 @@ mod tests {
         assert_ne!(
             unpublished, published,
             "the slot table written after the world publish reached the extract in the call"
+        );
+    }
+
+    /// A settled model-frame camera takes the window's current target size inside the call, so
+    /// the viewport clamp, clip matrix and render target are one frame's window.
+    #[test]
+    fn a_settled_view_takes_the_windows_target_size_in_the_call() {
+        use bevy::camera::PerspectiveProjection;
+        let mut world = World::new();
+        world.spawn((
+            Window {
+                resolution: UVec2::new(1200, 700).into(),
+                ..default()
+            },
+            PrimaryWindow,
+        ));
+        let cam = world
+            .spawn((
+                model_frame_view(0),
+                Projection::from(PerspectiveProjection {
+                    fov: 1.0,
+                    near: 0.1,
+                    far: 50.0,
+                    ..default()
+                }),
+                Transform::from_xyz(0.0, 0.0, 5.0),
+                GlobalTransform::IDENTITY,
+                Frustum::default(),
+                RenderLayers::layer(3),
+                VisibleEntities::default(),
+            ))
+            .id();
+        {
+            let mut camera = world.get_mut::<Camera>(cam).unwrap();
+            camera.is_active = true;
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size: UVec2::new(1600, 900),
+                scale_factor: 1.0,
+            });
+        }
+        settle_scene_in(&mut world, &[], &[cam]);
+        let info = world
+            .get::<Camera>(cam)
+            .unwrap()
+            .computed
+            .target_info
+            .as_ref()
+            .expect("target info");
+        assert_eq!(
+            info.physical_size,
+            UVec2::new(1200, 700),
+            "the camera's target is this frame's window, not the size it was born with"
         );
     }
 
