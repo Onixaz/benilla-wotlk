@@ -1,7 +1,9 @@
 //! A binding verb's engine half inside its call, with the `World` lent: the mover sync
 //! (`0x5fbbc0`) a bit change owes, the same sync at each handler that runs it, and the one-shots.
-//! The move packets they start are queued on the mover (`0x6ec840`) for the movement idle's update
-//! (`0x6ef860` at `0x6f0b58`), so they leave in [`super::controller::control`], as in 12340.
+//! The jump and the walk toggle are owed to the movement idle's update as 12340 queues them
+//! (`0x6ec090`, sent by `0x6ef860` at `0x6f0b58`). The axis starts and stops are not queued: until
+//! #1694, [`super::controller::control`] diffs the keys held at the idle, where 12340 enqueues each
+//! inside the call (`0x6ecb50` at `0x72e669`, the stop `0x71ae10` at `0x5faed9`).
 
 use bevy::prelude::*;
 
@@ -265,7 +267,7 @@ fn run_sync(world: &mut World, allowed: bool) {
         return;
     };
     if sync.ends_tracking {
-        end_tracking(world);
+        end_auto_move(world);
     }
     // Past the clear, whose bits' syncs run inside this one: this sync's stops are the last.
     if let (Some(allowed), Some(mut player)) = (sync.ran, world.get_resource_mut::<Player>()) {
@@ -276,7 +278,7 @@ fn run_sync(world: &mut World, allowed: bool) {
             if e.leg.stand && seated(world) {
                 super::posture::change_stand_state(world, 0);
                 if e.leg.free_look {
-                    let _ = world.run_system_cached(sync_free_look_facing);
+                    let _ = world.run_system_cached(face_camera_on_stand);
                 }
             }
             if e.leg.afk {
@@ -291,7 +293,7 @@ fn run_sync(world: &mut World, allowed: bool) {
             channel(bit, e.dir, true, e.leg, e.reversed).is_some_and(|l| l.start)
         };
         if starts {
-            end_tracking(world);
+            end_auto_move(world);
             crate::ui_loot::close_on_move_start_now(world);
         }
     }
@@ -331,7 +333,7 @@ impl super::movement_net::StreamHost for World {
 /// A movement the server starts on `guid`, at its receipt (`0x72aec0(1, 0)`: a teleport's at
 /// `0x72d33b`, a knockback's inlined at `0x72d1be`-`0x72d236`): on our active mover, the tracking
 /// clear with its stop leg (`0x72aefc`, `0x72d1e9`), then an open loot's close (`0x523640`).
-pub(crate) fn movement_initiated(world: &mut World, guid: u64, what: &str) {
+pub(crate) fn server_moves_mover(world: &mut World, guid: u64, what: &str) {
     let own = world
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
@@ -351,7 +353,7 @@ pub(crate) fn movement_initiated(world: &mut World, guid: u64, what: &str) {
     if let (true, Some(player)) = (tracking, world.get_resource::<Player>()) {
         super::move_trace::auto_move(what, player.pos, player.pos);
     }
-    end_tracking(world);
+    end_auto_move(world);
     crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now);
 }
 
@@ -360,7 +362,7 @@ pub(crate) fn movement_initiated(world: &mut World, guid: u64, what: &str) {
 /// the turn bit on in the facing step (`0x731674`) or off past it (`0x731aef`), then the walk's
 /// start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`); a tick that cleared the
 /// tracking (`0x7272c0` at `0x731969`, `0x731c62`) stops the walk before the turn. A clear
-/// outside the tick runs its stop leg at its call ([`end_tracking`], [`clear_tracking`]) and
+/// outside the tick runs its stop leg at its call ([`end_auto_move`], [`drop_auto_move`]) and
 /// leaves its bits synced here; a refused arm's cancel (`0x727400`) toggles no bit and is caught
 /// here. The tick's other work after a toggle raises and sends nothing, so each sync runs here,
 /// its raises fired, before the next idle.
@@ -386,7 +388,7 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
         sync_at_site(world, true);
     }
     match (walk, now.0) {
-        (true, true) => tracking_start(world),
+        (true, true) => auto_move_walk_start(world),
         (true, false) => stop_leg(world, true, false),
         _ => {}
     }
@@ -395,7 +397,7 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
 /// A tracking walk's start (`0x72ecf0`): its input bit's change syncs the mover (`0x5fbe10` at
 /// `0x72ed0b`, the sync at `0x5fbe64`), which lifts a refused sync's hold, then its own move start
 /// closes the loot (`0x72e5d0` at `0x72ed2d`, `0x523640` at `0x72e653`).
-fn tracking_start(world: &mut World) {
+fn auto_move_walk_start(world: &mut World) {
     sync_at_site(world, true);
     crate::ui_loot::close_on_move_start_now(world);
 }
@@ -449,7 +451,7 @@ impl Synced {
 
 /// The free look's facing sync on a stand (`0x6023d0` at `0x5faf21`), past its gate (`0x5fa110`): a
 /// mover that may turn, under the turn bit's look (`[ic+4] & 1`), now standing, faces the camera.
-fn sync_free_look_facing(
+fn face_camera_on_stand(
     mut player: ResMut<Player>,
     rig: Option<Res<CameraControl>>,
     cam: Query<&super::FlyCam>,
@@ -487,15 +489,15 @@ fn seated(world: &mut World) -> bool {
 /// (`0x71aef2`-`0x71af03`; `0x5fbe10` at `0x71af18`, the sync at `0x5fbe64`), then the turn bit's
 /// clear with its own sync (`0x5fbe10` at `0x7273ab`); the pitch bit's (`0x7273bf`) has no state
 /// here. Each raise fires at its step.
-pub(crate) fn end_tracking(world: &mut World) {
-    clear_tracking(world, false);
+pub(crate) fn end_auto_move(world: &mut World) {
+    drop_auto_move(world, false);
 }
 
 /// The tracking clear (`0x7272c0`) with its stop leg, `face` its first flag: on the active mover
 /// with an auto-move on, a follow's `AUTOFOLLOW_END` (`0x727306`), then with `face` and the tracked
 /// object in view the turn bit's set (`0x5fbe10` at `0x727379`, the sync at `0x5fbe64`; the facing
 /// global it writes at `0x727360` has no state here), then the stop leg ([`stop_leg`]).
-pub(crate) fn clear_tracking(world: &mut World, face: bool) {
+pub(crate) fn drop_auto_move(world: &mut World, face: bool) {
     let faces = face && tracked_in_view(world);
     let ended = world
         .get_resource_mut::<FollowState>()

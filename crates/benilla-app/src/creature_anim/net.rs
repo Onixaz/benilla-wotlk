@@ -280,7 +280,7 @@ fn end_auto_move_on_own_round(world: &mut World, attacker: u64) {
         .zip(world.get_resource::<crate::player::FollowState>())
         .is_some_and(|(a, f)| a.ends_on_own_round(f));
     if Some(attacker) == mover && ends {
-        crate::player::mover_sync::clear_tracking(world, true);
+        crate::player::mover_sync::drop_auto_move(world, true);
     }
 }
 

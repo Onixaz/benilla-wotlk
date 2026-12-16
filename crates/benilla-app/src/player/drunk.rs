@@ -47,7 +47,7 @@ pub(super) fn wobble(now_ms: u32, fraction: f32) -> f32 {
 const PITCH_FACTOR: f32 = 4.0;
 
 /// The wobble's sets on our mover, queued in the world frame's idle as its facing and pitch events
-/// (`0x72ea50`, `0x72ead0`, each onto the event queue `0x6ec840`), for the next movement idle's
+/// (`0x72ea50`, `0x72ead0`, each onto the event queue `0x6ec090`), for the next movement idle's
 /// update to run (`0x6ef860` at `0x6f0b58`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WobbleSets {

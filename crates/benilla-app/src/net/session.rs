@@ -774,7 +774,7 @@ fn teleport(
             arrival: arrivals.next(),
         });
         commands.queue(move |world: &mut World| {
-            crate::player::mover_sync::movement_initiated(world, guid, "teleport");
+            crate::player::mover_sync::server_moves_mover(world, guid, "teleport");
         });
     }
 }
@@ -801,7 +801,7 @@ fn knock_back(
             arrival: arrivals.next(),
         });
         commands.queue(move |world: &mut World| {
-            crate::player::mover_sync::movement_initiated(world, guid, "knockback");
+            crate::player::mover_sync::server_moves_mover(world, guid, "knockback");
         });
     }
 }

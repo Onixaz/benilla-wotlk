@@ -1612,7 +1612,7 @@ fn capture_facing(
 }
 
 /// The drunk wobble's facing set, queued by the world frame's idle on the mover's events (`0x72ea50`
-/// -> `0x6ec840`), is run by the next frame's movement idle before it moves (`0x6ef860` at
+/// -> `0x6ec090`), is run by the next frame's movement idle before it moves (`0x6ef860` at
 /// `0x6f0b58`): that frame's control leaves the facing the set named, and takes the set.
 #[test]
 fn the_wobbles_queued_facing_is_the_next_controls() {

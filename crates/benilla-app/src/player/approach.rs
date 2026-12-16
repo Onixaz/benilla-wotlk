@@ -990,7 +990,7 @@ mod tests {
         );
         frame(&mut app, true);
         // Autorun's on edge, `BUTTON4`'s default binding: its sync's move start clears the tracking.
-        super::super::mover_sync::end_tracking(app.world_mut());
+        super::super::mover_sync::end_auto_move(app.world_mut());
         frame(&mut app, true);
         let approach = app.world().resource::<Approach>();
         assert!(!approach.active() && approach.arrived.is_none());
@@ -1319,7 +1319,7 @@ mod tests {
                 .resource::<Approach>()
                 .ends_on_own_round(world.resource::<FollowState>())
             {
-                super::super::mover_sync::clear_tracking(world, true);
+                super::super::mover_sync::drop_auto_move(world, true);
             }
         };
         end(&mut app);

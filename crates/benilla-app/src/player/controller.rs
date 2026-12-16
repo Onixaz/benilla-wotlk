@@ -375,7 +375,7 @@ fn control_body(
     );
 
     // A teleport's receipt ended the auto-move and closed the loot in its handler
-    // ([`super::mover_sync::movement_initiated`]).
+    // ([`super::mover_sync::server_moves_mover`]).
     let teleported = std::mem::take(&mut player.teleported);
 
     // A pose written from outside the move (the server's, a snap) goes into the block before the
@@ -729,7 +729,7 @@ fn control_body(
         let knockbacks = player.take_knockbacks();
         let knockback = knockbacks.last().copied();
         // Its receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
-        // ([`super::mover_sync::movement_initiated`]).
+        // ([`super::mover_sync::server_moves_mover`]).
         let knock_launch = knockback.map(|k| {
             let (c, sn, xy) = (k.launch.cos_angle, k.launch.sin_angle, k.launch.xy_speed);
             wow_to_bevy([c * xy, sn * xy, -k.launch.zspeed])
@@ -1134,8 +1134,11 @@ fn control_body(
         });
 
         // Stream the movement: a `MSG_MOVE_*` per axis transition, the jump and fall edges and a
-        // 500 ms heartbeat. A verb's move start queued its event in its call (`0x6ec840`), which
-        // the movement idle's update sends (`0x6ef860` at `0x6f0b58`).
+        // 500 ms heartbeat. Deviation until #1694: the axis starts and stops come from the keys
+        // held at this idle, where 12340 queues each inside its verb's call (`0x6ecb50` at
+        // `0x72e669`, the stop `0x71ae10` at `0x5faed9`, each through `0x6ec090`) and sends the
+        // queue here in call order (`0x6ef860` at `0x6f0b58`); a press and release in one pass
+        // sends neither.
         let wire_transport = movement_net::wire_transport(&player);
         // A held frame is simulation time skipped; the mover named is the one we drive.
         let skip = movement_net::SkipClock {

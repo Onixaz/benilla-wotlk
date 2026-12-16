@@ -76,7 +76,7 @@ pub(crate) fn cancel_at_shutdown(world: &mut World) {
         .get_resource::<crate::vehicle::MoverGlobal>()
         .map(|g| g.0);
     if me.is_some() && me == mover {
-        crate::player::mover_sync::end_tracking(world);
+        crate::player::mover_sync::end_auto_move(world);
     }
 }
 

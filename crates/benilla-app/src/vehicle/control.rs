@@ -77,7 +77,7 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     // The outgoing mover, still in view, clears its tracking with the stop leg (`0x72908d`), then
     // hands over (`0x7290c1`-`0x7290fd`).
     if old != 0 && held_unit(world, old) {
-        crate::player::mover_sync::end_tracking(world);
+        crate::player::mover_sync::end_auto_move(world);
         crate::player::mover_outgoing(world, old);
     }
     world.resource_mut::<MoverGlobal>().0 = guid;
