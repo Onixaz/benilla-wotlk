@@ -24,13 +24,6 @@ use sim::simulate_particles;
 // The water-plane classification, shared with the ribbon sim.
 pub(crate) use sim::{far_side_of_water, model_far_side, water_height, WaterInterleave};
 
-/// A camera our own pacing (`boothHalfRate`) skips on some frames while its scene poses at full
-/// rate. The reference's draw-set law (a tick only in a drawn frame, no catch-up) keys on its cull,
-/// not this skip, so emitters keep simulating through it. `portrait::gate_booth_cameras` keeps it
-/// on for as long as the camera is paced, so the archetype does not churn.
-#[derive(Component)]
-pub struct ViewThrottled;
-
 /// A backstop cap on one emitter's live particles; a campfire's steady state is about 30 + 24.
 const MAX_PARTICLES: usize = 1024;
 
@@ -196,11 +189,16 @@ pub struct ParticleEmitter {
     /// Draining after the owner's loss: no emission, the pool ages out in place, then despawns, as
     /// the reference's live-particles latch keeps a disabled emitter ticking.
     draining: bool,
-    /// The model instance whose composed alpha multiplies this cloud: the reference's
-    /// `emitter+0x1a8`, a per-frame copy of the model's `+0x19c` folded in by the over-life
-    /// sampler. A doodad multiplies its distance fade.
+    /// The model instance whose composed alpha multiplies this cloud: `0x830c05` clamps the
+    /// model's `+0x198` (`0x82f26e`, stored `0x82f279`) into `emitter+0x130` (`0x830c29`), which
+    /// `0x979dc4` and `0x97a77c` multiply into the sampled over-life alpha. A doodad multiplies
+    /// its distance fade.
     alpha_src: Option<Entity>,
     alpha: f32,
+    /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x198` at `0x82f26e`,
+    /// which `0x830c05` clamps into the emitter's `+0x130`), set per frame by a UI tile or booth
+    /// pane; 1.0 in the world.
+    pane_alpha: f32,
     /// The model (never the bone joint) whose live translation is this pool's sort point, and
     /// only that: a world-mode store is frozen at birth. `None` sorts at the spawn placement.
     anchor: Option<Entity>,
@@ -262,6 +260,13 @@ pub struct ParticleEmitter {
     /// The def's half of the GPU pool record, built on the first drawn frame; the inner `None`
     /// marks a pool the CPU writer takes.
     gpu_template: Option<Option<Box<buffer::GpuPool>>>,
+}
+
+/// An emitter's drawn alpha: its source model's render alpha, a placed doodad's distance fade,
+/// and its model frame's pane alpha (12340 folds model `+0x178` into `+0x198` at `0x82f26e`,
+/// stored at `0x82f279`, which `0x830c05` clamps into the emitter's `+0x130` at `0x830c29`).
+pub(crate) fn emitter_alpha(source: f32, fade: f32, pane: f32) -> f32 {
+    source * fade * pane
 }
 
 /// A child emitter: the recursion model's def, texture and pool, drawn at the parent's anchor.
@@ -356,6 +361,19 @@ impl ParticleEmitter {
         if self.clip != clip {
             self.clip = clip;
         }
+    }
+
+    /// Scale this cloud by its model frame's pane alpha; 12340 multiplies the model's `+0x178`
+    /// into `+0x198` (`0x82f26e`) and clamps that into the emitter's `+0x130` (`0x830c05`).
+    pub fn set_alpha(&mut self, alpha: f32) {
+        self.pane_alpha = alpha;
+    }
+
+    /// The cloud's draw alpha from its owner's render alpha and distance fade, folding in the
+    /// model frame's pane alpha (`+0x178` into `+0x198` at `0x82f26e`, clamped into
+    /// `emitter+0x130` at `0x830c05` and applied at `0x979dc4`, `0x97a77c`).
+    pub(crate) fn draw_alpha(&self, source: f32, fade: f32) -> f32 {
+        emitter_alpha(source, fade, self.pane_alpha)
     }
 
     /// Freeze or thaw this cloud from the owner's side ([`Self::frozen`]). Thawing clears
@@ -649,6 +667,7 @@ pub fn spawn_emitter(
             draining: false,
             alpha_src: frames.alpha,
             alpha: 1.0,
+            pane_alpha: 1.0,
             anchor: frames.anchor,
             light_node: frames.light_node,
             anchor_pos: placement.translation,
@@ -879,6 +898,81 @@ pub(crate) mod tests {
             })
             .unwrap()?;
         app.world().get::<ParticleEmitter>(e).unwrap().seq
+    }
+
+    /// Spawn a minimal emitter, set its pane alpha to `pane`, and run one frame of the sim; returns
+    /// the emitter's stored `pane_alpha` and `alpha` (the draw alpha its quads carry).
+    fn simulated_alpha(pane: f32) -> (f32, f32) {
+        use bevy::camera::primitives::Frustum;
+        use bevy::camera::{Camera, PerspectiveProjection, Projection};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins(bevy::MinimalPlugins);
+        app.init_resource::<ParticleTuning>();
+        app.init_resource::<buffer::EffectQuads>();
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::liquid::Underwater>();
+        app.init_resource::<crate::liquid::WaterIndex>();
+        app.init_resource::<avian3d::collider_tree::ColliderTrees>();
+        app.insert_resource(Assets::<Image>::default());
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(16));
+        app.insert_resource(time);
+        let e = app
+            .world_mut()
+            .run_system_once(move |mut c: Commands| {
+                spawn_emitter(
+                    &mut c,
+                    &model_emitter(0),
+                    Transform::IDENTITY,
+                    default(),
+                    EmitClock::Pinned,
+                )
+            })
+            .unwrap()
+            .unwrap();
+        app.world_mut()
+            .entity_mut(e)
+            .insert(GlobalTransform::IDENTITY);
+        app.world_mut()
+            .entity_mut(e)
+            .get_mut::<ParticleEmitter>()
+            .unwrap()
+            .set_alpha(pane);
+        app.world_mut().spawn((
+            crate::view::WorldCamera,
+            GlobalTransform::IDENTITY,
+            Frustum::default(),
+            Camera::default(),
+            Projection::from(PerspectiveProjection::default()),
+        ));
+        app.world_mut()
+            .run_system_once(super::sim::simulate_particles)
+            .unwrap();
+        let cloud = app.world().get::<ParticleEmitter>(e).unwrap();
+        (cloud.pane_alpha, cloud.alpha)
+    }
+
+    /// A model frame's pane alpha multiplies the emitter cloud's alpha, as 12340 folds the model's
+    /// `+0x178` into `+0x198` (`0x82f26e`, stored `0x82f279`), which `0x830c05` clamps into the
+    /// emitter's `+0x130` (`0x830c29`).
+    #[test]
+    fn a_pane_alpha_scales_the_emitter_cloud() {
+        assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
+        assert!((emitter_alpha(1.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
+        assert!((emitter_alpha(0.5, 0.5, 0.5) - 0.125).abs() < 1e-6);
+        // The sim writes `*alpha = draw_alpha`, the value `DrawFrame.alpha` carries: a half-alpha
+        // pane must reach the emitter's stored alpha.
+        let (pane, alpha) = simulated_alpha(0.5);
+        assert_eq!(pane, 0.5);
+        assert!(
+            (alpha - 0.5).abs() < 1e-6,
+            "pane alpha 0.5 -> stored cloud alpha {alpha}"
+        );
+        let (_, full) = simulated_alpha(1.0);
+        assert!((full - 1.0).abs() < 1e-6, "pane alpha 1 -> {full}");
     }
 
     /// A Spawn/Stand/Despawn GameObject (the battlefield banners) keeps its idle in slot 1, slot 0

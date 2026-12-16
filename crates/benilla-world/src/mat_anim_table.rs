@@ -102,6 +102,12 @@ impl MatAnimTable {
     pub(crate) fn get(&self, slot: u16) -> [f32; 4] {
         self.rows.get(slot as usize).copied().unwrap_or([0.0; 4])
     }
+
+    /// Slots never handed out or freed, for tests that check idempotent registration.
+    #[cfg(test)]
+    pub(crate) fn free_remaining(&self) -> usize {
+        (MAX_MAT_ANIM_SLOTS - 1) - ((self.next as usize - 1) + self.free.len())
+    }
 }
 
 /// A texture transform's rotation and scale as deltas from identity, `[cos − 1, sin, sx − 1,

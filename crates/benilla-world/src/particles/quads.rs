@@ -56,7 +56,8 @@ pub(super) struct DrawFrame {
     /// World mode's ride frame `A`, the reference's `[ebp+8]`, folded on the world-mode leg; the
     /// identity off a transport. Model mode never reads it.
     pub(crate) ride: crate::ride_frame::StoredFrame,
-    /// The owning model's render alpha, folded into every particle's alpha (`emitter+0x1a8`).
+    /// The owning model's render alpha, multiplied into every particle's alpha: the model's
+    /// `+0x198` clamped into `emitter+0x130` at `0x830c05` and applied at `0x979dc4`, `0x97a77c`.
     pub(crate) alpha: f32,
     /// One model unit of half-extent in the stored frame: 1.0 in the world, a UI tile's pixels per
     /// unit (the reference's `768·√(a²+1)` FrameXML units, instance scale excluded).
@@ -579,8 +580,8 @@ mod tests {
         );
     }
 
-    /// The reference folds `emitter+0x1a8`, the model's `+0x19c`, into the alpha byte
-    /// alone.
+    /// The reference folds `emitter+0x130`, the model's `+0x198` clamped at `0x830c05`, into the
+    /// alpha byte alone (`0x979dc4`, `0x97a77c`).
     #[test]
     fn the_models_render_alpha_scales_particle_alpha_and_nothing_else() {
         let mut def = crate::particles::tests::plain_def();

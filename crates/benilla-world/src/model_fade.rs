@@ -280,7 +280,8 @@ impl ModelAlphas<'_, '_> {
 /// One streamed model's render alpha: the product of the appear ramp (0 while pending, hiding its
 /// effects too), the teardown, the self zoom feather and the declared fade, as the reference
 /// multiplies the transition alpha into `+0x180`; its aura recompute drives the appear fade's own
-/// start (`obj+0xf4` → `+0x180` → `+0x19c` → `emitter+0x1a8`).
+/// start (`obj+0xf4` → `+0x180` → `+0x19c`), and the emitter alpha reads model `+0x198`, clamped
+/// into `emitter+0x130` (`0x830c05`, `0x830c29`).
 pub fn model_render_alpha(
     now: f32,
     appear: Option<UnitAppearFade>,
@@ -750,6 +751,17 @@ impl FadeMaterials {
             (true, _) => &self.blend,
             (false, Some(l)) => l.steady_material(),
             (false, None) => &self.cutout,
+        }
+    }
+
+    /// Writes the material a part draws through by `feathering` into `material`: the blend twin
+    /// while translucent, the steady material at 1. The swap for a part whose alpha is its model
+    /// instance's or model frame's (`0x95fb8a` -> model `+0x178`, folded into `+0x19c` at
+    /// `0x82f288`), not a [`RenderFade`] ramp.
+    pub fn apply(&self, material: &mut MeshMaterial3d<WowModelMaterial>, feathering: bool) {
+        let want = self.material_for(None, feathering);
+        if material.0 != *want {
+            material.0 = want.clone();
         }
     }
 }

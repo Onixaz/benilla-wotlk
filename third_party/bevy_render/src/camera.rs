@@ -339,8 +339,26 @@ pub fn camera_system(
             .as_ref()
             .map(|viewport| viewport.physical_size);
 
+        // A system that writes `Window.resolution` directly (rather than going through the OS
+        // resize event) emits no `WindowResized` message: the window's own size still moves the
+        // camera's target in the same frame.
+        let window_target_stale = match render_target.normalize(primary_window) {
+            Some(NormalizedRenderTarget::Window(window_ref)) => windows
+                .iter()
+                .find(|(entity, _)| *entity == window_ref.entity())
+                .is_some_and(|(_, window)| {
+                    camera.computed.target_info.as_ref().is_some_and(|info| {
+                        info.physical_size
+                            != UVec2::new(window.physical_width(), window.physical_height())
+                            || info.scale_factor != window.resolution.scale_factor()
+                    })
+                }),
+            _ => false,
+        };
+
         if let Some(normalized_target) = render_target.normalize(primary_window)
-            && (normalized_target.is_changed(&changed_window_ids, &changed_image_handles)
+            && (window_target_stale
+                || normalized_target.is_changed(&changed_window_ids, &changed_image_handles)
                 || camera.is_added()
                 || camera_projection.is_changed()
                 || camera.computed.old_viewport_size != viewport_size

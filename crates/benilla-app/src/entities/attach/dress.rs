@@ -314,6 +314,10 @@ pub(super) fn spawn_part(
             static_mesh: part.mesh.clone(),
             skinned_mesh: part.skinned_mesh.clone(),
             material: mats.steady.clone(),
+            twins: crate::portrait::BoothTwins {
+                blend: set.blend.cloned(),
+                zfill: set.zfill.cloned(),
+            },
         },
         dress.object.clone(),
         // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
@@ -392,6 +396,15 @@ fn spawn_billboard_part(
     dress: &PartDress,
     own: &mut OwnMats<'_>,
 ) -> bool {
+    // The reference has one instance alpha per model, so a card joins the unit's appear-fade like
+    // any batch. It may need materials of its own like a mesh part: `G_FreezingTrap`'s animated
+    // batch is its additive glow card, keyed in file slot 2 alone.
+    let owned = own_per_sequence_materials(part, dress, own);
+    let mats = match &owned {
+        Some(o) => o.borrow(),
+        None => part_materials(part, dress.char_mats),
+    };
+    let set = mats.fade_set();
     let anchor = commands
         .spawn((
             Transform::default(),
@@ -407,6 +420,10 @@ fn spawn_billboard_part(
                 kind: info.kind,
                 // Not an attachment's sub-model: the reference's attach reset cannot reach it.
                 attach: None,
+                twins: crate::portrait::BoothTwins {
+                    blend: set.blend.cloned(),
+                    zfill: set.zfill.cloned(),
+                },
             },
         ))
         .id();
@@ -419,15 +436,6 @@ fn spawn_billboard_part(
     } else {
         BillboardCard::following(info, owner)
     };
-    // The reference has one instance alpha per model, so a card joins the unit's appear-fade like
-    // any batch. It may need materials of its own like a mesh part: `G_FreezingTrap`'s animated
-    // batch is its additive glow card, keyed in file slot 2 alone.
-    let owned = own_per_sequence_materials(part, dress, own);
-    let mats = match &owned {
-        Some(o) => o.borrow(),
-        None => part_materials(part, dress.char_mats),
-    };
-    let set = mats.fade_set();
     let effective = PartFade::resolve(dress.fade, &set);
     let (init_mat, tag_alpha) = effective.seed(&set, dress.now);
     let mut card = commands.spawn((

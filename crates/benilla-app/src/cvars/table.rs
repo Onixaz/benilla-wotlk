@@ -1048,14 +1048,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
          the desktop's own mode",
     )
     .latched(),
-    // benilla's own: a body pane's doll renders at half the frame rate while the pane is open; the
-    // reference draws it in the main pass. The knob is [`crate::portrait::PaneRate`].
-    ours(
-        "boothHalfRate",
-        "1",
-        "benilla's own — the reference draws its doll inside the main pass and has no \
-         second view to rate-limit",
-    ),
     // `gxMultisample` (flags 3). The reference formats its default from field 21 of the
     // `VideoHardware.dbc` row the hardware detection matches, which is 1, no multisampling, on
     // every fallback row a modern GPU reaches. The knob is [`benilla_world::view::MsaaSetting`],

@@ -405,11 +405,19 @@ impl Creatures {
                     seat: crate::portrait::PortraitSeat::Body,
                     kind: info.kind,
                     attach: None,
+                    twins: crate::portrait::BoothTwins {
+                        blend: part.fade_blend.clone(),
+                        zfill: part.zfill.clone(),
+                    },
                 }),
                 None => meshes.push(crate::portrait::PortraitPart {
                     static_mesh: part.mesh.clone(),
                     skinned_mesh: part.skinned_mesh.clone(),
                     material: part.material.clone(),
+                    twins: crate::portrait::BoothTwins {
+                        blend: part.fade_blend.clone(),
+                        zfill: part.zfill.clone(),
+                    },
                 }),
             }
         }

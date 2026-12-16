@@ -3,9 +3,10 @@
 //!
 //! The reference draws a pane straight into the back buffer, every batch once and LEQUAL over a
 //! depth buffer cleared for the widget's rect, through the file camera the widget names or, with
-//! none, orthographically over the frame's rect. Here each pane renders into its own cell of one
-//! shared atlas, through the sheet's one orthographic camera or a pooled perspective one, and
-//! [`compose_tiles`] draws each cell as a quad at the pane's callback rank. `PlayerModel`,
+//! none, orthographically over the frame's rect (`0x960240` -> `0x95fc30`). So does this: each
+//! drawing pane holds a model frame camera of a pool ([`crate::model_frame`]) on a layer of its
+//! own, aimed at the pane's rect, and the UI pass draws its scene in place at the pane's callback
+//! rank, where [`compose_tiles`] places it. `PlayerModel`,
 //! `DressUpModel` and `TabardModel` are booths instead (`crate::portrait`): the reference frames
 //! them through camera 1 frozen at load.
 
@@ -18,6 +19,7 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::render::render_resource::Buffer;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::window::PrimaryWindow;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{m2_url, quantize, M2Model, WorldAssets};
@@ -27,6 +29,7 @@ use benilla_ui::widget::{FrameHandle, ModelFileFacts, ModelFog, ModelLight, Sequ
 use benilla_world::doodad_anim::spawn_anim_host;
 use benilla_world::lighting::LightBlob;
 use benilla_world::mat_anim_table::{affine_row, MatAnimMirrors, MatAnimTable};
+use benilla_world::model_fade::FadeMaterials;
 use benilla_world::model_forms::ModelForms;
 use benilla_world::model_render::M2BatchMaterials;
 use benilla_world::particles::buffer::EffectLightOverride;
@@ -37,11 +40,10 @@ use benilla_world::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
 use benilla_world::rig_palette::{RigPaletteMirrors, RigPalettes, RigPart, RigSkin};
 
 use crate::portrait::{
-    booth_view_shape, material_variant, new_target_image_sized, pane_projection, StageRig,
-    VariantLane, WowPortraitProjection, UI_MODELS_LAYER, UI_MODEL_CAM_LAYERS,
-    UI_MODEL_CAM_LAYER_BASE,
+    material_variant, new_target_image_sized, pane_projection, StageRig, VariantLane,
+    WowPortraitProjection, UI_MODEL_FRAMES, UI_MODEL_FRAME_LAYER_BASE,
 };
-use crate::ui_pass::{UiQuad, UiQuadAppend, UiQuads, UvRect};
+use crate::ui_pass::{ModelSlot, ModelSlotView, UiQuad, UiQuadAppend, UiQuads};
 
 /// `WOW_TILE_TRACE=1`: a `tile-trace:` line per pane per frame from the renderer and the
 /// extract's arm, naming the gate a listed pane that draws nothing stopped at.
@@ -57,7 +59,7 @@ pub(crate) fn trace_on() -> bool {
 pub(crate) struct TileRequest {
     /// The `SetModel` path, as written.
     pub path: String,
-    /// The pane's rect in whole device pixels: the tile's cell size.
+    /// The pane's rect in whole device pixels: the size the tile's projection spans.
     pub size_px: UVec2,
     /// Device px per model unit: `1280 · modelScale · layoutScale` FrameXML units × seam × DPI.
     pub px_per_unit: f32,
@@ -81,17 +83,15 @@ pub(crate) struct TileRequest {
     pub fog: Option<ModelFog>,
     /// `ReplaceIconTexture`'s path, the texture of the file's type-14 batches.
     pub icon: Option<String>,
-    /// Where the cell composites: the pane's rect in the quad pass's space, y-down logical px.
+    /// Where the frame draws: the pane's rect in the quad pass's space, y-down logical px.
     pub rect: Rect,
     /// `ZKey::callback(Artwork)`: after every texture and font string of the pane's layer.
     pub z_key: u64,
-    /// The frame's own alpha, which the composite draws.
+    /// The frame's own alpha, on every part.
     pub alpha: f32,
-    /// The enclosing ScrollFrame's clip, in the quad pass's space.
-    pub clip: Option<Rect>,
 }
 
-/// Where a tile sits in the atlas, in texels, `y` down.
+/// Where a drawing tile's frame sits on the window: its viewport, physical px, `y` down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cell {
     pub origin: UVec2,
@@ -104,11 +104,8 @@ pub(crate) struct UiModelTiles {
     /// The last request per pane. An entry outlives its pane, since the memoized conversion never
     /// says it vanished, so which panes draw is the engine's paint list, never this map.
     pub requests: HashMap<FrameHandle, TileRequest>,
-    /// This frame's cell per tile that has something to draw.
+    /// This frame's frame per tile that draws.
     pub cells: HashMap<FrameHandle, Cell>,
-    /// The atlas and its size; `None` until the first tile is packed.
-    pub atlas: Option<Handle<Image>>,
-    pub atlas_size: UVec2,
     /// Device px per logical px, written by the extract and read by its arm to size cells.
     pub dpi: f32,
     /// The VM the requests belong to ([`UiScript::session`]); 0 is none.
@@ -182,6 +179,9 @@ impl TileScene {
     }
 }
 
+/// How many scenes the light pool holds; a scene past it draws as slot 0.
+const LIGHT_SLOTS: usize = 8;
+
 /// One slot of the light pool, with the material twins bound to its buffer.
 struct TileLight {
     scene: TileScene,
@@ -194,7 +194,7 @@ const POINT_RANGE: f32 = 1.0e6;
 
 /// The light pool's mirror keys, one per slot. A key is only ever added: the mat-anim upload
 /// gates on the mirror count, so a set that grew and shrank in one frame could skip an upload.
-const LIGHT_MIRROR_KEYS: [&str; UI_MODEL_CAM_LAYERS] = [
+const LIGHT_MIRROR_KEYS: [&str; LIGHT_SLOTS] = [
     "ui_models",
     "ui_models_1",
     "ui_models_2",
@@ -205,12 +205,11 @@ const LIGHT_MIRROR_KEYS: [&str; UI_MODEL_CAM_LAYERS] = [
     "ui_models_7",
 ];
 
-/// The ortho tiles' layer and the light pool, where a pane that arms `SetLight(1, …)` or
-/// `SetFogColor` takes a slot. A slot costs a whole shared-light buffer, so the pool is capped
-/// and a scene past the cap draws as slot 0, the default.
+/// The light pool, where a pane that arms `SetLight(1, …)` or `SetFogColor` takes a slot. A slot
+/// costs a whole shared-light buffer, so the pool is capped and a scene past the cap draws as
+/// slot 0, the default.
 #[derive(Resource)]
 struct TileRig {
-    layer: RenderLayers,
     lights: Vec<TileLight>,
 }
 
@@ -227,7 +226,7 @@ impl TileRig {
         if let Some(i) = self.lights.iter().position(|l| l.scene == scene) {
             return i;
         }
-        if self.lights.len() >= UI_MODEL_CAM_LAYERS {
+        if self.lights.len() >= LIGHT_SLOTS {
             warn!("ui_models: the light pool is full — a pane's SetLight/fog is not applied");
             return 0;
         }
@@ -246,13 +245,10 @@ impl TileRig {
     }
 }
 
-/// The atlas's orthographic camera, active whenever a cell is packed because it clears the atlas.
+/// A model frame camera of the pool, on its `slot`'s layer, aimed each frame at whichever pane
+/// holds the slot.
 #[derive(Component)]
-struct TileCamera;
-
-/// A perspective pool camera, aimed each frame at whichever pane holds its `slot`.
-#[derive(Component)]
-pub(crate) struct TilePerspectiveCamera {
+pub(crate) struct TileFrameCamera {
     slot: usize,
 }
 
@@ -260,11 +256,12 @@ pub(crate) struct TilePerspectiveCamera {
 #[derive(Component)]
 pub(crate) struct TileRoot;
 
-/// A batch whose alpha the file animates, sampled off the pane's play head: a hosted `MatAnim`
-/// reads the paused player, which has no node for a sequence that keys no bone, the cooldown's.
-struct AlphaPart {
+/// A batch, drawn at the frame's own alpha times what the file animates, sampled off the pane's
+/// play head: a hosted `MatAnim` reads the paused player, which has no node for a sequence that
+/// keys no bone, the cooldown's.
+struct TilePart {
     entity: Entity,
-    anim: Arc<benilla_formats::AlphaAnim>,
+    anim: Option<Arc<benilla_formats::AlphaAnim>>,
 }
 
 /// A batch whose texture transform animates, with the table rows it writes off the pane's play
@@ -338,7 +335,7 @@ impl UvPart {
 }
 
 /// A live tile: its entity tree and what it was built from. A new file, icon, light slot or
-/// camera slot rebuilds it, since a twin binds one light buffer and every entity carries the layer.
+/// frame slot rebuilds it, since a twin binds one light buffer and every entity carries the layer.
 struct Tile {
     root: Entity,
     key: String,
@@ -347,21 +344,21 @@ struct Tile {
     /// The tree (parts, rig, emitters) is spawned; until then the root is bare.
     built: bool,
     light_slot: usize,
-    /// The perspective slot, and so the render layer, it holds; `None` on the orthographic leg.
-    cam_slot: Option<usize>,
+    /// The model frame camera, and so the render layer, it holds ([`TileFrameCamera`]).
+    frame_slot: usize,
     /// The graph node per `AnimationData` id the file keys a bone for, and its file slot.
     clips: HashMap<u16, (AnimationNodeIndex, usize)>,
     /// The id the player has armed, re-armed only on change.
     armed: Option<u16>,
-    /// The mat-anim row its materials read their cell clip from (`anim_slots.w`); `None` when the
+    /// The mat-anim row its materials read their frame clip from (`anim_slots.w`); `None` when the
     /// table was full, and the tile draws unclipped.
     clip_slot: Option<u16>,
-    alpha_parts: Vec<AlphaPart>,
+    parts: Vec<TilePart>,
     uv_parts: Vec<UvPart>,
     emitters: Vec<Entity>,
     /// The last frame this tile was on the engine's paint list.
     last_seen: u64,
-    /// It drew no cell, so its rig and emitters are held.
+    /// It drew nothing, so its rig and emitters are held.
     parked: bool,
 }
 
@@ -381,15 +378,11 @@ impl Tile {
 /// Frames a tile survives off the paint list, so a re-arming cooldown or a ping keeps its tree.
 const TILE_LINGER_FRAMES: u64 = 600;
 
-/// The atlas edge the first tile allocates, and the cap a grown atlas stops at.
-const ATLAS_MIN: u32 = 512;
-const ATLAS_MAX: u32 = 4096;
-
-/// Gutter between cells (texels): a tile's bilinear edge never samples a neighbour.
-const GUTTER: u32 = 2;
-
-/// The tile camera's order: after every booth (`-100 …`), before the UI camera (`1`).
-const TILE_CAMERA_ORDER: isize = -10;
+/// A tile camera's order, off the booth ladder's (`-100 + layer`), so no two cameras on the window
+/// share one; the view draws inside the UI pass, not at its order.
+fn tile_camera_order(slot: usize) -> isize {
+    -100 + (UI_MODEL_FRAME_LAYER_BASE + slot) as isize
+}
 
 /// The renderer's state beyond the bridge, most of it one VM's: the VM is built at world entry,
 /// dropped at the character screen and rebuilt by `ReloadUI()`.
@@ -535,16 +528,11 @@ impl Plugin for UiModelsPlugin {
                 PostUpdate,
                 // A cache drop, no 12340 counterpart, beside the model panes' draw (`0x495410`).
                 reap_tile_variants.in_set(crate::game_loop::RenderStep::UiRender),
-            )
-            .add_systems(
-                PostUpdate,
-                // An instrument with no 12340 counterpart: it reads the panes' draw.
-                dump_atlas.in_set(crate::game_loop::RenderStep::Read),
             );
     }
 }
 
-/// Startup: the tile cameras, the layer and the default black light.
+/// Startup: the model frame camera pool and the default black light.
 fn setup_tiles(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -552,11 +540,7 @@ fn setup_tiles(
     mut mirrors: ResMut<RigPaletteMirrors>,
     mut anim_mirrors: ResMut<MatAnimMirrors>,
 ) {
-    let layer = RenderLayers::layer(UI_MODELS_LAYER);
-    let mut rig = TileRig {
-        layer: layer.clone(),
-        lights: Vec::new(),
-    };
+    let mut rig = TileRig { lights: Vec::new() };
     // Slot 0, the `<Model>` ctor's scene. A twin binds its own light buffer, whose palette and
     // mat-anim rows the tiles read, so every pool buffer joins both mirror lists.
     rig.slot_for(
@@ -566,82 +550,45 @@ fn setup_tiles(
         &mut mirrors,
         &mut anim_mirrors,
     );
-    let light_buf = rig.lights[0].buffer.clone();
-    commands.spawn((
-        Name::new("ui model tiles camera"),
-        booth_view_shape(),
-        Camera {
-            order: TILE_CAMERA_ORDER,
-            // The reference clears only depth; a tile composites, so colour clears to transparent.
-            clear_color: ClearColorConfig::Custom(Color::NONE),
-            is_active: false,
-            ..default()
-        },
-        // Decode, no scene glow: UI models draw after the WorldFrame's FFX apply.
-        benilla_world::ffx_glow::FfxGlow::UI_PANE,
-        Projection::Orthographic(OrthographicProjection {
-            near: 0.1,
-            far: 2000.0,
-            scaling_mode: ScalingMode::Fixed {
-                width: ATLAS_MIN as f32,
-                height: ATLAS_MIN as f32,
-            },
-            ..OrthographicProjection::default_3d()
-        }),
-        Transform::from_xyz(0.0, 0.0, 1000.0),
-        layer.clone(),
-        TileCamera,
-    ));
-    // The perspective pool, one inactive camera per slot on its own layer, spawned up front: a
-    // camera spawned mid-frame misses the render world's extract, so its pane would skip a frame.
-    for slot in 0..UI_MODEL_CAM_LAYERS {
+    // One inactive camera per slot on its own layer, spawned up front: a camera spawned mid-frame
+    // misses Bevy's camera pass, so its pane would skip a frame.
+    for slot in 0..UI_MODEL_FRAMES {
         commands.spawn((
-            Name::new(format!("ui model pane camera {slot}")),
-            booth_view_shape(),
-            Camera {
-                order: TILE_CAMERA_ORDER + 1 + slot as isize,
-                // Load, never clear: the orthographic camera clears the atlas first. Depth clears
-                // per camera, the reference's per-widget depth clear.
-                clear_color: ClearColorConfig::None,
-                is_active: false,
-                ..default()
-            },
-            benilla_world::ffx_glow::FfxGlow::UI_PANE,
-            RenderLayers::layer(UI_MODEL_CAM_LAYER_BASE + slot),
-            TilePerspectiveCamera { slot },
+            Name::new(format!("ui model frame camera {slot}")),
+            crate::model_frame::model_frame_view(tile_camera_order(slot)),
+            RenderLayers::layer(UI_MODEL_FRAME_LAYER_BASE + slot),
+            TileFrameCamera { slot },
         ));
     }
     commands.insert_resource(rig);
-    let _ = light_buf;
 }
 
-/// `pipe_warm`'s orthographic twin of [`setup_tiles`]' camera, kept in its shape: bevy_pbr keys
-/// mesh pipelines on the projection class (`bevy_pbr-0.18.1` `render/mesh.rs:397`). The real one
-/// is not borrowed, since switching it on would draw the warm models into the live atlas.
+/// `pipe_warm`'s orthographic twin of a tile's camera, in its view key: bevy_pbr keys mesh
+/// pipelines on the projection class (`bevy_pbr-0.18.1` `render/mesh.rs:397`). No pool camera is
+/// borrowed, since switching one on would draw the warm models in a pane.
 pub(crate) fn spawn_warm_tile_cam(
     commands: &mut Commands,
     images: &mut Assets<Image>,
 ) -> (Entity, RenderLayers) {
     let layer = RenderLayers::layer(crate::portrait::WARM_ORTHO_LAYER);
-    // The atlas's minimum size, like the camera it warms; size reaches no pipeline key.
-    let image = images.add(new_target_image_sized(ATLAS_MIN, ATLAS_MIN));
+    // Size reaches no pipeline key.
+    let image = images.add(new_target_image_sized(64, 64));
     let cam = commands
         .spawn((
             Name::new("pipe_warm orthographic twin camera"),
-            booth_view_shape(),
+            crate::model_frame::model_frame_shape(),
             Camera {
-                order: TILE_CAMERA_ORDER - 1,
+                order: -100 + crate::portrait::WARM_ORTHO_LAYER as isize,
                 clear_color: ClearColorConfig::Custom(Color::NONE),
                 ..default()
             },
             RenderTarget::Image(image.into()),
-            benilla_world::ffx_glow::FfxGlow::UI_PANE,
             Projection::Orthographic(OrthographicProjection {
                 near: 0.1,
                 far: 2000.0,
                 scaling_mode: ScalingMode::Fixed {
-                    width: ATLAS_MIN as f32,
-                    height: ATLAS_MIN as f32,
+                    width: 64.0,
+                    height: 64.0,
                 },
                 ..OrthographicProjection::default_3d()
             }),
@@ -750,7 +697,7 @@ fn sync_tiles(world: &mut World) {
         Err(e) => warn!("model tiles: the pass did not run: {e}"),
     }
     // The panes draw in this paint (`0x4a8720`), after Bevy's passes: the built tiles, drawing or
-    // parked, take their pose and flags here, and the live tile cameras their lens, target and
+    // parked, take their pose and flags here, and the live tile cameras their lens, viewport and
     // seen set.
     let trees: Vec<Entity> = world
         .non_send_resource::<TileState>()
@@ -760,12 +707,12 @@ fn sync_tiles(world: &mut World) {
         .map(|t| t.root)
         .collect();
     let views: Vec<Entity> = world
-        .query_filtered::<(Entity, &Camera), Or<(With<TileCamera>, With<TilePerspectiveCamera>)>>()
+        .query_filtered::<(Entity, &Camera), With<TileFrameCamera>>()
         .iter(world)
         .filter(|(_, c)| c.is_active)
         .map(|(e, _)| e)
         .collect();
-    crate::pass_now::settle_scene_in(world, &trees, &views);
+    crate::model_frame::settle_scene_in(world, &trees, &views);
 }
 
 /// What [`keep_tiles`] hands [`place_tiles`]: the panes that draw, each with its request.
@@ -825,9 +772,9 @@ fn keep_tiles(
         }
         live.push((pane.handle, req.clone(), pane));
     }
-    // Cells go in the engine's registry (creation) order, so a pane keeps its cell.
+    // Slots go in the engine's registry (creation) order, so a pane keeps its slot.
 
-    // ── 2a. Which light rig, and which perspective slot ─────────────────────────────────
+    // ── 2a. Which light rig, and which model frame camera ───────────────────────────────
     let light_slots: Vec<usize> = live
         .iter()
         .map(|(_, req, _)| {
@@ -844,27 +791,20 @@ fn keep_tiles(
         })
         .collect();
     // Held slots stay put so no tile rebuilds for its layer; a pane past the pool draws nothing.
-    let mut taken = [false; UI_MODEL_CAM_LAYERS];
-    let mut cam_slots: Vec<Option<usize>> = live
+    let mut taken = [false; UI_MODEL_FRAMES];
+    let mut frame_slots: Vec<Option<usize>> = live
         .iter()
-        .map(|(h, req, _)| {
-            let held = state.tiles.get(h).and_then(|t| t.cam_slot);
-            match (req.camera.is_some(), held) {
-                (true, Some(slot)) if !taken[slot] => {
-                    taken[slot] = true;
-                    Some(slot)
-                }
-                (true, _) => None,
-                (false, _) => None,
-            }
+        .map(|(h, _, _)| {
+            let held = state.tiles.get(h).map(|t| t.frame_slot)?;
+            (!taken[held]).then(|| {
+                taken[held] = true;
+                held
+            })
         })
         .collect();
-    for (i, (_, req, _)) in live.iter().enumerate() {
-        if req.camera.is_none() || cam_slots[i].is_some() {
-            continue;
-        }
-        cam_slots[i] = taken.iter().position(|&t| !t).inspect(|&slot| {
-            taken[slot] = true;
+    for slot in frame_slots.iter_mut().filter(|s| s.is_none()) {
+        *slot = taken.iter().position(|&t| !t).inspect(|&s| {
+            taken[s] = true;
         });
     }
 
@@ -876,19 +816,26 @@ fn keep_tiles(
             }
             continue; // facts not landed: the engine would not have listed it
         };
-        let (light_slot, cam_slot) = (light_slots[i], cam_slots[i]);
+        let light_slot = light_slots[i];
+        let Some(frame_slot) = frame_slots[i] else {
+            warn_once!(
+                "ui_models: more than {UI_MODEL_FRAMES} <Model> panes draw at once — the rest draw \
+                 nothing"
+            );
+            continue;
+        };
         let stale = state.tiles.get(handle).is_some_and(|t| {
             t.key != key
                 || t.icon != req.icon
                 || t.light_slot != light_slot
-                || t.cam_slot != cam_slot
+                || t.frame_slot != frame_slot
         });
         if stale {
             if let Some(t) = state.tiles.remove(handle) {
                 t.retire(&mut commands, &mut render.table);
             }
         }
-        let layer = tile_layer(&render.rig, cam_slot);
+        let layer = tile_layer(frame_slot);
         let tile = state.tiles.entry(*handle).or_insert_with(|| Tile {
             root: commands
                 .spawn((
@@ -903,11 +850,11 @@ fn keep_tiles(
             m2: m2.clone(),
             built: false,
             light_slot,
-            cam_slot,
+            frame_slot,
             clips: HashMap::new(),
             armed: None,
             clip_slot: None,
-            alpha_parts: Vec::new(),
+            parts: Vec::new(),
             uv_parts: Vec::new(),
             emitters: Vec::new(),
             last_seen: frame,
@@ -943,7 +890,7 @@ fn keep_tiles(
                         name_of(handle),
                         model.submeshes.len(),
                         built.emitters.len(),
-                        built.alpha_parts.len()
+                        built.parts.iter().filter(|p| p.anim.is_some()).count()
                     );
                     if trace_on() {
                         for (i, p) in built.uv_parts.iter().enumerate() {
@@ -957,7 +904,7 @@ fn keep_tiles(
                     }
                     tile.clips = built.clips;
                     tile.clip_slot = built.clip_slot;
-                    tile.alpha_parts = built.alpha_parts;
+                    tile.parts = built.parts;
                     tile.uv_parts = built.uv_parts;
                     tile.emitters = built.emitters;
                     tile.built = true;
@@ -987,38 +934,59 @@ fn keep_tiles(
     Some(KeptTiles { live, names })
 }
 
-/// [`sync_tiles`]'s second half, over the trees [`keep_tiles`] built: pack the atlas, place every
-/// tile at its cell and its play head, aim the cameras and park what does not draw.
+/// One tile batch's frame alpha: `A <= 0` hides the batch; otherwise the tag takes `alpha` and the
+/// material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
+/// (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at `0x82f1ad`/`0x82f288`).
+fn place_tile_part(
+    tag: &mut MeshTag,
+    visibility: &mut Visibility,
+    material: Option<&mut MeshMaterial3d<WowModelMaterial>>,
+    fm: Option<&FadeMaterials>,
+    alpha: f32,
+) {
+    // The `A <= 0` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
+    let want = if alpha > 0.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if *visibility != want {
+        *visibility = want;
+    }
+    let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+    if tag.0 != bits {
+        tag.0 = bits;
+    }
+    if let (Some(fm), Some(material)) = (fm, material) {
+        fm.apply(
+            material,
+            benilla_world::model_render::is_partial_alpha(alpha),
+        );
+    }
+}
+
+/// [`sync_tiles`]'s second half, over the trees [`keep_tiles`] built: aim every drawing tile's
+/// camera at its pane's rect, place the tile and its play head, and park what does not draw.
 #[allow(clippy::type_complexity)] // a Bevy system's full input set
 fn place_tiles(
     In(kept): In<Option<KeptTiles>>,
     mut commands: Commands,
     mut state: NonSendMut<TileState>,
     mut bridge: ResMut<UiModelTiles>,
-    mut assets: TileAssets,
+    assets: TileAssets,
     mut render: TileRender,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    pass: Option<Res<crate::ui_script::UiPassState>>,
     mut cams: Query<
         (
+            Entity,
             &mut Camera,
-            &mut RenderTarget,
             &mut Projection,
             &mut Transform,
+            &TileFrameCamera,
+            Option<&ModelSlotView>,
         ),
-        (
-            With<TileCamera>,
-            Without<TilePerspectiveCamera>,
-            Without<crate::net::ObjectStore>,
-        ),
-    >,
-    mut pane_cams: Query<
-        (
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            &mut Transform,
-            &TilePerspectiveCamera,
-        ),
-        (Without<TileCamera>, Without<crate::net::ObjectStore>),
+        Without<crate::net::ObjectStore>,
     >,
     mut roots: Query<
         (
@@ -1029,89 +997,73 @@ fn place_tiles(
         ),
         (
             With<TileRoot>,
-            Without<TileCamera>,
-            Without<TilePerspectiveCamera>,
+            Without<TileFrameCamera>,
             Without<crate::net::ObjectStore>,
         ),
     >,
     mut parts: Query<
-        (&mut MeshTag, &mut Visibility),
         (
-            Without<TileRoot>,
-            Without<TileCamera>,
-            Without<TilePerspectiveCamera>,
+            &mut MeshTag,
+            &mut Visibility,
+            Option<&mut MeshMaterial3d<WowModelMaterial>>,
+            Option<&FadeMaterials>,
         ),
+        (Without<TileRoot>, Without<TileFrameCamera>),
     >,
     mut emitters: Query<&mut ParticleEmitter>,
 ) {
     let Some(KeptTiles { live, names }) = kept else {
-        // No VM: composite nothing and leave no camera live.
+        // No VM: draw nothing and leave no camera live.
         bridge.cells.clear();
-        set_camera_active(&mut cams, false);
-        for (mut cam, _, _, _, _) in &mut pane_cams {
-            cam.is_active = false;
+        for (_, mut cam, ..) in &mut cams {
+            if cam.is_active {
+                cam.is_active = false;
+            }
         }
         return;
     };
     let name_of = |h: &FrameHandle| names.get(h).map_or("", |n| n.0.as_str());
-
-    // ── 4. Pack the atlas ───────────────────────────────────────────────────────────────
-    let drawing: Vec<&(FrameHandle, TileRequest, ModelPaneFrame)> = live
-        .iter()
-        .filter(|(h, r, _)| {
-            state.tiles.get(h).is_some_and(|t| {
-                // A perspective pane with no free camera draws nothing: the orthographic
-                // ladder would draw it far too large.
-                t.built && !(r.camera.is_some() && t.cam_slot.is_none())
-            })
-        })
-        .collect();
-    let sizes: Vec<UVec2> = drawing.iter().map(|(_, r, _)| r.size_px).collect();
-    let (cells, atlas_size) = pack(&sizes);
-    if atlas_size != bridge.atlas_size || bridge.atlas.is_none() {
-        if atlas_size.x > 0 {
-            let image = assets
-                .images
-                .add(new_target_image_sized(atlas_size.x, atlas_size.y));
-            for (_, mut target, mut proj, mut tf) in &mut cams {
-                *target = RenderTarget::Image(image.clone().into());
-                *proj = Projection::Orthographic(OrthographicProjection {
-                    near: 0.1,
-                    far: 2000.0,
-                    scaling_mode: ScalingMode::Fixed {
-                        width: atlas_size.x as f32,
-                        height: atlas_size.y as f32,
-                    },
-                    ..OrthographicProjection::default_3d()
-                });
-                // The camera looks down `−Z` at the atlas plane, centred; a tile at world
-                // `(x, y)` lands at texel `(x, H − y)`.
-                *tf = Transform::from_xyz(
-                    atlas_size.x as f32 * 0.5,
-                    atlas_size.y as f32 * 0.5,
-                    1000.0,
-                );
-            }
-            bridge.atlas = Some(image);
-        }
-        bridge.atlas_size = atlas_size;
-    }
+    // The pane rects were converted against the tick's raster, so the viewport clamps to the
+    // same frame's window size and scale, not a window written since.
+    let screen = crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok())
+        .map(|r| (r.scale_factor, r.physical));
     bridge.cells.clear();
-    let atlas_h = atlas_size.y as f32;
 
-    // ── 5. Place every drawing tile: cell, unit ladder, facing, play head ───────────────
-    let mut aimed = [false; UI_MODEL_CAM_LAYERS];
-    for (i, (handle, req, pane)) in drawing.iter().enumerate() {
-        let Some(cell) = cells.get(i).copied() else {
-            continue; // did not fit the capped atlas
-        };
+    // ── 4. Place every drawing tile: its frame, unit ladder, facing, play head ──────────
+    let mut aimed = [false; UI_MODEL_FRAMES];
+    for (handle, req, pane) in &live {
         let Some(tile) = state.tiles.get_mut(handle) else {
             continue;
         };
-        bridge.cells.insert(*handle, cell);
+        if !tile.built {
+            continue;
+        }
+        // The pane's rect, each edge clamped to the screen (`0x95fe13`, `0x95fe37`, `0x95fe57`,
+        // `0x95fe77`); an empty rect draws nothing (`0x95fea2`, `0x95feb5`).
+        let Some(viewport) = screen
+            .and_then(|(scale, size)| crate::model_frame::frame_viewport(req.rect, scale, size))
+        else {
+            continue;
+        };
+        let Some((cam_e, mut c, mut proj, mut ctf, _, view)) =
+            cams.iter_mut().find(|q| q.4.slot == tile.frame_slot)
+        else {
+            continue;
+        };
         let Ok((mut tf, mut vis, player, drive)) = roots.get_mut(tile.root) else {
             continue;
         };
+        let cell = Cell {
+            origin: viewport.physical_position,
+            size: viewport.physical_size,
+        };
+        bridge.cells.insert(*handle, cell);
+        let slot = ModelSlot::Tile(*handle);
+        if view.map(|v| v.0) != Some(slot) {
+            commands.entity(cam_e).insert(ModelSlotView(slot));
+        }
+        aimed[tile.frame_slot] = true;
+        crate::model_frame::aim_frame(&mut c, Some(viewport));
 
         let (armed, cursor_s, seq_slot) = match pane.play {
             Some(ph) => {
@@ -1122,15 +1074,14 @@ fn place_tiles(
         };
 
         // ── The leg ────────────────────────────────────────────────────────────────────
-        // Perspective: the file's camera frames the pane from this tile's camera, viewport the
-        // cell, and the eye and target ride the model's root. Orthographic: one model unit is
-        // `1280 · modelScale · layoutScale` FrameXML units.
-        let perspective = tile.cam_slot.zip(req.camera).and_then(|(slot, idx)| {
-            let cam = assets.m2s.get(&tile.m2)?.cameras.get(idx as usize)?;
-            Some((slot, cam.clone()))
-        });
+        // Perspective: the file's camera frames the pane, and the eye and target ride the model's
+        // root. Orthographic: one model unit is `1280 · modelScale · layoutScale` FrameXML units.
+        let perspective = req
+            .camera
+            .and_then(|idx| assets.m2s.get(&tile.m2)?.cameras.get(idx as usize).cloned());
+        let on_perspective = perspective.is_some();
         let mut leg_trace = String::from("ortho");
-        if let Some((slot, cam)) = perspective {
+        if let Some(cam) = perspective {
             // Camera tracks read the file's absolute timeline and the play head is a cursor in
             // the armed band, so the band's start is added.
             let file_ms = seq_slot
@@ -1142,34 +1093,17 @@ fn place_tiles(
             let leg = perspective_rig(&record, req, aspect);
             *tf = leg.root;
             *vis = Visibility::Visible;
-            for (mut c, mut target_ref, mut proj, mut ctf, marker) in &mut pane_cams {
-                if marker.slot != slot {
-                    continue;
-                }
-                // The target first, and active only with one: the default target is the
-                // window, so an active camera without the atlas would draw over the game.
-                let Some(atlas) = bridge.atlas.clone() else {
-                    continue;
-                };
-                *target_ref = RenderTarget::Image(atlas.into());
-                aimed[slot] = true;
-                c.is_active = true;
-                c.viewport = Some(bevy::camera::Viewport {
-                    physical_position: cell.origin,
-                    physical_size: cell.size,
-                    depth: 0.0..1.0,
-                });
-                *proj = Projection::custom(leg.projection.clone());
-                *ctf = leg.camera;
-            }
+            *proj = Projection::custom(leg.projection.clone());
+            *ctf = leg.camera;
             if trace_on() {
                 use bevy::camera::CameraProjection;
                 let m = leg.projection.get_clip_from_view();
                 let eye = leg.camera.translation;
                 let fwd = leg.camera.forward().as_vec3();
                 leg_trace = format!(
-                    "persp[cam {:?} slot {slot} t={file_ms}ms] fov={:.5} aspect={aspect:.4} near={:.4} far={:.3} eye={:.3},{:.3},{:.3} fwd={:.3},{:.3},{:.3} root(s={:.4} pos={:?}) m00={:.4} m11={:.4}",
+                    "persp[cam {:?} slot {} t={file_ms}ms] fov={:.5} aspect={aspect:.4} near={:.4} far={:.3} eye={:.3},{:.3},{:.3} fwd={:.3},{:.3},{:.3} root(s={:.4} pos={:?}) m00={:.4} m11={:.4}",
                     req.camera,
+                    tile.frame_slot,
                     record.fov,
                     record.near,
                     record.far,
@@ -1186,17 +1120,38 @@ fn place_tiles(
                 );
             }
         } else {
-            // The root: the cell's bottom-left plus `SetPosition` (layout units), in camera space.
-            let cell_bl = Vec2::new(
-                cell.origin.x as f32,
-                atlas_h - (cell.origin.y + cell.size.y) as f32,
+            // The camera looks down `−Z` at the frame's plane, centred on its `size_px`; a tile at
+            // `(x, y)` lands at pixel `(x, H − y)` of the frame.
+            let size = req.size_px.as_vec2();
+            let fitted = matches!(
+                &*proj,
+                Projection::Orthographic(o) if matches!(
+                    o.scaling_mode,
+                    ScalingMode::Fixed { width, height } if width == size.x && height == size.y
+                )
             );
+            if !fitted {
+                *proj = Projection::Orthographic(OrthographicProjection {
+                    near: 0.1,
+                    far: 2000.0,
+                    scaling_mode: ScalingMode::Fixed {
+                        width: size.x,
+                        height: size.y,
+                    },
+                    ..OrthographicProjection::default_3d()
+                });
+            }
+            let eye = Transform::from_xyz(size.x * 0.5, size.y * 0.5, 1000.0);
+            if *ctf != eye {
+                *ctf = eye;
+            }
+            // The root: the frame's bottom-left plus `SetPosition` (layout units), in camera space.
             let pos = Vec2::new(req.position.x, req.position.y) * req.pos_px_per_unit;
             let depth = req.position.z * req.pos_px_per_unit;
             // `T(pos) · R(facing about WoW +Z) · S(px per unit)`: the facing turns about bevy
             // `+Y` (WoW's `+Z`), then the axis fix, then the scale.
             *tf = Transform {
-                translation: Vec3::new(cell_bl.x + pos.x, cell_bl.y + pos.y, depth),
+                translation: Vec3::new(pos.x, pos.y, depth),
                 rotation: wow_to_screen() * Quat::from_rotation_y(req.facing),
                 scale: Vec3::splat(req.px_per_unit),
             };
@@ -1248,25 +1203,17 @@ fn place_tiles(
             String::new()
         };
         let mut trace_alphas: Vec<f32> = Vec::new();
-        for part in &tile.alpha_parts {
-            let a = part.anim.sample(seq_slot, cursor_s, gseq_s);
+        for part in &tile.parts {
+            let a = req.alpha
+                * part
+                    .anim
+                    .as_ref()
+                    .map_or(1.0, |anim| anim.sample(seq_slot, cursor_s, gseq_s));
             if trace_on() {
                 trace_alphas.push(a);
             }
-            if let Ok((mut tag, mut pvis)) = parts.get_mut(part.entity) {
-                // The `A ≤ 0` cull: a batch keyed off in this sequence is skipped.
-                let want = if a > 0.0 {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
-                if *pvis != want {
-                    *pvis = want;
-                }
-                let bits = benilla_world::mesh_tag::with_alpha(tag.0, a);
-                if tag.0 != bits {
-                    tag.0 = bits;
-                }
+            if let Ok((mut tag, mut pvis, mut mat, fm)) = parts.get_mut(part.entity) {
+                place_tile_part(&mut tag, &mut pvis, mat.as_deref_mut(), fm, a);
             }
         }
         for part in &tile.uv_parts {
@@ -1283,7 +1230,7 @@ fn place_tiles(
                 })
                 .collect();
             info!(
-                "tile-trace: {} {} leg={} cell=({},{} {}x{}) px/unit={:.2} pos_px/unit={:.2} armed={:?} cursor={:.3}s slot={:?} clock={}ms light={light_trace} alphas={:?} rows=[{}]",
+                "tile-trace: {} {} leg={} frame=({},{} {}x{}) px/unit={:.2} pos_px/unit={:.2} armed={:?} cursor={:.3}s slot={:?} clock={}ms light={light_trace} alphas={:?} rows=[{}]",
                 req.path,
                 name_of(handle),
                 leg_trace,
@@ -1301,15 +1248,15 @@ fn place_tiles(
                 rows.join(", ")
             );
         }
-        // A particle's half-extent is in eye space: the ortho leg's is the cell's pixels at
+        // A particle's half-extent is in eye space: the ortho leg's is the frame's pixels at
         // `768·√(a²+1)` FrameXML units per model unit; the perspective leg's is 1.0.
-        let star = if tile.cam_slot.is_some() && req.camera.is_some() {
+        let star = if on_perspective {
             1.0
         } else {
             req.star_px_per_unit
         };
-        // The cell the cloud may draw in, or it spills into its packed neighbour; `Cell::origin`
-        // is atlas texels, top-left, the framebuffer coordinate the fragment tests.
+        // The frame the cloud may draw in; `Cell::origin` is window px, top-left, the framebuffer
+        // coordinate the fragment tests.
         let clip = Vec4::new(
             cell.origin.x as f32,
             cell.origin.y as f32,
@@ -1324,11 +1271,13 @@ fn place_tiles(
             if let Ok(mut em) = emitters.get_mut(e) {
                 em.set_size_scale(star);
                 em.set_clip(Some(clip));
+                // The pane alpha folds into the model's effective alpha, which its emitters take.
+                em.set_alpha(req.alpha);
             }
         }
     }
-    // ── 6. Park what is not drawing; thaw what is ──────────────────────────────────────
-    // Drawing means holding a cell. Hiding the root stops neither the emitters nor the bone
+    // ── 5. Park what is not drawing; thaw what is ──────────────────────────────────────
+    // Drawing means holding a frame. Hiding the root stops neither the emitters nor the bone
     // global sequences, so `AnimParked` holds the rig and the freeze holds each emitter.
     for (handle, tile) in state.tiles.iter_mut() {
         let park = !draws_this_frame(&bridge, handle);
@@ -1364,17 +1313,11 @@ fn place_tiles(
             commands.entity(tile.root).remove::<AnimParked>();
         }
     }
-    for (mut cam, _, _, _, marker) in &mut pane_cams {
-        let want = aimed[marker.slot];
-        if cam.is_active != want {
-            cam.is_active = want;
+    for (_, mut cam, _, _, marker, _) in &mut cams {
+        if !aimed[marker.slot] && cam.is_active {
+            cam.is_active = false;
         }
     }
-    // The orthographic camera clears the atlas for all, so it stays on while anything is packed.
-    set_camera_active(
-        &mut cams,
-        !bridge.cells.is_empty() && bridge.atlas.is_some(),
-    );
 }
 
 /// The perspective leg's rig, pure so the reference's worked numbers test without a world.
@@ -1440,129 +1383,37 @@ fn reap_tile_variants(
     }
 }
 
-/// A tile's render layer: the atlas camera's for an orthographic tile, its own camera's for a
-/// perspective one, or every perspective camera would draw every other pane's model.
-fn tile_layer(rig: &TileRig, cam_slot: Option<usize>) -> RenderLayers {
-    match cam_slot {
-        Some(slot) => RenderLayers::layer(UI_MODEL_CAM_LAYER_BASE + slot),
-        None => rig.layer.clone(),
-    }
+/// A tile's render layer, its model frame camera's: on a shared one, every camera would draw every
+/// other pane's model.
+fn tile_layer(frame_slot: usize) -> RenderLayers {
+    RenderLayers::layer(UI_MODEL_FRAME_LAYER_BASE + frame_slot)
 }
 
-/// `WOW_TILE_DUMP=<path>:<secs>`: save the tile atlas once, `secs` of app time in; an
-/// all-transparent dump means no pane was drawing.
-fn dump_atlas(
-    mut commands: Commands,
-    bridge: Res<UiModelTiles>,
-    time: Res<Time<bevy::time::Real>>,
-    mut done: Local<bool>,
-) {
-    static SPEC: std::sync::OnceLock<Option<(String, f32)>> = std::sync::OnceLock::new();
-    let Some((path, secs)) = SPEC.get_or_init(|| {
-        let v = std::env::var("WOW_TILE_DUMP").ok()?;
-        let (path, secs) = v.rsplit_once(':')?;
-        Some((path.to_string(), secs.parse().ok()?))
-    }) else {
-        return;
-    };
-    if *done || time.elapsed_secs() < *secs {
-        return;
-    }
-    let Some(atlas) = bridge.atlas.clone() else {
-        return; // no atlas yet: wait for the first tile
-    };
-    *done = true;
-    use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
-    info!(
-        "WOW_TILE_DUMP: shooting the {}x{} tile atlas ({} cell(s)) -> {path}",
-        bridge.atlas_size.x,
-        bridge.atlas_size.y,
-        bridge.cells.len()
-    );
-    let out = std::path::PathBuf::from(path.clone());
-    commands
-        .spawn(Screenshot::image(atlas))
-        .observe(move |shot: On<ScreenshotCaptured>| {
-            let Some(img) = crate::portrait::test_bake::encode_target_readback(&shot.image) else {
-                warn!("WOW_TILE_DUMP: unexpected target format, nothing saved");
-                return;
-            };
-            match img.try_into_dynamic() {
-                Ok(dyn_img) => match dyn_img.save(&out) {
-                    Ok(()) => info!("WOW_TILE_DUMP: saved {}", out.display()),
-                    Err(e) => warn!("WOW_TILE_DUMP: save failed: {e}"),
-                },
-                Err(e) => warn!("WOW_TILE_DUMP: convert failed: {e}"),
-            }
-        });
-}
-
-#[allow(clippy::type_complexity)] // the system's own query, borrowed
-fn set_camera_active(
-    cams: &mut Query<
-        (
-            &mut Camera,
-            &mut RenderTarget,
-            &mut Projection,
-            &mut Transform,
-        ),
-        (
-            With<TileCamera>,
-            Without<TilePerspectiveCamera>,
-            Without<crate::net::ObjectStore>,
-        ),
-    >,
-    active: bool,
-) {
-    for (mut cam, _, _, _) in cams {
-        if cam.is_active != active {
-            cam.is_active = active;
-        }
-    }
-}
-
-/// The composite, a premultiplied quad per cell packed this frame: drawn here, not by the
-/// extract, whose memoized conversion would not re-run when a cell lands.
+/// The panes' model frames, placed in the UI pass's order at their panes' callback ranks: here,
+/// not by the extract, whose memoized conversion would not re-run when a tile lands.
 pub(crate) fn compose_tiles(bridge: Res<UiModelTiles>, mut quads: ResMut<UiQuads>) {
     quads.overlays.extend(composite_quads(&bridge));
 }
 
-/// Whether a tile draws this frame, the park verdict inverted: it holds a cell, the set
-/// [`composite_quads`] draws. [`sync_tiles`] inserts each placed pane's cell before any
-/// `continue`, and a pane the capped atlas could not fit has none, so no drawing pane parks.
+/// Whether a tile draws this frame, the park verdict inverted: it holds a frame, the set
+/// [`composite_quads`] places. [`sync_tiles`] inserts each placed pane's frame before any
+/// `continue`, and a pane off the screen or past the pool has none, so no drawing pane parks.
 fn draws_this_frame(bridge: &UiModelTiles, handle: &FrameHandle) -> bool {
     bridge.cells.contains_key(handle)
 }
 
-/// [`compose_tiles`]'s pure half, sorted by paint key so the overlay diff sees a stable order.
+/// [`compose_tiles`]'s pure half: a model frame marker per tile drawing this frame, sorted by paint
+/// key so the overlay diff sees a stable order.
 pub(crate) fn composite_quads(bridge: &UiModelTiles) -> Vec<UiQuad> {
-    let Some(atlas) = bridge.atlas.clone() else {
-        return Vec::new();
-    };
-    let a = bridge.atlas_size.as_vec2();
-    if a.x <= 0.0 || a.y <= 0.0 {
-        return Vec::new();
-    }
     let mut out: Vec<UiQuad> = bridge
         .cells
-        .iter()
-        .filter_map(|(handle, cell)| {
+        .keys()
+        .filter_map(|handle| {
             let req = bridge.requests.get(handle)?;
-            let (u0, v0) = (cell.origin.x as f32 / a.x, cell.origin.y as f32 / a.y);
-            let (u1, v1) = (
-                (cell.origin.x + cell.size.x) as f32 / a.x,
-                (cell.origin.y + cell.size.y) as f32 / a.y,
-            );
             Some(UiQuad {
                 rect: req.rect,
                 z_key: req.z_key,
-                texture: Some(atlas.clone()),
-                uv: UvRect::from_tex_coords([u0, u1, v0, v1]),
-                // The widget's own alpha.
-                color: [1.0, 1.0, 1.0, req.alpha],
-                // A render target is premultiplied.
-                premultiplied: true,
-                clip: req.clip,
+                model: Some(ModelSlot::Tile(*handle)),
                 ..default()
             })
         })
@@ -1591,55 +1442,64 @@ fn facts_of(model: &M2Model) -> ModelFileFacts {
     }
 }
 
-/// Shelf-pack `sizes` into the smallest power-of-two square atlas from [`ATLAS_MIN`] to
-/// [`ATLAS_MAX`] that fits: the cells that fit, in order, and the atlas size (`0×0` for none).
-fn pack(sizes: &[UVec2]) -> (Vec<Cell>, UVec2) {
-    if sizes.is_empty() {
-        return (Vec::new(), UVec2::ZERO);
-    }
-    let mut edge = ATLAS_MIN;
-    loop {
-        let cells = shelf_pack(sizes, edge);
-        if cells.len() == sizes.len() || edge >= ATLAS_MAX {
-            return (cells, UVec2::splat(edge));
-        }
-        edge *= 2;
-    }
+/// The table rows a tile material's UV transform reads, allocated per material.
+#[derive(Clone, Copy, Default)]
+struct UvRows {
+    trans: Option<(u16, [f32; 2])>,
+    affine: Option<u16>,
 }
 
-/// Rows of cells left to right, a new row when one would overflow; stops at the first size
-/// that cannot fit the remaining height (so the returned cells are a prefix of `sizes`).
-fn shelf_pack(sizes: &[UVec2], edge: u32) -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(sizes.len());
-    let (mut x, mut y, mut row_h) = (GUTTER, GUTTER, 0u32);
-    for &size in sizes {
-        let (w, h) = (size.x, size.y);
-        if w + 2 * GUTTER > edge || h + 2 * GUTTER > edge {
-            break;
-        }
-        if x + w + GUTTER > edge {
-            x = GUTTER;
-            y += row_h + GUTTER;
-            row_h = 0;
-        }
-        if y + h + GUTTER > edge {
-            break;
-        }
-        cells.push(Cell {
-            origin: UVec2::new(x, y),
-            size,
+/// Clones a tile batch's relit material with its frame-clip row and, when animated, its own UV
+/// rows; `None` when the source is not resident.
+fn tile_material(
+    materials: &mut Assets<WowModelMaterial>,
+    table: &mut MatAnimTable,
+    base: &Handle<WowModelMaterial>,
+    clip_slot: Option<u16>,
+    sub: &benilla_assets::ModelSubmesh,
+    animated: bool,
+) -> Option<(Handle<WowModelMaterial>, Option<UvRows>)> {
+    let mut own = materials.get(base).cloned()?;
+    own.extension.anim_slots.w = clip_slot.map_or(0.0, f32::from);
+    let seed = [own.extension.sun_scale.z, own.extension.sun_scale.w];
+    let trans = (animated && (sub.uv_anim.is_some() || sub.uv_seq.is_some()))
+        .then(|| table.alloc())
+        .flatten()
+        .map(|slot| {
+            own.extension.anim_slots.x = f32::from(slot);
+            (slot, seed)
         });
-        x += w + GUTTER;
-        row_h = row_h.max(h);
-    }
-    cells
+    let affine = (animated && (sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some()))
+        .then(|| table.alloc())
+        .flatten()
+        .inspect(|&slot| own.extension.anim_slots.z = f32::from(slot));
+    let handle = materials.add(own);
+    Some((handle, animated.then_some(UvRows { trans, affine })))
+}
+
+/// Pushes the UV rows a tile material's clone owns into `uv_parts`.
+fn push_uv_part(
+    uv_parts: &mut Vec<UvPart>,
+    material: &Handle<WowModelMaterial>,
+    rows: UvRows,
+    sub: &benilla_assets::ModelSubmesh,
+) {
+    uv_parts.push(UvPart {
+        material: material.clone(),
+        trans: rows.trans,
+        affine: rows.affine,
+        uv_anim: sub.uv_anim.clone(),
+        uv_seq: sub.uv_seq.clone(),
+        uv_rot: sub.uv_rot_seq.clone(),
+        uv_scale: sub.uv_scale_seq.clone(),
+    });
 }
 
 /// What [`build_tile`] made.
 struct BuiltTile {
     clips: HashMap<u16, (AnimationNodeIndex, usize)>,
     clip_slot: Option<u16>,
-    alpha_parts: Vec<AlphaPart>,
+    parts: Vec<TilePart>,
     uv_parts: Vec<UvPart>,
     emitters: Vec<Entity>,
 }
@@ -1669,11 +1529,11 @@ fn build_tile(
     let built = forms.slices(handle);
     let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
 
-    // The cell-clip row, `anim_slots.w` on every material: the clip is per pane and a twin per
+    // The frame-clip row, `anim_slots.w` on every material: the clip is per pane and a twin per
     // (material, light), so every batch draws through a clone of its own.
     let clip_slot = render.table.alloc();
     // Materials first, so a `None` return leaves no half-built tree.
-    let mut part_mats: Vec<Handle<WowModelMaterial>> = Vec::with_capacity(model.submeshes.len());
+    let mut part_fades: Vec<FadeMaterials> = Vec::with_capacity(model.submeshes.len());
     let mut uv_parts: Vec<UvPart> = Vec::new();
     for (i, sub) in model.submeshes.iter().enumerate() {
         let texture = if sub.icon_slot {
@@ -1681,7 +1541,11 @@ fn build_tile(
         } else {
             sub.texture.clone()
         };
-        let world = render.mats.steady(sub, texture, (i + 1) as u16)?;
+        let world = render.mats.steady(sub, texture.clone(), (i + 1) as u16)?;
+        // The twins a fade rides (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at
+        // `0x82f288`): the blend material under alpha 1 and the z-fill twin while translucent
+        // (`alpha < 0.99999`, `0x821a20`).
+        let (world_blend, world_zfill) = render.mats.steady_twins(sub, texture, (i + 1) as u16)?;
         // The twin: this rig's light buffer, and when the pane armed fog the batch's authored fog
         // policy, so an `UNFOGGED` material stays unfogged; no fog forces it off.
         let lane = if fogged {
@@ -1696,40 +1560,78 @@ fn build_tile(
             render.mats.materials(),
             lane,
         )?;
+        let blend_twin = material_variant(
+            &mut render.rig.lights[light_slot].variants,
+            &light,
+            &world_blend,
+            render.mats.materials(),
+            lane,
+        )?;
+        let zfill_twin = match &world_zfill {
+            Some(z) => Some(material_variant(
+                &mut render.rig.lights[light_slot].variants,
+                &light,
+                z,
+                render.mats.materials(),
+                lane,
+            )?),
+            None => None,
+        };
         // An animated texture transform also gets its own table rows, off this pane's play head.
         let animated = sub.uv_anim.is_some()
             || sub.uv_seq.is_some()
             || sub.uv_rot_seq.is_some()
             || sub.uv_scale_seq.is_some();
-        {
-            let mut own = render.mats.materials().get(&twin).cloned()?;
-            own.extension.anim_slots.w = clip_slot.map_or(0.0, f32::from);
-            let seed = [own.extension.sun_scale.z, own.extension.sun_scale.w];
-            let trans = (animated && (sub.uv_anim.is_some() || sub.uv_seq.is_some()))
-                .then(|| render.table.alloc())
-                .flatten()
-                .map(|slot| {
-                    own.extension.anim_slots.x = f32::from(slot);
-                    (slot, seed)
-                });
-            let affine = (animated && (sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some()))
-                .then(|| render.table.alloc())
-                .flatten()
-                .inspect(|&slot| own.extension.anim_slots.z = f32::from(slot));
-            let handle = render.mats.materials().add(own);
-            if animated {
-                uv_parts.push(UvPart {
-                    material: handle.clone(),
-                    trans,
-                    affine,
-                    uv_anim: sub.uv_anim.clone(),
-                    uv_seq: sub.uv_seq.clone(),
-                    uv_rot: sub.uv_rot_seq.clone(),
-                    uv_scale: sub.uv_scale_seq.clone(),
-                });
-            }
-            part_mats.push(handle);
+        let (steady_mat, steady_rows) = tile_material(
+            render.mats.materials(),
+            &mut render.table,
+            &twin,
+            clip_slot,
+            sub,
+            animated,
+        )?;
+        if let Some(rows) = steady_rows {
+            push_uv_part(&mut uv_parts, &steady_mat, rows, sub);
         }
+        // A batch that already blends or multiplies is its own twin: one clone, one set of rows.
+        let own_twin = blend_twin.id() == twin.id();
+        let (blend_mat, blend_rows) = if own_twin {
+            (steady_mat.clone(), steady_rows)
+        } else {
+            tile_material(
+                render.mats.materials(),
+                &mut render.table,
+                &blend_twin,
+                clip_slot,
+                sub,
+                animated,
+            )?
+        };
+        if !own_twin {
+            if let Some(rows) = blend_rows {
+                push_uv_part(&mut uv_parts, &blend_mat, rows, sub);
+            }
+        }
+        let zfill_mat = match &zfill_twin {
+            Some(z) => Some(
+                tile_material(
+                    render.mats.materials(),
+                    &mut render.table,
+                    z,
+                    clip_slot,
+                    sub,
+                    false,
+                )?
+                .0,
+            ),
+            None => None,
+        };
+        part_fades.push(FadeMaterials {
+            cutout: steady_mat,
+            blend: blend_mat,
+            bake_blend: None,
+            zfill: zfill_mat,
+        });
     }
 
     // The rig, when the file has bones: the collapsed pose and a palette slot. Bone billboards
@@ -1770,7 +1672,7 @@ fn build_tile(
     }
 
     // The parts.
-    let mut alpha_parts = Vec::new();
+    let mut parts = Vec::with_capacity(model.submeshes.len());
     for (i, sub) in model.submeshes.iter().enumerate() {
         let use_rig = slot != 0 && skin_forms.get(i).is_some();
         let mesh = if use_rig {
@@ -1784,24 +1686,22 @@ fn build_tile(
         let tag_slot = if use_rig { slot } else { 0 };
         let mut child = commands.spawn((
             Mesh3d(mesh),
-            MeshMaterial3d(part_mats[i].clone()),
+            MeshMaterial3d(part_fades[i].cutout.clone()),
             MeshTag(benilla_world::mesh_tag::spawn_tag(tag_slot, 1.0)),
             Transform::IDENTITY,
             layer.clone(),
             ChildOf(root),
             // Skinned or not, a tile's part is framed by construction; there is no cull to lose.
             NoFrustumCulling,
+            part_fades[i].clone(),
         ));
         if use_rig {
             child.insert(RigPart(root));
         }
-        let entity = child.id();
-        if let Some(anim) = &sub.alpha_anim {
-            alpha_parts.push(AlphaPart {
-                entity,
-                anim: anim.clone(),
-            });
-        }
+        parts.push(TilePart {
+            entity: child.id(),
+            anim: sub.alpha_anim.clone(),
+        });
     }
 
     // The emitters: on their bone's anchor, or the root for a boneless file; clocked by the
@@ -1846,7 +1746,7 @@ fn build_tile(
     Some(BuiltTile {
         clips,
         clip_slot,
-        alpha_parts,
+        parts,
         uv_parts,
         emitters,
     })
@@ -1857,35 +1757,38 @@ mod tests {
     use super::*;
     use benilla_ui::script::UiScript;
 
+    /// A tile batch of an opaque material draws its blend twin while the pane alpha is below 1,
+    /// and its steady material at 1 (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at
+    /// `0x82f288`).
     #[test]
-    fn the_packer_keeps_cells_apart_and_in_order() {
-        let sizes: Vec<UVec2> = (0..40).map(|_| UVec2::new(72, 72)).collect();
-        let (cells, atlas) = pack(&sizes);
-        assert_eq!(cells.len(), 40);
-        // 6 per row at 512 (74 px each with the gutter) is 36; the 40th needs the next size.
-        assert_eq!(atlas, UVec2::splat(1024));
-        for (i, a) in cells.iter().enumerate() {
-            assert!(a.origin.x + a.size.x <= atlas.x && a.origin.y + a.size.y <= atlas.y);
-            for b in &cells[i + 1..] {
-                let apart = a.origin.x + a.size.x + GUTTER <= b.origin.x
-                    || b.origin.x + b.size.x + GUTTER <= a.origin.x
-                    || a.origin.y + a.size.y + GUTTER <= b.origin.y
-                    || b.origin.y + b.size.y + GUTTER <= a.origin.y;
-                assert!(apart, "cells {i} and another overlap or touch");
-            }
-        }
-        let big: Vec<UVec2> = (0..8).map(|_| UVec2::new(400, 400)).collect();
-        let (cells, atlas) = pack(&big);
-        assert_eq!(cells.len(), 8);
-        assert_eq!(atlas, UVec2::splat(2048));
-        let huge = vec![UVec2::new(5000, 10)];
-        let (cells, atlas) = pack(&huge);
-        assert!(cells.is_empty());
-        assert_eq!(atlas, UVec2::splat(ATLAS_MAX));
+    fn a_tile_part_at_pane_alpha_half_carries_the_blend_material() {
+        let assets = Assets::<WowModelMaterial>::default();
+        let cutout = assets.reserve_handle();
+        let blend = assets.reserve_handle();
+        let fm = FadeMaterials {
+            cutout: cutout.clone(),
+            blend: blend.clone(),
+            bake_blend: None,
+            zfill: None,
+        };
+        let mut tag = MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0));
+        let mut vis = Visibility::Inherited;
+        let mut mat = MeshMaterial3d(cutout.clone());
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5);
+        assert_eq!(mat.0, blend, "a pane alpha below 1 draws the blend twin");
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.999_995);
+        assert_eq!(
+            mat.0, cutout,
+            "a hair under 1 stays opaque, the 0x821a20 alpha < 0.99999 threshold"
+        );
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0);
+        assert_eq!(mat.0, cutout, "alpha 1 settles back to the steady material");
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0);
+        assert_eq!(vis, Visibility::Hidden, "A <= 0 hides the batch");
     }
 
     #[test]
-    fn the_composite_is_the_bridges_cells_over_their_requests() {
+    fn the_composite_places_the_bridges_frames_at_their_requests() {
         // Two real handles; the bridge only keys by them.
         let mut arena = benilla_ui::widget::WidgetArena::new();
         let handle = arena.create(benilla_ui::widget::FrameKind::Frame, None, None);
@@ -1907,17 +1810,10 @@ mod tests {
             rect: Rect::new(303.2, 767.1, 334.9, 798.8),
             z_key: 3_458_840_389_530_157_056,
             alpha: 0.5,
-            clip: Some(Rect::new(0.0, 700.0, 400.0, 800.0)),
         };
         let mut bridge = UiModelTiles::default();
         bridge.requests.insert(handle, req.clone());
-        assert!(
-            composite_quads(&bridge).is_empty(),
-            "no atlas, no cell: nothing"
-        );
-        bridge.atlas = Some(Handle::default());
-        bridge.atlas_size = UVec2::splat(512);
-        assert!(composite_quads(&bridge).is_empty(), "no cell yet: nothing");
+        assert!(composite_quads(&bridge).is_empty(), "no frame yet: nothing");
         bridge.cells.insert(
             handle,
             Cell {
@@ -1925,7 +1821,7 @@ mod tests {
                 size: UVec2::new(63, 63),
             },
         );
-        // A cell the reaper's request drop orphaned: nothing to place it at.
+        // A frame the reaper's request drop orphaned: nothing to place it at.
         bridge.cells.insert(
             stray,
             Cell {
@@ -1934,28 +1830,23 @@ mod tests {
             },
         );
         let quads = composite_quads(&bridge);
-        assert_eq!(quads.len(), 1, "one cell with a request draws once");
+        assert_eq!(quads.len(), 1, "one frame with a request is placed once");
         let q = &quads[0];
         assert_eq!(q.rect, req.rect);
         assert_eq!(q.z_key, req.z_key);
-        assert_eq!(q.color, [1.0, 1.0, 1.0, 0.5], "the frame's own alpha");
-        assert!(q.premultiplied);
-        assert_eq!(q.clip, req.clip);
-        assert!(q.texture.is_some());
-        let [tl, _, br, _] = q.uv.corners;
-        assert!((tl[0] - 67.0 / 512.0).abs() < 1e-6 && (tl[1] - 2.0 / 512.0).abs() < 1e-6);
-        assert!((br[0] - 130.0 / 512.0).abs() < 1e-6 && (br[1] - 65.0 / 512.0).abs() < 1e-6);
+        assert_eq!(
+            q.model,
+            Some(ModelSlot::Tile(handle)),
+            "a model frame, no quad"
+        );
+        assert!(q.texture.is_none());
     }
 
     #[test]
-    fn the_park_verdict_is_exactly_what_the_composite_draws() {
+    fn the_park_verdict_is_exactly_what_the_composite_places() {
         let mut arena = benilla_ui::widget::WidgetArena::new();
-        let mut bridge = UiModelTiles {
-            atlas: Some(Handle::default()),
-            atlas_size: UVec2::splat(512),
-            ..Default::default()
-        };
-        // Three panes on the paint list; the packer placed the first two and ran out of atlas.
+        let mut bridge = UiModelTiles::default();
+        // Three panes on the paint list; the first two hold a frame, the third is off the screen.
         let panes: Vec<FrameHandle> = (0..3)
             .map(|_| arena.create(benilla_ui::widget::FrameKind::Frame, None, None))
             .collect();
@@ -1979,7 +1870,6 @@ mod tests {
                     rect: Rect::new(0.0, 0.0, 63.0, 63.0),
                     z_key: 1_000 + i as u64,
                     alpha: 1.0,
-                    clip: None,
                 },
             );
             if i < 2 {
@@ -1994,7 +1884,7 @@ mod tests {
         }
         let drawn: std::collections::HashSet<u64> =
             composite_quads(&bridge).iter().map(|q| q.z_key).collect();
-        assert_eq!(drawn.len(), 2, "the packer placed two, so two quads");
+        assert_eq!(drawn.len(), 2, "two hold a frame, so two are placed");
         for (i, &h) in panes.iter().enumerate() {
             assert_eq!(
                 draws_this_frame(&bridge, &h),
@@ -2002,14 +1892,6 @@ mod tests {
                 "pane {i}: the park verdict and the composite must agree"
             );
         }
-        // A repack moves texel windows without changing who has a cell.
-        bridge.atlas_size = UVec2::splat(1024);
-        let regrown: std::collections::HashSet<u64> =
-            composite_quads(&bridge).iter().map(|q| q.z_key).collect();
-        assert_eq!(
-            regrown, drawn,
-            "a repack changes texel windows, not the drawn set"
-        );
     }
 
     /// `UI-Cooldown-Indicator.m2` as `benilla-extract m2seq` reads it: two clamped 1000 ms
@@ -2115,11 +1997,11 @@ mod tests {
                 m2: Handle::default(),
                 built: true,
                 light_slot: 0,
-                cam_slot: None,
+                frame_slot: 0,
                 clips: HashMap::new(),
                 armed: None,
                 clip_slot: Some(clip_slot),
-                alpha_parts: Vec::new(),
+                parts: Vec::new(),
                 uv_parts: Vec::new(),
                 emitters: Vec::new(),
                 last_seen: 1,
@@ -2145,7 +2027,6 @@ mod tests {
                 rect: Rect::new(0.0, 0.0, 36.0, 36.0),
                 z_key: 1,
                 alpha: 1.0,
-                clip: None,
             },
         );
         bridge.cells.insert(
@@ -2189,7 +2070,7 @@ mod tests {
         assert!(bridge.requests.is_empty() && bridge.cells.is_empty());
         assert!(
             world.get_entity(root).is_err(),
-            "the tile's tree goes with it — a live root would keep drawing into the atlas"
+            "the tile's tree goes with it — a live root would keep drawing in a pane"
         );
         assert_eq!(
             table.alloc(),
@@ -2261,7 +2142,6 @@ mod tests {
             rect: Rect::new(0.0, 0.0, 1.0, 1.0),
             z_key: 0,
             alpha: 1.0,
-            clip: None,
         }
     }
 

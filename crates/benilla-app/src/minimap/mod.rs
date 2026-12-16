@@ -1263,10 +1263,12 @@ impl MinimapLive<'_> {
     /// - an unheld followed guid answers the active camera's own facing `[cam+0x11c]` (`0x60a4ea`),
     ///   never our body, and `None` (0.0) with no active camera (`0x60a494`);
     /// - otherwise our body's facing when present, else the camera's own facing, else `None`.
-    pub(crate) fn camera_target_facing(&self, live_cam_facing: Option<f32>) -> Option<f32> {
+    ///
+    /// `cam_yaw` is the active camera's own facing, read by the caller's one camera query.
+    pub(crate) fn camera_target_facing(&self, cam_yaw: Option<f32>) -> Option<f32> {
         let subject = self.subject.as_deref();
         let cam_facing =
-            || live_cam_facing.or_else(|| subject.and_then(|s| s.camera_pose.map(|p| p.facing)));
+            || cam_yaw.or_else(|| subject.and_then(|s| s.camera_pose.map(|p| p.facing)));
         if subject.is_some_and(|s| s.unheld_subject) {
             return cam_facing().map(|f| f.rem_euclid(std::f32::consts::TAU));
         }

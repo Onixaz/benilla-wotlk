@@ -230,6 +230,14 @@ every platform. The addresses in this table are the Mac build's.
 | `MovieRecording_IsCodecSupported` | `0x508b20` | `false` for every codec | no QuickTime |
 | `MusicPlayer_PlayPause`, `MusicPlayer_VolumeUp`, `MusicPlayer_VolumeDown`, `MusicPlayer_BackTrack`, `MusicPlayer_NextTrack` | `0x51c100`, `0x51c150`, `0x51c1a0`, `0x51c1f0`, `0x51c240` | nothing | no music player remote |
 
+## Model widgets
+
+- **12340:** A `<Model>` widget draws its model in the UI pass at its pane's rect, with no cap on
+  how many panes draw at once (`0x960240` queues `0x95fc30` for each).
+- **benilla:** at most 32 panes draw at once (`UI_MODEL_FRAMES` in
+  `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
+  frame camera is spawned up front on a render layer of its own, so the pool is fixed.
+
 ## Bugs in 12340
 
 Where 12340's code does something other than what it is written to do, benilla does what the code

@@ -624,7 +624,9 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn camera_target_facing(&self) -> Option<f32> {
-        self.minimap.camera_target_facing(self.barber.cam_yaw())
+        // The camera's facing comes through the barber's query: `FlyCam` is held once, mutably,
+        // for the barber close's restore.
+        self.minimap.camera_target_facing(self.barber.camera_yaw())
     }
 
     fn minimap_inside(&self) -> bool {

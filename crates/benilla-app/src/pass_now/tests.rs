@@ -183,6 +183,53 @@ fn the_camera_frame_matches_the_camera_and_frustum_passes() {
     assert_eq!(ours, snap(app.world()));
 }
 
+/// A camera targeting the primary window takes a resolution written straight into the `Window`
+/// resource on the next update, with no `WindowResized` message: the camera pass and the window
+/// are one frame's size.
+#[test]
+fn a_window_camera_takes_a_resolution_written_straight_into_the_window() {
+    use bevy::window::{PrimaryWindow, Window};
+    let mut app = camera_app();
+    let win = app
+        .world_mut()
+        .spawn((
+            Window {
+                resolution: UVec2::new(1600, 900).into(),
+                ..default()
+            },
+            PrimaryWindow,
+        ))
+        .id();
+    let cam = app
+        .world_mut()
+        .spawn((
+            Camera::default(),
+            RenderTarget::default(),
+            Projection::from(PerspectiveProjection::default()),
+        ))
+        .id();
+    app.update();
+    let size = |app: &App| {
+        app.world()
+            .entity(cam)
+            .get::<Camera>()
+            .and_then(|c| c.computed.target_info.as_ref().map(|t| t.physical_size))
+    };
+    assert_eq!(size(&app), Some(UVec2::new(1600, 900)));
+    app.world_mut()
+        .entity_mut(win)
+        .get_mut::<Window>()
+        .unwrap()
+        .resolution
+        .set(1200.0, 700.0);
+    app.update();
+    assert_eq!(
+        size(&app),
+        Some(UVec2::new(1200, 700)),
+        "the window's own size moves the camera's target with no resize message"
+    );
+}
+
 fn class() -> VisibilityClass {
     {
         let mut c = VisibilityClass::default();
