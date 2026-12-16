@@ -5,7 +5,7 @@
 //! no Stop keeps moving, a Stop clears the bit whichever input set it, and a one-shot fires once
 //! per call.
 
-use benilla_ui::script::{BindingInput, FiredInput, HeldInput};
+use benilla_ui::script::{BindingInput, HeldInput};
 
 use super::BindingsState;
 
@@ -33,18 +33,6 @@ pub(crate) enum Input {
     Ascend,
     /// `SitStandOrDescendStart`/`DescendStop`, 3.3.5a's bit `0x4000`.
     Descend,
-    /// `JumpOrAscendStart()`'s ground jump.
-    Jump,
-    /// `ToggleRun()`, the walk toggle.
-    ToggleRun,
-    /// `ToggleAutoRun()`.
-    ToggleAutoRun,
-    /// `ToggleSheath()`.
-    ToggleSheath,
-    /// `CameraZoomIn([yards])`, its yards in [`BindingsState::amount`].
-    CameraZoomIn,
-    /// `CameraZoomOut([yards])`, its yards in [`BindingsState::amount`].
-    CameraZoomOut,
 }
 
 /// The bit a Start or Stop names.
@@ -63,23 +51,9 @@ fn held_input(input: HeldInput) -> Input {
     }
 }
 
-/// The one-shot a fire leaves as an edge, and its amount: a zoom's yards, else 1.0. The stand
-/// toggle leaves none: it acts inside its call ([`crate::player::sit_or_stand`]).
-fn fired_input(input: FiredInput) -> Option<(Input, f32)> {
-    Some(match input {
-        FiredInput::Jump => (Input::Jump, 1.0),
-        FiredInput::ToggleRun => (Input::ToggleRun, 1.0),
-        FiredInput::ToggleAutoRun => (Input::ToggleAutoRun, 1.0),
-        FiredInput::SitOrStand => return None,
-        FiredInput::ToggleSheath => (Input::ToggleSheath, 1.0),
-        FiredInput::CameraZoomIn(yards) => (Input::CameraZoomIn, yards),
-        FiredInput::CameraZoomOut(yards) => (Input::CameraZoomOut, yards),
-    })
-}
-
 impl BindingsState {
     /// The held bits of the input control's word (`[InputControl+4]`).
-    pub(super) fn control_word(&self) -> u32 {
+    pub(crate) fn control_word(&self) -> u32 {
         self.held
             .iter()
             .map(|i| match i {
@@ -93,12 +67,12 @@ impl BindingsState {
                 Input::TurnRight => HeldInput::TurnRight.bit(),
                 Input::Ascend => HeldInput::Ascend.bit(),
                 Input::Descend => HeldInput::Descend.bit(),
-                _ => 0,
             })
             .fold(0, |w, b| w | b)
     }
 
-    /// Apply one of Lua's binding calls inside its call.
+    /// Apply one of Lua's binding calls' bit inside its call; a one-shot moves no bit, its engine
+    /// half acting in the call ([`crate::script_calls`]).
     pub(crate) fn apply_script_input(&mut self, input: BindingInput) {
         match input {
             // The set helper early-outs on a bit already set, so a Start on a held bit is no
@@ -106,9 +80,7 @@ impl BindingsState {
             BindingInput::Start(held) => {
                 let i = held_input(held);
                 if !self.pressed(i) {
-                    self.just.push(i);
                     self.held.push(i);
-                    self.control_changed = true;
                 }
             }
             // The clear helper clears the bit whoever set it, so a second key still down on the
@@ -119,19 +91,10 @@ impl BindingsState {
                 let i = held_input(held);
                 if self.pressed(i) {
                     self.held.retain(|&h| h != i);
-                    self.control_changed = true;
                     self.keep_smoothing = keep_smoothing;
                 }
             }
-            // A one-shot is its own press edge.
-            BindingInput::Fire(fired) => {
-                let Some((i, amount)) = fired_input(fired) else {
-                    return;
-                };
-                self.fired.push(i);
-                self.just.push(i);
-                self.amounts.push((i, amount));
-            }
+            BindingInput::Fire(_) => {}
         }
     }
 }

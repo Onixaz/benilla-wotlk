@@ -15,22 +15,55 @@ const SPLINE_TIME_SKIP: u32 = 0x400;
 const BLOCK_HOLD: u32 = 0x200;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
-/// mover; the dev chord with `F` toggles free fly.
+/// mover; the dev chord with `F` toggles free fly. A server path on our mover runs first
+/// ([`server_ride::drive_self_ride`]), then the body, then the sends it owes.
 pub(super) fn control(world: &mut World) {
-    crate::script_calls::raising_step(world, control_body);
+    server_ride::drive_self_ride(world);
+    if let Some(Some(sends)) = crate::script_calls::raising_step_out(world, control_body) {
+        send_owed(world, sends);
+    }
 }
 
-/// [`control`]'s body: what it raises fires as the step returns.
+/// What the movement idle's drain and update send once the frame's move is decided, each event
+/// whole before the next (`0x7413f0`).
+// One per frame, moved once: a box would allocate each frame.
+#[allow(clippy::large_enum_variant)]
+enum Sends {
+    /// A frame the controller does not drive: the acks alone, from the parked status.
+    Undriven(Vec<movement_net::OwedAck>),
+    /// A driven frame's stream, and the time its sends re-arm the heartbeat from.
+    Stream(movement_net::StreamJob, u32),
+}
+
+/// The sends with the `World` lent, so a send that syncs the mover (`0x74167a`, `0x741659`,
+/// `0x7415ce`) runs the sync, its raises fired, before the next send.
+fn send_owed(world: &mut World, sends: Sends) {
+    let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
+        return;
+    };
+    match sends {
+        Sends::Undriven(owed) => movement_net::ack_undriven(&sender, world, &owed),
+        Sends::Stream(job, now_ms) => {
+            // Every movement send sets the heartbeat's deadline (`0x6e9b70`).
+            if movement_net::stream(&sender, world, job) {
+                world.resource_mut::<Player>().driven.deadline =
+                    now_ms.wrapping_add(driven::HEARTBEAT_MS);
+            }
+        }
+    }
+}
+
+/// [`control`]'s body: what it raises fires as the step returns, ahead of the sends it hands on.
 #[allow(clippy::type_complexity)]
 fn control_body(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     // Tupled parameters keep this system under Bevy's limit of 16.
-    mut pointer: (
+    pointer: (
         Res<AccumulatedMouseMotion>,
         Res<camera::LookConfig>,
-        ResMut<camera_zoom::ZoomLimit>,
+        Res<camera_zoom::ZoomLimit>,
         Res<camera::FollowConfig>,
         Res<camera_dynamics::CameraOptions>,
         // Only `nearclip` is read here, for the self-avatar fade.
@@ -42,8 +75,6 @@ fn control_body(
         Option<Res<crate::vehicle::VehicleTables>>,
         // The pitch keys, `PitchUpStart` and `PitchDownStart`'s `0x400` and `0x800`.
         Option<Res<crate::vehicle::VehicleAim>>,
-        // The barber close's view restore (`0x52ea2f`).
-        ResMut<crate::player::camera_view::CameraViews>,
     ),
     mut net: (
         Res<NetCommands>,
@@ -60,12 +91,8 @@ fn control_body(
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
         MessageReader<crate::net::SelfMoveMessage>,
         MessageReader<StandStateRequest>,
-        // Control of a unit granted or revoked: the mover claim and parting pose are ours to give.
-        MessageReader<crate::net::ClientControlMessage>,
         // A knockback on our mover: latched by `wire_in`, flown below, acked after the launch.
         MessageReader<crate::net::KnockBackMessage>,
-        // The loot window's move-start close.
-        ResMut<crate::ui_loot::LootMoveStart>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
         MessageReader<super::ServerStandState>,
     ),
@@ -73,7 +100,6 @@ fn control_body(
         Res<MoveSpeed>,
         Res<InspectMode>,
         Res<crate::ui_script::UiKeyboardCapture>,
-        Res<crate::ui_script::PlayerUiClickConsumed>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
         Res<crate::bindings::BindingsState>,
         // The far-sight subject, resolved earlier since this system holds our `Transform` mutably.
@@ -81,8 +107,6 @@ fn control_body(
         // Tells a revoked body from a granted creature in the control handoff.
         Res<crate::net::SelfGuid>,
         Res<scoped_view::ScopedView>,
-        // The loading cover blanks input at the source; a gesture in flight is unwound below.
-        Res<crate::loading_screen::LoadingScreen>,
         // Our body's create-block mover state, forced in as the reference's create does.
         MessageReader<crate::net::SelfCreateMover>,
         // The driven body's guid, own modes and second word, for the hand-over (`wire_in`).
@@ -96,11 +120,6 @@ fn control_body(
             ),
             With<Embodied>,
         >,
-        // The one auto-move cell, follow or a Click to Move walk, which a knockback clears.
-        ResMut<super::follow::FollowState>,
-        ResMut<super::approach::Approach>,
-        // The stand-state setter's barber leg.
-        crate::ui_barber::BarberStand,
     ),
     mut commands: Commands,
     mut player: ResMut<Player>,
@@ -110,8 +129,6 @@ fn control_body(
     // The body we drive, a possessed creature's included ([`BodyQuery`]).
     mut body: BodyQuery,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
-    // A press starts a look and arms a click test, which the input pass settles at the release.
-    mut click_tests: ResMut<camera::WorldClickTests>,
     // This frame's camera inputs, which the camera update [`seat`] reads in the world update.
     mut seat: ResMut<CameraSeat>,
     // The liquid query, the transports, the world's facets and the body's collision radius.
@@ -134,27 +151,21 @@ fn control_body(
             ),
         >,
     ),
-) {
+) -> Option<Sends> {
     let (world, transports, facets) = (&world_q.0, &world_q.1, &world_q.2);
-    let camera::WorldClickTests {
-        left: left_click,
-        right: right_click,
-    } = &mut *click_tests;
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
-        return;
+        return None;
     };
     let (mut window, mut cursor_opts) = window.into_inner();
     let mouse_motion = &pointer.0;
     let look_cfg = *pointer.1;
     let (zoom_bounds, zoom_floor) = (pointer.2.bounds(&pointer.6), pointer.2.barber_floor);
     let vehicle_zoom = pointer.6.ask;
-    let (move_speed, inspect, ui_capture, click_consumed) =
-        (&speed_ui.0, &speed_ui.1, &speed_ui.2, &speed_ui.3);
-    let binds = &speed_ui.4;
-    let view_subject = &speed_ui.5;
-    let self_guid = speed_ui.6 .0;
-    let scoped = &speed_ui.7;
-    let covered = speed_ui.8.covering();
+    let (move_speed, inspect, ui_capture) = (&speed_ui.0, &speed_ui.1, &speed_ui.2);
+    let binds = &speed_ui.3;
+    let view_subject = &speed_ui.4;
+    let self_guid = speed_ui.5 .0;
+    let scoped = &speed_ui.6;
     let dt = super::mover::move_step(&time).as_secs_f32();
     // Free fly reads no keys while an EditBox is `typing` (not the per-key `consumed`, a binding's
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
@@ -207,6 +218,18 @@ fn control_body(
     // A shadow copy, written back only on change: a `Mut` each frame marks `CursorOptions` changed,
     // and bevy_winit then re-applies the cursor to the OS every frame, which can stall.
     let mut opts_shadow = cursor_opts.bypass_change_detection().clone();
+    // The drunk wobble's sets the last world frame's idle queued, the oldest of the update's events
+    // (`0x6ef860`), ahead of this frame's mouse turn; the camera turns with the facing set.
+    let wobble = std::mem::take(&mut player.wobble_owed);
+    let mut wobble_turn = 0.0;
+    if let Some((facing, turn)) = wobble.facing {
+        // The facing store wraps into one turn (`0x98c480`).
+        player.face_yaw = wrap_pi(facing);
+        wobble_turn = turn;
+    }
+    if let Some(pitch) = wobble.pitch {
+        player.mover_pitch = pitch;
+    }
     // The facing before the look session, restored below when the mouse may not turn the body.
     let yaw_before_look = player.face_yaw;
     // Off the driven body's descriptor. Stunned is `UNIT_FIELD_FLAGS & 0x40000`, which skips the
@@ -242,26 +265,6 @@ fn control_body(
     let may_turn = mover.may_turn(stunned);
     // `may_turn` and standing; a turn key stands a seated body up instead.
     let mouse_turns_body = mover.mouse_may_turn_body(stunned, stand_state);
-    // The drunk wobble, for the veer and the swim porpoise; zero when turning is refused, as the
-    // reference's sits behind the stun test.
-    let drunk_wobble = {
-        let f = body
-            .single()
-            .ok()
-            .and_then(|(.., store, _, _, _, _, _, _)| store.and_then(|s| s.0.player_drunk_byte()))
-            .map_or(0.0, drunk::fraction);
-        if !may_turn {
-            0.0
-        } else {
-            drunk::wobble(time.elapsed().as_millis() as u32, f)
-        }
-    };
-    // A loading cover cancels a gesture in flight: ending the look session would settle its click
-    // test and click the world we just left, so the tests are dropped first.
-    if covered {
-        *left_click = None;
-        *right_click = None;
-    }
     let focused = window.focused;
     let was_looking = rig.look.is_some();
     run_look_session(
@@ -273,12 +276,8 @@ fn control_body(
         &mut window,
         &mut opts_shadow,
         inspect.enabled,
-        click_consumed.0,
-        left_click,
-        right_click,
         look_cfg,
         &dynamics,
-        time.elapsed_secs(),
         focused,
     );
     // The look's end is the freelook disable with its keep flag (`0x604850`): the sticky stop keeps
@@ -304,9 +303,9 @@ fn control_body(
         }
     }
 
-    // A rebound zoom key steps 1.0 per press, the stock `CameraZoomIn(1.0)` (`Bindings.xml:707`).
-    let zoom = binds.amount(crate::bindings::Input::CameraZoomIn)
-        - binds.amount(crate::bindings::Input::CameraZoomOut);
+    // The zoom verbs moved the target inside their calls ([`super::camera_zoom::zoom_in_call`]);
+    // the glide runs here.
+    let zoom = 0.0;
     // A vehicle seat's zoom (`0x74c0e0`): its preferred distance within its range on the enter,
     // the distance before it on the exit.
     if let Some(z) = vehicle_zoom {
@@ -331,17 +330,16 @@ fn control_body(
         &mut net.2,
         &mut net.4,
         &mut net.5,
-        &mut net.11,
-        &mut net.8,
         &mut net.10,
-        &mut speed_ui.9,
+        &mut net.8,
+        &mut speed_ui.7,
         self_guid,
         transports,
         body.single()
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
         // The second word: the create block's, with the swim-to-fly bit its own grants keep.
-        speed_ui.10.single().ok().map(|(g, m, m2, swim_fly, _)| {
+        speed_ui.8.single().ok().map(|(g, m, m2, swim_fly, _)| {
             let swim_fly = if swim_fly {
                 benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
             } else {
@@ -376,19 +374,9 @@ fn control_body(
             }),
     );
 
-    // A teleport ends the auto-move and closes the loot (`0x72d2d0` calls `0x72aec0(1, 0)`).
+    // A teleport's receipt ended the auto-move and closed the loot in its handler
+    // ([`super::mover_sync::server_moves_mover`]).
     let teleported = std::mem::take(&mut player.teleported);
-    if teleported {
-        let ended = speed_ui.11.stop();
-        if ended {
-            crate::ui_follow::announce_end(&mut commands);
-        }
-        if ended || speed_ui.12.active() {
-            move_trace::auto_move("teleport", player.pos, player.pos);
-        }
-        speed_ui.12.stop();
-        net.12 .0 = true;
-    }
 
     // A pose written from outside the move (the server's, a snap) goes into the block before the
     // deck carries it; a teleport is the block's own (`0x98ba90`).
@@ -471,14 +459,17 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
-            movement_net::ack_undriven(&net.0 .0, &mut player, &acks);
-            return;
+            return Some(Sends::Undriven(acks));
         }
         // After `apply_server_moves`, so this frame's root edge is already in `modes`.
         let may_translate = mover.may_translate(player.modes.rooted);
+        // A refused sync's stops hold until the next sync (`0x5fbcb5`, `0x73c611`): the keys
+        // neither move nor turn the mover, as no per-frame step re-reads them (`0x5fab70`).
+        let halted = player.synced.halts();
+        let (keys_translate, keys_turn) = (may_translate && !halted, may_turn && !halted);
         // The mover's second word refuses strafes, and turns the turn keys under mouselook.
         let no_strafe = player.move_flags2() & input::NO_STRAFE != 0;
-        let vehicle_flags = speed_ui.10.single().ok().and_then(|q| q.4).and_then(|v| {
+        let vehicle_flags = speed_ui.8.single().ok().and_then(|q| q.4).and_then(|v| {
             let tables = pointer.8.as_deref()?;
             Some(tables.vehicle(v.id)?.flags)
         });
@@ -496,8 +487,8 @@ fn control_body(
             &mut player,
             &rig,
             both_buttons,
-            may_translate,
-            may_turn,
+            keys_translate,
+            keys_turn,
             no_strafe,
             forced_forward,
         );
@@ -506,7 +497,6 @@ fn control_body(
             side: side_axis,
             mouselook,
             turning,
-            translating,
             turn_left,
             turn_right,
             ..
@@ -521,59 +511,34 @@ fn control_body(
             .unwrap_or(TURN_RATE);
         // This frame's own turn; `seat_camera` carries the camera by it, the two turning as one.
         // The keyboard turn is a verb (`0x988df0`), which the block's plot turns (`0x987770`).
-        let mut turn_delta = 0.0;
+        // The drunk veer's facing set joins it, so the camera follows the meander.
+        let mut turn_delta = wobble_turn;
         let key_turn: i8 = if turning {
             i8::from(turn_left) - i8::from(turn_right)
         } else {
             0
         };
-        // The drunk veer: while moving, the wobble adds to the facing every frame and commits
-        // through the facing setter, so it streams like a turn; a held keyboard turn skips it. Both
-        // yaw conventions grow leftward, and it joins `turn_delta`, so the camera follows the
-        // meander.
-        if drunk_wobble != 0.0 && translating && !turning {
-            player.face_yaw = wrap_pi(player.face_yaw + drunk_wobble);
-            turn_delta = drunk_wobble;
-            // Every facing write on a limited vehicle clamps into its range (`0x6ee3a0`).
-            if let Some(limit) = rig
-                .vehicle_facing
-                .and_then(|r| crate::vehicle::facing::clamp(player.face_yaw, r))
-            {
-                let past = wrap_pi(player.face_yaw - limit);
-                player.face_yaw -= past;
-                turn_delta -= past;
-            }
-        }
         // Translation dies here, but a root leaves turning live: the reference's allow-list permits
         // the turn, pitch, run/walk and SetFacing commands. A stun, which vmangos applies with a
         // root (`SpellAuras.cpp:3502`), or death stops the turn as well.
-        let moving = may_translate && (fwd_axis != 0 || side_axis != 0);
-        // A keyboard turn or the veer stands a seated body; a mouse turn does not, since the facing
-        // commit refuses a seated player and the turn emitter skips its stand arm while the right
-        // button is held. A right-click stands you instead (`camera::PressGesture::is_click`;
+        let moving = keys_translate && (fwd_axis != 0 || side_axis != 0);
+        // A keyboard turn stands a seated body; a mouse turn does not, since the facing commit
+        // refuses a seated player and the turn emitter skips its stand arm while the right button
+        // is held. A right-click stands you instead (`camera::PressGesture::is_click`;
         // `crate::target::click`).
-        let turned = turn_delta != 0.0 || key_turn != 0;
+        let turned = key_turn != 0;
         // `TOGGLERUN` before the speed select, which reads the bit this frame's press left: the
         // mover reads its `+0x40` word after the input phase.
-        walk::update(&mut player, &body, binds);
+        walk::update(&mut player, &body);
         // The stand state and the sheath toggle, which interlock; returns the committed stand.
-        let mut barber_view = crate::ui_barber::BarberViewRefs {
-            views: Some(&mut pointer.10),
-            rig: Some(&mut rig),
-            cam: Some(&mut cam),
-            zoom: Some(&mut pointer.2),
-            capture: false,
-        };
         let stand_now = posture::update(
             &mut player,
             &body,
-            binds,
             &net.0,
             &mut net.3,
             &mut net.9,
-            &mut net.13,
-            &mut speed_ui.13,
-            &mut barber_view,
+            &mut net.11,
+            &mut commands,
             moving,
             turned,
         );
@@ -595,7 +560,8 @@ fn control_body(
         // the press takes flight instead, airborne or not (`0x5fc070`).
         let was_swimming = player.swimming;
         let was_afloat = was_swimming || player.flying;
-        let jump_press = binds.fired(crate::bindings::Input::Jump) && may_translate && !was_afloat;
+        // The jump's event its call queued (`0x6ecc20`), run here as the mover's update runs it.
+        let jump_press = std::mem::take(&mut player.owed.jump) && may_translate && !was_afloat;
         let fly_press = jump_press && player.modes.can_fly;
         let mut want_jump = jump_press && !fly_press;
         let (ascend, descend) = (
@@ -613,7 +579,9 @@ fn control_body(
             )
         };
         let mut pitch_cmd = None;
-        if binds.control_changed() {
+        // A held bit's change owed the resync ([`super::mover_sync::resync_mover`]).
+        let resync = std::mem::take(&mut player.owed.resync);
+        if resync {
             if full_speed_pitching {
                 pitch_cmd = player.vertical.resync_full_speed(
                     ascend,
@@ -647,7 +615,7 @@ fn control_body(
                 None
             }
         };
-        if binds.control_changed() || player.key_pitch.changed(pitch_keys) {
+        if resync || player.key_pitch.changed(pitch_keys) {
             pitch_cmd = key_resync(&mut player, was_afloat).or(pitch_cmd);
         }
 
@@ -690,7 +658,7 @@ fn control_body(
             player
                 .vertical
                 .resync(ascend, descend, afloat, may_translate, no_strafe);
-            // The flight edge's report resyncs the pitch keys too (`0x7415ce`).
+            // The flight edge's report resyncs the pitch keys too (`0x741659`).
             pitch_cmd = key_resync(&mut player, afloat).or(pitch_cmd);
             move_trace::flight(player.flying, feet);
         }
@@ -760,17 +728,8 @@ fn control_body(
         // `−zspeed`, since the wire's take-off speed is down-positive, as in the jump tail.
         let knockbacks = player.take_knockbacks();
         let knockback = knockbacks.last().copied();
-        // A knockback opens with the movement-start teardown (`0x72d1be`-`0x72d236`): the auto-move
-        // ends (AUTOFOLLOW_END for a follow) and the loot window closes as on a step,
-        // `CloseLoot(1, 1, 0)`.
-        if knockback.is_some() {
-            if speed_ui.11.stop() {
-                info!("follow: ended by a knockback");
-                crate::ui_follow::announce_end(&mut commands);
-            }
-            speed_ui.12.stop();
-            net.12 .0 = true;
-        }
+        // Its receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
+        // ([`super::mover_sync::server_moves_mover`]).
         let knock_launch = knockback.map(|k| {
             let (c, sn, xy) = (k.launch.cos_angle, k.launch.sin_angle, k.launch.xy_speed);
             wow_to_bevy([c * xy, sn * xy, -k.launch.zspeed])
@@ -856,17 +815,17 @@ fn control_body(
         let p = &mut *player;
         let wrote_facing = p.driven.wrote.map_or(p.face_yaw, |(_, f)| f);
         let intent = driven::Intent {
-            fwd: if may_translate && !held {
+            fwd: if keys_translate && !held {
                 fwd_axis.signum() as i8
             } else {
                 0
             },
-            side: if may_translate && !held {
+            side: if keys_translate && !held {
                 side_axis.signum() as i8
             } else {
                 0
             },
-            turn: if may_turn && !held { key_turn } else { 0 },
+            turn: if keys_turn && !held { key_turn } else { 0 },
             walking: p.walking,
             facing: (p.face_yaw != wrote_facing).then_some(p.face_yaw),
             pitch: (p.mover_pitch != p.driven.block.pitch).then_some(p.mover_pitch),
@@ -874,7 +833,7 @@ fn control_body(
             // swim in its launch (`0x6e9ff0`).
             swim: swimming || breach || knock_breach,
             fly: flying,
-            vertical: if may_translate && (swimming || flying) {
+            vertical: if keys_translate && (swimming || flying) {
                 p.vertical.direction() as i8
             } else {
                 0
@@ -1174,24 +1133,12 @@ fn control_body(
             surface_y: dynamics.surface_y,
         });
 
-        // The cast a move start ends is the move verb's own (`0x5faa40`, in the input pass); only
-        // our own character's moves close the loot window below.
-        let steering_ourselves = player.foreign_mover.is_none();
-        // The loot window's walk-away, the movement-start guard: forward, back, strafe, keyboard
-        // turn, pitch and jump close it, mouse-look facing does not, and only for our own
-        // character.
-        if steering_ourselves
-            && (move_flags_now
-                .difference(player.move_flags)
-                .intersects(move_flags::ANY_MOVE | move_flags::LEFT | move_flags::RIGHT)
-                || jumped)
-        {
-            net.12 .0 = true;
-        }
-
         // Stream the movement: a `MSG_MOVE_*` per axis transition, the jump and fall edges and a
-        // 500 ms heartbeat. A verb's move start leaves here, not in its mover sync (`0x5fc234`,
-        // #1694).
+        // 500 ms heartbeat. Not yet as 12340 (#1694): the axis starts and stops come from the keys
+        // held at this idle, where 12340 queues each inside its verb's call (`0x6ecb50` at
+        // `0x72e669`, the stop `0x71ae10` at `0x5faed9`, each through `0x6ec090`) and sends the
+        // queue here in call order (`0x6ef860` at `0x6f0b58`); a press and release in one pass
+        // sends neither.
         let wire_transport = movement_net::wire_transport(&player);
         // A held frame is simulation time skipped; the mover named is the one we drive.
         let skip = movement_net::SkipClock {
@@ -1213,12 +1160,10 @@ fn control_body(
             owed.sort_by_key(movement_net::OwedAck::arrival);
         }
         let wire_pitch = player.wire_pitch();
-        let sent = movement_net::stream_self_movement(
-            &net.0 .0,
-            &mut player,
+        let job = movement_net::StreamJob {
             move_flags_now,
-            wire_pitch,
-            movement_net::ArcEdges {
+            pitch: wire_pitch,
+            arc: movement_net::ArcEdges {
                 jumped,
                 // A knockback sends its ack instead of `MSG_MOVE_JUMP`.
                 wire_launch: knocked,
@@ -1235,21 +1180,19 @@ fn control_body(
                 verb: Some(verb_status),
             },
             now,
-            &owed,
+            owed,
             pre_launch,
-            wire_transport,
+            transport: wire_transport,
             skip,
-        );
-        // Every movement send sets the heartbeat's deadline (`0x6e9b70`).
-        if sent {
-            player.driven.deadline = now_ms.wrapping_add(driven::HEARTBEAT_MS);
-        }
+        };
+        Some(Sends::Stream(job, now_ms))
     } else {
         // Free fly. Park the mover first, so a detach mid-move leaves no stale flags for observers
         // to extrapolate; a no-op once stopped.
         movement_net::park_mover(&net.0 .0, &mut player);
         seat.0 = None;
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
+        None
     }
 }
 

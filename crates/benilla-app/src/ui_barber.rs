@@ -66,37 +66,6 @@ pub(crate) trait BarberRestore {
     fn restore(&mut self, face_yaw: f32);
 }
 
-/// [`BarberRestore`] over the camera pieces a caller already holds, for a system whose other
-/// parameters borrow the same resources.
-pub(crate) struct BarberViewRefs<'a> {
-    pub(crate) views: Option<&'a mut crate::player::camera_view::CameraViews>,
-    pub(crate) rig: Option<&'a mut crate::player::camera::CameraControl>,
-    pub(crate) cam: Option<&'a mut crate::player::camera::FlyCam>,
-    pub(crate) zoom: Option<&'a mut ZoomLimit>,
-    pub(crate) capture: bool,
-}
-
-impl BarberRestore for BarberViewRefs<'_> {
-    fn restore(&mut self, face_yaw: f32) {
-        if let Some(zoom) = self.zoom.as_deref_mut() {
-            zoom.barber_floor = None;
-        }
-        if self.capture {
-            return;
-        }
-        let (Some(views), Some(rig), Some(cam)) = (
-            self.views.as_deref_mut(),
-            self.rig.as_deref_mut(),
-            self.cam.as_deref_mut(),
-        ) else {
-            return;
-        };
-        if let Some(view) = views.barber_left.take() {
-            crate::player::camera_view::seat_view(views, rig, cam, face_yaw, view);
-        }
-    }
-}
-
 /// [`BarberRestore`] as a system parameter, for the close and the stand-state setter.
 #[derive(SystemParam)]
 pub(crate) struct BarberViewRestore<'w, 's> {
@@ -225,8 +194,9 @@ pub(crate) struct BarberLive<'w, 's> {
     catalog: Option<Res<'w, crate::entities::CharCreate>>,
     commands: Option<Res<'w, NetCommands>>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    player: Option<Res<'w, crate::player::Player>>,
-    view: BarberViewRestore<'w, 's>,
+    /// The view restore, which the view applies before the call returns: the minimap reads the
+    /// camera beside it in the same view.
+    restore: Commands<'w, 's>,
 }
 
 impl BarberLive<'_, '_> {
@@ -289,8 +259,7 @@ impl BarberLive<'_, '_> {
         if let Some(b) = self.body.as_mut() {
             **b = BarberBody::default();
         }
-        let face_yaw = self.player.as_deref().map_or(0.0, |p| p.facing());
-        self.view.restore(face_yaw);
+        self.restore.queue(restore_barber_view);
         true
     }
 

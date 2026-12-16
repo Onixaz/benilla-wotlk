@@ -490,17 +490,23 @@ impl Plugin for TargetPlugin {
                     .chain()
                     .in_set(WorldPick),
             )
-            // The world frame's right mouse-down, in the input pass (`0x4f6c10`): the targeting
-            // cancel and the repair-mode reset, so the press frame's pick and `OnUpdate`s already
-            // read both modes cleared.
+            // The world frame's right mouse-down, in the input pass (`0x4f6c10` -> `0x51fb00` at
+            // `0x4f6c34`): the targeting cancel (`0x809a60` at `0x51fb25`), then the repair-mode
+            // reset (`0x616270` at `0x51fb4b`), so the press frame's pick and `OnUpdate`s already
+            // read both modes cleared. A down is taken after the release before it acted whole
+            // (`0x5fa68d` -> `0x4f7880`), and ahead of its own binding's pick (`0x563150` at
+            // `0x4f6c76`, `0x4fa570` at `0x5fc63f`).
             .add_systems(
                 Update,
                 (
                     crate::spell::targeting::cancel_targeting_on_right_press,
                     crate::ui_merchant::end_repair_mode_on_right_press,
                 )
+                    .chain()
                     .in_set(crate::ui_script::UiPress)
-                    .after(crate::player::camera::send_world_right_press),
+                    .after(crate::player::camera::send_world_right_press)
+                    .after(crate::spell::targeting::commit_object_cast_on_click)
+                    .before(latch_press_pick),
             )
             // After the frame's calls: the clicks, the non-mouse selection writers, then the flash
             // and the ring off the frame's final selection, all reading this frame's pick.

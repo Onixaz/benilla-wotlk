@@ -177,27 +177,47 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
-    // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`); the stand
-    // toggle's setter runs there too (`0x51b223`, `0x51b22f`).
+    // A binding function's bit, set or cleared inside its call (`0x5fa170`, `0x5fa450`), and each
+    // one-shot's engine half there: the stand toggle's setter (`0x51b223`, `0x51b22f`), the jump,
+    // the run and autorun toggles, the sheath toggle (`0x6e23a0`) and the zoom's motion
+    // (`0x5ff950`).
     if let ScriptCall::Binding(input) = call {
-        return with_world(|world| {
-            if input
-                == benilla_ui::script::BindingInput::Fire(
-                    benilla_ui::script::FiredInput::SitOrStand,
-                )
-            {
+        use crate::player::mover_sync;
+        use benilla_ui::script::{BindingInput, FiredInput};
+        return with_world(|world| match input {
+            BindingInput::Start(held) => mover_sync::start(world, held),
+            BindingInput::Stop(..) => {
+                if let Some(mut state) = world.get_resource_mut::<crate::bindings::BindingsState>()
+                {
+                    state.apply_script_input(input);
+                }
+            }
+            BindingInput::Fire(FiredInput::SitOrStand) => {
                 in_call_step(world, crate::player::sit_or_stand);
-            } else if let Some(mut state) =
-                world.get_resource_mut::<crate::bindings::BindingsState>()
-            {
-                state.apply_script_input(input);
+            }
+            BindingInput::Fire(FiredInput::Jump) => in_call_step(world, mover_sync::jump),
+            BindingInput::Fire(FiredInput::ToggleRun) => mover_sync::toggle_run(world),
+            BindingInput::Fire(FiredInput::ToggleAutoRun) => mover_sync::toggle_autorun(world),
+            BindingInput::Fire(FiredInput::ToggleSheath) => {
+                in_call_step(world, crate::player::toggle_sheath);
+            }
+            BindingInput::Fire(FiredInput::CameraZoomIn(yards)) => {
+                crate::player::camera_zoom::zoom_in_call(world, yards);
+            }
+            BindingInput::Fire(FiredInput::CameraZoomOut(yards)) => {
+                crate::player::camera_zoom::zoom_in_call(world, -yards);
             }
         })
         .is_some();
     }
+    // The verb's mover sync inside its call (`0x5fbbc0`).
+    if let ScriptCall::MoverResync = call {
+        return with_world(|world| in_call_step(world, crate::player::mover_sync::resync_mover))
+            .is_some();
+    }
     // `MouselookStart` and `MouselookStop` disarm the pending click and move the channel inside the call (`0x5fcc10`, `0x5fc890`).
     if let ScriptCall::Mouselook(on) = call {
-        return with_world(|world| crate::player::camera::mouselook_in_call(world, on)).is_some();
+        return with_world(|world| crate::player::mover_sync::mouselook(world, on)).is_some();
     }
     // A UI sound and a music verb play inside the call (`0x9858da`, `0x98591b`, `0x9859ef`, `0x98598f`, `0x985a10`).
     if let ScriptCall::Sound(sound) = call {
@@ -463,13 +483,21 @@ pub(crate) fn raising_step<M, S>(world: &mut World, system: S)
 where
     S: IntoSystem<(), (), M> + 'static,
 {
-    match world.run_system_cached(system) {
-        Err(bevy::ecs::system::RegisteredSystemError::Skipped(_)) => return,
-        ran => {
-            step_ran(ran);
-        }
-    }
+    raising_step_out(world, system);
+}
+
+/// [`raising_step`], with the step's output once its raises fired; `None` where it was skipped.
+pub(crate) fn raising_step_out<O, M, S>(world: &mut World, system: S) -> Option<O>
+where
+    O: 'static,
+    S: IntoSystem<(), O, M> + 'static,
+{
+    let out = match world.run_system_cached(system) {
+        Err(bevy::ecs::system::RegisteredSystemError::Skipped(_)) => return None,
+        ran => step_ran(ran),
+    };
     crate::ui_script::live::fire_handler_events(world);
+    out
 }
 
 /// Answer a verb's ask inside the Lua call that made it, over the lent `World`; `None` in a world without the state it reads (a test's partial world), where the verb acts on nothing. A gate or a filing raises nothing here, and the verb signals what the answer leaves; the bind dialogs' answers run step by step, each raise fired at its own (`0x6e0273`, `0x6e02cd`).
@@ -762,6 +790,7 @@ fn apply_one(
             | ScriptCall::DropItemOnUnit(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
+            | ScriptCall::MoverResync
             | ScriptCall::Mouselook(_)
             | ScriptCall::Loot(_)
             | ScriptCall::Bag(_)

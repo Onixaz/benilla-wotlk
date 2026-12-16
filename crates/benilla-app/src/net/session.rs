@@ -13,12 +13,12 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 
 use super::{
-    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ClientControlMessage,
-    ControlFlag, DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex,
-    HomeBind, KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage,
-    LoginStageMessage, NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer,
-    Proficiencies, RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime,
-    ServerWallClock, TeleportMessage, WorldAuthMessage, WorldportMessage,
+    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ControlFlag,
+    DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex, HomeBind,
+    KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage,
+    NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer, Proficiencies,
+    RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime, ServerWallClock,
+    TeleportMessage, WorldAuthMessage, WorldportMessage,
 };
 
 /// Registers the session handlers.
@@ -43,8 +43,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::KickReason, on_kick_reason)
         .net_handler(K::Teleport, on_mover_edge)
         .net_handler(K::KnockBack, on_mover_edge)
-        .net_handler(K::ClientControl, on_mover_edge)
-        .net_handler(K::ClientControl, on_control_flag)
+        .net_handler(K::ClientControl, on_control_update)
         .net_handler(K::Worldport, on_worldport)
         .net_handler(K::TransferPending, on_transfer)
         .net_handler(K::TransferAborted, on_transfer)
@@ -85,7 +84,6 @@ pub(crate) struct Edges<'w> {
     roster_failed: MessageWriter<'w, RosterFailedMessage>,
     login_failures: MessageWriter<'w, LoginFailedMessage>,
     disconnects: MessageWriter<'w, DisconnectedMessage>,
-    client_control: MessageWriter<'w, ClientControlMessage>,
     transfer: ResMut<'w, PendingTransfer>,
     transfers_pending: MessageWriter<'w, crate::net::TransferPendingMessage>,
 }
@@ -284,12 +282,11 @@ fn disconnected_edge(
     }
 }
 
-/// Teleport, knockback and client control, forwarded unjudged to the controller, which applies
-/// and answers them.
+/// Teleport and knockback, forwarded unjudged to the controller, which applies and answers them.
 fn on_mover_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
-    b: Bridge,
+    mut b: Bridge,
     movers: Query<&super::Guid, With<super::ActiveMover>>,
     mut arrivals: ResMut<super::ForcedMoveArrivals>,
 ) {
@@ -307,7 +304,9 @@ fn on_mover_edge(
             transport,
             orientation,
             &b.self_guid,
+            &mut arrivals,
             &mut e.teleports,
+            &mut b.commands,
         ),
         SessionEvent::KnockBack {
             guid,
@@ -321,11 +320,8 @@ fn on_mover_edge(
             movers.single().ok().map(|g| g.0),
             &mut arrivals,
             &mut e.knockbacks,
+            &mut b.commands,
         ),
-        SessionEvent::ClientControl { mover, allow_move } => {
-            e.client_control
-                .write(ClientControlMessage { mover, allow_move });
-        }
         _ => {}
     }
 }
@@ -333,7 +329,7 @@ fn on_mover_edge(
 /// The control update's UI half: only for our own unit (`0x71c98b`) it writes the control flag and,
 /// on a change, fires `PLAYER_CONTROL_GAINED` or `PLAYER_CONTROL_LOST`, then runs the usable
 /// update (`0x520fe0`).
-fn on_control_flag(
+pub(crate) fn control_flag_half(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
     mut flag: ResMut<ControlFlag>,
@@ -355,6 +351,14 @@ fn on_control_flag(
     ui.world(crate::ui_action::usable_cache::step(
         crate::ui_action::usable_cache::Pass::Full,
     ));
+}
+
+/// `SMSG_CLIENT_CONTROL_UPDATE` (`0x72d0b0`): the update in its handler's step, or deferred for a
+/// unit not in view.
+fn on_control_update(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::ClientControl { mover, allow_move } = ev {
+        crate::player::control_update(world, mover, allow_move);
+    }
 }
 
 /// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
@@ -746,7 +750,9 @@ fn disconnected(
 }
 
 /// `MSG_MOVE_TELEPORT_ACK`: only our own is forwarded to the controller, whose ack resumes our
-/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`).
+/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`). Its
+/// receipt ends the movement under way (`0x72aec0` at `0x72d33b`), in this handler's step.
+#[allow(clippy::too_many_arguments)]
 fn teleport(
     guid: u64,
     counter: u32,
@@ -754,7 +760,9 @@ fn teleport(
     transport: Option<benilla_protocol::TransportPose>,
     orientation: f32,
     self_guid: &SelfGuid,
+    arrivals: &mut super::ForcedMoveArrivals,
     teleports: &mut MessageWriter<TeleportMessage>,
+    commands: &mut Commands,
 ) {
     if self_guid.0 == Some(guid) {
         teleports.write(TeleportMessage {
@@ -763,13 +771,18 @@ fn teleport(
             position,
             orientation,
             transport: transport.map(|t| (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation)),
+            arrival: arrivals.next(),
+        });
+        commands.queue(move |world: &mut World| {
+            crate::player::mover_sync::server_moves_mover(world, guid, "teleport");
         });
     }
 }
 
 /// `SMSG_MOVE_KNOCK_BACK`: a ballistic launch our controller flies and acks, for our body or the
 /// unit we drive (`0x72d1b0`); AzerothCore names a possessed unit when it is our mover. Observers
-/// get `MSG_MOVE_KNOCK_BACK`, so one naming any other unit is dropped.
+/// get `MSG_MOVE_KNOCK_BACK`, so one naming any other unit is dropped. Its receipt ends the
+/// movement under way (`0x72d1be`-`0x72d236`), in this handler's step.
 fn knock_back(
     guid: u64,
     counter: u32,
@@ -778,6 +791,7 @@ fn knock_back(
     active_mover: Option<u64>,
     arrivals: &mut super::ForcedMoveArrivals,
     knockbacks: &mut MessageWriter<KnockBackMessage>,
+    commands: &mut Commands,
 ) {
     if self_guid.0 == Some(guid) || active_mover == Some(guid) {
         knockbacks.write(KnockBackMessage {
@@ -785,6 +799,9 @@ fn knock_back(
             counter,
             launch,
             arrival: arrivals.next(),
+        });
+        commands.queue(move |world: &mut World| {
+            crate::player::mover_sync::server_moves_mover(world, guid, "knockback");
         });
     }
 }
@@ -1051,17 +1068,20 @@ mod knock_back_tests {
         let mut world = World::new();
         world.init_resource::<Messages<KnockBackMessage>>();
         world
-            .run_system_once(move |mut out: MessageWriter<KnockBackMessage>| {
-                knock_back(
-                    guid,
-                    1,
-                    JumpInfo::default(),
-                    &SelfGuid(Some(ME)),
-                    active_mover,
-                    &mut Default::default(),
-                    &mut out,
-                );
-            })
+            .run_system_once(
+                move |mut out: MessageWriter<KnockBackMessage>, mut commands: Commands| {
+                    knock_back(
+                        guid,
+                        1,
+                        JumpInfo::default(),
+                        &SelfGuid(Some(ME)),
+                        active_mover,
+                        &mut Default::default(),
+                        &mut out,
+                        &mut commands,
+                    );
+                },
+            )
             .unwrap();
         world.resource::<Messages<KnockBackMessage>>().len()
     }

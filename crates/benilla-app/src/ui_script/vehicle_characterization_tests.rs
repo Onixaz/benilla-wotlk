@@ -5,8 +5,8 @@
 //! vehicle with two passenger seats).
 
 use benilla_protocol::field::{
-    FIELD_UNIT_CHARM, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH,
-    FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH,
+    FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARM, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FACTIONTEMPLATE,
+    FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH,
 };
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
@@ -108,6 +108,14 @@ fn charm(guid: u64) -> SessionEvent {
     self_values(&[
         (FIELD_UNIT_CHARM, guid as u32),
         (FIELD_UNIT_CHARM + 1, (guid >> 32) as u32),
+    ])
+}
+
+/// Our `PLAYER_FARSIGHT`, which a server sets to the vehicle it seats us in.
+fn farsight(guid: u64) -> SessionEvent {
+    self_values(&[
+        (FIELD_PLAYER_FARSIGHT, guid as u32),
+        (FIELD_PLAYER_FARSIGHT + 1, (guid >> 32) as u32),
     ])
 }
 
@@ -219,8 +227,11 @@ fn boarding_and_leaving_a_demolisher() {
     };
     let verbs: Vec<&str> = SEAT_VERBS.iter().chain(AIM_VERBS).copied().collect();
     let board = ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
-    let take = rig.packets(vec![charm(DEMOLISHER), control(DEMOLISHER)], 3);
-    let give = rig.packets(vec![charm(0), control(ME)], 3);
+    let take = rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    let give = rig.packets(vec![charm(0), control(ME), farsight(0)], 3);
     let leave = ride(&mut rig, ME, None, 2);
     let lines = |seen: &[Seen]| pin(seen, EVENTS, &verbs);
     let at = |event: &str, verbs: &str| format!("{event} | {verbs}");
@@ -265,6 +276,35 @@ fn boarding_and_leaving_a_demolisher() {
             at("UNIT_EXITED_VEHICLE player VehicleDismount", out),
             at("VEHICLE_PASSENGERS_CHANGED", out),
         ]
+    );
+}
+
+/// Our own seat's change to cleared syncs the mover inside the state setter (`0x7489c0`, our unit at
+/// `0x748fd1`, states 0 and 3 at `0x748ff4`), ahead of the transition's events its caller raises
+/// (`0x749650`): a held key's stopped move starts there, its loot close ahead of the seat-to-none
+/// step's `UNIT_EXITING_VEHICLE` and `UNIT_EXITED_VEHICLE`.
+#[test]
+fn our_seat_cleared_syncs_the_mover_ahead_of_its_signals() {
+    use super::input_characterization_tests as input;
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 1)), 2);
+    input::held_but_stopped(&mut rig);
+    input::looting(&mut rig);
+    let leave = ride(&mut rig, ME, None, 2);
+    assert_eq!(
+        (
+            input::among(
+                &leave,
+                &["UNIT_EXITING_VEHICLE", "LOOT_CLOSED", "UNIT_EXITED_VEHICLE"]
+            ),
+            input::started(&rig)
+        ),
+        (
+            vec!["LOOT_CLOSED", "UNIT_EXITING_VEHICLE", "UNIT_EXITED_VEHICLE"],
+            [1, 0, 0, 0]
+        )
     );
 }
 
@@ -402,7 +442,10 @@ fn the_exit_and_the_power_act_inside_their_call() {
     };
     rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
     ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
-    rig.packets(vec![charm(DEMOLISHER), control(DEMOLISHER)], 3);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
     rx.try_iter().count();
     let power = call(
         &mut rig,

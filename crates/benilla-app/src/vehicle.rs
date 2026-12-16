@@ -34,7 +34,9 @@ mod transit;
 pub(crate) use shot::add_send_for_tests;
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
-pub(crate) use control::{init_active_mover, mover_disabled, set_active_mover, MoverGlobal};
+pub(crate) use control::{
+    init_active_mover, init_unit_system, mover_disabled, set_active_mover, MoverGlobal,
+};
 #[cfg(test)]
 pub(crate) use passenger::Transit;
 pub(crate) use passenger::{party_seat_events, Passenger, TransitionCue, SEATED};
@@ -309,10 +311,10 @@ fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut command
     }
 }
 
-/// A login starts the unit system with no mover (`0x742b1e`).
+/// A login starts the unit system (`0x742220`).
 fn on_login(In(ev): In<SessionEvent>, mut commands: Commands) {
     if let SessionEvent::Connected { .. } = ev {
-        commands.queue(control::clear_mover);
+        commands.queue(init_unit_system);
     }
 }
 

@@ -288,10 +288,9 @@ pub(crate) struct Player {
     pub(super) teleported: bool,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
-    /// `SMSG_CLIENT_CONTROL_UPDATE` with `allowMove = 0` named the unit we drive: us, while someone
-    /// mind-controls us, or our possessed creature when feared or confused, the possession
-    /// standing. The reference zeroes its mover; vmangos neither roots a charmed player nor refuses
-    /// its movement, so nothing else holds the body. Unlike a root, it stops turning too.
+    /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
+    /// while feared or mind-controlled, or a possessed unit, which we stay attached to. Unlike a
+    /// root, it stops turning too.
     pub(crate) control_lost: bool,
     /// The unit we drive in place of our body (a mind-controlled creature, Eye of Kilrogg), `None`
     /// for our own. Our body must then send nothing: outbound `MSG_MOVE_*` carry no guid, so the
@@ -451,6 +450,16 @@ pub(crate) struct Player {
     /// Seated in a vehicle: its transport tail as the server gave it, which every move of ours
     /// carries so the server relays us as a rider.
     pub(crate) seat_tail: Option<benilla_protocol::messages::TransportPose>,
+    /// The drunk wobble's facing and pitch sets, queued by the world frame's idle on the mover's
+    /// event queue (`0x6ec090`), which the next movement idle's update runs (`0x6ef860`).
+    pub(super) wobble_owed: super::drunk::WobbleSets,
+    /// The move events a verb's call queued on the mover (`0x6ec090`) for the next movement idle's
+    /// update to run (`0x6ef860`): the jump (`0x6ecc20`), the walk toggle (`0x6ecf10`) and the
+    /// channel resync a bit change owes.
+    pub(crate) owed: super::mover_sync::Owed,
+    /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
+    /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
+    pub(crate) synced: super::mover_sync::Synced,
 }
 
 /// The player's attachment to a transport's frame ([`Player::ride`]).
@@ -588,6 +597,18 @@ impl Player {
     }
 
     /// The mover's second flags word, which every status it sends carries (`0x987153`).
+    /// The drunk wobble's facing set queued for the next movement idle, and the facing now.
+    #[cfg(test)]
+    pub(crate) fn wobble_facing(&self) -> (Option<f32>, f32) {
+        (self.wobble_owed.facing.map(|(f, _)| f), self.face_yaw)
+    }
+
+    /// Queue a wobble facing set, as the world frame's idle does.
+    #[cfg(test)]
+    pub(crate) fn queue_wobble_facing(&mut self, facing: f32) {
+        self.wobble_owed.facing = Some((facing, facing - self.face_yaw));
+    }
+
     pub(crate) fn move_flags2(&self) -> u16 {
         self.modes.flags2
     }

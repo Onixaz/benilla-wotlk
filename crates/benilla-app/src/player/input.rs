@@ -93,8 +93,6 @@ pub(super) struct MoveAxes {
     pub mouselook: bool,
     /// A keyboard turn is held and allowed (a stun refuses it).
     pub turning: bool,
-    /// The reference's `flags & 0xf`, off the net axes: W+S neither streams nor moves.
-    pub translating: bool,
     /// The raw strafe and turn keys, for the swim amounts and the wire's turn bits.
     pub turn_left: bool,
     pub turn_right: bool,
@@ -127,12 +125,9 @@ pub(super) fn move_axes(
     // Forward whatever keys are held ([`forced_forward`]).
     forced_forward: bool,
 ) -> MoveAxes {
-    // ── Autorun ── TOGGLEAUTORUN, a latch (1.12 defaults NUMLOCK and BUTTON4, winit's `Forward`).
+    // ── Autorun ── TOGGLEAUTORUN, a latch its call flips ([`super::mover_sync::toggle_autorun`]).
     // The reference's window-deactivate handler (called only from the WM_ACTIVATE slot) releases
     // every direction bit and keeps `0x1000`.
-    if binds.fired(crate::bindings::Input::ToggleAutoRun) {
-        player.autorun = !player.autorun;
-    }
     // Name an extra mouse button the bindings do not know, rather than fail silently.
     for b in buttons.get_just_pressed() {
         if let MouseButton::Other(n) = b {
@@ -141,22 +136,15 @@ pub(super) fn move_axes(
     }
     // ── The cancel set ── What clears autorun is what makes it a mode, not a held forward. Of
     // the reference's six writers, these have an analog here:
-    // - A W or S key-down, unconditionally: the directional handlers tail into the shared SET
-    //   helper, which clears `0x1000` under `test cl,0x30`, before the axis is built. The release
-    //   path restores nothing, so letting go of S after reversing leaves you standing.
-    // - The transition into both buttons held (the same helper).
+    // - A W or S key-down, and the transition into both buttons held: the set helper clears
+    //   `0x1000` inside the key's call ([`super::mover_sync::start`]). The release path restores
+    //   nothing, so letting go of S after reversing leaves you standing.
     // - Losing the mover, a level: the emitter gate down (health `<= 0`, `MOVEMENTFLAGS & 0x1200`,
     //   stand state 7) makes writer clear the bit at the next emit; ours is `state::may_translate`.
     //   The server-ride term is benilla's own.
     // A jump, a chat EditBox taking focus and a zone change leave it set; mounting is untraced and
     // leaves it set here. A focused chat box releases nothing, so W held through ENTER still runs.
-    let both_buttons_engaged = (both_buttons && rig.world_mouse.rose()) || binds.steering_began();
-    if state::autorun_cancelled(
-        binds.just_pressed(crate::bindings::Input::MoveForward),
-        binds.just_pressed(crate::bindings::Input::MoveBackward),
-        both_buttons_engaged,
-        !may_translate || player.server_riding,
-    ) {
+    if state::autorun_cancelled(false, false, false, !may_translate || player.server_riding) {
         player.autorun = false;
     }
     let autorun = player.autorun;
@@ -196,15 +184,12 @@ pub(super) fn move_axes(
     // precondition both predicates share, so it cannot turn either.
     // Under `NO_STRAFE` the turn keys turn even while mouse-looking (`0x5fb0df`).
     let turning = (!mouselook || no_strafe) && may_turn && (turn_left || turn_right);
-    // The strafe start refuses under `NO_STRAFE` (`0x988b00`), so a strafe key moves nothing.
-    let translating = fwd_axis != 0 || (side_axis != 0 && !no_strafe);
 
     MoveAxes {
         fwd: fwd_axis,
         side: side_axis,
         mouselook,
         turning,
-        translating,
         turn_left,
         turn_right,
     }
@@ -289,14 +274,14 @@ mod tests {
     }
 
     /// Under mouselook a turn key strafes, unless the mover's second word has `NO_STRAFE`: then
-    /// it turns (`0x5fb0df`), and its refused strafe translates nothing (`0x988b00`).
+    /// it turns (`0x5fb0df`), its strafe still asked for the block to refuse (`0x988b00`).
     #[test]
     fn no_strafe_turns_the_turn_keys_under_mouselook() {
         use crate::bindings::Input::TurnLeft;
         let free = axes(&[TurnLeft], true, false, false);
-        assert!(!free.turning && free.translating);
+        assert!(!free.turning);
         let barred = axes(&[TurnLeft], true, true, false);
-        assert!(barred.turning && !barred.translating);
+        assert!(barred.turning);
         assert_eq!(
             barred.side, free.side,
             "the strafe is still asked, for the block to refuse"

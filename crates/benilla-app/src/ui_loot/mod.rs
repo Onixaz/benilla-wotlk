@@ -956,13 +956,6 @@ impl LootLatch {
     }
 }
 
-/// A movement start that closes the loot: the reference's guard, called by every movement-start
-/// emitter, turning included, but not by mouse-look facing. No loot target reaches the range gate,
-/// so there is no distance leash. vmangos also releases on movement (`MovementHandler.cpp:1104`),
-/// but the close is the client's. A loot response that lands while we move sets it too.
-#[derive(Resource, Default)]
-pub(crate) struct LootMoveStart(pub(crate) bool);
-
 pub(crate) struct UiLootPlugin;
 
 /// Applies a loot CVar change.
@@ -983,12 +976,10 @@ impl Plugin for UiLootPlugin {
             .init_resource::<LootConfig>()
             .init_resource::<LootLatch>()
             .init_resource::<LootKneel>()
-            .init_resource::<LootMoveStart>()
             .add_systems(
                 Update,
                 (
-                    // The drain's deselect lands before the selection writers read it, and their
-                    // teardown's close finds this frame's window.
+                    // The pickup sounds of the sweeps made outside a window step.
                     drain_loot
                         .in_set(crate::game_loop::LayerDrain::Idle)
                         .before(crate::target::TargetUpdate),
@@ -1537,17 +1528,29 @@ pub(crate) fn close_on_move_start(
     close(loot, latch, commands, flags, sink)
 }
 
-/// The movement start's close (`0x72e653`) in its own step, then the pickup sounds of the sweeps
-/// made outside a window step (`0x58907f`).
-pub(crate) fn drain_loot(world: &mut World) {
-    let moved = world
-        .get_resource_mut::<LootMoveStart>()
-        .is_some_and(|mut m| std::mem::take(&mut m.0));
-    if moved {
-        with_window(world, |loot, step| {
-            close_on_move_start(loot, step.latch, step.net, step.sink)
-        });
+/// [`close_on_move_start`] inside its caller's call, with the `World` lent: a movement start's
+/// close (`0x72e653`, `0x72e703`, `0x72e7b3`, `0x72e8c5`, `0x72eb53`, `0x72ebd2`, `0x72d236`,
+/// `0x72af4f`), its takes' pickup sounds played there (`0x58907f`); its `LOOT_CLOSED` fires as
+/// the caller's step returns.
+pub(crate) fn close_on_move_start_now(world: &mut World) {
+    if world
+        .get_resource::<LootState>()
+        .is_none_or(|l| l.source().is_none())
+    {
+        return;
     }
+    with_window(world, |loot, step| {
+        close_on_move_start(loot, step.latch, step.net, step.sink)
+    });
+    let pickups = world
+        .get_resource_mut::<LootState>()
+        .map(|mut l| l.take_pickups())
+        .unwrap_or_default();
+    play_pickups(world, pickups);
+}
+
+/// The pickup sounds of the sweeps made outside a window step (`0x58907f`).
+pub(crate) fn drain_loot(world: &mut World) {
     let pickups = world
         .get_resource_mut::<LootState>()
         .map(|mut l| l.take_pickups())
@@ -1789,7 +1792,6 @@ mod tests {
             .add_message::<crate::target::DeselectGuid>()
             .init_resource::<LootState>()
             .init_resource::<LootLatch>()
-            .init_resource::<LootMoveStart>()
             .init_resource::<GroupState>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
@@ -3052,7 +3054,6 @@ mod tests {
             .add_message::<crate::target::DeselectGuid>()
             .init_resource::<LootState>()
             .init_resource::<LootLatch>()
-            .init_resource::<LootMoveStart>()
             .init_resource::<GroupState>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
@@ -3225,7 +3226,7 @@ mod tests {
             open_loot(app, guid, kind, 0, rows);
         };
         let step = |app: &mut App| {
-            app.world_mut().resource_mut::<LootMoveStart>().0 = true;
+            close_on_move_start_now(app.world_mut());
             app.update();
         };
 

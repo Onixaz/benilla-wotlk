@@ -2383,7 +2383,6 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
     app.world_mut().write_message(SheathRequest {
         entity: unit,
         state: 2,
-        ceremony: false,
     });
     app.update();
     assert_eq!(sheath(&app), Some(2), "the shot draws the bow");
@@ -2400,7 +2399,6 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
     app.world_mut().write_message(SheathRequest {
         entity: unit,
         state: 1,
-        ceremony: false,
     });
     swing(&mut app);
     assert_eq!(sheath(&app), Some(1), "the landed swing draws melee");
@@ -2488,15 +2486,17 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
             .map(|v| v.0)
     };
 
-    // Snap to melee-drawn, then press Z.
-    for (state, ceremony) in [(1u8, false), (2, true)] {
-        app.world_mut().write_message(SheathRequest {
-            entity: unit,
-            state,
-            ceremony,
-        });
-        app.update();
-    }
+    // Snap to melee-drawn, then press Z: the toggle sets inside its call.
+    app.world_mut().write_message(SheathRequest {
+        entity: unit,
+        state: 1,
+    });
+    app.update();
+    app.world_mut()
+        .get_mut::<AnimDriver>(unit)
+        .unwrap()
+        .toggle_sheath_to(2);
+    app.update();
     assert_eq!(
         visual(&app),
         Some([1, 1]),
@@ -3085,7 +3085,6 @@ fn a_running_shooter_drops_the_nocked_arrow_and_keeps_its_ammo_cache() {
     app.world_mut().write_message(SheathRequest {
         entity: unit,
         state: 2,
-        ceremony: false,
     });
     app.update();
     let latched = |app: &App| {
@@ -3145,7 +3144,6 @@ fn the_weapon_visual_hold_alone_never_puts_a_shooter_in_the_drawn_idle() {
         app.world_mut().write_message(SheathRequest {
             entity: unit,
             state: 2,
-            ceremony: false,
         });
     }
     app.update();
@@ -3236,7 +3234,6 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
     app.world_mut().write_message(SheathRequest {
         entity: unit,
         state: 2,
-        ceremony: false,
     });
     app.update();
     app.update();
@@ -3378,7 +3375,6 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
     app.world_mut().write_message(SheathRequest {
         entity: unit,
         state: 2,
-        ceremony: false,
     });
     app.update();
     app.update();

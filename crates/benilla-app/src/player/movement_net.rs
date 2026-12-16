@@ -154,14 +154,112 @@ pub(crate) struct DeferredStart {
     announced: bool,
 }
 
-/// Streams this frame's movement as the reference does: a `MSG_MOVE_*` per axis transition (its
-/// broadcaster picks the opcode from the flag delta, `0x6e9870`), a `SET_FACING` or `SET_PITCH`
-/// once the facing or pitch leaves the last sent by 0.1 rad (`0x71ae80`), and a heartbeat every
-/// 500 ms while moving. Airborne, the forward, back and strafe transitions go silent and their
-/// live bits ride the packets that do go out. Sends are fire-and-forget; updates `player`'s
-/// last-sent flags, facing and pitch. Whether anything went out, which re-arms the heartbeat's
-/// deadline (`0x6e9b70`). Every packet carries the mover's second word (`0x987153`) and `pitch`,
-/// which the status write gates (`0x4f4ed0`).
+/// What the stream's sends lend the mover sync (`0x5fbbc0`) a send runs as it goes: our
+/// [`Player`] between the sends, and the sync itself, with the `World` lent where there is one.
+pub(super) trait StreamHost {
+    /// Our player, as the last send and its sync left it.
+    fn player(&mut self) -> &mut Player;
+    /// The mover sync at a send, its raises fired before the next send.
+    fn sync(&mut self);
+}
+
+/// A bare [`Player`] drives no mover the sync could steer: its head returns at once (`0x5fbbed`).
+impl StreamHost for Player {
+    fn player(&mut self) -> &mut Player {
+        self
+    }
+
+    fn sync(&mut self) {}
+}
+
+/// One frame's stream, as `control` hands it to its sends ([`stream`]).
+pub(super) struct StreamJob {
+    pub(super) move_flags_now: MoveFlags,
+    pub(super) pitch: f32,
+    pub(super) arc: ArcEdges,
+    pub(super) now: f32,
+    pub(super) owed: Vec<OwedAck>,
+    pub(super) pre_launch: Option<AckStatus>,
+    pub(super) transport: Option<TransportPose>,
+    pub(super) skip: SkipClock,
+}
+
+/// The frame's statuses, taken at the stream's head.
+struct Head {
+    wire_flags: MoveFlags,
+    flags2: u16,
+    /// The frame's final status.
+    post: WireStatus,
+    /// The status the frame's input commands left.
+    verb: WireStatus,
+    /// The live status every ack shares but its flags.
+    pose: AckPose,
+}
+
+impl Head {
+    fn of(
+        player: &Player,
+        move_flags_now: MoveFlags,
+        pitch: f32,
+        arc: &ArcEdges,
+        transport: Option<TransportPose>,
+    ) -> Self {
+        let wow_pos = bevy_to_wow(player.pos);
+        // `face_yaw` is unbounded; the reference sends [0, 2π), and vmangos drops a packet with
+        // `|o| > 4π` unrelayed (`VerifyMovementInfo`, `GridDefines.h:203`), a stop included.
+        let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
+        let wire_flags = move_flags_now & OUTBOUND_FLAG_MASK;
+        let flags2 = player.move_flags2();
+        // The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
+        // velocity frozen at take-off, in world XY.
+        let wire_jump = wire_flags
+            .intersects(move_flags::FALLING)
+            .then_some(arc.jump);
+        let post = WireStatus {
+            flags: wire_flags,
+            pos: wow_pos,
+            facing,
+            pitch,
+            fall_time: arc.fall_time,
+            jump: wire_jump,
+            transport,
+        };
+        let verb = arc.verb.map_or(post, |v| WireStatus {
+            flags: v.flags & OUTBOUND_FLAG_MASK,
+            jump: v
+                .flags
+                .intersects(move_flags::FALLING)
+                .then_some(v.jump.unwrap_or(arc.jump)),
+            ..v
+        });
+        // A forced speed change is acked within the server's 4 s window with this frame's live
+        // payload, which vmangos relocates us to and runs its anticheat position tests on. A
+        // granted or revoked mode is acked the same way: the reference's drain acks each event from
+        // the live status it left (`0x6ed17d`), so a root taken mid-fall goes back with its
+        // pending bit, FALLING and the jump tail; it applies and acks one event (`0x6ed70a`)
+        // before it takes the next (`0x6ed84e`), so an ack does not yet carry a mode a later
+        // packet of the frame changed.
+        let pose = AckPose {
+            pos: wow_pos,
+            orientation: facing,
+            pitch,
+            fall_time: arc.fall_time,
+            jump: wire_jump,
+            transport,
+        };
+        Self {
+            wire_flags,
+            flags2,
+            post,
+            verb,
+            pose,
+        }
+    }
+}
+
+/// [`stream`] over a bare [`Player`], its inputs one by one.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn stream_self_movement(
     sender: &Sender<ClientCommand>,
     player: &mut Player,
@@ -174,64 +272,48 @@ pub(super) fn stream_self_movement(
     transport: Option<TransportPose>,
     skip: SkipClock,
 ) -> bool {
-    let ArcEdges {
-        jumped,
-        wire_launch,
-        air_nudged,
-        landed,
-        fall_time,
-        jump,
-        heartbeat,
-        fall_reset,
-        change_transport,
-        facing_set,
-        pitch_set,
-        pitch_key,
-        verb,
-    } = arc;
-    stream_skipped_time(sender, player, skip);
-    let now_ms = (now * 1000.0) as u32;
-    let wow_pos = bevy_to_wow(player.pos);
-    // `face_yaw` is unbounded; the reference sends [0, 2π), and vmangos drops a packet with
-    // `|o| > 4π` unrelayed (`VerifyMovementInfo`, `GridDefines.h:203`), a stop included.
-    let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
-    let wire_flags = move_flags_now & OUTBOUND_FLAG_MASK;
-    let flags2 = player.move_flags2();
-    // The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
-    // velocity frozen at take-off, in world XY.
-    let wire_jump = wire_flags.intersects(move_flags::FALLING).then_some(jump);
-    // The frame's final status, and the one its input commands left.
-    let post = WireStatus {
-        flags: wire_flags,
-        pos: wow_pos,
-        facing,
+    stream(
+        sender,
+        player,
+        StreamJob {
+            move_flags_now,
+            pitch,
+            arc,
+            now,
+            owed: owed.to_vec(),
+            pre_launch,
+            transport,
+            skip,
+        },
+    )
+}
+
+/// Streams this frame's movement as the reference does: a `MSG_MOVE_*` per axis transition (its
+/// broadcaster picks the opcode from the flag delta, `0x6e9870`), a `SET_FACING` or `SET_PITCH`
+/// once the facing or pitch leaves the last sent by 0.1 rad (`0x71ae80`), and a heartbeat every
+/// 500 ms while moving. Airborne, the forward, back and strafe transitions go silent and their
+/// live bits ride the packets that do go out. Sends are fire-and-forget; updates `player`'s
+/// last-sent flags, facing and pitch. Whether anything went out, which re-arms the heartbeat's
+/// deadline (`0x6e9b70`). Every packet carries the mover's second word (`0x987153`) and `pitch`,
+/// which the status write gates (`0x4f4ed0`). Each event runs whole before the next
+/// (`0x7413f0`): a send that syncs the mover runs the sync through `host` before the next send.
+pub(super) fn stream(
+    sender: &Sender<ClientCommand>,
+    host: &mut impl StreamHost,
+    job: StreamJob,
+) -> bool {
+    let StreamJob {
+        move_flags_now,
         pitch,
-        fall_time,
-        jump: wire_jump,
+        arc,
+        now,
+        owed,
+        pre_launch,
         transport,
-    };
-    let verb = verb.map_or(post, |v| WireStatus {
-        flags: v.flags & OUTBOUND_FLAG_MASK,
-        jump: v
-            .flags
-            .intersects(move_flags::FALLING)
-            .then_some(v.jump.unwrap_or(jump)),
-        ..v
-    });
-    // A forced speed change is acked within the server's 4 s window with this frame's live
-    // payload, which vmangos relocates us to and runs its anticheat position tests on. A granted or
-    // revoked mode is acked the same way: the reference's drain acks each event from the live
-    // status it left (`0x6ed17d`), so a root taken mid-fall goes back with its pending bit, FALLING
-    // and the jump tail; it applies and acks one event (`0x6ed70a`) before it takes the next
-    // (`0x6ed84e`), so an ack does not yet carry a mode a later packet of the frame changed.
-    let pose = AckPose {
-        pos: wow_pos,
-        orientation: facing,
-        pitch,
-        fall_time,
-        jump: wire_jump,
-        transport,
-    };
+        skip,
+    } = job;
+    stream_skipped_time(sender, host.player(), skip);
+    let head = Head::of(host.player(), move_flags_now, pitch, &arc, transport);
     // A knockback is one event of the drain (`0x6ed0f0`): its launch (`0x6ed17d`) runs between the
     // acks of the packets around it, so those ahead of it carry the pre-launch status and those
     // after it, the knockback's own ack included, the launch. `launch` is echoed bit for bit:
@@ -242,63 +324,150 @@ pub(super) fn stream_self_movement(
         .filter(|_| pre_launch.is_some())
         .unwrap_or(0);
     let pre = pre_launch.as_ref().map(|p| p.flags);
-    let words = ack_flags(owed, wire_flags, pre)
+    let words: Vec<_> = ack_flags(&owed, head.wire_flags, pre)
         .into_iter()
-        .zip(ack_flags2(owed, flags2));
+        .zip(ack_flags2(&owed, head.flags2))
+        .collect();
     for (i, (ack, words)) in owed.iter().zip(words).enumerate() {
         let p = match &pre_launch {
             Some(p) if i < launched_at => &p.pose,
-            _ => &pose,
+            _ => &head.pose,
         };
         send_ack(sender, ack, words, p);
+        let player = host.player();
         // The ack relocates us server-side, so it is a position report too, and it is a movement
-        // send (`0x7413f0` -> `0x71f0c0`).
-        player.last_pos = p.pos;
-        player
-            .reported_angles
-            .stamp(p.orientation, p.pitch, pitches(words.0, words.1));
-        player.deferred_pitch.announced |= words.0.intersects(move_flags::PITCHES);
-        player.deferred_turn.announced |= words.0.intersects(TURN);
+        // send (`0x7413f0` -> `0x71f0c0`); a teleport's carries no status.
+        if !matches!(ack, OwedAck::Teleport(_)) {
+            player.last_pos = p.pos;
+            player
+                .reported_angles
+                .stamp(p.orientation, p.pitch, pitches(words.0, words.1));
+            player.deferred_pitch.announced |= words.0.intersects(move_flags::PITCHES);
+            player.deferred_turn.announced |= words.0.intersects(TURN);
+        }
+        // A root's or unroot's ack (`0x74167a`) and a teleport's (`0x7415ce`) sync the mover as
+        // they go, ahead of the next event.
+        if ack.syncs() {
+            host.sync();
+        }
     }
+    let mut sent = false;
+    if !owed.is_empty() {
+        sent |= flush_deferred(sender, host.player(), head.flags2, head.post);
+    }
+    // A flight edge's report, then the resync it triggers (`0x7413f0`), so a held key's
+    // `START_ASCEND` follows it.
+    if std::mem::take(&mut host.player().set_fly_owed) {
+        send_status(
+            sender,
+            host.player(),
+            head.flags2,
+            MoveKind::SetFly,
+            head.post,
+        );
+        sent = true;
+        sent |= flush_deferred(sender, host.player(), head.flags2, head.post);
+        // The report syncs the mover as it goes (`0x741659`).
+        host.sync();
+    }
+    finish(sender, host.player(), &head, arc, now, sent)
+}
+
+/// One movement packet with status `st` (`0x71f0c0`), which vmangos relocates the mover to
+/// (`HandleMoverRelocation`).
+fn send_status(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    flags2: u16,
+    kind: MoveKind,
+    st: WireStatus,
+) {
+    if *crate::net::CAST_TRACE {
+        bevy::log::info!(
+            "cast-trace: SEND move {:?} flags={:#x} pos=[{:.3},{:.3},{:.3}] o={:.3}",
+            kind,
+            st.flags,
+            st.pos[0],
+            st.pos[1],
+            st.pos[2],
+            st.facing
+        );
+    }
+    super::move_trace::sent(kind, st.flags, flags2, st.pitch, st.facing, st.pos);
+    let _ = sender.send(ClientCommand::Move {
+        kind,
+        flags: st.flags,
+        flags2,
+        pos: st.pos,
+        orientation: st.facing,
+        pitch: st.pitch,
+        fall_time: st.fall_time,
+        jump: st.jump,
+        // Written only with ON_TRANSPORT: the rider's deck-local pose.
+        transport: st.transport,
+    });
+    player.last_pos = st.pos;
+    player
+        .reported_angles
+        .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
+    player.deferred_pitch.announced |= st.flags.intersects(move_flags::PITCHES);
+    player.deferred_turn.announced |= st.flags.intersects(TURN);
+}
+
+/// A command the move sender reports sends a deferred turn, then pitch, start behind it
+/// (`0x741557` -> `0x721c20`), with status `post`. Whether one went out.
+fn flush_deferred(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    flags2: u16,
+    post: WireStatus,
+) -> bool {
+    let mut sent = false;
+    if let Some((kind, _)) = player.deferred_turn.pending.take() {
+        send_status(sender, player, flags2, kind, post);
+        sent = true;
+    }
+    if let Some((kind, _)) = player.deferred_pitch.pending.take() {
+        send_status(sender, player, flags2, kind, post);
+        sent = true;
+    }
+    sent
+}
+
+/// The stream past its drain and flight report: the update's own sends, then the frame's
+/// transitions, in their order.
+fn finish(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    head: &Head,
+    arc: ArcEdges,
+    now: f32,
+    mut sent: bool,
+) -> bool {
+    let ArcEdges {
+        jumped,
+        wire_launch,
+        air_nudged,
+        landed,
+        fall_time,
+        heartbeat,
+        fall_reset,
+        change_transport,
+        facing_set,
+        pitch_set,
+        pitch_key,
+        ..
+    } = arc;
+    let (wire_flags, flags2, post, verb) = (head.wire_flags, head.flags2, head.post, head.verb);
+    let (wire_jump, transport) = (post.jump, post.transport);
+    let now_ms = (now * 1000.0) as u32;
     let prev = player.move_flags;
     let added = wire_flags & !prev;
     let removed = prev & !wire_flags;
-    let mut sent = false;
     macro_rules! send_at {
         ($kind:expr, $st:expr) => {{
-            let st: WireStatus = $st;
-            if *crate::net::CAST_TRACE {
-                bevy::log::info!(
-                    "cast-trace: SEND move {:?} flags={:#x} pos=[{:.3},{:.3},{:.3}] o={:.3}",
-                    $kind,
-                    st.flags,
-                    st.pos[0],
-                    st.pos[1],
-                    st.pos[2],
-                    st.facing
-                );
-            }
-            super::move_trace::sent($kind, st.flags, flags2, st.pitch, st.facing, st.pos);
-            let _ = sender.send(ClientCommand::Move {
-                kind: $kind,
-                flags: st.flags,
-                flags2,
-                pos: st.pos,
-                orientation: st.facing,
-                pitch: st.pitch,
-                fall_time: st.fall_time,
-                jump: st.jump,
-                // Written only with ON_TRANSPORT: the rider's deck-local pose.
-                transport: st.transport,
-            });
+            send_status(sender, player, flags2, $kind, $st);
             sent = true;
-            // vmangos relocates the mover to every one of these (`HandleMoverRelocation`).
-            player.last_pos = st.pos;
-            player
-                .reported_angles
-                .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
-            player.deferred_pitch.announced |= st.flags.intersects(move_flags::PITCHES);
-            player.deferred_turn.announced |= st.flags.intersects(TURN);
         }};
     }
     macro_rules! send_move {
@@ -306,39 +475,18 @@ pub(super) fn stream_self_movement(
             send_at!($kind, post)
         };
     }
-    // A command the move sender reports sends a deferred turn, then pitch, start behind it
-    // (`0x741557` -> `0x721c20`).
     macro_rules! send_deferred {
         () => {
-            if let Some((kind, _)) = player.deferred_turn.pending.take() {
-                send_move!(kind);
-            }
-            if let Some((kind, _)) = player.deferred_pitch.pending.take() {
-                send_move!(kind);
-            }
+            sent |= flush_deferred(sender, player, flags2, post)
         };
     }
     const FB: MoveFlags = move_flags::FORWARD.union(move_flags::BACKWARD);
     const STRAFE: MoveFlags = move_flags::STRAFE_LEFT.union(move_flags::STRAFE_RIGHT);
-    if !owed.is_empty() {
-        send_deferred!();
-    }
     // Airborne, the forward, back and strafe transitions are silent: while FALLING the reference's
     // move start defers a press into a pending bit (`0x988a20`, `0x988b00`), so the broadcaster
     // sees no flag delta. It defers nothing with nothing moving, so the standstill air nudge does
     // send, carrying the re-seeded jump tail.
     let falling = wire_flags.intersects(move_flags::FALLING);
-    // The arc is JUMP at a keyboard take-off and FALL_LAND at the end, with no trailing Stop, as a
-    // mid-air release only updated the flags. A jumpless fall opens with nothing: the broadcaster
-    // sends only on a locomotion-nibble change (0xf), and vmangos would read the FALLING bit as
-    // movement and stand a seated player up (`Unit.cpp:10398-10399`). A server-driven take-off
-    // sends no JUMP: vmangos flags a JUMP faster than run speed as a cheat, knockbacks included
-    // (`MovementAnticheat.cpp:650`). A flight edge's report, then the resync it triggers
-    // (`0x7413f0`), so a held key's `START_ASCEND` follows it.
-    if std::mem::take(&mut player.set_fly_owed) {
-        send_move!(MoveKind::SetFly);
-        send_deferred!();
-    }
     // The vertical channel's command goes out as the executor runs it (`0x6ef860` cases 6-8),
     // ahead of a hop it may end in this same frame.
     if let Some(kind) = player.vertical.take_sent() {
@@ -694,9 +842,18 @@ pub(super) enum OwedAck {
     },
     /// A knockback the frame launched, acked from the status the launch left (`0x6ed17d`).
     Knock(super::state::PendingKnockback),
+    /// A teleport, applied at its receipt and echoed as the drain runs its event (`0x6ed686`).
+    Teleport(crate::net::TeleportMessage),
 }
 
 impl OwedAck {
+    /// A root's or unroot's ack (`0x74167a`) and a teleport's (`0x7415ce`) sync the mover as they
+    /// go.
+    fn syncs(&self) -> bool {
+        matches!(self, Self::Mode { msg, .. } if msg.mode == benilla_protocol::MoveMode::Root)
+            || matches!(self, Self::Teleport(_))
+    }
+
     /// Its place in the wire order ([`crate::net::ForcedMoveArrivals`]).
     pub(super) fn arrival(&self) -> u64 {
         match self {
@@ -704,6 +861,7 @@ impl OwedAck {
             Self::Height(h) => h.arrival,
             Self::Mode { msg, .. } => msg.arrival,
             Self::Knock(k) => k.arrival,
+            Self::Teleport(t) => t.arrival,
         }
     }
 }
@@ -865,6 +1023,12 @@ fn send_ack(
             jump: pose.jump,
             transport: pose.transport,
         },
+        // The echo is the whole handshake: vmangos relocates us only when it lands
+        // (`ExecuteTeleportNear`, `MovementHandler.cpp:237`).
+        OwedAck::Teleport(t) => ClientCommand::TeleportAck {
+            guid: t.guid,
+            counter: t.counter,
+        },
         OwedAck::Knock(k) => ClientCommand::KnockBackAck {
             guid: k.guid,
             counter: k.counter,
@@ -911,10 +1075,17 @@ pub(super) fn ack_body(
 /// Unacked, vmangos enforces a speed change after 4 s, counts the miss for anticheat and holds the
 /// graveyard repop (`Player.cpp:1332`). The payload is the parked status: our last reported flags
 /// with the modes as they now stand, the airborne pair dropped as no arc runs.
-pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &mut Player, owed: &[OwedAck]) {
+/// A root's, an unroot's or a teleport's ack syncs the mover through `host` as it goes, ahead of
+/// the next ack.
+pub(super) fn ack_undriven(
+    sender: &Sender<ClientCommand>,
+    host: &mut impl StreamHost,
+    owed: &[OwedAck],
+) {
     if owed.is_empty() {
         return;
     }
+    let player = host.player();
     let transport = wire_transport(player);
     let flying = if player.flying {
         move_flags::FLYING
@@ -937,14 +1108,22 @@ pub(super) fn ack_undriven(sender: &Sender<ClientCommand>, player: &mut Player, 
         jump: None,
         transport: transport.filter(|_| flags.intersects(move_flags::ON_TRANSPORT)),
     };
-    let words = ack_flags(owed, flags, None)
+    let words: Vec<_> = ack_flags(owed, flags, None)
         .into_iter()
-        .zip(ack_flags2(owed, player.move_flags2()));
+        .zip(ack_flags2(owed, player.move_flags2()))
+        .collect();
     for (ack, words) in owed.iter().zip(words) {
         send_ack(sender, ack, words, &pose);
-        player
-            .reported_angles
-            .stamp(pose.orientation, pose.pitch, pitches(words.0, words.1));
+        if !matches!(ack, OwedAck::Teleport(_)) {
+            host.player().reported_angles.stamp(
+                pose.orientation,
+                pose.pitch,
+                pitches(words.0, words.1),
+            );
+        }
+        if ack.syncs() {
+            host.sync();
+        }
     }
 }
 

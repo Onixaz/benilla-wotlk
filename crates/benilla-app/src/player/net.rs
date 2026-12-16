@@ -105,28 +105,27 @@ fn on_collision_height_changed(
 
 fn on_stand_state_update(
     In(ev): In<SessionEvent>,
+    mut commands: Commands,
     mut out: MessageWriter<ServerStandState>,
     // `Option`: a client built without the player plugin holds no mover.
     player: Option<ResMut<Player>>,
     me: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
-    mut barber: crate::ui_barber::BarberStand,
-    mut asks: MessageWriter<super::StandStateRequest>,
-    mut view: crate::ui_barber::BarberViewRestore,
 ) {
     if let SessionEvent::StandStateUpdate { state } = ev {
         // With our player held (`0x73f571`).
         let (Some(mut player), Ok(store)) = (player, me.single()) else {
             return;
         };
-        super::posture::server_stand_state(
-            &mut player,
-            state,
-            store.0.unit_stand_state(),
-            &mut barber,
-            &mut asks,
-            &mut view,
-        );
+        let changed =
+            super::posture::server_stand_state(&mut player, state, store.0.unit_stand_state());
         out.write(ServerStandState { state });
+        // A change runs the local apply's tail in the handler (`0x73f540` -> `0x73f060` ->
+        // `0x6e2b30`).
+        if changed {
+            commands.queue(move |world: &mut World| {
+                super::posture::changed_tail(world, state);
+            });
+        }
     }
 }
 

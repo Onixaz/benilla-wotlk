@@ -61,6 +61,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ObjectDestroyed, on_object_destroyed)
         .net_handler(K::ObjectsRemoved, on_objects_removed)
         .net_handler(K::ObjectsNear, on_objects_near)
+        .net_handler(K::ObjectUpdateEnd, on_object_update_end)
         .net_handler(K::MonsterMove, on_monster_move)
         .net_handler(K::GameObjectInfo, on_gameobject_info)
         .net_handler(K::GameObjectDespawnAnim, on_gameobject_despawn_anim)
@@ -193,6 +194,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if sc.self_guid.0 == Some(guid) {
             sc.ui.world(crate::far_sight::at_construct);
         }
+        // A unit's post-init replays the control update deferred for it (`0x7401e6`), ahead of a
+        // player's own init (`0x6e82ac`); a parked one takes no post-init (`0x4d64ae`).
+        if matches!(kind, EntityKind::Unit | EntityKind::Player) && !sc.parked.contains(guid) {
+            sc.ui
+                .world(move |world| crate::player::replay_deferred_control(world, guid));
+        }
         // Our own player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`) before the active player's init (`0x6e8378`).
         if sc.self_guid.0 == Some(guid) && kind == EntityKind::Player {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
@@ -223,6 +230,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             sc.ui.world(crate::ui_action::usable_cache::step(
                 crate::ui_action::usable_cache::Pass::Full,
             ));
+        }
+        // The same grant hands our body its control back, a possession in hand aside (`0x6e80b6`).
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui.world(crate::player::hand_back_control_at_create);
         }
         // The control state's re-seed (`0x6e8160` -> `0x513880`): our guid the active mover and
         // its tail run (`0x717c50` -> `0x747f40`), ahead of the UI's world entry.
@@ -1120,6 +1131,18 @@ fn on_objects_near(In(ev): In<SessionEvent>, mut sc: Scene) {
                 revive(&mut sc, guid, None, None);
             }
         }
+    }
+}
+
+/// The update's end: each object it revived, in revive order, runs its re-enable handler
+/// (`0x4d7190`-`0x4d7202`); a unit's replays the control update deferred for it (`0x74039f`).
+fn on_object_update_end(In(ev): In<SessionEvent>, mut sc: Scene) {
+    let SessionEvent::ObjectUpdateEnd = ev else {
+        return;
+    };
+    for guid in sc.parked.take_reenabled() {
+        sc.ui
+            .world(move |world| crate::player::replay_deferred_control(world, guid));
     }
 }
 
@@ -2608,6 +2631,10 @@ fn entry_watch(sc: &mut Scene, guid: u64) {
 /// Our own unit's watches in field order (`0x4d5550`): critter (`0x6cf6c0`), health (`0x73f330`), flags (`0x60c240`), dynamic and player flags (`0x6e103a`, `0x6e10fb`), honor.
 /// `UNIT_FIELD_FLAGS` bit `0x100000`, taxi flight.
 const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x10_0000;
+/// `UNIT_FIELD_FLAGS_2` bit `0x1`, feign death.
+const UNIT_FLAG2_FEIGN_DEATH: u32 = 0x1;
+/// `UNIT_FIELD_FLAGS_2` bit `0x40`, force movement.
+const UNIT_FLAG2_FORCE_MOVEMENT: u32 = 0x40;
 
 fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     use benilla_protocol::field::{
@@ -2884,6 +2911,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     // the combat bit (`0x728fa3`) the usable update, counted in `usable_updates`, then the regen
     // edge (`0x728fc5` -> `0x524600`); a landing's zone update (`0x728ff9`-`0x729002`); then the
     // callback's reaction and pet arms, then the field's script watch.
+    // Its stun arm first: the mover sync (`0x728f78`, `0x728f91`).
+    if merged.stun_moved {
+        sc.ui
+            .world(|world| crate::player::mover_sync::sync_at_site(world, true));
+    }
     if let Some(in_combat) = merged.combat_moved {
         sc.ui
             .write(move |script| script.set_regen_enabled(!in_combat));
@@ -2892,9 +2924,25 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);
     }
     own_field_steps(sc, guid, &merged, FIELD_UNIT_FLAGS..=FIELD_UNIT_FLAGS);
-    // The flags 2 watch on our player, the comprehend bit moved: the language update (`0x73c66a`), ahead of its script watch.
+    // The flags 2 watch on our player: feign death set stops the mover, a sync that may neither
+    // move nor turn (`0x73c5f3`, `0x73c620`); the comprehend bit moved, the language update
+    // (`0x73c66a`); its last arm, the force-move bit moved, syncs again (`0x73c7eb`, `0x73c817`).
+    let feigned = merged
+        .flags2
+        .is_some_and(|(old, new)| (old ^ new) & new & UNIT_FLAG2_FEIGN_DEATH != 0);
+    if feigned {
+        sc.ui
+            .world(|world| crate::player::mover_sync::sync_at_site(world, false));
+    }
     if merged.comprehend_moved {
         sc.ui.fire("LANGUAGE_LIST_CHANGED", Vec::new());
+    }
+    let forced = merged
+        .flags2
+        .is_some_and(|(old, new)| (old ^ new) & UNIT_FLAG2_FORCE_MOVEMENT != 0);
+    if forced {
+        sc.ui
+            .world(|world| crate::player::mover_sync::sync_at_site(world, true));
     }
     own_field_steps(
         sc,
@@ -3767,6 +3815,12 @@ fn merge_fields(
             {
                 merged.combat_moved = Some(e.new & crate::player::UNIT_FLAG_IN_COMBAT != 0);
             }
+            merged.stun_moved |= own
+                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+                && (e.old ^ e.new) & crate::player::UNIT_FLAG_STUNNED != 0;
+            if own && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2) {
+                merged.flags2 = Some((e.old, e.new));
+            }
             // The active player's flags handler: the taxi bit moved and now clear (`0x728fcd`, `0x728fe6`).
             merged.taxi_landed |= own
                 && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
@@ -4025,6 +4079,10 @@ struct Merged {
     pet_edges: Vec<(u16, u32, u32)>,
     /// Our flags' taxi bit cleared: a landing.
     taxi_landed: bool,
+    /// Our flags' stun bit moved (`0x728f78`).
+    stun_moved: bool,
+    /// Our own `UNIT_FIELD_FLAGS_2` `(old, new)` when it moved (`0x73c5d0`).
+    flags2: Option<(u32, u32)>,
     /// Our own `UNIT_FIELD_DISPLAYID` moved (`0x716860`).
     display_moved: bool,
     /// Our own `UNIT_FIELD_LEVEL` moved (`0x72e40c` -> `0x6d66e0`).

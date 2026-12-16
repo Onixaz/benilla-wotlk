@@ -1129,12 +1129,18 @@ fn the_rune_regen_runs_before_the_tick() {
     assert!(g.before("::game_loop::run_idle", Step::Tick.suffix()));
 }
 
-/// The presses outside the key and pointer feeds run in the press pass before the feed and tick (`0x480410` before `0x495320`), their GCD signals at their step (`0x805d70` -> `0x805ec3`): each shows its sweep in its press's frame.
+/// The presses outside the key and pointer feeds run in the press pass before the feed and tick (`0x480410` before `0x495320`), their GCD signals at their step (`0x805d70` -> `0x805ec3`): each shows its sweep in its press's frame. The trade-skill recast, off the last pass's cast edges (its poll `0x47f149`), runs ahead of this pass's input (`0x47f12d`).
 #[test]
 fn the_presses_outside_the_feeds_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
+    let recast = "::ui_tradeskill::drain_trade_skill";
+    assert!(
+        g.before(recast, Step::UiInput.suffix()),
+        "the recast precedes the frame's keys"
+    );
+    assert!(g.before(recast, Step::BindingDispatch.suffix()));
+    assert!(g.before(recast, Step::Tick.suffix()));
     for press in [
-        "::ui_tradeskill::drain_trade_skill",
         "::commit_ground_cast_on_click",
         "::commit_object_cast_on_click",
     ] {

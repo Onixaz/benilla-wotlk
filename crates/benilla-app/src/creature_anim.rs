@@ -405,11 +405,7 @@ pub(crate) fn start_attack_local(
         write_swing(swing, commands, |f| f.sent = true);
     }
     // Idempotent, matching the reference's unconditional call.
-    sheath.write(SheathRequest {
-        entity,
-        state: 1,
-        ceremony: false,
-    });
+    sheath.write(SheathRequest { entity, state: 1 });
     // The auto-ranged spell's clear (`0x6e283a`), then the auto-repeat cancel (`0x6e285a`).
     auto_repeat.set_ranged(None, sink);
     cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
@@ -1251,6 +1247,9 @@ pub(crate) struct AnimDriver {
     sheath_byte: Option<u8>,
     /// The pending mid-animation weapon swap while a draw/stow one-shot plays.
     sheath_swap: Option<SheathSwap>,
+    /// The state the manual toggle left, committed in its call, whose draw/stow the next display
+    /// update plays (the setter's animate, `0x736b60`).
+    sheath_animate_from: Option<u8>,
     /// Whether any animation started this frame, for the weapon-trail latch: the reference reads
     /// `unit+0xd1c` in the animation play call, its single entry point, locomotion included, so
     /// starting to run starts Charge's trail.
@@ -1460,6 +1459,7 @@ impl Default for AnimDriver {
             sheath_restore: false,
             sheath_byte: None,
             sheath_swap: None,
+            sheath_animate_from: None,
             started_anim: false,
             overlay: None,
             overlay_fade: None,
@@ -1548,9 +1548,23 @@ impl AnimDriver {
         self.started_anim = played;
     }
 
-    /// A draw/stow ceremony is in flight: the toggle's debounce (`ToggleSheath` guards 11, 12).
+    /// A draw/stow ceremony is in flight, or set by a toggle and not yet played: the toggle's
+    /// debounce on the bones' sheath sequences (`0x6e23a0`), which the setter starts in its call.
     pub(crate) fn sheath_ceremony_active(&self) -> bool {
-        self.sheath_swap.is_some()
+        self.sheath_swap.is_some() || self.sheath_animate_from.is_some()
+    }
+
+    /// The manual toggle's set inside its call (`0x736d30`, `bInstant = 0`): the state committed,
+    /// the old one kept for the draw/stow the display update plays.
+    pub(crate) fn toggle_sheath_to(&mut self, state: u8) {
+        let old = self.sheath_cur.unwrap_or(0);
+        self.commit_sheath(state);
+        self.sheath_animate_from = Some(old);
+    }
+
+    /// The draw/stow a toggle set, for the display update to play.
+    fn take_sheath_animate(&mut self) -> Option<u8> {
+        self.sheath_animate_from.take()
     }
 }
 

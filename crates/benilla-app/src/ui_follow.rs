@@ -67,13 +67,16 @@ pub(crate) fn announce_end(commands: &mut Commands) {
     });
 }
 
-/// The cancel on the active player: the UI shutdown's (`0x528f00` -> `0x528fdf`), ahead of the world leave and `PLAYER_LOGOUT`.
+/// The UI shutdown's tracking clear with its stop leg on the active player (`0x528f00` -> `0x7272c0(0, 1)` at `0x528fdf`), ahead of the world leave and `PLAYER_LOGOUT`; it acts only while that player is the mover (`0x7272ce`).
 pub(crate) fn cancel_at_shutdown(world: &mut World) {
-    let ended = world
-        .get_resource_mut::<crate::player::FollowState>()
-        .is_some_and(|mut f| f.stop());
-    if ended {
-        crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
+    let me = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    let mover = world
+        .get_resource::<crate::vehicle::MoverGlobal>()
+        .map(|g| g.0);
+    if me.is_some() && me == mover {
+        crate::player::mover_sync::end_auto_move(world);
     }
 }
 
@@ -91,13 +94,15 @@ pub(crate) fn clear_at_destroy(world: &mut World) {
 mod tests {
     use super::*;
 
-    /// The shutdown's cancel raises `END` once, with the `World` lent and the follow cleared.
+    /// The shutdown's clear raises `END` once, with the `World` lent and the follow cleared.
     #[test]
     fn a_stop_raises_end_once_with_the_world_lent() {
         let mut world = World::new();
         let mut follow = crate::player::FollowState::default();
         follow.start(42);
         world.insert_resource(follow);
+        world.insert_resource(crate::net::SelfGuid(Some(7)));
+        world.insert_resource(crate::vehicle::MoverGlobal(7));
         let script = benilla_ui::script::UiScript::new().unwrap();
         let lua = script.lua().clone();
         let read = lua

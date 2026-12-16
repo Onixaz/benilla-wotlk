@@ -1412,6 +1412,7 @@ mod tests {
             world.init_resource::<crate::ui_tradeskill::TradeSkillOpen>();
             world.insert_resource(PossessSpell(42, false));
             world.insert_resource(crate::net::SelfGuid(Some(7)));
+            world.insert_resource(crate::vehicle::MoverGlobal(7));
             let mut follow = crate::player::FollowState::default();
             follow.start(42);
             world.insert_resource(follow);

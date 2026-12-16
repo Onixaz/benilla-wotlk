@@ -70,13 +70,32 @@ pub(super) fn angle_args([norm, angle]: [f32; 2]) -> Vec<ScriptValue> {
 
 /// The mover setter (`0x729010`): a guid other than the global's is stored and the tail runs.
 pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
-    let mut global = world.get_resource_or_init::<MoverGlobal>();
-    if global.0 == guid {
+    let old = world.get_resource_or_init::<MoverGlobal>().0;
+    if old == guid {
         return;
     }
-    global.0 = guid;
+    // The outgoing mover, still in view, clears its tracking with the stop leg (`0x72908d`), then
+    // hands over (`0x7290c1`-`0x7290fd`).
+    if old != 0 && held_unit(world, old) {
+        crate::player::mover_sync::end_auto_move(world);
+        crate::player::mover_outgoing(world, old);
+    }
+    world.resource_mut::<MoverGlobal>().0 = guid;
     debug!("vehicle: active mover {guid:#x}");
+    crate::player::mover_stored(world, guid);
+    // A new mover in view syncs, ahead of the tail (`0x7291a2`, `0x729205`).
+    if guid != 0 && held_unit(world, guid) {
+        crate::player::mover_sync::sync_at_site(world, true);
+    }
     on_set_active_mover(world, guid);
+}
+
+/// `guid` names a unit in view (`0x4d4db0`).
+fn held_unit(world: &World, guid: u64) -> bool {
+    world
+        .get_resource::<GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+        .is_some_and(|e| world.get::<ObjectStore>(e).is_some())
 }
 
 /// A unit's disable or destruction (`0x7351c8`, `0x734c16`): the global zeroed when it names that
@@ -89,11 +108,13 @@ pub(crate) fn mover_disabled(world: &mut World, guid: u64) {
     }
 }
 
-/// The unit system's init at a world session's start (`0x742b1e`): no mover.
-pub(crate) fn clear_mover(world: &mut World) {
+/// The unit system's init at a world session's start: no mover (`0x742b1e`), and no control update
+/// held for a unit not in view (`0x742b85`).
+pub(crate) fn init_unit_system(world: &mut World) {
     if let Some(mut global) = world.get_resource_mut::<MoverGlobal>() {
         global.0 = 0;
     }
+    crate::player::clear_deferred_control(world);
 }
 
 /// The active player's mover init (`0x717c50`): our guid stored and the tail run, as at every
@@ -101,6 +122,8 @@ pub(crate) fn clear_mover(world: &mut World) {
 pub(crate) fn init_active_mover(world: &mut World, guid: u64) {
     world.get_resource_or_init::<MoverGlobal>().0 = guid;
     debug!("vehicle: active mover {guid:#x} (our create's init)");
+    // Its sync, past the mover's send, ahead of the tail (`0x717ccb`).
+    crate::player::mover_sync::sync_at_site(world, true);
     on_set_active_mover(world, guid);
 }
 
@@ -115,11 +138,7 @@ fn on_set_active_mover(world: &mut World, guid: u64) {
             ..Default::default()
         };
     }
-    let held = guid != 0
-        && world
-            .get_resource::<GuidIndex>()
-            .and_then(|i| i.0.get(&guid).copied())
-            .is_some_and(|e| world.get::<ObjectStore>(e).is_some());
+    let held = guid != 0 && held_unit(world, guid);
     if held {
         raise(world, "VEHICLE_UPDATE", Vec::new());
     }

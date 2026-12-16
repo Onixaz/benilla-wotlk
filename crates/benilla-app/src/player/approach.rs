@@ -171,6 +171,14 @@ impl Approach {
         self.goal = None;
     }
 
+    /// The object or enemy the walk heads for: the tracked guid the clear reads (`0x72731a`).
+    pub(crate) fn tracked(&self) -> Option<u64> {
+        match self.goal.as_ref()?.toward {
+            Toward::Object { guid, .. } | Toward::Melee { guid, .. } => Some(guid),
+            _ => None,
+        }
+    }
+
     /// The point a ground or melee walk heads for, the destination ring's anchor (`0x7275c0`).
     pub(crate) fn marker(&self) -> Option<Vec3> {
         self.goal.as_ref().and_then(|g| g.marker)
@@ -184,21 +192,8 @@ impl Approach {
     }
 
     /// Our own attack round ends any auto-move but the facing turn (`0x75699a`, `0x7569a3`).
-    /// Our own attack round's cancel (`0x7569b6`); whether it ended a follow, whose
-    /// `AUTOFOLLOW_END` the caller fires.
-    pub(crate) fn end_on_own_round(&mut self, follow: &mut FollowState) -> bool {
-        if self.facing() {
-            return false;
-        }
-        if self.active() {
-            info!("approach: ended by our own attack round");
-            self.stop();
-        }
-        if follow.guid.is_some() {
-            info!("follow: ended by our own attack round");
-            return follow.stop();
-        }
-        false
+    pub(crate) fn ends_on_own_round(&self, follow: &FollowState) -> bool {
+        !self.facing() && (self.active() || follow.guid.is_some())
     }
 
     #[cfg(test)]
@@ -526,7 +521,7 @@ pub(super) fn steer_approach(
     if !approach.active() {
         return;
     }
-    // The start edges ended it after the binding pass ([`follow::end_auto_move_on_start`]).
+    // A key's move start ended it inside its call ([`super::mover_sync::resync_mover`]).
     if input.level_cancels(&player) {
         info!("approach: cancelled by the player's own movement input");
         approach.stop();
@@ -675,6 +670,8 @@ pub(super) fn steer_approach(
     }
     // Rooted, or a pitch far off its aim, lets go of forward, which spares the stuck test.
     let hold = !player.modes.rooted && !(pitch.pitching && pitch.overshoot);
+    // The walk's start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`) syncs in
+    // [`super::mover_sync::sync_tracking_bits`].
     goal.held = hold;
     player.auto_forward = hold;
 }
@@ -816,9 +813,9 @@ mod tests {
             .add_systems(
                 Update,
                 (
-                    follow::end_auto_move_on_start,
                     follow::steer_follow,
                     steer_approach,
+                    super::super::mover_sync::sync_tracking_bits,
                 )
                     .chain(),
             );
@@ -992,10 +989,8 @@ mod tests {
             Ok(())
         );
         frame(&mut app, true);
-        // Autorun's on edge, `BUTTON4`'s default binding.
-        app.world_mut()
-            .resource_mut::<crate::bindings::BindingsState>()
-            .fire_for_test(crate::bindings::Input::ToggleAutoRun);
+        // Autorun's on edge, `BUTTON4`'s default binding: its sync's move start clears the tracking.
+        super::super::mover_sync::end_auto_move(app.world_mut());
         frame(&mut app, true);
         let approach = app.world().resource::<Approach>();
         assert!(!approach.active() && approach.arrived.is_none());
@@ -1319,11 +1314,13 @@ mod tests {
             .run_system_once(move |mut auto: AutoMove| auto.face(at))
             .unwrap());
         let end = |app: &mut App| {
-            app.world_mut()
-                .run_system_once(|mut a: ResMut<Approach>, mut f: ResMut<FollowState>| {
-                    a.end_on_own_round(&mut f);
-                })
-                .unwrap();
+            let world = app.world_mut();
+            if world
+                .resource::<Approach>()
+                .ends_on_own_round(world.resource::<FollowState>())
+            {
+                super::super::mover_sync::drop_auto_move(world, true);
+            }
         };
         end(&mut app);
         assert!(app.world().resource::<Approach>().facing());

@@ -31,7 +31,7 @@ pub(crate) use objects::tear_down;
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;
-pub(crate) use session::LoadedMap;
+pub(crate) use session::{control_flag_half, LoadedMap};
 
 pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
@@ -122,7 +122,6 @@ impl Plugin for NetPlugin {
             .add_message::<DrivenCreate>()
             .add_message::<SelfCreateMover>()
             .add_message::<SpeedChangeMessage>()
-            .add_message::<ClientControlMessage>()
             .add_message::<MoveModeMessage>()
             .add_message::<KnockBackMessage>()
             .add_message::<ServerSoundMessage>()
@@ -2917,8 +2916,8 @@ pub(crate) struct LoginFailedMessage {
     pub(crate) terminal: bool,
 }
 
-/// A same-map teleport of our player: snap, then ack. Read by the controller in `Input`.
-#[derive(Message, Clone, Copy)]
+/// A same-map teleport of our player: snapped at its receipt, acked as the drain runs its event.
+#[derive(Message, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct TeleportMessage {
     pub(crate) guid: u64,
     pub(crate) counter: u32,
@@ -2927,6 +2926,8 @@ pub(crate) struct TeleportMessage {
     /// `(transport guid, pose in its frame, facing in its frame)`, set when the teleport keeps us
     /// aboard: a transport's own same-map jump moves its passengers this way.
     pub(crate) transport: Option<(u64, [f32; 3], f32)>,
+    /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
+    pub(crate) arrival: u64,
 }
 
 /// A monster move on the unit we drive, for the mover to build onto its own block at once
@@ -2992,15 +2993,6 @@ impl Default for ControlFlag {
     fn default() -> Self {
         Self(true)
     }
-}
-
-/// `SMSG_CLIENT_CONTROL_UPDATE`, verbatim; the controller decides. `mover` is the unit spoken
-/// about, not the new mover: the server revokes by naming us (`allow_move` false) and grants by
-/// naming another unit.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct ClientControlMessage {
-    pub(crate) mover: u64,
-    pub(crate) allow_move: bool,
 }
 
 /// `SMSG_FORCE_*_SPEED_CHANGE` for any unit; the controller answers the one it moves with

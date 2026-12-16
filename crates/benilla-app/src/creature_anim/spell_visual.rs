@@ -779,11 +779,7 @@ fn stow_for_weapon_effects(
     if def.is_some_and(|d| d.attributes & 0x40000 != 0) {
         return;
     }
-    let sheath = |state| super::SheathRequest {
-        entity,
-        state,
-        ceremony: false,
-    };
+    let sheath = |state| super::SheathRequest { entity, state };
     sheaths.write(sheath(0));
     if def.is_some_and(|d| d.ranged_slot()) {
         sheaths.write(sheath(2));
@@ -2500,7 +2496,6 @@ pub(super) fn route_cast_visuals(
                     out.sheaths.write(super::SheathRequest {
                         entity: ev.entity,
                         state: 2,
-                        ceremony: false,
                     });
                 }
                 if let Some(kit) = resolve_kit_traced(
@@ -2582,7 +2577,6 @@ pub(super) fn route_cast_visuals(
                     out.sheaths.write(super::SheathRequest {
                         entity: ev.entity,
                         state: 2,
-                        ceremony: false,
                     });
                 }
                 // A trajectory cast of ours played its cast kit at the press (`0x80e1b0`).

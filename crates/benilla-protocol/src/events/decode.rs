@@ -1654,7 +1654,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
     }
 }
 
-/// Fan an object-update list out into create/move/remove/values events, moving each mask.
+/// Fan an object-update list out into create/move/remove/values events, moving each mask, closed
+/// by the update's end.
 fn decode_objects(objects: Vec<Object>) -> Vec<SessionEvent> {
     let mut out = Vec::new();
     for object in objects {
@@ -1727,6 +1728,7 @@ fn decode_objects(objects: Vec<Object>) -> Vec<SessionEvent> {
             }
         }
     }
+    out.push(SessionEvent::ObjectUpdateEnd);
     out
 }
 

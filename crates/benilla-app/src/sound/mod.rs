@@ -512,8 +512,11 @@ impl Plugin for SoundPlugin {
                 // At the camera, after day and night's inputs (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`), before
                 // the render's consumers read it.
                 update_audio_listener.in_set(crate::game_loop::WorldStep::Listener),
-                // A dev chord with no 12340 counterpart, read with the frame's keys.
-                toggle_mute.in_set(crate::game_loop::GameLoop::Input),
+                // A dev chord with no 12340 counterpart, read with the frame's raw keys ahead of
+                // their dispatch, as the last-input stamp is.
+                toggle_mute
+                    .in_set(crate::game_loop::GameLoop::Input)
+                    .before(crate::ui_script::UiPress),
                 // The device's state, on the sound engine's heartbeat, which the poll runs
                 // (`0x87c9be` registers `0x87c4b0` on it).
                 (apply_master_volume, apply_focus_gate, poll_mix_health)

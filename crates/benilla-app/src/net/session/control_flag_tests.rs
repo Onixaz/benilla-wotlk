@@ -7,10 +7,10 @@ use benilla_ui::script::UiScript;
 const ME: u64 = 0x7;
 const CREATURE: u64 = 0xF130_000C_1A00_A2B4;
 
-/// [`on_control_flag`] as this fixture registers it.
+/// [`control_flag_half`] as this fixture registers it.
 fn on_control(In(ev): In<SessionEvent>, world: &mut World) {
     assert!(matches!(ev, SessionEvent::ClientControl { .. }));
-    world.run_system_cached_with(on_control_flag, ev).unwrap();
+    world.run_system_cached_with(control_flag_half, ev).unwrap();
 }
 
 fn control(mover: u64, allow_move: bool) -> SessionEvent {
