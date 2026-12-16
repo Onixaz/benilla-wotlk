@@ -24,27 +24,51 @@ use super::{movement_net, Player, SETTLE_TIMEOUT};
 /// The pitch a login opens at when no saved camera pose names one.
 const LOGIN_PITCH: f32 = -0.45;
 
-/// Our player handed over with no server path on it (`0x7290c1`-`0x7290d8`): its move queue
-/// flushed (`0x6ee920`), then `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
-fn yield_own_body(net_cmds: &NetCommands, player: &mut Player, self_guid: Option<u64>) {
-    let Some(me) = self_guid else { return };
-    if player.server_riding {
-        return;
+/// The outgoing mover's flush (`0x6ee920` -> `0x6ed7e0`) on the body we drive: each queued event
+/// runs without its send (`0x6ed0f0`), the walk toggle setting its run mode and the jump and the
+/// vertical and pitch channels' events running no case; then the halt (`0x6ed871` -> `0x6e9980`),
+/// whose stops send nothing (`send` 0 at `0x6e99bc`, `0x6e99f0`, `0x6e9a32`). The held keys start
+/// the next mover afresh, as the setter's sync takes them up (`0x7291a2`).
+fn flush_outgoing(player: &mut Player) {
+    let owed = std::mem::take(&mut player.owed);
+    if owed.walk_toggle
+        && !super::walk::toggle_refused(false, player.modes.rooted, player.server_riding)
+    {
+        player.walking = !player.walking;
     }
-    movement_net::park_mover(&net_cmds.0, player);
+    let walking = player.walking;
+    player.driven.block.set_run_mode(!walking);
+    player.driven.block.halt();
+    player.driven.input = super::driven::VerbInput {
+        walking,
+        ..Default::default()
+    };
+    player.vertical.end();
+    player.move_flags = MoveFlags::empty();
+    player.wire_tail = Default::default();
+}
+
+/// Our player's hand-over status, `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
+fn send_not_active_mover(net_cmds: &NetCommands, player: &mut Player, me: u64) {
     super::move_trace::mover_claim("NOT_ACTIVE_MOVER", me);
     // Our body's second word, and its pitch where that word writes one (`0x4f4ed0`).
     let flags2 = player.move_flags2();
     let pitches = flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0;
+    let pos = bevy_to_wow(player.pos);
+    let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
+    let pitch = if pitches { player.mover_pitch } else { 0.0 };
     let _ = net_cmds.0.send(ClientCommand::NotActiveMover {
         guid: me,
         flags: MoveFlags::empty(),
         flags2,
-        pos: bevy_to_wow(player.pos),
-        orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
-        pitch: if pitches { player.mover_pitch } else { 0.0 },
+        pos,
+        orientation: facing,
+        pitch,
         fall_time: 0,
     });
+    // A movement send: a position report, its angles the last sent (`0x71f0c0`).
+    player.last_pos = pos;
+    player.reported_angles.stamp(facing, pitch, pitches);
 }
 
 /// The world-entry grant of the active player's init (`0x6e7f50`): our body is in control again
@@ -191,25 +215,28 @@ fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
 }
 
 /// The setter's outgoing half (`0x7290c1`-`0x7290fd`), for a held outgoing mover past its tracking
-/// clear: with no server path on it, its move queue flushed (`0x6ee920`) and, for our player,
-/// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`). Not yet as 12340, pending the move queue
-/// (#1694): only our own body is parked here; an outgoing vehicle mover's flush (`0x7290dc`, gated
-/// at `0x7290c1`-`0x7290d8`) has no queue to run.
+/// clear: with no server path on it (`0x7290cd`-`0x7290d8`), the flush of whichever mover we drive
+/// ([`flush_outgoing`], `0x7290dc`), then for our player alone `CMSG_MOVE_NOT_ACTIVE_MOVER`
+/// (`0x7290ee`-`0x7290fd`).
 pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     let self_guid = world
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
-    if self_guid != Some(old) {
-        return;
-    }
     let Some(net) = world
         .get_resource::<NetCommands>()
         .map(|n| NetCommands(n.0.clone()))
     else {
         return;
     };
-    if let Some(mut player) = world.get_resource_mut::<Player>() {
-        yield_own_body(&net, &mut player, self_guid);
+    let Some(mut player) = world.get_resource_mut::<Player>() else {
+        return;
+    };
+    if player.foreign_mover.or(self_guid) != Some(old) || player.server_riding {
+        return;
+    }
+    flush_outgoing(&mut player);
+    if self_guid == Some(old) {
+        send_not_active_mover(&net, &mut player, old);
     }
 }
 
@@ -1240,6 +1267,72 @@ mod control_tests {
         world.insert_resource(FarSightCamera(Some(VEHICLE)));
         control_update(&mut world, ME, false);
         assert_eq!(global(&world), 0, "the camera's unit not in control");
+    }
+
+    /// Every command sent, by kind.
+    fn sends(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<String> {
+        rx.try_iter()
+            .map(|c| match c {
+                ClientCommand::Move { kind, .. } => format!("move {kind:?}"),
+                ClientCommand::SetActiveMover { guid } => format!("set {guid:#x}"),
+                ClientCommand::NotActiveMover { guid, .. } => format!("not {guid:#x}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// A vehicle we drive, handed off mid-move, is flushed at the setter (`0x7290dc` ->
+    /// `0x6ee920`): its queued jump and resync run no case and its walk toggle sets the run mode
+    /// (`0x6ed0f0`), then it halts with no send (`0x6e9980`); only our player sends the hand-over
+    /// (`0x7290ee`-`0x7290fd`).
+    #[test]
+    fn a_vehicle_handed_off_mid_move_is_flushed_at_the_setter() {
+        use benilla_movement::flags as mf;
+        let (mut world, rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        world.insert_resource(MoverGlobal(VEHICLE));
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.foreign_mover = Some(VEHICLE);
+            p.driven.block.flags = mf::FORWARD | mf::STRAFE_LEFT | mf::LEFT;
+            p.driven.input.fwd = 1;
+            p.move_flags = move_flags::FORWARD | move_flags::STRAFE_LEFT | move_flags::LEFT;
+            p.owed.jump = true;
+            p.owed.resync = true;
+            p.owed.walk_toggle = true;
+        }
+        crate::vehicle::set_active_mover(&mut world, ME);
+        let p = world.resource::<Player>();
+        assert_eq!(p.owed, Default::default(), "the queue is flushed");
+        assert!(p.walking, "the walk toggle set its run mode");
+        assert_eq!(
+            p.driven.block.flags & (mf::FORWARD | mf::STRAFE_LEFT | mf::LEFT),
+            0
+        );
+        assert_eq!(
+            p.driven.input.fwd, 0,
+            "the held keys start the next mover afresh"
+        );
+        assert_eq!(
+            sends(&rx),
+            [format!("set {ME:#x}")],
+            "a vehicle's halt and flush send nothing, nor a hand-over"
+        );
+    }
+
+    /// Our player handed off while moving sends its hand-over and nothing ahead of it: the halt's
+    /// stops go out with `send` 0 (`0x6e99bc`, `0x6e99f0`, `0x6e9a32`).
+    #[test]
+    fn our_player_handed_off_mid_move_sends_no_stop() {
+        let (mut world, rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.driven.block.flags = benilla_movement::flags::FORWARD;
+            p.move_flags = move_flags::FORWARD;
+        }
+        crate::vehicle::set_active_mover(&mut world, 0);
+        assert_eq!(sends(&rx), [format!("not {ME:#x}")]);
+        assert!(world.resource::<Player>().move_flags.is_empty());
     }
 
     /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another
