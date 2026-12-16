@@ -40,24 +40,16 @@ use crate::net::{ClientCommand, NetCommands};
 #[derive(Resource, Default)]
 pub(crate) struct Cinematics(pub(crate) CinematicCatalog);
 
-/// Seconds of black left while the world comes back after the end, and whether a cinematic was
-/// in progress (`0xbd07fc`) when the end ran: the flag holds through the world wait (`0x51d876`)
-/// and clears at its end (`0x51d8d7`), whereas an end with nothing up never sets it.
-struct Settling {
-    left: f32,
-    in_progress: bool,
-}
-
 /// The shot being played, plus the deferred-start latch.
 #[derive(Resource, Default)]
 pub(crate) struct Cinematic {
     /// The reference's single-slot latch: a sequence the world was not ready to show.
     pending: Option<u32>,
     playing: Option<Playing>,
-    /// The end boundary's black hold while the world comes back. The reference's cinematic end
-    /// blocks on a terrain load at full black and raises no loading cover; streaming cannot block,
-    /// so the black holds instead, for at most [`SETTLE_BUDGET`].
-    settling: Option<Settling>,
+    /// Seconds of black left while the world comes back after the end. The reference's cinematic
+    /// end blocks on a terrain load at full black and raises no loading cover; streaming cannot
+    /// block, so the black holds instead, for at most [`SETTLE_BUDGET`].
+    settling: Option<f32>,
     /// A skip not yet paid: `StopCinematic` runs the cinematic end as its fade-out's completion, so
     /// [`stop`] sets this and [`drive`] pays it at full black.
     skip: bool,
@@ -103,7 +95,7 @@ impl Cinematic {
     pub(crate) fn in_progress(&self) -> bool {
         (self.started && self.pending.is_some())
             || self.playing.is_some()
-            || self.settling.as_ref().is_some_and(|s| s.in_progress)
+            || self.settling.is_some()
     }
 
     /// A started cinematic whose fade has not ended keeps the loading screen up: the init skips
@@ -481,23 +473,24 @@ fn drive(
 ) {
     // --- The end boundary's tail: hold the black while the world comes back around the body.
     // Both terms, as each covers the other's one-frame race; either false keeps the black.
-    if let Some(mut settle) = cine.settling.take() {
+    if let Some(left) = cine.settling {
         let home = progress
             .as_deref()
             .is_some_and(|p| p.is_ready() && p.presentable())
             && !screen.as_deref().is_some_and(LoadingScreen::covering);
-        settle.left -= time.delta_secs();
-        if home || settle.left <= 0.0 {
+        let left = left - time.delta_secs();
+        if home || left <= 0.0 {
             if !home {
                 warn!(
                     "cinematic: the world did not come back inside the settle budget — \
                      revealing anyway"
                 );
             }
+            cine.settling = None;
             // The tail of the cinematic end fades back in to the live world.
             fade.fade_in(crate::screen_fade::CINEMATIC);
         } else {
-            cine.settling = Some(settle);
+            cine.settling = Some(left);
         }
         return;
     }
@@ -516,10 +509,13 @@ fn drive(
         cine.skip = false;
         end_stopped(&mut cine, net.as_deref());
         cine.stop_owed = true;
-        cine.settling = Some(Settling {
-            left: SETTLE_BUDGET,
-            in_progress: was_in_progress,
-        });
+        if was_in_progress {
+            cine.settling = Some(SETTLE_BUDGET);
+        } else {
+            // Nothing was up, so the camera never left the body: the end's world reload is skipped
+            // (camera within 30 yd, `0x51d831`) and it fades straight back in (`0x51d8dd`).
+            fade.fade_in(crate::screen_fade::CINEMATIC);
+        }
         return;
     }
     let Some(play) = cine.playing.as_mut() else {
@@ -565,10 +561,7 @@ fn drive(
             if ended {
                 // Not faded in yet: the world around the body streamed away during the flight, so
                 // hold the black the reference shows while its own load blocks.
-                cine.settling = Some(Settling {
-                    left: SETTLE_BUDGET,
-                    in_progress: true,
-                });
+                cine.settling = Some(SETTLE_BUDGET);
                 return;
             }
             // The next shot comes in from the black it was armed under.
@@ -781,8 +774,8 @@ mod ack_ledger {
     }
 
     /// `StopCinematic()` with nothing up (`0x524980` -> `0x51d7c0`) still arms the fade to black,
-    /// sends one `CMSG_COMPLETE_CINEMATIC` at black, owes `CINEMATIC_STOP`, and fades back in,
-    /// without ever setting `in_progress()`.
+    /// sends one `CMSG_COMPLETE_CINEMATIC` at black and owes `CINEMATIC_STOP`, then fades straight
+    /// back in without waiting on the world, never setting `in_progress()`.
     #[test]
     fn stopping_with_nothing_up_runs_the_end_through_black_and_back() {
         let (net, rx) = wire();
@@ -791,11 +784,10 @@ mod ack_ledger {
         app.insert_resource(net);
         app.init_resource::<crate::screen_fade::ScreenFade>();
         app.init_resource::<Time>();
+        // The world still streaming: an end with nothing up does not wait on it.
         app.insert_resource(benilla_world::terrain_stream::WorldLoadProgress {
-            ready: 1,
+            ready: 0,
             total: 1,
-            focus_resident: true,
-            scene_ready: true,
             ..Default::default()
         });
         app.add_systems(Update, drive);
@@ -817,19 +809,16 @@ mod ack_ledger {
         let cine = app.world().resource::<Cinematic>();
         assert!(cine.stop_owed, "CINEMATIC_STOP is owed");
         assert!(!cine.in_progress(), "no cinematic was ever in progress");
-        assert!(app
-            .world()
-            .resource::<crate::screen_fade::ScreenFade>()
-            .is_black());
-
-        app.update();
+        assert!(
+            cine.settling.is_none(),
+            "the camera never left the body: no world wait (`0x51d831`)"
+        );
         assert!(
             !app.world()
                 .resource::<crate::screen_fade::ScreenFade>()
                 .is_black(),
-            "fades back in once the world is home"
+            "fades straight back in (`0x51d8dd`)"
         );
-        assert!(app.world().resource::<Cinematic>().settling.is_none());
     }
 
     /// A displaced latch is acked: the server still started the cinematic it dropped.
@@ -956,10 +945,7 @@ mod settling_under_black {
     fn a_world_that_never_returns_still_gets_the_screen_back() {
         let mut app = ended_at_black();
         // Spend the whole budget with the world still away.
-        app.world_mut().resource_mut::<Cinematic>().settling = Some(Settling {
-            left: 0.0,
-            in_progress: true,
-        });
+        app.world_mut().resource_mut::<Cinematic>().settling = Some(0.0);
         app.update();
         assert!(app.world().resource::<Cinematic>().settling.is_none());
         assert!(
@@ -1381,10 +1367,7 @@ mod ui_edges {
         {
             let mut cine = app.world_mut().resource_mut::<Cinematic>();
             cine.playing = None;
-            cine.settling = Some(Settling {
-                left: SETTLE_BUDGET,
-                in_progress: true,
-            });
+            cine.settling = Some(SETTLE_BUDGET);
         }
         app.update();
         app.update();
@@ -1417,10 +1400,7 @@ mod ui_edges {
         {
             let mut cine = app.world_mut().resource_mut::<Cinematic>();
             cine.stop_owed = true;
-            cine.settling = Some(Settling {
-                left: SETTLE_BUDGET,
-                in_progress: true,
-            });
+            cine.settling = Some(SETTLE_BUDGET);
         }
         app.update();
         app.update();

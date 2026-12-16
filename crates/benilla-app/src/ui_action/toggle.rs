@@ -153,10 +153,11 @@ pub(crate) fn is_active_spell(
         })
 }
 
-/// The aura cancel's non-cancelable form guard (`0x803173`-`0x803225` inside `0x802f80`): while
-/// the active player's form byte is nonzero and `d` carries a shapeshift aura effect (`0x24`),
-/// every applied form id must resolve in `SpellShapeshiftForm.dbc` without flag `0x2`
-/// (`cancelable()`); a missing row or set flag `0x2` returns without canceling.
+/// The aura cancel's non-cancelable form guard (`0x803173`-`0x803225` inside `0x802f80`): with the
+/// active player shifted (form byte nonzero), each shapeshift aura effect (`0x24`) in turn names a
+/// form by its `EffectMiscValue`. A form with no `SpellShapeshiftForm.dbc` row, or with flag `0x2`
+/// (not [`ShapeshiftForm::cancelable`]), returns without canceling; the effect naming the current
+/// form ends the walk.
 pub(crate) fn form_cancel_blocked(
     d: &SpellDisplay,
     form_byte: u8,
@@ -165,24 +166,19 @@ pub(crate) fn form_cancel_blocked(
     if form_byte == 0 {
         return false;
     }
-    let mut saw_effect = false;
     for i in 0..3 {
-        if d.effect_apply_aura[i] == SPELL_AURA_MOD_SHAPESHIFT {
-            saw_effect = true;
-            let ok = u32::try_from(d.effect_misc_value[i])
-                .ok()
-                .filter(|&v| v != 0)
-                .or(d.shapeshift_form)
-                .and_then(|id| forms.get(&id))
-                .is_some_and(ShapeshiftForm::cancelable);
-            if !ok {
-                return true;
-            }
+        if d.effect_apply_aura[i] != SPELL_AURA_MOD_SHAPESHIFT {
+            continue;
         }
-    }
-    if !saw_effect {
-        if let Some(id) = d.shapeshift_form {
-            return !forms.get(&id).is_some_and(ShapeshiftForm::cancelable);
+        let form = u32::try_from(d.effect_misc_value[i]).ok();
+        if !form
+            .and_then(|f| forms.get(&f))
+            .is_some_and(ShapeshiftForm::cancelable)
+        {
+            return true;
+        }
+        if form == Some(u32::from(form_byte)) {
+            return false;
         }
     }
     false

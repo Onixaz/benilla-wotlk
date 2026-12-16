@@ -398,7 +398,8 @@ fn find_book_slot_by_name_rank(
 
 /// Name-only or `Name(Subtext)` lookup (`0x540200` -> `0x53f5e0` -> `0x53b4e0`): strips one leading
 /// `!` (`0x54021e`), tries the full string first (`0x540259`), then splits at the last `(` and
-/// cuts subtext at the first `)` (`0x540272`-`0x5402dc`).
+/// cuts subtext at the first `)` (`0x540272`-`0x5402dc`). Nothing is trimmed: `"Fireball (Rank 1)"`
+/// looks up the name `"Fireball "`, which no spell has.
 fn find_book_slot_by_query(model: &Model, query: &str) -> Option<(u32, &'static str)> {
     let query = query.strip_prefix('!').unwrap_or(query);
     if query.is_empty() {
@@ -408,9 +409,9 @@ fn find_book_slot_by_query(model: &Model, query: &str) -> Option<(u32, &'static 
         return Some(hit);
     }
     let open = query.rfind('(')?;
-    let name = query[..open].trim_end();
+    let name = &query[..open];
     let rest = &query[open + 1..];
-    let rank = rest.split(')').next().unwrap_or(rest).trim();
+    let rank = rest.split(')').next().unwrap_or(rest);
     let rank = (!rank.is_empty()).then_some(rank);
     find_book_slot_by_name_rank(model, name, rank)
 }
@@ -1524,6 +1525,16 @@ mod tests {
                 "Interface\\Icons\\Spell_Fire_FlameBolt",
                 "a unit token arg 2 takes form 3, not a rank string"
             );
+            // Nothing is trimmed (`0x540272`): the name before the `(` keeps its space, and the
+            // subtext its padding, so neither matches.
+            for miss in [r#""Fireball (Rank 1)""#, r#""Fireball( Rank 1 )""#] {
+                assert_eq!(
+                    s.eval::<i64>(&format!("return select('#', GetSpellTexture({miss}))"))
+                        .unwrap(),
+                    0,
+                    "{miss}"
+                );
+            }
             // Passive spells and pet spells resolve by name too.
             assert_eq!(
                 s.eval::<Option<i64>>(r#"return IsPassiveSpell("Fire Blast")"#)

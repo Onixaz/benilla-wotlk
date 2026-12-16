@@ -2823,6 +2823,7 @@ fn in_bear_form(rig: &mut Rig) {
         shapeshift_form: Some(FORM),
         effects: [6, 0, 0],
         effect_apply_aura: [36, 0, 0],
+        effect_misc_value: [5, 0, 0],
         ..Default::default()
     };
     spells.catalog = SpellCatalog::from_displays(HashMap::from([(BEAR, bear)]));
@@ -2921,6 +2922,7 @@ fn a_cancelled_form_reads_not_active_before_the_server_answers() {
             shapeshift_form: Some(5),
             effects: [6, 0, 0],
             effect_apply_aura: [36, 0, 0],
+            effect_misc_value: [5, 0, 0],
             ..Default::default()
         };
         spells.catalog = SpellCatalog::from_displays(HashMap::from([(BEAR, bear)]));
@@ -3034,6 +3036,7 @@ fn an_item_uses_form_drop_listener_sends_before_the_cancel_and_the_use() {
         shapeshift_form: Some(5),
         effects: [6, 0, 0],
         effect_apply_aura: [36, 0, 0],
+        effect_misc_value: [5, 0, 0],
         ..Default::default()
     };
     let drink = SpellDisplay {
