@@ -53,9 +53,9 @@ pub(crate) use dress_census::DressCensusPlugin;
 mod reveal;
 pub(crate) use reveal::RevealAuditPlugin;
 
-/// The two exclusive-`World` dumps: the bevy_ui node inventory and the archetype census.
+/// The exclusive-`World` dump: the archetype census.
 mod world_census;
-pub(crate) use world_census::{EntityCensusPlugin, NodeProbePlugin};
+pub(crate) use world_census::EntityCensusPlugin;
 
 /// The same-frame trace: our player's pose as the render reads it against the frame's own.
 mod same_frame;

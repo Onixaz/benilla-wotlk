@@ -419,11 +419,6 @@ pub(crate) fn debug_logout_smoke(
     }
 }
 
-/// The WoW UI font, straight off the patch chain (Bevy's TTF loader over the `mpq://` source).
-pub(crate) fn wow_font(assets: &AssetServer) -> Handle<Font> {
-    assets.load("mpq://Fonts/FRIZQT__.ttf")
-}
-
 /// A `Character` with only its identity filled in.
 #[cfg(test)]
 pub(crate) fn test_character(guid: u64, name: &str) -> Character {

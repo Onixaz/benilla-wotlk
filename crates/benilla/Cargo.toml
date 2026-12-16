@@ -27,6 +27,9 @@ benilla-app = { path = "../benilla-app", default-features = false }
 
 [build-dependencies]
 benilla-buildstamp = { path = "../benilla-buildstamp" }
+# `fold`, which bevy_egui's derive macros switch on in the dev build, in every build: the derive
+# macros of both builds then share one `syn`, and so does every crate that uses them.
+syn = { version = "2", default-features = false, features = ["fold"] }
 
 [[bin]]
 name = "benilla"

@@ -1802,6 +1802,10 @@ fn stage_frame(model: &M2Model, bone: u16) -> (Quat, f32) {
     (rot, scale)
 }
 
+/// The booth image [`drive_create_test`] shows full-screen, over the glue UI.
+#[derive(Resource)]
+pub(super) struct CreateTestShow(Handle<Image>);
+
 /// The create preview instrument:
 /// `WOW_CREATE_TEST="race,sex[,class,skin,face,hairStyle,hairColor,facialHair]"` sets the look
 /// once and shows the bake full-screen. `class` defaults to 1 (Warrior), every dial to 0.
@@ -1844,17 +1848,27 @@ pub(super) fn drive_create_test(
     preview.show_create(look.race, look);
     // Show the booth's render target full-screen, so a live shot shows the body.
     if let Some(PortraitSource::Live(image)) = portraits.0.get(GLUE_SLOT) {
-        commands.spawn((
-            ImageNode::new(image.clone()),
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            GlobalZIndex(2000),
-        ));
+        commands.insert_resource(CreateTestShow(image.clone()));
     }
+}
+
+/// [`drive_create_test`]'s bake as a quad over the whole window, above the loading screen and
+/// the fade and under the device cursor.
+pub(super) fn show_create_test(
+    show: Option<Res<CreateTestShow>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut quads: ResMut<crate::ui_pass::UiQuads>,
+) {
+    let (Some(show), Some(window)) = (show, crate::screen_layer::window_size(&windows)) else {
+        return;
+    };
+    quads.overlays.push(crate::ui_pass::UiQuad {
+        rect: Rect::from_corners(Vec2::ZERO, window),
+        layer: crate::screen_layer::ScreenLayer::CreateTest,
+        texture: Some(show.0.clone()),
+        premultiplied: true,
+        ..default()
+    });
 }
 
 #[cfg(test)]

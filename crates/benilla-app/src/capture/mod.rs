@@ -114,10 +114,10 @@ pub(crate) use probe_vendor_swap::ProbeVendorSwapPlugin;
 pub(crate) use probes::stretch::{active as stretch_active, StretchPlugin};
 pub(crate) use probes::{
     fx_draw_census_plugin, DressCensusPlugin, EntityCensusPlugin, JitterMeterPlugin,
-    LiftCensusPlugin, LiveFpsPlugin, NodeProbePlugin, ParticleCensusPlugin, ProbeChatPlugin,
-    ProbeClock, ProbeDragPlugin, ProbeExitPlugin, ProbeFocusPlugin, ProbeGlueLuaPlugin,
-    ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin, RevealAuditPlugin,
-    SameFramePlugin, SchedCensusPlugin, StallPlugin, TrailCensusPlugin, UnitVisualsPlugin,
+    LiftCensusPlugin, LiveFpsPlugin, ParticleCensusPlugin, ProbeChatPlugin, ProbeClock,
+    ProbeDragPlugin, ProbeExitPlugin, ProbeFocusPlugin, ProbeGlueLuaPlugin, ProbeHoverPlugin,
+    ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin, RevealAuditPlugin, SameFramePlugin,
+    SchedCensusPlugin, StallPlugin, TrailCensusPlugin, UnitVisualsPlugin,
 };
 pub(crate) use realm_walk::RealmWalkPlugin;
 use scenarios::GlueScreen;

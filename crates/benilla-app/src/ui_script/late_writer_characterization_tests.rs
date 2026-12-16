@@ -102,6 +102,21 @@ fn the_loading_cover_draws_on_a_map_change() {
         needs_ack: true,
     });
     rig.run(4);
+    assert!(covering(&rig), "the map change raises the cover");
+    // The cover's quads, in its layer over the UI's, start with the window black (`0x40a35c`).
+    let quads = rig.app.world().resource::<crate::ui_pass::UiQuads>();
+    let cover: Vec<_> = quads
+        .overlays
+        .iter()
+        .filter(|q| q.layer == crate::screen_layer::ScreenLayer::LoadingScreen)
+        .collect();
+    assert!(
+        cover
+            .first()
+            .is_some_and(|q| q.texture.is_none() && q.color == [0.0, 0.0, 0.0, 1.0]),
+        "the cover paints this frame: {} quads",
+        cover.len()
+    );
 }
 
 /// The in-frame cursor shown with `gxCursor` off and moved.
@@ -122,14 +137,15 @@ fn a_moved_software_cursor_draws_in_its_frame() {
             w.set_cursor_position(Some(p));
         }
         rig.run(1);
-        let mut q = rig
-            .app
-            .world_mut()
-            .query_filtered::<&Node, With<crate::cursor::SoftwareCursor>>();
-        let node = q.single(rig.app.world()).expect("the in-frame cursor");
+        let quads = rig.app.world().resource::<crate::ui_pass::UiQuads>();
+        let q = quads
+            .overlays
+            .iter()
+            .find(|q| q.layer == crate::screen_layer::ScreenLayer::Cursor)
+            .expect("the in-frame cursor");
         assert_eq!(
-            (node.display, node.left),
-            (Display::Flex, Val::Px(p.x)),
+            (q.rect.min, q.rect.width()),
+            (p, 32.0),
             "the cursor shows at the pointer"
         );
     };

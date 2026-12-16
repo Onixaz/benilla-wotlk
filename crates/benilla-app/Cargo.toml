@@ -12,7 +12,7 @@ workspace = true
 # `dev` compiles in the instruments; the player build (`scripts/check.sh`) has no defaults.
 default = ["dev"]
 # The asset, format and world crates default `dev` on, so they come in without it, forwarded here.
-dev = ["benilla-assets/dev", "benilla-formats/dev", "benilla-world/dev", "benilla-ui/fixtures"]
+dev = ["benilla-assets/dev", "benilla-formats/dev", "benilla-world/dev", "benilla-ui/fixtures", "dep:bevy_egui"]
 tracy = ["bevy/trace_tracy"]
 # Writes every system's per-run span to `trace-<ts>.json` in the cwd.
 trace_chrome = ["bevy/trace_chrome"]
@@ -27,9 +27,14 @@ bevy.workspace = true
 # `noop`: the characterization rig's stub device (`Device::noop`), which seats the render device
 # headless frames' main-world systems take; a normal dependency so tests and builds share artifacts.
 wgpu = { workspace = true, features = ["noop"] }
-# The debug panel, `dev` only, yet a dependency of every build: as an optional one it would turn
-# on Bevy, `syn` and `ttf-parser` features the player build lacks, and its tests would rebuild Bevy.
-bevy_egui = "0.39"
+# The debug panel's overlay, `dev` only. Its `bevy_ui` feature only orders egui against bevy_ui,
+# which benilla does not build, so it stays off.
+bevy_egui = { version = "0.39", optional = true, default-features = false, features = ["default_fonts", "manage_clipboard", "open_url", "picking", "render"] }
+# What bevy_egui switches on in crates both builds share, switched on in every build, so the player
+# build compiles them identically and dev and player share their compiled Bevy.
+bevy_picking = { version = "0.18.1", default-features = false, features = ["mesh_picking"] }
+bevy_winit = "0.18.1"
+ttf-parser = { version = "0.25", default-features = false, features = ["gvar-alloc"] }
 bytemuck = { version = "1", features = ["derive"] }
 # `f16` decode for the `WOW_BOOTH_DUMP` dump of the `Rgba16Float` booth targets.
 half = "2"

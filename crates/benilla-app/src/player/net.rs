@@ -111,6 +111,7 @@ fn on_stand_state_update(
     me: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
     mut barber: crate::ui_barber::BarberStand,
     mut asks: MessageWriter<super::StandStateRequest>,
+    mut view: crate::ui_barber::BarberViewRestore,
 ) {
     if let SessionEvent::StandStateUpdate { state } = ev {
         // With our player held (`0x73f571`).
@@ -123,6 +124,7 @@ fn on_stand_state_update(
             store.0.unit_stand_state(),
             &mut barber,
             &mut asks,
+            &mut view,
         );
         out.write(ServerStandState { state });
     }

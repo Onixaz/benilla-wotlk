@@ -104,7 +104,7 @@ enum GpuBucket {
     Glow,
     /// The full-screen tail on every camera: tonemapping, upscaling, the MSAA writeback.
     Post,
-    /// The 2D camera's passes, bevy UI, and our `ui_gamma_decode`.
+    /// The 2D camera's passes and our `ui_gamma_decode`.
     Ui,
     /// Every span this file does not name, counted, never dropped.
     Other,
@@ -125,9 +125,7 @@ fn gpu_bucket(path: &str) -> Option<GpuBucket> {
         "main_transparent_pass_3d" | "main_transmissive_pass_3d" => GpuBucket::Transparent,
         p if p.starts_with("ffx_glow") => GpuBucket::Glow,
         "tonemapping" | "upscaling" | "msaa_writeback" | "postprocessing" => GpuBucket::Post,
-        "main_opaque_pass_2d" | "main_transparent_pass_2d" | "ui" | "ui_gamma_decode" => {
-            GpuBucket::Ui
-        }
+        "main_opaque_pass_2d" | "main_transparent_pass_2d" | "ui_gamma_decode" => GpuBucket::Ui,
         _ => GpuBucket::Other,
     })
 }
@@ -425,7 +423,6 @@ mod tests {
         assert_eq!(b("render/ffx_glow_combine/elapsed_gpu"), Some(Glow));
         assert_eq!(b("render/tonemapping/elapsed_gpu"), Some(Post));
         assert_eq!(b("render/upscaling/elapsed_gpu"), Some(Post));
-        assert_eq!(b("render/ui/elapsed_gpu"), Some(Ui));
         assert_eq!(b("render/ui_gamma_decode/elapsed_gpu"), Some(Ui));
         assert_eq!(b("render/main_transparent_pass_2d/elapsed_gpu"), Some(Ui));
         assert_eq!(

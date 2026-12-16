@@ -111,6 +111,7 @@ mod realmlist;
 mod run_mode;
 mod scene_keys;
 mod screen_fade;
+mod screen_layer;
 mod screenshot;
 mod script_calls;
 mod shaders;
@@ -132,7 +133,6 @@ mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_filter;
-mod text_reshape;
 mod textinput;
 /// The scripted session, `WOW_TRAIN`: in a dev build and the PGO training build
 /// (`scripts/pgo-train.sh`), never a player build.

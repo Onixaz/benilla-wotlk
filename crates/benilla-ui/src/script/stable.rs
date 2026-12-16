@@ -315,12 +315,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             super::cursor::clear_cursor(&mut model);
             if let (Some(texture), Ok(slot)) = (icon, u8::try_from(i.max(0))) {
                 // The grab writes the pet, plays the generic grab (`0x520d12`) and signals nothing more (`0x520d08`).
-                model.cursor = Some(super::cursor::CursorPayload::StablePet(
-                    super::cursor::CursorStablePet { slot, texture },
-                ));
+                let payload =
+                    super::cursor::CursorPayload::StablePet(super::cursor::CursorStablePet {
+                        slot,
+                        texture,
+                    });
+                let icon = payload.icon();
+                model.cursor = Some(payload);
                 model.play(super::SoundRequest::KitName(
                     "INTERFACESOUND_CURSORGRABOBJECT".to_string(),
                 ));
+                // The grab's device cursor rebuild, inside the call (`0x6165b0` -> `0x6164b0` at `0x616620` -> `0x6162c0`).
+                write_live(|l| l.cursor_payload_changed(icon));
             }
             Ok(())
         })?,

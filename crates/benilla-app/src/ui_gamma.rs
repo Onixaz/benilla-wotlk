@@ -1,13 +1,11 @@
-//! The player-UI gamma lane's one decode. [`ui_quad.wgsl`](shaders/ui_quad.wgsl) composites the UI
-//! in gamma bytes, as the reference's fixed-function device does into its 8-bit backbuffer: blends
-//! are gamma arithmetic clamped at each write, and `alphaMode="ADD"` is `dst + texel·α` (EGxBlend
-//! 3, `glBlendFunc(GL_SRC_ALPHA, GL_ONE)`). This node decodes the finished image to linear once,
-//! straight into the swapchain (output mode `Skip`, no blit), whose sRGB write re-encodes the
-//! client's byte. Without it the UI presents about 2.2 times too bright. [`UiGammaLane`] gates it
-//! off every other `Camera2d` on `Core2d`.
-//!
-//! Bevy UI (the glue and loading screens) converts in its own shaders ([`use_gamma_ui_shaders`])
-//! and lands on this camera, which [`crate::ui_pass`] makes `IsDefaultUiCamera`.
+//! The player-UI gamma lane's one decode. [`ui_quad.wgsl`](shaders/ui_quad.wgsl) and
+//! [`ui_pass.wgsl`](shaders/ui_pass.wgsl) composite the UI in gamma bytes, as the reference's
+//! fixed-function device does into its 8-bit backbuffer: blends are gamma arithmetic clamped at
+//! each write, and `alphaMode="ADD"` is `dst + texel·α` (EGxBlend 3, `glBlendFunc(GL_SRC_ALPHA,
+//! GL_ONE)`). This node decodes the finished image to linear once, straight into the swapchain
+//! (output mode `Skip`, no blit), whose sRGB write re-encodes the client's byte. Without it the UI
+//! presents about 2.2 times too bright. [`UiGammaLane`] gates it off every other `Camera2d` on
+//! `Core2d`.
 
 use bevy::core_pipeline::core_2d::graph::{Core2d, Node2d};
 use bevy::core_pipeline::FullscreenShader;
@@ -24,11 +22,6 @@ use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::view::ViewTarget;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
-use bevy::ui_render::graph::NodeUi;
-use bevy::ui_render::ui_texture_slice_pipeline::{
-    init_ui_texture_slice_pipeline, UiTextureSlicePipeline,
-};
-use bevy::ui_render::{init_ui_pipeline, UiPipeline};
 
 use benilla_world::final_pass::FinalPassTarget;
 
@@ -296,19 +289,6 @@ impl ViewNode for UiGammaNode {
     }
 }
 
-/// Puts Bevy UI on the gamma lane: the glue and loading screens are Bevy UI trees, not quads, and
-/// would otherwise composite in linear. Bevy UI has no colour-space hook, so this swaps the
-/// `shader` handle [`UiPipeline`] and [`UiTextureSlicePipeline`] clone into every specialisation
-/// for vendored gamma-emitting copies, once, after their init systems.
-fn use_gamma_ui_shaders(
-    asset_server: Res<AssetServer>,
-    mut node: ResMut<UiPipeline>,
-    mut slice: ResMut<UiTextureSlicePipeline>,
-) {
-    node.shader = asset_server.load("embedded://benilla_app/shaders/ui_node_gamma.wgsl");
-    slice.shader = asset_server.load("embedded://benilla_app/shaders/ui_slice_gamma.wgsl");
-}
-
 pub(crate) struct UiGammaPlugin;
 
 /// The `gamma` CVar's change callback, clamped to [`GAMMA_RANGE`].
@@ -355,21 +335,12 @@ impl Plugin for UiGammaPlugin {
                 Render,
                 prepare_view_pipelines.in_set(RenderSystems::Prepare),
             )
-            .add_systems(
-                RenderStartup,
-                use_gamma_ui_shaders
-                    .after(init_ui_pipeline)
-                    .after(init_ui_texture_slice_pipeline),
-            )
             .add_render_graph_node::<ViewNodeRunner<UiGammaNode>>(Core2d, UiGammaLabel)
             // After the quads, before the output blit, which a `Skip` camera skips: the decode is
             // the output write.
             .add_render_graph_edges(
                 Core2d,
                 (Node2d::EndMainPass, UiGammaLabel, Node2d::Upscaling),
-            )
-            // And after Bevy UI, which writes gamma into the same target: upstream orders `UiPass`
-            // only against `EndMainPass` and `Upscaling`, leaving it unordered against the decode.
-            .add_render_graph_edge(Core2d, NodeUi::UiPass, UiGammaLabel);
+            );
     }
 }

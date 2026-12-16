@@ -230,10 +230,6 @@ fn add_probes(app: &mut App, every: bool) {
             } else if every {
                 crate::capture::depth_probe::systems(app);
             }
-            // `WOW_NODE_PROBE`: which bevy_ui node owns a rectangle outside the FrameXML quad pass.
-            if every || std::env::var("WOW_NODE_PROBE").is_ok() {
-                app.add_plugins(crate::capture::NodeProbePlugin);
-            }
             // `WOW_PROBE_RESIZE="<secs>:<W>x<H>"`: a mid-run resize, standing in for fullscreen.
             if every || std::env::var("WOW_PROBE_RESIZE").is_ok() {
                 app.add_plugins(crate::capture::ProbeResizePlugin);

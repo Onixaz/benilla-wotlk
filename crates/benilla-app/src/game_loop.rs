@@ -108,25 +108,27 @@ pub(crate) enum PaintStep {
 
 /// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each standing
 /// in for work 12340 runs in a call, each step with the open issue that moves it there: the
-/// movement idle's, the world frame's, then the frames above it, then the present's.
+/// movement idle's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
     /// The loot's close on a move start, seen by the controller in the movement idle (`0x6f1490`
     /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
     /// takes' pickup sounds (`0x58907f` in `0x588f90`).
     Idle,
-    /// The world frame's cursor, on its hit test's verdict (`0x4fa314` in the world frame's update
-    /// `0x4fa040`), the lowest slot of the walk these drains stand in for (#1817).
-    WorldFrame,
+    /// The cursor's park on the arrow under the loading cover and with no VM (the glue screens),
+    /// where 12340 writes the mode only inside calls: the glue's arrow from the cursor init
+    /// (`0x6163c3`, art `0x616499`) (#1929). Every other cursor write and payload change rebuilds
+    /// the device cursor inside its call (`0x616818`, `0x616937`, `0x616506`, `0x6167f3` ->
+    /// `0x6162c0`).
+    Cursor,
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
     /// #1707).
     Cvars,
     /// The world map's feed and the dev jump off its click, a `UIParent` panel whose verbs 12340
     /// reads live (#1808).
     Map,
-    /// The barber's close effects, owed by the close's call (`0x52e9f0`) that runs them in 12340
-    /// (the view's leave #1817, the stand request #1712); only the camera's seat after the
-    /// walk reads them.
+    /// The barber close's owed stand request, which 12340 runs inside the close (`0x52e9f0` ->
+    /// `0x52ea5f`, #1712); the posture queue reads it.
     Barber,
     /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`, #1674).
     Present,
@@ -196,11 +198,11 @@ pub(crate) enum StreamStep {
 /// at a time (`0x494ee0` at `0x49544f`, `0x494f30` at `0x495456`, looped at `0x495461`): the world
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
 /// world update and the world render under every other frame, whose strata build after it; then
-/// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`).
-/// Bevy runs its camera, animation, UI, propagation and visibility passes once per frame, ahead of
-/// the render, whose world half reads them; a later step that writes their inputs (a booth's
-/// camera, the loading cover's nodes) sets what they derive for its own entities (`pass_now`), so
-/// each strata's writes draw in its paint as 12340's do.
+/// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`),
+/// every layer drawn through the one quad pass ([`crate::screen_layer`]). Bevy runs its camera,
+/// animation, propagation and visibility passes once per frame, ahead of the render, whose world
+/// half reads them; a later step that writes their inputs (a booth's camera) sets what they derive
+/// for its own entities (`pass_now`), so each strata's writes draw in its paint as 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
@@ -224,8 +226,8 @@ pub(crate) enum RenderStep {
     UiRender,
     /// The layers over the UI's, in z order: the loading screen's cover (z 9.0, `0x40aa83`), then
     /// the fading screen's tick and draw (z 10.0, `0x5ed53e`; `0x5ed219`, `0x5ed3a4`) and the
-    /// cinematic its end starts (`0x5ed429`);
-    /// then the world camera's switch and the software cursor, benilla's own, which read the cover.
+    /// cinematic its end starts (`0x5ed429`); then the world camera's switch and the software
+    /// cursor, which read the cover, and the quads of every layer packed for the draw.
     Layers,
     /// The instruments that read the drawn frame ([`Probe::Read`]), after everything they read.
     Read,
@@ -656,6 +658,11 @@ impl Plugin for GameLoopPlugin {
         );
         map_sets(app);
         map_post_sets(app);
+        // The asset events publish what the scene's keys and effects changed, after its step.
+        app.configure_sets(
+            PostUpdate,
+            PostPaint::Scene.before(bevy::asset::AssetEventSystems),
+        );
         app.edit_schedule(Update, |schedule| {
             schedule.add_build_pass(EngineAfterLoop);
         });
@@ -842,9 +849,8 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
 /// and the present, for each pair whose access conflicts and that no declared order places: a pass
 /// the render reads (an engine system some render system runs after: propagation, the asset
 /// events, bounds, visibility) runs ahead of it, and so does a writer of an asset store the
-/// present flushes (egui's textures); the rest (the materials' and meshes' change marks, the UI
-/// stack and clipping) after it and the present's flush, so the draw prepares what the render
-/// wrote this frame.
+/// present flushes (egui's textures); the rest (the materials' and meshes' change marks) after it
+/// and the present's flush, so the draw prepares what the render wrote this frame.
 #[derive(Debug)]
 struct EngineAroundRender;
 
@@ -1140,7 +1146,7 @@ fn map_sets(app: &mut App) {
             (
                 (
                     LayerDrain::Idle,
-                    LayerDrain::WorldFrame,
+                    LayerDrain::Cursor,
                     LayerDrain::Cvars,
                     LayerDrain::Map,
                     LayerDrain::Barber,

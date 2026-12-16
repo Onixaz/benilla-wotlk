@@ -353,22 +353,12 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     (
         "cursor.rs",
         "drive",
-        "reads the cursor payload and mode off the model and takes its cursor writes",
+        "the macOS driver: reads the cursor payload off the model",
     ),
     (
         "cursor.rs",
         "write_world_cursor",
         "reads the repair mode and the armed wrap off the model for the base, in the world frame's update",
-    ),
-    (
-        "cursor.rs",
-        "park_displayed_cursor",
-        "reads only whether a VM exists",
-    ),
-    (
-        "cursor/other.rs",
-        "drive",
-        "the inline module's cursor driver: reads the payload's icon off the model",
     ),
     (
         "cursor/macos.rs",
