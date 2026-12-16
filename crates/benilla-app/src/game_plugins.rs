@@ -985,7 +985,6 @@ pub(crate) mod schedule_tests {
     /// is ordered, by the paint's steps or by the build pass that places Bevy's own systems around
     /// the render.
     const POST_UPDATE_CEILING: usize = 0;
-    const POST_UPDATE_SLACK: usize = 20;
     /// The `PostUpdate` ratchet fails the test, never only warns.
     const POST_UPDATE_RATCHET_ENFORCED: bool = true;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
@@ -995,15 +994,13 @@ pub(crate) mod schedule_tests {
     /// or, for Bevy's and its plugins' own systems, by `EngineAfterLoop`.
     const UPDATE_ACTIONABLE_CEILING: usize = 0;
 
-    const UPDATE_ACTIONABLE_SLACK: usize = 40;
-
     /// The `Update` ratchet fails the test, never only warns.
     const UPDATE_RATCHET_ENFORCED: bool = true;
 
-    /// Fails when `n` passes the ceiling or falls more than `slack` below it; with `enforced`
-    /// off, prints the same message as a warning instead.
-    fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize, enforced: bool) {
-        eprintln!("{what}: {n} ambiguous pairs (ceiling {ceiling}, slack {slack})");
+    /// Fails when `n` passes the ceiling; with `enforced` off, prints the same message as a
+    /// warning instead.
+    fn ratchet(what: &str, n: usize, ceiling: usize, enforced: bool) {
+        eprintln!("{what}: {n} ambiguous pairs (ceiling {ceiling})");
         let problem = if n > ceiling {
             Some(format!(
                 "{n} ambiguous pairs in {what}; the ceiling is {ceiling}. A system runs in an \
@@ -1012,11 +1009,6 @@ pub(crate) mod schedule_tests {
                  plugin system by name in `game_loop`'s build pass), or explain it: a resource \
                  that commutes by construction belongs in `Classes`. `WOW_AMBIGUITY_DUMP=1` on \
                  this test lists the pairs."
-            ))
-        } else if n + slack < ceiling {
-            Some(format!(
-                "only {n} ambiguous pairs in {what} and the ceiling still says {ceiling}. Lower \
-                 the ceiling to {n} so it keeps ratcheting."
             ))
         } else {
             None
@@ -1104,7 +1096,6 @@ pub(crate) mod schedule_tests {
             "Update (actionable)",
             actionable.len(),
             UPDATE_ACTIONABLE_CEILING,
-            UPDATE_ACTIONABLE_SLACK,
             UPDATE_RATCHET_ENFORCED,
         );
         // The movement idle's work runs multi-threaded off the idle list: its pairs, printed.
@@ -1122,7 +1113,6 @@ pub(crate) mod schedule_tests {
             "PostUpdate (actionable)",
             post_actionable.len(),
             POST_UPDATE_CEILING,
-            POST_UPDATE_SLACK,
             POST_UPDATE_RATCHET_ENFORCED,
         );
     }
