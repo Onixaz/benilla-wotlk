@@ -244,6 +244,17 @@ pub enum ScriptCall {
     CastPetSpell { spell_id: u32, on_self: bool },
     /// `CastShapeshiftForm(index)`, as the form's spell.
     CastShapeshiftForm(u32),
+    /// `Stuck()` (`0x510410`): casts the spell book's stuck spell (`[0xbe7d8c]`) through `0x80da40`
+    /// with no target guid.
+    Stuck,
+    /// `SummonFriend(unit)` (`0x523260`): sends selection to `guid` when `restore` is set
+    /// (`0x5232cd`), casts `spell` (`[0xbe7d88]`) at `guid` through `0x80da40` (`0x5232e1`), then
+    /// restores selection (`0x5232fb`).
+    SummonFriend {
+        guid: u64,
+        spell: u32,
+        restore: Option<u64>,
+    },
     /// `UseAction(slot [, unit [, button]])` (`0x5ac000` → `0x5abbc0`); a macro slot runs its
     /// lines inside it.
     UseAction(ActionUse),

@@ -60,8 +60,13 @@ pub(crate) fn preempt_form_cancel(world: &mut World, spell_id: u32) {
     }
 }
 
-/// Our aura cancel (`0x802f80`) at a step with the `World` lent: the early form drop, whose listeners run before `CMSG_CANCEL_AURA` (`0x80324d`, `0x803458`).
+/// Our aura cancel (`0x802f80`) at a step with the `World` lent: the non-cancelable form guard
+/// (`0x803173`-`0x803209`), then the early form drop whose listeners run before `CMSG_CANCEL_AURA`
+/// (`0x80324d`, `0x803458`).
 pub(crate) fn cancel_aura_step(world: &mut World, spell_id: u32) {
+    if is_form_cancel_blocked(world, spell_id) {
+        return;
+    }
     preempt_form_cancel(world, spell_id);
     if !takes_far_sight_leg(world, spell_id) {
         send_after_raises(world, ClientCommand::CancelAura { spell_id });
@@ -80,6 +85,24 @@ pub(crate) fn cancel_aura_step(world: &mut World, spell_id: u32) {
         Some(mut ui) => ui.world(leg),
         None => leg(world),
     }
+}
+
+/// Whether `0x803173`-`0x803209` blocks canceling `spell_id` on the active player's current form.
+fn is_form_cancel_blocked(world: &mut World, spell_id: u32) -> bool {
+    let mut q = world.query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>();
+    let Ok(store) = q.single(world) else {
+        return false;
+    };
+    let form_byte = store.0.unit_shapeshift_form();
+    world
+        .get_resource::<crate::ui_action::Spells>()
+        .and_then(|s| {
+            let d = s.catalog.get(spell_id)?;
+            Some(crate::ui_action::toggle::form_cancel_blocked(
+                d, form_byte, &s.forms,
+            ))
+        })
+        .unwrap_or(false)
 }
 
 /// The aura cancel's far-sight test on our player (`0x803255`-`0x80326e`): `AttributesEx & 0x2000`
@@ -120,7 +143,6 @@ pub(crate) fn cancel_form(cast: &mut crate::spell::ScriptCast) {
     let Some(spells) = ladder.spells.as_ref() else {
         return;
     };
-    let row = spells.forms.get(&u32::from(form_byte));
     let Some(auras) = targeting.self_auras.iter().next() else {
         return;
     };
@@ -129,9 +151,8 @@ pub(crate) fn cancel_form(cast: &mut crate::spell::ScriptCast) {
         .filter(|a| a.is_cancelable())
         .filter(|a| {
             spells.catalog.get(a.spell_id).is_some_and(|d| {
-                d.shapeshift_form.unwrap_or(0) == u32::from(form_byte)
-                    && crate::ui_action::toggle::form_recast_disposition(d, form_byte, row)
-                        == Some(true)
+                d.shapeshift_form == Some(u32::from(form_byte))
+                    && !crate::ui_action::toggle::form_cancel_blocked(d, form_byte, &spells.forms)
             })
         })
         .map(|a| a.spell_id)
@@ -141,45 +162,25 @@ pub(crate) fn cancel_form(cast: &mut crate::spell::ScriptCast) {
     }
 }
 
-/// `CastShapeshiftForm`, forked on the form id like the info call: the active form cancels unless
-/// `SpellShapeshiftForm.dbc` `flags1 & 0x2` makes it a silent no-op (warrior stances); a
-/// force-admitted spell whose aura is up cancels, with no DBC guard since it has no form id.
-/// Anything else casts.
+/// `CastShapeshiftForm` (`0x53c0f0` -> `0x80da80`): asks the click's active-spell test
+/// (`0x802cb0` at `0x80dae0`); active keeps a fresh toggle (`0x80daec`) or runs the aura cancel
+/// (`0x802f80`, where `SpellShapeshiftForm.dbc` flag `0x2` blocks the cancel at `0x803205`);
+/// otherwise casts.
 pub(crate) fn cast_form(cast: &mut crate::spell::ScriptCast, spell_id: u32) {
     let crate::spell::ScriptCast {
         targeting, ladder, ..
     } = cast;
     let store = targeting.self_store.iter().next();
-    let form_byte = store.map(|s| s.0.unit_shapeshift_form()).unwrap_or(0);
-    let d = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
-    // The active form's row, for the guard (shared with `crate::ui_action::toggle`).
-    let row = ladder
-        .spells
-        .as_ref()
-        .and_then(|s| s.forms.get(&u32::from(form_byte)));
-    // A force-admitted spell takes the click's active test (`0x53c168` -> `0x80dae0`).
-    let disposition = d.and_then(|d| {
-        if d.shapeshift_form.unwrap_or(0) == 0 {
-            let auras = targeting.self_auras.iter().next();
-            ladder
-                .is_active_spell(spell_id, store, auras)
-                .then_some(true)
-        } else {
-            crate::ui_action::toggle::form_recast_disposition(d, form_byte, row)
-        }
-    });
-    match disposition {
-        Some(true) if ladder.keeps_fresh_toggle(spell_id) => {
+    let auras = targeting.self_auras.iter().next();
+    if ladder.is_active_spell(spell_id, store, auras) {
+        if ladder.keeps_fresh_toggle(spell_id) {
             debug!("ui_shapeshift: form {spell_id} was just cast, kept");
+            return;
         }
-        Some(true) => {
-            debug!("ui_shapeshift: cancel form aura {spell_id}");
-            ladder.cancel_aura(spell_id);
-        }
-        Some(false) => {}
-        None => {
-            debug!("ui_shapeshift: cast form {spell_id}");
-            ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
-        }
+        debug!("ui_shapeshift: cancel active form {spell_id}");
+        ladder.cancel_active_spell(spell_id, store, auras);
+        return;
     }
+    debug!("ui_shapeshift: cast form {spell_id}");
+    ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
 }

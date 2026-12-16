@@ -94,7 +94,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             match code {
                 0 => {
                     let restore = (target != guid).then_some(target);
-                    super::live::write_live(|l| l.summon_friend_send(guid, spell, restore));
+                    super::calls::make(
+                        lua,
+                        super::ScriptCall::SummonFriend {
+                            guid,
+                            spell,
+                            restore,
+                        },
+                    );
                 }
                 9 | 13 => {
                     if let Some(name) =

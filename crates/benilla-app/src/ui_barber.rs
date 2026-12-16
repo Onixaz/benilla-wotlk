@@ -222,6 +222,12 @@ pub(crate) struct BarberLive<'w, 's> {
 }
 
 impl BarberLive<'_, '_> {
+    /// Active world camera yaw when a camera entity is spawned (`FlyCam` lives here so `LiveView`
+    /// keeps a single `FlyCam` query without a Bevy B0001 conflict).
+    pub(crate) fn cam_yaw(&self) -> Option<f32> {
+        self.view.cam.iter().next().map(|c| c.yaw())
+    }
+
     /// The shop at the call; `None` with no player object.
     pub(crate) fn read(&self) -> Option<BarberRead<'_>> {
         let me = self.me.single().ok()?;

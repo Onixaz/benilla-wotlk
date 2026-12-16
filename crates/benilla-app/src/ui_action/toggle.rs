@@ -1,9 +1,8 @@
-//! Press-again-to-cancel. The reference cancels in its dispatchers, above the cast attempt, and the
-//! two toggles differ: the click path's active-spell test (`0x80da80`, here [`is_active_spell`])
-//! runs in `UseAction`, the `CastSpell` dispatcher and item use, the form-match one in `CastSpell`
-//! only. Both cancel through the aura cancel (`0x802f80`), the buff right-click's
-//! `CMSG_CANCEL_AURA`; its own guard (`AttributesEx & 0x2000` set, `& 0x4` clear) never fires for
-//! a shipped toggle and is not built.
+//! Press-again-to-cancel. The reference cancels in its click path (`0x80da80`), above the cast
+//! attempt, through the active-spell test (`0x802cb0`, here [`is_active_spell`]) shared by
+//! `UseAction`, `CastSpell`, `CastShapeshiftForm` and item use. Active spells go to the aura
+//! cancel (`0x802f80`), which enforces `SpellShapeshiftForm.dbc` flag `0x2` (`0x803173`-`0x803209`,
+//! here [`form_cancel_blocked`]) before preempting the form or sending `CMSG_CANCEL_AURA`.
 
 use benilla_formats::{
     ShapeshiftForm, SpellCatalog, SpellDisplay, SummonPropertiesCatalog, SPELL_AURA_MOUNTED,
@@ -154,18 +153,39 @@ pub(crate) fn is_active_spell(
         })
 }
 
-/// The form-match recast: `None` casts (not the active form), `Some(true)` cancels the form,
-/// `Some(false)` is a silent no-op when `SpellShapeshiftForm.flags1 & 0x2` is set (twin of the
-/// stance bar's).
-pub(crate) fn form_recast_disposition(
+/// The aura cancel's non-cancelable form guard (`0x803173`-`0x803225` inside `0x802f80`): while
+/// the active player's form byte is nonzero and `d` carries a shapeshift aura effect (`0x24`),
+/// every applied form id must resolve in `SpellShapeshiftForm.dbc` without flag `0x2`
+/// (`cancelable()`); a missing row or set flag `0x2` returns without canceling.
+pub(crate) fn form_cancel_blocked(
     d: &SpellDisplay,
     form_byte: u8,
-    form_row: Option<&ShapeshiftForm>,
-) -> Option<bool> {
-    if form_byte == 0 || d.shapeshift_form != Some(u32::from(form_byte)) {
-        return None;
+    forms: &std::collections::HashMap<u32, ShapeshiftForm>,
+) -> bool {
+    if form_byte == 0 {
+        return false;
     }
-    Some(form_row.is_some_and(|r| r.cancelable()))
+    let mut saw_effect = false;
+    for i in 0..3 {
+        if d.effect_apply_aura[i] == SPELL_AURA_MOD_SHAPESHIFT {
+            saw_effect = true;
+            let ok = u32::try_from(d.effect_misc_value[i])
+                .ok()
+                .filter(|&v| v != 0)
+                .or(d.shapeshift_form)
+                .and_then(|id| forms.get(&id))
+                .is_some_and(ShapeshiftForm::cancelable);
+            if !ok {
+                return true;
+            }
+        }
+    }
+    if !saw_effect {
+        if let Some(id) = d.shapeshift_form {
+            return !forms.get(&id).is_some_and(ShapeshiftForm::cancelable);
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -190,38 +210,56 @@ mod tests {
     }
 
     #[test]
-    fn form_recast_forks_on_the_active_form_and_the_cancelable_guard() {
+    fn form_cancel_guard_blocks_uncancelable_or_missing_rows_while_shifted() {
         let ghost_wolf = SpellDisplay {
             shapeshift_form: Some(16),
+            effect_apply_aura: [SPELL_AURA_MOD_SHAPESHIFT, 0, 0],
+            effect_misc_value: [16, 0, 0],
             ..Default::default()
         };
-        let wolf_row = ShapeshiftForm {
-            flags: 0x40,
+        let battle_stance = SpellDisplay {
+            shapeshift_form: Some(17),
+            effect_apply_aura: [SPELL_AURA_MOD_SHAPESHIFT, 0, 0],
+            effect_misc_value: [17, 0, 0],
             ..Default::default()
         };
-        let stance_row = ShapeshiftForm {
-            flags: 0x7,
+        let forms = std::collections::HashMap::from([
+            (
+                16,
+                ShapeshiftForm {
+                    flags: 0x40,
+                    ..Default::default()
+                },
+            ),
+            (
+                17,
+                ShapeshiftForm {
+                    flags: 0x7,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        assert!(!form_cancel_blocked(&ghost_wolf, 16, &forms));
+        assert!(
+            form_cancel_blocked(&battle_stance, 17, &forms),
+            "flag 0x2 blocks cancel"
+        );
+        assert!(
+            !form_cancel_blocked(&battle_stance, 0, &forms),
+            "form byte 0 skips the form guard"
+        );
+        let missing = SpellDisplay {
+            shapeshift_form: Some(99),
+            effect_apply_aura: [SPELL_AURA_MOD_SHAPESHIFT, 0, 0],
+            effect_misc_value: [99, 0, 0],
             ..Default::default()
         };
-        assert_eq!(
-            form_recast_disposition(&ghost_wolf, 16, Some(&wolf_row)),
-            Some(true)
-        );
-        assert_eq!(
-            form_recast_disposition(&ghost_wolf, 16, Some(&stance_row)),
-            Some(false),
-            "the non-cancelable guard is a silent no-op, never a cast"
-        );
-        assert_eq!(
-            form_recast_disposition(&ghost_wolf, 0, Some(&wolf_row)),
-            None
-        );
-        assert_eq!(
-            form_recast_disposition(&ghost_wolf, 1, Some(&wolf_row)),
-            None
+        assert!(
+            form_cancel_blocked(&missing, 16, &forms),
+            "missing SpellShapeshiftForm row blocks cancel"
         );
         let plain = SpellDisplay::default();
-        assert_eq!(form_recast_disposition(&plain, 16, Some(&wolf_row)), None);
+        assert!(!form_cancel_blocked(&plain, 16, &forms));
     }
 
     fn unit(
@@ -431,5 +469,140 @@ mod tests {
         // Effect 0's critter arm answers before effect 1's own-vehicle arm; within one effect the vehicle is first.
         assert!(!active(&two, Some(guid(700)), Some(700)));
         assert!(active(&two, Some(guid(700)), Some(701)));
+    }
+
+    /// Walks every `Spell.dbc` spell carrying a shapeshift form through the click path
+    /// (`is_active_spell` + `form_cancel_blocked`, `0x80da80` -> `0x802cb0` -> `0x802f80`) and
+    /// compares against the old form-byte disposition.
+    #[test]
+    fn every_shipped_form_spell_click_path_vs_form_byte() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let forms =
+            benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc");
+        let summons =
+            benilla_formats::load_summon_properties(&mut chain).expect("SummonProperties.dbc");
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Outcome {
+            Cast,
+            Cancel,
+            NoOp,
+        }
+
+        let mut total = 0usize;
+        let mut diff_same_aura = Vec::new();
+        let mut diff_other_aura = Vec::new();
+        for (id, d) in catalog.iter() {
+            let Some(form_id) = d.shapeshift_form else {
+                continue;
+            };
+            let Ok(form_byte) = u8::try_from(form_id) else {
+                continue;
+            };
+            if form_byte == 0 {
+                continue;
+            }
+            total += 1;
+            // Old form-byte disposition when the player is in `form_byte`.
+            let old = match forms.get(&form_id).is_some_and(ShapeshiftForm::cancelable) {
+                true => Outcome::Cancel,
+                false => Outcome::NoOp,
+            };
+            // 12340 click path when the player's own cancelable aura of `id` is up.
+            let own_aura = UnitAuras::of(1, &[(0, id, AURA_UPDATE_FLAG_CANCELABLE | 1)]);
+            let click_own =
+                if is_active_spell(id, d, unit(Some(&own_aura), None, None), &catalog, &summons) {
+                    if form_cancel_blocked(d, form_byte, &forms) {
+                        Outcome::NoOp
+                    } else {
+                        Outcome::Cancel
+                    }
+                } else {
+                    Outcome::Cast
+                };
+            if click_own != old {
+                diff_same_aura.push((
+                    id,
+                    d.name.clone(),
+                    form_id,
+                    d.active_icon_id,
+                    old,
+                    click_own,
+                ));
+            }
+            // 12340 click path when the player is in `form_byte` via a DIFFERENT spell's aura
+            // (so `id`'s own aura is absent).
+            let other_aura = UnitAuras::of(
+                1,
+                &[(0, id.wrapping_add(999_999), AURA_UPDATE_FLAG_CANCELABLE | 1)],
+            );
+            let click_other = if is_active_spell(
+                id,
+                d,
+                unit(Some(&other_aura), None, None),
+                &catalog,
+                &summons,
+            ) {
+                if form_cancel_blocked(d, form_byte, &forms) {
+                    Outcome::NoOp
+                } else {
+                    Outcome::Cancel
+                }
+            } else {
+                Outcome::Cast
+            };
+            if click_other != Outcome::Cast {
+                diff_other_aura.push((id, d.name.clone(), form_id));
+            }
+        }
+        diff_same_aura.sort_by_key(|x| x.0);
+        assert!(total >= 50, "expected shipped form spells, got {total}");
+        // Every form spell with its own aura absent casts under 12340 (never cancels another
+        // spell's form aura), whereas the old form-byte check would cancel or no-op.
+        assert!(
+            diff_other_aura.is_empty(),
+            "form spell with another spell's aura active must cast: {diff_other_aura:?}"
+        );
+        // Any form spell where own-aura click disagrees with form-byte MUST be one with
+        // `active_icon_id == 0` (and not a companion/mount), where 12340 casts instead of
+        // canceling/no-oping.
+        assert!(
+            !diff_same_aura.is_empty(),
+            "expected shipped form spells with ActiveIconID == 0 where click casts"
+        );
+        for (id, name, form_id, active_icon_id, _old, click_own) in &diff_same_aura {
+            assert_eq!(
+                (*active_icon_id, click_own),
+                (0, &Outcome::Cast),
+                "unexpected difference on spell {id} ({name}, form {form_id})"
+            );
+        }
+        // Key player stance/form spells: Battle Stance (2457) is non-cancelable no-op, while
+        // Bear Form (5487), Cat Form (768), Ghost Wolf (2645), Shadowform (15473) cancel.
+        for (id, want) in [
+            (2457, Outcome::NoOp),
+            (71, Outcome::NoOp),
+            (2458, Outcome::NoOp),
+            (5487, Outcome::Cancel),
+            (768, Outcome::Cancel),
+            (2645, Outcome::Cancel),
+            (15473, Outcome::Cancel),
+        ] {
+            let d = catalog.get(id).expect("player form spell");
+            let form_byte = d.shapeshift_form.expect("form id") as u8;
+            let own = UnitAuras::of(1, &[(0, id, AURA_UPDATE_FLAG_CANCELABLE | 1)]);
+            let got = if is_active_spell(id, d, unit(Some(&own), None, None), &catalog, &summons) {
+                if form_cancel_blocked(d, form_byte, &forms) {
+                    Outcome::NoOp
+                } else {
+                    Outcome::Cancel
+                }
+            } else {
+                Outcome::Cast
+            };
+            assert_eq!(got, want, "spell {id} ({})", d.name);
+        }
     }
 }

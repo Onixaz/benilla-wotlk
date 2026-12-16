@@ -40,16 +40,24 @@ use crate::net::{ClientCommand, NetCommands};
 #[derive(Resource, Default)]
 pub(crate) struct Cinematics(pub(crate) CinematicCatalog);
 
+/// Seconds of black left while the world comes back after the end, and whether a cinematic was
+/// in progress (`0xbd07fc`) when the end ran: the flag holds through the world wait (`0x51d876`)
+/// and clears at its end (`0x51d8d7`), whereas an end with nothing up never sets it.
+struct Settling {
+    left: f32,
+    in_progress: bool,
+}
+
 /// The shot being played, plus the deferred-start latch.
 #[derive(Resource, Default)]
 pub(crate) struct Cinematic {
     /// The reference's single-slot latch: a sequence the world was not ready to show.
     pending: Option<u32>,
     playing: Option<Playing>,
-    /// Seconds of black left while the world comes back after the end. The reference's cinematic
-    /// end blocks on a terrain load at full black and raises no loading cover; streaming cannot
-    /// block, so the black holds instead, for at most [`SETTLE_BUDGET`].
-    settling: Option<f32>,
+    /// The end boundary's black hold while the world comes back. The reference's cinematic end
+    /// blocks on a terrain load at full black and raises no loading cover; streaming cannot block,
+    /// so the black holds instead, for at most [`SETTLE_BUDGET`].
+    settling: Option<Settling>,
     /// A skip not yet paid: `StopCinematic` runs the cinematic end as its fade-out's completion, so
     /// [`stop`] sets this and [`drive`] pays it at full black.
     skip: bool,
@@ -95,7 +103,7 @@ impl Cinematic {
     pub(crate) fn in_progress(&self) -> bool {
         (self.started && self.pending.is_some())
             || self.playing.is_some()
-            || self.settling.is_some()
+            || self.settling.as_ref().is_some_and(|s| s.in_progress)
     }
 
     /// A started cinematic whose fade has not ended keeps the loading screen up: the init skips
@@ -272,7 +280,7 @@ fn on_trigger(
         ack(net.as_deref());
         return;
     }
-    // Last write wins, but the displaced id is still owed its ack ([`relinquish`]).
+    // Last write wins, but the displaced id is still owed its ack.
     if let Some(dropped) = cine.pending.replace(id) {
         warn!("cinematic: {dropped} displaced by {id} before it started — acking it");
         ack(net.as_deref());
@@ -330,18 +338,20 @@ pub(crate) fn start_waiting(world: &mut World) {
     }
 }
 
-/// Give up whatever is in flight, paying one `CMSG_COMPLETE_CINEMATIC` per accepted trigger: an
-/// extra ack is harmless, a missing one costs a relog (module doc), so two live triggers pay two.
-fn relinquish(cine: &mut Cinematic, net: Option<&NetCommands>, why: &str) {
+/// The cinematic end (`0x51d7c0`) run by a stop's fade at black: drops any playing shot or started
+/// trigger, leaves a trigger still waiting on our player's init in its latch (`[0xc9eaac]`), and
+/// sends one `CMSG_COMPLETE_CINEMATIC` unconditionally (`0x51d8c3`).
+fn end_stopped(cine: &mut Cinematic, net: Option<&NetCommands>) {
     if let Some(play) = cine.playing.take() {
-        info!("cinematic: {} {why}", play.sequence_id);
-        ack(net);
+        info!("cinematic: {} stopped", play.sequence_id);
     }
-    if let Some(id) = cine.pending.take() {
-        info!("cinematic: {id} {why} before it started");
-        ack(net);
+    if cine.started {
+        if let Some(id) = cine.pending.take() {
+            info!("cinematic: {id} stopped before it started");
+        }
+        cine.started = false;
     }
-    cine.started = false;
+    ack(net);
 }
 
 /// The started cinematic's begin with the install's camera files, in the world, where
@@ -471,40 +481,45 @@ fn drive(
 ) {
     // --- The end boundary's tail: hold the black while the world comes back around the body.
     // Both terms, as each covers the other's one-frame race; either false keeps the black.
-    if let Some(left) = cine.settling {
+    if let Some(mut settle) = cine.settling.take() {
         let home = progress
             .as_deref()
             .is_some_and(|p| p.is_ready() && p.presentable())
             && !screen.as_deref().is_some_and(LoadingScreen::covering);
-        let left = left - time.delta_secs();
-        if home || left <= 0.0 {
+        settle.left -= time.delta_secs();
+        if home || settle.left <= 0.0 {
             if !home {
                 warn!(
                     "cinematic: the world did not come back inside the settle budget — \
                      revealing anyway"
                 );
             }
-            cine.settling = None;
             // The tail of the cinematic end fades back in to the live world.
             fade.fade_in(crate::screen_fade::CINEMATIC);
         } else {
-            cine.settling = Some(left);
+            cine.settling = Some(settle);
         }
         return;
     }
 
     let skip = cine.skip;
-    // A stop over a started cinematic with no shot yet: its fade's end is the cinematic end
-    // (`0x5249a3`), which raises `CINEMATIC_STOP` (`0x51d7d8`), acks, and fades back in (`0x51d8dd`).
+    // A stop with no shot up (started trigger, waiting trigger, or nothing up): its fade's end is
+    // the cinematic end (`0x5249a3` -> `0x51d7c0`), which raises `CINEMATIC_STOP` (`0x51d7d8`),
+    // sends one `CMSG_COMPLETE_CINEMATIC` (`0x51d8c3`), leaves any waiting trigger in its latch,
+    // and fades back in (`0x51d8dd`).
     if skip && cine.playing.is_none() {
         if !fade.is_black() {
             fade.fade_out_once(crate::screen_fade::CINEMATIC);
             return;
         }
+        let was_in_progress = cine.in_progress();
         cine.skip = false;
-        relinquish(&mut cine, net.as_deref(), "stopped");
+        end_stopped(&mut cine, net.as_deref());
         cine.stop_owed = true;
-        cine.settling = Some(SETTLE_BUDGET);
+        cine.settling = Some(Settling {
+            left: SETTLE_BUDGET,
+            in_progress: was_in_progress,
+        });
         return;
     }
     let Some(play) = cine.playing.as_mut() else {
@@ -539,11 +554,10 @@ fn drive(
             if ended {
                 cine.skip = false;
                 if skip {
-                    // A skip takes a latched trigger with it, acked all the same.
-                    relinquish(&mut cine, net.as_deref(), "stopped");
+                    // The end (`0x51d7c0`) sends one completion and leaves a waiting trigger alone.
+                    end_stopped(&mut cine, net.as_deref());
                 } else if let Some(play) = cine.playing.take() {
-                    // A natural end is not [`relinquish`]: a latched trigger is owed its playback,
-                    // which `start_pending` picks up next.
+                    // A natural end leaves any latched trigger to be played next.
                     info!("cinematic: {} finished", play.sequence_id);
                     ack(net.as_deref());
                 }
@@ -551,7 +565,10 @@ fn drive(
             if ended {
                 // Not faded in yet: the world around the body streamed away during the flight, so
                 // hold the black the reference shows while its own load blocks.
-                cine.settling = Some(SETTLE_BUDGET);
+                cine.settling = Some(Settling {
+                    left: SETTLE_BUDGET,
+                    in_progress: true,
+                });
                 return;
             }
             // The next shot comes in from the black it was armed under.
@@ -587,26 +604,14 @@ fn drive(
     }
 }
 
-/// ESC, or anything else asking for the skip: end the cinematic and ack it. On the wire a skip is
-/// a completion.
-pub(crate) fn stop(
-    cine: &mut Cinematic,
-    net: Option<&NetCommands>,
-    fade: Option<&mut crate::screen_fade::ScreenFade>,
-) {
-    if cine.playing.is_some() || cine.holds_loading_screen() {
-        // A shot or a started cinematic's fade is up: `StopCinematic` arms its own 0.25 s fade in
-        // the call, from clear over whatever ramp runs (`0x5249ac`, `0x5ed489`, `0x5ed23c`), and
-        // [`drive`] pays at its black.
-        cine.skip = true;
-        if let Some(fade) = fade {
-            fade.fade_out(crate::screen_fade::CINEMATIC);
-        }
-        return;
+/// `StopCinematic` (`0x524980`): tests nothing; arms its 0.25 s fade to black on every call,
+/// replacing any running ramp (`0x5249ac` -> `0x5ed480`), and [`drive`] runs the cinematic end
+/// (`0x51d7c0`) at full black without touching a waiting trigger (`[0xc9eaac]`).
+pub(crate) fn stop(cine: &mut Cinematic, fade: Option<&mut crate::screen_fade::ScreenFade>) {
+    cine.skip = true;
+    if let Some(fade) = fade {
+        fade.fade_out(crate::screen_fade::CINEMATIC);
     }
-    // A latch still waiting on our player's init is paid now; 12340 runs its end on every call
-    // and leaves that latch (`0x524980`, #1758).
-    relinquish(cine, net, "stopped");
 }
 
 /// `StopCinematic` with the `World` in hand (`0x524980`).
@@ -614,12 +619,9 @@ pub(crate) fn stop_in(world: &mut World) {
     if !world.contains_resource::<Cinematic>() {
         return;
     }
-    let net = world
-        .get_resource::<NetCommands>()
-        .map(|n| NetCommands(n.0.clone()));
     world.resource_scope(|world, mut cine: Mut<Cinematic>| {
         let mut fade = world.get_resource_mut::<crate::screen_fade::ScreenFade>();
-        stop(&mut cine, net.as_ref(), fade.as_deref_mut());
+        stop(&mut cine, fade.as_deref_mut());
     });
 }
 
@@ -735,7 +737,7 @@ mod ack_ledger {
     fn stopping_a_playing_cinematic_acks_it_once() {
         let (net, rx) = wire();
         let mut cine = Cinematic::playing_for_test();
-        stop(&mut cine, Some(&net), None);
+        stop(&mut cine, None);
         assert_eq!(acks(&rx), 0, "nothing is paid before the screen is black");
         assert!(cine.is_playing(), "and the shot is still up, fading out");
 
@@ -744,16 +746,21 @@ mod ack_ledger {
         assert!(!app.world().resource::<Cinematic>().is_playing());
     }
 
-    /// Two triggers accepted, two acks owed: not a duplicate to squash.
+    /// The end (`0x51d7c0`) sends one `CMSG_COMPLETE_CINEMATIC` (`0x51d8c3`) and leaves a trigger
+    /// still waiting on our player's init (`[0xc9eaac]`) in its latch.
     #[test]
-    fn a_playing_cinematic_and_a_latched_one_each_pay() {
+    fn a_stop_over_a_playing_shot_and_waiting_latch_acks_once_and_keeps_the_latch() {
         let (net, rx) = wire();
         let mut cine = Cinematic::playing_for_test();
         cine.pending = Some(41);
-        stop(&mut cine, Some(&net), None);
+        stop(&mut cine, None);
         let app = settle_at_black(cine, net);
-        assert_eq!(acks(&rx), 2);
-        assert!(app.world().resource::<Cinematic>().pending.is_none());
+        assert_eq!(acks(&rx), 1, "one completion from the end");
+        assert_eq!(
+            app.world().resource::<Cinematic>().pending,
+            Some(41),
+            "the waiting trigger survives in its latch"
+        );
     }
 
     /// A natural end leaves a latched trigger to be played, not acked.
@@ -773,12 +780,56 @@ mod ack_ledger {
         assert_eq!(cine.pending, Some(41), "the latch survives to be played");
     }
 
+    /// `StopCinematic()` with nothing up (`0x524980` -> `0x51d7c0`) still arms the fade to black,
+    /// sends one `CMSG_COMPLETE_CINEMATIC` at black, owes `CINEMATIC_STOP`, and fades back in,
+    /// without ever setting `in_progress()`.
     #[test]
-    fn stopping_nothing_acks_nothing() {
+    fn stopping_with_nothing_up_runs_the_end_through_black_and_back() {
         let (net, rx) = wire();
-        let mut cine = Cinematic::default();
-        stop(&mut cine, Some(&net), None);
-        assert_eq!(acks(&rx), 0);
+        let mut app = App::new();
+        app.init_resource::<Cinematic>();
+        app.insert_resource(net);
+        app.init_resource::<crate::screen_fade::ScreenFade>();
+        app.init_resource::<Time>();
+        app.insert_resource(benilla_world::terrain_stream::WorldLoadProgress {
+            ready: 1,
+            total: 1,
+            focus_resident: true,
+            scene_ready: true,
+            ..Default::default()
+        });
+        app.add_systems(Update, drive);
+        stop_in(app.world_mut());
+        assert!(
+            app.world()
+                .resource::<crate::screen_fade::ScreenFade>()
+                .is_fading_out(),
+            "arms the fade to black even with no cinematic up"
+        );
+        assert_eq!(acks(&rx), 0, "nothing paid before black");
+        assert!(!app.world().resource::<Cinematic>().in_progress());
+
+        app.world_mut()
+            .resource_mut::<crate::screen_fade::ScreenFade>()
+            .fade_out(0.0);
+        app.update();
+        assert_eq!(acks(&rx), 1, "one completion at black");
+        let cine = app.world().resource::<Cinematic>();
+        assert!(cine.stop_owed, "CINEMATIC_STOP is owed");
+        assert!(!cine.in_progress(), "no cinematic was ever in progress");
+        assert!(app
+            .world()
+            .resource::<crate::screen_fade::ScreenFade>()
+            .is_black());
+
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<crate::screen_fade::ScreenFade>()
+                .is_black(),
+            "fades back in once the world is home"
+        );
+        assert!(app.world().resource::<Cinematic>().settling.is_none());
     }
 
     /// A displaced latch is acked: the server still started the cinematic it dropped.
@@ -905,7 +956,10 @@ mod settling_under_black {
     fn a_world_that_never_returns_still_gets_the_screen_back() {
         let mut app = ended_at_black();
         // Spend the whole budget with the world still away.
-        app.world_mut().resource_mut::<Cinematic>().settling = Some(0.0);
+        app.world_mut().resource_mut::<Cinematic>().settling = Some(Settling {
+            left: 0.0,
+            in_progress: true,
+        });
         app.update();
         assert!(app.world().resource::<Cinematic>().settling.is_none());
         assert!(
@@ -1147,17 +1201,40 @@ mod trigger_turn {
         assert!(cine.is_playing() && cine.holds_loading_screen());
     }
 
-    /// A trigger still waiting on our init has no fade to replace: the stop pays it at once.
+    /// A trigger still waiting on our player's init (`[0xc9eaac]`) survives `StopCinematic`
+    /// (`0x524980` -> `0x51d7c0`): the stop arms its fade and runs its end at black, leaving the
+    /// waiting trigger in its latch so our player's init (`0x6e81aa`) still starts it.
     #[test]
-    fn a_stopped_waiting_trigger_is_paid_at_once() {
-        let mut world = world(false);
-        world.init_resource::<crate::screen_fade::ScreenFade>();
-        trigger(&mut world, 41);
-        stop_in(&mut world);
-        assert!(!world.resource::<Cinematic>().is_waiting());
-        assert!(!world
+    fn a_stop_over_a_waiting_trigger_runs_its_end_and_keeps_the_latch_for_init() {
+        let (mut app, rx) = frame(false);
+        trigger(app.world_mut(), 41);
+        stop_in(app.world_mut());
+        assert!(app
+            .world()
             .resource::<crate::screen_fade::ScreenFade>()
             .is_fading_out());
+        assert!(app.world().resource::<Cinematic>().is_waiting());
+
+        app.world_mut()
+            .resource_mut::<crate::screen_fade::ScreenFade>()
+            .fade_out(0.0);
+        app.update();
+        assert_eq!(
+            rx.try_iter()
+                .filter(|c| matches!(c, ClientCommand::CompleteCinematic))
+                .count(),
+            1,
+            "the stop's end sends one completion"
+        );
+        let cine = app.world().resource::<Cinematic>();
+        assert!(cine.stop_owed, "CINEMATIC_STOP is owed");
+        assert!(cine.is_waiting(), "the waiting trigger stayed in its latch");
+        assert!(!cine.in_progress());
+
+        // Our player's init still starts the waiting trigger (`0x6e81aa`).
+        start_waiting(app.world_mut());
+        assert!(app.world().resource::<Cinematic>().in_progress());
+        assert!(app.world().resource::<Cinematic>().holds_loading_screen());
     }
 
     /// A rig running the begin ahead of `drive`, as the frame does, with a loader that finds no
@@ -1304,7 +1381,10 @@ mod ui_edges {
         {
             let mut cine = app.world_mut().resource_mut::<Cinematic>();
             cine.playing = None;
-            cine.settling = Some(SETTLE_BUDGET);
+            cine.settling = Some(Settling {
+                left: SETTLE_BUDGET,
+                in_progress: true,
+            });
         }
         app.update();
         app.update();
@@ -1337,7 +1417,10 @@ mod ui_edges {
         {
             let mut cine = app.world_mut().resource_mut::<Cinematic>();
             cine.stop_owed = true;
-            cine.settling = Some(SETTLE_BUDGET);
+            cine.settling = Some(Settling {
+                left: SETTLE_BUDGET,
+                in_progress: true,
+            });
         }
         app.update();
         app.update();

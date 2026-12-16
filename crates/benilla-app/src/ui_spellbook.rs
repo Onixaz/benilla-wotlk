@@ -408,39 +408,18 @@ pub(crate) fn cast_spell(
         ladder,
         tokens,
     } = cast;
-    // `CastSpell`'s two cancel forks, in order: the active-spell test, then the form match,
-    // which `UseAction` lacks, with its silent no-op.
-    let forks = via_book.then(|| (ladder.spells.as_ref(), targeting.self_store.iter().next()));
-    if let Some((Some(sp), Some(store))) = forks {
-        if let Some(d) = sp.catalog.get(spell_id) {
-            let auras = targeting.self_auras.iter().next();
-            if ladder.is_active_spell(spell_id, Some(store), auras) {
-                if ladder.keeps_fresh_toggle(spell_id) {
-                    debug!("ui_spellbook: cast {spell_id} re-pressed — just cast, kept");
-                    return false;
-                }
-                debug!("ui_spellbook: cast {spell_id} re-pressed — cancels");
-                ladder.cancel_active_spell(spell_id, Some(store), auras);
+    // `CastSpell`'s click cancel fork (`0x53bca0` -> `0x80da80` -> `0x802cb0`).
+    if via_book {
+        let store = targeting.self_store.iter().next();
+        let auras = targeting.self_auras.iter().next();
+        if ladder.is_active_spell(spell_id, store, auras) {
+            if ladder.keeps_fresh_toggle(spell_id) {
+                debug!("ui_spellbook: cast {spell_id} re-pressed — just cast, kept");
                 return false;
             }
-            let form = store.0.unit_shapeshift_form();
-            let row = sp.forms.get(&u32::from(form));
-            match crate::ui_action::toggle::form_recast_disposition(d, form, row) {
-                Some(true) if ladder.keeps_fresh_toggle(spell_id) => {
-                    debug!("ui_spellbook: cast {spell_id} — the form was just cast, kept");
-                    return false;
-                }
-                Some(true) => {
-                    debug!("ui_spellbook: cast {spell_id} — the active form cancels");
-                    ladder.cancel_aura(spell_id);
-                    return false;
-                }
-                Some(false) => {
-                    debug!("ui_spellbook: cast {spell_id} — non-cancelable form, silent no-op");
-                    return false;
-                }
-                None => {}
-            }
+            debug!("ui_spellbook: cast {spell_id} re-pressed — cancels");
+            ladder.cancel_active_spell(spell_id, store, auras);
+            return false;
         }
     }
     if via_book && ladder.modal.get() == Some(spell_id) {
