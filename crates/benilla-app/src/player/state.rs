@@ -288,10 +288,9 @@ pub(crate) struct Player {
     pub(super) teleported: bool,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
-    /// `SMSG_CLIENT_CONTROL_UPDATE` with `allowMove = 0` named the unit we drive: us, while someone
-    /// mind-controls us, or our possessed creature when feared or confused, the possession
-    /// standing. The reference zeroes its mover; vmangos neither roots a charmed player nor refuses
-    /// its movement, so nothing else holds the body. Unlike a root, it stops turning too.
+    /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
+    /// while feared or mind-controlled, or a possessed unit, which we stay attached to. Unlike a
+    /// root, it stops turning too.
     pub(crate) control_lost: bool,
     /// The unit we drive in place of our body (a mind-controlled creature, Eye of Kilrogg), `None`
     /// for our own. Our body must then send nothing: outbound `MSG_MOVE_*` carry no guid, so the

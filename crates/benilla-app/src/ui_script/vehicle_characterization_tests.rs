@@ -5,8 +5,8 @@
 //! vehicle with two passenger seats).
 
 use benilla_protocol::field::{
-    FIELD_UNIT_CHARM, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH,
-    FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH,
+    FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARM, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FACTIONTEMPLATE,
+    FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH,
 };
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
@@ -108,6 +108,14 @@ fn charm(guid: u64) -> SessionEvent {
     self_values(&[
         (FIELD_UNIT_CHARM, guid as u32),
         (FIELD_UNIT_CHARM + 1, (guid >> 32) as u32),
+    ])
+}
+
+/// Our `PLAYER_FARSIGHT`, which a server sets to the vehicle it seats us in.
+fn farsight(guid: u64) -> SessionEvent {
+    self_values(&[
+        (FIELD_PLAYER_FARSIGHT, guid as u32),
+        (FIELD_PLAYER_FARSIGHT + 1, (guid >> 32) as u32),
     ])
 }
 
@@ -219,8 +227,11 @@ fn boarding_and_leaving_a_demolisher() {
     };
     let verbs: Vec<&str> = SEAT_VERBS.iter().chain(AIM_VERBS).copied().collect();
     let board = ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
-    let take = rig.packets(vec![charm(DEMOLISHER), control(DEMOLISHER)], 3);
-    let give = rig.packets(vec![charm(0), control(ME)], 3);
+    let take = rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    let give = rig.packets(vec![charm(0), control(ME), farsight(0)], 3);
     let leave = ride(&mut rig, ME, None, 2);
     let lines = |seen: &[Seen]| pin(seen, EVENTS, &verbs);
     let at = |event: &str, verbs: &str| format!("{event} | {verbs}");
@@ -431,7 +442,10 @@ fn the_exit_and_the_power_act_inside_their_call() {
     };
     rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
     ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
-    rig.packets(vec![charm(DEMOLISHER), control(DEMOLISHER)], 3);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
     rx.try_iter().count();
     let power = call(
         &mut rig,

@@ -193,6 +193,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if sc.self_guid.0 == Some(guid) {
             sc.ui.world(crate::far_sight::at_construct);
         }
+        // A unit's post-init replays the control update deferred for it (`0x7401e6`, `0x74039f`),
+        // ahead of a player's own init (`0x6e82ac`).
+        if matches!(kind, EntityKind::Unit | EntityKind::Player) {
+            sc.ui
+                .world(move |world| crate::player::replay_deferred_control(world, guid));
+        }
         // Our own player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`) before the active player's init (`0x6e8378`).
         if sc.self_guid.0 == Some(guid) && kind == EntityKind::Player {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());

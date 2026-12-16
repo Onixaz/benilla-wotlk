@@ -43,8 +43,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::KickReason, on_kick_reason)
         .net_handler(K::Teleport, on_mover_edge)
         .net_handler(K::KnockBack, on_mover_edge)
-        .net_handler(K::ClientControl, on_control_flag)
-        .net_handler(K::ClientControl, on_control_mover)
+        .net_handler(K::ClientControl, on_control_update)
         .net_handler(K::Worldport, on_worldport)
         .net_handler(K::TransferPending, on_transfer)
         .net_handler(K::TransferAborted, on_transfer)
@@ -330,7 +329,7 @@ fn on_mover_edge(
 /// The control update's UI half: only for our own unit (`0x71c98b`) it writes the control flag and,
 /// on a change, fires `PLAYER_CONTROL_GAINED` or `PLAYER_CONTROL_LOST`, then runs the usable
 /// update (`0x520fe0`).
-fn on_control_flag(
+pub(crate) fn control_flag_half(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
     mut flag: ResMut<ControlFlag>,
@@ -354,9 +353,9 @@ fn on_control_flag(
     ));
 }
 
-/// The control update's movement half, after its UI half (`0x71c930` at `0x72ccb0`): the control
-/// state, its claim and the mover setter, in this handler's step.
-fn on_control_mover(In(ev): In<SessionEvent>, world: &mut World) {
+/// `SMSG_CLIENT_CONTROL_UPDATE` (`0x72d0b0`): the update in its handler's step, or deferred for a
+/// unit not in view.
+fn on_control_update(In(ev): In<SessionEvent>, world: &mut World) {
     if let SessionEvent::ClientControl { mover, allow_move } = ev {
         crate::player::control_update(world, mover, allow_move);
     }

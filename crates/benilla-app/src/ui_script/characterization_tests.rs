@@ -739,7 +739,9 @@ pub(super) const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
 
 /// Our own create block, with `extra` fields over a live level-80 body.
 pub(super) fn self_create(extra: &[(u16, u32)]) -> SessionEvent {
+    // Every create carries its type mask, which the unit lookups test (`0x4d4db0`).
     let mut pairs = vec![
+        OBJECT_TYPE_PLAYER,
         (FIELD_UNIT_HEALTH, 1000),
         (FIELD_UNIT_MAXHEALTH, 1000),
         (FIELD_UNIT_LEVEL, 80),

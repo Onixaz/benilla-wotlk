@@ -31,7 +31,7 @@ pub(crate) use objects::tear_down;
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;
-pub(crate) use session::LoadedMap;
+pub(crate) use session::{control_flag_half, LoadedMap};
 
 pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;

@@ -21,39 +21,17 @@ use benilla_world::world_map::CurrentMap;
 use super::camera::FlyCam;
 use super::{movement_net, Player, SETTLE_TIMEOUT};
 
-/// What one `SMSG_CLIENT_CONTROL_UPDATE` means for us. It says whether a unit may move, not who the
-/// mover is: the server revokes a mind-controlled victim's control by naming the victim.
-#[derive(Debug, PartialEq, Eq)]
-enum ControlVerdict {
-    /// Somebody else drives our body; we stop moving it.
-    Revoked,
-    /// Our own body is ours again.
-    Restored,
-    /// We were handed the reins of another unit, and owe it a mover claim.
-    Granted(u64),
-    /// Another unit may not move: the one we drive (kept, frozen) or one already given back.
-    Released(u64),
-}
-
 /// The pitch a login opens at when no saved camera pose names one.
 const LOGIN_PITCH: f32 = -0.45;
 
-/// Give our own body back on a hand-over: the stop, then `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2D1`).
-/// That packet is only ever about our own character: the reference sends it from `SetActiveMover`
-/// for the local player only, and vmangos rejects a guid that is not its confirmed mover, or
-/// another unit still being moved (`MovementHandler.cpp:891-908`).
-///
-/// Never on a fear, confuse or mind control, where our body stays the mover: the packet clears
-/// `m_clientMoverGuid` (`MovementHandler.cpp:913`), so vmangos refuses the ack each later spline
-/// arms (`MoveSplineInit.cpp:131-132`, `MovementHandler.cpp:804`) and drops our movement until a
-/// map change (`MovementHandler.cpp:295-296`, `Map.cpp:448`). Skipped while a server spline owns
-/// the body, as in the reference.
+/// Our player handed over with no server path on it (`0x7290c1`-`0x7290d8`): its move queue
+/// flushed (`0x6ee920`), then `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
 fn yield_own_body(net_cmds: &NetCommands, player: &mut Player, self_guid: Option<u64>) {
-    movement_net::park_mover(&net_cmds.0, player);
     let Some(me) = self_guid else { return };
     if player.server_riding {
         return;
     }
+    movement_net::park_mover(&net_cmds.0, player);
     super::move_trace::mover_claim("NOT_ACTIVE_MOVER", me);
     // Our body's second word, and its pitch where that word writes one (`0x4f4ed0`).
     let flags2 = player.move_flags2();
@@ -77,108 +55,176 @@ fn hand_back_control(player: &mut Player) {
     }
 }
 
-/// [`hand_back_control`] at our own create's step (`0x6e80b6`), so a control update later in the
-/// same poll wins.
+/// [`hand_back_control`] at our own create's step, our unit's control bit set (`0x6e80b6`), so a
+/// control update later in the same poll wins.
 pub(crate) fn hand_back_control_at_create(world: &mut World) {
+    let me = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    if let Some(e) = me.and_then(|g| unit_entity(world, g)) {
+        world.entity_mut(e).insert(LocalControl);
+    }
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         hand_back_control(&mut player);
     }
 }
 
-/// `SMSG_CLIENT_CONTROL_UPDATE`'s movement half in its handler's step (`0x72d0b0` -> `0x72cca0`):
-/// the control state and its claim, then the mover setter (`0x729010`), whose tracking clear
-/// (`0x72908d`) ends a follow or walk before the next packet's handler runs.
-pub(crate) fn control_update(world: &mut World, mover: u64, allow_move: bool) {
-    let self_guid = world
-        .get_resource::<crate::net::SelfGuid>()
-        .and_then(|g| g.0);
-    let verdict = control_verdict(mover, allow_move, self_guid);
-    if let (Some(net), Some(mut player)) = (
-        world
-            .get_resource::<NetCommands>()
-            .map(|n| NetCommands(n.0.clone())),
-        world.get_resource_mut::<Player>(),
-    ) {
-        apply_control_verdict(&verdict, &net, &mut player, self_guid);
+/// A unit's local-control bit (`[unit+0xa30] & 0x400`), which the control update writes
+/// (`0x71c930`) and the mover setter's callers test (`0x714ac0`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub(crate) struct LocalControl;
+
+/// The one control update held for a unit not in view (`[0xca1248]`, `[0xca1250]`), replayed at
+/// that unit's create.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeferredControl(pub(crate) Option<(u64, bool)>);
+
+/// The deferral's store (`0x716060`): a held grant for another unit keeps its slot against a
+/// revoke (`0x716087`-`0x716092`); anything else takes it.
+fn defer_control(world: &mut World, guid: u64, allow: bool) {
+    let mut slot = world.get_resource_or_init::<DeferredControl>();
+    let keep = slot
+        .0
+        .is_some_and(|(held, held_allow)| held != guid && held_allow && !allow);
+    if !keep {
+        slot.0 = Some((guid, allow));
     }
+}
+
+/// The unit `guid` names, held as a unit (`0x4d4db0`, mask 8).
+fn unit_entity(world: &World, guid: u64) -> Option<Entity> {
+    let e = *world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    world
+        .get::<crate::net::ObjectStore>(e)
+        .is_some_and(crate::net::ObjectStore::is_unit)
+        .then_some(e)
+}
+
+/// Whether `guid` is a held unit with its local-control bit set (`0x714ac0`).
+pub(crate) fn in_local_control(world: &World, guid: u64) -> bool {
+    unit_entity(world, guid).is_some_and(|e| world.get::<LocalControl>(e).is_some())
+}
+
+/// The active camera's target (`[camera+0x88]`): the far-sight toggle's object, else our player
+/// (`0x5186a0`).
+fn camera_target(world: &World) -> Option<u64> {
+    world
+        .get_resource::<crate::far_sight::FarSightCamera>()
+        .and_then(|c| c.0)
+        .or_else(|| {
+            world
+                .get_resource::<crate::net::SelfGuid>()
+                .and_then(|g| g.0)
+        })
+}
+
+/// `SMSG_CLIENT_CONTROL_UPDATE` in its handler's step (`0x72d0b0`): a unit in view runs the update
+/// (`0x72d101`), any other is deferred to its create (`0x72d11b`).
+pub(crate) fn control_update(world: &mut World, guid: u64, allow: bool) {
+    match unit_entity(world, guid) {
+        Some(e) => run_control_update(world, e, guid, allow),
+        None => defer_control(world, guid, allow),
+    }
+}
+
+/// A unit's create replays the update deferred for it and empties the slot (`0x7401e6`).
+pub(crate) fn replay_deferred_control(world: &mut World, guid: u64) {
+    let Some((held, allow)) = world.get_resource::<DeferredControl>().and_then(|d| d.0) else {
+        return;
+    };
+    if held != guid {
+        return;
+    }
+    if let Some(e) = unit_entity(world, guid) {
+        run_control_update(world, e, guid, allow);
+        world.resource_mut::<DeferredControl>().0 = None;
+    }
+}
+
+/// The update on a held unit (`0x72cca0`): its control bit and, for our player, the UI's flag
+/// (`0x71c930` at `0x72ccb0`); then the mover setter (`0x729010`) as the camera's target decides.
+fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
+    if allow {
+        world.entity_mut(unit).insert(LocalControl);
+    } else {
+        world.entity_mut(unit).remove::<LocalControl>();
+    }
+    let ev = benilla_protocol::SessionEvent::ClientControl {
+        mover: guid,
+        allow_move: allow,
+    };
+    crate::net::handlers::step(world, crate::net::control_flag_half, ev);
     let global = world
         .get_resource::<crate::vehicle::MoverGlobal>()
         .map_or(0, |g| g.0);
-    let ours_held = self_guid.is_some_and(|me| {
-        world
-            .get_resource::<crate::net::GuidIndex>()
-            .is_some_and(|i| i.0.contains_key(&me))
-    });
-    let store = match verdict {
-        // Our unit the mover, its control gone: none (`0x72ccf3`, `0x72cd0f`).
-        ControlVerdict::Revoked => (self_guid == Some(global) && global != 0).then_some(0),
-        // In control: the unit named (`0x72cce4`); ours only once our create holds it.
-        ControlVerdict::Restored => ours_held.then_some(mover),
-        ControlVerdict::Granted(guid) => Some(guid),
-        // The unit we drive, its control gone: none (`0x72cd0f`).
-        ControlVerdict::Released(guid) => (global == guid && guid != 0).then_some(0),
+    let camera = camera_target(world);
+    let store = if camera == Some(guid) {
+        // The camera on the unit: in control it is the mover (`0x72cce4`); out of control, and
+        // the mover, none is (`0x72ccf3`, `0x72cd0f`).
+        if allow {
+            Some(guid)
+        } else {
+            (global == guid).then_some(0)
+        }
+    } else if global == guid && !allow {
+        // The camera elsewhere and the mover out of control (`0x72cd1e`-`0x72cd42`): the camera's
+        // unit when it is in control (`0x72cd7c`), else none (`0x72cd0f`).
+        Some(camera.filter(|&c| in_local_control(world, c)).unwrap_or(0))
+    } else {
+        None
     };
     if let Some(guid) = store {
         crate::vehicle::set_active_mover(world, guid);
     }
 }
 
-/// The control state a verdict writes, and the claim it sends.
-fn apply_control_verdict(
-    verdict: &ControlVerdict,
-    net_cmds: &NetCommands,
-    player: &mut Player,
-    self_guid: Option<u64>,
-) {
-    // A grant must be claimed: vmangos drops every `MSG_MOVE_*` for an unconfirmed mover
-    // (`MovementHandler.cpp:291-293`, `Player.cpp:20257-20272`).
-    match *verdict {
-        // Park, which stops the server extrapolating a run, and say nothing else: the mover has
-        // not changed hands, and `CMSG_MOVE_NOT_ACTIVE_MOVER` would strand us.
-        ControlVerdict::Revoked => {
+/// The setter's outgoing half (`0x7290c1`-`0x7290fd`), for a held outgoing mover past its tracking
+/// clear: with no server path on it, its move queue flushed (`0x6ee920`) and, for our player,
+/// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
+pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
+    let self_guid = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    if self_guid != Some(old) {
+        return;
+    }
+    let Some(net) = world
+        .get_resource::<NetCommands>()
+        .map(|n| NetCommands(n.0.clone()))
+    else {
+        return;
+    };
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        yield_own_body(&net, &mut player, self_guid);
+    }
+}
+
+/// The setter's store (`0x72910a`) as the body we drive sees it, then `CMSG_SET_ACTIVE_MOVER` for a
+/// mover (`0x729121`-`0x729157`): none leaves nothing to drive; a unit is driven from the next
+/// re-seat.
+pub(crate) fn mover_stored(world: &mut World, guid: u64) {
+    let self_guid = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        if guid == 0 {
             player.control_lost = true;
-            // Mid hand-over the flags are the outgoing mover's: nothing streams until the
-            // re-seat (`0x729010`).
-            if !player.reseat {
-                movement_net::park_mover(&net_cmds.0, player);
-            }
-        }
-        ControlVerdict::Restored => {
-            let Some(me) = self_guid else { return };
+        } else {
             player.control_lost = false;
-            player.foreign_mover = None;
+            player.foreign_mover = (self_guid != Some(guid)).then_some(guid);
             player.reseat = true;
-            // Re-claim ourselves, as login does (after a possession `m_clientMoverGuid` still
-            // names the creature), and send nothing else: `GetConfirmedMover` resolves the
-            // mismatch to us (`Player.cpp:20267-20269`), so a parting stop for the creature
-            // would move our own character to it.
-            super::move_trace::mover_claim("SET_ACTIVE_MOVER", me);
-            let _ = net_cmds.0.send(ClientCommand::SetActiveMover { guid: me });
         }
-        // Claim it; recording the claim stops our body's pose streaming under its guid.
-        ControlVerdict::Granted(guid) => {
-            // Yield our own body first, on the same channel, while it is still the confirmed
-            // mover, and only once: vmangos re-sends a grant each time a possessed creature
-            // stops fleeing (`FearMovementGenerator.cpp:155`, `Unit.cpp:11157`) and rejects a
-            // second yield (`MovementHandler.cpp:891-897`).
-            if player.foreign_mover.is_none() {
-                yield_own_body(net_cmds, player, self_guid);
-            }
-            player.control_lost = false;
-            player.foreign_mover = Some(guid);
-            player.reseat = true;
-            super::move_trace::mover_claim("SET_ACTIVE_MOVER", guid);
-            let _ = net_cmds.0.send(ClientCommand::SetActiveMover { guid });
-        }
-        // vmangos sends this on unpossess, after `Restored`, and when the possessed unit is
-        // feared or confused (`Unit.cpp:11157`). As in the reference, only the unit we drive
-        // matters: we keep it but may not move it. Clearing `foreign_mover` would walk our own
-        // body while the server applies our steps to the creature.
-        ControlVerdict::Released(guid) => {
-            if player.foreign_mover == Some(guid) {
-                player.control_lost = true;
-            }
-        }
+    }
+    if guid == 0 {
+        return;
+    }
+    super::move_trace::mover_claim("SET_ACTIVE_MOVER", guid);
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::SetActiveMover { guid });
     }
 }
 
@@ -189,16 +235,6 @@ pub(super) struct OwnBody {
     pub(super) pos: Vec3,
     pub(super) yaw: f32,
     pub(super) tail: Option<benilla_protocol::TransportPose>,
-}
-
-/// `self_guid` is `None` before login names us, when no update can be about our body.
-fn control_verdict(mover: u64, allow_move: bool, self_guid: Option<u64>) -> ControlVerdict {
-    match (self_guid == Some(mover), allow_move) {
-        (true, false) => ControlVerdict::Revoked,
-        (true, true) => ControlVerdict::Restored,
-        (false, true) => ControlVerdict::Granted(mover),
-        (false, false) => ControlVerdict::Released(mover),
-    }
 }
 
 /// Apply this frame's server-authored movement and send each ack. Returns the forced speed and
@@ -1055,9 +1091,13 @@ mod self_move_tests {
 #[cfg(test)]
 mod control_tests {
     use super::*;
+    use crate::far_sight::FarSightCamera;
+    use crate::net::{GuidIndex, ObjectStore, SelfGuid};
+    use crate::vehicle::MoverGlobal;
+    use benilla_protocol::field::FIELD_OBJECT_TYPE;
 
     const ME: u64 = 0x0000_0000_0000_0045;
-    const VICTIM: u64 = 0x0000_0000_0000_0099;
+    const VEHICLE: u64 = 0xF150_0000_0000_0106;
     const CREATURE: u64 = 0xF130_000C_1A00_A2B4;
 
     /// A battleground's end revokes control and never restores it; the world entry after the
@@ -1080,101 +1120,141 @@ mod control_tests {
         assert!(possessing.control_lost);
     }
 
-    /// The setter's store in the handler (`0x72cca0`): a grant stores the unit named, a revoke
-    /// of ours stores none only while we are the mover (`0x72ccf3`), a release of the unit we
-    /// drive stores none (`0x72cd0f`), and a restore stores us once our body is held (`0x72cce4`).
-    #[test]
-    fn the_control_update_stores_the_mover_in_its_step() {
-        let (tx, _rx) = crossbeam_channel::unbounded();
+    /// A world with our player held, in control and the mover, and the commands it sends.
+    fn fixture() -> (World, crossbeam_channel::Receiver<ClientCommand>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(SelfGuid(Some(ME)));
+        world.init_resource::<GuidIndex>();
         world.init_resource::<Player>();
-        let global = |w: &World| w.resource::<crate::vehicle::MoverGlobal>().0;
-        control_update(&mut world, ME, true);
-        assert_eq!(
-            world.get_resource::<crate::vehicle::MoverGlobal>(),
-            None,
-            "no body of ours to store yet"
-        );
-        let me = world.spawn_empty().id();
-        world
-            .resource_mut::<crate::net::GuidIndex>()
-            .0
-            .insert(ME, me);
+        world.init_resource::<crate::net::ControlFlag>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        hold(&mut world, ME, 0x19);
+        hand_back_control_at_create(&mut world);
+        world.insert_resource(MoverGlobal(ME));
+        (world, rx)
+    }
+
+    /// `guid` held as an object of type mask `mask`.
+    fn hold(world: &mut World, guid: u64, mask: u32) {
+        let fields = benilla_protocol::ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, mask)]);
+        let e = world.spawn(ObjectStore(fields)).id();
+        world.resource_mut::<GuidIndex>().0.insert(guid, e);
+    }
+
+    fn global(world: &World) -> u64 {
+        world.resource::<MoverGlobal>().0
+    }
+
+    /// The mover claims sent, in order.
+    fn claims(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::SetActiveMover { guid } => Some(format!("set {guid:#x}")),
+                ClientCommand::NotActiveMover { guid, .. } => Some(format!("not {guid:#x}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With the camera on the unit named (`0x72ccc9`, `0x72ccd0`): in control it is stored
+    /// (`0x72cce4`); out of control and the mover, none is (`0x72ccf3`, `0x72cd0f`); out of control
+    /// and not the mover, nothing runs.
+    #[test]
+    fn the_camera_on_the_unit_stores_it_in_control_and_none_out_of_it() {
+        let (mut world, rx) = fixture();
+        control_update(&mut world, ME, false);
+        assert_eq!(global(&world), 0);
+        assert!(!in_local_control(&world, ME));
+        control_update(&mut world, ME, false);
+        assert_eq!(global(&world), 0);
         control_update(&mut world, ME, true);
         assert_eq!(global(&world), ME);
-        control_update(&mut world, CREATURE, true);
-        assert_eq!(global(&world), CREATURE);
+        assert!(in_local_control(&world, ME));
+        assert_eq!(
+            claims(&rx),
+            [format!("not {ME:#x}"), format!("set {ME:#x}")]
+        );
+    }
+
+    /// A grant for a unit the camera is not on stores nothing (`0x72cd1e`-`0x72cd34`): the mover
+    /// moves to it at the far-sight toggle that puts the camera on it (`0x6e29f0`).
+    #[test]
+    fn a_grant_with_the_camera_on_us_waits_for_the_far_sight_toggle() {
+        let (mut world, rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        control_update(&mut world, VEHICLE, true);
+        assert_eq!(global(&world), ME, "the camera is still on us");
+        assert!(in_local_control(&world, VEHICLE));
+        assert!(claims(&rx).is_empty());
+        world.insert_resource(FarSightCamera(Some(VEHICLE)));
+        control_update(&mut world, VEHICLE, true);
+        assert_eq!(global(&world), VEHICLE, "the camera on it, in control");
+        assert_eq!(
+            claims(&rx),
+            [format!("not {ME:#x}"), format!("set {VEHICLE:#x}")],
+            "our player's hand-over goes out ahead of the claim (`0x7290fd`, `0x729157`)"
+        );
+        assert_eq!(world.resource::<Player>().foreign_mover, Some(VEHICLE));
+    }
+
+    /// With the camera elsewhere, only the mover losing control runs the setter: the camera's unit
+    /// when it is in control (`0x72cd7c`), else none (`0x72cd0f`); a restore of ours stores nothing.
+    #[test]
+    fn the_mover_out_of_control_hands_over_to_the_cameras_unit() {
+        let (mut world, rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        control_update(&mut world, VEHICLE, true);
+        world.insert_resource(FarSightCamera(Some(VEHICLE)));
         control_update(&mut world, ME, false);
-        assert_eq!(global(&world), CREATURE, "our body is not the mover");
-        control_update(&mut world, CREATURE, false);
-        assert_eq!(global(&world), 0);
+        assert_eq!(
+            global(&world),
+            VEHICLE,
+            "our player the mover, the vehicle in control"
+        );
+        let _ = claims(&rx);
         control_update(&mut world, ME, true);
+        assert_eq!(
+            global(&world),
+            VEHICLE,
+            "a restore off camera stores nothing"
+        );
+        control_update(&mut world, VEHICLE, false);
+        assert_eq!(global(&world), 0, "the camera's unit, out of control");
+        assert!(world.resource::<Player>().control_lost);
+        assert!(claims(&rx).is_empty(), "none is claimed (`0x729117`)");
+
+        let (mut world, _rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        world.insert_resource(FarSightCamera(Some(VEHICLE)));
         control_update(&mut world, ME, false);
-        assert_eq!(global(&world), 0);
+        assert_eq!(global(&world), 0, "the camera's unit not in control");
     }
 
+    /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another
+    /// unit a revoke does not displace (`0x716087`-`0x716092`), and its create replays it
+    /// (`0x7401e6`).
     #[test]
-    fn naming_us_is_never_a_grant_and_naming_another_is_never_about_our_body() {
+    fn an_update_for_a_unit_not_in_view_waits_for_its_create() {
+        let (mut world, _rx) = fixture();
+        control_update(&mut world, VEHICLE, true);
+        control_update(&mut world, CREATURE, false);
+        assert_eq!(world.resource::<DeferredControl>().0, Some((VEHICLE, true)));
+        control_update(&mut world, CREATURE, true);
         assert_eq!(
-            control_verdict(ME, false, Some(ME)),
-            ControlVerdict::Revoked,
-            "the server revokes by naming US — this is the mind-controlled victim's packet"
+            world.resource::<DeferredControl>().0,
+            Some((CREATURE, true))
         );
-        assert_eq!(
-            control_verdict(ME, true, Some(ME)),
-            ControlVerdict::Restored
-        );
-        assert_eq!(
-            control_verdict(CREATURE, true, Some(ME)),
-            ControlVerdict::Granted(CREATURE)
-        );
-        assert_eq!(
-            control_verdict(CREATURE, false, Some(ME)),
-            ControlVerdict::Released(CREATURE)
-        );
-    }
-
-    /// vmangos's Mind Control sequences; the caster's end restores before it releases.
-    #[test]
-    fn the_mind_control_sequences_classify_in_order() {
-        // Caster, possession start: one grant naming the victim.
-        assert_eq!(
-            control_verdict(VICTIM, true, Some(ME)),
-            ControlVerdict::Granted(VICTIM)
-        );
-        // Caster, possession end: `(self, 1)` then `(victim, 0)` (`SpellAuras.cpp:3023-3024`).
-        let caster_end = [
-            control_verdict(ME, true, Some(ME)),
-            control_verdict(VICTIM, false, Some(ME)),
-        ];
-        assert_eq!(
-            caster_end,
-            [ControlVerdict::Restored, ControlVerdict::Released(VICTIM)],
-            "restore lands BEFORE the release; last-packet-wins would strand the caster"
-        );
-
-        // The victim's own client: revoked at the start, restored at the end.
-        assert_eq!(
-            control_verdict(VICTIM, false, Some(VICTIM)),
-            ControlVerdict::Revoked
-        );
-        assert_eq!(
-            control_verdict(VICTIM, true, Some(VICTIM)),
-            ControlVerdict::Restored
-        );
-    }
-
-    #[test]
-    fn an_unknown_self_guid_never_revokes_our_own_body() {
-        assert_eq!(
-            control_verdict(ME, false, None),
-            ControlVerdict::Released(ME),
-            "with no self guid this is somebody else's unit, not our body being frozen"
-        );
-        assert_eq!(control_verdict(ME, true, None), ControlVerdict::Granted(ME));
+        control_update(&mut world, VEHICLE, true);
+        hold(&mut world, CREATURE, 0x9);
+        replay_deferred_control(&mut world, CREATURE);
+        assert!(!in_local_control(&world, CREATURE), "not its slot");
+        hold(&mut world, VEHICLE, 0x9);
+        replay_deferred_control(&mut world, VEHICLE);
+        assert!(in_local_control(&world, VEHICLE));
+        assert_eq!(world.resource::<DeferredControl>().0, None);
+        assert_eq!(global(&world), ME);
     }
 }
 
@@ -1391,16 +1471,15 @@ mod handover_tests {
         assert!(app.world().resource::<Player>().teleported);
     }
 
-    /// The control update's state and claim, as its handler writes them ahead of the frame.
+    /// A grant the mover setter takes (`0x729010`), ahead of the frame: our player handed over
+    /// when it was the mover (`0x7290fd`), then the store and its claim (`0x72910a`, `0x729157`).
     fn control(world: &mut World, mover: u64, allow_move: bool) {
-        let net = NetCommands(world.resource::<NetCommands>().0.clone());
-        let verdict = control_verdict(mover, allow_move, Some(ME));
-        apply_control_verdict(
-            &verdict,
-            &net,
-            &mut world.resource_mut::<Player>(),
-            Some(ME),
-        );
+        assert!(allow_move, "the setter stores a unit in control");
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        if mover != ME && world.resource::<Player>().foreign_mover.is_none() {
+            mover_outgoing(world, ME);
+        }
+        mover_stored(world, mover);
     }
 
     fn harness() -> (App, Entity, Entity, Receiver<ClientCommand>) {

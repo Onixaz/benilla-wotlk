@@ -74,14 +74,19 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     if old == guid {
         return;
     }
-    // The outgoing mover, still in view, clears its tracking with the stop leg (`0x72908d`).
+    // The outgoing mover, still in view, clears its tracking with the stop leg (`0x72908d`), then
+    // hands over (`0x7290c1`-`0x7290fd`).
     if old != 0 && held_unit(world, old) {
         crate::player::mover_sync::end_tracking(world);
+        crate::player::mover_outgoing(world, old);
     }
     world.resource_mut::<MoverGlobal>().0 = guid;
     debug!("vehicle: active mover {guid:#x}");
-    // The new mover's sync, ahead of the tail (`0x729205`).
-    crate::player::mover_sync::sync_at_site(world, true);
+    crate::player::mover_stored(world, guid);
+    // A new mover in view syncs, ahead of the tail (`0x7291a2`, `0x729205`).
+    if guid != 0 && held_unit(world, guid) {
+        crate::player::mover_sync::sync_at_site(world, true);
+    }
     on_set_active_mover(world, guid);
 }
 
