@@ -189,9 +189,10 @@ pub struct ParticleEmitter {
     /// Draining after the owner's loss: no emission, the pool ages out in place, then despawns, as
     /// the reference's live-particles latch keeps a disabled emitter ticking.
     draining: bool,
-    /// The model instance whose composed alpha multiplies this cloud: the reference's
-    /// `emitter+0x1a8`, a per-frame copy of the model's `+0x19c` folded in by the over-life
-    /// sampler. A doodad multiplies its distance fade.
+    /// The model instance whose composed alpha multiplies this cloud: `0x830c05` clamps the
+    /// model's `+0x198` (`0x82f26e`, stored `0x82f279`) into `emitter+0x130` (`0x830c29`), which
+    /// `0x979dc4` and `0x97a77c` multiply into the sampled over-life alpha. A doodad multiplies
+    /// its distance fade.
     alpha_src: Option<Entity>,
     alpha: f32,
     /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x198` at `0x82f26e`,
@@ -366,6 +367,13 @@ impl ParticleEmitter {
     /// into `+0x198` (`0x82f26e`) and clamps that into the emitter's `+0x130` (`0x830c05`).
     pub fn set_alpha(&mut self, alpha: f32) {
         self.pane_alpha = alpha;
+    }
+
+    /// The cloud's draw alpha from its owner's render alpha and distance fade, folding in the
+    /// model frame's pane alpha (`+0x178` into `+0x198` at `0x82f26e`, clamped into
+    /// `emitter+0x130` at `0x830c05` and applied at `0x979dc4`, `0x97a77c`).
+    pub(crate) fn draw_alpha(&self, source: f32, fade: f32) -> f32 {
+        emitter_alpha(source, fade, self.pane_alpha)
     }
 
     /// Freeze or thaw this cloud from the owner's side ([`Self::frozen`]). Thawing clears
@@ -920,10 +928,11 @@ pub(crate) mod tests {
             .get_mut::<ParticleEmitter>()
             .unwrap()
             .set_alpha(0.5);
-        assert_eq!(
-            app.world().get::<ParticleEmitter>(e).unwrap().pane_alpha,
-            0.5
-        );
+        let cloud = app.world().get::<ParticleEmitter>(e).unwrap();
+        assert_eq!(cloud.pane_alpha, 0.5);
+        // The sim's draw alpha (what `DrawFrame.alpha` carries), not only the setter.
+        assert!((cloud.draw_alpha(1.0, 1.0) - 0.5).abs() < 1e-6);
+        assert!((cloud.draw_alpha(0.5, 0.5) - 0.125).abs() < 1e-6);
     }
 
     /// A Spawn/Stand/Despawn GameObject (the battlefield banners) keeps its idle in slot 1, slot 0

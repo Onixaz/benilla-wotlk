@@ -653,6 +653,14 @@ pub(super) fn simulate_particles(
                         emitter.gated = false;
                     }
                 }
+                // The draw alpha this cloud's particles take, computed before the field walk
+                // borrows the emitter: the model's render alpha (`+0x178` into model `+0x198` at
+                // `0x82f26e`, clamped into `emitter+0x130` at `0x830c05`), the distance fade, or
+                // the model frame's pane alpha on a UI pane.
+                let draw_alpha = emitter.draw_alpha(
+                    emitter.alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
+                    fade.map_or(1.0, |f| f.distance_alpha(cam_pos)),
+                );
                 let ParticleEmitter {
                     def,
                     ride,
@@ -660,9 +668,9 @@ pub(super) fn simulate_particles(
                     owner,
                     on_owner_loss,
                     draining,
-                    alpha_src,
+                    alpha_src: _,
                     alpha,
-                    pane_alpha,
+                    pane_alpha: _,
                     anchor,
                     anchor_pos,
                     particles,
@@ -774,13 +782,7 @@ pub(super) fn simulate_particles(
                 {
                     return;
                 }
-                // The model's render alpha (`emitter+0x1a8 = Model+0x19c`): an entity cloud's composed
-                // model alpha, or a placed doodad's distance fade.
-                *alpha = crate::particles::emitter_alpha(
-                    alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
-                    fade.as_ref().map_or(1.0, |f| f.distance_alpha(cam_pos)),
-                    *pane_alpha,
-                );
+                *alpha = draw_alpha;
                 // The model's live translation, or the last known while the pool drains.
                 match *anchor {
                     Some(a) => {

@@ -280,7 +280,8 @@ impl ModelAlphas<'_, '_> {
 /// One streamed model's render alpha: the product of the appear ramp (0 while pending, hiding its
 /// effects too), the teardown, the self zoom feather and the declared fade, as the reference
 /// multiplies the transition alpha into `+0x180`; its aura recompute drives the appear fade's own
-/// start (`obj+0xf4` → `+0x180` → `+0x19c` → `emitter+0x1a8`).
+/// start (`obj+0xf4` → `+0x180` → `+0x19c`), and the emitter alpha reads model `+0x198`, clamped
+/// into `emitter+0x130` (`0x830c05`, `0x830c29`).
 pub fn model_render_alpha(
     now: f32,
     appear: Option<UnitAppearFade>,
