@@ -503,7 +503,7 @@ pub(super) fn spawn_loaded_placements(
                             welds.add_tile(p.owner, verts, tris);
                         }
                     }
-                    spawn_lights_for(&mut commands, &m.lights, p.transform, None, &mut ents);
+                    spawn_lights_for(&mut commands, &m.lights, p.transform, &fade, &mut ents);
                     tag_world_object(&mut commands, &ents[first_kept..], &object);
                     if let Some((target, r)) = fade_near_target() {
                         let pos = p.transform.translation;
@@ -1033,7 +1033,7 @@ pub(super) fn spawn_loaded_placements(
                 &mut commands,
                 &m.lights,
                 d.transform,
-                fade.room.as_ref(), // the prop's glow rides its rooms like its mesh
+                &fade, // the prop's glow is in the scene while its mesh is drawn
                 &mut ents,
             );
             tag_world_object(&mut commands, &ents[first_kept..], &object);
