@@ -91,8 +91,6 @@ fn control_body(
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
         MessageReader<crate::net::SelfMoveMessage>,
         MessageReader<StandStateRequest>,
-        // Control of a unit granted or revoked: the mover claim and parting pose are ours to give.
-        MessageReader<crate::net::ClientControlMessage>,
         // A knockback on our mover: latched by `wire_in`, flown below, acked after the launch.
         MessageReader<crate::net::KnockBackMessage>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
@@ -332,9 +330,8 @@ fn control_body(
         &mut net.2,
         &mut net.4,
         &mut net.5,
-        &mut net.11,
-        &mut net.8,
         &mut net.10,
+        &mut net.8,
         &mut speed_ui.7,
         self_guid,
         transports,
@@ -540,7 +537,7 @@ fn control_body(
             &net.0,
             &mut net.3,
             &mut net.9,
-            &mut net.12,
+            &mut net.11,
             &mut commands,
             moving,
             turned,

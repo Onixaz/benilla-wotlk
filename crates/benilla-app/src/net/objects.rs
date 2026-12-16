@@ -224,6 +224,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 crate::ui_action::usable_cache::Pass::Full,
             ));
         }
+        // The same grant hands our body its control back, a possession in hand aside (`0x6e80b6`).
+        if sc.self_guid.0 == Some(guid) {
+            sc.ui.world(crate::player::hand_back_control_at_create);
+        }
         // The control state's re-seed (`0x6e8160` -> `0x513880`): our guid the active mover and
         // its tail run (`0x717c50` -> `0x747f40`), ahead of the UI's world entry.
         if sc.self_guid.0 == Some(guid) {

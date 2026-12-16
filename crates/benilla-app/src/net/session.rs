@@ -13,12 +13,12 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 
 use super::{
-    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ClientControlMessage,
-    ControlFlag, DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex,
-    HomeBind, KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage,
-    LoginStageMessage, NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer,
-    Proficiencies, RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime,
-    ServerWallClock, TeleportMessage, WorldAuthMessage, WorldportMessage,
+    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ControlFlag,
+    DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex, HomeBind,
+    KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage,
+    NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer, Proficiencies,
+    RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime, ServerWallClock,
+    TeleportMessage, WorldAuthMessage, WorldportMessage,
 };
 
 /// Registers the session handlers.
@@ -43,8 +43,8 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::KickReason, on_kick_reason)
         .net_handler(K::Teleport, on_mover_edge)
         .net_handler(K::KnockBack, on_mover_edge)
-        .net_handler(K::ClientControl, on_mover_edge)
         .net_handler(K::ClientControl, on_control_flag)
+        .net_handler(K::ClientControl, on_control_mover)
         .net_handler(K::Worldport, on_worldport)
         .net_handler(K::TransferPending, on_transfer)
         .net_handler(K::TransferAborted, on_transfer)
@@ -85,7 +85,6 @@ pub(crate) struct Edges<'w> {
     roster_failed: MessageWriter<'w, RosterFailedMessage>,
     login_failures: MessageWriter<'w, LoginFailedMessage>,
     disconnects: MessageWriter<'w, DisconnectedMessage>,
-    client_control: MessageWriter<'w, ClientControlMessage>,
     transfer: ResMut<'w, PendingTransfer>,
     transfers_pending: MessageWriter<'w, crate::net::TransferPendingMessage>,
 }
@@ -284,8 +283,7 @@ fn disconnected_edge(
     }
 }
 
-/// Teleport, knockback and client control, forwarded unjudged to the controller, which applies
-/// and answers them.
+/// Teleport and knockback, forwarded unjudged to the controller, which applies and answers them.
 fn on_mover_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
@@ -325,10 +323,6 @@ fn on_mover_edge(
             &mut e.knockbacks,
             &mut b.commands,
         ),
-        SessionEvent::ClientControl { mover, allow_move } => {
-            e.client_control
-                .write(ClientControlMessage { mover, allow_move });
-        }
         _ => {}
     }
 }
@@ -358,6 +352,14 @@ fn on_control_flag(
     ui.world(crate::ui_action::usable_cache::step(
         crate::ui_action::usable_cache::Pass::Full,
     ));
+}
+
+/// The control update's movement half, after its UI half (`0x71c930` at `0x72ccb0`): the control
+/// state, its claim and the mover setter, in this handler's step.
+fn on_control_mover(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::ClientControl { mover, allow_move } = ev {
+        crate::player::control_update(world, mover, allow_move);
+    }
 }
 
 /// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).

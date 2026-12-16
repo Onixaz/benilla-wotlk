@@ -514,6 +514,38 @@ fn the_mover_setter_ends_a_walking_follow_inside_its_call() {
     );
 }
 
+/// A lost control stores no mover in its handler (`0x72d0b0` -> `0x72cca0`, the setter at
+/// `0x72cd0f`), after the flag's `PLAYER_CONTROL_LOST` (`0x71c930` at `0x72ccb0`): the setter's
+/// tracking clear (`0x72908d`) fires `AUTOFOLLOW_END` there, and the frame's movement idle
+/// (`0x6f1490`) already sees no follow.
+#[test]
+fn a_lost_control_ends_the_follow_at_its_receipt_ahead_of_the_movement_idle() {
+    let Some(mut rig) = following() else {
+        return;
+    };
+    assert!(control_saw_follow(&rig), "the follow is armed");
+    let revoke = SessionEvent::ClientControl {
+        mover: super::characterization_tests::ME,
+        allow_move: false,
+    };
+    let seen = rig.packets(vec![revoke], 1);
+    assert_eq!(
+        (
+            pin(&seen, &["PLAYER_CONTROL_LOST", "AUTOFOLLOW_END"], &[]),
+            control_saw_follow(&rig),
+            rig.app.world().resource::<crate::vehicle::MoverGlobal>().0
+        ),
+        (
+            vec![
+                "PLAYER_CONTROL_LOST".to_string(),
+                "AUTOFOLLOW_END".to_string()
+            ],
+            false,
+            0
+        )
+    );
+}
+
 /// A knockback's receipt ends a follow in its handler (`0x72d1b0`, the tracking clear at
 /// `0x72d1e9`): `AUTOFOLLOW_END` fires there, and the frame's movement idle (`0x6f1490`), which
 /// flies the launch and sends its ack, already sees no follow.

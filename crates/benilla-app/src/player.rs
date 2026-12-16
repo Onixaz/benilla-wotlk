@@ -91,6 +91,7 @@ use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
 pub(crate) use posture::{change_stand_state, sit_or_stand, toggle_sheath};
+pub(crate) use wire_in::{control_update, hand_back_control_at_create};
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};

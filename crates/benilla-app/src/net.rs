@@ -122,7 +122,6 @@ impl Plugin for NetPlugin {
             .add_message::<DrivenCreate>()
             .add_message::<SelfCreateMover>()
             .add_message::<SpeedChangeMessage>()
-            .add_message::<ClientControlMessage>()
             .add_message::<MoveModeMessage>()
             .add_message::<KnockBackMessage>()
             .add_message::<ServerSoundMessage>()
@@ -2994,15 +2993,6 @@ impl Default for ControlFlag {
     fn default() -> Self {
         Self(true)
     }
-}
-
-/// `SMSG_CLIENT_CONTROL_UPDATE`, verbatim; the controller decides. `mover` is the unit spoken
-/// about, not the new mover: the server revokes by naming us (`allow_move` false) and grants by
-/// naming another unit.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct ClientControlMessage {
-    pub(crate) mover: u64,
-    pub(crate) allow_move: bool,
 }
 
 /// `SMSG_FORCE_*_SPEED_CHANGE` for any unit; the controller answers the one it moves with

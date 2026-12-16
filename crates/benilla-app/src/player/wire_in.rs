@@ -13,8 +13,8 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
 use crate::creature_anim::{move_flags, wrap_pi};
 use crate::net::{
-    ClientCommand, ClientControlMessage, KnockBackMessage, MoveModeMessage, NetCommands,
-    SelfCreateMover, SelfMoveMessage, SpeedChangeMessage, TeleportMessage, WorldportMessage,
+    ClientCommand, KnockBackMessage, MoveModeMessage, NetCommands, SelfCreateMover,
+    SelfMoveMessage, SpeedChangeMessage, TeleportMessage, WorldportMessage,
 };
 use benilla_world::world_map::CurrentMap;
 
@@ -77,6 +77,111 @@ fn hand_back_control(player: &mut Player) {
     }
 }
 
+/// [`hand_back_control`] at our own create's step (`0x6e80b6`), so a control update later in the
+/// same poll wins.
+pub(crate) fn hand_back_control_at_create(world: &mut World) {
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        hand_back_control(&mut player);
+    }
+}
+
+/// `SMSG_CLIENT_CONTROL_UPDATE`'s movement half in its handler's step (`0x72d0b0` -> `0x72cca0`):
+/// the control state and its claim, then the mover setter (`0x729010`), whose tracking clear
+/// (`0x72908d`) ends a follow or walk before the next packet's handler runs.
+pub(crate) fn control_update(world: &mut World, mover: u64, allow_move: bool) {
+    let self_guid = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    let verdict = control_verdict(mover, allow_move, self_guid);
+    if let (Some(net), Some(mut player)) = (
+        world
+            .get_resource::<NetCommands>()
+            .map(|n| NetCommands(n.0.clone())),
+        world.get_resource_mut::<Player>(),
+    ) {
+        apply_control_verdict(&verdict, &net, &mut player, self_guid);
+    }
+    let global = world
+        .get_resource::<crate::vehicle::MoverGlobal>()
+        .map_or(0, |g| g.0);
+    let ours_held = self_guid.is_some_and(|me| {
+        world
+            .get_resource::<crate::net::GuidIndex>()
+            .is_some_and(|i| i.0.contains_key(&me))
+    });
+    let store = match verdict {
+        // Our unit the mover, its control gone: none (`0x72ccf3`, `0x72cd0f`).
+        ControlVerdict::Revoked => (self_guid == Some(global) && global != 0).then_some(0),
+        // In control: the unit named (`0x72cce4`); ours only once our create holds it.
+        ControlVerdict::Restored => ours_held.then_some(mover),
+        ControlVerdict::Granted(guid) => Some(guid),
+        // The unit we drive, its control gone: none (`0x72cd0f`).
+        ControlVerdict::Released(guid) => (global == guid && guid != 0).then_some(0),
+    };
+    if let Some(guid) = store {
+        crate::vehicle::set_active_mover(world, guid);
+    }
+}
+
+/// The control state a verdict writes, and the claim it sends.
+fn apply_control_verdict(
+    verdict: &ControlVerdict,
+    net_cmds: &NetCommands,
+    player: &mut Player,
+    self_guid: Option<u64>,
+) {
+    // A grant must be claimed: vmangos drops every `MSG_MOVE_*` for an unconfirmed mover
+    // (`MovementHandler.cpp:291-293`, `Player.cpp:20257-20272`).
+    match *verdict {
+        // Park, which stops the server extrapolating a run, and say nothing else: the mover has
+        // not changed hands, and `CMSG_MOVE_NOT_ACTIVE_MOVER` would strand us.
+        ControlVerdict::Revoked => {
+            player.control_lost = true;
+            // Mid hand-over the flags are the outgoing mover's: nothing streams until the
+            // re-seat (`0x729010`).
+            if !player.reseat {
+                movement_net::park_mover(&net_cmds.0, player);
+            }
+        }
+        ControlVerdict::Restored => {
+            let Some(me) = self_guid else { return };
+            player.control_lost = false;
+            player.foreign_mover = None;
+            player.reseat = true;
+            // Re-claim ourselves, as login does (after a possession `m_clientMoverGuid` still
+            // names the creature), and send nothing else: `GetConfirmedMover` resolves the
+            // mismatch to us (`Player.cpp:20267-20269`), so a parting stop for the creature
+            // would move our own character to it.
+            super::move_trace::mover_claim("SET_ACTIVE_MOVER", me);
+            let _ = net_cmds.0.send(ClientCommand::SetActiveMover { guid: me });
+        }
+        // Claim it; recording the claim stops our body's pose streaming under its guid.
+        ControlVerdict::Granted(guid) => {
+            // Yield our own body first, on the same channel, while it is still the confirmed
+            // mover, and only once: vmangos re-sends a grant each time a possessed creature
+            // stops fleeing (`FearMovementGenerator.cpp:155`, `Unit.cpp:11157`) and rejects a
+            // second yield (`MovementHandler.cpp:891-897`).
+            if player.foreign_mover.is_none() {
+                yield_own_body(net_cmds, player, self_guid);
+            }
+            player.control_lost = false;
+            player.foreign_mover = Some(guid);
+            player.reseat = true;
+            super::move_trace::mover_claim("SET_ACTIVE_MOVER", guid);
+            let _ = net_cmds.0.send(ClientCommand::SetActiveMover { guid });
+        }
+        // vmangos sends this on unpossess, after `Restored`, and when the possessed unit is
+        // feared or confused (`Unit.cpp:11157`). As in the reference, only the unit we drive
+        // matters: we keep it but may not move it. Clearing `foreign_mover` would walk our own
+        // body while the server applies our steps to the creature.
+        ControlVerdict::Released(guid) => {
+            if player.foreign_mover == Some(guid) {
+                player.control_lost = true;
+            }
+        }
+    }
+}
+
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
 /// passenger tail while seated.
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +221,6 @@ pub(super) fn apply_server_moves(
     mode_msgs: &mut MessageReader<MoveModeMessage>,
     knock_msgs: &mut MessageReader<KnockBackMessage>,
     self_moves: &mut MessageReader<SelfMoveMessage>,
-    control_msgs: &mut MessageReader<ClientControlMessage>,
     self_creates: &mut MessageReader<SelfCreateMover>,
     self_guid: Option<u64>,
     transports: &super::TransportQuery,
@@ -124,65 +228,7 @@ pub(super) fn apply_server_moves(
     driven: Option<(u64, MoveFlags, u16)>,
     own_body: Option<OwnBody>,
 ) -> Vec<movement_net::OwedAck> {
-    // World entry hands control back before this frame's control packets, so a later revoke wins;
-    // AzerothCore never lifts a battleground's end freeze by packet.
     let creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
-    if !creates.is_empty() {
-        hand_back_control(player);
-    }
-    // A grant must be claimed: vmangos drops every `MSG_MOVE_*` for an unconfirmed mover
-    // (`MovementHandler.cpp:291-293`, `Player.cpp:20257-20272`).
-    for c in control_msgs.read() {
-        match control_verdict(c.mover, c.allow_move, self_guid) {
-            // Park, which stops the server extrapolating a run, and say nothing else: the mover has
-            // not changed hands, and `CMSG_MOVE_NOT_ACTIVE_MOVER` would strand us.
-            ControlVerdict::Revoked => {
-                player.control_lost = true;
-                // Mid hand-over the flags are the outgoing mover's: nothing streams until the
-                // re-seat (`0x729010`).
-                if !player.reseat {
-                    movement_net::park_mover(&net_cmds.0, player);
-                }
-            }
-            ControlVerdict::Restored => {
-                player.control_lost = false;
-                player.foreign_mover = None;
-                player.reseat = true;
-                // Re-claim ourselves, as login does (after a possession `m_clientMoverGuid` still
-                // names the creature), and send nothing else: `GetConfirmedMover` resolves the
-                // mismatch to us (`Player.cpp:20267-20269`), so a parting stop for the creature
-                // would move our own character to it.
-                super::move_trace::mover_claim("SET_ACTIVE_MOVER", c.mover);
-                let _ = net_cmds
-                    .0
-                    .send(ClientCommand::SetActiveMover { guid: c.mover });
-            }
-            // Claim it; recording the claim stops our body's pose streaming under its guid.
-            ControlVerdict::Granted(guid) => {
-                // Yield our own body first, on the same channel, while it is still the confirmed
-                // mover, and only once: vmangos re-sends a grant each time a possessed creature
-                // stops fleeing (`FearMovementGenerator.cpp:155`, `Unit.cpp:11157`) and rejects a
-                // second yield (`MovementHandler.cpp:891-897`).
-                if player.foreign_mover.is_none() {
-                    yield_own_body(net_cmds, player, self_guid);
-                }
-                player.control_lost = false;
-                player.foreign_mover = Some(guid);
-                player.reseat = true;
-                super::move_trace::mover_claim("SET_ACTIVE_MOVER", guid);
-                let _ = net_cmds.0.send(ClientCommand::SetActiveMover { guid });
-            }
-            // vmangos sends this on unpossess, after `Restored`, and when the possessed unit is
-            // feared or confused (`Unit.cpp:11157`). As in the reference, only the unit we drive
-            // matters: we keep it but may not move it. Clearing `foreign_mover` would walk our own
-            // body while the server applies our steps to the creature.
-            ControlVerdict::Released(guid) => {
-                if player.foreign_mover == Some(guid) {
-                    player.control_lost = true;
-                }
-            }
-        }
-    }
     // Cross-map worldport: snap, bump `CurrentMap` for the terrain streamer, ack if required.
     for w in worldports.read() {
         player.teleported = true;
@@ -1034,6 +1080,42 @@ mod control_tests {
         assert!(possessing.control_lost);
     }
 
+    /// The setter's store in the handler (`0x72cca0`): a grant stores the unit named, a revoke
+    /// of ours stores none only while we are the mover (`0x72ccf3`), a release of the unit we
+    /// drive stores none (`0x72cd0f`), and a restore stores us once our body is held (`0x72cce4`).
+    #[test]
+    fn the_control_update_stores_the_mover_in_its_step() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut world = World::new();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<Player>();
+        let global = |w: &World| w.resource::<crate::vehicle::MoverGlobal>().0;
+        control_update(&mut world, ME, true);
+        assert_eq!(
+            world.get_resource::<crate::vehicle::MoverGlobal>(),
+            None,
+            "no body of ours to store yet"
+        );
+        let me = world.spawn_empty().id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        control_update(&mut world, ME, true);
+        assert_eq!(global(&world), ME);
+        control_update(&mut world, CREATURE, true);
+        assert_eq!(global(&world), CREATURE);
+        control_update(&mut world, ME, false);
+        assert_eq!(global(&world), CREATURE, "our body is not the mover");
+        control_update(&mut world, CREATURE, false);
+        assert_eq!(global(&world), 0);
+        control_update(&mut world, ME, true);
+        control_update(&mut world, ME, false);
+        assert_eq!(global(&world), 0);
+    }
+
     #[test]
     fn naming_us_is_never_a_grant_and_naming_another_is_never_about_our_body() {
         assert_eq!(
@@ -1235,7 +1317,6 @@ mod handover_tests {
             MessageReader<MoveModeMessage>,
             MessageReader<KnockBackMessage>,
             MessageReader<SelfMoveMessage>,
-            MessageReader<ClientControlMessage>,
             MessageReader<SelfCreateMover>,
         ),
         transports: crate::player::TransportQuery,
@@ -1267,7 +1348,6 @@ mod handover_tests {
             &mut r.4,
             &mut r.5,
             &mut r.6,
-            &mut r.7,
             Some(ME),
             &transports,
             driven.map(|(t, ..)| (t.translation, t.rotation.to_euler(EulerRot::YXZ).0)),
@@ -1311,6 +1391,18 @@ mod handover_tests {
         assert!(app.world().resource::<Player>().teleported);
     }
 
+    /// The control update's state and claim, as its handler writes them ahead of the frame.
+    fn control(world: &mut World, mover: u64, allow_move: bool) {
+        let net = NetCommands(world.resource::<NetCommands>().0.clone());
+        let verdict = control_verdict(mover, allow_move, Some(ME));
+        apply_control_verdict(
+            &verdict,
+            &net,
+            &mut world.resource_mut::<Player>(),
+            Some(ME),
+        );
+    }
+
     fn harness() -> (App, Entity, Entity, Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
@@ -1326,7 +1418,6 @@ mod handover_tests {
             .add_message::<MoveModeMessage>()
             .add_message::<KnockBackMessage>()
             .add_message::<SelfMoveMessage>()
-            .add_message::<ClientControlMessage>()
             .add_message::<SelfCreateMover>()
             .add_systems(Update, step);
         let me = app
@@ -1377,10 +1468,7 @@ mod handover_tests {
     fn a_possessed_unit_s_grants_wait_for_its_body_then_ack_under_its_guid_and_pose() {
         let (mut app, me, eye, rx) = harness();
         let w = app.world_mut();
-        w.write_message(ClientControlMessage {
-            mover: EYE,
-            allow_move: true,
-        });
+        control(w, EYE, true);
         w.write_message(root(false));
         w.write_message(SpeedChangeMessage {
             guid: EYE,
@@ -1540,10 +1628,7 @@ mod handover_tests {
                 crate::vehicle::MoveFlags2(0x20 | 0x1),
             ))
             .id();
-        app.world_mut().write_message(ClientControlMessage {
-            mover: VEHICLE,
-            allow_move: true,
-        });
+        control(app.world_mut(), VEHICLE, true);
         app.update();
         app.world_mut().entity_mut(me).remove::<Embodied>();
         app.world_mut().entity_mut(vehicle).insert(Embodied);
@@ -1586,10 +1671,7 @@ mod handover_tests {
             ]
         );
 
-        app.world_mut().write_message(ClientControlMessage {
-            mover: ME,
-            allow_move: true,
-        });
+        control(app.world_mut(), ME, true);
         app.update();
         app.world_mut().entity_mut(vehicle).remove::<Embodied>();
         app.world_mut().entity_mut(me).insert(Embodied);
@@ -1606,10 +1688,7 @@ mod handover_tests {
     #[test]
     fn a_restore_streams_nothing_until_our_body_is_re_seated() {
         let (mut app, me, eye, rx) = harness();
-        app.world_mut().write_message(ClientControlMessage {
-            mover: EYE,
-            allow_move: true,
-        });
+        control(app.world_mut(), EYE, true);
         app.update();
         app.world_mut().entity_mut(me).remove::<Embodied>();
         app.world_mut().entity_mut(eye).insert(Embodied);
@@ -1624,10 +1703,7 @@ mod handover_tests {
         rx.try_iter().count();
 
         // The control update lands while the eye is still the driven body.
-        app.world_mut().write_message(ClientControlMessage {
-            mover: ME,
-            allow_move: true,
-        });
+        control(app.world_mut(), ME, true);
         app.update();
         heartbeat(&mut app);
         assert!(
@@ -1668,10 +1744,7 @@ mod handover_tests {
         app.world_mut().resource_mut::<Player>().face_yaw = 0.3;
         app.world_mut().resource_mut::<TestCam>().0.yaw = 0.8;
         face(&mut app, eye, 2.0);
-        app.world_mut().write_message(ClientControlMessage {
-            mover: EYE,
-            allow_move: true,
-        });
+        control(app.world_mut(), EYE, true);
         app.update();
         app.world_mut().entity_mut(me).remove::<Embodied>();
         app.world_mut().entity_mut(eye).insert(Embodied);
@@ -1685,10 +1758,7 @@ mod handover_tests {
         assert!((off(app.world().resource::<Player>().face_yaw, 2.0)).abs() < 1e-5);
 
         // Back home, 0.5 to the left of our body again.
-        app.world_mut().write_message(ClientControlMessage {
-            mover: ME,
-            allow_move: true,
-        });
+        control(app.world_mut(), ME, true);
         app.update();
         app.world_mut().entity_mut(eye).remove::<Embodied>();
         app.world_mut().entity_mut(me).insert(Embodied);
@@ -1704,10 +1774,7 @@ mod handover_tests {
     #[test]
     fn a_unit_taken_over_keeps_the_root_it_took_while_watched() {
         let (mut app, me, eye, rx) = harness();
-        app.world_mut().write_message(ClientControlMessage {
-            mover: EYE,
-            allow_move: true,
-        });
+        control(app.world_mut(), EYE, true);
         app.update();
         app.world_mut().entity_mut(me).remove::<Embodied>();
         app.world_mut().entity_mut(eye).insert(Embodied);
@@ -1743,10 +1810,7 @@ mod handover_tests {
     #[test]
     fn a_root_for_our_body_while_another_unit_moves_is_our_body_s() {
         let (mut app, me, eye, rx) = harness();
-        app.world_mut().write_message(ClientControlMessage {
-            mover: EYE,
-            allow_move: true,
-        });
+        control(app.world_mut(), EYE, true);
         // The boarding batch roots the passenger beside the hand-over.
         app.world_mut().write_message(MoveModeMessage {
             guid: ME,
@@ -1856,10 +1920,7 @@ mod handover_tests {
                 .any(|a| matches!(a, movement_net::OwedAck::Speed(_))),
             "and is not the mover's to ack"
         );
-        app.world_mut().write_message(ClientControlMessage {
-            mover: ME,
-            allow_move: true,
-        });
+        control(app.world_mut(), ME, true);
         app.update();
         app.world_mut().entity_mut(eye).remove::<Embodied>();
         app.world_mut().entity_mut(me).insert(Embodied);
@@ -1991,10 +2052,7 @@ mod handover_tests {
     #[test]
     fn each_body_keeps_its_own_flight_across_a_possession() {
         let hand = |app: &mut App, from: Entity, to: Entity, mover: u64| {
-            app.world_mut().write_message(ClientControlMessage {
-                mover,
-                allow_move: true,
-            });
+            control(app.world_mut(), mover, true);
             app.update();
             app.world_mut().entity_mut(from).remove::<Embodied>();
             app.world_mut().entity_mut(to).insert(Embodied);
@@ -2029,10 +2087,7 @@ mod handover_tests {
         app.world_mut()
             .entity_mut(eye)
             .insert(UnitMoveModes(move_flags::FLYING | move_flags::CAN_FLY));
-        app.world_mut().write_message(ClientControlMessage {
-            mover: EYE,
-            allow_move: true,
-        });
+        control(app.world_mut(), EYE, true);
         app.update();
         app.world_mut().entity_mut(me).remove::<Embodied>();
         app.world_mut().entity_mut(eye).insert(Embodied);
