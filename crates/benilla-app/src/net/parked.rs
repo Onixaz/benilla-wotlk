@@ -82,7 +82,10 @@ impl ParkedObjects {
     /// Takes the guid's parked state for a revive, listing it for the update's end.
     pub(super) fn take(&mut self, guid: u64) -> Option<Parked> {
         let parked = self.by_guid.remove(&guid).map(|(p, _)| p)?;
-        self.reenabled.push(guid);
+        // Linked only when not already on the list (`0x4d6b92` before `0x4d6ba7`).
+        if !self.reenabled.contains(&guid) {
+            self.reenabled.push(guid);
+        }
         Some(parked)
     }
 
@@ -278,6 +281,21 @@ mod tests {
         p.expire_oldest(t0 + Duration::from_secs(130), PARK_EXPIRE);
         assert!(!p.contains(1) && !p.contains(3), "each type's oldest went");
         assert!(p.contains(2), "one per type per sweep");
+    }
+
+    /// A guid revived twice in one update is linked once, at its first revive's place.
+    #[test]
+    fn a_guid_revived_twice_in_one_update_is_listed_once() {
+        let mut p = ParkedObjects::default();
+        let now = Instant::now();
+        p.park(7, unit(), now);
+        p.park(9, unit(), now);
+        assert!(p.take(7).is_some());
+        p.park(7, unit(), now);
+        assert!(p.take(9).is_some());
+        assert!(p.take(7).is_some());
+        // The second revive finds 7 linked already and leaves it in its first place (`0x4d6b92`).
+        assert_eq!(p.take_reenabled(), vec![7, 9]);
     }
 
     /// A revive takes the guid out; a later re-park is timed from its own park, not the first.
