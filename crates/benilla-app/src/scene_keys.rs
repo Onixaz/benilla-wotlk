@@ -8,9 +8,10 @@
 //! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
 //! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
 //! doodads by cull bucket, the map object defs' prepare order (`0x7b6110` at `0x7b6412`), group
-//! (`0x7bde50`) and MODR order (`0x7bf740`); the room walk's groups in the portal walk's visit
-//! order (`0x799310`, tail-linked at `0x799366`), each group's MODR list and its entity link list
-//! (`0x7c1ff0` head-links GameObjects and tail-links units, refilled on a move past `0x780240` at
+//! (`0x7bde50`) and MODR order (`0x7bf740`); the room walk's viewer placement first (`0x79aa2c`
+//! before the sort-table cull at `0x79aa56`), then other placements' groups in the portal walk's
+//! visit order (`0x799310`, tail-linked at `0x799366`), each group's MODR list and its entity link
+//! list (`0x7c1ff0` head-links GameObjects and tail-links units, refilled on a move past `0x780240` at
 //! `0x7c2f80`); and the sorted-models pass in its culled list order (`0x793450`), interior-linked
 //! objects in map entity list order (`0x792ee1`) and rejected ones per bucket in reverse map
 //! entity list order (`0x793205`). The chunk lane orders by entity until the chunks' MCRF
@@ -241,7 +242,8 @@ pub(crate) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
     use benilla_world::scene_list::{
-        GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomTie, SortLane, SortTie,
+        GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace, RoomTie, SortLane,
+        SortTie,
     };
 
     fn e(n: u32) -> Entity {
@@ -331,12 +333,24 @@ mod tests {
             Model::Doodad,
         );
         let prop = (
-            SetStep::Room(4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(
+                RoomPlace::Other(0),
+                4,
+                4,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
             e(2),
             Model::Doodad,
         );
         let chest = (
-            SetStep::Room(4, 4, RoomLane::Object, RoomTie::Object(order)),
+            SetStep::Room(
+                RoomPlace::Other(0),
+                4,
+                4,
+                RoomLane::Object,
+                RoomTie::Object(order),
+            ),
             e(3),
             Model::Object,
         );
@@ -356,7 +370,13 @@ mod tests {
             Model::Doodad,
         );
         let roomed = (
-            SetStep::Room(2, 2, RoomLane::Object, RoomTie::Object(GroupLinkOrder(0))),
+            SetStep::Room(
+                RoomPlace::Other(0),
+                2,
+                2,
+                RoomLane::Object,
+                RoomTie::Object(GroupLinkOrder(0)),
+            ),
             e(2),
             Model::Unit,
         );
@@ -417,7 +437,13 @@ mod tests {
             Model::Object,
         );
         let prop = (
-            SetStep::Room(4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(
+                RoomPlace::Other(0),
+                4,
+                4,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
             e(3),
             Model::Doodad,
         );
@@ -500,12 +526,24 @@ mod tests {
     fn rooms_fire_in_reverse_visit_order() {
         // The first visit is group 1, the later one group 0: the reverse of group index order.
         let first_visit = (
-            SetStep::Room(0, 1, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(
+                RoomPlace::Other(0),
+                0,
+                1,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
             e(1),
             Model::Doodad,
         );
         let later_visit = (
-            SetStep::Room(4, 0, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(
+                RoomPlace::Other(0),
+                4,
+                0,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
             e(2),
             Model::Doodad,
         );
