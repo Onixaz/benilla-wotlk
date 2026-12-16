@@ -308,7 +308,7 @@ pub(crate) struct Player {
     pub(super) held_modes: Vec<crate::net::MoveModeMessage>,
     pub(super) held_speeds: Vec<crate::net::SpeedChangeMessage>,
     /// Collision-height grants (`SMSG_MOVE_SET_COLLISION_HGT`), held with the rest: each is set
-    /// and acked from the drain (`0x6f075f`, `0x6ed6e0`).
+    /// and acked as its event runs (`0x6f075f`, `0x6ed6e0`).
     pub(super) held_heights: Vec<super::movement_net::HeightGrant>,
     /// Feet position in Bevy coords, converted to WoW coords only for the wire.
     pub(crate) pos: Vec3,
@@ -464,7 +464,7 @@ pub(super) struct PlayerRide {
 /// until the mover flies it (`0x6ecc80`). The ack is owed only if the launch happened and echoes
 /// `launch` as its jump tail: vmangos matches all four floats within 0.01 (`Unit.cpp:7096-7100`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PendingKnockback {
+pub(crate) struct PendingKnockback {
     /// Our mover guid, echoed in the ack as a full u64 (it arrives packed).
     pub(super) guid: u64,
     /// The server's movement counter, echoed or the server rejects the ack.
@@ -514,8 +514,8 @@ impl Player {
         }
     }
 
-    /// Take the queued knockbacks, oldest first, each launched and acked by the move queue's drain
-    /// (`0x6ed17d`, `0x6f027e`). Deviation: the settle hold, benilla's own wait for the ground with
+    /// Take the queued knockbacks, oldest first, each launched and acked by the executor
+    /// (`0x6f027e`). Deviation: the settle hold, benilla's own wait for the ground with
     /// no reference counterpart, keeps them queued until it ends, where the reference would launch
     /// at once.
     pub(super) fn take_knockbacks(&mut self) -> Vec<PendingKnockback> {

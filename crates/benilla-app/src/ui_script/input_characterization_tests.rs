@@ -1295,12 +1295,12 @@ fn an_unroot_acks_sync_start_goes_out_in_its_own_frame() {
     assert_eq!(sent, ["unroot ack", "StartForward"]);
 }
 
-/// The acks are decided and sent ahead of the update's events (`0x7413f0`, each recorded as it
-/// goes): a full-speed turner's waiting turn start (`0x7414f0`) goes behind the first message
-/// sent, the speed ack (`0x721c20` at `0x741557`), and the `START_FORWARD` the same frame's key
-/// queued follows.
+/// A server's event is queued at the time its packet is handled (`0x86ae20` at `0x7307ab`,
+/// `0x6ec090`), after the input pass's key press, and the executor runs the queue in time order
+/// (`0x6ef860`): the press's `START_FORWARD` goes first, a full-speed turner's waiting turn start
+/// (`0x7414f0`) behind that message (`0x721c20` at `0x741557`), and the speed ack last.
 #[test]
-fn a_waiting_turn_start_goes_behind_the_frames_ack_ahead_of_its_start() {
+fn a_waiting_turn_start_goes_behind_the_frames_start_ahead_of_its_ack() {
     use benilla_protocol::messages::SpeedKind;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
@@ -1337,7 +1337,7 @@ fn a_waiting_turn_start_goes_behind_the_frames_ack_ahead_of_its_start() {
             _ => None,
         })
         .collect();
-    assert_eq!(sent, ["speed ack", "StartTurnLeft", "StartForward"]);
+    assert_eq!(sent, ["StartForward", "StartTurnLeft", "speed ack"]);
 }
 
 /// A flight edge's report syncs the mover as it goes (`0x741659`): `JUMP` under `CAN_FLY` holds the

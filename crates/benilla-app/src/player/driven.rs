@@ -106,9 +106,18 @@ pub(super) struct Asked {
     /// The update's messages in their order: each heartbeat (`0x6f0b4d`) and each the move
     /// sender sent for a queued event (`0x6ef860` -> `0x7413f0`), with the status it carried.
     pub(super) ran: Vec<super::movement_net::Outgoing>,
-    /// The executor stopped behind a flight report at this time, for the mover sync the report
-    /// runs (`0x5fbbc0` at `0x741659`) before it goes on.
+    /// The executor stopped behind a flight report or an ack that syncs the mover at this time,
+    /// for the mover sync it runs (`0x5fbbc0` at `0x741659`, `0x74167a`, `0x7415ce`) before it
+    /// goes on.
     pub(super) sync_at: Option<u32>,
+    /// The sync is a teleport ack's, which clears the input's halted bits first (`0x5f95e0` at
+    /// `0x7415bf`).
+    pub(super) sync_halts: bool,
+    /// A knockback launched the body (`0x6e9ff0`), which takes `CAN_FLY` with it.
+    pub(super) launched: bool,
+    /// Messages of [`Self::ran`] already sent ahead of a mover sync, and whether a jump was one.
+    pub(super) sent_early: bool,
+    pub(super) jumped_early: bool,
 }
 
 /// The unit's side of the player's move.
@@ -188,8 +197,10 @@ impl PlayerUnit<'_> {
     /// heartbeat's deadline from its time (`0x6e9b70` at `0x71f1d7`). The ascent's, its stop's,
     /// the jump's and the flight start's sends wait on their verbs (`0x6efbce`, `0x6efc3f`,
     /// `0x6efcd6`, `0x6f03e2`). An event that sends nothing but starts the body moving sets the
-    /// deadline itself (`0x6f07b0`). A flight report stops the executor for the mover sync it runs
-    /// (`0x741659`), which [`Asked::sync_at`] hands the caller.
+    /// deadline itself (`0x6f07b0`). A server's event is applied to the block and acked from the
+    /// status it left ([`Self::run_server`]). A flight report, a root's or unroot's ack and a
+    /// teleport's stop the executor for the mover sync they run (`0x741659`, `0x74167a`,
+    /// `0x7415ce`), which [`Asked::sync_at`] hands the caller.
     pub(super) fn run_events(&mut self, b: &mut MoveBlock, time: u32) {
         use super::move_queue::MoveEvent as E;
         /// The flags of a body moving, falling or climbing (`0x6f079b`).
@@ -198,6 +209,16 @@ impl PlayerUnit<'_> {
             let held = b.flags & 0x200 != 0;
             let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
             if e.event.is_movement() && (held || rooted) {
+                continue;
+            }
+            if let E::Server(ack) = e.event {
+                // A knockback is dropped under the hold with the movement events (`0x6ef927`).
+                if matches!(ack, super::movement_net::OwedAck::Knock(_)) && held {
+                    continue;
+                }
+                if self.run_server(b, ack, time) {
+                    return;
+                }
                 continue;
             }
             let before = b.flags;
@@ -257,6 +278,7 @@ impl PlayerUnit<'_> {
                     b.stop_flying();
                     true
                 }
+                E::Server(_) => false,
             };
             let mut sent = false;
             if ran {
@@ -276,6 +298,106 @@ impl PlayerUnit<'_> {
                 return;
             }
         }
+    }
+}
+
+impl PlayerUnit<'_> {
+    /// One server's event as the executor runs it (`0x6ef860`): its change to the block, then its
+    /// ack through the move sender with the status it left (`0x7413f0`), which re-arms the
+    /// heartbeat (`0x6e9b70` at `0x71f1d7`) and sends the deferred starts behind it (`0x721c20`
+    /// at `0x741557`). Whether the executor stops for the mover sync the ack runs: a root's or
+    /// unroot's (`0x74167a`) and a teleport's (`0x7415ce`).
+    fn run_server(
+        &mut self,
+        b: &mut MoveBlock,
+        ack: super::movement_net::OwedAck,
+        time: u32,
+    ) -> bool {
+        use super::movement_net::OwedAck as A;
+        use benilla_protocol::{MoveMode as M, SpeedKind as K};
+        match ack {
+            A::Speed(s) => {
+                let which = match s.kind {
+                    K::Walk => Some(Speed::Walk),
+                    K::Run => Some(Speed::Run),
+                    K::RunBack => Some(Speed::RunBack),
+                    K::Swim => Some(Speed::Swim),
+                    K::SwimBack => Some(Speed::SwimBack),
+                    K::Flight => Some(Speed::Flight),
+                    K::FlightBack => Some(Speed::FlightBack),
+                    K::TurnRate => {
+                        b.turn_rate = s.speed;
+                        None
+                    }
+                    K::PitchRate => {
+                        b.pitch_rate = s.speed;
+                        None
+                    }
+                };
+                if let Some(which) = which {
+                    b.change_speed(which, s.speed);
+                }
+            }
+            // The block's height (`0x6e9600` at `0x6f075f`).
+            A::Height(h) => b.collision_height = h.height,
+            A::Mode { msg, .. } => match (msg.mode, msg.apply) {
+                (M::Root, true) => b.try_root(),
+                // Our active mover's unroot tries a fall (`0x98c550` at `0x6f0574`).
+                (M::Root, false) => b.un_root(true),
+                (M::WaterWalk, true) => b.flags |= mf::WATER_WALKING,
+                // A land walk tries a fall for our active mover (`0x98b710` at `0x6f048f`).
+                (M::WaterWalk, false) => {
+                    b.flags &= !mf::WATER_WALKING;
+                    b.start_falling_unless_free();
+                }
+                (M::Hover, true) => b.flags |= mf::HOVER,
+                // A hover revoke starts the fall, far at once (`0x6e9934`, `0x6e994c`).
+                (M::Hover, false) => {
+                    if b.flags & mf::HOVER != 0 {
+                        b.flags &= !mf::HOVER;
+                        b.start_falling_unless_free();
+                        if b.flags & mf::FALLING != 0 {
+                            b.flags |= mf::FALLING_FAR;
+                        }
+                    }
+                }
+                (M::FeatherFall, on) => b.feather_fall(on),
+                (M::DisableGravity, true) => b.flags |= mf::DISABLE_GRAVITY,
+                (M::DisableGravity, false) => b.flags &= !mf::DISABLE_GRAVITY,
+                (M::CanFly, true) => b.flags |= mf::CAN_FLY,
+                // A revoke ends a flight in progress (`0x98c240` at `0x6f03bc`), with no report.
+                (M::CanFly, false) => {
+                    if b.flags & mf::FLYING != 0 {
+                        b.stop_flying();
+                    }
+                    b.flags &= !mf::CAN_FLY;
+                }
+                (M::SwimFlyTransition, on) => {
+                    let bit = benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
+                    b.flags2 = if on { b.flags2 | bit } else { b.flags2 & !bit };
+                    self.flags2 = b.flags2;
+                }
+            },
+            // The launch (`0x6e9ff0` at `0x6f027e`).
+            A::Knock(k) => {
+                let l = k.launch;
+                b.launch(MVec2::new(l.cos_angle, l.sin_angle), l.xy_speed, l.zspeed);
+                self.asked.launched = true;
+            }
+            // A teleport is applied at its receipt; the executor sends its echo.
+            A::Teleport(_) => {}
+        }
+        let st = self.status(b, time);
+        self.send
+            .send_ack(&mut self.asked.ran, self.flags2, ack, st);
+        *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+        let syncs = matches!(ack, A::Mode { msg, .. } if msg.mode == M::Root)
+            || matches!(ack, A::Teleport(_));
+        if syncs {
+            self.asked.sync_at = Some(time);
+            self.asked.sync_halts = matches!(ack, A::Teleport(_));
+        }
+        syncs
     }
 }
 
@@ -367,8 +489,9 @@ impl Unit for PlayerUnit<'_> {
         let status = self.status(b, time);
         self.send.record(&status, self.flags2);
         self.asked.ran.push(super::movement_net::Outgoing {
-            kind: crate::net::MoveKind::Heartbeat,
+            kind: super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat),
             status,
+            flags2: self.flags2,
         });
         *self.deadline = time.wrapping_add(HEARTBEAT_MS);
     }
@@ -692,6 +815,82 @@ pub(super) struct Run {
     pub(super) stage: Stage,
 }
 
+/// The modes, speeds and height the frame's queued server events change: the block keeps each as
+/// it stands until the executor runs its event (`0x6ef860`), not as the receipt left our state.
+#[derive(Default)]
+pub(super) struct Pending {
+    modes: Vec<benilla_protocol::MoveMode>,
+    speeds: Vec<benilla_protocol::SpeedKind>,
+    pub(super) height: bool,
+}
+
+impl Pending {
+    pub(super) fn of(server: &[super::movement_net::OwedAck]) -> Self {
+        use super::movement_net::OwedAck as A;
+        let mut p = Self::default();
+        for a in server {
+            match a {
+                A::Mode { msg, .. } => p.modes.push(msg.mode),
+                A::Speed(s) => p.speeds.push(s.kind),
+                A::Height(_) => p.height = true,
+                A::Knock(_) | A::Teleport(_) => {}
+            }
+        }
+        p
+    }
+
+    /// `granted`, or the block's `bits` while an event of `mode` waits.
+    pub(super) fn keep(
+        &self,
+        mode: benilla_protocol::MoveMode,
+        b: &MoveBlock,
+        bits: u32,
+        granted: bool,
+    ) -> bool {
+        if self.modes.contains(&mode) {
+            b.flags & bits != 0
+        } else {
+            granted
+        }
+    }
+
+    /// The second word `granted`, its swim-to-fly bit the block's while its event waits.
+    pub(super) fn flags2(&self, b: &MoveBlock, granted: u16) -> u16 {
+        let bit = benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
+        if self
+            .modes
+            .contains(&benilla_protocol::MoveMode::SwimFlyTransition)
+        {
+            granted & !bit | b.flags2 & bit
+        } else {
+            granted
+        }
+    }
+
+    /// The speeds `s`, each whose change waits the block's.
+    pub(super) fn speeds(
+        &self,
+        b: &MoveBlock,
+        mut s: benilla_protocol::MoveSpeeds,
+    ) -> benilla_protocol::MoveSpeeds {
+        use benilla_protocol::SpeedKind as K;
+        for k in &self.speeds {
+            match k {
+                K::Walk => s.walk = b.walk_speed,
+                K::Run => s.run = b.run_speed,
+                K::RunBack => s.run_back = b.run_back_speed,
+                K::Swim => s.swim = b.swim_speed,
+                K::SwimBack => s.swim_back = b.swim_back_speed,
+                K::Flight => s.flight = b.flight_speed,
+                K::FlightBack => s.flight_back = b.flight_back_speed,
+                K::TurnRate => s.turn_rate = b.turn_rate,
+                K::PitchRate => s.pitch_rate = b.pitch_rate,
+            }
+        }
+        s
+    }
+}
+
 /// What the frame's input and the server asked of the body, for the verbs.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Intent {
@@ -699,8 +898,6 @@ pub(super) struct Intent {
     pub(super) walking: bool,
     pub(super) swim: bool,
     pub(super) fly: bool,
-    /// A knockback's launch: ground direction, xy speed, vertical speed downward positive.
-    pub(super) knock: Option<(MVec2, f32, f32)>,
     pub(super) rooted: bool,
     pub(super) water_walking: bool,
     pub(super) feather_fall: bool,
@@ -713,7 +910,8 @@ pub(super) struct Intent {
 
 impl Driven {
     /// Writes the server's grants and the frame's medium into the block ahead of its update; the
-    /// input's own moves are queued events the update runs ([`PlayerUnit::run_events`]).
+    /// input's own moves and the server's events are queued events the update runs
+    /// ([`PlayerUnit::run_events`]).
     pub(super) fn verbs(&mut self, i: &Intent) {
         let b = &mut self.block;
         let hover_revoked = b.flags & mf::HOVER != 0 && !i.hover;
@@ -762,9 +960,6 @@ impl Driven {
             b.start_flight();
         } else if !i.fly && b.flags & mf::FLYING != 0 {
             b.stop_flying();
-        }
-        if let Some((dir, xy, vz)) = i.knock {
-            b.launch(dir, xy, vz);
         }
     }
 }

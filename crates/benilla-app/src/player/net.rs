@@ -51,7 +51,7 @@ fn on_time_sync_req(
 }
 
 /// `SMSG_MOVE_SET_COLLISION_HGT` (`0x730be9`): queued on its unit as a move event (`0x6ee760`), which
-/// the drain sets (`0x6e9600`) and acks with the full status in wire order with the other owed acks
+/// the executor sets (`0x6e9600`) and acks with the full status in wire order with the other acks
 /// ([`super::movement_net::HeightGrant`]). The depth lines read it through
 /// [`Player::collision_height`].
 fn on_set_collision_height(

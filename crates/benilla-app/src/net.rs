@@ -2919,7 +2919,7 @@ pub(crate) struct LoginFailedMessage {
     pub(crate) terminal: bool,
 }
 
-/// A same-map teleport of our player: snapped at its receipt, acked as the drain runs its event.
+/// A same-map teleport of our player: snapped at its receipt, acked as the executor runs its event.
 #[derive(Message, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct TeleportMessage {
     pub(crate) guid: u64,

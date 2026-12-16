@@ -268,8 +268,8 @@ pub(super) struct OwnBody {
 }
 
 /// Apply this frame's server-authored movement and send each ack. Returns the forced speed and
-/// mode changes for the movement stream to ack in wire order, except pre-control or detached,
-/// where they are acked here.
+/// mode changes for the controller to queue as the mover's events in wire order, except
+/// pre-control or detached, where they are acked here.
 /// `self_pose` is the streamed self entity's translation and yaw, the take-control target, and
 /// `driven` that body's guid, its own modes word ([`crate::net::UnitMoveModes`]) and its second
 /// flags word.
@@ -399,8 +399,8 @@ pub(super) fn apply_server_moves(
             }
             _ => snap_near_teleport(player, &mut cam.yaw, t, time.elapsed_secs()),
         }
-        // The echo goes out as the movement idle's drain runs the teleport's event (`0x6ed686`),
-        // in wire order with the frame's other acks.
+        // The echo goes out as the executor runs the teleport's event, in wire order with the
+        // frame's other acks.
         teleport_acks.push(movement_net::OwedAck::Teleport(*t));
         info!("teleport: snapped to {:?}, ack owed", t.position);
     }
@@ -566,13 +566,14 @@ pub(super) fn apply_server_moves(
         .filter(|_| own_body.is_some());
     let mut body_owed: Vec<movement_net::OwedAck> = Vec::new();
 
-    // The acked modes: apply to our state now, ack with the live status the frame ends on, as the
-    // reference's drain applies an event and acks from the status it left (`0x6ed17d`). vmangos kicks a root apply-ack without `MOVEFLAG_ROOT`, or defers the root to
-    // landing when the ack carries `FALLING` or `FALLING_FAR` (`MovementHandler.cpp:715-729`).
+    // The acked modes: into our state now; the driven block takes each as the executor runs its
+    // event and acks it from the status it left (`0x6ef860` -> `0x7413f0`). vmangos kicks a root
+    // apply-ack without `MOVEFLAG_ROOT`, or defers the root to landing when the ack carries
+    // `FALLING` or `FALLING_FAR` (`MovementHandler.cpp:715-729`).
     //
-    // A root applied at once ends the arc; the block's root clears the direction bits
-    // (`0x98c4f0`), and the stream acks it and then sends one stop for a cleared direction
-    // (`0x6eb0b0`), with the rooted status. Turn bits are not moving bits.
+    // The block's root clears the direction bits (`0x98c4f0`), and the stream sends one stop for a
+    // cleared direction behind the ack (`0x6eb0b0`), with the rooted status. Turn bits are not
+    // moving bits.
     let mut owed: Vec<movement_net::OwedAck> = Vec::with_capacity(modes.len() + speeds.len());
     for m in modes {
         if Some(m.guid) == body {
@@ -645,8 +646,8 @@ pub(super) fn apply_server_moves(
     }
 
     // Forced speed changes: the bridge applied the speed; the ack carries our wire state, which the
-    // server relocates us to. Controlled, the movement stream acks; otherwise our state is the
-    // parked pose, so ack here. Either way the acks go out in wire order.
+    // server relocates us to. Controlled, the executor applies and acks it; otherwise our state is
+    // the parked pose, so ack here. Either way the acks go out in wire order.
     for s in speeds {
         if Some(s.guid) == body {
             body_owed.push(movement_net::OwedAck::Speed(s));
@@ -654,18 +655,15 @@ pub(super) fn apply_server_moves(
             owed.push(movement_net::OwedAck::Speed(s));
         }
     }
-    // A collision height is set on its unit as the drain runs its event (`0x6f075f` -> `0x6e9600`,
-    // the body's `0x6ed6e0`), then acked in wire order with the others; the mover's block takes it
-    // this frame. One naming a unit nothing drives is never drained (`0x6ee760` only queues).
+    // A collision height is set on its unit as the executor runs its event (`0x6f075f` ->
+    // `0x6e9600`, the body's `0x6ed6e0`), then acked in wire order with the others. One naming a
+    // unit nothing drives never runs (`0x6ee760` only queues).
     for h in heights {
         let drained = Some(h.guid) == body || ours(h.guid);
         if !drained {
             continue;
         }
-        info!(
-            "collision height {:.3} on {:#x} (acked from the drain)",
-            h.height, h.guid
-        );
+        info!("collision height {:.3} on {:#x} (acked)", h.height, h.guid);
         let (guid, height) = (h.guid, h.height);
         commands.queue(move |world: &mut World| set_collision_height(world, guid, height));
         if Some(h.guid) == body {
@@ -1777,7 +1775,7 @@ mod handover_tests {
     }
 
     /// Two swim-to-fly events in one frame: each ack carries the word its own event left, as the
-    /// drain applies one event and acks it before it takes the next.
+    /// executor applies one event and acks it before it takes the next (`0x6ef870`).
     #[test]
     fn each_swim_to_fly_ack_carries_the_word_its_own_event_left() {
         let (mut app, _, _, rx) = harness();
@@ -1831,6 +1829,7 @@ mod handover_tests {
             let mut p = app.world_mut().resource_mut::<Player>();
             p.mover_pitch = 0.35;
             let pitch = p.wire_pitch();
+            let flags2 = p.move_flags2();
             movement_net::stream_self_movement(
                 &tx,
                 &mut p,
@@ -1843,7 +1842,8 @@ mod handover_tests {
                     ]
                     .into_iter()
                     .map(|kind| movement_net::Outgoing {
-                        kind,
+                        kind: movement_net::Sent::Move(kind),
+                        flags2,
                         status: movement_net::WireStatus {
                             flags: move_flags::FORWARD,
                             pos: [4.0, 5.0, 6.0],
@@ -1860,7 +1860,6 @@ mod handover_tests {
                 },
                 0.0,
                 &[],
-                None,
                 None,
                 movement_net::SkipClock {
                     dt: 0.0,

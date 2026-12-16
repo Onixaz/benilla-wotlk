@@ -1,19 +1,19 @@
 //! The per-frame player controller, [`control`]: this frame's input to the avatar's pose, its
 //! animation state and the packets owed the server. The phases live in sibling modules; their order
 //! here is the reference's frame order and is load-bearing (the swim latch before the mover, the
-//! posture commit before the pose, the ack after the launch).
+//! posture commit before the pose, the server's events queued behind the input's).
 
 use super::*;
 use crate::creature_anim::move_flags::MoveFlags;
+use benilla_protocol::MoveMode;
 
 /// The spline flag under which the time-skipped send still goes (`0x717da9`).
 const SPLINE_TIME_SKIP: u32 = 0x400;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly. A server path on our mover runs first
-/// ([`server_ride::drive_self_ride`]), then the body up to its update, the acks the server's
-/// events owe ([`send_acks`]), the update with the `World` lent between its pieces
-/// ([`drive_update`]), the body after it, then the stream it owes.
+/// ([`server_ride::drive_self_ride`]), then the body up to its update, the update with the `World`
+/// lent between its pieces ([`drive_update`]), the body after it, then the stream it owes.
 pub(super) fn control(world: &mut World) {
     server_ride::drive_self_ride(world);
     let Some(Some(begun)) = crate::script_calls::raising_step_out(world, control_body) else {
@@ -22,7 +22,6 @@ pub(super) fn control(world: &mut World) {
     let sends = match begun {
         Begun::Sends(sends) => sends,
         Begun::Drive(mut drive) => {
-            send_acks(world, &mut drive);
             drive_update(world, &mut drive);
             match crate::script_calls::raising_step_out_with(world, control_after, drive) {
                 Some(sends) => sends,
@@ -40,9 +39,8 @@ pub(super) fn control(world: &mut World) {
 enum Sends {
     /// A frame the controller does not drive: the acks alone, from the parked status.
     Undriven(Vec<movement_net::OwedAck>),
-    /// A driven frame's stream, and whether a deferred start went out behind its acks, which
-    /// re-arms the heartbeat with the stream's own sends.
-    Stream(movement_net::StreamJob, bool),
+    /// A driven frame's stream.
+    Stream(movement_net::StreamJob),
 }
 
 /// What the body before its update hands on.
@@ -63,17 +61,8 @@ struct Drive {
     /// The frame's step in seconds, and the clock.
     dt: f32,
     now: f32,
-    /// The knockbacks this frame took, the one flown, and whether its launch ran.
-    knockbacks: Vec<state::PendingKnockback>,
+    /// The last knockback this frame took.
     knockback: Option<state::PendingKnockback>,
-    knocked: bool,
-    /// The status ahead of a knockback's launch, which the acks the server sent before it carry,
-    /// and the status the server's events left, which the others carry.
-    pre_launch: Option<movement_net::AckStatus>,
-    live: movement_net::AckStatus,
-    acks: Vec<movement_net::OwedAck>,
-    /// Whether a deferred start went out behind the acks.
-    acks_flushed: bool,
     dead: bool,
     mouselook: bool,
     turn_rate: f32,
@@ -84,37 +73,9 @@ struct Drive {
     self_guid: Option<u64>,
 }
 
-/// The acks the server's events owe, the frame's launched knockbacks among them in wire order
-/// (`0x6ed84e` drains one event at a time), each decided and sent ahead of the update's own events
-/// with the `World` lent, so an ack that syncs the mover (`0x74167a`, `0x7415ce`) runs the sync,
-/// its raises fired, before the next, and what the sync queues runs in this frame's executor
-/// ([`movement_net::send_acks`]).
-fn send_acks(world: &mut World, drive: &mut Drive) {
-    let mut owed = std::mem::take(&mut drive.acks);
-    if drive.knocked {
-        owed.extend(
-            drive
-                .knockbacks
-                .iter()
-                .copied()
-                .map(movement_net::OwedAck::Knock),
-        );
-        owed.sort_by_key(movement_net::OwedAck::arrival);
-    }
-    let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
-        return;
-    };
-    drive.acks_flushed = movement_net::send_acks(
-        &sender,
-        world,
-        &owed,
-        &drive.live,
-        drive.pre_launch.as_ref(),
-    );
-}
-
 /// The update (`0x6f09f0`) with the `World` lent between its pieces: where the executor stops
-/// behind a flight report, the mover sync the report runs (`0x5fbbc0` at `0x741659`) runs at the
+/// behind a flight report or an ack that syncs the mover, the sync it runs (`0x5fbbc0` at
+/// `0x741659`, `0x74167a`, `0x7415ce`, a teleport's halting first at `0x7415bf`) runs at the
 /// executor's time, its raises fired, and the executor goes on from there, so what the sync
 /// queues runs in the same pass (`0x6ef870`).
 fn drive_update(world: &mut World, drive: &mut Drive) {
@@ -126,6 +87,17 @@ fn drive_update(world: &mut World, drive: &mut Drive) {
         let Some(time) = drive.run.asked.sync_at.take() else {
             return;
         };
+        // The messages so far go out as their events ran, ahead of what the sync sends.
+        let ran = std::mem::take(&mut drive.run.asked.ran);
+        if let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) {
+            let asked = &mut drive.run.asked;
+            asked.sent_early |= !ran.is_empty();
+            asked.jumped_early |=
+                movement_net::send_ran(&sender, &mut world.resource_mut::<Player>(), ran);
+        }
+        if std::mem::take(&mut drive.run.asked.sync_halts) {
+            mover_sync::halted(world);
+        }
         mover_sync::sync_at(world, true, time);
     }
 }
@@ -156,10 +128,10 @@ fn send_owed(world: &mut World, sends: Sends) {
     };
     match sends {
         Sends::Undriven(owed) => movement_net::ack_undriven(&sender, world, &owed),
-        Sends::Stream(job, flushed) => {
+        Sends::Stream(job) => {
             let now_ms = job.now_ms;
             // A message the stream sends sets the heartbeat's deadline (`0x6e9b70`).
-            if movement_net::stream(&sender, world, job) | flushed {
+            if movement_net::stream(&sender, world, job) {
                 world.resource_mut::<Player>().driven.deadline =
                     now_ms.wrapping_add(driven::HEARTBEAT_MS);
             }
@@ -203,7 +175,7 @@ fn control_body(
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
         MessageReader<crate::net::SelfMoveMessage>,
         MessageReader<StandStateRequest>,
-        // A knockback on our mover: latched by `wire_in`, flown below, acked after the launch.
+        // A knockback on our mover: latched by `wire_in`, launched and acked by the executor.
         MessageReader<crate::net::KnockBackMessage>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
         MessageReader<super::ServerStandState>,
@@ -414,8 +386,8 @@ fn control_body(
         player.detached = !player.detached;
     }
 
-    // The server's movement edges and their acks. Speed changes come back unacked while we drive,
-    // for the movement stream to ack with the live pose.
+    // The server's movement edges. While we drive, their events come back to be queued and run
+    // by the executor, which applies and acks each (`0x6ef860`).
     let acks = wire_in::apply_server_moves(
         &time,
         &mut commands,
@@ -680,32 +652,18 @@ fn control_body(
             && surface_y.is_some_and(|s| {
                 vertical::surface_hop(ascending, s - player.pos.y, player.collision_height.0)
             });
-        // The knockback: horizontal `(cos, sin) · xy_speed` in absolute world XY, vertical
-        // `−zspeed`, since the wire's take-off speed is down-positive, as in the jump tail.
+        // The knockbacks, events of the move queue the executor launches and acks (`0x6f027e`);
+        // their receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
+        // ([`super::mover_sync::server_moves_mover`]).
         let knockbacks = player.take_knockbacks();
         let knockback = knockbacks.last().copied();
-        // Its receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
-        // ([`super::mover_sync::server_moves_mover`]).
-        let knock_launch = knockback.map(|k| {
-            let (c, sn, xy) = (k.launch.cos_angle, k.launch.sin_angle, k.launch.xy_speed);
-            wow_to_bevy([c * xy, sn * xy, -k.launch.zspeed])
-        });
 
-        // A knockback sets FALLING, which excludes SWIMMING; it brings its own launch, so the land
-        // mover flies it, not `breach_step`.
         let breach = hop;
-        let knock_breach = swimming && knock_launch.is_some();
-        if breach || knock_breach {
+        if breach {
             player.swimming = false;
         }
-        let swimming = swimming && !breach && !knock_breach;
+        let swimming = swimming && !breach;
         swim::status_edge(&mut commands, was_swimming, swimming);
-        // A knockback ends a flight and takes `CAN_FLY` with it (the knockback launch, `0x6e9ff0`),
-        // sending no `CMSG_MOVE_SET_FLY`; the land mover flies it.
-        if player.flying && knock_launch.is_some() {
-            flight::land(&mut player);
-            player.modes.can_fly = false;
-        }
         let flying = player.flying;
 
         // The mover pitch (the movement block's `+0x20`), in every mode: held when unsteered and
@@ -737,14 +695,6 @@ fn control_body(
             let hover = store.map_or(0.0, |s| s.0.unit_hover_height());
             (r, scale, ghost, hover)
         };
-        let knock = knockback.map(|k| {
-            let l = k.launch;
-            (
-                benilla_movement::math::Vec2::new(l.cos_angle, l.sin_angle),
-                l.xy_speed,
-                l.zspeed,
-            )
-        });
         let p = &mut *player;
         let wrote_facing = p.driven.wrote.map_or(p.face_yaw, |(_, f)| f);
         // The movement clock, raised to its last update's (`0x5fbc29`), and the packet clock less it.
@@ -771,36 +721,72 @@ fn control_body(
         if hop {
             queue_now(p, super::move_queue::MoveEvent::Jump);
         }
+        // The server's events, in wire order behind the input's, each queued at its handler's
+        // time (`0x86ae20` at `0x7307ab`, `0x6ec090`).
+        let mut server = acks;
+        server.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
+        server.sort_by_key(movement_net::OwedAck::arrival);
+        for &ack in &server {
+            queue_now(p, super::move_queue::MoveEvent::Server(ack));
+        }
+        let pending = driven::Pending::of(&server);
+        let b = &p.driven.block;
         let intent = driven::Intent {
             walking: p.walking,
-            // A jump out of the water is the swimmer's own (`0x9883f0`); a knockback stops the
-            // swim in its launch (`0x6e9ff0`).
-            swim: swimming || breach || knock_breach,
-            fly: flying,
-            knock: if held { None } else { knock },
-            rooted: p.modes.rooted || p.modes.pending_root,
-            water_walking: p.modes.water_walking,
-            feather_fall: p.modes.feather_fall,
-            hover: p.modes.hover,
-            levitating: p.modes.levitating,
-            can_fly: p.modes.can_fly,
-            flags2: p.modes.flags2,
+            // A jump out of the water is the swimmer's own (`0x9883f0`).
+            swim: swimming || breach,
+            fly: pending.keep(MoveMode::CanFly, b, benilla_movement::flags::FLYING, flying),
+            rooted: pending.keep(
+                MoveMode::Root,
+                b,
+                benilla_movement::flags::ROOT | benilla_movement::flags::PENDING_ROOT,
+                p.modes.rooted || p.modes.pending_root,
+            ),
+            water_walking: pending.keep(
+                MoveMode::WaterWalk,
+                b,
+                benilla_movement::flags::WATER_WALKING,
+                p.modes.water_walking,
+            ),
+            feather_fall: pending.keep(
+                MoveMode::FeatherFall,
+                b,
+                benilla_movement::flags::SAFE_FALL,
+                p.modes.feather_fall,
+            ),
+            hover: pending.keep(
+                MoveMode::Hover,
+                b,
+                benilla_movement::flags::HOVER,
+                p.modes.hover,
+            ),
+            levitating: pending.keep(
+                MoveMode::DisableGravity,
+                b,
+                benilla_movement::flags::DISABLE_GRAVITY,
+                p.modes.levitating,
+            ),
+            can_fly: pending.keep(
+                MoveMode::CanFly,
+                b,
+                benilla_movement::flags::CAN_FLY,
+                p.modes.can_fly,
+            ),
+            flags2: pending.flags2(b, p.modes.flags2),
         };
         {
+            let speeds = pending.speeds(&p.driven.block, speeds);
             let b = &mut p.driven.block;
-            b.collision_height = p.collision_height.0;
+            if !pending.height {
+                b.collision_height = p.collision_height.0;
+            }
             b.collision_radius = radius;
             b.step_height = scale;
             b.hover_height = hover_height;
             p.driven.set_speeds(&speeds);
         }
         let before = p.driven.block.flags;
-        // The status ahead of a knockback's launch, which the acks the server sent before it carry.
-        let pre_launch = intent.knock.map(|_| movement_net::AckStatus::of_block(p));
         p.driven.verbs(&intent);
-        let knocked = intent.knock.is_some();
-        // The status the server's events left, which the acks after them carry.
-        let live = movement_net::AckStatus::of_block(p);
         let after = p.driven.block.flags;
         // A medium or mode change the verbs made sets the heartbeat's deadline (`0x6e9b70`).
         const SENDS: u32 = 0x02e0_113f;
@@ -820,7 +806,7 @@ fn control_body(
             asked: driven::Asked::default(),
             events: true,
             packet_offset,
-            flags2: p.modes.flags2,
+            flags2: p.driven.block.flags2,
             seat_tail: p.seat_tail,
             stage: driven::Stage::Start,
         };
@@ -829,13 +815,7 @@ fn control_body(
             decks,
             dt,
             now,
-            knockbacks,
             knockback,
-            knocked,
-            pre_launch,
-            live,
-            acks,
-            acks_flushed: false,
             dead,
             mouselook,
             turn_rate,
@@ -876,8 +856,6 @@ fn control_after(
         dt,
         now,
         knockback,
-        knocked,
-        acks_flushed,
         dead,
         mouselook,
         turn_rate,
@@ -893,6 +871,7 @@ fn control_after(
     // queued facing set's; `seat_camera` carries the camera by it, the two turning as one.
     let mut turn_delta = 0.0;
     move_trace::block("out", now_ms, &p.driven.block);
+    let knocked = d.run.asked.launched;
     if let Some(k) = knockback {
         move_trace::knockback(knocked, k.launch);
     }
@@ -918,6 +897,10 @@ fn control_after(
     }
     p.driven.wrote = Some((p.pos, p.face_yaw));
     p.mover_pitch = b.pitch;
+    // The launch took `CAN_FLY` (`0x6e9ff0`).
+    if knocked {
+        p.modes.can_fly = false;
+    }
     p.walking = bf & benilla_movement::flags::WALKING != 0;
     p.swimming = bf & benilla_movement::flags::SWIMMING != 0;
     p.flying = bf & benilla_movement::flags::FLYING != 0;
@@ -1093,13 +1076,15 @@ fn control_after(
             fall_reset: d.run.asked.fall_reset,
             change_transport: d.run.asked.transport.is_some(),
             ran: d.run.asked.ran,
+            sent_early: d.run.asked.sent_early,
+            jumped_early: d.run.asked.jumped_early,
         },
         now,
         now_ms,
         transport: wire_transport,
         skip,
     };
-    Sends::Stream(job, acks_flushed)
+    Sends::Stream(job)
 }
 
 /// What the movement idle hands the camera update: its own step's clock, turn, pivot, facing,

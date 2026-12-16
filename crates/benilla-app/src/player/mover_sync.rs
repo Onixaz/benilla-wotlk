@@ -941,6 +941,7 @@ pub(crate) fn toggle_run(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::movement_net::Sent;
     use benilla_movement::flags as mf;
 
     const FWD: MoveEvent = MoveEvent::Start { forward: true };
@@ -1148,8 +1149,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                crate::net::MoveKind::StartForward,
-                crate::net::MoveKind::Stop
+                Sent::Move(crate::net::MoveKind::StartForward),
+                Sent::Move(crate::net::MoveKind::Stop)
             ]
         );
     }
@@ -1182,8 +1183,8 @@ mod tests {
                 .map(|o| (o.kind, o.status.time))
                 .collect::<Vec<_>>(),
             [
-                (MoveKind::SetFly, Some(1000)),
-                (MoveKind::StartAscend, Some(1000))
+                (Sent::Move(MoveKind::SetFly), Some(1000)),
+                (Sent::Move(MoveKind::StartAscend), Some(1000))
             ]
         );
         assert!(ran[0]
@@ -1223,8 +1224,11 @@ mod tests {
                 .map(|o| (o.kind, o.status.time))
                 .collect::<Vec<_>>(),
             [
-                (crate::net::MoveKind::StartForward, Some(1003)),
-                (crate::net::MoveKind::StartStrafeLeft, Some(1003))
+                (Sent::Move(crate::net::MoveKind::StartForward), Some(1003)),
+                (
+                    Sent::Move(crate::net::MoveKind::StartStrafeLeft),
+                    Some(1003)
+                )
             ]
         );
     }

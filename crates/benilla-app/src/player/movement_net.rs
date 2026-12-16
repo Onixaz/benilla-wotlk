@@ -56,13 +56,26 @@ pub(super) struct ArcEdges {
     /// The update's messages in their order, each sent as the executor ran its event (`0x6ef860`
     /// -> `0x7413f0`) or the heartbeat went (`0x6f0b4d`), with the status it carried.
     pub(super) ran: Vec<Outgoing>,
+    /// The update's messages already on the wire ahead of a mover sync ([`send_ran`]), and
+    /// whether a jump was among them.
+    pub(super) sent_early: bool,
+    pub(super) jumped_early: bool,
 }
 
-/// One message the update sent, with its status (`0x71f0c0`).
+/// One message the update sent, with its status and the second word it carried (`0x71f0c0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Outgoing {
-    pub(super) kind: MoveKind,
+    pub(super) kind: Sent,
     pub(super) status: WireStatus,
+    pub(super) flags2: u16,
+}
+
+/// What a message of the update is: a movement message, or the ack of a server's event the
+/// executor ran (`0x6ef860` -> `0x7413f0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Sent {
+    Move(MoveKind),
+    Ack(OwedAck),
 }
 
 /// One movement packet's status: the flags, the pose, the tails and the time it carries.
@@ -168,7 +181,32 @@ impl SendMemory<'_> {
     /// One message with status `st`, recorded as it goes.
     fn message(&mut self, out: &mut Vec<Outgoing>, flags2: u16, kind: MoveKind, st: WireStatus) {
         self.record(&st, flags2);
-        out.push(Outgoing { kind, status: st });
+        out.push(Outgoing {
+            kind: Sent::Move(kind),
+            status: st,
+            flags2,
+        });
+    }
+
+    /// A server's event's ack through the move sender (`0x7413f0`) with status `st`, recorded as
+    /// it goes but a teleport's, which carries no status, and the deferred starts sent behind it
+    /// (`0x721c20` at `0x741557`).
+    pub(super) fn send_ack(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        flags2: u16,
+        ack: OwedAck,
+        st: WireStatus,
+    ) {
+        if !matches!(ack, OwedAck::Teleport(_)) {
+            self.record(&st, flags2);
+        }
+        out.push(Outgoing {
+            kind: Sent::Ack(ack),
+            status: st,
+            flags2,
+        });
+        self.flush(out, flags2, st);
     }
 
     /// The deferred turn start, then the pitch start, behind a message (`0x721c20`), with its
@@ -201,7 +239,9 @@ impl SendMemory<'_> {
         time: u32,
     ) -> bool {
         let pitched = pitches(st.flags, flags2);
-        let kind = e.kind();
+        let Some(kind) = e.kind() else {
+            return false;
+        };
         match e {
             MoveEvent::StartTurn { .. } | MoveEvent::StopTurn
                 if flags2 & FULL_SPEED_TURNING != 0 =>
@@ -351,8 +391,9 @@ impl Head {
     }
 }
 
-/// [`send_acks`] then [`stream`] over a bare [`Player`], its inputs one by one, the acks carrying
-/// the frame's final status.
+/// The acks `owed` run through the executor at `now` ([`ack_events`]) on a block standing where
+/// `player` stands with the word it last sent, then [`stream`] over a bare [`Player`], its inputs
+/// one by one.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stream_self_movement(
@@ -360,16 +401,22 @@ pub(super) fn stream_self_movement(
     player: &mut Player,
     move_flags_now: MoveFlags,
     pitch: f32,
-    arc: ArcEdges,
+    mut arc: ArcEdges,
     now: f32,
     owed: &[OwedAck],
-    pre_launch: Option<AckStatus>,
     transport: Option<TransportPose>,
     skip: SkipClock,
 ) -> bool {
-    let head = Head::of(player, move_flags_now, pitch, &arc, transport);
-    let live = AckStatus::of(&head.post);
-    let sent = send_acks(sender, player, owed, &live, pre_launch.as_ref());
+    let now_ms = (now * 1000.0) as u32;
+    if !owed.is_empty() {
+        let [x, y, z] = bevy_to_wow(player.pos);
+        player.driven.block.position = benilla_movement::math::Vec3::new(x, y, z);
+        player.driven.block.flags = player.move_flags.bits();
+    }
+    let mut ran = ack_events(player, owed, now_ms);
+    let sent = !ran.is_empty();
+    ran.append(&mut arc.ran);
+    arc.ran = ran;
     let streamed = stream(
         sender,
         player,
@@ -378,7 +425,7 @@ pub(super) fn stream_self_movement(
             pitch,
             arc,
             now,
-            now_ms: (now * 1000.0) as u32,
+            now_ms,
             transport,
             skip,
         },
@@ -386,60 +433,24 @@ pub(super) fn stream_self_movement(
     sent | streamed
 }
 
-/// The acks the server's events owe, in their wire order, each through the move sender
-/// (`0x7413f0`) and recorded as it goes, ahead of the update's own events: each decided and sent
-/// before the executor runs the input's (`0x6ef860` at `0x6f0b58`), the deferred starts going
-/// behind them (`0x721c20` at `0x741557`), and an ack that syncs the mover running the sync
-/// through `host` before the next. Each carries `live`, the status as the event left it: the
-/// reference's drain acks each event from the live status it left (`0x6ed17d`), and applies and
-/// acks one event (`0x6ed70a`) before it takes the next (`0x6ed84e`), so an ack does not carry a
-/// mode a later event changes. A knockback is one event of the drain: its launch (`0x6ed17d`)
-/// runs between the acks around it, so those ahead of it carry `pre_launch` and those after it,
-/// its own included, the launch, whose `launch` vmangos matches within 0.01
-/// (`Unit.cpp:7097-7100`). Whether a deferred start went out behind them.
-pub(super) fn send_acks(
-    sender: &Sender<ClientCommand>,
-    host: &mut impl StreamHost,
-    owed: &[OwedAck],
-    live: &AckStatus,
-    pre_launch: Option<&AckStatus>,
-) -> bool {
-    if owed.is_empty() {
-        return false;
+/// `owed` queued on `player`'s mover at `time` in their order and run through the executor
+/// (`0x6ef860`), each applied to the block and acked from the status it left: the messages sent.
+#[cfg(test)]
+pub(super) fn ack_events(player: &mut Player, owed: &[OwedAck], time: u32) -> Vec<Outgoing> {
+    for &ack in owed {
+        player.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::Server(ack),
+        });
     }
-    let flags2 = host.player().move_flags2();
-    let launched_at = owed
-        .iter()
-        .position(|a| matches!(a, OwedAck::Knock(_)))
-        .filter(|_| pre_launch.is_some())
-        .unwrap_or(0);
-    let words: Vec<_> = ack_flags(owed, live.flags, pre_launch.map(|p| p.flags))
-        .into_iter()
-        .zip(ack_flags2(owed, flags2))
-        .collect();
-    for (i, (ack, words)) in owed.iter().zip(words).enumerate() {
-        let p = match pre_launch {
-            Some(p) if i < launched_at => &p.pose,
-            _ => &live.pose,
-        };
-        send_ack(sender, ack, words, p);
-        let player = host.player();
-        // The ack relocates us server-side, so it is a position report too, and it is a movement
-        // send (`0x7413f0` -> `0x71f0c0`); a teleport's carries no status.
-        if !matches!(ack, OwedAck::Teleport(_)) {
-            player.last_pos = p.pos;
-            memory(player).record(&p.status(words.0), words.1);
-        }
-        // A root's or unroot's ack (`0x74167a`) and a teleport's (`0x7415ce`) sync the mover as
-        // they go, ahead of the next event; the teleport's clears the halted bits first
-        // (`0x5f95e0` at `0x7415bf`).
-        if ack.syncs() {
-            host.sync(matches!(ack, OwedAck::Teleport(_)));
+    let mut ran = Vec::new();
+    loop {
+        let (mut out, stopped) = super::driven::run_queue(player, time);
+        ran.append(&mut out);
+        if !stopped {
+            return ran;
         }
     }
-    let player = host.player();
-    let flags2 = player.move_flags2();
-    flush_deferred(sender, player, flags2, live.pose.status(live.flags))
 }
 
 /// Streams the update's messages in their order, each queued event's through the move sender
@@ -530,8 +541,10 @@ fn flush_deferred(
     let mut out = Vec::new();
     let sent = memory(player).flush(&mut out, flags2, post);
     for o in out {
-        transmit(sender, flags2, o.kind, o.status);
-        player.last_pos = o.status.pos;
+        if let Sent::Move(kind) = o.kind {
+            transmit(sender, flags2, kind, o.status);
+            player.last_pos = o.status.pos;
+        }
     }
     sent
 }
@@ -553,6 +566,8 @@ fn finish(
         fall_reset,
         change_transport,
         ran,
+        sent_early,
+        jumped_early,
         ..
     } = arc;
     let (wire_flags, flags2, post) = (head.wire_flags, head.flags2, head.post);
@@ -567,13 +582,8 @@ fn finish(
             sent |= flush_deferred(sender, player, flags2, post);
         }};
     }
-    let mut jumped = false;
-    let updated = !ran.is_empty();
-    for o in ran {
-        jumped |= o.kind == MoveKind::Jump;
-        transmit(sender, flags2, o.kind, o.status);
-        player.last_pos = o.status.pos;
-    }
+    let updated = sent_early || !ran.is_empty();
+    let jumped = jumped_early | send_ran(sender, player, ran);
     // The step's events (`0x6eb0b0`): the landing, else a transport change, then a fall reset.
     if landed {
         send_move!(MoveKind::FallLand);
@@ -624,6 +634,39 @@ fn finish(
         transport,
     };
     sent
+}
+
+/// The update's messages `ran` on the wire in their order, each as its event ran: a mover sync
+/// a message runs (`0x74167a`, `0x7415ce`, `0x741659`) sends after it. Whether a jump went.
+pub(super) fn send_ran(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    ran: Vec<Outgoing>,
+) -> bool {
+    let mut jumped = false;
+    for o in ran {
+        match o.kind {
+            Sent::Move(kind) => {
+                jumped |= kind == MoveKind::Jump;
+                transmit(sender, o.flags2, kind, o.status);
+                player.last_pos = o.status.pos;
+            }
+            // An ack relocates us server-side, so it is a position report too; a teleport's
+            // carries no status.
+            Sent::Ack(ack) => {
+                send_ack(
+                    sender,
+                    &ack,
+                    (o.status.flags, o.flags2),
+                    &AckPose::of_status(&o.status),
+                );
+                if !matches!(ack, OwedAck::Teleport(_)) {
+                    player.last_pos = o.status.pos;
+                }
+            }
+        }
+    }
+    jumped
 }
 
 /// The deferred axis of a full-speed turner or pitcher.
@@ -794,9 +837,9 @@ pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
 
 /// A forced speed or mode packet owed an ack, in the order the server sent it.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum OwedAck {
+pub(crate) enum OwedAck {
     Speed(crate::net::SpeedChangeMessage),
-    /// A collision height set from the drain (`0x6f075f`) and acked with it (`0x6f077d`).
+    /// A collision height the executor sets (`0x6f075f`) and acks (`0x6f077d`).
     Height(HeightGrant),
     /// A mode change, with the mode bits it flipped and their state before it, and the mover's
     /// second word before it.
@@ -806,9 +849,10 @@ pub(super) enum OwedAck {
         before: MoveFlags,
         before2: u16,
     },
-    /// A knockback the frame launched, acked from the status the launch left (`0x6ed17d`).
+    /// A knockback, launched by the executor and acked from the status the launch left
+    /// (`0x6f027e`).
     Knock(super::state::PendingKnockback),
-    /// A teleport, applied at its receipt and echoed as the drain runs its event (`0x6ed686`).
+    /// A teleport, applied at its receipt and echoed as the executor runs its event.
     Teleport(crate::net::TeleportMessage),
 }
 
@@ -843,22 +887,12 @@ pub(crate) struct HeightGrant {
     pub(crate) arrival: u64,
 }
 
-/// Each ack's flags: the frame's final `flags` with the mode changes of every later packet taken
-/// back, as the reference's drain acks each event (`0x6ed70a`) before it takes the next
-/// (`0x6ed84e`). With a knockback in the frame and its `pre_launch` flags, the acks ahead of it
-/// count forward from those instead, each with its own mode change applied, as the launch has not
-/// run yet when they go out.
-fn ack_flags(owed: &[OwedAck], flags: MoveFlags, pre_launch: Option<MoveFlags>) -> Vec<MoveFlags> {
+/// Each ack's flags: `flags` with the mode changes of every later packet taken back, as each
+/// event is applied and acked (`0x7413f0`) before the next runs.
+fn ack_flags(owed: &[OwedAck], flags: MoveFlags) -> Vec<MoveFlags> {
     let mut out = vec![MoveFlags::empty(); owed.len()];
-    let launched_at = pre_launch
-        .and(owed.iter().position(|a| matches!(a, OwedAck::Knock(_))))
-        .unwrap_or(0);
     let mut live = flags;
-    for (slot, ack) in out[launched_at..]
-        .iter_mut()
-        .zip(&owed[launched_at..])
-        .rev()
-    {
+    for (slot, ack) in out.iter_mut().zip(owed).rev() {
         *slot = live;
         if let OwedAck::Mode {
             flipped, before, ..
@@ -866,16 +900,6 @@ fn ack_flags(owed: &[OwedAck], flags: MoveFlags, pre_launch: Option<MoveFlags>) 
         {
             live = live & !flipped | before & flipped;
         }
-    }
-    let mut live = pre_launch.unwrap_or(flags);
-    for (slot, ack) in out[..launched_at].iter_mut().zip(&owed[..launched_at]) {
-        if let OwedAck::Mode {
-            flipped, before, ..
-        } = *ack
-        {
-            live = live & !flipped | !before & flipped;
-        }
-        *slot = live;
     }
     out
 }
@@ -893,12 +917,6 @@ fn ack_flags2(owed: &[OwedAck], flags2: u16) -> Vec<u16> {
         }
     }
     out
-}
-
-/// The status an ack carries: the flags and the pose.
-pub(super) struct AckStatus {
-    pub(super) flags: MoveFlags,
-    pub(super) pose: AckPose,
 }
 
 /// The live status every ack of a frame shares but its flags.
@@ -931,64 +949,15 @@ impl AckPose {
         }
     }
 
-    /// The message status this pose carries with `flags`.
-    fn status(&self, flags: MoveFlags) -> WireStatus {
-        WireStatus {
-            flags,
-            pos: self.pos,
-            facing: self.orientation,
-            pitch: self.pitch,
-            fall_time: self.fall_time,
-            jump: self.jump,
-            transport: self.transport,
-            time: None,
-        }
-    }
-}
-
-impl AckStatus {
-    /// The status `player`'s movement block stands at, as an event of the drain leaves it: its
-    /// outbound word, and its pitch only swimming, flying or always pitching (`0x71aea5`).
-    pub(super) fn of_block(player: &Player) -> Self {
-        use benilla_movement::flags as bf;
-        let b = &player.driven.block;
-        let transport = wire_transport(player);
-        let flags = outbound_flags(b.flags, b.transport != 0 || player.seat_tail.is_some());
+    /// The pose a message's status `st` carries.
+    fn of_status(st: &WireStatus) -> Self {
         Self {
-            flags,
-            pose: AckPose::of(
-                player.pos,
-                player.face_yaw,
-                if pitches(flags, player.modes.flags2) {
-                    b.pitch
-                } else {
-                    0.0
-                },
-                b.fall_time_ms,
-                (b.flags & bf::FALLING != 0).then_some(JumpInfo {
-                    zspeed: b.fall_velocity,
-                    cos_angle: b.move_dir_2d.x,
-                    sin_angle: b.move_dir_2d.y,
-                    xy_speed: b.current_speed,
-                }),
-                transport,
-            ),
-        }
-    }
-
-    /// A message status as an ack's.
-    #[cfg(test)]
-    fn of(st: &WireStatus) -> Self {
-        Self {
-            flags: st.flags,
-            pose: AckPose {
-                pos: st.pos,
-                orientation: st.facing,
-                pitch: st.pitch,
-                fall_time: st.fall_time,
-                jump: st.jump,
-                transport: st.transport,
-            },
+            pos: st.pos,
+            orientation: st.facing,
+            pitch: st.pitch,
+            fall_time: st.fall_time,
+            jump: st.jump,
+            transport: st.transport,
         }
     }
 }
@@ -1089,7 +1058,7 @@ pub(super) fn ack_body(
         modes
     };
     let pose = AckPose::of(pos, yaw, 0.0, 0, None, tail);
-    let words = ack_flags(owed, flags, None)
+    let words = ack_flags(owed, flags)
         .into_iter()
         .zip(ack_flags2(owed, flags2));
     for (ack, words) in owed.iter().zip(words) {
@@ -1135,7 +1104,7 @@ pub(super) fn ack_undriven(
         jump: None,
         transport: transport.filter(|_| flags.intersects(move_flags::ON_TRANSPORT)),
     };
-    let words: Vec<_> = ack_flags(owed, flags, None)
+    let words: Vec<_> = ack_flags(owed, flags)
         .into_iter()
         .zip(ack_flags2(owed, player.move_flags2()))
         .collect();
@@ -1277,7 +1246,6 @@ mod tests {
             0.0,
             &[],
             None,
-            None,
             no_skip(),
         );
 
@@ -1316,7 +1284,6 @@ mod tests {
             0.0,
             &[],
             None,
-            None,
             no_skip(),
         );
 
@@ -1348,7 +1315,6 @@ mod tests {
             },
             0.0,
             &[],
-            None,
             None,
             no_skip(),
         );
@@ -1526,8 +1492,8 @@ mod tests {
         (owed, before, before ^ move_flags::CAN_FLY)
     }
 
-    /// `0x6ed84e`: each packet is acked from the status it left before the next is handled, so a
-    /// speed ack ahead of a can-fly change in the frame carries the can-fly bit as it was.
+    /// Each event is acked from the status it left before the executor takes the next
+    /// (`0x6ef870`), so a speed ack ahead of a can-fly change carries the can-fly bit as it was.
     #[test]
     fn each_ack_carries_the_modes_its_own_packet_left() {
         for (speed_first, grant) in [(true, true), (false, true), (true, false), (false, false)] {
@@ -1555,7 +1521,6 @@ mod tests {
                 },
                 0.0,
                 &owed,
-                None,
                 None,
                 no_skip(),
             );
@@ -1616,7 +1581,6 @@ mod tests {
                 launch,
                 arrival: 1,
             })],
-            None,
             None,
             no_skip(),
         );
@@ -1689,7 +1653,6 @@ mod tests {
                 OwedAck::Knock(knock(108, -1.0)),
             ],
             None,
-            None,
             no_skip(),
         );
         let acked: Vec<(u32, f32)> = rx
@@ -1725,7 +1688,7 @@ mod tests {
     }
 
     /// One frame's knockback beside a speed change or a can-fly grant, in `knock_first` wire
-    /// order, streamed from a standing body at WoW x 10 that the launch leaves falling at x 12.
+    /// order, run at one time on a standing body at WoW x 10, which the launch leaves falling.
     fn knock_frame(knock_first: bool, other: OwedAck) -> Vec<(char, MoveFlags, f32)> {
         let (knock_at, other_at) = if knock_first { (1, 2) } else { (2, 1) };
         let other = match other {
@@ -1772,19 +1735,8 @@ mod tests {
         };
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut player = Player {
-            pos: benilla_assets::coords::wow_to_bevy([12.0, 0.0, 0.0]),
+            pos: benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]),
             ..Default::default()
-        };
-        let pre = AckStatus {
-            flags: MoveFlags::empty(),
-            pose: AckPose::of(
-                benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]),
-                0.0,
-                0.0,
-                0,
-                None,
-                None,
-            ),
         };
         stream_self_movement(
             &tx,
@@ -1796,16 +1748,15 @@ mod tests {
             },
             0.0,
             &owed,
-            Some(pre),
             None,
             no_skip(),
         );
         sent_with_pose(&rx)
     }
 
-    /// `0x6ed0f0` handles one event at a time, the knockback's launch (`0x6ed17d`) among them, and
-    /// acks each (`0x6ed70a`) before the drain loop takes the next (`0x6ed832`-`0x6ed853`): a
-    /// speed change ahead of the knockback goes out first with the standing pose, one after it
+    /// The executor runs one event at a time, the knockback's launch (`0x6e9ff0` at `0x6f027e`)
+    /// among them, and acks each (`0x7413f0`) before it takes the next (`0x6ef870`): a speed
+    /// change ahead of the knockback goes out first with the standing status, one after it
     /// follows the knockback's ack with the launch.
     #[test]
     fn a_knockback_acks_in_wire_order_beside_a_speed_change() {
@@ -1816,20 +1767,20 @@ mod tests {
             speed: 3.5,
             arrival: 0,
         });
-        let launched = move_flags::FALLING | move_flags::FORWARD;
+        let launched = move_flags::FALLING | move_flags::FORWARD | move_flags::PENDING_STOP;
         assert_eq!(
             knock_frame(false, speed),
-            vec![('s', MoveFlags::empty(), 10.0), ('k', launched, 12.0)],
+            vec![('s', MoveFlags::empty(), 10.0), ('k', launched, 10.0)],
             "speed first: the speed ack is pre-launch"
         );
         assert_eq!(
             knock_frame(true, speed),
-            vec![('k', launched, 12.0), ('s', launched, 12.0)],
+            vec![('k', launched, 10.0), ('s', launched, 10.0)],
             "knockback first: the speed ack carries the launch"
         );
     }
 
-    /// A collision height change is one event of the same drain (`0x6ed6e0`), acked with the full
+    /// A collision height change is one event of the same queue (`0x6f075f`), acked with the full
     /// status (`0x6f077d` -> `0x7413f0`) in its wire place beside a knockback.
     #[test]
     fn a_collision_height_acks_in_wire_order_with_the_full_status() {
@@ -1839,17 +1790,20 @@ mod tests {
             height: 3.25,
             arrival: 0,
         });
-        let launched = move_flags::FALLING | move_flags::FORWARD;
+        let launched = move_flags::FALLING | move_flags::FORWARD | move_flags::PENDING_STOP;
         assert_eq!(
             knock_frame(false, height),
-            vec![('h', MoveFlags::empty(), 10.0), ('k', launched, 12.0)]
+            vec![('h', MoveFlags::empty(), 10.0), ('k', launched, 10.0)]
         );
         assert_eq!(
             knock_frame(true, height),
-            vec![('k', launched, 12.0), ('h', launched, 12.0)]
+            vec![('k', launched, 10.0), ('h', launched, 10.0)]
         );
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut player = Player::default();
+        let mut player = Player {
+            move_flags: move_flags::FORWARD,
+            ..Default::default()
+        };
         stream_self_movement(
             &tx,
             &mut player,
@@ -1858,7 +1812,6 @@ mod tests {
             ArcEdges::default(),
             0.0,
             &[height],
-            None,
             None,
             no_skip(),
         );
@@ -1879,7 +1832,8 @@ mod tests {
     }
 
     /// The same with a can-fly grant: each ack carries the mode bits as of its own event, the
-    /// knockback's own ack without a grant the server sent after it.
+    /// knockback's own ack without a grant the server sent after it, and without one before it,
+    /// which the launch takes (`0x6e9ff0`).
     #[test]
     fn a_knockback_acks_in_wire_order_beside_a_mode_grant() {
         let grant = OwedAck::Mode {
@@ -1894,20 +1848,17 @@ mod tests {
             before: MoveFlags::empty(),
             before2: 0,
         };
-        let launched = move_flags::FALLING | move_flags::FORWARD;
+        let launched = move_flags::FALLING | move_flags::FORWARD | move_flags::PENDING_STOP;
         assert_eq!(
             knock_frame(false, grant),
-            vec![
-                ('m', move_flags::CAN_FLY, 10.0),
-                ('k', launched | move_flags::CAN_FLY, 12.0)
-            ],
-            "grant first: the grant's ack is pre-launch with its bit, the knockback's carries both"
+            vec![('m', move_flags::CAN_FLY, 10.0), ('k', launched, 10.0)],
+            "grant first: the grant's ack is pre-launch with its bit, the launch takes it"
         );
         assert_eq!(
             knock_frame(true, grant),
             vec![
-                ('k', launched, 12.0),
-                ('m', launched | move_flags::CAN_FLY, 12.0)
+                ('k', launched, 10.0),
+                ('m', launched | move_flags::CAN_FLY, 10.0)
             ],
             "knockback first: its ack has no can-fly bit yet, the grant's ack carries the launch"
         );
@@ -1972,7 +1923,6 @@ mod tests {
                 0.0,
                 &[root],
                 None,
-                None,
                 no_skip(),
             );
             let out: Vec<_> = rx.try_iter().collect();
@@ -2036,8 +1986,9 @@ mod tests {
                 None => {
                     m.record(&st, flags2);
                     out.push(Outgoing {
-                        kind: MoveKind::Heartbeat,
+                        kind: Sent::Move(MoveKind::Heartbeat),
                         status: st,
+                        flags2,
                     });
                 }
             }
@@ -2055,7 +2006,6 @@ mod tests {
             },
             now,
             &[],
-            None,
             None,
             no_skip(),
         );
@@ -2315,25 +2265,13 @@ mod tests {
         assert!(player.deferred_turn.pending.is_some());
     }
 
-    /// The acks go ahead of the update's events, each decided as it goes (`0x7413f0`): a pending
-    /// deferred turn start goes behind the first, the ack, and the update's `START_FORWARD` after
-    /// it finds none left (`0x721c20` at `0x741557`).
+    /// The server's events run in time order with the input's (`0x6ec090` sorts on `[e+0x8]`):
+    /// a speed change handled after the frame's key press goes out behind the press's
+    /// `START_FORWARD` and the deferred turn start that message takes with it (`0x721c20` at
+    /// `0x741557`); handled before the press, its ack takes the turn start instead.
     #[test]
-    fn a_deferred_start_goes_behind_the_acks_ahead_of_the_updates_events() {
-        let mut player = Player::default();
-        player.modes.flags2 = FULL_SPEED_TURNING;
-        let left = move_flags::LEFT;
-        let both = left | move_flags::FORWARD;
-        let flags2 = player.move_flags2();
-        let mut out = Vec::new();
-        memory(&mut player).send_event(
-            &mut out,
-            flags2,
-            MoveEvent::StartTurn { left: true },
-            st(left, 0.0, 0.0, 0),
-            0,
-        );
-        let (tx, rx) = crossbeam_channel::unbounded();
+    fn the_acks_run_in_time_order_with_the_inputs_events() {
+        use super::super::move_queue::Queued;
         let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
             guid: 1,
             kind: benilla_protocol::messages::SpeedKind::Run,
@@ -2341,47 +2279,91 @@ mod tests {
             speed: 8.0,
             arrival: 0,
         });
-        let live = AckStatus::of(&st(left, 0.0, 0.0, 10));
-        assert!(send_acks(&tx, &mut player, &[speed], &live, None));
-        memory(&mut player).send_event(
-            &mut out,
-            flags2,
-            MoveEvent::Start { forward: true },
-            st(both, 0.0, 0.0, 10),
-            10,
+        let order = |ack_at: u32| {
+            let mut player = Player::default();
+            player.modes.flags2 = FULL_SPEED_TURNING;
+            let q = &mut player.driven.queue;
+            q.enqueue(Queued {
+                time: 0,
+                event: MoveEvent::StartTurn { left: true },
+            });
+            q.enqueue(Queued {
+                time: 10,
+                event: MoveEvent::Start { forward: true },
+            });
+            q.enqueue(Queued {
+                time: ack_at,
+                event: MoveEvent::Server(speed),
+            });
+            let (ran, _) = super::super::driven::run_queue(&mut player, 10);
+            ran.iter()
+                .map(|o| match o.kind {
+                    Sent::Ack(_) => "ack",
+                    Sent::Move(MoveKind::StartTurnLeft) => "turn",
+                    Sent::Move(MoveKind::StartForward) => "forward",
+                    Sent::Move(k) => panic!("{k:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(10), ["forward", "turn", "ack"]);
+        assert_eq!(order(5), ["ack", "turn", "forward"]);
+    }
+
+    /// The update moves the body up to an ack's event before the executor runs it (`0x6f0a5e`-
+    /// `0x6f0a6b`, then `0x6f0b58` -> `0x7413f0`): the ack carries the block where the update
+    /// left it, not the pose our state held as the frame began.
+    #[test]
+    fn an_ack_carries_the_block_where_the_update_left_it() {
+        let mut player = Player {
+            pos: benilla_assets::coords::wow_to_bevy([1.0, 2.0, 3.0]),
+            ..Default::default()
+        };
+        player.driven.block.position = benilla_movement::math::Vec3::new(7.0, 2.0, 3.0);
+        player.driven.block.flags = benilla_movement::flags::FORWARD;
+        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+            guid: 1,
+            kind: benilla_protocol::messages::SpeedKind::Run,
+            counter: 1,
+            speed: 8.0,
+            arrival: 0,
+        });
+        let ran = ack_events(&mut player, &[speed], 50);
+        assert_eq!(ran.len(), 1);
+        assert_eq!(ran[0].status.pos, [7.0, 2.0, 3.0]);
+        assert_eq!(ran[0].status.flags, move_flags::FORWARD);
+        assert_eq!(ran[0].status.time, Some(50));
+    }
+
+    /// An ack goes through the move sender, which re-arms the heartbeat from its time (`0x6e9b70`
+    /// at `0x71f1d7`), the deferred start it takes with it included, so the update that ran it
+    /// owes no heartbeat behind them.
+    #[test]
+    fn an_ack_re_arms_the_heartbeat_with_the_start_behind_it() {
+        use super::super::move_queue::Queued;
+        let mut player = Player::default();
+        player.modes.flags2 = FULL_SPEED_TURNING;
+        player.driven.deadline = 3;
+        let q = &mut player.driven.queue;
+        q.enqueue(Queued {
+            time: 0,
+            event: MoveEvent::StartTurn { left: true },
+        });
+        q.enqueue(Queued {
+            time: 40,
+            event: MoveEvent::Server(OwedAck::Speed(crate::net::SpeedChangeMessage {
+                guid: 1,
+                kind: benilla_protocol::messages::SpeedKind::Run,
+                counter: 1,
+                speed: 8.0,
+                arrival: 0,
+            })),
+        });
+        let (ran, _) = super::super::driven::run_queue(&mut player, 40);
+        assert_eq!(ran.len(), 2, "the ack and the turn start behind it");
+        assert_eq!(
+            player.driven.deadline,
+            40 + super::super::driven::HEARTBEAT_MS
         );
-        stream(
-            &tx,
-            &mut player,
-            StreamJob {
-                move_flags_now: both,
-                pitch: 0.0,
-                arc: ArcEdges {
-                    ran: out,
-                    ..Default::default()
-                },
-                now: 0.01,
-                now_ms: 10,
-                transport: None,
-                skip: no_skip(),
-            },
-        );
-        let sent: Vec<_> = rx
-            .try_iter()
-            .filter_map(|c| match c {
-                ClientCommand::ForceSpeedAck { .. } => Some("ack"),
-                ClientCommand::Move {
-                    kind: MoveKind::StartTurnLeft,
-                    ..
-                } => Some("turn"),
-                ClientCommand::Move {
-                    kind: MoveKind::StartForward,
-                    ..
-                } => Some("forward"),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sent, ["ack", "turn", "forward"]);
     }
 
     /// Every message sent sends a deferred start behind it (`0x721c20` at `0x741557`).

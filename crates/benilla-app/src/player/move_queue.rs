@@ -38,12 +38,15 @@ pub(crate) enum MoveEvent {
     Pitch(f32),
     /// The flight start or end (`0x6ef230`), `on` for the start.
     Fly { on: bool },
+    /// A server's movement event, queued at its handler's time (`0x7307ab`, `0x6edb30`) and
+    /// applied and acked as the executor runs it (`0x6ef860`).
+    Server(super::movement_net::OwedAck),
 }
 
 impl MoveEvent {
-    /// The message the executor's case sends for it (`0x6ef860`).
-    pub(crate) fn kind(self) -> MoveKind {
-        match self {
+    /// The message the executor's case sends for it (`0x6ef860`); a server's event sends its ack.
+    pub(crate) fn kind(self) -> Option<MoveKind> {
+        Some(match self {
             Self::Start { forward: true } => MoveKind::StartForward,
             Self::Start { forward: false } => MoveKind::StartBackward,
             Self::Stop => MoveKind::Stop,
@@ -65,7 +68,8 @@ impl MoveEvent {
             Self::Facing(_) => MoveKind::SetFacing,
             Self::Pitch(_) => MoveKind::SetPitch,
             Self::Fly { .. } => MoveKind::SetFly,
-        }
+            Self::Server(_) => return None,
+        })
     }
 
     /// A movement event, which the executor drops under the block's hold (`0x6ef927`), a root
