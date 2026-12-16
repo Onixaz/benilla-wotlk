@@ -1779,4 +1779,89 @@ mod tests {
             "the group prepared later is culled later and fires first"
         );
     }
+
+    /// Two placements' rooms do not interleave: the viewer's placement walks its portals before the
+    /// sort-table cull (`0x79aa2c` before `0x79aa56`) and tail-links its visited groups into the
+    /// room walk's list first (`0x799310`, `0x799366`), so its rooms are one block set before any
+    /// other placement's.
+    #[test]
+    fn two_placements_rooms_stay_in_one_block_with_the_viewers_first() {
+        use crate::wmo_portal::{CameraInteriorClaim, InteriorClaim, WmoRoom};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![
+                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+            ],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let (camera, frustum, clip) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let placement = |world: &mut World| {
+            world
+                .spawn(WmoPortalInstance {
+                    handle: handle.clone(),
+                    world_from_local: bevy::math::Affine3A::IDENTITY,
+                    name_set: 0,
+                    visible: vec![true, true],
+                    interior_fog: vec![false, false],
+                    liquid_visited: vec![false, false],
+                    views: vec![(0, frustum), (1, Frustum::from_clip_from_world(&clip))],
+                    flooded: vec![None, None],
+                })
+                .id()
+        };
+        let viewer = placement(&mut world);
+        let other = placement(&mut world);
+        world.insert_resource(CameraInteriorClaim(Some(InteriorClaim {
+            room: WmoRoom {
+                instance: viewer,
+                group: 0,
+            },
+            exterior_visible: false,
+        })));
+        let viewer_room0 = world.spawn(host([1.0, 0.0, 0.0], Some((viewer, &[0])))).id();
+        let viewer_room1 = world.spawn(host([1.0, 0.0, 0.0], Some((viewer, &[1])))).id();
+        let other_room0 = world.spawn(host([1.0, 0.0, 0.0], Some((other, &[0])))).id();
+        let other_room1 = world.spawn(host([1.0, 0.0, 0.0], Some((other, &[1])))).id();
+        let order = DoodadOrder {
+            modr: std::sync::Arc::from(vec![0]),
+        };
+        let mut steps = world
+            .run_system_once(
+                move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    hosts
+                        .iter()
+                        .map(|(entity, host)| {
+                            (
+                                doodad_step(host, Some(&order), &view, &rooms)
+                                    .expect("in the room walk"),
+                                entity,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .expect("the step system runs");
+        let step_of = |e| {
+            steps
+                .iter()
+                .find(|s| s.1 == e)
+                .map(|s| s.0)
+                .expect("each host has a step")
+        };
+        assert!(
+            step_of(viewer_room1) < step_of(other_room0),
+            "the viewer's rooms are all set before any other placement's"
+        );
+        steps.sort_by_key(|&s| Reverse(s));
+        assert_eq!(
+            steps.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
+            [other_room1, other_room0, viewer_room1, viewer_room0],
+            "the other placement's rooms fire as one block ahead of the viewer's"
+        );
+    }
 }
