@@ -1190,7 +1190,7 @@ mod tests {
     /// cutout key) and the off-world rig lane's and the depth-prime twins' sets.
     #[test]
     fn the_model_cross_covers_fade_twins_and_the_rig_lanes() {
-        use super::{ModelBlend, ModelVariant, model_variants, rig_lane_variants, zfill_combos};
+        use super::{model_variants, rig_lane_variants, zfill_combos, ModelBlend, ModelVariant};
         let variants = model_variants();
         let has = |want: ModelVariant| variants.contains(&want);
         for two_sided in [false, true] {

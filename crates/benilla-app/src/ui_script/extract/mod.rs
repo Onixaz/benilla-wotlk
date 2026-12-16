@@ -507,16 +507,7 @@ pub(crate) struct TickLocals {
 
 /// One frame's window and clock reads: width, height, DPI, physical size, delta, anchor, cost
 /// wanted, UI scale.
-type TickRead = (
-    f32,
-    f32,
-    f32,
-    UVec2,
-    f32,
-    std::time::Instant,
-    bool,
-    f32,
-);
+type TickRead = (f32, f32, f32, UVec2, f32, std::time::Instant, bool, f32);
 
 /// The UI pass's first half, the paint's layer update (`0x495320`): screen size, `tick` (whose walk
 /// runs the world frame's work in its slot, [`crate::game_loop::WorldFrameWork`]), the measure
@@ -2232,11 +2223,7 @@ mod clip_plumb_tests {
             (|mut once: Local<bool>, mut windows: Query<&mut Window, With<PrimaryWindow>>| {
                 if !*once {
                     *once = true;
-                    windows
-                        .single_mut()
-                        .unwrap()
-                        .resolution
-                        .set(1024.0, 900.0);
+                    windows.single_mut().unwrap().resolution.set(1024.0, 900.0);
                 }
             })
             .before(tick_script),
@@ -2272,11 +2259,7 @@ mod clip_plumb_tests {
             (|mut once: Local<bool>, mut windows: Query<&mut Window, With<PrimaryWindow>>| {
                 if !*once {
                     *once = true;
-                    windows
-                        .single_mut()
-                        .unwrap()
-                        .resolution
-                        .set(1024.0, 900.0);
+                    windows.single_mut().unwrap().resolution.set(1024.0, 900.0);
                 }
             })
             .after(tick_script)

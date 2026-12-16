@@ -884,8 +884,8 @@ fn rebuild_ui_mesh(
             .map_or(0, |t| t.elapsed().as_micros())
     };
     let q = quads.as_mut();
-    let window_size = crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok())
-        .map(|r| r.logical);
+    let window_size =
+        crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok()).map(|r| r.logical);
     if !q.dirty
         && (q.overlays == q.last_overlays
             || pan_overlays_frame(&mut pools, &q.overlays, window_size, &mut frame))

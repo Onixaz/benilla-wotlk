@@ -2391,7 +2391,8 @@ fn gate_booth_cameras(
     // same frame's window size and scale.
     let raster = crate::ui_script::frame_raster(pass.as_deref(), windows.single().ok());
     let screen = raster.map(|r| (r.scale_factor, r.physical));
-    let window_target_info = crate::model_frame::window_target(pass.as_deref(), windows.single().ok());
+    let window_target_info =
+        crate::model_frame::window_target(pass.as_deref(), windows.single().ok());
     let BoothCams { cams, subjects } = &mut cams;
     for (BoothCam(token), _, mut lens, global, mut cam, mut frustum, (layers, mut seen)) in
         cams.iter_mut()

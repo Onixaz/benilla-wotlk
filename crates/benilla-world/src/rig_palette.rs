@@ -966,7 +966,8 @@ fn publish_into(palettes: &mut RigPalettes, out: &mut RigPaletteExtract) {
 /// Publish the palette rows a render writer posed after [`publish_rig_palettes`] ran, so this
 /// frame's extraction and upload draw the pose it wrote (`0x82f0f0`, `0x4f8ea0`).
 pub fn publish_now(world: &mut World) {
-    if !world.contains_resource::<RigPalettes>() || !world.contains_resource::<RigPaletteExtract>() {
+    if !world.contains_resource::<RigPalettes>() || !world.contains_resource::<RigPaletteExtract>()
+    {
         return;
     }
     world.resource_scope(|world, mut out: Mut<RigPaletteExtract>| {
@@ -1284,7 +1285,10 @@ mod tests {
         let mut out = RigPaletteExtract::default();
         let skin = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
         publish_into(&mut p, &mut out);
-        assert!(p.dirty.is_empty(), "the scheduled publish cleared the table bump");
+        assert!(
+            p.dirty.is_empty(),
+            "the scheduled publish cleared the table bump"
+        );
         let rows = [[[2.0, 0.0, 0.0, 0.0]; 3]];
         p.write_rig_rows(&skin, &rows, Vec3::ZERO);
         let mut world = World::new();
