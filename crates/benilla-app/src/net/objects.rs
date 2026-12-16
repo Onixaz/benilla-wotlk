@@ -61,6 +61,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ObjectDestroyed, on_object_destroyed)
         .net_handler(K::ObjectsRemoved, on_objects_removed)
         .net_handler(K::ObjectsNear, on_objects_near)
+        .net_handler(K::ObjectUpdateEnd, on_object_update_end)
         .net_handler(K::MonsterMove, on_monster_move)
         .net_handler(K::GameObjectInfo, on_gameobject_info)
         .net_handler(K::GameObjectDespawnAnim, on_gameobject_despawn_anim)
@@ -194,8 +195,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             sc.ui.world(crate::far_sight::at_construct);
         }
         // A unit's post-init replays the control update deferred for it (`0x7401e6`), ahead of a
-        // player's own init (`0x6e82ac`).
-        if matches!(kind, EntityKind::Unit | EntityKind::Player) {
+        // player's own init (`0x6e82ac`); a parked one takes no post-init (`0x4d64ae`).
+        if matches!(kind, EntityKind::Unit | EntityKind::Player) && !sc.parked.contains(guid) {
             sc.ui
                 .world(move |world| crate::player::replay_deferred_control(world, guid));
         }
@@ -1130,6 +1131,18 @@ fn on_objects_near(In(ev): In<SessionEvent>, mut sc: Scene) {
                 revive(&mut sc, guid, None, None);
             }
         }
+    }
+}
+
+/// The update's end: each object it revived, in revive order, runs its re-enable handler
+/// (`0x4d7190`-`0x4d7202`); a unit's replays the control update deferred for it (`0x74039f`).
+fn on_object_update_end(In(ev): In<SessionEvent>, mut sc: Scene) {
+    let SessionEvent::ObjectUpdateEnd = ev else {
+        return;
+    };
+    for guid in sc.parked.take_reenabled() {
+        sc.ui
+            .world(move |world| crate::player::replay_deferred_control(world, guid));
     }
 }
 

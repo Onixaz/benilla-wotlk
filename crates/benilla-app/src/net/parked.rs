@@ -66,6 +66,8 @@ impl Parked {
 pub(crate) struct ParkedObjects {
     by_guid: HashMap<u64, (Parked, Instant)>,
     fifo: HashMap<ParkType, VecDeque<(u64, Instant)>>,
+    /// The objects this update revived, linked at the list's tail (`0x4d6ba7`).
+    reenabled: Vec<u64>,
 }
 
 impl ParkedObjects {
@@ -77,9 +79,16 @@ impl ParkedObjects {
         self.by_guid.insert(guid, (parked, now));
     }
 
-    /// Takes the guid's parked state for a revive.
+    /// Takes the guid's parked state for a revive, listing it for the update's end.
     pub(super) fn take(&mut self, guid: u64) -> Option<Parked> {
-        self.by_guid.remove(&guid).map(|(p, _)| p)
+        let parked = self.by_guid.remove(&guid).map(|(p, _)| p)?;
+        self.reenabled.push(guid);
+        Some(parked)
+    }
+
+    /// The objects this update revived, in revive order, emptying the list (`0x4d7190`).
+    pub(super) fn take_reenabled(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.reenabled)
     }
 
     pub(super) fn contains(&self, guid: u64) -> bool {

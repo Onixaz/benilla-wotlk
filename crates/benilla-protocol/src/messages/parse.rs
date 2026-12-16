@@ -2730,6 +2730,11 @@ mod tests {
                 .expect("an empty update object decodes");
         assert!(matches!(packet, ServerPacket::UpdateObject { ref objects } if objects.is_empty()));
         assert_eq!(tail, 0, "the zlib bytes are consumed, not reported");
+        // Every update closes with its end, where its revived objects re-enable (`0x4d7202`).
+        assert!(matches!(
+            crate::events::decode(packet).as_slice(),
+            [crate::SessionEvent::ObjectUpdateEnd]
+        ));
 
         let mut longer = empty.to_vec();
         longer.push(0xEE);

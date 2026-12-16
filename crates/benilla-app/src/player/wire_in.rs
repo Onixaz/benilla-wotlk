@@ -138,9 +138,8 @@ pub(crate) fn control_update(world: &mut World, guid: u64, allow: bool) {
     }
 }
 
-/// A unit's create replays the update deferred for it and empties the slot (`0x7401e6`).
-/// Deviation: 12340 also replays it at a revived unit's post-re-enable (`0x74039f`), run for each
-/// re-enabled object at the end of the update's second pass (`0x4d7202`); a revive here does not.
+/// A unit's create (`0x7401e6`) or revive (`0x74039f`) replays the update deferred for it and
+/// empties the slot.
 pub(crate) fn replay_deferred_control(world: &mut World, guid: u64) {
     let Some((held, allow)) = world.get_resource::<DeferredControl>().and_then(|d| d.0) else {
         return;
