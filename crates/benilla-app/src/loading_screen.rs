@@ -28,14 +28,17 @@ use benilla_assets::{AssetSet, WorldAssets};
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::world_map::CurrentMap;
 
+use crate::screen_layer::ScreenLayer;
+use crate::ui_pass::{UiQuad, UiQuads, UvRect};
+
 /// The cover's input half: while it is up the client takes no input (a source cut in `PreUpdate`).
 pub(crate) mod input;
 pub(crate) use input::CoverInput;
 
 // The bar, from the loading screen's descriptor table: entry {cx, cy, halfW, halfH}, rect [cx ±
 // halfW·0.5] × [cy ± halfH·0.5], fill right edge left + progress·halfW; Border {0.5, 0.075, 0.600,
-// 0.050}, Fill {0.5, 0.075, 0.525, 0.025}. Viewport fractions, `cy` measured up from the bottom
-// edge (Bevy UI `bottom:`).
+// 0.050}, Fill {0.5, 0.075, 0.525, 0.025}. Fractions of the art's area, `cy` measured up from its
+// bottom edge.
 const BORDER_LEFT: f32 = 0.200; // 0.5 − 0.600·0.5
 const BORDER_WIDTH: f32 = 0.600;
 const BORDER_BOTTOM: f32 = 0.050; // 0.075 − 0.050·0.5
@@ -52,12 +55,21 @@ const BACKDROP_ASPECT: f32 = 4.0 / 3.0;
 const WIDE_BACKDROP_ASPECT: f32 = 1.6;
 const WIDE_WINDOW_THRESHOLD: f32 = BACKDROP_ASPECT + 0.001;
 
-/// Fit the art's area to the window at `aspect`, centred by the root.
-fn fit_area(node: &mut Node, aspect: f32) {
-    node.width = Val::Vh(100.0 * aspect);
-    node.height = Val::Vh(100.0);
-    node.max_width = Val::Vw(100.0);
-    node.max_height = Val::Vw(100.0 / aspect);
+/// The art's area at `aspect` in a `window`, centred: pillarboxed on a wider window, letterboxed on
+/// a narrower one (`0x40a270`'s viewport).
+fn fit_area(window: Vec2, aspect: f32) -> Rect {
+    let size = Vec2::new(
+        (window.y * aspect).min(window.x),
+        (window.x / aspect).min(window.y),
+    );
+    Rect::from_center_size(window * 0.5, size)
+}
+
+/// A rect given as fractions of `area`, `left` and `bottom` measured from its bottom-left, y up.
+fn area_rect(area: Rect, left: f32, bottom: f32, width: f32, height: f32) -> Rect {
+    let (w, h) = (area.width(), area.height());
+    let min = Vec2::new(area.min.x + left * w, area.max.y - (bottom + height) * h);
+    Rect::from_corners(min, min + Vec2::new(width * w, height * h))
 }
 
 /// The wide art's path: `Wide` before the file name's first `.`, or at the end with none
@@ -152,20 +164,19 @@ fn count_entry_cover(
 
 /// The `LoadingScreenID` → BLP path table; [`MapCatalogRes`] maps a map to its `LoadingScreenID`.
 #[derive(Resource)]
-struct LoadingScreenCatalogRes(LoadingScreenCatalog);
-
-/// A texture and its size in pixels.
-type SizedImage = (Handle<Image>, UVec2);
+pub(crate) struct LoadingScreenCatalogRes(LoadingScreenCatalog);
 
 /// What the ship screen is built from; absent when a table or a texture is missing, and every
 /// transport raise then draws the plain bar.
 #[derive(Resource)]
-struct ShipRouteData {
+pub(crate) struct ShipRouteData {
     splines: TaxiSplines,
     legs: DockLegs,
     continents: WorldMapContinentCatalog,
-    /// The route's sprite sheet and its size in pixels.
-    elements: SizedImage,
+    /// The route's sprite sheet.
+    elements: Handle<Image>,
+    /// The world map's twelve tiles, 4 across and 3 down.
+    tiles: Vec<Handle<Image>>,
 }
 
 /// A transport raise's outcome, settled by [`pick_ship_route`] before the raise applies it.
@@ -205,7 +216,10 @@ pub(crate) struct LoadingScreen {
     /// The reference's texture handle, which latches the art: the draw reads the map id only to
     /// reject `-1`, and skips the resolver while the handle is set. Cleared by [`Self::dismiss`],
     /// never by a raise.
-    art_resolved: bool,
+    art: Option<Handle<Image>>,
+    /// The art resolved is the wide companion: the area is 16:10, else 4:3. Each resolve sets it
+    /// (`0x409f5c` clears it before the pick); a screen with no art keeps the last one's.
+    wide: bool,
     /// Plain black cover with no art or bar, for the world→glue cut; dropped once the state leaves
     /// `InWorld`.
     blackout: bool,
@@ -229,8 +243,6 @@ pub(crate) struct LoadingScreen {
     ship: Option<ShipRoute>,
     /// A transport raise's outcome, from [`pick_ship_route`], taken by the raise.
     ship_pick: Option<ShipPick>,
-    /// Bumped whenever `ship` changes, so its dots are rebuilt once.
-    ship_revision: u32,
 }
 
 impl LoadingScreen {
@@ -355,15 +367,12 @@ impl LoadingScreen {
         self.blackout = false;
         self.tip_edge = Some(TipEdge::Clear);
         // The reference clears the texture handle here: the next screen resolves its own art.
-        self.art_resolved = false;
+        self.art = None;
         // And the route (`0x409550` → `0x4094e0`).
         self.set_ship(None);
     }
 
     fn set_ship(&mut self, ship: Option<ShipRoute>) {
-        if self.ship.is_some() || ship.is_some() {
-            self.ship_revision = self.ship_revision.wrapping_add(1);
-        }
         self.ship = ship;
     }
 
@@ -397,41 +406,18 @@ impl LoadingScreen {
     }
 }
 
-// UI entity markers.
-#[derive(Component)]
-pub(crate) struct LoadingRoot;
-
-#[derive(Component)]
-struct LoadingArea;
-/// The plain screen's parts (art, tip, bar), hidden as one while a ship route draws.
-#[derive(Component)]
-struct LoadingPlain;
-/// The ship screen: the world map tiles, then the route.
-#[derive(Component)]
-struct LoadingShip;
-/// Disjoint from the root, backdrop and bar queries that share the system.
-type NotCoverPart = (
-    Without<LoadingRoot>,
-    Without<LoadingBackdrop>,
-    Without<LoadingBarFill>,
-    Without<LoadingBarBorder>,
-);
-/// One of the route's sprites, the `i`th dot; the dock markers carry `None`.
-#[derive(Component)]
-struct ShipDot(Option<usize>);
-#[derive(Component)]
-struct LoadingBackdrop;
-#[derive(Component)]
-struct LoadingBarFill;
-#[derive(Component)]
-struct LoadingBarBorder;
-/// The tip-of-the-day `Text` root; its coloured runs are children, rebuilt when the tip changes.
-#[derive(Component)]
-pub(crate) struct LoadingTip;
+/// The bar's two textures, `Loading-BarBorder` and `Loading-BarFill`; absent when the border does
+/// not load, and the screen is then its black alone.
+#[derive(Resource)]
+pub(crate) struct LoadingBar {
+    border: Handle<Image>,
+    fill: Handle<Image>,
+}
 
 pub(crate) struct LoadingScreenPlugin;
 
-/// The loading screen's paint, its layer over the UI's (z 9.0, `0x40aa83`).
+/// The loading screen's layer (z 9.0, `0x40aa83`): its edges and state, the tip's, then its paint
+/// (`0x40a270`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct LoadingCoverLayer;
 
@@ -451,7 +437,7 @@ impl Plugin for LoadingScreenPlugin {
                     pick_ship_route,
                     follow_ship_leg,
                     drive_loading_screen,
-                    draw_ship_route,
+                    paint_loading_screen.in_set(crate::screen_layer::LayerPaints),
                 )
                     .chain()
                     .in_set(LoadingCoverLayer),
@@ -461,32 +447,14 @@ impl Plugin for LoadingScreenPlugin {
     }
 }
 
-/// Startup: load the LoadingScreens catalog and the bar textures, and spawn the hidden UI tree.
+/// Startup: load the LoadingScreens catalog, the bar textures and the ship screen's tables.
 fn setup_loading_screen(
     mut commands: Commands,
     world_assets: Option<ResMut<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    // The black pillarbox root spawns unconditionally: `covering()` consumers act as covered while
-    // the screen is active, so missing art must still leave a black cover.
-    let root = commands
-        .spawn((
-            LoadingRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(Color::BLACK),
-            // UI already paints after the 3D scene; this orders within UI.
-            GlobalZIndex(1000),
-            Visibility::Hidden,
-        ))
-        .id();
-
+    // `covering()` consumers act as covered while the screen is active, so missing art must still
+    // leave a black cover: the paint draws its black with no texture at all.
     let Some(mut assets) = world_assets else {
         return;
     };
@@ -503,111 +471,26 @@ fn setup_loading_screen(
         }
     }
 
-    // The two layers 1.12 draws, as sRGB clamp sprites.
+    // The bar's two layers, as sRGB clamp sprites.
     let mut tex = |path: &str| assets.sprite_texture(path, &mut images);
     let Some(border) = tex("Interface\\Glues\\LoadingBar\\Loading-BarBorder.blp") else {
         error!("loading bar textures missing — plain black cover, no art");
         return;
     };
     let fill = tex("Interface\\Glues\\LoadingBar\\Loading-BarFill.blp").unwrap_or_default();
-    let ship = load_ship_route_data(&mut assets, &mut images);
-    let ship_tiles = ship.as_ref().map(|(_, tiles)| tiles.clone());
-    if let Some((data, _)) = ship {
+    commands.insert_resource(LoadingBar { border, fill });
+    if let Some(data) = load_ship_route_data(&mut assets, &mut images) {
         commands.insert_resource(data);
     }
-
-    commands.entity(root).with_children(|root| {
-        // One area at the art's aspect, fit to the window and centred; the bar's fractions are
-        // relative to it. Paint order is spawn order: backdrop, tip, fill, border.
-        let mut area = Node {
-            position_type: PositionType::Relative,
-            ..default()
-        };
-        fit_area(&mut area, BACKDROP_ASPECT);
-        root.spawn((LoadingArea, area)).with_children(|area| {
-            area.spawn((LoadingPlain, full_area_node()))
-                .with_children(|area| spawn_plain_parts(area, fill, border));
-            let mut ship = area.spawn((LoadingShip, full_area_node(), Visibility::Hidden));
-            if let Some(tiles) = ship_tiles {
-                ship.with_children(|ship| spawn_sheet_tiles(ship, tiles));
-            }
-        });
-    });
 }
 
-/// A node filling the loading area.
-fn full_area_node() -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        width: Val::Percent(100.0),
-        height: Val::Percent(100.0),
-        ..default()
-    }
-}
-
-/// The plain screen: backdrop, tip, fill and border, in paint order.
-fn spawn_plain_parts(area: &mut ChildSpawnerCommands, fill: Handle<Image>, border: Handle<Image>) {
-    // Tinted black until the art resolves.
-    area.spawn((
-        LoadingBackdrop,
-        ImageNode {
-            color: Color::BLACK,
-            image_mode: NodeImageMode::Stretch,
-            ..default()
-        },
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            ..default()
-        },
-    ));
-    // The tip, between the backdrop and the bar as in the reference, placed in percent of
-    // this area, the space of `crate::game_tip`.
-    area.spawn((LoadingTip, crate::game_tip::tip_bundle()));
-    // The fill art is a horizontally uniform gradient, so scaling its width is a reveal.
-    area.spawn((
-        LoadingBarFill,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(FILL_LEFT * 100.0),
-            bottom: Val::Percent(FILL_BOTTOM * 100.0),
-            width: Val::Percent(0.0), // set each frame
-            height: Val::Percent(FILL_HEIGHT * 100.0),
-            ..default()
-        },
-        ImageNode {
-            image: fill,
-            image_mode: NodeImageMode::Stretch,
-            ..default()
-        },
-    ));
-    // Border frame, on top.
-    area.spawn((
-        LoadingBarBorder,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(BORDER_LEFT * 100.0),
-            bottom: Val::Percent(BORDER_BOTTOM * 100.0),
-            width: Val::Percent(BORDER_WIDTH * 100.0),
-            height: Val::Percent(BORDER_HEIGHT * 100.0),
-            ..default()
-        },
-        ImageNode {
-            image: border,
-            image_mode: NodeImageMode::Stretch,
-            ..default()
-        },
-    ));
-}
-
-/// The ship screen's tables and textures, with the world map tiles and their pixel sizes. The
+/// The ship screen's tables and textures, the world map tiles with their pixel sizes. The
 /// reference loads the textures each time a route draws (`0x40a160`); they are the same files, so
 /// they load once here. Any miss leaves no ship screen: the reference then draws its plain bar.
 fn load_ship_route_data(
     assets: &mut WorldAssets,
     images: &mut Assets<Image>,
-) -> Option<(ShipRouteData, Vec<SizedImage>)> {
+) -> Option<ShipRouteData> {
     let tables = {
         let mut chain = assets.chain.lock_recover();
         let splines = load_taxi_splines(&mut chain);
@@ -628,11 +511,7 @@ fn load_ship_route_data(
             return None;
         }
     };
-    let mut sized = |path: &str| {
-        let handle = assets.sprite_texture(path, images)?;
-        let size = images.get(&handle)?.size();
-        Some((handle, size))
-    };
+    let mut sized = |path: &str| assets.sprite_texture(path, images);
     let Some(elements) = sized(SHIP_ELEMENTS) else {
         warn!("ship loading screen unavailable: {SHIP_ELEMENTS} missing");
         return None;
@@ -650,48 +529,32 @@ fn load_ship_route_data(
         "ship loading screen: {} route rows, world map sheet loaded",
         splines.len()
     );
-    Some((
-        ShipRouteData {
-            splines,
-            legs,
-            continents,
-            elements,
-        },
+    Some(ShipRouteData {
+        splines,
+        legs,
+        continents,
+        elements,
         tiles,
-    ))
+    })
 }
 
 /// The world map sheet, 4 tiles across and 3 down from the top-left, stretched over the area
 /// (`0x407c50`): a tile spans 256 px of the 1002×668 sheet, cut at its right and bottom edges,
 /// and shows the matching corner of its texture.
-fn spawn_sheet_tiles(ship: &mut ChildSpawnerCommands, tiles: Vec<SizedImage>) {
-    for (i, (image, size)) in tiles.into_iter().enumerate() {
+fn sheet_tile_quads(area: Rect, tiles: &[Handle<Image>], out: &mut Vec<UiQuad>) {
+    for (i, image) in tiles.iter().enumerate() {
         let (row, col) = ((i / 4) as f32, (i % 4) as f32);
         let (left, top) = (col * SHEET_TILE, row * SHEET_TILE);
         let width = (left + SHEET_TILE).min(SHEET_W) - left;
         let height = (top + SHEET_TILE).min(SHEET_H) - top;
-        let size = size.as_vec2();
-        ship.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(100.0 * left / SHEET_W),
-                top: Val::Percent(100.0 * top / SHEET_H),
-                width: Val::Percent(100.0 * width / SHEET_W),
-                height: Val::Percent(100.0 * height / SHEET_H),
-                ..default()
-            },
-            ImageNode {
-                image,
-                image_mode: NodeImageMode::Stretch,
-                rect: Some(Rect::new(
-                    0.0,
-                    0.0,
-                    size.x * width / SHEET_TILE,
-                    size.y * height / SHEET_TILE,
-                )),
-                ..default()
-            },
-        ));
+        let min = area.min + area.size() * Vec2::new(left / SHEET_W, top / SHEET_H);
+        let max = min + area.size() * Vec2::new(width / SHEET_W, height / SHEET_H);
+        out.push(UiQuad {
+            rect: Rect::from_corners(min, max),
+            texture: Some(image.clone()),
+            uv: UvRect::from_tex_coords([0.0, width / SHEET_TILE, 0.0, height / SHEET_TILE]),
+            ..default()
+        });
     }
 }
 
@@ -837,127 +700,39 @@ fn follow_ship_leg(
 }
 
 /// The route over the sheet (`0x408e10`): the dots up to the load's progress, then the two dock
-/// markers on top. Rebuilt when the route changes; each frame only the lit count moves. It runs
-/// after Bevy's passes, so the dots take their flags, and a rebuilt route its layout, themselves.
-#[allow(clippy::type_complexity)]
-fn draw_ship_route(
-    mut commands: Commands,
-    screen: Res<LoadingScreen>,
-    data: Option<Res<ShipRouteData>>,
-    ship_root: Query<(Entity, &InheritedVisibility), With<LoadingShip>>,
-    mut dots: Query<
-        (Entity, &ShipDot, &mut Visibility, &mut InheritedVisibility),
-        Without<LoadingShip>,
-    >,
-    mut built: Local<u32>,
-) {
-    let Ok((root, root_flag)) = ship_root.single() else {
-        return;
-    };
-    let lit = |route: &ShipRoute, dot: &ShipDot| {
-        let shown = dot
-            .0
-            .is_none_or(|i| i < lit_dots(route.dots.len(), screen.displayed));
-        if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        }
-    };
-    if *built != screen.ship_revision {
-        *built = screen.ship_revision;
-        for (entity, ..) in &dots {
-            commands.entity(entity).despawn();
-        }
-        let (Some(route), Some(data)) = (screen.ship.as_ref(), data.as_ref()) else {
-            return;
-        };
-        let (sheet, size) = (&data.elements.0, data.elements.1.as_vec2());
-        // Quarters of the sheet as pixel rects, (u0, v0, u1, v1) with v down the image.
-        let quarter = |u0: f32, v0: f32| {
-            Rect::new(
-                u0 * size.x,
-                v0 * size.y,
-                (u0 + 0.5) * size.x,
-                (v0 + 0.5) * size.y,
-            )
-        };
-        commands.entity(root).with_children(|ship| {
-            for (i, &at) in route.dots.iter().enumerate() {
-                let dot = ShipDot(Some(i));
-                let vis = lit(route, &dot);
-                ship.spawn(route_sprite(
-                    dot,
-                    at,
-                    DOT_HALF,
-                    sheet,
-                    quarter(0.0, 0.5),
-                    vis,
-                ));
-            }
-            ship.spawn(route_sprite(
-                ShipDot(None),
-                route.departure,
-                DOCK_HALF,
-                sheet,
-                quarter(0.5, 0.0),
-                Visibility::Inherited,
-            ));
-            ship.spawn(route_sprite(
-                ShipDot(None),
-                route.arrival,
-                DOCK_HALF,
-                sheet,
-                quarter(0.0, 0.0),
-                Visibility::Inherited,
-            ));
-        });
-        // The new sprites' flags and layout, at the sync point that lands them.
-        commands.entity(root).queue(crate::pass_now::settle_ui);
-        return;
-    }
-    let Some(route) = screen.ship.as_ref() else {
-        return;
-    };
-    for (_, dot, mut vis, mut flag) in &mut dots {
-        vis.set_if_neq(lit(route, dot));
-        flag.set_if_neq(crate::pass_now::inherited(&vis, Some(*root_flag)));
-    }
-}
-
-/// One route sprite centred at `at` in the area's unit square, y up.
-fn route_sprite(
-    dot: ShipDot,
-    at: [f32; 2],
-    half: Vec2,
+/// markers on top, each a quarter of the route's sprite sheet centred on its point.
+fn route_quads(
+    area: Rect,
+    route: &ShipRoute,
+    displayed: f32,
     sheet: &Handle<Image>,
-    rect: Rect,
-    vis: Visibility,
-) -> impl Bundle {
-    (
-        dot,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(100.0 * (at[0] - half.x)),
-            bottom: Val::Percent(100.0 * (at[1] - half.y)),
-            width: Val::Percent(200.0 * half.x),
-            height: Val::Percent(200.0 * half.y),
+    out: &mut Vec<UiQuad>,
+) {
+    // A quarter of the sheet by its top-left UV, v down the image.
+    let quarter = |u0: f32, v0: f32| UvRect::from_tex_coords([u0, u0 + 0.5, v0, v0 + 0.5]);
+    let sprite = |at: [f32; 2], half: Vec2, uv: UvRect| {
+        let c = Vec2::new(at[0], at[1]);
+        UiQuad {
+            rect: area_rect(area, c.x - half.x, c.y - half.y, 2.0 * half.x, 2.0 * half.y),
+            texture: Some(sheet.clone()),
+            uv,
             ..default()
-        },
-        ImageNode {
-            image: sheet.clone(),
-            image_mode: NodeImageMode::Stretch,
-            rect: Some(rect),
-            ..default()
-        },
-        vis,
-    )
+        }
+    };
+    let lit = lit_dots(route.dots.len(), displayed);
+    out.extend(
+        route.dots[..lit.min(route.dots.len())]
+            .iter()
+            .map(|&at| sprite(at, DOT_HALF, quarter(0.0, 0.5))),
+    );
+    out.push(sprite(route.departure, DOCK_HALF, quarter(0.5, 0.0)));
+    out.push(sprite(route.arrival, DOCK_HALF, quarter(0.0, 0.0)));
 }
 
 /// Per frame: observe the lifecycle edges, run the raise and clear rules, resolve the backdrop and
 /// set the bar.
 #[allow(clippy::type_complexity)]
-fn drive_loading_screen(
+pub(crate) fn drive_loading_screen(
     mut screen: ResMut<LoadingScreen>,
     // Bundled to stay under Bevy's 16-parameter ceiling.
     stream: (
@@ -974,9 +749,6 @@ fn drive_loading_screen(
     screens: Option<Res<LoadingScreenCatalogRes>>,
     mut assets: Option<ResMut<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
-    // The cover's parts, then what Bevy's passes derive from them.
-    mut cover: ParamSet<(CoverParts, CoverDerived)>,
-    roots: Query<Entity, With<LoadingRoot>>,
     player: Option<Res<crate::player::Player>>,
     // Real time: a load's long frames count in full, whatever the paced clock does.
     time: Res<Time<Real>>,
@@ -1159,241 +931,164 @@ fn drive_loading_screen(
         }
     }
 
-    let moved = {
-        let (mut covers, mut backdrop, mut nodes, mut bar_vis) = cover.p0();
-        paint_cover(
+    if screen.active && !screen.blackout {
+        resolve_art(
             &mut screen,
             &window,
             (maps.as_deref(), screens.as_deref()),
             &mut assets,
             &mut images,
-            progress,
-            (&mut covers, &mut backdrop, &mut nodes, &mut bar_vis),
-        )
-    };
-    // The render runs after Bevy's passes: the cover takes this paint's flags and layout itself,
-    // drawn in its layer (z 9.0, `0x40aa83`) this frame.
-    if let Ok(root) = roots.single() {
-        let (mut flags, mut ui) = cover.p1();
-        crate::pass_now::inherit_subtree(&mut flags, root, None);
-        if !moved.is_empty() {
-            ui.lay_out(root, &moved, &[]);
+        );
+        // The bar: zero until the snap lands (residency is still the old place's).
+        if !screen.awaiting_snap {
+            screen.displayed = screen.displayed.max(progress.fraction());
         }
     }
 }
 
-/// The cover's parts the drive writes: the root, then the plain and ship containers; the
-/// backdrop; the art's area and the bar's fill; the bar's parts.
-type CoverParts = (
-    (
-        Query<
-            'static,
-            'static,
-            &'static mut Visibility,
-            (With<LoadingRoot>, Without<LoadingBackdrop>),
-        >,
-        Query<
-            'static,
-            'static,
-            &'static mut Visibility,
-            (With<LoadingPlain>, Without<LoadingShip>, NotCoverPart),
-        >,
-        Query<
-            'static,
-            'static,
-            &'static mut Visibility,
-            (With<LoadingShip>, Without<LoadingPlain>, NotCoverPart),
-        >,
-    ),
-    Query<
-        'static,
-        'static,
-        (&'static mut ImageNode, &'static mut Visibility),
-        With<LoadingBackdrop>,
-    >,
-    ParamSet<
-        'static,
-        'static,
-        (
-            Query<'static, 'static, (Entity, &'static mut Node), With<LoadingArea>>,
-            Query<'static, 'static, (Entity, &'static mut Node), With<LoadingBarFill>>,
-        ),
-    >,
-    Query<
-        'static,
-        'static,
-        &'static mut Visibility,
-        (
-            Or<(With<LoadingBarFill>, With<LoadingBarBorder>)>,
-            Without<LoadingRoot>,
-            Without<LoadingBackdrop>,
-        ),
-    >,
-);
-
-/// What Bevy's visibility propagation and UI layout derive from the cover's parts.
-type CoverDerived = (
-    Query<'static, 'static, crate::pass_now::ShowNode>,
-    crate::pass_now::UiNow<'static, 'static>,
-);
-
-/// The cover's paint: its flags, art and bar; returns the nodes whose style moved.
-#[allow(clippy::type_complexity)] // the drive's own queries, lent
-fn paint_cover(
+/// The backdrop art, the reference's gate: the map id is read once per screen to resolve the
+/// texture, so a raise onto a live screen repaints nothing.
+fn resolve_art(
     screen: &mut LoadingScreen,
     window: &Query<&Window, With<bevy::window::PrimaryWindow>>,
     (maps, screens): (Option<&MapCatalogRes>, Option<&LoadingScreenCatalogRes>),
     assets: &mut Option<ResMut<WorldAssets>>,
     images: &mut Assets<Image>,
-    progress: &WorldLoadProgress,
-    (covers, backdrop, nodes, bar_vis): (
-        &mut (
-            Query<&mut Visibility, (With<LoadingRoot>, Without<LoadingBackdrop>)>,
-            Query<&mut Visibility, (With<LoadingPlain>, Without<LoadingShip>, NotCoverPart)>,
-            Query<&mut Visibility, (With<LoadingShip>, Without<LoadingPlain>, NotCoverPart)>,
-        ),
-        &mut Query<(&mut ImageNode, &mut Visibility), With<LoadingBackdrop>>,
-        &mut ParamSet<
-            '_,
-            '_,
-            (
-                Query<'static, 'static, (Entity, &'static mut Node), With<LoadingArea>>,
-                Query<'static, 'static, (Entity, &'static mut Node), With<LoadingBarFill>>,
-            ),
-        >,
-        &mut Query<
-            &mut Visibility,
-            (
-                Or<(With<LoadingBarFill>, With<LoadingBarBorder>)>,
-                Without<LoadingRoot>,
-                Without<LoadingBackdrop>,
-            ),
-        >,
-    ),
-) -> Vec<Entity> {
-    let mut moved = Vec::new();
-    // --- Visibility: under blackout only the root's black shows. ---
-    if let Ok(mut vis) = covers.0.single_mut() {
-        let want = if screen.active {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != want {
-            *vis = want;
-        }
+) {
+    if screen.art.is_some() {
+        return;
     }
-    let content_vis = if screen.blackout {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
+    let (Some(map_id), Some(maps), Some(screens), Some(assets)) =
+        (screen.map, maps, screens, assets.as_mut())
+    else {
+        return;
     };
-    if let Ok((_, mut vis)) = backdrop.single_mut() {
-        if *vis != content_vis {
-            *vis = content_vis;
+    let row = maps
+        .0
+        .loading_screen_id(map_id)
+        .and_then(|id| screens.0.row(id));
+    let wide_window = window
+        .single()
+        .is_ok_and(|w| w.width() / w.height() >= WIDE_WINDOW_THRESHOLD);
+    // The wide art first when the row and the window ask for it, then the normal art.
+    let mut candidates = Vec::new();
+    if let Some((base, has_wide)) = row {
+        if has_wide && wide_window {
+            candidates.push((wide_art_path(base), true));
         }
+        candidates.push((base.to_string(), false));
     }
-    for mut vis in bar_vis.iter_mut() {
-        if *vis != content_vis {
-            *vis = content_vis;
-        }
-    }
-    // The route, when one drew, replaces the art, tip and bar (`0x40a270` → `0x409010`).
-    let ship_shown = screen.active && !screen.blackout && screen.ship.is_some();
-    let (plain_vis, ship_vis) = if ship_shown {
-        (Visibility::Hidden, Visibility::Inherited)
-    } else {
-        (Visibility::Inherited, Visibility::Hidden)
-    };
-    if let Ok(mut vis) = covers.1.single_mut() {
-        vis.set_if_neq(plain_vis);
-    }
-    if let Ok(mut vis) = covers.2.single_mut() {
-        vis.set_if_neq(ship_vis);
-    }
-    if !screen.active || screen.blackout {
-        return moved;
-    }
-
-    // --- Backdrop art, the reference's gate: the map id is read once per screen to resolve the
-    // texture, so a raise onto a live screen repaints nothing. ---
-    if !screen.art_resolved {
-        // Black, never the last screen's texture (the reference holds a null handle, no quad).
-        if let Ok((mut img, _)) = backdrop.single_mut() {
-            if img.color != Color::BLACK {
-                img.color = Color::BLACK;
-            }
-        }
-        if let (Some(map_id), Some(maps), Some(screens), Some(assets)) =
-            (screen.map, maps.as_ref(), screens.as_ref(), assets.as_mut())
-        {
-            let row = maps
-                .0
-                .loading_screen_id(map_id)
-                .and_then(|id| screens.0.row(id));
-            let wide_window = window
-                .single()
-                .is_ok_and(|w| w.width() / w.height() >= WIDE_WINDOW_THRESHOLD);
-            // The wide art first when the row and the window ask for it, then the normal art.
-            let mut candidates = Vec::new();
-            if let Some((base, has_wide)) = row {
-                if has_wide && wide_window {
-                    candidates.push((wide_art_path(base), true));
-                }
-                candidates.push((base.to_string(), false));
-            }
-            let mut selected_wide = false;
-            let handle = candidates.into_iter().find_map(|(path, is_wide)| {
-                let handle = match screen.art_cache.get(&path) {
-                    Some(h) => Some(h.clone()),
-                    None => assets.sprite_texture(&path, images).inspect(|h| {
-                        screen.art_cache.insert(path.clone(), h.clone());
-                    }),
-                }?;
-                selected_wide = is_wide;
-                Some(handle)
-            });
+    let found = candidates.into_iter().find_map(|(path, is_wide)| {
+        let handle = match screen.art_cache.get(&path) {
+            Some(h) => Some(h.clone()),
+            None => assets.sprite_texture(&path, images).inspect(|h| {
+                screen.art_cache.insert(path.clone(), h.clone());
+            }),
+        }?;
+        Some((handle, is_wide))
+    });
+    match found {
+        Some((handle, wide)) => {
             // Each load starts at 4:3 (`0x409f5c` clears the wide flag before the pick).
-            if let Ok((area, mut node)) = nodes.p0().single_mut() {
-                let aspect = if selected_wide {
-                    WIDE_BACKDROP_ASPECT
-                } else {
-                    BACKDROP_ASPECT
-                };
-                fit_area(&mut node, aspect);
-                moved.push(area);
-            }
-            match (handle, backdrop.single_mut()) {
-                (Some(handle), Ok((mut img, _))) => {
-                    img.image = handle;
-                    img.color = Color::WHITE; // untint to reveal the art
-                    screen.art_resolved = true;
-                    info!(
-                        "loading screen: backdrop for map {map_id} resolved (wide={selected_wide})"
-                    );
-                }
-                // No retry: the reference writes `-1` into the map id and the draw returns on it.
-                _ => {
-                    warn!("loading screen: no backdrop for map {map_id} — plain black this load");
-                    screen.map = None;
-                }
-            }
+            screen.wide = wide;
+            screen.art = Some(handle);
+            info!("loading screen: backdrop for map {map_id} resolved (wide={wide})");
+        }
+        // No retry: the reference writes `-1` into the map id and the draw returns on it.
+        None => {
+            screen.wide = false;
+            warn!("loading screen: no backdrop for map {map_id} — plain black this load");
+            screen.map = None;
         }
     }
+}
 
-    // --- Progress bar: zero until the snap lands (residency is still the old place's). ---
-    if !screen.awaiting_snap {
-        screen.displayed = screen.displayed.max(progress.fraction());
-    }
-    let frac = screen.displayed;
-    if let Ok((fill, mut node)) = nodes.p1().single_mut() {
-        let width = Val::Percent(frac * FILL_MAX_WIDTH * 100.0);
-        if node.width != width {
-            node.width = width;
-            moved.push(fill);
+/// The loading screen's paint (`0x40a270`), in its layer (z 9.0, `0x40aa83`), the frame its state
+/// is set: the screen cleared black, then in the art's area the route over the world map
+/// (`0x409010`), or else the art, the tip and the bar's fill and border.
+#[allow(clippy::too_many_arguments)] // one paint's full input set
+pub(crate) fn paint_loading_screen(
+    screen: Res<LoadingScreen>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    bar: Option<Res<LoadingBar>>,
+    ship: Option<Res<ShipRouteData>>,
+    mut tips: ResMut<crate::game_tip::GameTips>,
+    atlas: Option<Res<crate::ui_text::UiFontAtlas>>,
+    mut quads: ResMut<UiQuads>,
+) {
+    let (true, Some(window)) = (screen.active, crate::screen_layer::window_size(&windows)) else {
+        return;
+    };
+    let start = quads.overlays.len();
+    let out = &mut quads.overlays;
+    // The clear to black (`0x40a35c`), under the whole layer.
+    out.push(UiQuad {
+        rect: Rect::from_corners(Vec2::ZERO, window),
+        color: [0.0, 0.0, 0.0, 1.0],
+        ..default()
+    });
+    if !screen.blackout {
+        let aspect = if screen.wide {
+            WIDE_BACKDROP_ASPECT
+        } else {
+            BACKDROP_ASPECT
+        };
+        let area = fit_area(window, aspect);
+        match (screen.ship.as_ref(), ship.as_deref()) {
+            // The route, when one drew, replaces the art, tip and bar (`0x40a270` → `0x409010`).
+            (Some(route), Some(data)) => {
+                sheet_tile_quads(area, &data.tiles, out);
+                route_quads(area, route, screen.displayed, &data.elements, out);
+            }
+            _ => {
+                // The art (`0x4085a0`), or black: a null handle draws no quad. The tip draws only
+                // with the resolved art (`0x4085a3`-`0x4085b2`), laid out in window space and
+                // clipped to the art area (`0x40867f`); the bar draws either way.
+                if let Some(art) = &screen.art {
+                    out.push(UiQuad {
+                        rect: area,
+                        texture: Some(art.clone()),
+                        ..default()
+                    });
+                    if let Some(atlas) = atlas.as_deref() {
+                        out.extend_from_slice(tips.quads(atlas, window, area));
+                    }
+                }
+                if let Some(bar) = bar.as_deref() {
+                    bar_quads(area, screen.displayed, bar, out);
+                }
+            }
         }
     }
-    moved
+    // The layer, in paint order.
+    for (z, q) in out[start..].iter_mut().enumerate() {
+        q.layer = ScreenLayer::LoadingScreen;
+        q.z_key = z as u64;
+    }
+}
+
+/// The bar (`0x4090c0`): the fill, a horizontally uniform gradient whose width is the progress,
+/// then the border over it.
+fn bar_quads(area: Rect, progress: f32, bar: &LoadingBar, out: &mut Vec<UiQuad>) {
+    let fill_width = progress.clamp(0.0, 1.0) * FILL_MAX_WIDTH;
+    if fill_width > 0.0 {
+        out.push(UiQuad {
+            rect: area_rect(area, FILL_LEFT, FILL_BOTTOM, fill_width, FILL_HEIGHT),
+            texture: Some(bar.fill.clone()),
+            ..default()
+        });
+    }
+    out.push(UiQuad {
+        rect: area_rect(
+            area,
+            BORDER_LEFT,
+            BORDER_BOTTOM,
+            BORDER_WIDTH,
+            BORDER_HEIGHT,
+        ),
+        texture: Some(bar.border.clone()),
+        ..default()
+    });
 }
 
 #[cfg(test)]
@@ -1412,13 +1107,35 @@ mod tests {
 
     #[test]
     fn the_area_keeps_its_aspect_inside_the_window() {
-        let mut node = Node::default();
-        fit_area(&mut node, WIDE_BACKDROP_ASPECT);
-        assert_eq!(node.width, Val::Vh(160.0));
-        assert_eq!(node.height, Val::Vh(100.0));
-        // A window narrower than the art caps the width at the window and the height to match.
-        assert_eq!(node.max_width, Val::Vw(100.0));
-        assert_eq!(node.max_height, Val::Vw(62.5));
+        // Wider than the art: pillarboxed, the full height.
+        let a = fit_area(Vec2::new(1920.0, 1080.0), BACKDROP_ASPECT);
+        assert_eq!(a, Rect::new(240.0, 0.0, 1680.0, 1080.0));
+        // Narrower than the art: letterboxed, the full width.
+        let a = fit_area(Vec2::new(1280.0, 1024.0), WIDE_BACKDROP_ASPECT);
+        assert_eq!(a, Rect::new(0.0, 112.0, 1280.0, 912.0));
+    }
+
+    /// The bar's descriptor fractions on the area, `cy` up from its bottom.
+    #[test]
+    fn the_bar_sits_at_its_descriptor_fractions() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        let border = area_rect(
+            area,
+            BORDER_LEFT,
+            BORDER_BOTTOM,
+            BORDER_WIDTH,
+            BORDER_HEIGHT,
+        );
+        assert!((border.min.x - 200.0).abs() < 1e-3 && (border.max.x - 800.0).abs() < 1e-3);
+        assert!((border.max.y - 950.0).abs() < 1e-3 && (border.min.y - 900.0).abs() < 1e-3);
+        let fill = area_rect(
+            area,
+            FILL_LEFT,
+            FILL_BOTTOM,
+            0.5 * FILL_MAX_WIDTH,
+            FILL_HEIGHT,
+        );
+        assert!((fill.min.x - 237.5).abs() < 1e-3 && (fill.width() - 262.5).abs() < 1e-3);
     }
 
     #[test]
@@ -1584,12 +1301,10 @@ mod tests {
         screen.raise_for_transfer(1, 0.0);
         assert_eq!(screen.ship, Some(route()), "riding nothing keeps it too");
 
-        let revision = screen.ship_revision;
         screen.ship_pick = Some(ShipPick::Failed);
         screen.raise_for_transfer(0, 0.0);
         assert_eq!(screen.ship, None, "a failed route clears the one up");
         assert_eq!(screen.map, Some(0));
-        assert_ne!(screen.ship_revision, revision, "and its dots are rebuilt");
 
         screen.ship_pick = Some(ShipPick::Route(route()));
         screen.raise_for_transfer(0, 0.0);
@@ -1617,17 +1332,87 @@ mod tests {
     fn a_raise_onto_a_live_screen_repoints_the_map_but_never_the_picture() {
         let mut screen = LoadingScreen::default();
         screen.raise("world entry", true, Some(33), 0.0);
-        screen.art_resolved = true; // the first plain-draw frame resolved Shadowfang Keep's art
+        screen.art = Some(Handle::default()); // the first paint resolved Shadowfang Keep's art
 
         screen.raise("transfer pending", true, Some(389), 0.0);
         assert_eq!(screen.map, Some(389), "the map id is re-pointed, unguarded");
         assert!(
-            screen.art_resolved,
+            screen.art.is_some(),
             "…and the picture is not: the texture is still the one this screen resolved"
         );
 
         // The dismiss is the only thing that lets the next screen resolve its own.
         screen.dismiss();
-        assert!(!screen.art_resolved);
+        assert!(screen.art.is_none());
+    }
+
+    /// The tip draws only with the resolved backdrop (`0x4085a3`-`0x4085b2`); with no backdrop the
+    /// bar still draws.
+    #[test]
+    fn the_tip_draws_only_with_the_resolved_backdrop() {
+        use bevy::ecs::system::RunSystemOnce;
+        benilla_formats::wow_data_or_skip!();
+        let Some(atlas) = crate::ui_text::UiFontAtlas::for_test(1.0) else {
+            return;
+        };
+        let sheet = atlas.image();
+        let mut tips = crate::game_tip::GameTips::default();
+        tips.set_shown_for_test(Some("|cffffd100Tip:|r Talk to the innkeeper.\r\n"));
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<UiQuads>();
+        app.insert_resource(tips);
+        app.insert_resource(atlas);
+        app.insert_resource(LoadingBar {
+            border: Handle::default(),
+            fill: Handle::default(),
+        });
+        app.world_mut().spawn((
+            Window {
+                resolution: UVec2::new(1024, 768).into(),
+                ..default()
+            },
+            bevy::window::PrimaryWindow,
+        ));
+        let run = |app: &mut App, art: Option<Handle<Image>>| -> Vec<UiQuad> {
+            let mut screen = LoadingScreen::test_covering();
+            screen.art = art;
+            screen.displayed = 0.5;
+            app.world_mut().resource_mut::<UiQuads>().overlays.clear();
+            app.insert_resource(screen);
+            app.world_mut()
+                .run_system_once(paint_loading_screen)
+                .expect("the paint runs");
+            app.world().resource::<UiQuads>().overlays.clone()
+        };
+
+        let without = run(&mut app, None);
+        assert_eq!(
+            without.len(),
+            3,
+            "black cover, the bar's fill and its border"
+        );
+        assert!(
+            without.iter().all(|q| q.texture.as_ref() != Some(&sheet)),
+            "no tip without the backdrop"
+        );
+        assert!(
+            without.iter().any(|q| q.texture.is_some()),
+            "the bar's border still draws"
+        );
+
+        let with = run(&mut app, Some(Handle::default()));
+        assert!(
+            with.iter()
+                .filter(|q| q.texture.as_ref() == Some(&sheet))
+                .count()
+                > 2,
+            "the tip draws over the resolved backdrop"
+        );
+        let area = Rect::new(0.0, 0.0, 1024.0, 768.0);
+        assert!(with
+            .iter()
+            .filter(|q| q.texture.as_ref() == Some(&sheet))
+            .all(|q| q.layer == ScreenLayer::LoadingScreen && q.clip == Some(area)));
     }
 }

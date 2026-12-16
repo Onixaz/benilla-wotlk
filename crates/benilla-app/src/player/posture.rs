@@ -284,14 +284,18 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
             crate::auto_combat::teardown_ours(world);
         }
     }
-    // The barber close skips a chair's height itself (`0x6e2ba3`).
+    // The barber close skips a chair's height itself (`0x6e2ba3`), and restores the view to our
+    // facing (`0x52ea2f`).
+    let facing = world.get_resource::<Player>().map_or(0.0, Player::facing);
     let closed = crate::script_calls::in_call_step(world, |world| {
         world
             .run_system_cached_with(
-                |In(s): In<u8>, mut barber: crate::ui_barber::BarberStand| {
-                    barber.stand_state_set(s)
+                |In((s, facing)): In<(u8, f32)>,
+                 mut barber: crate::ui_barber::BarberStand,
+                 mut view: crate::ui_barber::BarberViewRestore| {
+                    barber.stand_state_set(s, &mut view, facing)
                 },
-                s,
+                (s, facing),
             )
             .unwrap_or(false)
     });

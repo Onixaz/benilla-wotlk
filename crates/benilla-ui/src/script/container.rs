@@ -382,24 +382,28 @@ impl super::UiScript {
 
 /// One write of the cursor's mode cell, as the host takes it inside the verb's call: the mode set
 /// (`0x616800`), or with no mode the reset to the base mode (`0x616920`), which `repair` and
-/// `wrap` name on the VM's side (the repair cursor held, a gift wrap armed).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// `wrap` name on the VM's side (the repair cursor held, a gift wrap armed). `payload_icon` is
+/// the held payload's icon at the write, which `0x6162c0` composes over the `Item` cursor.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CursorWrite {
     pub mode: Option<UiCursorMode>,
     pub repair: bool,
     pub wrap: bool,
+    pub payload_icon: Option<String>,
 }
 
-/// Write the cursor's mode cell inside the call through the lent view (`0x616800`, `0x616920`);
-/// with no view lent nothing takes the write, and a fixture records the last one.
+/// Write the cursor's mode cell inside the call through the lent view (`0x616800`, `0x616920`,
+/// then the device cursor `0x6162c0`); with no view lent nothing takes the write, and a fixture
+/// records the last one.
 pub(crate) fn write_cursor(model: &mut super::Model, mode: Option<UiCursorMode>) {
     model.ui_cursor = mode;
     let write = CursorWrite {
         mode,
         repair: super::merchant::repair_mode(model),
         wrap: model.pending_wrap.is_some(),
+        payload_icon: model.cursor.as_ref().and_then(CursorPayload::icon),
     };
-    if super::live::write_live(|l| l.cursor_write(write)).is_none() {
+    if super::live::write_live(|l| l.cursor_write(write.clone())).is_none() {
         #[cfg(any(test, feature = "fixtures"))]
         model
             .unlent_calls

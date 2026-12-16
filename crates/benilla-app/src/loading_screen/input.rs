@@ -29,8 +29,8 @@ use bevy::window::{CursorLeft, CursorMoved, PrimaryWindow};
 
 use super::LoadingScreen;
 
-/// The set [`swallow_input_under_the_cover`] runs in, between `InputSystems` and
-/// `UiSystems::Focus`; the capture probes that write input in `PreUpdate` order after it.
+/// The set [`swallow_input_under_the_cover`] runs in, after `InputSystems`; the capture probes
+/// that write input in `PreUpdate` order after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CoverInput;
 
@@ -50,6 +50,18 @@ pub(crate) struct CoveredPointer {
     /// Whether winit reported `CursorLeft` since the stash; the window's `None` cannot tell that
     /// from our blank, and restoring over it would warp the pointer back into the window.
     left: bool,
+}
+
+impl CoveredPointer {
+    /// The pointer's logical position while the cover has blanked the window's: the stash, unless
+    /// the pointer left the window.
+    pub(crate) fn position(&self, window: &Window) -> Option<Vec2> {
+        if !self.blanked || self.left {
+            return None;
+        }
+        let stashed = self.stashed?;
+        Some((stashed / f64::from(window.scale_factor())).as_vec2())
+    }
 }
 
 /// One frame's swallow of one button plane: a press arriving under the cover is erased, and a
@@ -180,10 +192,7 @@ pub(super) fn build(app: &mut App) {
         PreUpdate,
         swallow_input_under_the_cover
             .in_set(CoverInput)
-            // Before `UiSystems::Focus`, Bevy's own `PreUpdate` reader, which hit-tests the cursor
-            // into `Interaction`.
-            .after(bevy::input::InputSystems)
-            .before(bevy::ui::UiSystems::Focus),
+            .after(bevy::input::InputSystems),
     );
 }
 

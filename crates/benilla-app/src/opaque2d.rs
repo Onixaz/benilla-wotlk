@@ -1,5 +1,5 @@
 //! Bevy's 2D opaque pass, skipped when both its phases are empty, which on our cameras they always
-//! are (UI quads are transparent, Bevy UI and egui draw in their own nodes). The first pass to
+//! are (UI quads are transparent, egui draws in its own node). The first pass to
 //! touch the view target clears it, so the transparent pass after it takes the clear.
 //! Registered under Bevy's own label: `add_node` is a map insert, so it replaces the node and the
 //! edges keyed by label carry over.

@@ -1,5 +1,6 @@
-//! The player-UI quad pass: a sorted-quad renderer for the WoW UI, not `bevy_ui`. Producers
-//! flatten a frame's `(stratum, level, layer, sublayer, decl)` order into [`UiQuad::z_key`].
+//! The screen's quad pass: every screen layer ([`crate::screen_layer`]) draws through it, the UI's
+//! first. UI producers flatten a frame's `(stratum, level, layer, sublayer, decl)` order into
+//! [`UiQuad::z_key`]; a layer over the UI's sorts above every UI key ([`UiQuad::layer`]).
 //!
 //! [`PlayerUiCamera`] (order 1) sits over the offscreen world camera (0) and under the egui dev
 //! overlay (2). Its main pass draws the world first ([`crate::world_backdrop`]), then the quads,
@@ -10,7 +11,7 @@
 //! to linear once at the end; composited in linear, an `ADD` quad lands at about a quarter of the
 //! reference's lift.
 //!
-//! Quads are stable-sorted by `z_key`, CPU-clipped and split into contiguous runs of one texture
+//! Quads are stable-sorted by `(layer, z_key)`, CPU-clipped and split into contiguous runs of one texture
 //! and material state, one `Mesh2d` draw each. A run never spans a quad of another state, so the
 //! total order holds and interleaved textures pay one draw per switch.
 
@@ -31,6 +32,7 @@ use bevy::shader::ShaderRef;
 use bevy::sprite_render::{Material2d, Material2dKey, Material2dPlugin};
 use bevy::window::PrimaryWindow;
 
+use crate::screen_layer::ScreenLayer;
 use crate::ui_pass_render::{UiDrawFrame, UiDrawGeom, UiRunDraw, UiRunGpu, UiVertex};
 
 /// One `(u, v)` per screen corner, in [`Run::push_quad`]'s winding (top-left, top-right,
@@ -72,7 +74,9 @@ impl UvRect {
 pub(crate) struct UiQuad {
     /// Screen pixels, y-down, anchor-resolved.
     pub rect: Rect,
-    /// Paint order, stable-sorted ascending: higher draws on top.
+    /// The screen layer it paints in ([`ScreenLayer`]), sorted ahead of [`Self::z_key`].
+    pub layer: ScreenLayer,
+    /// Paint order within its layer, stable-sorted ascending: higher draws on top.
     pub z_key: u64,
     /// `None` samples the shared 1×1 white.
     pub texture: Option<Handle<Image>>,
@@ -130,6 +134,7 @@ impl Default for UiQuad {
     fn default() -> Self {
         Self {
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            layer: ScreenLayer::Ui,
             z_key: 0,
             texture: None,
             uv: UvRect::FULL,
@@ -172,6 +177,7 @@ impl UiQuad {
     pub(crate) fn eq_but_colour(&self, o: &Self) -> bool {
         let UiQuad {
             rect,
+            layer,
             z_key,
             texture,
             uv,
@@ -189,6 +195,7 @@ impl UiQuad {
             corners,
         } = self;
         *rect == o.rect
+            && *layer == o.layer
             && *z_key == o.z_key
             && *texture == o.texture
             && *uv == o.uv
@@ -433,14 +440,16 @@ impl Plugin for PlayerUiPlugin {
             .add_systems(Startup, (spawn_ui_camera, init_white_texture))
             .add_systems(
                 PostUpdate,
-                // The UI render's quads (`0x495410`).
                 (
                     clear_ui_overlays
                         .in_set(OverlayClear)
                         .in_set(crate::game_loop::RenderStep::UiBatches),
+                    // Every layer's quads packed once its paint has run (`0x4a8720`): the UI's
+                    // (`0x495410`), then those over it.
                     rebuild_ui_mesh
                         .after(UiQuadAppend)
-                        .in_set(crate::game_loop::RenderStep::UiRender),
+                        .after(crate::screen_layer::LayerPaints)
+                        .in_set(crate::game_loop::RenderStep::Layers),
                 ),
             )
             .add_systems(Last, count_material_events);
@@ -460,9 +469,6 @@ fn spawn_ui_camera(mut commands: Commands) {
         crate::ui_gamma::UiGammaLane::default(),
         // The world as this pass's first draw; `source` is `None` until a world camera draws.
         benilla_world::ffx_glow::FfxBackdrop::default(),
-        // Bevy UI (the glue and loading screens) renders here, in the gamma lane; unmarked, it
-        // would take the highest-order camera, the egui overlay.
-        bevy::ui::IsDefaultUiCamera,
         ui_render_layers(),
         Camera {
             order: UI_CAMERA_ORDER,
@@ -651,6 +657,22 @@ fn count_material_events(
     if added + modified + unused > 0 {
         info!("[ui-mat] added={added} modified={modified} unused={unused}");
     }
+}
+
+/// The quad pass's production sort over both lanes: every quad by layer, then `z_key`, stable so
+/// equal keys keep producer order, the base lane before the append lane.
+pub(crate) fn sort_quads<'a>(
+    base: &'a [UiQuad],
+    overlays: &'a [UiQuad],
+) -> Vec<(Option<usize>, &'a UiQuad)> {
+    let mut sorted: Vec<(Option<usize>, &UiQuad)> = base
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (Some(i), q))
+        .chain(overlays.iter().map(|q| (None, q)))
+        .collect();
+    sorted.sort_by_key(|(_, q)| crate::screen_layer::paint_key(q.layer, q.z_key));
+    sorted
 }
 
 /// The rebuild's state across frames, so incremental overlay moves and base-lane colour patches
@@ -893,14 +915,7 @@ fn rebuild_ui_mesh(
     let to_world = move |p: Vec2| Vec2::new(p.x - half_w, half_h - p.y);
 
     // Stable, so equal keys keep producer order, the base lane before the append lane.
-    let mut sorted: Vec<(Option<usize>, &UiQuad)> = q
-        .quads
-        .iter()
-        .enumerate()
-        .map(|(i, q)| (Some(i), q))
-        .chain(q.overlays.iter().map(|q| (None, q)))
-        .collect();
-    sorted.sort_by_key(|(_, q)| q.z_key);
+    let sorted = sort_quads(&q.quads, &q.overlays);
     // An overlay's index in its lane, by address: the lane's entries are distinct elements.
     let overlay_at = |p: &UiQuad| {
         let at = std::ptr::from_ref(p);

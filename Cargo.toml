@@ -29,8 +29,6 @@ bevy = { version = "0.18.1", default-features = false, features = [
     "default_platform",
     "2d_bevy_render",
     "3d_bevy_render",
-    "ui_api",
-    "ui_bevy_render",
     "scene",
     # Names systems and parameters in ECS diagnostics (else "Enable the debug feature to see the
     # name"), which `benilla-worldview` reports; in every build, so dev and player share Bevy.

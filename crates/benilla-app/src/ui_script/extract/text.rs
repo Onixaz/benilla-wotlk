@@ -142,6 +142,7 @@ pub(super) fn emit(
                     x0 + sx1 * host.scale,
                     ry + cell_h,
                 ),
+                layer: crate::screen_layer::ScreenLayer::Ui,
                 z_key: host.z,
                 texture: None,
                 uv: UvRect::FULL,
@@ -357,6 +358,7 @@ pub(super) fn emit(
             let cx = x0 + ui.caret_x * host.scale;
             out.push(UiQuad {
                 rect: Rect::new(cx, top, cx + 1.0, top + cell_h),
+                layer: crate::screen_layer::ScreenLayer::Ui,
                 z_key: host.z,
                 texture: None,
                 uv: UvRect::FULL,

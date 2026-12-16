@@ -12,49 +12,48 @@
 //! `SMSG_TRANSFER_PENDING` arm sets it. The tip is picked at the entry raise and cleared only at
 //! the dismiss, so a later raise such as the `SMSG_LOGIN_VERIFY_WORLD` snap keeps it.
 //!
-//! Layout, laid out once per raise and drawn between the background and the progress bar, in the
-//! screen's `[0,1]` ortho: scale and wrap width `s = 515 / (a·1024)`, where `a` is aspect × 0.75;
-//! position `(0.5 − s·0.5, 0.1 + yoff)`, left-justified; `0xd7c8c8c8` ARGB with an opaque black
-//! shadow at `(+0.001, −0.001)`. In a height-fit 4:3 box the `a` cancels, so the box gives the
-//! reference's numbers at every aspect:
+//! Layout (`0x40ab70`, `0x40ab8a`-`0x40ac2a`), laid out once per raise in window space and drawn
+//! between the background and the progress bar: `a = aspect · 0.75` (`0x47bf9c`-`0x47bfa4`), wrap
+//! width `515 / (a·1024)` of the window width (`515·H/768` px), left `W/2 - wrap/2`, bottom
+//! `H·(0.1 + (1-a)/2)` for `a < 1` and `0.1·H` otherwise, font height `0.018·H`, line gap `0.005·H`;
+//! `0xd7c8c8c8` ARGB with a black shadow at `(+0.001, -0.001)` of the window whose alpha is the
+//! font colour's (`0x6c744b`-`0x6c7457`). The string batch's projection (`0x6c0ba0`) maps glyphs to
+//! absolute window pixels, and the art viewport only clips them, so the loading screen's art area
+//! clips the tip and never frames its layout. It is laid out through [`crate::ui_text`], the
+//! client's font and pen law, so its size is known in the call that sets it.
 //!
-//! ```text
-//! ref wrap  = s·W          = 515·W / (a·1024)          = 515·H / (1024·0.75) = 0.6706·H
-//! our wrap  = s₁·(4H/3)    = (515/1024)·(4H/3)                               = 0.6706·H
-//! ref left  = (0.5 − s/2)·W                                   = 0.5·W − 0.3353·H
-//! our left  = (W − 4H/3)/2 + (0.5 − s₁/2)·(4H/3)              = 0.5·W − 0.3353·H
-//! ```
-//!
-//! `yoff` is `(1 − a)·0.5` only for `a < 1`, zero on any window at least 4:3 wide. Narrower than
-//! 4:3 the loading screen's box overflows where the reference letterboxes top and bottom, so the
-//! whole screen differs there, the tip with it.
-//!
-//! The `|cffffd100Tip:|r ` prefix and trailing `\r\n` are in the DBC data and the escapes are
-//! interpreted (flags bit `0x800` clear), so the line goes through [`benilla_ui::markup`].
+//! The `|cffffd100Tip:|r ` prefix and trailing `\r\n` are in the DBC data: the trailing breaks are
+//! cut (`0x40ac70`) and the escapes are interpreted (flags bit `0x800` clear).
 
-use benilla_ui::markup::{self, TokenKind};
-use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
 
 use benilla_formats::GameTipsCatalog;
+use benilla_ui::script::{JustifyH, JustifyV, Outline, TextWrap};
 
-/// `s` at `a = 1`, the 4:3 box this draws into: the text's scale and also its wrap width (the
-/// reference passes `s` for both). Not a FrameXML length: the reference divides `G44` back out, so
-/// the FrameXML-unit helper would be off by 1.25 at 4:3.
-const TIP_SCALE: f32 = 515.0 / 1024.0;
+use crate::ui_pass::UiQuad;
+use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
 
-/// The baseline from the bottom of the `[0,1]` ortho. The reference builds it as
-/// `0.05·0.5 + 0.075`, the progress bar's top edge, so the block sits on the bar.
+/// The wrap width's numerator and the reference width: `a · 1024` (`0x40abc2`), then
+/// `515 /` that (`0x40abcb`), giving `515 / (a · 1024)` of the window width (`0x40abbd`-`0x40abd4`).
+const TIP_WRAP_BASE: f32 = 515.0;
+const TIP_REFERENCE_WIDTH: f32 = 1024.0;
+
+/// The bottom margin's constant, added to the aspect offset at `0x40ac24`; `0x40aca8` is only the
+/// bottom-justify argument (`push 0x2`).
 const TIP_BOTTOM: f32 = 0.1;
 
-/// The font height as a fraction of the viewport height. In the reference's `0.018 · k` the `k` is
-/// a unit conversion, not part of the size: height over diagonal (its twin is width over diagonal),
-/// the diagonal-normalized units the reference's text works in. Applying its shipped `.data` value,
-/// 0.6, would shrink the line.
+/// The font height as a fraction of the window height (`0x40ab8a`).
 const TIP_FONT_FRACTION: f32 = 0.018;
 
-/// The body colour `0xd7c8c8c8` (ARGB) and its shadow offset, in the same `[0,1]` space.
-const TIP_COLOR: Color = Color::srgba(200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 215.0 / 255.0);
+/// The line gap in the same units as the height (`0x40ac9a`).
+const TIP_SPACING_FRACTION: f32 = 0.005;
+
+/// The loading screen's font, the locale table's face for every Latin locale (`0xab63c8`).
+const TIP_FONT: &str = "Fonts\\FRIZQT__.TTF";
+
+/// The body colour `0xd7c8c8c8` (ARGB) and its shadow offset in window fractions; the shadow's
+/// alpha is the font colour's (`0x6c744b`-`0x6c7457`).
+const TIP_COLOR: [f32; 4] = [200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 215.0 / 255.0];
 const TIP_SHADOW_OFFSET: f32 = 0.001;
 
 /// The `showGameTips` switch and the `gameTip` cursor. `next` is an `i64` because the CVar can hold
@@ -74,13 +73,26 @@ impl Default for GameTipSetting {
     }
 }
 
-/// The tips table and the row the screen shows, laid out once per raise.
+/// A laid-out tip and what it was laid out for: the art area that clips it, the window it occupies,
+/// the font raster scale and the glyph cache's generation.
+struct LaidTip {
+    clip: Rect,
+    window: Vec2,
+    dpi: f32,
+    generation: u64,
+    quads: Vec<UiQuad>,
+}
+
+/// The tips table, the row the screen shows, and its glyphs as last laid out.
 #[derive(Resource, Default)]
 pub(crate) struct GameTips {
     /// `GameTips.dbc` in file order, the array.
     catalog: GameTipsCatalog,
     /// The row on screen; `None` with tips off, in-world, or with an empty table.
     shown: Option<String>,
+    /// The shown row laid out, kept until the clip, the window, the font's dpi or the glyph cache
+    /// moves.
+    laid: Option<LaidTip>,
 }
 
 impl GameTips {
@@ -101,105 +113,120 @@ impl GameTips {
         Some((tip, index as u32 + 1))
     }
 
+    #[cfg(test)]
     pub(crate) fn shown(&self) -> Option<&str> {
         self.shown.as_deref()
     }
+
+    fn show(&mut self, tip: Option<String>) {
+        self.shown = tip;
+        self.laid = None;
+    }
+
+    /// The shown tip's glyphs in `window`, clipped to `clip` (the loading screen's art area),
+    /// shadow first: laid out in this call when the tip, the clip, the window, the font's dpi or
+    /// the glyph cache moved, so a tip set this frame draws this frame. Empty with no tip.
+    pub(crate) fn quads(&mut self, atlas: &UiFontAtlas, window: Vec2, clip: Rect) -> &[UiQuad] {
+        let Some(tip) = self.shown.as_deref() else {
+            return &[];
+        };
+        let generation = atlas.generation;
+        let dpi = atlas.dpi();
+        let stale = self.laid.as_ref().is_none_or(|laid| {
+            (laid.clip, laid.window, laid.dpi, laid.generation) != (clip, window, dpi, generation)
+        });
+        if stale {
+            self.laid = Some(LaidTip {
+                clip,
+                window,
+                dpi,
+                generation,
+                quads: lay_out(atlas, tip, window, clip),
+            });
+        }
+        self.laid.as_ref().map_or(&[], |l| l.quads.as_slice())
+    }
+
+    /// Show `tip` directly, for tests of the layout.
+    #[cfg(test)]
+    pub(crate) fn set_shown_for_test(&mut self, tip: Option<&str>) {
+        self.shown = tip.map(str::to_string);
+        self.laid = None;
+    }
 }
 
-/// The tip as coloured runs: `|cAARRGGBB…|r` honoured against `base`, which `|r` restores (restores
-/// `FontString+0x2c`), and the trailing `\r\n` dropped.
-pub(crate) fn spans(tip: &str, base: Color) -> Vec<(String, Color)> {
-    let mut out: Vec<(String, Color)> = Vec::new();
-    let mut colour = base;
-    let mut at = 0;
-    let mut run = String::new();
-    let flush = |run: &mut String, colour: Color, out: &mut Vec<(String, Color)>| {
-        if !run.is_empty() {
-            out.push((std::mem::take(run), colour));
-        }
+/// The tip's text as drawn: the data's trailing line breaks cut, as the reference cuts every
+/// trailing `\r` and `\n` before the layout (`0x40ac70`).
+fn body(tip: &str) -> &str {
+    tip.trim_end_matches(['\r', '\n'])
+}
+
+/// The tip's rect in window space: `wrap = 515 / (a·1024)` of the window width, centred; its
+/// bottom `0.1` of the height up, or `0.1 + (1 - a)/2` with `a = aspect·0.75 < 1`; its top the
+/// window's, which a bottom-justified block never reaches.
+pub(crate) fn tip_rect(window: Vec2) -> Rect {
+    let (w, h) = (window.x, window.y);
+    if w <= 0.0 || h <= 0.0 {
+        return Rect::new(0.0, 0.0, 0.0, 0.0);
+    }
+    let a = (w / h) * 0.75;
+    let wrap = TIP_WRAP_BASE / (a * TIP_REFERENCE_WIDTH) * w;
+    let left = w * 0.5 - wrap * 0.5;
+    let bottom = if a < 1.0 {
+        TIP_BOTTOM + (1.0 - a) * 0.5
+    } else {
+        TIP_BOTTOM
     };
-    while let Some(token) = markup::token_at(tip, at) {
-        at += token.byte_len;
-        match token.kind {
-            TokenKind::Color(rgba) => {
-                flush(&mut run, colour, &mut out);
-                colour = Color::srgb_u8(rgba.r(), rgba.g(), rgba.b());
-            }
-            TokenKind::ColorReset => {
-                flush(&mut run, colour, &mut out);
-                colour = base;
-            }
-            TokenKind::LineBreak => run.push('\n'),
-            TokenKind::EscapedPipe => run.push('|'),
-            TokenKind::Char(c) => run.push(c),
-            // No shipped tip has a hyperlink; one would draw its text and lose only the click.
-            TokenKind::LinkOpen { .. } | TokenKind::LinkClose => {}
-            // No shipped tip embeds a texture.
-            TokenKind::Texture { .. } | TokenKind::TextureClose => {}
-        }
+    Rect::new(left, 0.0, left + wrap, h - bottom * h)
+}
+
+/// The font height: `0.018` of the window height (`0x40ab8a`).
+pub(crate) fn tip_font_px(window: Vec2) -> f32 {
+    window.y * TIP_FONT_FRACTION
+}
+
+/// The tip laid out in window space and clipped to `clip` (the art screen's viewport) with the
+/// client's font, the shadow's glyphs first so the stable sort keeps them under the body's
+/// (`0x40ad0c`).
+fn lay_out(atlas: &UiFontAtlas, tip: &str, window: Vec2, clip: Rect) -> Vec<UiQuad> {
+    let h = window.y;
+    let font = FontSpec {
+        path: Some(TIP_FONT),
+        height: Some(tip_font_px(window)),
+        outline: Outline::None,
+        alpha_gradient: None,
+        spacing: h * TIP_SPACING_FRACTION,
+        wrap: TextWrap::default(),
+    };
+    let justify = Justify {
+        h: JustifyH::Left,
+        v: JustifyV::Bottom,
+    };
+    let mut glyphs = layout_text_quads(
+        &mut atlas.lock(),
+        body(tip),
+        tip_rect(window),
+        TIP_COLOR,
+        justify,
+        0,
+        font,
+        TextSeat::Exact,
+    );
+    for q in &mut glyphs {
+        q.clip = Some(clip);
     }
-    flush(&mut run, colour, &mut out);
-    // The data's trailing `\r\n` (two on one tip) would draw as blank lines and lift the block.
-    if let Some((last, _)) = out.last_mut() {
-        while last.ends_with('\n') {
-            last.pop();
-        }
-    }
-    out.retain(|(t, _)| !t.is_empty());
-    out
-}
-
-/// `(left, bottom, width)` as percentages of the 4:3 content box, so a mid-load resize cannot
-/// strand a node laid out once per raise.
-pub(crate) const fn geometry() -> (f32, f32, f32) {
-    (
-        (0.5 - TIP_SCALE * 0.5) * 100.0,
-        TIP_BOTTOM * 100.0,
-        TIP_SCALE * 100.0,
-    )
-}
-
-/// The font height and shadow offset in pixels, for a `width × height` content box.
-pub(crate) fn layout(width: f32, height: f32) -> TipLayout {
-    TipLayout {
-        font_size: height * TIP_FONT_FRACTION,
-        shadow: Vec2::new(width * TIP_SHADOW_OFFSET, height * TIP_SHADOW_OFFSET),
-    }
-}
-
-/// [`layout`]'s result, in logical pixels inside the 4:3 content box.
-pub(crate) struct TipLayout {
-    pub(crate) font_size: f32,
-    /// The reference's `(+x, −y)`; Bevy's y grows down, so the sign already matches.
-    pub(crate) shadow: Vec2,
-}
-
-/// The body colour the tip's `|r` restores.
-pub(crate) const fn base_color() -> Color {
-    TIP_COLOR
-}
-
-/// The tip node's components: the loading screen spawns them and [`drive_game_tip`] queries them,
-/// so one definition keeps the two in step.
-pub(crate) fn tip_bundle() -> impl Bundle {
-    (
-        Text::new(String::new()),
-        TextLayout {
-            linebreak: LineBreak::WordBoundary,
-            justify: Justify::Left,
+    // The reference's `(+x, −y)` in its y-up ortho is `(+x, +y)` on a y-down screen.
+    let offset = window * TIP_SHADOW_OFFSET;
+    let shadow = glyphs.iter().map(|q| UiQuad {
+        rect: Rect {
+            min: q.rect.min + offset,
+            max: q.rect.max + offset,
         },
-        TextFont::default(),
-        TextColor(TIP_COLOR),
-        TextShadow::default(),
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(0.0),
-            bottom: Val::Percent(0.0),
-            width: Val::Percent(0.0),
-            ..default()
-        },
-        Visibility::Hidden,
-    )
+        color: [0.0, 0.0, 0.0, TIP_COLOR[3]],
+        clip: Some(clip),
+        ..q.clone()
+    });
+    shadow.chain(glyphs.iter().cloned()).collect()
 }
 
 pub(crate) struct GameTipPlugin;
@@ -225,51 +252,25 @@ impl Plugin for GameTipPlugin {
                 Startup,
                 load_game_tips.after(benilla_assets::AssetSet::Open),
             )
-            // After the loading screen's drive, which sets the edge this reads: the loading
-            // screen's layer (z 9.0, `0x40aa83`), under the fading screen's.
+            // After the loading screen's drive, which sets the edge this reads, and before its
+            // paint: the loading screen's layer (z 9.0, `0x40aa83`).
             .add_systems(
                 PostUpdate,
                 drive_game_tip
-                    .in_set(crate::game_loop::RenderStep::Layers)
-                    .after(crate::loading_screen::LoadingCoverLayer)
-                    .before(crate::screen_fade::FadeCoverLayer),
+                    .in_set(crate::loading_screen::LoadingCoverLayer)
+                    .after(crate::loading_screen::drive_loading_screen)
+                    .before(crate::loading_screen::paint_loading_screen),
             );
     }
 }
 
-/// Hides the tip node, drops its spans and re-inserts an empty `Text`. The re-insert matters:
-/// despawning a `Text` root's last `TextSpan` removes `Children` rather than changing it, bevy
-/// 0.18's `detect_text_needs_rerender` misses a removal, and the next resize re-lays-out a stale
-/// buffer and panics in `bevy_text`. [`crate::text_reshape`] guards the same hole app-wide.
-fn empty_tip(e: &mut EntityCommands, vis: &mut Visibility) {
-    *vis = Visibility::Hidden;
-    e.despawn_related::<Children>();
-    e.insert(Text::new(String::new()));
-}
-
-/// Takes the raise's tip edge, then paints what the screen shows: the reference picks the row in
-/// the world entry, lays it out once per raise and draws it every frame.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
+/// Takes the raise's tip edge: the reference picks the row in the world entry and lays it out once
+/// per raise; the loading screen's paint draws it every frame ([`GameTips::quads`]).
 fn drive_game_tip(
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
     mut tips: ResMut<GameTips>,
     mut setting: ResMut<GameTipSetting>,
     roster: Option<Res<crate::char_select::Roster>>,
-    mut node: Query<
-        (
-            Entity,
-            &mut Node,
-            &mut TextFont,
-            &mut TextShadow,
-            &mut Visibility,
-            (&mut InheritedVisibility, Option<&ChildOf>),
-        ),
-        With<crate::loading_screen::LoadingTip>,
-    >,
-    parents: Query<&InheritedVisibility, Without<crate::loading_screen::LoadingTip>>,
-    windows: Query<&Window>,
-    assets: Res<AssetServer>,
-    mut commands: Commands,
     // The cursor persists through the registry, which composes the file and feeds the VM's mirror.
     mut cvars: ResMut<crate::cvars::Cvars>,
 ) {
@@ -291,62 +292,9 @@ fn drive_game_tip(
         }
     };
     if let Some(next) = next {
-        // Only a shown tip moves the cursor, at the pick, even if the paint below fails.
+        // Only a shown tip moves the cursor, at the pick.
         setting.next = i64::from(next);
         cvars.set("gameTip", &next.to_string());
-    }
-
-    // Laid out once per raise, not per frame, as the reference does.
-    let Ok((entity, mut n, mut font, mut shadow, mut vis, (mut flag, child_of))) =
-        node.single_mut()
-    else {
-        // `setup_loading_screen` spawns this node, so a miss is a structural bug: the bundle no
-        // longer matches this query.
-        warn!("loading screen: the tip node is missing — no tip can draw");
-        return;
-    };
-    let Some(tip) = tips.shown() else {
-        empty_tip(&mut commands.entity(entity), &mut vis);
-        flag.set_if_neq(InheritedVisibility::HIDDEN);
-        return;
-    };
-    // The 4:3 content box is `100vh` tall, so the window height is the box height.
-    let height = windows.iter().next().map_or(768.0, |w| w.height());
-    let l = layout(height * 4.0 / 3.0, height);
-    let (left, bottom, width) = geometry();
-    // Deviates: 12340 paints it now (`0x4a8720`, z 9 `0x40aa83`); bevy_ui sizes it a frame later.
-    n.left = Val::Percent(left);
-    n.bottom = Val::Percent(bottom);
-    n.width = Val::Percent(width);
-    font.font = crate::char_select::wow_font(&assets);
-    font.font_size = l.font_size;
-    shadow.offset = l.shadow;
-    shadow.color = Color::BLACK;
-    *vis = Visibility::Inherited;
-
-    // The coloured runs: the first is the `Text` root's own, the rest are `TextSpan` children.
-    let runs = spans(tip, base_color());
-    let painted = !runs.is_empty();
-    let mut e = commands.entity(entity);
-    match runs.split_first() {
-        Some(((head, head_color), rest)) => {
-            e.despawn_related::<Children>();
-            e.insert((Text::new(head.clone()), TextColor(*head_color)));
-            let (rest, tf) = (rest.to_vec(), font.clone());
-            e.with_children(|c| {
-                for (text, color) in rest {
-                    c.spawn((TextSpan::new(text), tf.clone(), TextColor(color)));
-                }
-            });
-        }
-        None => empty_tip(&mut e, &mut vis),
-    }
-    // The cover's layer draws in this paint (`0x40aa83`), after Bevy's passes: the tip's flag here.
-    let parent = child_of.and_then(|c| parents.get(c.parent()).ok().copied());
-    flag.set_if_neq(crate::pass_now::inherited(&vis, parent));
-
-    // Logged only once the line is painted, not merely picked.
-    if let (Some(next), true) = (next, painted) {
         info!(
             "loading screen: tip {} of {} on screen",
             next - 1,
@@ -379,16 +327,16 @@ pub(crate) fn raise(
     stored: i64,
 ) -> Option<u32> {
     if !show || level_is_zero {
-        tips.shown = None;
+        tips.show(None);
         return None;
     }
-    match tips.take(stored) {
+    match tips.take(stored).map(|(tip, next)| (tip.to_string(), next)) {
         Some((tip, next)) => {
-            tips.shown = Some(tip.to_string());
+            tips.show(Some(tip));
             Some(next)
         }
         None => {
-            tips.shown = None;
+            tips.show(None);
             None
         }
     }
@@ -396,7 +344,7 @@ pub(crate) fn raise(
 
 /// The dismiss, the only thing that takes a tip down.
 pub(crate) fn clear(tips: &mut GameTips) {
-    tips.shown = None;
+    tips.show(None);
 }
 
 #[cfg(test)]
@@ -406,7 +354,7 @@ mod tests {
     fn tips(rows: &[&str]) -> GameTips {
         GameTips {
             catalog: GameTipsCatalog::from_tips(rows.iter().map(|s| (*s).to_string()).collect()),
-            shown: None,
+            ..GameTips::default()
         }
     }
 
@@ -455,183 +403,201 @@ mod tests {
         assert_eq!(t.shown(), None);
     }
 
-    /// The gold "Tip:" is its own run, and the trailing `\r\n` goes.
+    /// Every trailing `\r` and `\n` goes (`0x40ac70`), two on one shipped tip; the markup stays for
+    /// the layout to colour.
     #[test]
-    fn the_gold_tip_prefix_is_markup_and_the_trailing_newlines_go() {
-        let base = base_color();
-        let runs = spans("|cffffd100Tip:|r Nearby questgivers.\r\n", base);
-        assert_eq!(runs.len(), 2, "two runs: {runs:?}");
-        assert_eq!(runs[0].0, "Tip:");
-        assert_eq!(runs[0].1, Color::srgb_u8(0xff, 0xd1, 0x00));
-        assert_eq!(runs[1].0, " Nearby questgivers.");
-        assert_eq!(runs[1].1, base);
+    fn the_trailing_breaks_go_and_the_markup_stays() {
+        assert_eq!(
+            body("|cffffd100Tip:|r Nearby questgivers.\r\n"),
+            "|cffffd100Tip:|r Nearby questgivers."
+        );
+        assert_eq!(body("Two.\r\n\r\n"), "Two.");
+        assert_eq!(body("None."), "None.");
     }
 
-    /// At 4:3, where `yoff` is zero: `s = 515/1024`, left at `0.5 − s/2`, baseline at `0.1`.
+    /// The tip's rect is laid out in window space (`0x40ab70`): at 4:3 where `a = 1`, at 16:9
+    /// with wide art (wrap 724 px, left 598), and at 1024² with normal art (wrap 687, left 169,
+    /// font 18.4 px) where `a = 0.75 < 1` lifts the bottom to `0.1 + (1-a)/2`.
     #[test]
-    fn the_layout_is_the_reference_numbers_at_four_three() {
-        let (left, bottom, width) = geometry();
+    fn the_rect_is_the_reference_numbers_in_window_space() {
+        // 4:3, a = aspect · 0.75 = 1: wrap 515, left 254.5, bottom 0.1.
+        let r = tip_rect(Vec2::new(1024.0, 768.0));
+        assert!((r.width() - 515.0).abs() < 0.01, "515·H/768 = 515 px");
         assert!(
-            (width * 0.01 * 1024.0 - 515.0).abs() < 0.01,
-            "s·width = 515 px"
-        );
-        assert!(
-            (left * 0.01 * 1024.0 - (1024.0 - 515.0) / 2.0).abs() < 0.01,
+            (r.min.x - (1024.0 - 515.0) / 2.0).abs() < 0.01,
             "centred column"
         );
-        assert!((bottom - 10.0).abs() < 0.001, "0.1 of the box height");
-        let l = layout(1024.0, 768.0);
         assert!(
-            (l.font_size - 13.824).abs() < 0.01,
-            "0.018 of the box height"
+            (r.max.y - 768.0 * 0.9).abs() < 0.01,
+            "0.1 of the window height up"
         );
+        assert!((tip_font_px(Vec2::new(1024.0, 768.0)) - 768.0 * 0.018).abs() < 1e-4);
+
+        // 16:9 with wide art (area 1728×1080): wrap 724 px, left 598.
+        let window = Vec2::new(1920.0, 1080.0);
+        let area = Rect::new(96.0, 0.0, 1824.0, 1080.0);
+        let r = tip_rect(window);
+        assert!((r.width() - 724.0).abs() < 1.0, "wrap {}", r.width());
+        assert!((r.min.x - 598.0).abs() < 1.0, "left {}", r.min.x);
+        assert!((r.max.y - 1080.0 * 0.9).abs() < 0.01, "16:9 bottom 0.1");
+        assert!(area.contains(r.center()), "the clip is the wide art area");
+
+        // 1024², normal art: a = 0.75, wrap 687, left 169, font 18.4, bottom lifted.
+        let window = Vec2::new(1024.0, 1024.0);
+        let r = tip_rect(window);
+        assert!((r.width() - 686.67).abs() < 0.5, "wrap {}", r.width());
+        assert!((r.min.x - 168.67).abs() < 0.5, "left {}", r.min.x);
+        let bottom = 1024.0 * (0.1 + (1.0 - 0.75) * 0.5);
+        assert!(
+            (r.max.y - (1024.0 - bottom)).abs() < 0.5,
+            "bottom offset {bottom}, max.y {}",
+            r.max.y
+        );
+        assert!((tip_font_px(window) - 18.4).abs() < 0.05, "font 18.4 px");
     }
 
-    /// The real node and system with one tip, plus the text stack and `detect_text_needs_rerender`,
-    /// so what the paint and the dismiss do to the `ComputedTextBlock` is observable.
-    fn tip_app() -> (App, Entity) {
+    /// The wrap is `515 / (a·1024)` of the window width (`0x40abbd`-`0x40abd4`, `515·H/768` px),
+    /// and the bottom is the single constant `0.1` at `0x40ac24` plus the aspect offset.
+    #[test]
+    fn the_wrap_and_bottom_are_the_reference_formulas() {
+        for (w, h) in [
+            (1024.0, 768.0),
+            (1920.0, 1080.0),
+            (1440.0, 1080.0),
+            (1024.0, 1024.0),
+            (1280.0, 1024.0),
+        ] {
+            let window = Vec2::new(w, h);
+            let a = (w / h) * 0.75;
+            let r = tip_rect(window);
+            let wrap = TIP_WRAP_BASE / (a * TIP_REFERENCE_WIDTH) * w;
+            assert!(
+                (wrap - 515.0 * h / 768.0).abs() < 1e-3,
+                "{w}x{h}: 515·H/768"
+            );
+            assert!(
+                (r.width() - wrap).abs() < 1e-3,
+                "{w}x{h}: wrap {}",
+                r.width()
+            );
+            assert!(
+                (r.min.x - (w * 0.5 - wrap * 0.5)).abs() < 1e-3,
+                "{w}x{h}: left {}",
+                r.min.x
+            );
+            let bottom = TIP_BOTTOM + if a < 1.0 { (1.0 - a) * 0.5 } else { 0.0 };
+            assert!(
+                (r.max.y - (h - bottom * h)).abs() < 1e-3,
+                "{w}x{h}: bottom {}",
+                r.max.y
+            );
+        }
+    }
+
+    /// The real system: a pick reaches the shown row and the cursor in its own frame.
+    #[test]
+    fn a_pick_shows_the_row_and_moves_the_cursor() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
-        crate::text_reshape::harness::add_text_plugins(&mut app);
-        app.add_systems(PostUpdate, bevy::text::detect_text_needs_rerender::<Text>);
+        app.add_plugins(MinimalPlugins);
         app.init_resource::<crate::cvars::Cvars>();
         app.init_resource::<GameTipSetting>();
-        app.insert_resource(GameTips {
-            catalog: GameTipsCatalog::from_tips(vec![
-                "|cffffd100Tip:|r Talk to the innkeeper.\r\n".to_string(),
-            ]),
-            shown: None,
-        });
+        app.insert_resource(tips(&["|cffffd100Tip:|r Talk to the innkeeper.\r\n"]));
         app.init_resource::<crate::loading_screen::LoadingScreen>();
-        let tip = app
-            .world_mut()
-            .spawn((crate::loading_screen::LoadingTip, tip_bundle()))
-            .id();
         app.add_systems(Update, drive_game_tip);
-        (app, tip)
+        let edge = |app: &mut App, edge| {
+            app.world_mut()
+                .resource_mut::<crate::loading_screen::LoadingScreen>()
+                .tip_edge = Some(edge);
+        };
+        edge(&mut app, crate::loading_screen::TipEdge::Pick);
+        app.update();
+        assert_eq!(
+            app.world().resource::<GameTips>().shown(),
+            Some("|cffffd100Tip:|r Talk to the innkeeper.\r\n")
+        );
+        assert_eq!(app.world().resource::<GameTipSetting>().next, 1);
+        // A raise with no edge keeps the line and the cursor; only the dismiss takes it down.
+        app.update();
+        assert!(app.world().resource::<GameTips>().shown().is_some());
+        assert_eq!(app.world().resource::<GameTipSetting>().next, 1);
+        edge(&mut app, crate::loading_screen::TipEdge::Clear);
+        app.update();
+        assert_eq!(app.world().resource::<GameTips>().shown(), None);
     }
 
-    fn set_edge(app: &mut App, edge: crate::loading_screen::TipEdge) {
-        app.world_mut()
-            .resource_mut::<crate::loading_screen::LoadingScreen>()
-            .tip_edge = Some(edge);
-    }
-
-    /// A pick reaches the node the loading screen spawns, not only the cursor: the bundle must
-    /// match [`drive_game_tip`]'s query.
+    /// A tip set in the frame's paint has its size in that call, one line and wrapped, at 4:3 and
+    /// 16:9: bottom-justified on the bar's top, inside its column, in the client's face.
     #[test]
-    fn a_pick_paints_the_node_the_loading_screen_spawns() {
-        let (mut app, tip) = tip_app();
-        set_edge(&mut app, crate::loading_screen::TipEdge::Pick);
-        app.update();
-
-        let w = app.world();
-        assert_eq!(
-            w.get::<Visibility>(tip),
-            Some(&Visibility::Inherited),
-            "the tip node never came out of hiding"
-        );
-        assert_eq!(
-            w.get::<Text>(tip).map(|t| t.0.as_str()),
-            Some("Tip:"),
-            "the gold prefix is the root run"
-        );
-        let kids = w
-            .get::<Children>(tip)
-            .expect("the body sentence is a TextSpan child");
-        assert_eq!(kids.len(), 1, "one run after the prefix");
-        assert_eq!(
-            w.get::<TextSpan>(kids[0]).map(|t| t.0.as_str()),
-            Some(" Talk to the innkeeper.")
-        );
-        // The paint's geometry puts the line above the bar, off the bundle's corner.
-        let node = w.get::<Node>(tip).expect("Node");
-        assert_eq!(node.bottom, Val::Percent(geometry().1));
-        assert_eq!(node.width, Val::Percent(geometry().2));
-        assert!(
-            w.get::<TextFont>(tip).is_some_and(|f| f.font_size > 0.0),
-            "the font height is resolved from the window"
-        );
-        // The cursor moved with it: `gameTip` holds the next row.
-        assert_eq!(w.resource::<GameTipSetting>().next, 1);
+    fn a_tip_set_this_frame_has_its_size_this_frame() {
+        benilla_formats::wow_data_or_skip!();
+        let atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let short = "|cffffd100Tip:|r Talk to the innkeeper.\r\n";
+        let long = "|cffffd100Tip:|r You can hold down the right mouse button to turn your \
+                    character and move the camera, and hold both buttons down to run forward \
+                    while steering with the mouse, which many players find easier.\r\n";
+        for (w, h) in [(1024.0, 768.0), (1920.0, 1080.0)] {
+            let window = Vec2::new(w, h);
+            // The 4:3 art box, height-fit and centred, as the loading screen clips to it.
+            let bw = h * 4.0 / 3.0;
+            let area = Rect::new((w - bw) * 0.5, 0.0, (w + bw) * 0.5, h);
+            let column = tip_rect(window);
+            let line = tip_font_px(window);
+            for (tip, wrapped) in [(short, false), (long, true)] {
+                let mut t = tips(&[tip]);
+                raise(&mut t, true, false, 0);
+                let glyphs = t.quads(&atlas, window, area).to_vec();
+                assert!(!glyphs.is_empty(), "{w}x{h}: laid out in the call");
+                assert!(glyphs.iter().all(|q| q.clip == Some(area)));
+                // The body's half, the shadow's being the first.
+                let body = &glyphs[glyphs.len() / 2..];
+                let ink = body.iter().fold(body[0].rect, |b, q| b.union(q.rect));
+                assert!(
+                    ink.min.x >= column.min.x - 1.0,
+                    "{w}x{h}: left in its column"
+                );
+                assert!(
+                    ink.max.x <= column.max.x + 1.0,
+                    "{w}x{h}: within its wrap width"
+                );
+                assert!(ink.max.y <= column.max.y + 1.0, "{w}x{h}: on the bar's top");
+                assert!(ink.max.y > column.max.y - line, "{w}x{h}: bottom-justified");
+                assert_eq!(
+                    ink.height() > 2.0 * line,
+                    wrapped,
+                    "{w}x{h}: {} lines",
+                    if wrapped { "several" } else { "one" }
+                );
+                let shadow = &glyphs[..glyphs.len() / 2];
+                assert!(
+                    shadow
+                        .iter()
+                        .all(|q| q.color == [0.0, 0.0, 0.0, TIP_COLOR[3]]),
+                    "the shadow's alpha is the font colour's 215/255"
+                );
+                let offset = shadow[0].rect.min - body[0].rect.min;
+                let want = window * TIP_SHADOW_OFFSET;
+                assert!(
+                    (offset - want).abs().max_element() < 1e-3,
+                    "the shadow's offset: {offset} against {want}"
+                );
+            }
+        }
     }
 
-    /// A raise with no edge on a live screen keeps the line and the cursor; only the dismiss takes
-    /// it down. [`crate::loading_screen`]'s test covers which edges are emitted.
+    /// A font-raster scale change with the same logical size lays the tip out again instead of
+    /// keeping old-DPI glyphs.
     #[test]
-    fn the_tip_outlives_a_second_raise_and_dies_with_the_screen() {
-        let (mut app, tip) = tip_app();
-        set_edge(&mut app, crate::loading_screen::TipEdge::Pick);
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(tip),
-            Some(&Visibility::Inherited)
-        );
-
-        // The destination snap: `drive_loading_screen` raises again and sets no edge.
-        app.update();
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(tip),
-            Some(&Visibility::Inherited),
-            "a raise with no edge must leave the line where it is"
-        );
-        assert_eq!(
-            app.world().get::<Text>(tip).map(|t| t.0.as_str()),
-            Some("Tip:")
-        );
-        assert_eq!(
-            app.world().resource::<GameTipSetting>().next,
-            1,
-            "and it must not re-pick: one screen, one row"
-        );
-
-        // The dismiss.
-        set_edge(&mut app, crate::loading_screen::TipEdge::Clear);
-        app.update();
-        assert_eq!(
-            app.world().get::<Visibility>(tip),
-            Some(&Visibility::Hidden),
-            "the pending tip dies with the screen"
-        );
-        assert!(app
-            .world()
-            .get::<Children>(tip)
-            .is_none_or(|c| c.is_empty()));
-    }
-
-    /// After the dismiss the root holds no text and the block is marked for a re-shape, so a later
-    /// resize cannot index a despawned run (the loading screen's root is hidden, never despawned).
-    /// [`crate::text_reshape`] shows the re-shape is what stops the panic.
-    #[test]
-    fn the_dismiss_leaves_the_node_reshapeable() {
-        let (mut app, tip) = tip_app();
-        set_edge(&mut app, crate::loading_screen::TipEdge::Pick);
-        app.update();
-        // A painted frame's state: a two-run block, shaped, nothing pending.
-        crate::text_reshape::harness::shape(&mut app, tip);
-        assert_eq!(
-            app.world()
-                .get::<bevy::text::ComputedTextBlock>(tip)
-                .map(|b| b.entities().len()),
-            Some(2),
-            "the gold prefix and the sentence are two runs"
-        );
-
-        set_edge(&mut app, crate::loading_screen::TipEdge::Clear);
-        app.update();
-
-        assert_eq!(
-            app.world().get::<Text>(tip).map(|t| t.0.as_str()),
-            Some(""),
-            "the dismissed tip holds no sentence — a hidden node with stale text is the bug"
-        );
-        assert!(
-            app.world()
-                .get::<bevy::text::ComputedTextBlock>(tip)
-                .expect("the block")
-                .needs_rerender(),
-            "and the block is marked for the re-shape a later resize would otherwise skip"
-        );
+    fn a_dpi_change_re_lays_the_tip_out() {
+        benilla_formats::wow_data_or_skip!();
+        let atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let mut t = tips(&["|cffffd100Tip:|r Talk to the innkeeper.\r\n"]);
+        raise(&mut t, true, false, 0);
+        let window = Vec2::new(1024.0, 768.0);
+        let clip = Rect::new(0.0, 0.0, 1024.0, 768.0);
+        let at_one = t.quads(&atlas, window, clip).to_vec();
+        assert!(!at_one.is_empty());
+        atlas.set_dpi_for_test(2.0);
+        let at_two = t.quads(&atlas, window, clip).to_vec();
+        assert!(at_two != at_one, "the dpi change re-lays the glyphs out");
     }
 }

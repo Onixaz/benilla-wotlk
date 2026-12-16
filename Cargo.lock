@@ -492,6 +492,7 @@ version = "0.1.0"
 dependencies = [
  "benilla-app",
  "benilla-buildstamp",
+ "syn",
 ]
 
 [[package]]
@@ -519,6 +520,8 @@ dependencies = [
  "benilla-world",
  "bevy",
  "bevy_egui",
+ "bevy_picking",
+ "bevy_winit",
  "bytemuck",
  "coreaudio-rs 0.13.0",
  "cosmic-text",
@@ -549,6 +552,7 @@ dependencies = [
  "smithay-clipboard",
  "symphonia",
  "toml",
+ "ttf-parser",
  "wgpu",
  "windows-sys 0.59.0",
  "winit",
@@ -1114,7 +1118,6 @@ dependencies = [
  "bevy_shader",
  "bevy_time",
  "bevy_transform",
- "bevy_ui_render",
  "bevy_utils",
  "bevy_window",
  "bevy_winit",
@@ -1405,8 +1408,6 @@ dependencies = [
  "bevy_text",
  "bevy_time",
  "bevy_transform",
- "bevy_ui",
- "bevy_ui_render",
  "bevy_utils",
  "bevy_window",
  "bevy_winit",

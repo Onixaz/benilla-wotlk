@@ -13,9 +13,7 @@ use bevy::camera::visibility::{
 use bevy::camera::{Camera, Projection, RenderTarget};
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
-use bevy::math::Affine2;
 use bevy::prelude::*;
-use bevy::ui::{ComputedNode, UiGlobalTransform};
 
 use super::{frame_camera, frustum_of, inherited, propagated, sees, target_info, Seen, View};
 
@@ -109,8 +107,6 @@ pub(crate) fn check_frame(world: &mut World) {
         check_view(world, v, &mut misses);
     }
     check_subjects(world, &subjects, &views, &mut misses);
-    let restyled = changed::<Node>(world, late);
-    check_nodes(world, &restyled, &mut misses);
     let posed = changed::<AnimationPlayer>(world, late);
     check_rigs(world, &posed, &mut misses);
 
@@ -424,77 +420,6 @@ fn check_subjects(
                     entity: e,
                     what: "VisibleEntities",
                     detail: format!("view {v} holds it: {got}, the check says {want}"),
-                });
-            }
-        }
-    }
-}
-
-/// Bevy's UI layout for each root whose tree holds a node a writer restyled: the tree laid out
-/// again and every node's size and place compared. The loading tip's text-sized node is the one
-/// accepted exception (`game_tip`): only bevy_ui's text measure sizes it, a frame late.
-fn check_nodes(world: &mut World, restyled: &[Entity], misses: &mut Vec<Miss>) {
-    let tip = |world: &World, mut e: Entity| loop {
-        if world.get::<crate::loading_screen::LoadingTip>(e).is_some() {
-            return true;
-        }
-        match world.get::<ChildOf>(e) {
-            Some(p) => e = p.parent(),
-            None => return false,
-        }
-    };
-    let mut roots: Vec<(Entity, Vec<Entity>)> = Vec::new();
-    for &e in restyled {
-        if tip(world, e) || world.get::<ComputedNode>(e).is_none() {
-            continue;
-        }
-        let mut root = e;
-        while let Some(p) = world.get::<ChildOf>(root) {
-            if world.get::<Node>(p.parent()).is_none() {
-                break;
-            }
-            root = p.parent();
-        }
-        match roots.iter_mut().find(|(r, _)| *r == root) {
-            Some((_, moved)) => moved.push(e),
-            None => roots.push((root, vec![e])),
-        }
-    }
-    for (root, moved) in roots {
-        let mut tree = Vec::new();
-        subtree(world, root, &mut tree);
-        let before: Vec<(Entity, Vec2, Affine2)> = tree
-            .iter()
-            .filter(|&&e| !tip(world, e))
-            .filter_map(|&e| {
-                Some((
-                    e,
-                    world.get::<ComputedNode>(e)?.size(),
-                    **world.get::<UiGlobalTransform>(e)?,
-                ))
-            })
-            .collect();
-        let mut state =
-            bevy::ecs::system::SystemState::<super::UiNow<'static, 'static>>::new(world);
-        state.get_mut(world).lay_out(root, &moved, &[]);
-        state.apply(world);
-        for (e, size, at) in before {
-            let (Some(n), Some(g)) = (
-                world.get::<ComputedNode>(e),
-                world.get::<UiGlobalTransform>(e),
-            ) else {
-                continue;
-            };
-            if !n.size().abs_diff_eq(size, 0.5) || !g.abs_diff_eq(at, 0.5) {
-                misses.push(Miss {
-                    entity: e,
-                    what: "ComputedNode",
-                    detail: format!(
-                        "size {size:?} at {:?}, the layout gives {:?} at {:?}",
-                        at.translation,
-                        n.size(),
-                        g.translation
-                    ),
                 });
             }
         }

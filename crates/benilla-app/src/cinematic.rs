@@ -146,13 +146,7 @@ impl Cinematic {
     }
 }
 
-/// One of the two letterbox bars, full-width black, top or bottom.
-/// Deviation: Bevy UI nodes computed per frame, not `CinematicFrame.xml`'s textures, so a window
-/// resized mid-cinematic stays letterboxed. `CinematicFrame` still shows and owns ESC.
-#[derive(Component)]
-struct LetterboxBar;
-
-/// What [`drive_letterbox`] switched off at the start, so it puts back only what it took.
+/// What [`hide_cursor`] switched off at the start, so it puts back only what it took.
 #[derive(Default)]
 struct Takeover {
     cursor: bool,
@@ -173,10 +167,7 @@ impl Plugin for CinematicPlugin {
                 benilla_protocol::SessionEventKind::CinematicTriggered,
                 on_trigger,
             )
-            .add_systems(
-                Startup,
-                (load_catalog.after(AssetSet::Open), spawn_letterbox),
-            )
+            .add_systems(Startup, load_catalog.after(AssetSet::Open))
             .add_systems(
                 PostUpdate,
                 // The start at its fade's end (`0x5283be` hands `0x527fe0` to the fading screen
@@ -200,10 +191,10 @@ impl Plugin for CinematicPlugin {
                     .in_set(crate::player::CameraSeatSet)
                     .after(crate::camera_shake::apply_camera_shake),
             )
-            // The cursor and the bars, after the driver settled this frame's state.
+            // The cursor, after the driver settled this frame's state.
             .add_systems(
                 Update,
-                drive_letterbox
+                hide_cursor
                     .in_set(crate::player::CameraSeatSet)
                     .after(drive),
             )
@@ -213,52 +204,15 @@ impl Plugin for CinematicPlugin {
     }
 }
 
-/// The two bars, spawned once and parked hidden.
-fn spawn_letterbox(mut commands: Commands) {
-    for top in [true, false] {
-        commands.spawn((
-            LetterboxBar,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: if top { Val::Px(0.0) } else { Val::Auto },
-                bottom: if top { Val::Auto } else { Val::Px(0.0) },
-                width: Val::Percent(100.0),
-                height: Val::Px(0.0),
-                ..default()
-            },
-            BackgroundColor(Color::BLACK),
-            // Above the world and the UI quads, below the loading cover's `GlobalZIndex` of 1000.
-            GlobalZIndex(900),
-            Visibility::Hidden,
-        ));
-    }
-}
-
-/// The height of one letterbox bar, in the screen's units ([`drive_letterbox`] has the law).
-fn letterbox_bar(width: f32, screen: f32) -> f32 {
-    let two_to_one = (screen - (width / 2.0).min(screen)) / 2.0;
-    two_to_one.min(screen / 6.0).max(0.0)
-}
-
-/// Hide the cursor and raise the letterbox while a shot is on screen; put both back after.
-///
-/// `CinematicFrame.lua:9` crops to 2:1 (`width/2` capped at the height) only when wider than 4:3;
-/// otherwise the bars keep the XML's `1024 x 128` on the native `1024 x 768` sheet, a sixth of the
-/// height, which is the 2:1 formula at exactly 4:3. The whole law is
-/// `min((height - min(width/2, height))/2, height/6)`, so 4:3 and narrower still get bars.
-fn drive_letterbox(
+/// Hide the hardware cursor while a shot is on screen and put it back after. The letterbox is
+/// `CinematicFrame.xml`'s own `UpperBlackBar` and `LowerBlackBar`, in the UI's layer (z 1.0,
+/// `0x495f97`), sized by `CinematicFrame.lua` ([`crate::ui_script`] re-seats them on a resize).
+fn hide_cursor(
     cine: Res<Cinematic>,
-    mut bars: Query<(&mut Node, &mut Visibility), With<LetterboxBar>>,
-    windows: Query<&Window>,
     mut cursor: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     mut ours: Local<Takeover>,
-    mut logged: Local<f32>,
 ) {
     let playing = cine.is_playing();
-    // The HUD is Lua's, as in the reference: `CINEMATIC_START` runs `ShowUIPanel`, whose
-    // `area = "full"` routes to `SetFullScreenFrame`, which hides `UIParent`.
-
     // The hardware cursor hides at the cinematic start and returns at its end and the leave-world
     // teardown; nothing else hides it while the view is detached. Written only on a real change:
     // `bevy_winit` re-applies `CursorOptions` to AppKit on every change, which can stall the main
@@ -272,34 +226,6 @@ fn drive_letterbox(
             if !opts.visible {
                 opts.visible = true;
             }
-        }
-    }
-
-    let height = playing
-        .then(|| windows.iter().next())
-        .flatten()
-        .map_or(0.0, |w| {
-            let (width, screen) = (w.width(), w.height().max(1.0));
-            letterbox_bar(width, screen)
-        });
-    // The measured crop, logged at `info!` on the edges and on a resize, never every frame.
-    if height != *logged {
-        *logged = height;
-        if height > 0.0 {
-            info!("cinematic: letterbox bar {height:.1} px");
-        }
-    }
-    for (mut node, mut vis) in &mut bars {
-        let want = if height > 0.0 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != want {
-            *vis = want;
-        }
-        if node.height != Val::Px(height) {
-            node.height = Val::Px(height);
         }
     }
 }
@@ -769,53 +695,6 @@ fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Opti
 fn ack(net: Option<&NetCommands>) {
     if let Some(net) = net {
         let _ = net.0.send(ClientCommand::CompleteCinematic);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::letterbox_bar;
-
-    /// Both of the reference's cases, on its native `1024 x 768` sheet, from the one expression.
-    #[test]
-    fn the_letterbox_matches_the_reference_on_its_own_sheet() {
-        // Exactly 4:3, the branch the Lua does not take: the XML's 128 of 768.
-        assert_eq!(letterbox_bar(1024.0, 768.0), 128.0);
-
-        // Wider, the Lua's `desiredHeight = width/2`: 16:10 on the sheet leaves bars of 76.8.
-        assert!((letterbox_bar(1228.8, 768.0) - 76.8).abs() < 0.05);
-    }
-
-    #[test]
-    fn a_widescreen_picture_is_cropped_to_two_to_one() {
-        for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1600.0, 900.0)] {
-            let bar = letterbox_bar(w, h);
-            let picture = h - 2.0 * bar;
-            assert!(
-                (w / picture - 2.0).abs() < 1e-3,
-                "{w}x{h}: bar {bar} leaves {picture}, aspect {}",
-                w / picture
-            );
-        }
-    }
-
-    #[test]
-    fn four_three_and_narrower_are_still_letterboxed() {
-        // 4:3 at a real resolution.
-        assert!((letterbox_bar(1024.0, 768.0) / 768.0 - 1.0 / 6.0).abs() < 1e-6);
-        assert!((letterbox_bar(1600.0, 1200.0) / 1200.0 - 1.0 / 6.0).abs() < 1e-6);
-        // 5:4 and square: the reference's textures stay put, so the cap holds at a sixth.
-        assert!((letterbox_bar(1280.0, 1024.0) / 1024.0 - 1.0 / 6.0).abs() < 1e-6);
-        assert!((letterbox_bar(768.0, 768.0) / 768.0 - 1.0 / 6.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn no_window_shape_produces_a_nonsense_bar() {
-        for (w, h) in [(1.0, 1.0), (4000.0, 100.0), (100.0, 4000.0), (0.0, 720.0)] {
-            let bar = letterbox_bar(w, h);
-            assert!(bar >= 0.0, "{w}x{h} -> {bar}");
-            assert!(2.0 * bar <= h, "{w}x{h} -> {bar} swallows the screen");
-        }
     }
 }
 

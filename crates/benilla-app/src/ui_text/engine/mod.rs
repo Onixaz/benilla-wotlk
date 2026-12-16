@@ -602,6 +602,18 @@ impl UiFontAtlas {
     pub(crate) fn image(&self) -> Handle<Image> {
         self.lock().sheet_image()
     }
+
+    /// The display scale factor the glyphs are rasterized at; a cached layout keys on it.
+    pub(crate) fn dpi(&self) -> f32 {
+        self.lock().dpi
+    }
+
+    /// Change the raster scale factor in place, for a test of a cached layout keyed on it.
+    #[cfg(test)]
+    pub(crate) fn set_dpi_for_test(&self, dpi: f32) {
+        let mut engine = self.lock();
+        engine.dpi = dpi;
+    }
 }
 
 /// Read one font path by the rule every by-path addon asset follows, chain first
