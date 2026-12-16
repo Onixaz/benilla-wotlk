@@ -151,7 +151,7 @@ fn plan(
 }
 
 /// Our mover runs forward whatever the input: its `UNIT_FIELD_FLAGS_2` `0x40` or its vehicle that
-/// cannot stop (`0x74bb90`).
+/// cannot stop (`0x74bb90`), afloat read off the movement block's own word (`0x74bbab`).
 fn forced_of(
     player: &Player,
     unit: Option<(&ObjectStore, Option<&crate::vehicle::Vehicle>)>,
@@ -162,7 +162,9 @@ fn forced_of(
         super::input::forced_forward(
             store.0.unit_flags2(),
             vehicle_flags,
-            player.swimming || player.flying,
+            player.driven.block.flags
+                & (benilla_movement::flags::SWIMMING | benilla_movement::flags::FLYING)
+                != 0,
         )
     })
 }
@@ -951,6 +953,35 @@ mod tests {
             forward,
             ..Head::default()
         }
+    }
+
+    /// The forced run reads afloat off the movement block's own word (`0x74bbab`), so a vehicle
+    /// that runs on only afloat (its record's `0x100`) runs from the pass it takes off in, ahead of
+    /// the body's mirrors the frame's end refreshes.
+    #[test]
+    fn the_forced_run_reads_afloat_off_the_blocks_word() {
+        use benilla_formats::{VehicleCatalog, VehicleRec};
+        let mut cat = VehicleCatalog::default();
+        cat.vehicles.insert(
+            1,
+            VehicleRec {
+                id: 1,
+                flags: 0x100,
+                ..Default::default()
+            },
+        );
+        let tables = crate::vehicle::VehicleTables::of_catalog(cat);
+        let store = ObjectStore(benilla_protocol::messages::ObjectFields::default());
+        let vehicle = crate::vehicle::Vehicle {
+            id: 1,
+            raw_facing: 0.0,
+        };
+        let mut player = Player::default();
+        let unit = Some((&store, Some(&vehicle)));
+        assert!(!forced_of(&player, unit, Some(&tables)), "on the ground");
+        player.driven.block.flags |= mf::FLYING;
+        assert!(!player.flying, "the mirror not yet refreshed");
+        assert!(forced_of(&player, unit, Some(&tables)), "flying");
     }
 
     /// The move emitter starts while its bit is clear, holds while it stands, stops with no

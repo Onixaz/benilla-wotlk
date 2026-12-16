@@ -11,8 +11,9 @@ const SPLINE_TIME_SKIP: u32 = 0x400;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly. A server path on our mover runs first
-/// ([`server_ride::drive_self_ride`]), then the body up to its update, the update with the
-/// `World` lent between its pieces ([`drive_update`]), the body after it, then the sends it owes.
+/// ([`server_ride::drive_self_ride`]), then the body up to its update, the acks the server's
+/// events owe ([`send_acks`]), the update with the `World` lent between its pieces
+/// ([`drive_update`]), the body after it, then the stream it owes.
 pub(super) fn control(world: &mut World) {
     server_ride::drive_self_ride(world);
     let Some(Some(begun)) = crate::script_calls::raising_step_out(world, control_body) else {
@@ -21,6 +22,7 @@ pub(super) fn control(world: &mut World) {
     let sends = match begun {
         Begun::Sends(sends) => sends,
         Begun::Drive(mut drive) => {
+            send_acks(world, &mut drive);
             drive_update(world, &mut drive);
             match crate::script_calls::raising_step_out_with(world, control_after, drive) {
                 Some(sends) => sends,
@@ -38,8 +40,9 @@ pub(super) fn control(world: &mut World) {
 enum Sends {
     /// A frame the controller does not drive: the acks alone, from the parked status.
     Undriven(Vec<movement_net::OwedAck>),
-    /// A driven frame's stream, and the time its own sends re-arm the heartbeat from.
-    Stream(movement_net::StreamJob, u32),
+    /// A driven frame's stream, and whether a deferred start went out behind its acks, which
+    /// re-arms the heartbeat with the stream's own sends.
+    Stream(movement_net::StreamJob, bool),
 }
 
 /// What the body before its update hands on.
@@ -64,9 +67,13 @@ struct Drive {
     knockbacks: Vec<state::PendingKnockback>,
     knockback: Option<state::PendingKnockback>,
     knocked: bool,
-    /// The status ahead of a knockback's launch, which the acks the server sent before it carry.
+    /// The status ahead of a knockback's launch, which the acks the server sent before it carry,
+    /// and the status the server's events left, which the others carry.
     pre_launch: Option<movement_net::AckStatus>,
+    live: movement_net::AckStatus,
     acks: Vec<movement_net::OwedAck>,
+    /// Whether a deferred start went out behind the acks.
+    acks_flushed: bool,
     dead: bool,
     mouselook: bool,
     turn_rate: f32,
@@ -75,6 +82,35 @@ struct Drive {
     subject: camera_dynamics::SubjectState,
     surface_y: Option<f32>,
     self_guid: Option<u64>,
+}
+
+/// The acks the server's events owe, the frame's launched knockbacks among them in wire order
+/// (`0x6ed84e` drains one event at a time), each decided and sent ahead of the update's own events
+/// with the `World` lent, so an ack that syncs the mover (`0x74167a`, `0x7415ce`) runs the sync,
+/// its raises fired, before the next, and what the sync queues runs in this frame's executor
+/// ([`movement_net::send_acks`]).
+fn send_acks(world: &mut World, drive: &mut Drive) {
+    let mut owed = std::mem::take(&mut drive.acks);
+    if drive.knocked {
+        owed.extend(
+            drive
+                .knockbacks
+                .iter()
+                .copied()
+                .map(movement_net::OwedAck::Knock),
+        );
+        owed.sort_by_key(movement_net::OwedAck::arrival);
+    }
+    let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
+        return;
+    };
+    drive.acks_flushed = movement_net::send_acks(
+        &sender,
+        world,
+        &owed,
+        &drive.live,
+        drive.pre_launch.as_ref(),
+    );
 }
 
 /// The update (`0x6f09f0`) with the `World` lent between its pieces: where the executor stops
@@ -111,17 +147,19 @@ fn update_piece(
         .step(&mut drive.run, &drive.decks, &mut source, &|_| None, send)
 }
 
-/// The sends with the `World` lent, so an ack that syncs the mover (`0x74167a`, `0x7415ce`) runs
-/// the sync, its raises fired, before the next send.
+/// The sends with the `World` lent: an undriven frame's acks, so an ack that syncs the mover
+/// (`0x74167a`, `0x7415ce`) runs the sync, its raises fired, before the next send; a driven
+/// frame's stream.
 fn send_owed(world: &mut World, sends: Sends) {
     let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
         return;
     };
     match sends {
         Sends::Undriven(owed) => movement_net::ack_undriven(&sender, world, &owed),
-        Sends::Stream(job, now_ms) => {
+        Sends::Stream(job, flushed) => {
+            let now_ms = job.now_ms;
             // A message the stream sends sets the heartbeat's deadline (`0x6e9b70`).
-            if movement_net::stream(&sender, world, job) {
+            if movement_net::stream(&sender, world, job) | flushed {
                 world.resource_mut::<Player>().driven.deadline =
                     now_ms.wrapping_add(driven::HEARTBEAT_MS);
             }
@@ -758,39 +796,11 @@ fn control_body(
         }
         let before = p.driven.block.flags;
         // The status ahead of a knockback's launch, which the acks the server sent before it carry.
-        let pre_launch = intent.knock.map(|_| {
-            use benilla_movement::flags as bf;
-            let b = &p.driven.block;
-            let transport = movement_net::wire_transport(p);
-            movement_net::AckStatus {
-                flags: movement_net::outbound_flags(
-                    b.flags,
-                    b.transport != 0 || p.seat_tail.is_some(),
-                ),
-                pose: movement_net::AckPose::of(
-                    p.pos,
-                    p.face_yaw,
-                    if b.flags & (bf::SWIMMING | bf::FLYING) != 0
-                        || p.modes.flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING
-                            != 0
-                    {
-                        b.pitch
-                    } else {
-                        0.0
-                    },
-                    b.fall_time_ms,
-                    (b.flags & bf::FALLING != 0).then_some(benilla_protocol::JumpInfo {
-                        zspeed: b.fall_velocity,
-                        cos_angle: b.move_dir_2d.x,
-                        sin_angle: b.move_dir_2d.y,
-                        xy_speed: b.current_speed,
-                    }),
-                    transport,
-                ),
-            }
-        });
+        let pre_launch = intent.knock.map(|_| movement_net::AckStatus::of_block(p));
         p.driven.verbs(&intent);
         let knocked = intent.knock.is_some();
+        // The status the server's events left, which the acks after them carry.
+        let live = movement_net::AckStatus::of_block(p);
         let after = p.driven.block.flags;
         // A medium or mode change the verbs made sets the heartbeat's deadline (`0x6e9b70`).
         const SENDS: u32 = 0x02e0_113f;
@@ -823,7 +833,9 @@ fn control_body(
             knockback,
             knocked,
             pre_launch,
+            live,
             acks,
+            acks_flushed: false,
             dead,
             mouselook,
             turn_rate,
@@ -863,10 +875,9 @@ fn control_after(
     let Drive {
         dt,
         now,
-        ref knockbacks,
         knockback,
         knocked,
-        pre_launch,
+        acks_flushed,
         dead,
         mouselook,
         turn_rate,
@@ -877,7 +888,6 @@ fn control_after(
     } = d;
     let now_ms = d.run.now_ms;
     let decks = &d.decks;
-    let acks = d.acks;
     let p = &mut *player;
     // This frame's own turn, which the block's plot made (`0x987770`), the key turn's and every
     // queued facing set's; `seat_camera` carries the camera by it, the two turning as one.
@@ -1072,13 +1082,6 @@ fn control_after(
                 || b.flags & benilla_movement::flags::ON_TRANSPORT != 0
         },
     };
-    // Each launched knockback takes its place among the frame's acks in wire order
-    // (`0x6ed84e` drains one event at a time).
-    let mut owed = acks;
-    if knocked {
-        owed.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
-        owed.sort_by_key(movement_net::OwedAck::arrival);
-    }
     let wire_pitch = player.wire_pitch();
     let job = movement_net::StreamJob {
         move_flags_now,
@@ -1092,12 +1095,11 @@ fn control_after(
             ran: d.run.asked.ran,
         },
         now,
-        owed,
-        pre_launch,
+        now_ms,
         transport: wire_transport,
         skip,
     };
-    Sends::Stream(job, now_ms)
+    Sends::Stream(job, acks_flushed)
 }
 
 /// What the movement idle hands the camera update: its own step's clock, turn, pivot, facing,

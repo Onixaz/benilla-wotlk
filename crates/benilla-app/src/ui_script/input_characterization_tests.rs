@@ -1262,6 +1262,84 @@ fn an_unroot_acks_loot_close_goes_out_ahead_of_the_next_ack() {
     assert_eq!(sent, ["unroot ack", "loot release", "speed ack"]);
 }
 
+/// The unroot's ack is an event of the movement idle's executor (`0x6ef860`), whose sync
+/// (`0x74167a`) queues the held key's start, which the executor runs in the same pass
+/// (`0x6ef870`): `START_FORWARD` goes out in the unroot's own frame, behind its ack.
+#[test]
+fn an_unroot_acks_sync_start_goes_out_in_its_own_frame() {
+    use benilla_protocol::messages::MoveMode;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let root = |counter, apply| SessionEvent::MoveMode {
+        guid: ME,
+        counter,
+        mode: MoveMode::Root,
+        apply,
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    rig.packets(vec![root(1, true)], 2);
+    rx.try_iter().count();
+    rig.packets(vec![root(2, false)], 1);
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::MoveModeAck { .. } => Some("unroot ack".into()),
+            ClientCommand::Move { kind, .. } => Some(format!("{kind:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["unroot ack", "StartForward"]);
+}
+
+/// The acks are decided and sent ahead of the update's events (`0x7413f0`, each recorded as it
+/// goes): a full-speed turner's waiting turn start (`0x7414f0`) goes behind the first message
+/// sent, the speed ack (`0x721c20` at `0x741557`), and the `START_FORWARD` the same frame's key
+/// queued follows.
+#[test]
+fn a_waiting_turn_start_goes_behind_the_frames_ack_ahead_of_its_start() {
+    use benilla_protocol::messages::SpeedKind;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    // Frames of 10 ms, inside the start's 100 ms wait however loaded the run.
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(10),
+        ));
+    rig.run(2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .set_move_flags2(0x8);
+    key_body(&mut rig, "TURNLEFT");
+    rig.run(1);
+    assert!(moves(&rx).is_empty(), "the turn start waits");
+    key_body(&mut rig, "MOVEFORWARD");
+    rig.packets(
+        vec![SessionEvent::ForceSpeedChange {
+            guid: ME,
+            kind: SpeedKind::Run,
+            counter: 1,
+            speed: 8.0,
+        }],
+        1,
+    );
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::ForceSpeedAck { .. } => Some("speed ack".into()),
+            ClientCommand::Move { kind, .. } => Some(format!("{kind:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["speed ack", "StartTurnLeft", "StartForward"]);
+}
+
 /// A flight edge's report syncs the mover as it goes (`0x741659`): `JUMP` under `CAN_FLY` holds the
 /// ascend bit, whose vertical channel the call's own sync refuses on the ground (`0x5facf3`), then
 /// takes flight in the movement idle (`0x5fc08a` -> `0x718860`), and the report's sync starts the

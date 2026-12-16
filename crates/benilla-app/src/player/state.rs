@@ -618,6 +618,12 @@ impl Player {
         self.move_flags = flags;
     }
 
+    /// Set the mover's second word, as a status apply does.
+    #[cfg(test)]
+    pub(crate) fn set_move_flags2(&mut self, flags2: u16) {
+        self.modes.flags2 = flags2;
+    }
+
     /// The states on this resource that stop WASD, comma-joined, or `"none"`: an instrument for the
     /// log after a session boundary, not a gate. A stun lives on the descriptor and does not show.
     pub(crate) fn movement_suppressors(&self) -> String {
