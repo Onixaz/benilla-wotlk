@@ -989,179 +989,19 @@ pub(crate) mod schedule_tests {
     /// the render.
     const POST_UPDATE_CEILING: usize = 0;
     const POST_UPDATE_SLACK: usize = 20;
-    /// Whether the `PostUpdate` ratchet fails or only warns: off with every ceiling while #1245
-    /// lands, which #1333 turns back on.
-    const POST_UPDATE_RATCHET_ENFORCED: bool = false;
+    /// The `PostUpdate` ratchet fails the test, never only warns.
+    const POST_UPDATE_RATCHET_ENFORCED: bool = true;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
-    /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
-    /// not rise past the ceiling, and the ceiling follows the count down; read on the declared
-    /// graph ([`SyncPoints::Declared`]). `WOW_AMBIGUITY_DUMP=1` prints every pair.
-    ///
-    /// The largest part is `Transform` on disjoint lanes, populations that never intersect,
-    /// which no class can express. Known pairs accepted with a reason:
-    /// - the ranged prop's two `AnimationPlayer` writers against the booth's and the quest
-    ///   markers';
-    /// - the fx attaches and `entities::update_display_models`/`attach_entity_visuals` against
-    ///   the mat-anim tick over `MatAnimTable`/`UvAnimMaterials`: attach writes the rows a tick
-    ///   would, off the same clock;
-    /// - the area-spirit-healer poll over `Transform` and `NetEntity`: it is level-triggered, so a
-    ///   unit seen a frame early or late is decided again next frame;
-    /// - the cursor classifier against `world_focus`'s focus publish and settle release over
-    ///   `Player`: it reads `control_lost`, and they write only `settling` and `world_stale`;
-    /// - the range compare's readers (the targeting cursor and the object-click commit) against the writers of `Player` and
-    ///   `RemoteMotion` (`world_focus`'s focus publish and settle release,
-    ///   `transport::compose_riders` and `ground_deck_riders`): the readers take the
-    ///   movement flags of the caster (`Player::move_flags`) and its target
-    ///   (`RemoteMotion::flags`), and those writers touch `login_pitch`, the settle fields and a
-    ///   rider's pose, never the flags;
-    /// - Click to Move's steer and arrival (`player::approach::steer_approach`,
-    ///   `target::click::act_on_arrival`) against what `steer_follow` and `act_on_right_click`
-    ///   already pair with: the steer is chained after follow's and writes the same `Player`
-    ///   fields, the arrival runs the click's dispatchers, and their `Transform` reads are the
-    ///   disjoint-lane kind. The dispatchers also carry the walk's start (`Player`,
-    ///   `FollowState`, `Approach`, the stand request), which only a click, an arrival or a
-    ///   crate's interaction writes;
-    /// - a crate's interaction (`target::click::act_on_interact`) against what
-    ///   `act_on_right_click` and the cursor classifier already pair with: it runs the click's
-    ///   dispatchers over the classifier's reading of its object, and its attack leg
-    ///   selects as the click does, so it writes `Selection` where the click's drain does;
-    /// - `spell::multicast::run_refill` against the character and realm screens' `Cvars` writers
-    ///   (`apply_roster_policy`, `persist_last_character`, `apply_realm_policy`): the refill acts
-    ///   only on an in-world learn, they only before world entry;
-    /// - `ui_petition::close_out_of_range` against the motion and booth writers of `Transform`:
-    ///   it reads the registrar's and vendor's positions once per frame to close on a walk-away.
-    ///
-    /// Raising the ceiling is a claim that a new undeclared order is acceptable: make it with the
-    /// reason read off the dump, or declare the order (`.after`, a set, a `chain`). A resource
-    /// that commutes by construction belongs in [`Classes`].
-    ///
-    /// The guild bank (#203): `ui_guild_bank::close_guild_bank_out_of_range` against the motion
-    /// and booth writers of `Transform`, as the bank's watchdog.
-    /// - `vplates::read_plate_cvars` against the `Cvars` writers `persist_last_character`,
-    ///   `drive_game_tip` and `drain_view_requests`: it reads only the two plate rows, which none of
-    ///   them writes, and only when the registry moved.
-    /// - the sound-system restart (`sound::engine::restart_sound_system`) against the `Cvars`
-    ///   writers and readers `persist_last_character`, `blood_spurts`, `drain_view_requests`
-    ///   and `read_plate_cvars`: it writes only the two `Sound_OutputDriver*` rows, which none of them
-    ///   touches; and the restart's `.after(UiInput)` drains and the stream owners' stops against
-    ///   `finish_colliders`, as the other such drains pair.
-    /// - The relation colours (#83) add 14: the nameplate, ring, flash, cursor and last-enemy
-    ///   readers, and the systems sharing the relation param, read `GroupState` and `SocialState`
-    ///   for the party rung and the friend colour, against their writers the group handlers,
-    ///   and `drain_chat_input`. They only read membership, so a frame on either
-    ///   side of a roster change gives the same colour a frame late, and nothing else they touch is
-    ///   written by those drains.
-    /// - The zone PvP answer (#689) adds 6: `area::feed_zone_events` reads the character
-    ///   `Roster` for the realm's PvP type against its writers in `char_select`, which
-    ///   change it only at character select, where no zone feeds.
-    /// - The vehicle seats (#632) add 15: `vehicle::ride::ride_seats` re-roots a passenger's rig in
-    ///   the entity-visuals chain right after `reseat_mounts`, as a mount re-seat does, and shares
-    ///   its unordered `RigPose` readers (the nameplate, overhead mark, combat-text and anim-event
-    ///   sound readers), which see the seat a frame late at worst; it reads `NetEntity` for the
-    ///   ground frame against `refresh_live_display`, later in the same chain, which only swaps a
-    ///   display; and it and `sweep_seat_anchors` spawn and despawn their anchors through
-    ///   `Commands` against `finish_colliders` and read `GlobalTransform` scales against
-    ///   `publish_camera_pose`, as the other such spawners pair.
-    /// - The pet's temporary bar (#632) adds 7 net: `ui_pet::temp_bar::update_pet_temp_bar` writes
-    ///   the local slots 121-132 in `PlayerActions` before the identity feed, against the
-    ///   `UnitFeed` readers of the bar (the cast bar, shapeshift, spellbook, talent, trade-skill,
-    ///   language, requirement, menu-gate and tooltip feeds), which see a new pet slot a frame late
-    ///   at worst; ordering `pet_stop_on_old_target_clear` before the identity feed takes back the
-    ///   rest.
-    /// - The override bar (#632) adds 10: `vehicle::override_bar::update_override_bar` writes the
-    ///   same slots after the pet's, against the same ten readers, on the same frame-late terms.
-    /// - The vehicle transitions (#632) add 15: `vehicle::transit::ride_transits` carries an
-    ///   entering or exiting passenger's rig on a free anchor just before `ride_seats`, and shares
-    ///   the same unordered `RigPose`, `NetEntity`, `GlobalTransform` and `Commands` pairs on the
-    ///   same frame-late terms.
-    /// - The vehicle camera (#632) adds 14: `vehicle::camera::feed_vehicle_camera` reads the
-    ///   focus's `Transform` just before `publish_view_subject`, against the same portrait-booth,
-    ///   tile, marker and self-ride writers that publish already pairs with, a frame late at worst;
-    ///   and `ZoomLimit`'s max against `ui_barber::drain_barber`, which writes only the barber
-    ///   floor.
-    /// - Trajectory missiles (#632) add 1: `entities::missile::move_missiles` now reads the group,
-    ///   factions and unit stores its hit test asks hostility of, against a writer that runs
-    ///   unordered; a missile picks its units on its first flight step, a frame late at worst.
-    /// - The trajectory cast (#632) adds 2: `vehicle::shot::send_trajectory_casts` runs after the
-    ///   world stages and the entity visuals, but reads `Player` against
-    ///   `release_post_snap_hold`, which writes only the snap hold, and `RigPose` against
-    ///   `quest_markers::build_markers`; the pose it aims from is a frame late at worst.
-    /// - The GameObject sparkle (#330), the delayed area kit (#110) and the unit model scale (#326)
-    ///   add 3 net: `arm_go_loot_fx`, `play_delayed_area_kits` and `stamp_model_scales` write
-    ///   messages or `Commands` against `finish_colliders`, and the area kit reads the caster's
-    ///   `GlobalTransform` against `publish_camera_pose`, as the other such spawners pair.
-    /// - The small notices (#641) add 1: `ui_notices::drain_level_grant`, an `.after(UiInput)`
-    ///   drain, against `finish_colliders`, as the other such drains pair; `ui_notices::feed_notices`'
-    ///   pairs left when the item verbs (#1278) and the spell tooltip (#1281) began reading the
-    ///   cache at the call.
-    /// - The quest progress lines (#638) added 1, which left when the lines moved into their packets' handlers (#1276).
-    /// - The quest panels and the world map's quest lines add 11: the NPC emote queue's
-    ///   `set_emote_queues` and `drive_emote_queues` against `finish_colliders`, as the other
-    ///   animation drivers pair; the turn-in lines' pairs left when the complete handler and the template's answer began showing them (#1276); the POI lines' pair against the item-tooltip feed left when the POI verbs began building them at the call (#1276).
-    /// - The update-object deck passengers (#902) add 25: `transport::compose_deck_passengers`
-    ///   against the same 24 `Transform` readers `compose_riders` pairs with (the range, reach,
-    ///   threat and NPC-session feeds, the art scope, the WDL stream and the booth billboards),
-    ///   one frame late at worst, as the rider poses; and `net::motion::facing::
-    ///   apply_walk_end_facing` against `face_booth_billboards`, which turns only booth quads.
-    /// - The seated frame (#352) adds 55: `vehicle::ride::follow_vehicles` writes a seated unit's
-    ///   `Transform`, `RemoteMotion` and our `Player` at the head of the entity-visuals chain, as
-    ///   `transport::compose_riders` does a rider's, against the same unordered readers (the range,
-    ///   reach, threat, spell-info and session feeds, the camera and the art scope), one frame late at
-    ///   worst.
-    /// - The missile targeting kit and ground following (#110) add 4: `spawn_missiles` and
-    ///   `move_missiles` arm and reap a targeting kit, writing `SpellKitSound` against
-    ///   `sound::spell::route_spell_kit_sounds` and `SpellKitFx` against the chain-beam spawner
-    ///   (each read a frame late at worst), and `move_missiles` reads the terrain heightfield
-    ///   against `rescatter_clutter`, which touches only the clutter.
-    /// - The kit's weapon effects and body procs (#110) add 17: `arm_aura_state_fx`,
-    ///   `play_state_done_kits` and `replay_morph_kit` stow the weapons through `SheathRequest`
-    ///   against `drain_death`, `commit_item_cast_on_pick`, `drain_go_openers` and
-    ///   `drain_trade_skill`: the driver keeps one request per unit, so two in one frame on one
-    ///   unit settle a frame late at worst;
-    ///   `play_body_procs` reads `NetEntity` against `refresh_live_display`, which only swaps a
-    ///   display; and `tick_shard_emitters` reads the terrain heightfield against
-    ///   `rescatter_clutter`, as `move_missiles` does.
-    /// - The missile targeting kit's whole play (#1045) adds 5 and orders 15 away: `spawn_missiles`
-    ///   and `move_missiles` stow through `SheathRequest` against `drain_death`,
-    ///   `commit_item_cast_on_pick` and `drain_go_openers`, as `arm_aura_state_fx` does; the aura node layer and the kit shakes now run after the visuals
-    ///   set.
-    /// - `record_spells_in_transit` reads a caster's place against `publish_camera_pose` (+1): a
-    ///   frame's lag does not move a landing time that matters.
-    /// - `target::scan::remember_last_enemy` reads `Player` for the auto-dismount check (`0x71b0c0`)
-    ///   against six writers (+6): a mover's flags a frame late only delay a sampled stamp.
-    /// - The cast attempt's area leg reads `CurrentArea` against `update_current_area` from each
-    ///   `CastLadder` drain (+9): a press reads the area under the player a frame late at worst.
-    /// - The cast attempt's place legs (`0x739650`) read `PlayerPlace` against `feed_zone_events`
-    ///   from the two click commits (+2), and the player's book for Cold Weather Flying against
-    ///   `drain_action_sets` from the other `CastLadder` drains (+10):
-    ///   a press reads the place or a slot write a frame late at worst, and neither drain changes
-    ///   which spells the book holds.
-    /// - The display swap's carry (#1043) adds 3 net: `refresh_live_display` reads the swapped
-    ///   unit's `AnimationPlayer` for its dying anim's progress against `apply_aura_anim_rate`,
-    ///   `drive_go_anim`, `drive_booth_turn`, `pose_markers` and `sync_tiles`, which pause or pose
-    ///   clocks; it reads one torn-down unit's clip time, a frame's step either way.
-    // The realm entry latch precedes UiFeed and the logout probe, ordering 54 roster/UI pairs.
-    // The corpse resolver (#636) follows the transport chain inside UiFeed, ordering 63 more.
-    // The press pass (#1215) runs the script calls ahead of the feeds and their drains, and the
-    // packet-derived state a press reads ahead of it, taking the count from at most 3891 to 3808.
-    // The live view (#1274) reads `Player` and the held objects' `Transform` at call time, so the
-    // frame declares 12340's order (`0x47eff0`: input, the net poll, the movement idle, the
-    // paint): the transport chain before the press, the tick's drains (`UiDrain`) before the
-    // world update, and the booths, quest markers and entity visuals after the drains, taking it
-    // to 3152.
-    // The quest rows read at the call (#1276) put `ItemDisplays`, a pure display cache, in every VM system's view; classed with `Creatures`, 3108 with the place legs (#1313).
-    // That count is Windows'. On macOS the cursor's `macos::drive` runs after the present stage
-    // instead of in `UiDrain`, unordered against the booths, the tip and the area update, and the
-    // Mac counts 3129; the ceiling is the higher platform's until the order is declared (#1333).
-    const UPDATE_ACTIONABLE_CEILING: usize = 3_129;
+    /// [`Classes`] explains, so the executor would order them however the graph falls. Read on the
+    /// declared graph ([`SyncPoints::Declared`]) after the build passes; `WOW_AMBIGUITY_DUMP=1`
+    /// prints every pair. None is left: every pair is ordered by 12340's loop, by its slot's steps,
+    /// or, for Bevy's and its plugins' own systems, by `EngineAfterLoop`.
+    const UPDATE_ACTIONABLE_CEILING: usize = 0;
 
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
-    /// Whether the `Update` ratchet fails or only warns. Off while #1245 moves the verbs onto the
-    /// live view: each piece moves the count by tens of pairs, parallel pieces conflict on the
-    /// ceiling, and the count differs by platform (#1333). The pairs that epic is about are
-    /// VM-only, which the census does not count. #1333 turns this back on once the epic lands.
-    const UPDATE_RATCHET_ENFORCED: bool = false;
+    /// The `Update` ratchet fails the test, never only warns.
+    const UPDATE_RATCHET_ENFORCED: bool = true;
 
     /// Fails when `n` passes the ceiling or falls more than `slack` below it; with `enforced`
     /// off, prints the same message as a warning instead.
@@ -1169,11 +1009,12 @@ pub(crate) mod schedule_tests {
         eprintln!("{what}: {n} ambiguous pairs (ceiling {ceiling}, slack {slack})");
         let problem = if n > ceiling {
             Some(format!(
-                "{n} ambiguous pairs in {what}; the ceiling is {ceiling}. A new system runs in an \
-                 undeclared order against something it shares state with — declare the order \
-                 (`.after`, a set, a `chain`), or raise the ceiling here with the reason. \
-                 `WOW_AMBIGUITY_DUMP=1` on this test lists the pairs; a resource that commutes \
-                 by construction belongs in `Classes` instead."
+                "{n} ambiguous pairs in {what}; the ceiling is {ceiling}. A system runs in an \
+                 undeclared order against something it shares state with. Order the pair as \
+                 12340 runs it (`.after`, a set, a `chain`, its loop slot's step; an engine or \
+                 plugin system by name in `game_loop`'s build pass), or explain it: a resource \
+                 that commutes by construction belongs in `Classes`. `WOW_AMBIGUITY_DUMP=1` on \
+                 this test lists the pairs."
             ))
         } else if n + slack < ceiling {
             Some(format!(
@@ -1185,7 +1026,7 @@ pub(crate) mod schedule_tests {
         };
         match problem {
             Some(message) if enforced => panic!("{message}"),
-            Some(message) => eprintln!("warning (not enforced, #1333): {message}"),
+            Some(message) => eprintln!("warning (not enforced): {message}"),
             None => {}
         }
     }
@@ -1413,7 +1254,7 @@ pub(crate) mod schedule_tests {
     /// Whether the frame floor fails or only warns. Off while #1245 moves the verbs onto the live
     /// view: its pieces add and fold systems in parallel, each edits these ceilings, and the count
     /// differs by platform (`CursorPlugin` registers one more `Update` system off macOS). #1333
-    /// turns it back on with the `Update` ambiguity ratchet once the epic lands.
+    /// turns it back on once the epic lands.
     const FRAME_FLOOR_ENFORCED: bool = false;
 
     /// The gate on the frame floor: a new per-frame system fails here until it has a real trigger
