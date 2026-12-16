@@ -91,14 +91,9 @@ const NEAREST_TIE_EPS: f32 = 1.0e-4 * MAX_FLOOR_DROP;
 /// two agree here and on [`EXTERIOR`]. 24 groups carry it: 14 in `stormwind.wmo`, 6 in Dire Maul
 /// and the 4 Razorfen enclosing shells.
 const CALLBACK_PASS: u32 = 0x10000;
-/// Destination flags whose interior-pass portal ref calls the exterior portal view: the inside
-/// leg tests `0x50148` before the call (`0x7ac3c0`-`0x7ac3d8`), which stamps the portal record
-/// (`0x7a8f3b`) for any of them and merges into the frustum rect only on `0x10008`
-/// (`0x7a9069`-`0x7a9072`).
+/// Destination flags whose portal ref stamps the portal record (`0x7ac3c0`-`0x7ac3d8`, `0x7a8f3b`) and merges into the frustum rect only on `0x10008` (`0x7a9069`-`0x7a9072`).
 const EXTERIOR_VIEW: u32 = 0x50148;
-/// Destination flags that merge the portal view into the frustum rect and end the portal
-/// recursion: an exterior (`0x8`) or callback-pass (`0x10000`) group is never entered through a
-/// doorway (`0x7ac3ce`, `0x7ac3ea`).
+/// Destination flags that merge the portal view and end the recursion: exterior `0x8` or callback-pass `0x10000` (`0x7ac3ce`, `0x7ac3ea`).
 const NO_RECURSE: u32 = 0x10008;
 /// The client's deferred-window worklist holds a fixed 16 records with no bound check. Shipped data
 /// never nears it, so a flood past it is flagged as our bug.
@@ -221,10 +216,7 @@ impl WmoPortalInstance {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WmoPlacementId(pub u32);
 
-/// A WMO placement's place in the map object defs' prepare order: `0x7bf120` tail-links each new
-/// def at `0x7bf1a5`, `0x7b6110` walks that list from its head (`0xd25440`, `0x7b6135`) and calls
-/// `0x792ad0` (at `0x7b6412`) per exterior group, which tail-links it into the bucket's list, so
-/// a bucket's list follows this order.
+/// A WMO placement's place in the map object defs' prepare order (`0x7bf120` tail-links defs at `0x7bf1a5`, `0x7b6110` walks them at `0x7b6135`; `0x792ad0` at `0x7b6412` tail-links exterior groups into buckets).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WmoPlacementOrder(pub u32);
 
@@ -567,10 +559,7 @@ impl FloodTrace for SeedTap {
     }
 }
 
-/// The deferred-window push test: a flood step merges its portal view into the exterior frustum
-/// rect exactly when its destination carries `0x10008` — an exterior (`0x8`) or callback-pass
-/// (`0x10000`) group (`0x7a9069`-`0x7a9072`). The portal record is stamped (`0x7a8f3b`) for any
-/// `0x50148` destination, [`EXTERIOR_LIT`] included, whether or not it merges.
+/// The deferred-window push test: merges into the exterior rect on `0x10008` (`0x7a9069`-`0x7a9072`) after stamping any `0x50148` destination (`0x7a8f3b`).
 fn opens_a_window(nav: &[WmoGroupNav], to: usize) -> bool {
     nav.get(to).is_some_and(|n| n.flags & NO_RECURSE != 0)
 }
@@ -706,10 +695,7 @@ pub(crate) struct GroupPvs {
     pub(crate) visible: Vec<bool>,
     /// Per absolute group index: draws with the interior fog triple.
     pub(crate) interior_fog: Vec<bool>,
-    /// The deferred exterior-window worklist this flood left, the client's window records: one
-    /// clipped NDC rect per doorway reached onto a `0x10008` destination (an exterior `0x8` or
-    /// callback-pass `0x10000` group). Pass 2 and [`ExteriorWindows`] both read it, as the
-    /// reference feeds both from one list.
+    /// The deferred exterior-window worklist: one clipped NDC rect per `0x10008` doorway reached, read by Pass 2 and [`ExteriorWindows`].
     pub(crate) windows: Vec<Rect>,
     /// Each visit's group and the screen rect it carried in, in visit order.
     pub(crate) views: Vec<(u16, Rect)>,
@@ -718,9 +704,7 @@ pub(crate) struct GroupPvs {
     pub(crate) iters: u32,
 }
 
-/// One step into a group by the portal walk: the group to enter, the group it was entered from (so
-/// the entry portal is never re-crossed), the screen rect, the depth, and whether the path kept an
-/// unbroken interior chain from the seed.
+/// One portal-walk step: the group, the group entered from (so its portal is never re-crossed), the screen rect, depth and interior-chain flag.
 struct Step {
     group: usize,
     came: usize,
@@ -743,9 +727,7 @@ struct Flood<'a> {
     /// The deferred exterior-window worklist Pass 1 leaves: the client's window records, reset at
     /// the flood's start and filled at each push.
     windows: Vec<Rect>,
-    /// The client's per-frame stamp in the portal record's first word bit `0x4` (`0x7a8f2e` tests
-    /// it, `0x7a8f3b` sets it): a portal adds at most one exterior view per frame, however many
-    /// paths reach it. It guards the store only, never the recursion; the first push wins.
+    /// The client's per-frame portal-word bit `0x4` (`0x7a8f2e` tests, `0x7a8f3b` sets): one exterior view per portal per frame, first push wins.
     portal_pushed: Vec<bool>,
     /// Each visit's group and the rect it carried in.
     views: Vec<(u16, Rect)>,
@@ -754,10 +736,7 @@ struct Flood<'a> {
 }
 
 impl Flood<'_> {
-    /// Enter `step.group`: run its callback (visible, view, fog) then recurse its portal refs in
-    /// table order (`0x7ac0ea`, `0x7ac48d`, `0x7ac4a1`-`0x7ac4ad`). `record_windows` is the
-    /// client's interior-pass flag, set for Pass 1 only, and each exterior portal view is recorded
-    /// just before that ref's recursion (`0x7ac3d8` then `0x7ac48d`).
+    /// Enter a group: callback (`0x7ac0ea`), then refs in table order (`0x7ac4a1`-`0x7ac4ad`); Pass 1 records each exterior view before its recursion (`0x7ac3d8`, `0x7ac48d`).
     fn enter<T: FloodTrace>(&mut self, step: Step, record_windows: bool, trace: &mut T) {
         let Step {
             group: g,
@@ -1285,10 +1264,7 @@ mod tests {
         );
     }
 
-    /// A destination carrying `0x10008` merges a window: an exterior (`0x8`) group or a
-    /// callback-pass (`0x10000`) group. The flags are Stormwind's own, from a live cull trace: of
-    /// its 306 groups only `g46` (`0x08809`) carries `0x8`; its streets and rooms are `0x40`
-    /// without `0x8`.
+    /// A `0x10008` destination merges a window: exterior `0x8` or callback-pass `0x10000`; Stormwind's `g46` (`0x08809`) is its only `0x8` group.
     #[test]
     fn an_exterior_or_callback_pass_group_opens_a_window_onto_the_open_world() {
         let g = |flags: u32| WmoGroupNav {
@@ -1538,10 +1514,7 @@ mod tests {
         }
     }
 
-    /// The portal flood enters a group's portal refs in table order: the callback runs at entry
-    /// (`0x7ac0ea`), then the recursion at `0x7ac48d` walks refs `0x7ac4a1`-`0x7ac4ad` ascending,
-    /// so ref 0's group is visited before ref 1's and is tail-linked into the room walk's group
-    /// list first (`0x799310` at `0x799366`).
+    /// The flood enters a group's refs in table order (`0x7ac0ea`, `0x7ac48d`, `0x7ac4a1`-`0x7ac4ad`), so ref 0's group visits and tail-links first (`0x799310`, `0x799366`).
     #[test]
     fn the_flood_enters_portal_refs_in_table_order() {
         let model = two_door_model();
@@ -1567,8 +1540,7 @@ mod tests {
         assert_eq!(pvs.visible, vec![true, true, true]);
     }
 
-    /// A floor-hole portal at z=10: the eye in the taproom (g1) over the stairwell (g0) gets g1
-    /// as the seed group and g0 as the across group, both full-screen roots.
+    /// A floor-hole portal at z=10: the eye in the taproom (g1) over the stairwell (g0) seeds g1 and across g0, both full-screen roots.
     fn stairwell_model() -> WmoModel {
         let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
             WmoGroupNav {
@@ -1621,8 +1593,7 @@ mod tests {
         }
     }
 
-    /// The inside leg walks the containing-group set in order (the set `0x795d40` builds, walked
-    /// at `0x7ad261`-`0x7ad2b5`), so the seed group is entered before the across group.
+    /// The inside leg walks the containing-group set in order (`0x795d40`, `0x7ad261`-`0x7ad2b5`), so the seed group is entered before the across group.
     #[test]
     fn the_flood_visits_the_seed_group_before_the_across_group() {
         let model = stairwell_model();
@@ -1651,9 +1622,7 @@ mod tests {
         assert!(pvs.visible[0] && pvs.visible[1]);
     }
 
-    /// A doorway into an exterior (`0x8`) or callback-pass (`0x10000`) group stops the interior
-    /// recursion (`0x7ac3c0`-`0x7ac3df`, `0x7ac097`-`0x7ac09d`), so neither group takes a Pass-1
-    /// view and nothing behind them is reached through them.
+    /// A doorway into exterior `0x8` or callback-pass `0x10000` stops the interior recursion (`0x7ac3c0`-`0x7ac3df`, `0x7ac097`-`0x7ac09d`), taking no Pass-1 view and reaching nothing behind.
     #[test]
     fn the_walk_stops_at_an_exterior_or_callback_doorway() {
         let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
@@ -1801,10 +1770,7 @@ mod tests {
         );
     }
 
-    /// `0x7a8f20` stamps the portal record (`0x7a8f3b`) for any `0x50148` destination before it
-    /// decides whether to merge into the frustum rect (`0x7a9069`-`0x7a9072`): an exterior-lit
-    /// (`0x40`) room stamps a doorway, so a later exterior group through the same portal index
-    /// adds no window.
+    /// `0x7a8f20` stamps the portal record (`0x7a8f3b`) for any `0x50148` destination before the merge test (`0x7a9069`-`0x7a9072`): an exterior-lit `0x40` room blocks a later exterior group on that portal index.
     #[test]
     fn a_non_merging_exterior_view_doorway_still_stamps_the_portal() {
         let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
@@ -2024,8 +1990,7 @@ mod tests {
         (pvs, clip)
     }
 
-    /// Each exterior doorway's window is recorded inside its ref's recursion (`0x7ac48d` after
-    /// `0x7ac3d8`), so a child room's window comes before its parent's later sibling's.
+    /// Each exterior doorway's window is recorded inside its ref's recursion (`0x7ac48d` after `0x7ac3d8`), so a child room's window precedes its parent's later sibling's.
     #[test]
     fn windows_are_recorded_depth_first_in_ref_order() {
         let model = two_windows_model(false);
@@ -2055,8 +2020,7 @@ mod tests {
         );
     }
 
-    /// The first path to reuse a portal index wins its window, and in recursion order the child
-    /// room's narrower carried rect wins over the seed's full-screen one (`0x7ac3d8`, `0x7ac48d`).
+    /// The first path to reuse a portal index wins its window; in recursion order the child room's narrower rect beats the seed's full-screen one (`0x7ac3d8`, `0x7ac48d`).
     #[test]
     fn a_portals_window_takes_the_first_recursion_rect() {
         let model = two_windows_model(true);

@@ -173,9 +173,7 @@ pub(crate) struct Placements {
     /// Bumped wherever a placement or prop gains its [`spawn::Sleeper`]: with
     /// [`Self::spawn_epoch`], the dormant table's inputs. A prop's spawn moves no spawn epoch.
     sleeper_epoch: u64,
-    /// The next WMO placement's place in the map object defs' prepare order: `0x7bf120` tail-links
-    /// each new def at `0x7bf1a5` and `0x7b6110` walks that list from its head (`0xd25440`,
-    /// `0x7b6135`), stamped at registration.
+    /// The next WMO placement's place in the map object defs' prepare order (`0x7bf120` tail-links each def at `0x7bf1a5`, `0x7b6110` walks it at `0x7b6135`), stamped at registration.
     next_placement_order: u32,
 }
 

@@ -64,18 +64,14 @@ pub struct UnitWmoRoom {
     /// The link inputs the claim was cast from: a GameObject's arrive with its model, after its
     /// first claim, and must re-cast it.
     link: Option<ObjectLink>,
-    /// The claim's place in its room groups' entity link lists (`0x7c1ff0`), ascending from the
-    /// head: head-linked GameObjects take decreasing negative keys, tail-linked units increasing
-    /// positive keys; a move past the object update's threshold (`0x780240`) frees and relinks
-    /// every link (`0x7c2f80`), taking a fresh key on the same side.
+    /// The claim's place in its room groups' entity link lists (`0x7c1ff0`): `0x7c201c` head-links GameObjects onto negative keys, tail-links the rest, and `0x7c2f80` relinks on a move past `0x780240`.
     order: GroupLinkOrder,
     /// The object update's last position and placement (`0x780240`), for the relink threshold.
     seen: Vec3,
     placed: Placed,
 }
 
-/// The entity link lists' two ends' keys (`0x7c1ff0` links at the head or tail): head-linked
-/// entities take decreasing negative keys, tail-linked ones increasing positive keys.
+/// The entity link lists' two ends' keys (`0x7c1ff0`): head links take decreasing negative keys, tail links increasing positive keys.
 #[derive(Resource, Default)]
 pub(super) struct RoomLinkCursor {
     head: i64,
@@ -83,8 +79,7 @@ pub(super) struct RoomLinkCursor {
 }
 
 impl RoomLinkCursor {
-    /// A fresh link key on the side the entity links: the head for static-flag `0x2` GameObjects,
-    /// the tail for the rest (`0x7c2015` tests the flag, `0x7c201c` head-links).
+    /// A fresh link key on the entity's side: `0x7c2015` tests static flag `0x2` for the head, else the tail (`0x7c201c` head-links).
     fn next(&mut self, head: bool) -> GroupLinkOrder {
         if head {
             self.head -= 1;
@@ -122,8 +117,7 @@ impl UnitWmoRoom {
         }
     }
 
-    /// A synthetic claim also linked into `also` groups, for tests of a room consumer's
-    /// first-visited group pick.
+    /// A synthetic claim also linked into `also` groups, for the first-visited group pick's tests.
     #[cfg(test)]
     pub(crate) fn claimed_with(room: WmoRoom, also: &[u16]) -> Self {
         Self {
@@ -311,9 +305,7 @@ pub(super) fn track_current_interior(
 /// so the claim may lag a transition by this much, well inside the wade band.
 const UNIT_ROOM_RESAMPLE_DIST_SQ: f32 = 0.25 * 0.25;
 
-/// Whether the object update (`0x780240`) calls `0x7a1bc0`, which frees and relinks every group
-/// link (`0x7c2f80` at `0x7a1bde`): the position moved past `0.000001` squared, a box end or the
-/// sphere centre past `0.0001` squared, or the radius shrank past `0.0001`.
+/// Whether the object update (`0x780240`) calls `0x7a1bc0` (relinking at `0x7c2f80`): the position moved past `0.000001` squared, a box end or centre past `0.0001` squared, or the radius shrank past `0.0001`.
 fn moved_past_threshold(seen: Vec3, before: Placed, pos: Vec3, after: Placed) -> bool {
     const POS_OUT: f32 = 0.000_001;
     const OUT: f32 = 0.000_1;
@@ -1875,10 +1867,7 @@ mod tests {
         assert_eq!(world.get::<UnitWmoRoom>(body).unwrap().room(), room);
     }
 
-    /// The room group's entity link list order (`0x7c1ff0`): tail-linked units take increasing
-    /// keys in link order and a head-linked GameObject a decreasing key; a move past the object
-    /// update's threshold (`0x780240`) frees and relinks every link (`0x7c2f80`), moving the
-    /// moved unit back to the tail, while a move below the threshold leaves it in place.
+    /// The group entity link list order (`0x7c1ff0`): `0x7c2f80` relinks a move past `0x780240`'s threshold onto the tail, a smaller move stays put.
     #[test]
     fn a_moved_unit_relinks_to_the_tail_of_the_group_list() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1933,7 +1922,10 @@ mod tests {
         world.run_system_once(track_unit_interiors).unwrap();
         let order = |world: &World, e: Entity| world.get::<UnitWmoRoom>(e).unwrap().link_order();
         let first = order(&world, one);
-        assert!(first < order(&world, two), "the first unit is ahead on the tail");
+        assert!(
+            first < order(&world, two),
+            "the first unit is ahead on the tail"
+        );
 
         // A late link re-casts the claim without moving the body: no relink.
         let link = Some(ObjectLink {

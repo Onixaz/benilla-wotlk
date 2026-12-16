@@ -25,15 +25,16 @@
 //! (`0x7bf740`, `0x79995f`); each portal walk's visited groups tail-link into the room walk's
 //! list in visit order (`0x799310`, tail-linked at `0x799366`): the second containing placement
 //! (`0xcd87a0`, when set) walks at `0x79a99e`, then the viewer's (`0xcd87a4`) at `0x79aa2c`,
-//! both before the sort-table cull (`0x79aa56`) that links other placements' groups, with each
-//! group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects at `0x7c201c`,
-//! tail-links the rest, and `0x7c2f80` refills it on a move past `0x780240`); and the
-//! sorted-models pass walks interior-linked objects in map entity list order (`0x792ee1`) then
-//! rejected ones per bucket in reverse map entity list order (`0x793205`-`0x79324b`). The walk
-//! runs the set order backwards, so [`SetStep`] carries each lane's set order; the chunk lane
-//! still orders by entity until the chunks' MCRF references are read (#1804). The reference keeps
-//! the list across frames, a set model staying at its first link (`0x823f39`); benilla rebuilds
-//! it each frame from that frame's culls (#1799).
+//! both before the sort-table cull (`0x79aa56`). Each group's MODR list and its entity link list
+//! (`0x7c1ff0` head-links GameObjects at `0x7c201c`, tail-links the rest, and `0x7c2f80` refills
+//! it on a move past `0x780240`) order the room lanes; other placements' groups enter the room
+//! walk by the exterior-group cull (`0x79a160` -> `0x7b3a10`, `0x79a2ad`-`0x79a2ba`), ordered here
+//! by prepare order (#1957); and the sorted-models pass walks interior-linked objects in map
+//! entity list order (`0x792ee1`) then rejected ones per bucket in reverse map entity list order
+//! (`0x793205`-`0x79324b`). The walk runs the set order backwards, so [`SetStep`] carries each
+//! lane's set order; the chunk lane orders by entity until the chunks' MCRF references are read
+//! (#1804). The reference keeps the list across frames, a set model staying at its first link
+//! (`0x823f39`); benilla rebuilds it each frame from that frame's culls (#1799).
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -89,25 +90,15 @@ pub enum RoomLane {
     Object,
 }
 
-/// An entity's place in the map entity list (`0xaeedd0`), ascending from its head. Stamped when
-/// the entity enters the map: what the reference head-links (`0x7c0670` via `0x743760`:
-/// GameObjects, dynamic objects, units whose template `type_flags` has `0x400000`) takes
-/// decreasing negative keys, what it tail-links (other units, corpses) increasing positive keys.
+/// An entity's place in the map entity list (`0xaeedd0`), ascending from its head: `0x7c0670` via `0x743760` head-links GameObjects, dynamic objects and `0x400000`-flagged units onto negative keys, tail-links others onto positive keys.
 #[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]
 pub struct MapLinkOrder(pub i64);
 
-/// An entity's place in its room group's entity link list (`0x7c1ff0` into group `+0x84`),
-/// ascending from its head: head-linked GameObjects (object-create flag bit `0x1` sets static flag
-/// `0x2`, `0x781ab2`-`0x781ab7`) take decreasing negative keys, tail-linked units and dynamic
-/// objects increasing positive keys; a move past the object update's threshold (`0x780240`)
-/// frees and relinks every link (`0x7c2f80` at `0x7a1bde`), taking a fresh key on the same side.
+/// An entity's place in its room group's entity link list (`0x7c1ff0` into group `+0x84`), ascending from its head: `0x7c201c` head-links static-flag `0x2` GameObjects onto negative keys, tail-links the rest, and `0x7c2f80` relinks on a move past `0x780240`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]
 pub struct GroupLinkOrder(pub i64);
 
-/// A WMO prop's index in each listing group's MODR list: `0x7bf740` walks a group's MODR list in
-/// order and tail-links the props of set 0 and the placement's own set (`0x7bf80a`), while a prop
-/// of an override set (`[def+0x150]`) head-links (`0x7bf7fd` -> `0x7bf803`), parallel to the
-/// `WmoGroupVis` groups the prop rides.
+/// A WMO prop's MODR index per listing group (`0x7bf740`): set-0 and placement-set props tail-link (`0x7bf80a`), an override-set prop's head link (`0x7bf7fd` -> `0x7bf803`) is not ported (#1958).
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DoodadOrder {
     /// One MODR index per group of `EmitterFade.room.groups`, or `u16::MAX` when unknown.
@@ -122,9 +113,7 @@ pub enum SortTie {
     Entity,
     /// The object lane: the map entity list reversed by the bucket's head link (`0x792f46`).
     Object(Reverse<MapLinkOrder>),
-    /// The exterior-group lane: the listing group's bucket, the defs' prepare order (`0x7b6110`
-    /// at `0x7b6412`), its group (`0x7bde50` tail-links groups in index order), then its MODR
-    /// index (`0x79995f`).
+    /// The exterior-group lane: cull bucket, the defs' prepare order (`0x7b6110` at `0x7b6412`), group (`0x7bde50`), then MODR index (`0x79995f`).
     Group {
         cull_bucket: u8,
         place: u32,
@@ -141,22 +130,16 @@ pub enum RoomTie {
     Entity,
     /// The doodad lane: the doodad's MODR index in the group (`0x7bf740`).
     Doodad(u16),
-    /// The object lane: the group's entity link list order (`0x7c1ff0` head-links GameObjects,
-    /// tail-links the rest, and `0x7c2f80` refills it on a move past `0x780240`).
+    /// The object lane: the group's entity link list (`0x7c1ff0` head-links GameObjects, tail-links the rest; `0x7c2f80` refills it past `0x780240`).
     Object(GroupLinkOrder),
 }
 
 /// Which placement a room-walk step belongs to, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum RoomPlace {
-    /// The viewer's containing placement (`0xcd87a4`): `0x79aa2c` walks its portals and
-    /// tail-links its visited groups into the room walk's list (`0x799366`) before the sort-table
-    /// cull (`0x79aa56`), after the second containing placement (`0xcd87a0`, when set) walked at
-    /// `0x79a99e`; that second placement is not modelled, the claim carrying one placement.
+    /// The viewer's containing placement (`0xcd87a4`): `0x79aa2c` walks its portals and tail-links the visited groups (`0x799366`) before the sort-table cull (`0x79aa56`); the second containing placement (`0xcd87a0`, `0x79a99e`) is not modelled (#1959).
     Viewer,
-    /// Any other placement, by the map object defs' prepare order (`0x7bf120` tail-links each def
-    /// at `0x7bf1a5`, `0x7b6110` walks the list from its head at `0x7b6135`) until the sort table's
-    /// cull order across placements is carried.
+    /// Any other placement, in benilla by the map object defs' prepare order (`0x7bf120` tail-links each def at `0x7bf1a5`, `0x7b6110` walks it at `0x7b6135`); 12340 orders them by the exterior-group cull (`0x79a160` -> `0x7b3a10`, `0x79a2ad`-`0x79a2ba`) (#1957).
     Other(u32),
 }
 
@@ -174,11 +157,9 @@ pub enum LeftOut {
 pub enum LeftOutTie {
     #[default]
     Entity,
-    /// Interior-linked objects, tail-linked while the map entity list is walked from its head
-    /// (`0x7b5590` at `0x7b55c0`, tail link `0x792ee1`).
+    /// Interior-linked objects, tail-linked while the map entity list is walked from its head (`0x7b5590` at `0x7b55c0`, tail link `0x792ee1`).
     Interior(MapLinkOrder),
-    /// Rejected objects: each bucket list is walked from its head (`0x793060` at `0x793205`-
-    /// `0x79324b`), its head-link `0x792f46` reversing the map entity list's order.
+    /// Rejected objects: each bucket list is walked from its head (`0x793060` at `0x793205`-`0x79324b`), its head link (`0x792f46`) reversing the map entity list.
     Rejected(Reverse<MapLinkOrder>),
 }
 
@@ -188,14 +169,9 @@ pub enum LeftOutTie {
 pub enum SetStep {
     /// The sort table's cull (`0x79a790`): bucket, lane, then the lane's set order.
     SortTable(u8, SortLane, SortTie),
-    /// The room walk (`0x79a260`): the placement (in 12340 the second containing placement walks
-    /// at `0x79a99e` ahead of the viewer's at `0x79aa2c`, both before the sort-table cull at
-    /// `0x79aa56`; only the viewer's placement is keyed), the group's rank in the portal walk's
-    /// visit order (`0x799310` tail-links at `0x799366`), the group, then lane and set order
-    /// (`0x799b70`, `0x793270`).
+    /// The room walk (`0x79a260`): placement (only the viewer's is keyed; the second containing placement `0xcd87a0` walked at `0x79a99e` is not, #1959), visit rank (`0x799310`, `0x799366`), group, lane and set order (`0x799b70`, `0x793270`).
     Room(RoomPlace, u16, u16, RoomLane, RoomTie),
-    /// The sorted-models pass (`0x793450`): its list's part, the bucket a rejected object was
-    /// listed from, then its order.
+    /// The sorted-models pass (`0x793450`): its list's part, the bucket a rejected object was listed from, then its order.
     LeftOut(LeftOut, u8, LeftOutTie),
 }
 
@@ -400,9 +376,7 @@ impl SceneRooms<'_, '_> {
         self.portals.get(instance).ok().map(|(p, _)| p)
     }
 
-    /// The placement term of a room-walk step: the camera's claiming placement is the viewer's
-    /// (`0x79aa2c` before the sort-table cull at `0x79aa56`, after the second containing
-    /// placement's `0x79a99e` walk), every other by prepare order.
+    /// The placement term of a room-walk step: the camera's claiming placement is the viewer's (`0x79aa2c`, after the second placement's `0x79a99e` walk and before the `0x79aa56` cull), every other in prepare order.
     fn room_place(&self, instance: Entity) -> RoomPlace {
         let viewer = self
             .viewer
@@ -416,10 +390,7 @@ impl SceneRooms<'_, '_> {
         }
     }
 
-    /// The placement's place among the map object defs' prepare order: `0x7bf120` tail-links each
-    /// new def at `0x7bf1a5`, `0x7b6110` walks that list from its head (`0xd25440`, `0x7b6135`),
-    /// and `0x792ad0` at `0x7b6412` tail-links each exterior group into the bucket's list, zero
-    /// when unstamped.
+    /// The placement's place among the map object defs' prepare order (`0x7bf120` tail-links each def at `0x7bf1a5`, `0x7b6110` walks it at `0x7b6135`), zero when unstamped.
     fn place_order(&self, instance: Entity) -> u32 {
         self.portals
             .get(instance)
@@ -478,9 +449,7 @@ impl SceneRooms<'_, '_> {
             .is_none_or(|(flags, ..)| flags & SORTED_GROUP != 0)
     }
 
-    /// A group's place in the portal walk's visit order: the index of its first visit in `views`,
-    /// which `0x799310` tail-links into the room walk's list (`0x799366`). A building no flood
-    /// narrowed (`views` empty) orders by group index; a group the walk did not reach ranks last.
+    /// A group's rank in the portal walk's visit order: its first visit index in `views` (`0x799310`, tail link `0x799366`), group index with no flood, last when unvisited.
     fn walk_rank(&self, instance: Entity, group: u16) -> u16 {
         let Some(portal) = self.portal(instance) else {
             return group;
@@ -497,13 +466,7 @@ impl SceneRooms<'_, '_> {
     }
 }
 
-/// Where an object is set animating. Linked into an interior group (the link sets `0x1` at
-/// `0x7c2f48` or `0x7c2b9b`, which keeps it out of the buckets at `0x792ea3`), the room walk sets
-/// it in the first of its groups the portal walk visits whose carried views keep its sphere
-/// (`0x7932f2`, guard `0x7932c4`); else the sort table at its box's nearest corner (`0x792e60`)
-/// when the camera frustum keeps its sphere (`0x79310e`). One either left out is set by the
-/// sorted-models pass when its sphere's centre is within 33.3 yd of the camera (`0x793510`); an
-/// object past the last bucket is never listed. `None` when nothing sets it.
+/// Where an object is set animating: an interior link (`0x7c2f48`/`0x7c2b9b`, kept out of buckets at `0x792ea3`) goes to the room walk's first visited linked group whose views keep it (`0x7932f2`, guard `0x7932c4`); else the bucket (`0x792e60`, `0x79310e`) or left-out pass within 33.3 yd (`0x793510`); `None` past the last bucket.
 pub fn object_step(
     view: &SortView,
     cull: &SceneCull,
@@ -556,11 +519,7 @@ pub fn object_step(
     }
 }
 
-/// Where a placed doodad is set animating. A map doodad goes with the nearest map chunk its
-/// sphere's square overlaps, the chunks that list it (`0x799d40`). A building's doodad goes with
-/// the bucket of the first exterior group culled for it (`0x7998a0`), or its own sphere centre's
-/// if that is farther; a doodad of interior groups alone goes with the room walk of the first of
-/// its groups the portal walk visits (`0x799b70`, `0x799310`). `None` past the last bucket.
+/// Where a placed doodad is set animating: a map doodad from its chunk (`0x799d40`); a building's from its first exterior group's bucket or its sphere centre's if farther (`0x7998a0`); interior-only from its room walk's first visited group (`0x799b70`, `0x799310`); `None` past the last bucket.
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
@@ -1265,9 +1224,7 @@ mod tests {
         }
     }
 
-    /// Two objects in one bucket: the map entity list is walked head to tail (`0x7b5590`) and each
-    /// object is linked at the bucket's head (`0x792f46`), so the cull sets the bucket's list from
-    /// its head (`0x793060`) and the walk fires in map entity list order (`0xaeedd0`).
+    /// Two objects in one bucket walk in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, set from `0x793060`, walked at `0xaeedd0`).
     #[test]
     fn two_objects_in_one_bucket_walk_in_the_map_entity_lists_order() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1316,10 +1273,7 @@ mod tests {
         );
     }
 
-    /// Two doodads of one exterior group: the group's doodads are linked in its MODR order
-    /// (`0x7bf740`) and each is tail-linked into the bucket's doodad list as the group is culled
-    /// (`0x79995f`), which the cull walks from the head (`0x7987a0`); the walk fires the later
-    /// MODR entry first.
+    /// Two doodads of one exterior group walk later MODR first (`0x7bf740` tail-links into the bucket at `0x79995f`, walked from its head at `0x7987a0`).
     #[test]
     fn two_doodads_of_one_group_walk_in_reverse_modr_order() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1411,9 +1365,7 @@ mod tests {
         );
     }
 
-    /// Two rooms: the room walk takes its groups in the portal walk's visit order (`0x799310`,
-    /// tail-linked at `0x799366`), not group index order; its doodads are set per group from the
-    /// head of the group's list (`0x799b70`), so the later visit is set first.
+    /// Two rooms follow the portal walk's visit order (`0x799310`, tail-linked at `0x799366`), not group index; doodads set per group from its head (`0x799b70`).
     #[test]
     fn two_rooms_follow_the_portal_walks_visit_order() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1500,10 +1452,7 @@ mod tests {
         );
     }
 
-    /// An interior object linked into two groups is set by the first group the portal walk
-    /// reaches whose carried views keep its sphere (`0x793270` per group in visit order, guard
-    /// `0x7932c4`), not the lowest group index; a first-visited group whose views miss it gives
-    /// way to the next visited group that keeps it.
+    /// An object linked into two groups is set by the first visited group whose carried views keep it (`0x793270` in visit order, guard `0x7932c4`), not the lowest group index.
     #[test]
     fn an_object_linked_into_two_groups_is_set_by_the_first_visited_group_that_keeps_it() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1589,9 +1538,7 @@ mod tests {
         );
     }
 
-    /// Two units and a GameObject in one room fire in the group's entity link list order
-    /// (`0x793270` walks it from the head): the GameObject head-links (`0x7c201c`) in front of
-    /// the tail-linked units, so the tail units fire first, latest tail first.
+    /// Two units and a GameObject in one room fire in group entity link list order (`0x793270`): the GameObject head-links (`0x7c201c`), so tail units fire first, latest tail first.
     #[test]
     fn room_objects_fire_in_their_group_link_list_order() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1670,10 +1617,7 @@ mod tests {
         );
     }
 
-    /// Left-out objects: the sorted-models pass walks its culled list from the head (`0x793450`).
-    /// Interior-linked objects were tail-linked in map entity list order (`0x792ee1`), so the
-    /// later list entry fires first; rejected objects were appended per bucket in the bucket
-    /// list's reverse map entity order (`0x793205`-`0x79324b`), so the earlier entity fires first.
+    /// Left-out objects walk their culled list from the head (`0x793450`): interior ones tail-linked in map order (`0x792ee1`), rejected ones per bucket in reverse map order (`0x793205`-`0x79324b`).
     #[test]
     fn left_out_objects_follow_the_culled_lists_order() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1800,9 +1744,7 @@ mod tests {
             .id()
     }
 
-    /// Two placements' exterior groups in one bucket follow the defs' prepare order (`0x7b6110`
-    /// walks the map object defs' list from its head and `0x792ad0` at `0x7b6412` tail-links
-    /// into the bucket), not entity order.
+    /// Two placements' exterior groups in one bucket follow the defs' prepare order (`0x7b6110`, `0x792ad0` at `0x7b6412`), not entity order.
     #[test]
     fn two_placements_exterior_groups_follow_the_prepare_order() {
         use crate::wmo_portal::WmoPlacementOrder;
@@ -1880,11 +1822,7 @@ mod tests {
         );
     }
 
-    /// Two placements' rooms do not interleave: the viewer's containing placement (`0xcd87a4`) walks
-    /// its portals before the sort-table cull (`0x79aa2c` before `0x79aa56`) and tail-links its
-    /// visited groups into the room walk's list (`0x799310`, `0x799366`) ahead of the groups the
-    /// cull links for another placement, so its rooms are one block set before the other's. A
-    /// second containing placement (`0xcd87a0`, when set) walks ahead of the viewer's at `0x79a99e`.
+    /// Two placements' rooms stay in one block: the viewer's walk (`0x79aa2c` before `0x79aa56`) tail-links its groups (`0x799366`) ahead of another placement's, ordered here by prepare order (#1957); `0xcd87a0` (`0x79a99e`) is not modelled (#1959).
     #[test]
     fn two_placements_rooms_stay_in_one_block_viewer_before_other() {
         use crate::wmo_portal::{CameraInteriorClaim, InteriorClaim, WmoRoom};
