@@ -194,8 +194,9 @@ pub struct ParticleEmitter {
     /// sampler. A doodad multiplies its distance fade.
     alpha_src: Option<Entity>,
     alpha: f32,
-    /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x19c`), set per frame
-    /// by a UI tile or booth pane; 1.0 in the world.
+    /// The model frame's pane alpha (12340's model `+0x178` folded into `+0x198` at `0x82f26e`,
+    /// which `0x830c05` clamps into the emitter's `+0x130`), set per frame by a UI tile or booth
+    /// pane; 1.0 in the world.
     pane_alpha: f32,
     /// The model (never the bone joint) whose live translation is this pool's sort point, and
     /// only that: a world-mode store is frozen at birth. `None` sorts at the spawn placement.
@@ -261,8 +262,8 @@ pub struct ParticleEmitter {
 }
 
 /// An emitter's drawn alpha: its source model's render alpha, a placed doodad's distance fade,
-/// and its model frame's pane alpha (12340 folds model `+0x178` into `+0x19c` at `0x82f26e` and
-/// clamps that into the emitter's alpha scale at `0x830c05`).
+/// and its model frame's pane alpha (12340 folds model `+0x178` into `+0x198` at `0x82f26e`,
+/// stored at `0x82f279`, which `0x830c05` clamps into the emitter's `+0x130` at `0x830c29`).
 pub(crate) fn emitter_alpha(source: f32, fade: f32, pane: f32) -> f32 {
     source * fade * pane
 }
@@ -362,7 +363,7 @@ impl ParticleEmitter {
     }
 
     /// Scale this cloud by its model frame's pane alpha; 12340 multiplies the model's `+0x178`
-    /// into its effective alpha (`0x82f26e`) and clamps it into the emitter's scale (`0x830c05`).
+    /// into `+0x198` (`0x82f26e`) and clamps that into the emitter's `+0x130` (`0x830c05`).
     pub fn set_alpha(&mut self, alpha: f32) {
         self.pane_alpha = alpha;
     }
@@ -891,8 +892,9 @@ pub(crate) mod tests {
         app.world().get::<ParticleEmitter>(e).unwrap().seq
     }
 
-    /// A model frame's pane alpha multiplies the emitter cloud's alpha, as 12340 folds the
-    /// model's `+0x178` into `+0x19c` and copies it to `emitter+0x1a8` (`0x82f26e`).
+    /// A model frame's pane alpha multiplies the emitter cloud's alpha, as 12340 folds the model's
+    /// `+0x178` into `+0x198` (`0x82f26e`, stored `0x82f279`), which `0x830c05` clamps into the
+    /// emitter's `+0x130` (`0x830c29`).
     #[test]
     fn a_pane_alpha_scales_the_emitter_cloud() {
         assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
