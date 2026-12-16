@@ -166,7 +166,7 @@ pub(super) fn expand_quads(
         let center = particle_center(frame, placement, p);
         // The half-extents per axis (corners ±1.0), times the particle's size roll, the gated
         // twinkle and the flagged instance scale (`0x97bf88`); a twinkle range with min == max
-        // burns steady.
+        // burns steady at `min` times the ramp.
         let k = def.twinkle(noise) * scale;
         let (half_x, half_y) = (
             ol.size[0] * p.size_mul[0] * k,

@@ -2,42 +2,41 @@
 
 use benilla_formats::{open_chain, parse_m2_particle_emitters, ParticleBlend};
 
-/// File `+0x188` and `+0x18c` are twinkleScale `{min, max}`, a per-frame size flicker skipped when
-/// the range is degenerate, not a spawn-time multiplier: the kobold candle authors `{0, 0}` and
-/// burns in the reference.
+/// Twinkle `{min, max}` scales every quad by `min + noise · (max − min)` (`0x97bf88`), a steady
+/// `min` when the range is degenerate: on the stock archives the kobold candle's `{0, 0}` draws no
+/// quad, the night elf street lamp's `{1, 1}` keeps its ramp size, and the campfire's `{0, 1}`
+/// flickers.
 #[test]
-fn twinkle_fields_gate_not_scale() {
+fn twinkle_scales_by_min_plus_noise_range() {
     let data = benilla_formats::wow_data_or_skip!();
-    let chain = open_chain(&data).expect("open vanilla patch chain");
+    let chain = open_chain(&data).expect("open the patch chain");
+    let emitters = |path: &str| {
+        parse_m2_particle_emitters(
+            &benilla_formats::read_m2(&chain, path).unwrap_or_else(|e| panic!("{path}: {e:#}")),
+        )
+        .unwrap_or_else(|e| panic!("{path}: {e:#}"))
+    };
 
-    let kobold = parse_m2_particle_emitters(
-        &benilla_formats::read_m2(&chain, "Creature\\Kobold\\Kobold.m2").expect("read Kobold.m2"),
-    )
-    .expect("parse kobold emitters");
-    assert_eq!(kobold.len(), 1, "kobold has one candle emitter");
-    let candle = &kobold[0];
+    let candle = &emitters("Creature\\Kobold\\Kobold.m2")[0];
     assert_eq!((candle.twinkle_min, candle.twinkle_max), (0.0, 0.0));
     assert_eq!(
         candle.twinkle(0.7),
-        1.0,
-        "degenerate {{0,0}} twinkle is identity — the candle burns at ramp size"
-    );
-    assert!(
-        candle.over_life.sample(0.5).size[0] > 0.0,
-        "the candle flame's over-life size ramp is nonzero"
+        0.0,
+        "a steady {{0,0}} is a ×0, not skipped"
     );
 
-    let campfire = parse_m2_particle_emitters(
-        &benilla_formats::read_m2(
-            &chain,
-            "World\\Azeroth\\Elwynn\\PassiveDoodads\\Campfire\\ElwynnCampfire.m2",
-        )
-        .expect("read ElwynnCampfire.m2"),
-    )
-    .expect("parse campfire emitters");
-    let glow = &campfire[0];
+    let lamp =
+        &emitters("World\\Generic\\NightElf\\Passive Doodads\\Lamps\\KalidarStreetLamp02.m2")[0];
+    assert_eq!((lamp.twinkle_min, lamp.twinkle_max), (1.0, 1.0));
+    assert_eq!(
+        lamp.twinkle(0.3),
+        1.0,
+        "a steady {{1,1}} keeps the ramp size"
+    );
+
+    let glow = &emitters("World\\Azeroth\\Elwynn\\PassiveDoodads\\Campfire\\ElwynnCampfire.m2")[0];
     assert_eq!((glow.twinkle_min, glow.twinkle_max), (0.0, 1.0));
-    assert_eq!(glow.twinkle(0.25), 0.25, "active range lerps min..max");
+    assert_eq!(glow.twinkle(0.25), 0.25, "an active range lerps min..max");
     assert!(glow.twinkle_percent.is_finite() && glow.twinkle_speed.is_finite());
 }
 
