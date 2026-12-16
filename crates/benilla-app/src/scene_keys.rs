@@ -225,7 +225,9 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_world::scene_list::{LeftOut, RoomLane, SortLane};
+    use benilla_world::scene_list::{
+        LeftOut, MapLinkOrder, RoomLane, RoomTie, SortLane, SortTie,
+    };
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -306,6 +308,74 @@ mod tests {
         assert_eq!(
             walked(vec![near, chest, prop, linked]),
             [e(2), e(4), e(3), e(1)]
+        );
+    }
+
+    /// Two objects in one bucket: the map entity list is walked head to tail (`0x7b5590`) into
+    /// the bucket's head (`0x792f46`), so the cull sets the bucket list backwards (`0x793060`) and
+    /// the walk fires in map entity list order (`0xaeedd0`).
+    #[test]
+    fn two_objects_in_one_bucket_fire_in_map_entity_list_order() {
+        let first = MapLinkOrder(-1);
+        let second = MapLinkOrder(-2);
+        // The first enterer has the larger entity id, so an entity tie would fire it first.
+        let a = (
+            SetStep::SortTable(1, SortLane::Object, SortTie::Object(std::cmp::Reverse(first))),
+            e(2),
+            Model::Object,
+        );
+        let b = (
+            SetStep::SortTable(1, SortLane::Object, SortTie::Object(std::cmp::Reverse(second))),
+            e(1),
+            Model::Object,
+        );
+        assert_eq!(
+            walked(vec![a, b]),
+            [e(1), e(2)],
+            "the second enterer, at the map entity list's head, fires first"
+        );
+    }
+
+    /// Two doodads of one exterior group: the group's MODR order (`0x7bf740`) tail-links them
+    /// into the bucket's doodad list as the group is culled (`0x79995f`), and the cull walks that
+    /// list from its head (`0x7987a0`), so the later MODR entry fires first.
+    #[test]
+    fn two_group_doodads_fire_in_reverse_modr_order() {
+        let tie = |modr| SortTie::Group {
+            cull_bucket: 1,
+            group: 0,
+            modr,
+        };
+        // MODR entry 0 has the larger entity id, so an entity tie would fire it first.
+        let earlier = (SetStep::SortTable(1, SortLane::Group, tie(0)), e(2), Model::Doodad);
+        let later = (SetStep::SortTable(1, SortLane::Group, tie(1)), e(1), Model::Doodad);
+        assert_eq!(
+            walked(vec![earlier, later]),
+            [e(1), e(2)],
+            "the later MODR entry fires first"
+        );
+    }
+
+    /// Two rooms: the room walk takes its groups in the portal walk's visit order (`0x799310`,
+    /// tail link `0x799366`), so the later visit fires first.
+    #[test]
+    fn rooms_fire_in_reverse_visit_order() {
+        let building = e(9);
+        // The first visit is group 1, the later one group 0: the reverse of group index order.
+        let first_visit = (
+            SetStep::Room(building, 0, 1, RoomLane::Doodad, RoomTie::Doodad(0)),
+            e(1),
+            Model::Doodad,
+        );
+        let later_visit = (
+            SetStep::Room(building, 4, 0, RoomLane::Doodad, RoomTie::Doodad(0)),
+            e(2),
+            Model::Doodad,
+        );
+        assert_eq!(
+            walked(vec![first_visit, later_visit]),
+            [e(2), e(1)],
+            "the later visit fires first"
         );
     }
 }

@@ -913,4 +913,319 @@ mod tests {
             "the pass sets after every cull, so its objects fire before the buckets and rooms"
         );
     }
+
+    /// One placed group's nav row for a new room-walk test.
+    fn nav(flags: u32, lo: [f32; 3], hi: [f32; 3]) -> benilla_assets::WmoGroupNav {
+        benilla_assets::WmoGroupNav {
+            flags,
+            bbox_min: lo,
+            bbox_max: hi,
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        }
+    }
+
+    /// Two objects in one bucket: the map entity list is walked head to tail (`0x7b5590`) and each
+    /// object is linked at the bucket's head (`0x792f46`), so the cull sets the bucket's list from
+    /// its head (`0x793060`) and the walk fires in map entity list order (`0xaeedd0`).
+    #[test]
+    fn two_objects_in_one_bucket_walk_in_the_map_entity_lists_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        // Two GameObjects entering the map in turn: both link at its entity list's head
+        // (`0x7c0670`), so the first takes -1 and the second -2.
+        let first = MapLinkOrder(-1);
+        let second = MapLinkOrder(-2);
+        let first_entity = Entity::from_raw_u32(11).expect("valid entity id");
+        let second_entity = Entity::from_raw_u32(12).expect("valid entity id");
+        let mut walk = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let at = self::chest([40.0, 0.0, 1.0], 1.5);
+                let step = |link| {
+                    object_step(&view, &cull, &at, link, None, &rooms).expect("in the table")
+                };
+                vec![(step(first), first_entity), (step(second), second_entity)]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            walk[0].0,
+            SetStep::SortTable(
+                1,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(first))
+            )
+        );
+        assert_eq!(
+            walk[1].0,
+            SetStep::SortTable(
+                1,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(second))
+            )
+        );
+        // The walk runs the set order backwards: the second enterer, at the entity list's head,
+        // is set first and so fires last.
+        walk.sort_by(|a, b| b.0.cmp(&a.0));
+        assert_eq!(
+            walk.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
+            [second_entity, first_entity]
+        );
+    }
+
+    /// Two doodads of one exterior group: the group's doodads are linked in its MODR order
+    /// (`0x7bf740`) and each is tail-linked into the bucket's doodad list as the group is culled
+    /// (`0x79995f`), which the cull walks from the head (`0x7987a0`); the walk fires the later
+    /// MODR entry first.
+    #[test]
+    fn two_doodads_of_one_group_walk_in_reverse_modr_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![nav(0x8, [60.0, -5.0, 0.0], [70.0, 5.0, 10.0])],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let (camera, frustum, _) = camera_at([10.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let first = world
+            .spawn(host([65.0, 0.0, 0.0], Some((building, &[0]))))
+            .id();
+        let second = world
+            .spawn(host([66.0, 1.0, 0.0], Some((building, &[0]))))
+            .id();
+        let order = |modr: u16| DoodadOrder {
+            modr: std::sync::Arc::from(vec![modr]),
+        };
+        let orders = [order(0), order(1)];
+        let steps = world
+            .run_system_once(move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                hosts
+                    .iter()
+                    .map(|(entity, host)| {
+                        let order = if entity == first { &orders[0] } else { &orders[1] };
+                        (
+                            doodad_step(host, Some(order), &view, &rooms).expect("in the table"),
+                            entity,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .expect("the step system runs");
+        let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
+        assert_eq!(
+            step_of(first),
+            Some(SetStep::SortTable(
+                1,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 1,
+                    group: 0,
+                    modr: 0,
+                }
+            ))
+        );
+        assert_eq!(
+            step_of(second),
+            Some(SetStep::SortTable(
+                1,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 1,
+                    group: 0,
+                    modr: 1,
+                }
+            ))
+        );
+        let mut walk = steps;
+        walk.sort_by(|a, b| b.0.cmp(&a.0));
+        assert_eq!(
+            walk.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
+            [second, first],
+            "the later MODR entry is set first and fires last"
+        );
+    }
+
+    /// Two rooms: the room walk takes its groups in the portal walk's visit order (`0x799310`,
+    /// tail-linked at `0x799366`), not group index order; its doodads are set per group from the
+    /// head of the group's list (`0x799b70`), so the later visit is set first.
+    #[test]
+    fn two_rooms_follow_the_portal_walks_visit_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![
+                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+            ],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let (camera, _, clip) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true, true],
+                interior_fog: vec![false, false],
+                liquid_visited: vec![false, false],
+                // Group 1 is reached first, the reverse of group index order.
+                views: vec![
+                    (1, Frustum::from_clip_from_world(&clip)),
+                    (0, Frustum::from_clip_from_world(&clip)),
+                ],
+                flooded: vec![None, None],
+            })
+            .id();
+        let room0 = world
+            .spawn(host([1.0, 0.0, 0.0], Some((building, &[0]))))
+            .id();
+        let room1 = world
+            .spawn(host([2.0, 0.0, 0.0], Some((building, &[1]))))
+            .id();
+        let order = DoodadOrder {
+            modr: std::sync::Arc::from(vec![0]),
+        };
+        let steps = world
+            .run_system_once(move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                hosts
+                    .iter()
+                    .map(|(entity, host)| {
+                        (
+                            doodad_step(host, Some(&order), &view, &rooms)
+                                .expect("in the room walk"),
+                            entity,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .expect("the step system runs");
+        let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
+        assert_eq!(
+            step_of(room0),
+            Some(SetStep::Room(
+                building,
+                1,
+                0,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0)
+            ))
+        );
+        assert_eq!(
+            step_of(room1),
+            Some(SetStep::Room(
+                building,
+                0,
+                1,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0)
+            ))
+        );
+        let mut walk = steps;
+        walk.sort_by(|a, b| b.0.cmp(&a.0));
+        assert_eq!(
+            walk.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
+            [room0, room1],
+            "the later visit is set first and fires last"
+        );
+    }
+
+    /// An interior object linked into two groups is set by the first group the portal walk
+    /// reaches whose carried views keep its sphere (`0x793270` per group in visit order, guard
+    /// `0x7932c4`), not the lowest group index; a first-visited group whose views miss it gives
+    /// way to the next visited group that keeps it.
+    #[test]
+    fn an_object_linked_into_two_groups_is_set_by_the_first_visited_group_that_keeps_it() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![
+                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+            ],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let (camera, frustum, clip) = camera_at([0.0, 0.0, 0.0]);
+        let doorway = crate::exterior_cull::window_frustum([-0.2, -0.2, 0.2, 0.2], &clip);
+        let instance = |views| WmoPortalInstance {
+            handle: handle.clone(),
+            world_from_local: bevy::math::Affine3A::IDENTITY,
+            name_set: 0,
+            visible: vec![true, true],
+            interior_fog: vec![false, false],
+            liquid_visited: vec![false, false],
+            views,
+            flooded: vec![None, None],
+        };
+        let open = world
+            .spawn(instance(vec![(1, frustum), (0, frustum)]))
+            .id();
+        let door = world
+            .spawn(instance(vec![(1, doorway), (0, frustum)]))
+            .id();
+        let link = MapLinkOrder(-1);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let view = SortView::of_camera(&camera);
+                let cull = SceneCull::new(&camera, &frustum, 1000.0);
+                let claim = |instance| {
+                    UnitWmoRoom::claimed_with(crate::wmo_portal::WmoRoom { instance, group: 0 }, &[1])
+                };
+                (
+                    object_step(
+                        &view,
+                        &cull,
+                        &self::chest([40.0, 0.0, 1.0], 1.0),
+                        link,
+                        Some(&claim(open)),
+                        &rooms,
+                    )
+                    .expect("in the walk"),
+                    object_step(
+                        &view,
+                        &cull,
+                        &self::chest([40.0, 20.0, 1.0], 1.0),
+                        link,
+                        Some(&claim(door)),
+                        &rooms,
+                    )
+                    .expect("in the walk"),
+                )
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            steps.0,
+            SetStep::Room(open, 0, 1, RoomLane::Object, RoomTie::Object(link)),
+            "group 1 is visited first and keeps the sphere"
+        );
+        assert_eq!(
+            steps.1,
+            SetStep::Room(door, 1, 0, RoomLane::Object, RoomTie::Object(link)),
+            "group 1's doorway misses it, so the later-visited group 0 sets it"
+        );
+    }
 }

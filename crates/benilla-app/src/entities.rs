@@ -1651,6 +1651,40 @@ mod world_unit_tests {
             "the marker is reconciled off, not left behind"
         );
     }
+
+    /// A unit and a GameObject entering the map take the map entity list's two ends (`0x7c0670`):
+    /// the GameObject head-links (`0x743760`'s flags 11 bit 3) and takes a decreasing key, the unit
+    /// tail-links and takes an increasing one, across frames.
+    #[test]
+    fn new_units_and_game_objects_take_the_map_entity_lists_two_ends() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<MapLinkQueue>()
+            .add_observer(queue_map_link_order)
+            .add_systems(Update, stamp_arrivals);
+        let order = |app: &App, e: Entity| {
+            app.world()
+                .get::<benilla_world::scene_list::MapLinkOrder>(e)
+                .map(|o| o.0)
+        };
+        let unit1 = app.world_mut().spawn(net(EntityKind::Unit, 1.0)).id();
+        app.update();
+        let go1 = app.world_mut().spawn(net(EntityKind::GameObject, 1.0)).id();
+        app.update();
+        let unit2 = app.world_mut().spawn(net(EntityKind::Unit, 1.0)).id();
+        app.update();
+        assert_eq!(order(&app, unit1), Some(1), "the first tail-linked entity");
+        assert_eq!(
+            order(&app, go1),
+            Some(-1),
+            "the head-linked GameObject goes in front of it"
+        );
+        assert_eq!(
+            order(&app, unit2),
+            Some(2),
+            "the next tail-linked entity goes behind"
+        );
+    }
 }
 
 #[cfg(test)]
