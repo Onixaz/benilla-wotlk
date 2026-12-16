@@ -101,13 +101,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_flag(lua, "IsOutOfBounds", |l| l.out_of_bounds())?;
     install_flag(lua, "CannotBeResurrected", |l| l.cannot_be_resurrected())?;
 
+    // GetResSicknessDuration() (`0x6118c0`): a duration over 999 ms, in milliseconds, through the
+    // duration string `0x61a9e0` with token `"INT_GENERAL_DURATION"`, rounding up (`0x6119cc`).
     g.set(
         "GetResSicknessDuration",
         lua.create_function(|lua, ()| {
-            let Some(minutes) = read_live(|l| l.res_sickness_minutes()).flatten() else {
+            let Some(ms) = read_live(|l| l.res_sickness_duration_ms()).flatten() else {
                 return Ok(Value::Nil);
             };
-            // `GetText(token, nil, ordinal)`'s plural pick, through the shared primitive.
+            if ms <= 999 {
+                return Ok(Value::Nil);
+            }
             let get = |key: &str| {
                 lua.globals()
                     .get::<String>(key)
@@ -115,11 +119,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .filter(|t| !t.is_empty())
             };
             Ok(
-                match crate::strings::plural("GENERIC_MIN", Some(minutes), &get) {
-                    Some(template) => Value::String(lua.create_string(crate::strings::fill(
-                        &template,
-                        &[crate::strings::Arg::D(i64::from(minutes))],
-                    ))?),
+                match crate::strings::duration(u64::from(ms), "INT_GENERAL_DURATION", true, &get) {
+                    Some(text) => Value::String(lua.create_string(text)?),
                     None => Value::Nil,
                 },
             )

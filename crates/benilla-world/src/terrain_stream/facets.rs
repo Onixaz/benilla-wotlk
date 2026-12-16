@@ -21,10 +21,12 @@ use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
+mod object_wmos;
 mod objects;
 #[cfg(test)]
 mod tests;
 
+pub use object_wmos::{FacetWmoObject, FacetWmoObjects};
 pub use objects::{FacetObject, FacetObjects};
 
 /// One tile's chunks as the query reads them (`tile+0xbc`), and the placements it holds.
@@ -76,6 +78,8 @@ pub struct FacetMap {
     liquid_types: Option<Arc<LiquidTypes>>,
     /// The game objects, linked into the chunks and groups.
     objects: objects::Objects,
+    /// The game objects whose model is a WMO, each a def in [`Self::defs`].
+    object_wmos: object_wmos::ObjectWmos,
 }
 
 impl Default for FacetMap {
@@ -90,6 +94,7 @@ impl Default for FacetMap {
             def_refs: HashMap::new(),
             liquid_types: None,
             objects: objects::Objects::default(),
+            object_wmos: object_wmos::ObjectWmos::default(),
         }
     }
 }
@@ -271,40 +276,8 @@ impl FacetMap {
             .and_then(|m| Some((m, m.movement.clone()?)))
         {
             def.prepare(root);
-            let mut made: HashMap<u16, Arc<Doodad>> = HashMap::new();
-            for gi in 0..def.groups.len() {
-                let index = def.groups[gi].index as usize;
-                for &r in m.group_doodad_refs.get(index).into_iter().flatten() {
-                    // The first MODS set holding the doodad.
-                    let set = m
-                        .doodad_sets
-                        .iter()
-                        .position(|s| (s.start..s.start + s.count).contains(&u32::from(r)));
-                    if set != Some(0) && set != Some(usize::from(w.doodad_set)) {
-                        continue;
-                    }
-                    let Some(md) = m.doodads.get(usize::from(r)) else {
-                        continue;
-                    };
-                    let d = match made.get(&r) {
-                        Some(d) => d.clone(),
-                        None => {
-                            let model = models.m2(&md.model).unwrap_or_default();
-                            let p = Vec3::new(md.position[0], md.position[1], md.position[2]);
-                            let d = Arc::new(def.doodad(
-                                u32::from(r),
-                                p,
-                                md.orientation,
-                                md.scale,
-                                model,
-                            ));
-                            made.insert(r, d.clone());
-                            d
-                        }
-                    };
-                    def.add_doodad(gi, d);
-                }
-            }
+            let props = props_of(m, &def, w.doodad_set, models);
+            place_props(&mut def, &props);
         }
         self.defs.push(Arc::new(def));
     }
@@ -357,6 +330,73 @@ impl MapData for FacetMap {
             .as_ref()
             .and_then(|t| t.get(id))
             .map_or(0, |r| r.flags)
+    }
+}
+
+/// One MODD doodad a placed WMO's group links (`0x7bf740`): the group, its MODD index, its
+/// placement in WMO model space and its model's collision.
+#[derive(Clone)]
+struct Prop {
+    group: usize,
+    index: u16,
+    position: Vec3,
+    orientation: [f32; 4],
+    scale: f32,
+    model: Arc<doodad::Model>,
+}
+
+/// The doodads each of `def`'s groups links by its MODR: those of set 0 and of `doodad_set`,
+/// each by the first MODS set holding it.
+fn props_of(m: &WmoModel, def: &PlacedWmo, doodad_set: u16, models: &dyn FacetModels) -> Vec<Prop> {
+    let mut out = Vec::new();
+    for (gi, g) in def.groups.iter().enumerate() {
+        for &r in m
+            .group_doodad_refs
+            .get(g.index as usize)
+            .into_iter()
+            .flatten()
+        {
+            let set = m
+                .doodad_sets
+                .iter()
+                .position(|s| (s.start..s.start + s.count).contains(&u32::from(r)));
+            if set != Some(0) && set != Some(usize::from(doodad_set)) {
+                continue;
+            }
+            let Some(md) = m.doodads.get(usize::from(r)) else {
+                continue;
+            };
+            out.push(Prop {
+                group: gi,
+                index: r,
+                position: Vec3::new(md.position[0], md.position[1], md.position[2]),
+                orientation: md.orientation,
+                scale: md.scale,
+                model: models.m2(&md.model).unwrap_or_default(),
+            });
+        }
+    }
+    out
+}
+
+/// Places `props` through `def`'s matrix into its groups, one doodad a MODD index however many
+/// groups link it.
+fn place_props(def: &mut PlacedWmo, props: &[Prop]) {
+    let mut made: HashMap<u16, Arc<Doodad>> = HashMap::new();
+    for p in props {
+        let d = made
+            .entry(p.index)
+            .or_insert_with(|| {
+                Arc::new(def.doodad(
+                    u32::from(p.index),
+                    p.position,
+                    p.orientation,
+                    p.scale,
+                    p.model.clone(),
+                ))
+            })
+            .clone();
+        def.add_doodad(p.group, d);
     }
 }
 
@@ -442,6 +482,8 @@ pub(crate) struct FacetFeed {
     waiting: HashMap<(i32, i32), Waiting>,
     /// The game objects' models, by URL.
     object_models: HashMap<String, Handle<M2Model>>,
+    /// The WMO game objects' roots and their doodads' models, by URL.
+    object_wmos: Waiting,
 }
 
 /// The map-global WMO's waiting key, off the tile grid.
@@ -466,6 +508,53 @@ impl FacetModels for Loaded<'_> {
     }
 }
 
+/// The WMO game objects into the map: each root asked for, then its doodads' models, and an
+/// object joins once all of them are read or never will be.
+fn feed_wmo_objects(
+    map: &mut FacetMap,
+    asked: &mut Waiting,
+    objects: &[FacetWmoObject],
+    server: &AssetServer,
+    m2s: &Assets<M2Model>,
+    wmos: &Assets<WmoModel>,
+) {
+    let mut ready = Vec::with_capacity(objects.len());
+    for o in objects {
+        let url = wmo_url(&o.model);
+        let h = asked
+            .wmo
+            .entry(url)
+            .or_insert_with_key(|url| server.load(url.clone()))
+            .clone();
+        if !settled(server, wmos, &h) {
+            continue;
+        }
+        let props: Vec<String> = wmos
+            .get(&h)
+            .into_iter()
+            .flat_map(|m| m.doodads.iter())
+            .map(|d| m2_url(&d.model))
+            .collect();
+        let mut read = true;
+        for url in props {
+            let h = asked
+                .m2
+                .entry(url)
+                .or_insert_with_key(|url| server.load(url.clone()));
+            read &= settled(server, m2s, h);
+        }
+        if read {
+            ready.push(o.clone());
+        }
+    }
+    let loaded = Loaded {
+        m2: m2s,
+        wmo: wmos,
+        asked,
+    };
+    map.set_wmo_objects(&ready, &loaded);
+}
+
 /// Whether the asset is read or will never be.
 fn settled<A: Asset>(server: &AssetServer, assets: &Assets<A>, h: &Handle<A>) -> bool {
     assets.contains(h) || matches!(server.load_state(h), LoadState::Failed(_))
@@ -484,6 +573,7 @@ pub(super) fn feed_facet_map(
     wmos: Res<Assets<WmoModel>>,
     liquid: Option<Res<LiquidTables>>,
     objects: Option<Res<FacetObjects>>,
+    wmo_objects: Option<Res<FacetWmoObjects>>,
 ) {
     if feed.map_dir != streamer.map_dir {
         *feed = FacetFeed {
@@ -566,6 +656,16 @@ pub(super) fn feed_facet_map(
         map.set_objects(&objects.0, &|name| {
             m2s.get(held.get(&m2_url(name))?).map(|m| m.hull.clone())
         });
+    }
+    if let Some(objects) = wmo_objects {
+        feed_wmo_objects(
+            &mut map,
+            &mut feed.object_wmos,
+            &objects.0,
+            &server,
+            &m2s,
+            &wmos,
+        );
     }
     if feed.waiting.is_empty() {
         return;

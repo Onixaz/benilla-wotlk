@@ -53,7 +53,8 @@ pub use spawn::{
 };
 // The position queries and the area authority.
 pub use facets::{
-    answer_hash, FacetMap, FacetModels, FacetObject, FacetObjects, FacetTile, WorldFacets,
+    answer_hash, FacetMap, FacetModels, FacetObject, FacetObjects, FacetTile, FacetWmoObject,
+    FacetWmoObjects, WorldFacets,
 };
 use queries::update_current_area;
 pub use queries::{

@@ -233,8 +233,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             }
             let unit = token.as_deref().and_then(|t| model.unit(t));
+            let guid = token
+                .as_deref()
+                .and_then(|t| model.token_guid(t))
+                .or_else(|| unit.as_deref().map(|u| u.guid))
+                .unwrap_or(0);
             Ok(flag(crate::script::unit_menu::is_raf_player(
                 &model,
+                guid,
                 unit.as_deref(),
             )))
         })?,
@@ -1509,6 +1515,21 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(vec![Value::Boolean(
                 flags & 0x0200_0000 != 0,
             )]))
+        })?,
+    )?;
+    // GetTaxiBenchmarkMode() (`0x51d100`): 1 for the active player's `PLAYER_FLAGS` bit 0x20000,
+    // else nil.
+    g.set(
+        "GetTaxiBenchmarkMode",
+        lua.create_function(|lua, ()| {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            Ok(if player_flag(0x20000, &model) {
+                Value::Number(1.0)
+            } else {
+                Value::Nil
+            })
         })?,
     )?;
     // PartialPlayTime()/NoPlayTime(): the play-time limit flags, `PLAYER_FLAGS` bits 0x1000

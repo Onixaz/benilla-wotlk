@@ -41,7 +41,7 @@ const STOP_GLUE_AMBIENCE_FADE_MS: u64 = 1000;
 
 /// The held glue-music stream and its starvation watch. The handle is kept through the stop-fade
 /// so the watch still sees the stream during the world-entry load burst.
-struct GlueMusic {
+pub(super) struct GlueMusic {
     handle: Option<mixer::StreamingSoundHandle<kira::sound::FromFileError>>,
     /// The kit name `PlayGlueMusic` last started (`0xdce968`); empty once stopped.
     track: String,
@@ -406,7 +406,10 @@ pub(super) fn stop_for_restart(world: &mut World) {
 }
 
 /// Report the glue theme's voice into the global budget; it plays into `InWorld` too.
-fn report_stream_voices(music: NonSend<GlueMusic>, mut out: NonSendMut<super::SoundOutput>) {
+pub(super) fn report_stream_voices(
+    music: NonSend<GlueMusic>,
+    mut out: NonSendMut<super::SoundOutput>,
+) {
     let live = |h: &Option<mixer::StreamingSoundHandle<kira::sound::FromFileError>>| {
         usize::from(
             h.as_ref()
@@ -423,13 +426,17 @@ pub(super) fn plugin(app: &mut App) {
             (
                 // No run condition: the theme plays into `InWorld`, and the entry load burst is
                 // the window the watch exists for.
-                hand_off_glue_music,
-                watch_glue_music.after(hand_off_glue_music),
-                report_stream_voices,
-            )
-                // The music's upkeep, on the sound engine's heartbeat, which the poll runs
-                // (`0x87c9be` registers `0x87c4b0` on it).
-                .in_set(crate::game_loop::GameLoop::Net),
+                // The music's update, registered on the poll when it starts (`0x9862b0`).
+                (hand_off_glue_music, watch_glue_music)
+                    .chain()
+                    .after(super::engine::restart_on_lost_device)
+                    .in_set(crate::game_loop::NetStep::Runtime),
+                // The voice budget's count, on the sound engine's heartbeat (`0x87c9be` ->
+                // `0x87c4b0`).
+                report_stream_voices
+                    .after(super::poll_mix_health)
+                    .in_set(crate::game_loop::NetStep::Startup),
+            ),
         );
 }
 

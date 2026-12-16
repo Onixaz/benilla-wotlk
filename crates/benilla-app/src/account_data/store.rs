@@ -111,8 +111,9 @@ pub(crate) const SLOTS: [SlotDef; 8] = [
 /// The checksums' file in each scope folder (`0xa31394`).
 const CHECKSUMS: &str = "cache.md5";
 
-/// A save's upload waits this long for the next edit (`0x6b9440`).
-pub(crate) const SAVE_DELAY_SECS: f32 = 30.0;
+/// A save's upload waits this long for the next edit: its client timer killed and armed again
+/// 30000 ms out (`0x6b9480`-`0x6b9497`, `0x6b94a1`-`0x6b94b4`).
+pub(crate) const SAVE_DELAY_SECS: f64 = 30.0;
 
 /// A slot's live state (`+0x15`..`+0x3c`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -126,8 +127,8 @@ struct SlotState {
     changed: bool,
     time: i32,
     server_time: i32,
-    /// Seconds until the save's upload check.
-    timer: Option<f32>,
+    /// When the save's upload check comes due on the client timers' clock.
+    due: Option<f64>,
     /// A load asked while the slot waited, owed when it stops waiting (the stored callback,
     /// `0xad94f8`, which `0x6b9050` keeps and the times and bytes handlers run).
     load_owed: bool,
@@ -221,7 +222,7 @@ impl AccountData {
                 changed,
                 time,
                 server_time: 0,
-                timer: None,
+                due: None,
                 load_owed: false,
             };
             if let (Some(cache), Some(old)) = (self.cache_file(slot), SLOTS[slot].old) {
@@ -356,8 +357,14 @@ impl AccountData {
 
     /// The slot save (`0x6b9be0`) then its upload scheduled (`0x6b9440`): refused while the server
     /// has not answered; else the file is rewritten whole and, where sync is on, the upload check
-    /// runs in 30 seconds. Whether it wrote.
-    pub(crate) fn save(&mut self, slot: usize, bytes: &[u8], gate: &impl SyncGate) -> bool {
+    /// runs 30 seconds after `now`, the timer clock. Whether it wrote.
+    pub(crate) fn save(
+        &mut self,
+        slot: usize,
+        bytes: &[u8],
+        gate: &impl SyncGate,
+        now: f64,
+    ) -> bool {
         if !self.slots[slot].active || self.slots[slot].downloading {
             return false;
         }
@@ -371,7 +378,7 @@ impl AccountData {
         let s = &mut self.slots[slot];
         s.changed = true;
         if gate.allows(&SLOTS[slot]) && !SLOTS[slot].local_only() {
-            s.timer = Some(SAVE_DELAY_SECS);
+            s.due = Some(now + SAVE_DELAY_SECS);
         }
         true
     }
@@ -465,7 +472,7 @@ impl AccountData {
     /// The save timer (`0x6b9340`): an unchanged file only refreshes the checksums; a changed one
     /// goes up.
     fn fire(&mut self, slot: usize) {
-        self.slots[slot].timer = None;
+        self.slots[slot].due = None;
         let md5 = md5_of(self.cache_file(slot).as_deref());
         if md5 == self.slots[slot].md5 {
             let s = &mut self.slots[slot];
@@ -477,22 +484,29 @@ impl AccountData {
         }
     }
 
-    /// The save timers, `dt` seconds on.
-    pub(crate) fn tick(&mut self, dt: f32) {
-        for slot in 0..SLOTS.len() {
-            if let Some(t) = self.slots[slot].timer.as_mut() {
-                *t -= dt;
-                if *t <= 0.0 {
-                    self.fire(slot);
-                }
-            }
+    /// The earliest save timer's slot and when it comes due, the lower slot first on a tie.
+    fn next_save(&self) -> Option<(usize, f64)> {
+        (0..SLOTS.len())
+            .filter_map(|slot| self.slots[slot].due.map(|due| (slot, due)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// When the earliest save timer comes due, `None` with none armed.
+    pub(crate) fn save_due(&self) -> Option<f64> {
+        self.next_save().map(|(_, due)| due)
+    }
+
+    /// The earliest save timer's callback (`0x6b9340`).
+    pub(crate) fn run_save_timer(&mut self) {
+        if let Some((slot, _)) = self.next_save() {
+            self.fire(slot);
         }
     }
 
     /// The flush (`0x6b9b90`): every pending save's check now, at the UI shutdown.
     pub(crate) fn flush(&mut self) {
         for slot in 0..SLOTS.len() {
-            if self.slots[slot].timer.is_some() {
+            if self.slots[slot].due.is_some() {
                 self.fire(slot);
             }
         }
@@ -543,6 +557,31 @@ mod tests {
         assert_eq!(SLOTS[CHAT].gate, None);
     }
 
+    /// A second save inside the 30 s kills the slot's timer and arms it again from the new save
+    /// (`0x6b9480`-`0x6b94b4`), so the upload waits for the last edit; the earliest slot runs first.
+    #[test]
+    fn a_second_save_pushes_its_upload_out_and_the_earliest_slot_runs_first() {
+        let dir = tmp("rearm");
+        let mut ad = AccountData::default();
+        ad.initialize(true, Some(dir.clone()));
+        ad.on_times(&times(5000, 0x15, &[(0, 0), (2, 0), (4, 0)]), &always);
+        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always, 0.0));
+        assert!(ad.save(BINDINGS_ACCOUNT, b"bind A NONE\r\n", &always, 10.0));
+        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"2\"\n", &always, 20.0));
+        assert_eq!(
+            ad.save_due(),
+            Some(40.0),
+            "the bindings' timer is now the earliest"
+        );
+        ad.run_save_timer();
+        assert!(matches!(
+            &ad.take_outbox()[..],
+            [Wire::Upload { slot: 2, .. }]
+        ));
+        assert_eq!(ad.save_due(), Some(50.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_slot_waits_for_the_server_and_a_fresh_one_neither_sends_nor_fetches() {
         let dir = tmp("fresh");
@@ -550,7 +589,7 @@ mod tests {
         ad.initialize(true, Some(dir.clone()));
         assert!(!ad.ready(CONFIG_ACCOUNT));
         assert!(
-            !ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always),
+            !ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always, 0.0),
             "no save while waiting"
         );
         ad.on_times(&times(1000, 0x15, &[(0, 0), (2, 0), (4, 0)]), &always);
@@ -566,10 +605,11 @@ mod tests {
         let mut ad = AccountData::default();
         ad.initialize(true, Some(dir.clone()));
         ad.on_times(&times(5000, 0x15, &[(0, 0), (2, 0), (4, 0)]), &always);
-        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always));
-        ad.tick(29.0);
+        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always, 0.0));
+        assert_eq!(ad.save_due(), Some(30.0));
         assert!(!ad.has_outbox());
-        ad.tick(1.5);
+        ad.run_save_timer();
+        assert_eq!(ad.save_due(), None);
         let sent = ad.take_outbox();
         assert_eq!(
             sent,
@@ -586,10 +626,10 @@ mod tests {
         assert_eq!(&sums[16..20], &5000i32.to_le_bytes());
 
         // An unchanged rewrite only refreshes the sums; a changed one goes up at the flush.
-        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always));
+        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"1\"\n", &always, 0.0));
         ad.flush();
         assert!(!ad.has_outbox());
-        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"2\"\n", &always));
+        assert!(ad.save(CONFIG_ACCOUNT, b"SET a \"2\"\n", &always, 0.0));
         ad.flush();
         assert!(matches!(
             &ad.take_outbox()[..],
@@ -686,7 +726,7 @@ mod tests {
         let off = |_: &SlotDef| false;
         ad.on_times(&times(1, 0x15, &[(0, 0), (2, 5), (4, 0)]), &off);
         assert!(ad.ready(BINDINGS_ACCOUNT));
-        assert!(ad.save(BINDINGS_ACCOUNT, b"bind A NONE\r\n", &off));
+        assert!(ad.save(BINDINGS_ACCOUNT, b"bind A NONE\r\n", &off, 0.0));
         ad.flush();
         assert!(!ad.has_outbox());
         assert_eq!(

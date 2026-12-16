@@ -1261,8 +1261,9 @@ pub(super) fn plugin(app: &mut App) {
                 // drop on a map change, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`)
                 // behind the stream that announces the map.
                 (apply_kit_debug, evict_kit_cache)
-                    .in_set(crate::game_loop::GameLoop::Net)
-                    .after(benilla_world::schedule::WorldWork::Net),
+                    .chain()
+                    .before(super::poll_mix_health)
+                    .in_set(crate::game_loop::NetStep::Startup),
             ),
         )
         .add_systems(

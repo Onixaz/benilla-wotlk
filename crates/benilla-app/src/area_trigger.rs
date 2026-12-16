@@ -20,10 +20,10 @@ use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::AreaTriggerCatalog;
 use bevy::prelude::*;
 
+use crate::char_select::ClientState;
 use crate::net::{ClientCommand, NetCommands};
 use crate::player::Player;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_world::schedule::WorldStage;
 use benilla_world::world_map::CurrentMap;
 
 /// The `AreaTrigger.dbc` catalog, bucketed by map; absent when the data did not load.
@@ -62,20 +62,12 @@ pub(crate) struct AreaTriggerPlugin;
 impl Plugin for AreaTriggerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InsideTrigger>()
+            .init_resource::<AreaTriggerTimer>()
             .add_systems(Startup, load_area_triggers.after(AssetSet::Open))
-            // After the movement idle has moved the avatar, so the position tested is the one the
-            // movement stream reports; 12340 runs it as a 100 ms client timer (`0x6dbe30`), #1736,
-            // from the loop's head (`0x481100` at `0x47f113`), ahead of the world update's work.
-            .add_systems(
-                Update,
-                check_area_triggers
-                    .in_set(crate::game_loop::StreamStep::Interest)
-                    // The timers (`0x481100` at `0x47f113`) run ahead of the world's update
-                    // (`0x7831a0` at `0x4faadf`) and its area of interest (`0x780860` at `0x783209`).
-                    .before(WorldStage::Stream)
-                    .before(crate::player::PostSnapRelease)
-                    .in_set(crate::char_select::InWorldGated),
-            );
+            // The check is a client timer ([`crate::game_loop::ClientTimer::AreaTrigger`]): armed
+            // by the game init, killed by the game's shutdown.
+            .add_systems(OnEnter(ClientState::InWorld), arm_area_triggers)
+            .add_systems(OnExit(ClientState::InWorld), kill_area_triggers);
     }
 }
 
@@ -91,18 +83,55 @@ fn load_area_triggers(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
     }
 }
 
-/// The check's period: the reference re-arms its timer for 100 ms on each run (`0x6dbe42`).
-const CHECK_INTERVAL: f32 = 0.1;
+/// The check's period: the reference arms its timer for 100 ms (`0x6d2fe2`, `0x6dbe42`).
+const CHECK_INTERVAL: f64 = 0.1;
 
-/// The 100 ms check (`0x6dbe30`).
-pub(crate) fn check_area_triggers(
+/// The check's client timer (`0xc9d334`): when it comes due on the timer clock, `None` while it is
+/// not armed.
+#[derive(Resource, Default)]
+pub(crate) struct AreaTriggerTimer(Option<f64>);
+
+#[cfg(test)]
+impl AreaTriggerTimer {
+    /// A timer armed to come due at `due`.
+    pub(crate) fn due_at(due: f64) -> Self {
+        Self(Some(due))
+    }
+}
+
+/// When the check's timer comes due.
+pub(crate) fn area_trigger_timer_due(world: &World) -> Option<f64> {
+    world.get_resource::<AreaTriggerTimer>()?.0
+}
+
+/// The game init's arm (`0x6d2f70`, from `0x6e8f67`): the latch cleared, the timer 100 ms out.
+fn arm_area_triggers(world: &mut World) {
+    let due = crate::game_loop::timer_clock_now(world) + CHECK_INTERVAL;
+    world.insert_resource(InsideTrigger::default());
+    world.insert_resource(AreaTriggerTimer(Some(due)));
+}
+
+/// The game's shutdown kills the timer (`0x6e031e`).
+fn kill_area_triggers(mut timer: ResMut<AreaTriggerTimer>) {
+    timer.0 = None;
+}
+
+/// The timer's callback (`0x6dbe30`), from the client timers' dispatch: it arms itself 100 ms out
+/// first (`0x6dbe42`), then checks.
+pub(crate) fn check_area_triggers(world: &mut World) {
+    let due = crate::game_loop::timer_clock_now(world) + CHECK_INTERVAL;
+    world.insert_resource(AreaTriggerTimer(Some(due)));
+    crate::script_calls::step_ran(world.run_system_cached(check));
+}
+
+/// The check: nothing while still inside the latched volume, else the entered trigger's claim.
+fn check(
     triggers: Option<Res<AreaTriggers>>,
     map: Option<Res<CurrentMap>>,
     mut player: ResMut<Player>,
     mut inside: ResMut<InsideTrigger>,
     net: Res<NetCommands>,
     time: Res<Time>,
-    mut next_check: Local<f32>,
 ) {
     let (Some(triggers), Some(map)) = (triggers, map) else {
         return;
@@ -112,10 +141,6 @@ pub(crate) fn check_area_triggers(
         return;
     }
     let now = time.elapsed_secs();
-    if now < *next_check {
-        return;
-    }
-    *next_check = now + CHECK_INTERVAL;
     let here = bevy_to_wow(player.pos);
     let Some(trigger_id) = inside.step(&triggers.0, map.0, here) else {
         return;
@@ -230,5 +255,65 @@ mod tests {
             other => panic!("expected CMSG_AREATRIGGER, got {other:?}"),
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    /// The client timers' dispatch (`0x481100`) runs the due timers earliest first (`0x481163`):
+    /// the check (`0x6dbe30`) and a slot's account-data save (`0x6b9340`), armed in either order,
+    /// send the claim and the upload in their due order. Skips without client data.
+    #[test]
+    fn the_check_and_a_save_run_earliest_first_in_either_arm_order() {
+        for check_first in [true, false] {
+            let Some(cat) = real_catalog() else { return };
+            let dir = std::env::temp_dir().join(format!(
+                "benilla-acct-timers-{check_first}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (check_due, save_due) = if check_first {
+                (-2.0, -1.0)
+            } else {
+                (-1.0, -2.0)
+            };
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut world = World::new();
+            world.insert_resource(AreaTriggers(cat));
+            world.insert_resource(CurrentMap(0));
+            world.insert_resource(InsideTrigger::default());
+            world.insert_resource(NetCommands(tx));
+            world.insert_resource(Time::<()>::default());
+            // The timer clock reads 0.
+            world.insert_resource(Time::<bevy::time::Real>::default());
+            world.insert_resource(State::new(ClientState::InWorld));
+            let mut player = Player::default();
+            player.active = true;
+            // Inside the Stockades door (101).
+            player.pos = benilla_assets::coords::wow_to_bevy([-8763.73, 847.11, 86.97]);
+            world.insert_resource(player);
+            world.insert_resource(AreaTriggerTimer(Some(check_due)));
+            world.insert_resource(crate::account_data::armed_for_test(dir.clone(), save_due));
+
+            crate::game_loop::run_timers(&mut world);
+
+            let sent: Vec<&str> = rx
+                .try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::AreaTrigger { .. } => Some("claim"),
+                    ClientCommand::AccountData(_) => Some("upload"),
+                    _ => None,
+                })
+                .collect();
+            let want = if check_first {
+                ["claim", "upload"]
+            } else {
+                ["upload", "claim"]
+            };
+            assert_eq!(sent, want, "check due {check_due}, save due {save_due}");
+            assert_eq!(
+                area_trigger_timer_due(&world),
+                Some(CHECK_INTERVAL),
+                "the check re-armed itself 100 ms out"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

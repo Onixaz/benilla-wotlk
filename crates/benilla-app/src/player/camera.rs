@@ -1108,8 +1108,7 @@ impl FlyCam {
         self.pitch = pitch;
     }
 
-    /// The rig's yaw, for a test comparing it with the seated transform.
-    #[cfg(test)]
+    /// The rig's yaw (`[cam+0x11c]` in WoW convention, matching `player.facing()`).
     pub(crate) fn yaw(&self) -> f32 {
         self.yaw
     }
@@ -1229,7 +1228,9 @@ pub(super) fn run_look_session(
     if let Some(active) = rig.look {
         let delta = motion;
         let d_yaw = -delta.x * yaw_rate;
-        cam.yaw += d_yaw;
+        // The step lands wrapped into one turn (`0x6020b0` → `0x5fe5f0`): a yaw that only
+        // accumulates loses the float resolution the body's turn chase settles on.
+        cam.yaw = wrap_pi(cam.yaw + d_yaw);
         // `mouseInvertPitch` flips only the pitch axis.
         let dy = if look_cfg.invert_pitch {
             -delta.y
@@ -1581,7 +1582,7 @@ pub(super) fn seat_camera(
     // carry running.
     let look_held = rig.look.is_some();
     if !look_held {
-        cam.yaw += turn_delta;
+        cam.yaw = wrap_pi(cam.yaw + turn_delta);
     }
     if let Some(yaw) = rig.follow.advance(follow, cam.yaw, dt, look_held) {
         cam.yaw = yaw;

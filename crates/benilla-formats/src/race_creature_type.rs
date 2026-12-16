@@ -12,8 +12,9 @@ use crate::dbc::{parse, u32_at};
 const CHR_RACES: &str = "DBFilesClient\\ChrRaces.dbc";
 
 /// `CreatureType`, column 8 in 12340: after `BaseLanguage` (column 7, `record + 0x1c`), 7
-/// (Humanoid) on every playable race. Column 9 is the resurrection-sickness spell, 15007.
+/// (Humanoid) on every playable race. Column 9 (`record + 0x24`) is `ResSicknessSpellID`, 15007.
 const CHR_RACES_CREATURE_TYPE: usize = 8;
+const CHR_RACES_RES_SICKNESS_SPELL: usize = 9;
 
 /// Each `ChrRaces.dbc` row's creature type by race id; a race without a row is absent.
 pub fn load_race_creature_types(chain: &mut Chain) -> Result<HashMap<u8, u32>> {
@@ -28,6 +29,24 @@ pub fn load_race_creature_types(chain: &mut Chain) -> Result<HashMap<u8, u32>> {
         .filter_map(|r| {
             let race = u8::try_from(u32_at(r, 0)?).ok()?;
             Some((race, u32_at(r, CHR_RACES_CREATURE_TYPE)?))
+        })
+        .collect())
+}
+
+/// Each `ChrRaces.dbc` row's resurrection-sickness spell id (column 9, `+0x24`, read by
+/// `GetResSicknessDuration` at `0x611926`) by race id.
+pub fn load_race_res_sickness_spells(chain: &mut Chain) -> Result<HashMap<u8, u32>> {
+    let bytes = chain
+        .read_file(CHR_RACES)
+        .with_context(|| format!("reading {CHR_RACES}"))?;
+    let schema = crate::characters::chr_races_schema(&crate::dbc_layout::LAYOUTS.chr_races);
+    let rs = parse(&bytes, schema, "ChrRaces")?;
+    Ok(rs
+        .records()
+        .iter()
+        .filter_map(|r| {
+            let race = u8::try_from(u32_at(r, 0)?).ok()?;
+            Some((race, u32_at(r, CHR_RACES_RES_SICKNESS_SPELL)?))
         })
         .collect())
 }

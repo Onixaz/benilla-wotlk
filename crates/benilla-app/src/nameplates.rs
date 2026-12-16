@@ -1368,7 +1368,9 @@ impl Plugin for NameplatesPlugin {
         .add_systems(
             Update,
             // A cache drop, no 12340 counterpart, on the map change the poll's packet names.
-            evict_name_meshes.in_set(crate::game_loop::GameLoop::Net),
+            evict_name_meshes
+                .after(benilla_world::schedule::WorldWork::Net)
+                .in_set(crate::game_loop::NetStep::Handlers),
         )
         .add_systems(
             PostUpdate,

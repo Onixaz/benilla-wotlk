@@ -418,13 +418,6 @@ fn control_body(
     }
     // On a transport, recompose the rider from the deck's pose this frame, before input integrates.
     ride::carry(&mut player, &mut cam, transports);
-    // The deck's carry is the block's own frame moving, not a write from elsewhere.
-    if player.ride.is_some() {
-        let carried = (player.pos, player.face_yaw);
-        if let Some(w) = player.driven.wrote.as_mut() {
-            *w = carried;
-        }
-    }
 
     if player.active && !player.detached {
         // Not driving, while the camera stays on the body and input, physics and the stream yield:
@@ -539,7 +532,7 @@ fn control_body(
         // yaw conventions grow leftward, and it joins `turn_delta`, so the camera follows the
         // meander.
         if drunk_wobble != 0.0 && translating && !turning {
-            player.face_yaw += drunk_wobble;
+            player.face_yaw = wrap_pi(player.face_yaw + drunk_wobble);
             turn_delta = drunk_wobble;
             // Every facing write on a limited vehicle clamps into its range (`0x6ee3a0`).
             if let Some(limit) = rig
@@ -1007,7 +1000,8 @@ fn control_body(
         let bf = b.flags;
         p.pos = p.driven.world_pos(&decks);
         let plotted = wrap_pi(p.driven.world_facing(&decks) - p.face_yaw);
-        p.face_yaw += plotted;
+        // The facing store wraps into one turn (`0x98c480`).
+        p.face_yaw = wrap_pi(p.face_yaw + plotted);
         turn_delta += plotted;
         // A vehicle's key turn runs to its facing limit and stops there (`0x6f0f70`).
         if let Some(limit) = rig
@@ -1028,6 +1022,7 @@ fn control_body(
         p.modes.pending_root = bf & benilla_movement::flags::PENDING_ROOT != 0;
         let falling = bf & benilla_movement::flags::FALLING != 0;
         p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
+        p.landed = asked.landing.is_some();
         p.jump_zspeed = -b.fall_velocity;
         p.vel_y = if falling {
             -(benilla_movement::fall::fall_speed(&b) as f32)

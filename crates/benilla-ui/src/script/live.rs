@@ -30,6 +30,15 @@ pub enum VerbSend {
     OpeningCinematic,
 }
 
+/// Result of the held-player leg of `UnitIsInMyGuild` (`0x60c550` -> `0x520190`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuildCheckLive {
+    /// Both our active player and a mode-3 matching held player exist: guild-id compare is final.
+    Matched(bool),
+    /// No held player match: walk the roster with this resolved name, or the raw argument if `None`.
+    RosterName(Option<String>),
+}
+
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
 pub trait LiveState {
     /// A held unit's flags word (`UNIT_FIELD_FLAGS`); `None` for a guid that is no held unit.
@@ -90,6 +99,17 @@ pub trait LiveState {
         None
     }
 
+    /// `UnitIsInMyGuild`'s held-player match (`0x60c550` -> `0x520190`, typemask `0x10`, mode 3,
+    /// exact), and the token-resolved name for its roster fallback (`0x60c606`-`0x60c670`); `None`
+    /// where the view holds no units.
+    fn unit_in_my_guild(
+        &self,
+        _arg: &str,
+        _resolved_token: Result<Option<u64>, ()>,
+    ) -> Option<GuildCheckLive> {
+        None
+    }
+
     /// The active player's guid (`0x4d3790`), `None` before our create names one.
     fn active_player(&self) -> Option<u64>;
 
@@ -102,6 +122,19 @@ pub trait LiveState {
     /// The pet page's figures of the unit the `"pet"` token names, our charm else our summon, read
     /// at the call: `Some(None)` with no such unit held, `None` where the view holds no units.
     fn pet_combat_stats(&self) -> Option<Option<super::UnitCombatStats>> {
+        None
+    }
+
+    /// Any held unit's combat stats read off its descriptor at the call (`0x610300`, `0x6101a0`,
+    /// `0x610860`, `0x610b60`, `0x610ec0`): `Some(None)` with no such unit held, `None` where the
+    /// view holds no units.
+    fn unit_combat_stats(&self, _guid: u64) -> Option<Option<super::UnitCombatStats>> {
+        None
+    }
+
+    /// Whether `guid` is a held unit whose `UNIT_FIELD_SUMMONEDBY` is our active player
+    /// (`0x610450`, `0x610de0`); `None` where the view holds no units.
+    fn unit_summoned_by_active(&self, _guid: u64) -> Option<bool> {
         None
     }
 
@@ -398,8 +431,9 @@ pub trait LiveState {
         false
     }
 
-    /// The minutes of sickness a spirit-healer res would apply, `None` for none.
-    fn res_sickness_minutes(&self) -> Option<u32> {
+    /// The resurrection-sickness duration in milliseconds (`GetResSicknessDuration`, `0x6118c0`),
+    /// `None` when 999 ms or less or when the tables are absent.
+    fn res_sickness_duration_ms(&self) -> Option<u32> {
         None
     }
 
@@ -997,7 +1031,14 @@ pub trait LiveState {
     }
 
     /// A unit's party or raid record status byte (`+0x08`), which the death verbs read for a unit no object holds (`0x513c30`); `None` for no record.
+    /// The group member's remote stats status word (`+0x8`: online `0x1`, dead `0x4`, ghost `0x8`,
+    /// RAF `0x100`, `0x6d75e9`, `0x6d7630`).
     fn group_record_status(&self, _guid: u64) -> Option<u16> {
+        None
+    }
+
+    /// The group member's remote stats level (`+0x18`, `0x6d7630`), `None` with no record.
+    fn group_record_level(&self, _guid: u64) -> Option<u16> {
         None
     }
 
@@ -3743,6 +3784,10 @@ impl LiveState for TestView {
 
     fn active_player(&self) -> Option<u64> {
         self.player
+    }
+
+    fn active_player_flags(&self) -> Option<Option<u32>> {
+        Some(self.player.and_then(|g| LiveState::player_flags(self, g)))
     }
 
     fn spirit_cancel_has_body(&self) -> bool {

@@ -8,8 +8,6 @@
 use bevy::prelude::*;
 
 use crate::char_select::ClientState;
-use crate::ui_unit::UnitFeed;
-use benilla_world::schedule::WorldStage;
 
 mod bind_gates;
 mod cast_send;
@@ -47,7 +45,7 @@ pub(crate) use inflight::{
     AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
     SPELL_INTERRUPT_MOVEMENT,
 };
-pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_GCD, OP_RADIUS};
+pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_DURATION, OP_GCD, OP_RADIUS};
 #[cfg(test)]
 pub(crate) use mods::{OP_COOLDOWN, OP_RANGE};
 pub(crate) use range_check::{range_check, RangeFacts};
@@ -127,14 +125,11 @@ impl Plugin for SpellPlugin {
                     // After the packets, so the next press's casts read this frame's cost inputs.
                     (mods::track_class_family, mods::track_cost_inputs)
                         .chain()
-                        .in_set(crate::game_loop::GameLoop::Net)
-                        .after(WorldStage::Net)
-                        .before(UnitFeed),
+                        .in_set(crate::game_loop::NetStep::Handlers),
                     // The party slots and raid roster the party and raid words read, after the
                     // packets.
                     group_relation::publish_group_roster
-                        .in_set(crate::game_loop::GameLoop::Net)
-                        .after(WorldStage::Net),
+                        .in_set(crate::game_loop::NetStep::Handlers),
                 ),
             )
             .add_systems(OnEnter(ClientState::InWorld), mods::clear_on_world_enter)

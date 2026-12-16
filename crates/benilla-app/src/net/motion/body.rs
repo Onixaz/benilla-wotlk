@@ -5,7 +5,7 @@
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::blend::{Status, RELAYED};
 use benilla_movement::block::MoveBlock;
-use benilla_movement::flags as mf;
+use benilla_movement::flags::{self as mf, KEEPS_LISTED};
 use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Bounds, Facet, Vec3 as MVec3};
@@ -23,9 +23,6 @@ use bevy::time::Real;
 use super::remote::take_speeds;
 use super::Spline;
 
-/// The flags that keep a body on the movers list (`0x6eaf50`, `0x6ef860`): the moves, turns and
-/// pitches, a fall, an ascent or descent.
-const KEEPS_LISTED: u32 = 0x00c0_10ff;
 /// A root or a pending one, which refuses a path that neither falls nor jumps (`0x6eb6a1`).
 const ROOTED: u32 = mf::ROOT | mf::PENDING_ROOT;
 /// A path that falls or jumps (`0x6eb6b0`).

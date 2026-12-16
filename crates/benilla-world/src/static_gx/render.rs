@@ -166,6 +166,9 @@ struct GxCellGpu {
     killed_applied: u32,
     /// The [`GxSel::fog`] the records were last written from; empty until the first sync.
     fog_applied: Vec<bool>,
+    /// The pool slots this region's items hold, one entry per textured item, given back when
+    /// the region leaves the cache.
+    held: Vec<(u16, u16)>,
 }
 
 #[derive(Resource, Default)]
@@ -173,6 +176,36 @@ struct GxGpuCache {
     cells: HashMap<(i32, i32), GxCellGpu>,
     wmos: HashMap<Entity, GxCellGpu>,
     props: HashMap<Entity, GxCellGpu>,
+}
+
+impl GxGpuCache {
+    /// Drop the entries `keep` rejects, giving their pool slots back.
+    fn retain(
+        &mut self,
+        pool: &mut GxTexturePool,
+        mut keep: impl FnMut(GxRegion, &GxCellGpu) -> bool,
+    ) {
+        let mut release = |kept: bool, gpu: &GxCellGpu| {
+            if !kept {
+                gpu.held.iter().for_each(|&s| pool.release(s));
+            }
+            kept
+        };
+        self.cells
+            .retain(|&c, gpu| release(keep(GxRegion::Cell(c), gpu), gpu));
+        self.wmos
+            .retain(|&e, gpu| release(keep(GxRegion::Wmo(e), gpu), gpu));
+        self.props
+            .retain(|&e, gpu| release(keep(GxRegion::Prop(e), gpu), gpu));
+    }
+}
+
+/// A cached region's key, for [`GxGpuCache::retain`].
+#[derive(Clone, Copy)]
+enum GxRegion {
+    Cell((i32, i32)),
+    Wmo(Entity),
+    Prop(Entity),
 }
 
 #[derive(Resource)]
@@ -341,9 +374,7 @@ fn prepare_static_gx(
     if pipes.policy_generation != generation {
         pipes.policy_generation = generation;
         (pipes.sampler, pipes.sampler_clamp) = policy_samplers(&render_device);
-        cache.cells.clear();
-        cache.wmos.clear();
-        cache.props.clear();
+        cache.retain(&mut pool, |_, _| false);
     }
     let Some((view, msaa, _, _)) = views.iter().next() else {
         return;
@@ -476,16 +507,15 @@ fn prepare_static_gx(
         return;
     }
 
-    // Drop cache entries whose region vanished or re-baked.
-    cache
-        .cells
-        .retain(|c, gpu| gx.cells.get(c).is_some_and(|d| d.mesh.id() == gpu.mesh));
-    cache
-        .wmos
-        .retain(|e, gpu| gx.wmos.get(e).is_some_and(|d| d.mesh.id() == gpu.mesh));
-    cache
-        .props
-        .retain(|e, gpu| gx.props.get(e).is_some_and(|d| d.mesh.id() == gpu.mesh));
+    // Drop cache entries whose region vanished or re-baked, giving their pool slots back.
+    cache.retain(&mut pool, |region, gpu| {
+        let draw = match region {
+            GxRegion::Cell(c) => gx.cells.get(&c),
+            GxRegion::Wmo(e) => gx.wmos.get(&e),
+            GxRegion::Prop(e) => gx.props.get(&e),
+        };
+        draw.is_some_and(|d| d.mesh.id() == gpu.mesh)
+    });
 
     for vis in &gx.visible {
         match vis {
@@ -549,6 +579,11 @@ fn prepare_static_gx(
         }
     }
     pool.drain_pending(&render_device, &render_queue);
+    if super::gx_perf_enabled() {
+        let (used, free) = pool.layer_census();
+        super::GX_LAYERS[0].store(used, std::sync::atomic::Ordering::Relaxed);
+        super::GX_LAYERS[1].store(free, std::sync::atomic::Ordering::Relaxed);
+    }
 
     // The kill-bit sync: on a new bitmap revision, rewrite the kill column, re-upload and rebuild
     // the runs. A cell that changed out of view syncs on re-entry.
@@ -602,7 +637,7 @@ fn prepare_static_gx(
 }
 
 /// Assemble one region's GPU state against the shared pool; `None`, and undrawn this frame, while
-/// any member texture is not resident (slots already assigned stay assigned).
+/// any member texture is not resident (the slots it took are given back).
 fn assemble_region(
     draw: &GxCellDraw,
     pool: &mut GxTexturePool,
@@ -615,9 +650,20 @@ fn assemble_region(
     // Each item's pool slot, deduped by texture id; untextured items take the white class.
     let mut white: Option<u16> = None;
     let mut item_class_layer: Vec<(u16, u16)> = Vec::with_capacity(draw.draws.len());
+    let mut held: Vec<(u16, u16)> = Vec::new();
     for item in &draw.draws {
         item_class_layer.push(match item.texture {
-            Some(tex) => pool.assign(tex, images.get(tex)?, render_device),
+            Some(tex) => {
+                // A texture not yet resident gives back what this attempt took; the next
+                // frame's attempt takes it again.
+                let Some(g) = images.get(tex) else {
+                    held.iter().for_each(|&s| pool.release(s));
+                    return None;
+                };
+                let slot = pool.assign(tex, &g.texture, render_device);
+                held.push(slot);
+                slot
+            }
             None => {
                 let w = *white.get_or_insert_with(|| pool.white(render_device, render_queue));
                 (w, 0)
@@ -691,6 +737,7 @@ fn assemble_region(
         killed_applied: draw.killed_rev,
         // Empty, so the first fog sync always writes.
         fog_applied: Vec::new(),
+        held,
     })
 }
 

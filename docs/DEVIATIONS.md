@@ -51,6 +51,11 @@ addon calls (#399).
   `BNFeaturesEnabled` and `BNFeaturesEnabledAndConnected` are false, and the friend, invite and
   block counts are 0 (`crates/benilla-ui/src/script/battle_net.rs`). The rest act on a Real ID
   friend, invite, conversation or block row, and with every count at 0 no such row exists.
+- **The console screen.** benilla has no drop-down console: a console line comes in through
+  `/console` and its output is a system line in chat. Of the console's own fourteen commands
+  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/console.rs`); the
+  thirteen that set the screen's look, size, font and history act on a screen benilla does not
+  draw and are not registered.
 - **Knowledge base.** The help frame downloads its articles over HTTP from a Blizzard web
   service, not from the realm: the setup request builds a `getKBSetup.xml` address for the locale
   (`0x550e10`). That service is gone and no 3.3.5a server stands in for it.

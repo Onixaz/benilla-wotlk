@@ -11,12 +11,7 @@ const FEEDS: &[(&str, u32)] = &[];
 
 /// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
 /// read live, or no state at all. A piece of #1245 moves a feed here only with its reason.
-const KEPT: &[(&str, &str)] = &[
-    (
-        "benilla_app::screenshot::report_captures",
-        "12340 fires SCREENSHOT_SUCCEEDED and SCREENSHOT_FAILED from the capture's callback, which the paint runs once the frame is captured (0x4a8ab0 -> 0x512e20), not from a packet or a verb; benilla's capture and write finish off the frame, and this exclusive system raises each outcome with the World lent at the first frame that holds it; so 12340 fires inside the capturing frame's paint, after that frame's Lua (0x4a8aaa -> 0x4a8ab0), where benilla fires at the UiFeed of a later frame, once the worker's write is done",
-    ),
-];
+const KEPT: &[(&str, &str)] = &[];
 
 /// Every system in [`super::UiFeed`] that holds the VM or is exclusive, off the built `Update`
 /// schedule.

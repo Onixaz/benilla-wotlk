@@ -20,7 +20,7 @@ pub(super) struct DeathUiState {
     pub resurrect_sickness: bool,
     pub resurrect_has_timer: bool,
     pub spirit_healer_in_range: bool,
-    pub sickness_minutes: Option<u32>,
+    pub sickness_duration_ms: Option<u32>,
     pub self_res_label: Option<String>,
     pub falling: bool,
     pub out_of_bounds: bool,
@@ -575,8 +575,8 @@ impl LiveState for View {
         DEATH.with(|d| d.borrow().spirit_healer_in_range)
     }
 
-    fn res_sickness_minutes(&self) -> Option<u32> {
-        DEATH.with(|d| d.borrow().sickness_minutes)
+    fn res_sickness_duration_ms(&self) -> Option<u32> {
+        DEATH.with(|d| d.borrow().sickness_duration_ms)
     }
 
     fn self_res_label(&self) -> Option<String> {

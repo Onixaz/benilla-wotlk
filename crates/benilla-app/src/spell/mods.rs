@@ -27,6 +27,8 @@ const OPS: usize = 31;
 const BITS: usize = 96;
 const CELLS: usize = BITS * OPS;
 
+/// `SPELLMOD_DURATION`, applied by `GetResSicknessDuration` (`0x6119a0`).
+pub(crate) const OP_DURATION: u8 = 1;
 /// `SPELLMOD_COST`, read by [`crate::spell::usable::power_cost`] (the power-cost lookup,
 /// `0x8012f0`).
 pub(crate) const OP_COST: u8 = 14;
