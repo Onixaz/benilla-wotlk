@@ -11,6 +11,8 @@ const PLAYER_FLAG_PVP_DESIRED: u32 = 1 << 9;
 const PVP_INACTIVE_AURA: u32 = 43681;
 /// `UNIT_DYNAMIC_FLAGS` bit 0x40, the Refer-a-Friend link (`0x6d75bf`).
 const UNIT_DYNFLAG_REFER_A_FRIEND: u32 = 0x40;
+/// Group remote-stats status bit `0x100`, the Refer-a-Friend link (`0x6d75e9`).
+const GROUP_STATUS_REFER_A_FRIEND: u16 = 0x100;
 
 /// The instance difficulties the app pushes, each 0-based.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,18 +54,27 @@ impl super::UiScript {
     }
 }
 
-/// The player's recruit-a-friend test (`0x6d7590`): a held player answers its `UNIT_DYNAMIC_FLAGS`
-/// bit 0x40 (`0x6d75b9`), else a friend its status bit 0x08 (`0x6d7612`). The group-record leg
-/// between them (status bit 0x100, `0x6d75e9`) is not built: the VM holds no roster record status.
-pub(crate) fn is_raf_player(model: &Model, unit: Option<&UnitState>) -> bool {
-    let Some(unit) = unit else {
+/// The player's recruit-a-friend test (`0x6d7590`):
+/// 1. Held player (`0x6d75b9`): `UNIT_DYNAMIC_FLAGS` bit `0x40` (decides immediately).
+/// 2. Group remote stats record (`0x6d75e9`): status word bit `0x100`.
+/// 3. Friend list record (`0x6d7612`): friend status byte bit `0x08`.
+pub(crate) fn is_raf_player(model: &Model, guid: u64, unit: Option<&UnitState>) -> bool {
+    if guid == 0 {
         return false;
-    };
-    if unit.has_object && unit.is_player {
-        return unit.dynamic_flags & UNIT_DYNFLAG_REFER_A_FRIEND != 0;
+    }
+    if let Some(unit) = unit {
+        if unit.has_object && unit.is_player {
+            return unit.dynamic_flags & UNIT_DYNFLAG_REFER_A_FRIEND != 0;
+        }
+    }
+    if super::read_live(|l| l.group_record_status(guid))
+        .flatten()
+        .is_some_and(|status| status & GROUP_STATUS_REFER_A_FRIEND != 0)
+    {
+        return true;
     }
     model
-        .friend_of(unit.guid)
+        .friend_of(guid)
         .is_some_and(|f| f.flags & super::friend_flag::RECRUIT_A_FRIEND != 0)
 }
 
@@ -123,31 +134,57 @@ fn spell_cooling(model: &Model, spell: u32, now: f64) -> bool {
 pub(super) fn summon_friend_refusal(model: &Model, token: &str, now: f64) -> u8 {
     let unit = model.unit(token).filter(|u| u.exists);
     let unit = unit.as_deref();
-    let Some(guid) = unit.map(|u| u.guid).filter(|&g| g != 0) else {
+    let Some(guid) = model
+        .token_guid(token)
+        .or_else(|| unit.map(|u| u.guid))
+        .filter(|&g| g != 0)
+    else {
         return 8;
     };
-    if !is_raf_player(model, unit) {
+    if !is_raf_player(model, guid, unit) {
         return 1;
     }
     if !in_my_group(model, guid) {
         return 9;
     }
-    // A held player reads their level; an unheld member the group's record (`0x6d7630`).
-    if !unit.is_some_and(|u| u.has_object) {
+    // A held player reads their level (`0x6d76ad`); an unheld member reads the group's remote
+    // stats record (`0x6d769b`-`0x6d76f5`): missing record → 9, offline (`status & 1 == 0`) → 13,
+    // level ≥ 61 → 10.
+    if unit.is_some_and(|u| u.has_object && u.is_player) {
+        if unit.is_some_and(|u| u.level >= 61) {
+            return 10;
+        }
+    } else if let Some(status) = super::read_live(|l| l.group_record_status(guid)).flatten() {
+        if status & 1 == 0 {
+            return 13;
+        }
+        // The record's own `u16` at `+0x18` (`0x6d76ee`), never the unit snapshot's.
+        let level = super::read_live(|l| l.group_record_level(guid))
+            .flatten()
+            .map_or(0, u32::from);
+        if level >= 61 {
+            return 10;
+        }
+    } else {
         let at = model.group_membership(guid);
-        let online = at
-            .raid_row
-            .and_then(|i| model.raid_row(i))
-            .map(|m| m.online);
-        let online = online.or_else(|| Some(model.party_slot(at.party_slot?)?.online));
+        let raid_row = at.raid_row.and_then(|i| model.raid_row(i));
+        let online = raid_row
+            .as_ref()
+            .map(|m| m.online)
+            .or_else(|| Some(model.party_slot(at.party_slot?)?.online));
         match online {
             None => return 9,
             Some(false) => return 13,
             Some(true) => {}
         }
-    }
-    if unit.is_some_and(|u| u.level > 60) {
-        return 10;
+        let level = unit
+            .map(|u| u.level)
+            .filter(|&l| l != 0)
+            .or_else(|| raid_row.map(|m| m.level))
+            .unwrap_or(0);
+        if level >= 61 {
+            return 10;
+        }
     }
     if spell_cooling(model, model.refer_a_friend().summon_spell, now) {
         11
@@ -167,7 +204,7 @@ pub(super) fn grant_level_refusal(model: &Model, token: &str) -> u8 {
     let Some(unit) = unit.filter(|u| u.has_object) else {
         return 4;
     };
-    if !is_raf_player(model, Some(unit)) {
+    if !is_raf_player(model, unit.guid, Some(unit)) {
         return 1;
     }
     let me = model.unit("player");
@@ -432,17 +469,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitIsInMyGuild (`0x60c550`): a unit in view shares our guild, else the name is on our roster.
-    // Not built: the player name scan, its mode-3 filter and the token's name for the roster (#1659).
+    // UnitIsInMyGuild (`0x60c550`): closest held player match (typemask 0x10, filter mode 3,
+    // exact) compares guild ids with no roster fallback; else token's held or cached name (falling
+    // back to the raw argument) against the roster.
     g.set(
         "UnitIsInMyGuild",
         lua.create_function(|lua, name: Value| {
             let name = string_arg(lua, name, "Usage: UnitIsInMyGuild(\"name\")")?;
             let model = model_of(lua);
+            let token_res = model.resolve_token(&name);
+            if let Some(live) = super::read_live(|l| l.unit_in_my_guild(&name, token_res)).flatten()
+            {
+                return Ok(match live {
+                    super::live::GuildCheckLive::Matched(same) => flag(same),
+                    super::live::GuildCheckLive::RosterName(resolved) => {
+                        let key = resolved.as_deref().unwrap_or(&name);
+                        flag(super::guild::roster_has_name_in(&model, key))
+                    }
+                });
+            }
+            // No live unit store lent (fixture test): compare held alive assistable player, else
+            // walk the roster with the token's name or raw argument.
             let ours = model.unit("player").map_or(0, |u| u.guild_id);
-            // Both objects held: their guild ids compared, no record read (`0x60c5e1`-`0x60c5f8`).
-            if let Some(u) = model.unit(&name).filter(|u| u.exists) {
-                return Ok(flag(u.guild_id != 0 && u.guild_id == ours));
+            if let Some(u) = model.unit(&name) {
+                if u.exists && u.has_object && u.is_player && u.health > 0 && u.can_assist {
+                    return Ok(flag(u.guild_id != 0 && u.guild_id == ours));
+                }
+                if let Some(unit_name) = u.name.as_deref() {
+                    return Ok(flag(super::guild::roster_has_name_in(&model, unit_name)));
+                }
             }
             let listed = super::guild::roster_has_name_in(&model, &name);
             Ok(flag(listed))

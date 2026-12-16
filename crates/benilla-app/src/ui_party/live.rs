@@ -270,6 +270,12 @@ impl PartyLive<'_, '_> {
         group.stats.get(&guid)?.status
     }
 
+    pub(crate) fn record_level(&self, guid: u64) -> Option<u16> {
+        let group = self.group.as_deref()?;
+        group.is_member(guid).then_some(())?;
+        group.stats.get(&guid)?.level
+    }
+
     pub(crate) fn raid_targets(&self) -> [u64; 8] {
         self.group.as_deref().map_or([0; 8], |g| g.raid_targets)
     }

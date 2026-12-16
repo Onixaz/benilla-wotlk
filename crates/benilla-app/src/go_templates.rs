@@ -34,6 +34,10 @@ pub(crate) struct GoTemplate {
     pub(crate) creator_only: bool,
     /// The hover tooltip's first line.
     pub(crate) name: String,
+    /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
+    pub(crate) open_text: String,
+    /// Close-lock cast bar text (`+0x10`, `0x70ba90`).
+    pub(crate) close_text: String,
     /// 12340 property `0x5b` (`0x746190`), where the type has one: a rider keeps the mount.
     pub(crate) allow_mounted: bool,
     /// Mouseover eligibility for the two types that read a column (12340 property `0x12`):
@@ -183,12 +187,37 @@ impl GameObjectTemplates {
     }
 
     /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE`; a miss arrives zeroed, so no lock.
+    #[cfg(test)]
     pub(crate) fn insert(
         &mut self,
         entry: u32,
         type_id: u32,
         display_id: u32,
         name: String,
+        data: &[i32; 24],
+    ) {
+        self.insert_with_texts(
+            entry,
+            type_id,
+            display_id,
+            name,
+            String::new(),
+            String::new(),
+            data,
+        );
+    }
+
+    /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE` with its open and close cast-bar texts
+    /// (`0x70ba70`, `0x70ba90`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert_with_texts(
+        &mut self,
+        entry: u32,
+        type_id: u32,
+        display_id: u32,
+        name: String,
+        open_text: String,
+        close_text: String,
         data: &[i32; 24],
     ) {
         let lock_id = go_lock_slot(type_id)
@@ -265,6 +294,8 @@ impl GameObjectTemplates {
                 seats,
                 creator_only,
                 name,
+                open_text,
+                close_text,
                 allow_mounted,
                 highlight_column,
                 floating_tooltip,

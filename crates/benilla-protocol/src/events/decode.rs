@@ -310,7 +310,9 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 spell_id: s.spell_id,
                 cast_flags: s.cast_flags,
                 cast_time_ms: s.cast_time_ms,
-                target: s.targets.unit_target,
+                // The cast's one object target (`0x72ab60` stores it at `+0xa70`): a unit, or the
+                // GameObject an open-lock cast opens.
+                target: s.targets.unit_target.or(s.targets.go_target),
                 ammo_display_id: s.ammo_display_id,
                 immunities: s.immunities,
             }];
@@ -1418,6 +1420,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     type_id: i.type_id,
                     display_id: i.display_id,
                     name: i.name,
+                    open_text: i.cast_bar_caption,
+                    close_text: i.close_text,
                     data: i.data,
                 },
                 None => SessionEvent::GameObjectInfo {
@@ -1425,6 +1429,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     type_id: 0,
                     display_id: 0,
                     name: String::new(),
+                    open_text: String::new(),
+                    close_text: String::new(),
                     data: [0; 24],
                 },
             };
@@ -1763,4 +1769,44 @@ fn object_scale(t: ObjectType, mask: &ObjectFields) -> f32 {
         _ => None,
     };
     raw.filter(|s| *s > 0.0).unwrap_or(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::messages::{SpellCastTargets, SpellStart};
+
+    /// An open-lock cast names its chest through `TARGET_FLAG_GAMEOBJECT` (0x800); the start's
+    /// target is the cast's one object target, as `0x72ab60` stores it at `+0xa70`.
+    #[test]
+    fn a_spell_start_at_a_gameobject_carries_its_guid() {
+        const CHEST: u64 = 0xF110_0000_7B00_0001;
+        let start = |mask: u32, unit_target, go_target| SpellStart {
+            item_or_caster: 0x10,
+            caster: 0x10,
+            cast_count: 1,
+            spell_id: 3365,
+            cast_flags: 0,
+            cast_time_ms: 5000,
+            targets: SpellCastTargets {
+                mask,
+                unit_target,
+                go_target,
+                src: None,
+                dest: None,
+                src_transport: 0,
+                dest_transport: 0,
+            },
+            ammo_display_id: None,
+            runes: None,
+            immunities: None,
+        };
+        let target_of = |s| match decode(ServerPacket::SpellStart(s)).first() {
+            Some(SessionEvent::SpellStart { target, .. }) => *target,
+            other => panic!("not a start: {other:?}"),
+        };
+        assert_eq!(target_of(start(0x800, None, Some(CHEST))), Some(CHEST));
+        assert_eq!(target_of(start(0x2, Some(0x20), None)), Some(0x20));
+        assert_eq!(target_of(start(0, None, None)), None);
+    }
 }
