@@ -1134,7 +1134,7 @@ fn control_body(
         });
 
         // Stream the movement: a `MSG_MOVE_*` per axis transition, the jump and fall edges and a
-        // 500 ms heartbeat. Deviation until #1694: the axis starts and stops come from the keys
+        // 500 ms heartbeat. Not yet as 12340 (#1694): the axis starts and stops come from the keys
         // held at this idle, where 12340 queues each inside its verb's call (`0x6ecb50` at
         // `0x72e669`, the stop `0x71ae10` at `0x5faed9`, each through `0x6ec090`) and sends the
         // queue here in call order (`0x6ef860` at `0x6f0b58`); a press and release in one pass

@@ -192,7 +192,7 @@ fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
 
 /// The setter's outgoing half (`0x7290c1`-`0x7290fd`), for a held outgoing mover past its tracking
 /// clear: with no server path on it, its move queue flushed (`0x6ee920`) and, for our player,
-/// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`). Deviation until the move queue is built
+/// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`). Not yet as 12340, pending the move queue
 /// (#1694): only our own body is parked here; an outgoing vehicle mover's flush (`0x7290dc`, gated
 /// at `0x7290c1`-`0x7290d8`) has no queue to run.
 pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
