@@ -291,7 +291,8 @@ pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Enti
     });
     // The rigs posed above wrote palette rows after the world render's own publish (WorldWork::
     // Render runs before the UI steps): hand them to extraction now, so this frame's draw takes
-    // the pose the camera settled against (`0x82f0f0`, `0x4f8ea0`).
+    // the pose the camera settled against, as 12340 animates and draws a model frame's scene in
+    // one call (`0x95fc30`: `0x821a20` at `0x95ff39`, `0x823cb0` at `0x95ff49`).
     benilla_world::rig_palette::publish_now(world);
 }
 
@@ -371,7 +372,7 @@ mod tests {
     fn settle_scene_publishes_palette_writes_in_the_call() {
         let mut world = World::new();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        world.init_resource::<benilla_world::rig_palette::RigPaletteExtract>();
+        benilla_world::rig_palette::init_rig_palette_extract(&mut world);
         {
             let mut palettes = world.resource_mut::<benilla_world::rig_palette::RigPalettes>();
             benilla_world::rig_palette::RigSkin::allocate_bones(
@@ -381,13 +382,9 @@ mod tests {
             )
             .expect("a free rig slot");
         }
-        let unpublished = world
-            .resource::<benilla_world::rig_palette::RigPaletteExtract>()
-            .table_generation();
+        let unpublished = benilla_world::rig_palette::extract_table_generation(&world);
         settle_scene_in(&mut world, &[], &[]);
-        let published = world
-            .resource::<benilla_world::rig_palette::RigPaletteExtract>()
-            .table_generation();
+        let published = benilla_world::rig_palette::extract_table_generation(&world);
         assert_ne!(
             unpublished, published,
             "the slot table written after the world publish reached the extract in the call"
@@ -455,7 +452,14 @@ mod tests {
             CascadeShadowConfig, Cascades, DirectionalLight, DirectionalLightShadowMap,
         };
         let mut world = World::new();
-        let view = world.spawn(model_frame_view(0)).id();
+        let view = world
+            .spawn((
+                model_frame_view(0),
+                bevy::camera::visibility::RenderLayers::layer(3),
+                Projection::from(PerspectiveProjection::default()),
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
         assert!(
             world
                 .entity(view)

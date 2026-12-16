@@ -98,6 +98,9 @@ pub struct RigPalettes {
     mirrored: Vec<bool>,
     /// Bone ranges rewritten since the last publish; `.2` = the owning slot was mirrored.
     dirty: Vec<(u32, u32, bool)>,
+    /// The main-world frame counter the publish compares against: publishes inside one frame
+    /// append to one list, and the next frame's extraction is a new list.
+    frame: u64,
     table_generation: u64,
     peak_slots: usize,
     peak_bones: u32,
@@ -130,6 +133,7 @@ impl Default for RigPalettes {
             slot_high: 1, // slot 0 = the "no rig" tag sentinel
             free_ranges: vec![(0, MAX_PALETTE_BONES as u32)],
             dirty: Vec::new(),
+            frame: 0,
             table_generation: 0,
             peak_slots: 0,
             peak_bones: 0,
@@ -898,21 +902,17 @@ fn compute_rig_palettes(
 
 /// The render-world mirror: `Arc` bumps and the frame's dirty ranges.
 #[derive(Resource, Clone, ExtractResource)]
-pub struct RigPaletteExtract {
+pub(crate) struct RigPaletteExtract {
     rows: Arc<Vec<[f32; 4]>>,
     table: Arc<Vec<u32>>,
     origins: Arc<Vec<[f32; 4]>>,
     dirty: Arc<Vec<(u32, u32, bool)>>,
+    /// The main-world frame of the last publish: a publish in the same frame appends to
+    /// `dirty`, and extraction takes the list at the frame's end.
+    published_frame: u64,
     table_generation: u64,
     origin_generation: u64,
     origin_mirror_generation: u64,
-}
-
-impl RigPaletteExtract {
-    /// The slot table generation this extract holds.
-    pub fn table_generation(&self) -> u64 {
-        self.table_generation
-    }
 }
 
 impl Default for RigPaletteExtract {
@@ -922,12 +922,32 @@ impl Default for RigPaletteExtract {
             table: Arc::new(Vec::new()),
             origins: Arc::new(Vec::new()),
             dirty: Arc::new(Vec::new()),
+            published_frame: u64::MAX,
             // != RigPalettes' initial 0, so the first publish uploads even an empty table.
             table_generation: u64::MAX,
             origin_generation: u64::MAX,
             origin_mirror_generation: u64::MAX,
         }
     }
+}
+
+/// Test setup: insert the palette extract resource beside `RigPalettes`.
+#[doc(hidden)]
+pub fn init_rig_palette_extract(world: &mut World) {
+    world.init_resource::<RigPaletteExtract>();
+}
+
+/// Test read: the slot table generation extraction holds.
+#[doc(hidden)]
+pub fn extract_table_generation(world: &World) -> Option<u64> {
+    world
+        .get_resource::<RigPaletteExtract>()
+        .map(|e| e.table_generation)
+}
+
+/// Advance the publish frame: publishes of one frame share it and append, the next replaces.
+fn begin_rig_palette_frame(mut palettes: ResMut<RigPalettes>) {
+    palettes.frame = palettes.frame.wrapping_add(1);
 }
 
 /// Main world, after the compute: hand the frame's dirty ranges and the shared rows to extraction.
@@ -957,14 +977,26 @@ fn publish_into(palettes: &mut RigPalettes, out: &mut RigPaletteExtract) {
     out.rows = Arc::clone(&p.rows);
     out.table = Arc::clone(&p.table);
     out.origins = Arc::clone(&p.origins);
-    out.dirty = Arc::new(std::mem::take(&mut p.dirty));
+    if out.published_frame == p.frame {
+        // A same-frame publish appends to the list extraction has not taken yet; a fresh `Arc`
+        // keeps the upload's pointer check firing for the new ranges.
+        if !p.dirty.is_empty() {
+            let mut ranges = out.dirty.as_ref().clone();
+            ranges.append(&mut p.dirty);
+            out.dirty = Arc::new(ranges);
+        }
+    } else {
+        out.dirty = Arc::new(std::mem::take(&mut p.dirty));
+    }
+    out.published_frame = p.frame;
     out.table_generation = p.table_generation;
     out.origin_generation = p.origin_generation;
     out.origin_mirror_generation = p.origin_mirror_generation;
 }
 
 /// Publish the palette rows a render writer posed after [`publish_rig_palettes`] ran, so this
-/// frame's extraction and upload draw the pose it wrote (`0x82f0f0`, `0x4f8ea0`).
+/// frame's extraction and upload draw the pose it wrote: 12340 animates and draws a model frame's
+/// scene in one call (`0x95fc30`: `0x821a20` at `0x95ff39`, `0x823cb0` at `0x95ff49`).
 pub fn publish_now(world: &mut World) {
     if !world.contains_resource::<RigPalettes>() || !world.contains_resource::<RigPaletteExtract>()
     {
@@ -1207,6 +1239,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<RigPaletteMirrors>()
         .add_plugins(ExtractResourcePlugin::<RigPaletteExtract>::default())
         .add_plugins(ExtractResourcePlugin::<RigPaletteMirrors>::default())
+        .add_systems(First, begin_rig_palette_frame)
         .add_systems(
             PostUpdate,
             // An instrument with no 12340 counterpart: it reads the frame's palettes.
@@ -1222,7 +1255,8 @@ pub fn plugin(app: &mut App) {
                 publish_rig_palettes,
             )
                 .chain()
-                // The render's skinning palettes (`0x4f8ea0`).
+                // The world render's slot (`0x4f8ea0` at `0x4fb03d`), which draws the world's M2
+                // scene (`0x823cb0` at `0x4f911d`).
                 .in_set(crate::schedule::WorldWork::Render)
                 // After the last joint-world writer, the billboard joint pass in the world update
                 // (`WorldWork::Update` runs first), which rewrites joint `GlobalTransform`s in
@@ -1278,30 +1312,80 @@ mod tests {
     use super::*;
 
     /// Rows a render writer poses after the frame's scheduled publish reach the extract in the
-    /// same call (`publish_now`), so this frame's upload draws the pose it wrote.
+    /// same call (`publish_now`), appended to the ranges the scheduled publish already handed
+    /// over, so this frame's upload draws both.
     #[test]
     fn publish_now_hands_late_rows_to_extraction() {
         let mut p = RigPalettes::default();
         let mut out = RigPaletteExtract::default();
-        let skin = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
-        publish_into(&mut p, &mut out);
-        assert!(
-            p.dirty.is_empty(),
-            "the scheduled publish cleared the table bump"
-        );
+        let first = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
         let rows = [[[2.0, 0.0, 0.0, 0.0]; 3]];
-        p.write_rig_rows(&skin, &rows, Vec3::ZERO);
+        p.write_rig_rows(&first, &rows, Vec3::ZERO);
+        publish_into(&mut p, &mut out);
+        let scheduled_ptr = Arc::as_ptr(&out.dirty);
+        assert_eq!(out.dirty.len(), 1, "the scheduled range is published");
+        assert!(p.dirty.is_empty(), "and drained from the main world");
+        let second = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
+        let late = [[[0.0, 3.0, 0.0, 0.0]; 3]];
+        p.write_rig_rows(&second, &late, Vec3::ZERO);
         let mut world = World::new();
         world.insert_resource(p);
         world.insert_resource(out);
         publish_now(&mut world);
         let out = world.resource::<RigPaletteExtract>();
-        assert_eq!(out.dirty.len(), 1, "the late range is published");
-        assert_eq!(out.rows[0], [2.0, 0.0, 0.0, 0.0], "with its written row");
+        assert_eq!(out.dirty.len(), 2, "both the scheduled and late ranges");
+        assert_ne!(
+            Arc::as_ptr(&out.dirty),
+            scheduled_ptr,
+            "a fresh list so the upload's pointer check fires"
+        );
+        assert_eq!(out.rows[0], [2.0, 0.0, 0.0, 0.0], "the scheduled row");
+        assert_eq!(out.rows[3], [0.0, 3.0, 0.0, 0.0], "the late row");
         assert!(
             world.resource::<RigPalettes>().dirty.is_empty(),
             "and drained from the main world"
         );
+    }
+
+    /// A late publish with a table bump but no new rows keeps the frame's published ranges.
+    #[test]
+    fn a_late_table_bump_keeps_the_published_ranges() {
+        let mut p = RigPalettes::default();
+        let mut out = RigPaletteExtract::default();
+        let first = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
+        let rows = [[[2.0, 0.0, 0.0, 0.0]; 3]];
+        p.write_rig_rows(&first, &rows, Vec3::ZERO);
+        publish_into(&mut p, &mut out);
+        let ptr = Arc::as_ptr(&out.dirty);
+        let _other = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
+        assert!(p.dirty.is_empty(), "a table-only bump has no new rows");
+        let mut world = World::new();
+        world.insert_resource(p);
+        world.insert_resource(out);
+        publish_now(&mut world);
+        let out = world.resource::<RigPaletteExtract>();
+        assert_eq!(out.dirty.len(), 1, "the published range survives");
+        assert_eq!(Arc::as_ptr(&out.dirty), ptr, "unchanged list untouched");
+        assert_eq!(
+            out.table_generation,
+            world.resource::<RigPalettes>().table_generation,
+            "the table bump still reaches extraction"
+        );
+    }
+
+    /// A new frame's publish starts a fresh range list instead of appending to the last frame's.
+    #[test]
+    fn the_next_frames_publish_replaces_the_range_list() {
+        let mut p = RigPalettes::default();
+        let mut out = RigPaletteExtract::default();
+        let first = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
+        p.write_rig_rows(&first, &[[[1.0, 0.0, 0.0, 0.0]; 3]], Vec3::ZERO);
+        publish_into(&mut p, &mut out);
+        p.frame += 1;
+        p.write_rig_rows(&first, &[[[5.0, 0.0, 0.0, 0.0]; 3]], Vec3::ZERO);
+        publish_into(&mut p, &mut out);
+        assert_eq!(out.dirty.len(), 1, "only the new frame's range");
+        assert_eq!(out.rows[0], [5.0, 0.0, 0.0, 0.0]);
     }
 
     /// A hidden rig's moving joint writes nothing; the frame its holder shows writes the joint's
