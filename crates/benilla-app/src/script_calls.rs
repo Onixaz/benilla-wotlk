@@ -507,6 +507,25 @@ where
     out
 }
 
+/// [`raising_step_out`] with an input the step takes.
+pub(crate) fn raising_step_out_with<I, O, M, S>(
+    world: &mut World,
+    system: S,
+    input: I::Inner<'_>,
+) -> Option<O>
+where
+    I: bevy::ecs::system::SystemInput + 'static,
+    O: 'static,
+    S: IntoSystem<I, O, M> + 'static,
+{
+    let out = match world.run_system_cached_with(system, input) {
+        Err(bevy::ecs::system::RegisteredSystemError::Skipped(_)) => return None,
+        ran => step_ran(ran),
+    };
+    crate::ui_script::live::fire_handler_events(world);
+    out
+}
+
 /// Answer a verb's ask inside the Lua call that made it, over the lent `World`; `None` in a world without the state it reads (a test's partial world), where the verb acts on nothing. A gate or a filing raises nothing here, and the verb signals what the answer leaves; the bind dialogs' answers run step by step, each raise fired at its own (`0x6e0273`, `0x6e02cd`).
 pub(crate) fn answer_in_call(
     lua: &mlua::Lua,

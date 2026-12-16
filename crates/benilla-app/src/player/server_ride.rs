@@ -370,11 +370,27 @@ fn ride_frame(
         active_mover: true,
         ghost,
     };
-    let mut asked = Asked::default();
     super::move_trace::block("in", now_ms, &player.driven.block);
-    player
-        .driven
-        .update(now_ms, world, mover, decks, &mut asked, target, false, 0);
+    let mut run = driven::Run {
+        now_ms,
+        held: false,
+        mover,
+        asked: Asked::default(),
+        events: false,
+        packet_offset: 0,
+        flags2: player.modes.flags2,
+        seat_tail: player.seat_tail,
+        stage: driven::Stage::Start,
+    };
+    let p = &mut *player;
+    let send = super::movement_net::SendMemory {
+        angles: &mut p.reported_angles,
+        turn: &mut p.deferred_turn,
+        pitch: &mut p.deferred_pitch,
+    };
+    // A path frame runs no events, so its update never stops for a sync.
+    p.driven.step(&mut run, decks, world, target, send);
+    let asked = run.asked;
     super::move_trace::block("out", now_ms, &player.driven.block);
     super::move_trace::ride(now_ms, player.driven.path.as_ref(), &player.driven.block);
     mirror(player, decks);

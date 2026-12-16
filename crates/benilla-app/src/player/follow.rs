@@ -183,7 +183,6 @@ pub(super) fn steer_follow(
     player.auto_forward = false;
     player.auto_turning = false;
     player.auto_as_move = false;
-    player.auto_take_off = false;
     if follow.guid.is_none() {
         return;
     }
@@ -237,7 +236,9 @@ pub(super) fn steer_follow(
     if d2.sqrt() > STOP_DISTANCE && !pitch.pitching && approach::takes_flight(&player, delta) {
         super::move_trace::auto_move("take-off", player.pos, target.translation);
         info!("follow: taking flight for a steep followee");
-        player.auto_take_off = true;
+        // The auto-move queues the flight start at its time and stamps it (`0x6ef230` at
+        // `0x731e0f`, `0x731e15`).
+        super::flight::queue_edge(&mut player, true, time.elapsed().as_millis() as u32);
         player.auto_forward = follow.moving;
         return;
     }

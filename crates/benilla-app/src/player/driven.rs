@@ -4,7 +4,6 @@
 //! client for the controller to carry out after it.
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_movement::apply::Update;
 use benilla_movement::block::MoveBlock;
 use benilla_movement::flags as mf;
 use benilla_movement::gather::Gather;
@@ -91,9 +90,6 @@ pub(crate) fn deck_matrix(t: &Transform) -> Matrix {
 pub(super) struct Asked {
     /// Ms given up: the frame cap's and a failed gather's (`0x6e9b20`).
     pub(super) skipped: u32,
-    /// The block when the heartbeat went: the update cuts its span at the deadline, so at most
-    /// one goes in a frame of at most 250 ms.
-    pub(super) heartbeat: Option<MoveBlock>,
     /// A fall ended on the ground: reset the server's fall (`0x6e9270`).
     pub(super) fall_reset: bool,
     /// The transport changed, to this guid (zero for none).
@@ -107,20 +103,12 @@ pub(super) struct Asked {
     /// The path ran out and was dropped: its id, owed back in `CMSG_MOVE_SPLINE_DONE` with the
     /// block it left (`0x6eae70` -> `0x71f210`).
     pub(super) spline_done: Option<(u32, MoveBlock)>,
-    /// The update's sends in their order: each heartbeat (`0x6f0b4d`) and each queued event the
-    /// executor ran to its send (`0x6ef860` -> `0x7413f0`), with the block it left.
-    pub(super) ran: Vec<Ran>,
-}
-
-/// One send the update owes, at its time.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Ran {
-    /// The event, or `None` for the heartbeat.
-    pub(super) event: Option<super::move_queue::MoveEvent>,
-    /// The block as the event or the heartbeat left it.
-    pub(super) block: MoveBlock,
-    /// Its time on the packet clock, which its message carries (`0x71f0c0`).
-    pub(super) sent_at: u32,
+    /// The update's messages in their order: each heartbeat (`0x6f0b4d`) and each the move
+    /// sender sent for a queued event (`0x6ef860` -> `0x7413f0`), with the status it carried.
+    pub(super) ran: Vec<super::movement_net::Outgoing>,
+    /// The executor stopped behind a flight report at this time, for the mover sync the report
+    /// runs (`0x5fbbc0` at `0x741659`) before it goes on.
+    pub(super) sync_at: Option<u32>,
 }
 
 /// The unit's side of the player's move.
@@ -135,14 +123,192 @@ pub(super) struct PlayerUnit<'a> {
     /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
     /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
     pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
-    /// The packet clock less the movement clock, ms, which puts a heartbeat's time on its message.
+    /// The packet clock less the movement clock, ms, which puts a message's time on it.
     pub(super) packet_offset: u32,
+    /// The move sender's memory between its messages.
+    pub(super) send: super::movement_net::SendMemory<'a>,
+    /// The mover's second word, which every status carries (`0x987153`).
+    pub(super) flags2: u16,
+    /// A vehicle seat's transport tail, which every status carries in place of a deck's.
+    pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
 }
 
 impl PlayerUnit<'_> {
     fn deck(&self, guid: u64) -> Option<&Deck> {
         self.decks.iter().find(|d| d.guid == guid)
     }
+
+    /// The status a message sent at `time` carries from block `b` (`0x71f0c0`).
+    fn status(&self, b: &MoveBlock, time: u32) -> super::movement_net::WireStatus {
+        use std::f32::consts::TAU;
+        let deck = self.deck(b.transport);
+        let deck_facing = deck.map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
+        let flags = super::movement_net::outbound_flags(
+            b.flags,
+            b.transport != 0 || self.seat_tail.is_some(),
+        );
+        let facing = b.facing + deck_facing;
+        let transport = self.seat_tail.or_else(|| {
+            deck.map(|d| benilla_protocol::TransportPose {
+                guid: d.guid,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: b.position.x,
+                    y: b.position.y,
+                    z: b.position.z,
+                },
+                orientation: (facing - d.yaw).rem_euclid(TAU),
+                seat: -1,
+            })
+        });
+        super::movement_net::WireStatus {
+            flags,
+            pos: bevy_to_wow(world_of(b, self.decks)),
+            facing: facing.rem_euclid(TAU),
+            pitch: if super::movement_net::pitches(flags, self.flags2) {
+                b.pitch
+            } else {
+                0.0
+            },
+            fall_time: b.fall_time_ms,
+            jump: (b.flags & mf::FALLING != 0).then_some(benilla_protocol::JumpInfo {
+                zspeed: b.fall_velocity,
+                cos_angle: b.move_dir_2d.x,
+                sin_angle: b.move_dir_2d.y,
+                xy_speed: b.current_speed,
+            }),
+            transport,
+            time: Some(time.wrapping_add(self.packet_offset)),
+        }
+    }
+
+    /// The executor over the events due at `time` (`0x6ef860`), in queue order: a movement event
+    /// under the block's hold, a root or a pending root is dropped unsent (`0x6ef927`,
+    /// `0x6ef967`, `0x6ef98f`); any other runs its verb on the block, and one whose verb ran goes
+    /// to the move sender (`0x7413f0`) with the status it left, a message sent setting the
+    /// heartbeat's deadline from its time (`0x6e9b70` at `0x71f1d7`). The ascent's, its stop's,
+    /// the jump's and the flight start's sends wait on their verbs (`0x6efbce`, `0x6efc3f`,
+    /// `0x6efcd6`, `0x6f03e2`). An event that sends nothing but starts the body moving sets the
+    /// deadline itself (`0x6f07b0`). A flight report stops the executor for the mover sync it runs
+    /// (`0x741659`), which [`Asked::sync_at`] hands the caller.
+    pub(super) fn run_events(&mut self, b: &mut MoveBlock, time: u32) {
+        use super::move_queue::MoveEvent as E;
+        /// The flags of a body moving, falling or climbing (`0x6f079b`).
+        const MOVES: u32 = 0x00c0_100f;
+        while let Some(e) = self.events.as_deref_mut().and_then(|q| q.pop_due(time)) {
+            let held = b.flags & 0x200 != 0;
+            let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
+            if e.event.is_movement() && (held || rooted) {
+                continue;
+            }
+            let before = b.flags;
+            let ran = match e.event {
+                E::Start { forward } => {
+                    b.start_move(forward, false);
+                    true
+                }
+                E::Stop => {
+                    b.stop_move();
+                    true
+                }
+                E::StartStrafe { left } => {
+                    b.start_strafe(left);
+                    true
+                }
+                E::StopStrafe => {
+                    b.stop_strafe();
+                    true
+                }
+                E::StartTurn { left } => {
+                    b.start_turn(left);
+                    true
+                }
+                E::StopTurn => {
+                    b.stop_turn();
+                    true
+                }
+                E::StartPitch { up } => {
+                    b.start_pitch(up);
+                    true
+                }
+                E::StopPitch => {
+                    b.stop_pitch();
+                    true
+                }
+                E::StartAscend { up } => b.start_vertical(up),
+                E::StopAscend => b.stop_vertical(),
+                E::Jump => b.start_jump(true),
+                E::RunMode { run } => {
+                    b.set_run_mode(run);
+                    true
+                }
+                E::Facing(f) => {
+                    let deck = self
+                        .deck(b.transport)
+                        .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
+                    b.set_facing(f, deck);
+                    true
+                }
+                E::Pitch(p) => {
+                    b.set_pitch(p);
+                    true
+                }
+                E::Fly { on: true } => b.start_flight(),
+                E::Fly { on: false } => {
+                    b.stop_flying();
+                    true
+                }
+            };
+            let mut sent = false;
+            if ran {
+                let st = self.status(b, time);
+                sent = self
+                    .send
+                    .send_event(&mut self.asked.ran, self.flags2, e.event, st, time);
+                if sent {
+                    *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+                }
+            }
+            if !sent && b.flags & MOVES != 0 && before & MOVES == 0 {
+                *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+            }
+            if ran && matches!(e.event, E::Fly { .. }) {
+                self.asked.sync_at = Some(time);
+                return;
+            }
+        }
+    }
+}
+
+/// The executor over `player`'s queue at `time` (`0x6ef860`), off any deck: the messages it sent,
+/// and whether it stopped behind a flight report's sync.
+#[cfg(test)]
+pub(super) fn run_queue(
+    player: &mut super::Player,
+    time: u32,
+) -> (Vec<super::movement_net::Outgoing>, bool) {
+    let flags2 = player.modes.flags2;
+    let p = player;
+    let d = &mut p.driven;
+    let mut asked = Asked::default();
+    let mut unit = PlayerUnit {
+        asked: &mut asked,
+        deadline: &mut d.deadline,
+        decks: &[],
+        path: &mut d.path,
+        target: &|_| None,
+        events: Some(&mut d.queue),
+        packet_offset: 0,
+        send: super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        },
+        flags2,
+        seat_tail: None,
+    };
+    unit.run_events(&mut d.block, time);
+    let stopped = asked.sync_at.is_some();
+    (asked.ran, stopped)
 }
 
 impl Unit for PlayerUnit<'_> {
@@ -198,11 +364,11 @@ impl Unit for PlayerUnit<'_> {
     }
 
     fn heartbeat(&mut self, b: &MoveBlock, time: u32) {
-        self.asked.heartbeat = Some(*b);
-        self.asked.ran.push(Ran {
-            event: None,
-            block: *b,
-            sent_at: time.wrapping_add(self.packet_offset),
+        let status = self.status(b, time);
+        self.send.record(&status, self.flags2);
+        self.asked.ran.push(super::movement_net::Outgoing {
+            kind: crate::net::MoveKind::Heartbeat,
+            status,
         });
         *self.deadline = time.wrapping_add(HEARTBEAT_MS);
     }
@@ -224,21 +390,10 @@ impl Unit for PlayerUnit<'_> {
     /// A hoverer stays listed until it stands at its height, which this side cannot measure: it
     /// keeps its path.
     fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
-        if let Some(q) = self.events.as_deref_mut() {
-            let deck_facing = self
-                .decks
-                .iter()
-                .find(|d| d.guid == b.transport)
-                .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
-            let before = self.asked.ran.len();
-            run_events(q, b, time, deck_facing, &mut self.asked.ran);
-            // A movement message sets the heartbeat's deadline from its time (`0x6e9b70` at
-            // `0x71f1d7`).
-            if self.asked.ran.len() > before {
-                *self.deadline = time.wrapping_add(HEARTBEAT_MS);
-            }
+        if self.events.is_some() {
+            self.run_events(b, time);
             // `0x6f082a`: events still queued keep the mover listed.
-            if !q.is_empty() {
+            if self.events.as_deref().is_some_and(|q| !q.is_empty()) {
                 return true;
             }
         }
@@ -252,6 +407,10 @@ impl Unit for PlayerUnit<'_> {
             self.asked.spline_done = Some((id, drop_path(b)));
         }
         false
+    }
+
+    fn yields(&mut self) -> bool {
+        self.asked.sync_at.is_some()
     }
 
     fn traces_frames(&self) -> bool {
@@ -305,84 +464,6 @@ impl Unit for PlayerUnit<'_> {
             || (b.flags & mf::FALLING_FAR != 0 && e.flags & mf::FALLING_FAR == 0)
         {
             self.asked.fell = true;
-        }
-    }
-}
-
-/// The executor over the events due at `time` (`0x6ef860`), in queue order: a movement event
-/// under the block's hold, a root or a pending root is dropped unsent (`0x6ef927`, `0x6ef967`,
-/// `0x6ef98f`); any other runs its verb on the block, and one whose verb ran goes to its send
-/// (`0x7413f0`) with the block it left. The ascent's, its stop's and the jump's sends wait on
-/// their verbs (`0x6efbce`, `0x6efc3f`, `0x6efcd6`); every other case sends whatever its verb did.
-pub(super) fn run_events(
-    q: &mut super::move_queue::MoveQueue,
-    b: &mut MoveBlock,
-    time: u32,
-    deck_facing: f32,
-    ran: &mut Vec<Ran>,
-) {
-    use super::move_queue::MoveEvent as E;
-    while let Some(e) = q.pop_due(time) {
-        let held = b.flags & 0x200 != 0;
-        let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
-        if e.event.is_movement() && (held || rooted) {
-            continue;
-        }
-        let sends = match e.event {
-            E::Start { forward } => {
-                b.start_move(forward, false);
-                true
-            }
-            E::Stop => {
-                b.stop_move();
-                true
-            }
-            E::StartStrafe { left } => {
-                b.start_strafe(left);
-                true
-            }
-            E::StopStrafe => {
-                b.stop_strafe();
-                true
-            }
-            E::StartTurn { left } => {
-                b.start_turn(left);
-                true
-            }
-            E::StopTurn => {
-                b.stop_turn();
-                true
-            }
-            E::StartPitch { up } => {
-                b.start_pitch(up);
-                true
-            }
-            E::StopPitch => {
-                b.stop_pitch();
-                true
-            }
-            E::StartAscend { up } => b.start_vertical(up),
-            E::StopAscend => b.stop_vertical(),
-            E::Jump => b.start_jump(true),
-            E::RunMode { run } => {
-                b.set_run_mode(run);
-                true
-            }
-            E::Facing(f) => {
-                b.set_facing(f, deck_facing);
-                true
-            }
-            E::Pitch(p) => {
-                b.set_pitch(p);
-                true
-            }
-        };
-        if sends {
-            ran.push(Ran {
-                event: Some(e.event),
-                block: *b,
-                sent_at: e.sent_at,
-            });
         }
     }
 }
@@ -496,28 +577,30 @@ impl Driven {
         }
     }
 
-    /// Runs the frame's update to `now_ms` over `world`, unless this is the first frame, which
-    /// only starts the clock and runs the events due. With `events` the queued events run in it
-    /// (`0x6ef860`); `packet_offset` is the packet clock less `now_ms`'s.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn update(
+    /// Runs the frame's update as far as it goes (`0x6f09f0`), from where `run` stands: false
+    /// when the executor stopped behind a flight report for its mover sync
+    /// ([`Asked::sync_at`]), to go on from there on the next call; true once done, the clock then
+    /// at `run`'s time (`0x6f1508`). The first frame only starts the clock, and a frame the settle
+    /// hold keeps still moves nothing: each runs the events due with no span moved.
+    pub(super) fn step(
         &mut self,
-        now_ms: u32,
-        world: &mut dyn FacetSource,
-        mover: Mover,
+        run: &mut Run,
         decks: &[Deck],
-        asked: &mut Asked,
+        world: &mut dyn FacetSource,
         target: &dyn Fn(u64) -> Option<MVec3>,
-        events: bool,
-        packet_offset: u32,
-    ) -> Update {
-        let Some(last) = self.last_ms.replace(now_ms) else {
-            self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
-            if events {
-                self.run_due(now_ms, decks, asked);
-            }
-            return Update::default();
-        };
+        send: super::movement_net::SendMemory<'_>,
+    ) -> bool {
+        let now = run.now_ms;
+        if let Stage::Start = run.stage {
+            run.stage = match self.last_ms {
+                _ if run.held => Stage::Due,
+                None => {
+                    self.deadline = now.wrapping_add(HEARTBEAT_MS);
+                    Stage::Due
+                }
+                Some(last) => Stage::Span(None, last),
+            };
+        }
         let transport = decks
             .iter()
             .find(|d| d.guid == self.block.transport)
@@ -528,48 +611,85 @@ impl Driven {
             deadline,
             path,
             queue,
+            last_ms,
             ..
         } = self;
         let mut unit = PlayerUnit {
-            asked,
+            asked: &mut run.asked,
             deadline,
             decks,
             path,
             target,
-            events: events.then_some(queue),
-            packet_offset,
+            events: run.events.then_some(queue),
+            packet_offset: run.packet_offset,
+            send,
+            flags2: run.flags2,
+            seat_tail: run.seat_tail,
         };
-        let mut r = Resolve {
-            block,
-            lists,
-            gather: Gather {
-                mover,
-                transport,
-                world,
-            },
-            unit: &mut unit,
+        let done = match &mut run.stage {
+            Stage::Due => {
+                if run.events {
+                    unit.run_events(block, now);
+                }
+                !unit.yields()
+            }
+            Stage::Span(span, last) => {
+                let mut r = Resolve {
+                    block,
+                    lists,
+                    gather: Gather {
+                        mover: run.mover,
+                        transport,
+                        world,
+                    },
+                    unit: &mut unit,
+                };
+                match span {
+                    Some(s) => r.run_span(s),
+                    None => match r.begin(now, *last) {
+                        Some(mut s) => {
+                            let done = r.run_span(&mut s);
+                            *span = Some(s);
+                            done
+                        }
+                        None => true,
+                    },
+                }
+            }
+            Stage::Start | Stage::Done => true,
         };
-        r.update(now_ms, last)
+        if done {
+            run.stage = Stage::Done;
+            *last_ms = Some(now);
+        }
+        done
     }
 }
 
-impl Driven {
-    /// The events due at `now_ms` run with no span moved: a frame whose update only starts the
-    /// clock, or one the settle hold keeps still.
-    pub(super) fn run_due(&mut self, now_ms: u32, decks: &[Deck], asked: &mut Asked) {
-        let deck_facing = self.deck_facing(decks);
-        let before = asked.ran.len();
-        run_events(
-            &mut self.queue,
-            &mut self.block,
-            now_ms,
-            deck_facing,
-            &mut asked.ran,
-        );
-        if asked.ran.len() > before {
-            self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
-        }
-    }
+/// Where a frame's update stands ([`Driven::step`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum Stage {
+    #[default]
+    Start,
+    /// The events due run with no span moved.
+    Due,
+    /// The span from the last update, its pieces so far once begun.
+    Span(Option<benilla_movement::apply::Span>, u32),
+    Done,
+}
+
+/// One frame's update in progress: its time, its mover, what it asked of the unit so far and
+/// where it stands.
+pub(super) struct Run {
+    pub(super) now_ms: u32,
+    pub(super) held: bool,
+    pub(super) mover: Mover,
+    pub(super) asked: Asked,
+    pub(super) events: bool,
+    pub(super) packet_offset: u32,
+    pub(super) flags2: u16,
+    pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
+    pub(super) stage: Stage,
 }
 
 /// What the frame's input and the server asked of the body, for the verbs.
@@ -593,7 +713,7 @@ pub(super) struct Intent {
 
 impl Driven {
     /// Writes the server's grants and the frame's medium into the block ahead of its update; the
-    /// input's own moves are queued events the update runs ([`run_events`]).
+    /// input's own moves are queued events the update runs ([`PlayerUnit::run_events`]).
     pub(super) fn verbs(&mut self, i: &Intent) {
         let b = &mut self.block;
         let hover_revoked = b.flags & mf::HOVER != 0 && !i.hover;
@@ -672,6 +792,31 @@ mod tests {
         );
     }
 
+    /// The executor re-arms the heartbeat only behind a message it sent (`0x6e9b70` at `0x71f1d7`)
+    /// or a move it started unsent (`0x6f07b0`): a facing set inside 0.1 rad of the last sent goes
+    /// nowhere and leaves the deadline (`0x741520`).
+    #[test]
+    fn only_a_sent_event_re_arms_the_heartbeat() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let mut player = crate::player::Player::default();
+        player.reported_angles.stamp(0.0, 0.0, false);
+        player.driven.deadline = 7;
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::Facing(0.05),
+        });
+        let (ran, _) = super::run_queue(&mut player, 100);
+        assert!(ran.is_empty());
+        assert_eq!(player.driven.deadline, 7, "nothing sent");
+        player.driven.queue.enqueue(Queued {
+            time: 200,
+            event: MoveEvent::Facing(0.5),
+        });
+        let (ran, _) = super::run_queue(&mut player, 200);
+        assert_eq!(ran.len(), 1);
+        assert_eq!(player.driven.deadline, 200 + super::HEARTBEAT_MS);
+    }
+
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
     fn kept(hull: Option<Vec<[f32; 4]>>, at: MVec3) -> bool {
         let guid = 0xB0A7;
@@ -689,6 +834,7 @@ mod tests {
             ..Default::default()
         };
         let (mut asked, mut deadline, mut path) = (Asked::default(), 0, None);
+        let mut player = crate::player::Player::default();
         let mut unit = PlayerUnit {
             asked: &mut asked,
             deadline: &mut deadline,
@@ -697,6 +843,9 @@ mod tests {
             target: &|_| None,
             events: None,
             packet_offset: 0,
+            send: super::super::movement_net::memory(&mut player),
+            flags2: 0,
+            seat_tail: None,
         };
         !unit.set_transport(&mut b, 0) && b.transport == guid
     }

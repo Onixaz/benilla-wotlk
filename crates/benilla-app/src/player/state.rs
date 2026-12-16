@@ -282,8 +282,6 @@ pub(crate) struct Player {
     pub(super) auto_turning: bool,
     /// A `/follow` with `autoInteract` off: the camera reads its bits as Move (`0x602760`).
     pub(super) auto_as_move: bool,
-    /// The auto-move asks the controller's flight edge for this frame (`0x731e0f`).
-    pub(super) auto_take_off: bool,
     /// A teleport landed: the frame's auto-move ends and the loot closes (`0x72aec0(1, 0)`).
     pub(super) teleported: bool,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
@@ -400,9 +398,6 @@ pub(crate) struct Player {
     /// When flight last started (`Time::elapsed_secs`), the reference's flight-status timestamp:
     /// the landing check waits 2 s past it (`0x73aa59`).
     pub(super) flight_since: f32,
-    /// A flight edge owes `CMSG_MOVE_SET_FLY` (queued at `0x6ef230`), which the move stream sends
-    /// ahead of this frame's vertical command (`0x6ef860` events 45, 46).
-    pub(super) set_fly_owed: bool,
     /// Our body's collision height, of which every swim depth line is a fraction. The component's
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
@@ -445,12 +440,6 @@ pub(crate) struct Player {
     /// Seated in a vehicle: its transport tail as the server gave it, which every move of ours
     /// carries so the server relays us as a rider.
     pub(crate) seat_tail: Option<benilla_protocol::messages::TransportPose>,
-    /// The drunk wobble's facing and pitch sets, queued by the world frame's idle on the mover's
-    /// event queue (`0x6ec090`), which the next movement idle's update runs (`0x6ef860`).
-    pub(super) wobble_owed: super::drunk::WobbleSets,
-    /// The jump key's take-off under `CAN_FLY` (`0x718860` at `0x5fc08a`), which the flight
-    /// status check runs as its take-off edge.
-    pub(crate) fly_press: bool,
     /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
     /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
     pub(crate) synced: super::mover_sync::Synced,
@@ -552,6 +541,21 @@ impl Player {
         self.mover_pitch
     }
 
+    /// Queue a facing set at `time`, as the drunk wobble does in the world frame's idle.
+    #[cfg(test)]
+    pub(crate) fn queue_facing(&mut self, facing: f32, time: u32) {
+        self.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::Facing(facing),
+        });
+    }
+
+    /// How many events wait on the mover's queue.
+    #[cfg(test)]
+    pub(crate) fn queued_events(&self) -> usize {
+        self.driven.queue.events().count()
+    }
+
     /// The facing (Bevy yaw) sent as orientation, not the rendered `model_yaw`; the 3D-audio
     /// listener faces it, not the camera.
     pub(crate) fn facing(&self) -> f32 {
@@ -591,18 +595,6 @@ impl Player {
     }
 
     /// The mover's second flags word, which every status it sends carries (`0x987153`).
-    /// The drunk wobble's facing set queued for the next movement idle, and the facing now.
-    #[cfg(test)]
-    pub(crate) fn wobble_facing(&self) -> (Option<f32>, f32) {
-        (self.wobble_owed.facing.map(|(f, _)| f), self.face_yaw)
-    }
-
-    /// Queue a wobble facing set, as the world frame's idle does.
-    #[cfg(test)]
-    pub(crate) fn queue_wobble_facing(&mut self, facing: f32) {
-        self.wobble_owed.facing = Some((facing, facing - self.face_yaw));
-    }
-
     pub(crate) fn move_flags2(&self) -> u16 {
         self.modes.flags2
     }

@@ -844,10 +844,11 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
     );
 }
 
-/// Two starts in one pass go out in their call order, each message carrying its call's time on
-/// the packet clock (`0x6ec090`, `0x71f0c0`).
+/// Two starts in one pass go out in their call order (`0x6ec090`), each message carrying the time
+/// the executor ran it at on the packet clock (`0x6ef860` -> `0x7413f0` -> `0x71f0c0`): the next
+/// update's, after both calls.
 #[test]
-fn two_starts_in_one_pass_go_out_in_call_order_with_their_times() {
+fn two_starts_in_one_pass_go_out_in_call_order_at_the_executors_time() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -860,7 +861,6 @@ fn two_starts_in_one_pass_go_out_in_call_order_with_their_times() {
     })
     .expect("a VM")
     .expect("the bodies run");
-    let after = benilla_protocol::client_uptime_ms();
     rig.run(1);
     let sent: Vec<_> = rx
         .try_iter()
@@ -876,8 +876,8 @@ fn two_starts_in_one_pass_go_out_in_call_order_with_their_times() {
     );
     let times: Vec<u32> = sent.iter().map(|s| s.1.expect("a call's time")).collect();
     assert!(
-        times[0] <= times[1] && times[0] >= before && times[1] <= after,
-        "stamped at their calls: {times:?} in {before}..={after}"
+        times[0] == times[1] && times[0] >= before,
+        "stamped at the executor's run: {times:?} from {before}"
     );
 }
 
@@ -1679,12 +1679,12 @@ fn capture_facing(
     player: bevy::prelude::Res<crate::player::Player>,
     mut seen: bevy::prelude::ResMut<FacingAfterControl>,
 ) {
-    seen.0.push(player.wobble_facing().1);
+    seen.0.push(player.facing());
 }
 
-/// The drunk wobble's facing set, queued by the world frame's idle on the mover's events (`0x72ea50`
-/// -> `0x6ec090`), is run by the next frame's movement idle before it moves (`0x6ef860` at
-/// `0x6f0b58`): that frame's control leaves the facing the set named, and takes the set.
+/// The drunk wobble's facing set, queued by the world frame's idle on the mover's events at the
+/// idle's time (`0x72ea50` -> `0x6ec090`), is run by the next frame's movement idle (`0x6ef860` at
+/// `0x6f0b58`): that frame's control leaves the facing the set named, and the queue empty.
 #[test]
 fn the_wobbles_queued_facing_is_the_next_controls() {
     use bevy::prelude::IntoScheduleConfigs;
@@ -1696,23 +1696,23 @@ fn the_wobbles_queued_facing_is_the_next_controls() {
         capture_facing.after(crate::player::PlayerControlSet),
     );
     rig.run(1);
-    let facing = rig
+    let facing = rig.app.world().resource::<crate::player::Player>().facing() + 0.25;
+    let at = rig
         .app
         .world()
-        .resource::<crate::player::Player>()
-        .wobble_facing()
-        .1
-        + 0.25;
+        .resource::<bevy::prelude::Time>()
+        .elapsed()
+        .as_millis() as u32;
     rig.app
         .world_mut()
         .resource_mut::<crate::player::Player>()
-        .queue_wobble_facing(facing);
+        .queue_facing(facing, at);
     rig.run(1);
-    let (owed, _) = rig
+    let owed = rig
         .app
         .world()
         .resource::<crate::player::Player>()
-        .wobble_facing();
+        .queued_events();
     let moved = *rig
         .app
         .world()
@@ -1720,7 +1720,7 @@ fn the_wobbles_queued_facing_is_the_next_controls() {
         .0
         .last()
         .unwrap();
-    assert_eq!((owed, moved), (None, facing));
+    assert_eq!((owed, moved), (0, facing));
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,
@@ -1787,12 +1787,7 @@ fn a_seated_move_under_the_look_faces_the_camera_inside_its_call() {
         if look {
             lua(&mut rig, "MouselookStart()");
         }
-        let facing = rig
-            .app
-            .world()
-            .resource::<crate::player::Player>()
-            .wobble_facing()
-            .1;
+        let facing = rig.app.world().resource::<crate::player::Player>().facing();
         let world = rig.app.world_mut();
         let cam = {
             let mut q =
@@ -1802,12 +1797,7 @@ fn a_seated_move_under_the_look_faces_the_camera_inside_its_call() {
             facing + 1.0
         };
         key_body(&mut rig, "MOVEFORWARD");
-        let now = rig
-            .app
-            .world()
-            .resource::<crate::player::Player>()
-            .wobble_facing()
-            .1;
+        let now = rig.app.world().resource::<crate::player::Player>().facing();
         seen.push((look, now == cam, now == facing));
         super::live::with_live_world(rig.app.world_mut(), |s| {
             s.execute_binding("MOVEFORWARD", false)?;

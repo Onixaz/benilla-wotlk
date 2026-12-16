@@ -664,7 +664,9 @@ pub(super) fn steer_approach(
     if let Some(delta) = delta.filter(|d| !pitch.pitching && takes_flight(&player, *d)) {
         super::move_trace::auto_move("take-off", player.pos, player.pos + delta);
         info!("approach: taking flight for a steep goal");
-        player.auto_take_off = true;
+        // The auto-move queues the flight start at its time and stamps it (`0x6ef230` at
+        // `0x731e0f`, `0x731e15`).
+        super::flight::queue_edge(&mut player, true, time.elapsed().as_millis() as u32);
         player.auto_forward = goal.held;
         return;
     }
@@ -1509,7 +1511,7 @@ mod tests {
         assert!(!takes_flight(&player, steep), "already flying");
     }
 
-    /// The take-off frame asks the controller's flight edge and keeps what forward held.
+    /// The take-off frame queues the flight start and keeps what forward held.
     #[test]
     fn a_can_fly_walk_asks_for_flight_at_a_high_ledge() {
         let at = Vec3::new(0.0, 30.0, -5.0);
@@ -1520,7 +1522,10 @@ mod tests {
             Ok(())
         );
         frame(&mut app, false);
-        assert!(app.world().resource::<Player>().auto_take_off);
+        let queued = app.world_mut().resource_mut::<Player>().driven.queue.take();
+        assert!(queued
+            .iter()
+            .any(|q| q.event == super::super::move_queue::MoveEvent::Fly { on: true }));
     }
 
     /// Nothing ends a walk or a follow for a goal straight overhead.

@@ -81,6 +81,13 @@ pub trait Unit {
         true
     }
 
+    /// Whether the commands just run stopped for the caller, which takes the step a send made
+    /// (the mover sync a send runs, `0x5fbbc0` at `0x741659`) and goes on from them
+    /// ([`Resolve::run_span`]); read once, it clears.
+    fn yields(&mut self) -> bool {
+        false
+    }
+
     /// Whether [`Self::applied`] wants each move's block before and after, for a trace.
     fn traces_applies(&self) -> bool {
         false

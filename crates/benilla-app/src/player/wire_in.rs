@@ -1294,11 +1294,7 @@ mod control_tests {
                 (10, MoveEvent::Jump),
                 (11, MoveEvent::RunMode { run: false }),
             ] {
-                p.driven.queue.enqueue(Queued {
-                    time,
-                    sent_at: time,
-                    event,
-                });
+                p.driven.queue.enqueue(Queued { time, event });
             }
         }
         crate::vehicle::set_active_mover(&mut world, ME);
@@ -1842,12 +1838,12 @@ mod handover_tests {
                 pitch,
                 movement_net::ArcEdges {
                     ran: [
-                        None,
-                        Some(super::super::move_queue::MoveEvent::Start { forward: true }),
+                        crate::net::MoveKind::Heartbeat,
+                        crate::net::MoveKind::StartForward,
                     ]
                     .into_iter()
-                    .map(|event| movement_net::Sent {
-                        event,
+                    .map(|kind| movement_net::Outgoing {
+                        kind,
                         status: movement_net::WireStatus {
                             flags: move_flags::FORWARD,
                             pos: [4.0, 5.0, 6.0],

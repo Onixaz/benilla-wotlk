@@ -53,15 +53,15 @@ pub(super) struct ArcEdges {
     pub(super) fall_reset: bool,
     /// The transport changed under the body with no landing (`0x6eb2a6`).
     pub(super) change_transport: bool,
-    /// The update's sends in their order: each queued event the executor ran (`0x6ef860` ->
-    /// `0x7413f0`) and each heartbeat (`0x6f0b4d`), with the status it left.
-    pub(super) ran: Vec<Sent>,
+    /// The update's messages in their order, each sent as the executor ran its event (`0x6ef860`
+    /// -> `0x7413f0`) or the heartbeat went (`0x6f0b4d`), with the status it carried.
+    pub(super) ran: Vec<Outgoing>,
 }
 
-/// One of the update's sends: a queued event, or the heartbeat (`None`), with its status.
+/// One message the update sent, with its status (`0x71f0c0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Sent {
-    pub(super) event: Option<MoveEvent>,
+pub(super) struct Outgoing {
+    pub(super) kind: MoveKind,
     pub(super) status: WireStatus,
 }
 
@@ -145,6 +145,134 @@ pub(crate) struct DeferredStart {
     /// `[+0xa30] & 0x8000000` (pitch) or `0x4000000` (turn): a packet went out with one of the
     /// axis's bits set (`0x71f1b7`, `0x71f1a7`).
     announced: bool,
+}
+
+/// What the move sender keeps between its messages: the angles the last one carried and the
+/// full-speed mover's two deferred starts.
+pub(super) struct SendMemory<'a> {
+    pub(super) angles: &'a mut ReportedAngles,
+    pub(super) turn: &'a mut DeferredStart,
+    pub(super) pitch: &'a mut DeferredStart,
+}
+
+impl SendMemory<'_> {
+    /// What a message records as it goes (`0x71f0c0`): its facing, its pitch where it carries one,
+    /// and whether a turn or pitch bit went out (`0x71f1a7`, `0x71f1b7`).
+    pub(super) fn record(&mut self, st: &WireStatus, flags2: u16) {
+        self.angles
+            .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
+        self.pitch.announced |= st.flags.intersects(move_flags::PITCHES);
+        self.turn.announced |= st.flags.intersects(TURN);
+    }
+
+    /// One message with status `st`, recorded as it goes.
+    fn message(&mut self, out: &mut Vec<Outgoing>, flags2: u16, kind: MoveKind, st: WireStatus) {
+        self.record(&st, flags2);
+        out.push(Outgoing { kind, status: st });
+    }
+
+    /// The deferred turn start, then the pitch start, behind a message (`0x721c20`), with its
+    /// status. Whether one went out.
+    fn flush(&mut self, out: &mut Vec<Outgoing>, flags2: u16, st: WireStatus) -> bool {
+        let mut sent = false;
+        if let Some((kind, _)) = self.turn.pending.take() {
+            self.message(out, flags2, kind, st);
+            sent = true;
+        }
+        if let Some((kind, _)) = self.pitch.pending.take() {
+            self.message(out, flags2, kind, st);
+            sent = true;
+        }
+        sent
+    }
+
+    /// One event's message through the move sender (`0x7413f0`) at `time`, with status `st`: a
+    /// full-speed turner's turn and a full-speed pitcher's pitch wait ([`Self::deferred_axis`],
+    /// `0x7414f0`, `0x741504`); a facing or pitch set goes only once it leaves the last sent by
+    /// 0.1 rad (`0x71ae80` at `0x741520`), a pitch set only while swimming, flying or always
+    /// pitching (`0x7414c5`); every message sent sends the deferred starts behind it (`0x721c20` at
+    /// `0x741557`). Whether a message went out.
+    pub(super) fn send_event(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        flags2: u16,
+        e: MoveEvent,
+        st: WireStatus,
+        time: u32,
+    ) -> bool {
+        let pitched = pitches(st.flags, flags2);
+        let kind = e.kind();
+        match e {
+            MoveEvent::StartTurn { .. } | MoveEvent::StopTurn
+                if flags2 & FULL_SPEED_TURNING != 0 =>
+            {
+                return self.deferred_axis(out, flags2, Axis::Turn, kind, st, time);
+            }
+            MoveEvent::StartPitch { .. } | MoveEvent::StopPitch
+                if flags2 & FULL_SPEED_PITCHING != 0 =>
+            {
+                return self.deferred_axis(out, flags2, Axis::Pitch, kind, st, time);
+            }
+            MoveEvent::Facing(_) if self.angles.within_step(st.facing, st.pitch, pitched) => {
+                return false;
+            }
+            MoveEvent::Pitch(_)
+                if !pitched || self.angles.within_step(st.facing, st.pitch, true) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        self.message(out, flags2, kind, st);
+        self.flush(out, flags2, st);
+        true
+    }
+
+    /// A full-speed mover's turn or pitch (`0x7219f0`, `0x721ac0`): a start waits with its time;
+    /// its stop sends the stop once the start went out, else drops the start and sends the set it
+    /// made in its place, or nothing inside 0.1 rad.
+    fn deferred_axis(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        flags2: u16,
+        axis: Axis,
+        kind: MoveKind,
+        st: WireStatus,
+        time: u32,
+    ) -> bool {
+        let (stop, set) = match axis {
+            Axis::Turn => (MoveKind::StopTurn, MoveKind::SetFacing),
+            Axis::Pitch => (MoveKind::StopPitch, MoveKind::SetPitch),
+        };
+        let d = *self.axis(axis);
+        if kind != stop {
+            self.axis(axis).pending = Some((kind, time));
+            return false;
+        }
+        if d.pending.is_some() && !d.announced {
+            self.axis(axis).pending = None;
+            if self
+                .angles
+                .within_step(st.facing, st.pitch, pitches(st.flags, flags2))
+            {
+                return false;
+            }
+            self.message(out, flags2, set, st);
+            return true;
+        }
+        self.message(out, flags2, stop, st);
+        let d = self.axis(axis);
+        d.announced = false;
+        d.pending = None;
+        true
+    }
+
+    fn axis(&mut self, axis: Axis) -> &mut DeferredStart {
+        match axis {
+            Axis::Turn => self.turn,
+            Axis::Pitch => self.pitch,
+        }
+    }
 }
 
 /// What the stream's sends lend the mover sync (`0x5fbbc0`) a send runs as it goes: our
@@ -272,13 +400,14 @@ pub(super) fn stream_self_movement(
     )
 }
 
-/// Streams this frame's movement as the reference does: the acks, the flight report, then the
-/// update's sends in their order, each queued event's message through the move sender
-/// (`0x6ef860` -> `0x7413f0`) and each heartbeat (`0x6f0b4d`), then the step's landing, transport
-/// and medium edges. Sends are fire-and-forget; updates `player`'s last-sent flags, facing and
-/// pitch. Whether anything went out. Every packet carries the mover's second word (`0x987153`) and `pitch`,
-/// which the status write gates (`0x4f4ed0`). Each event runs whole before the next
-/// (`0x7413f0`): a send that syncs the mover runs the sync through `host` before the next send.
+/// Streams this frame's movement as the reference does: the acks, then the messages the update
+/// sent in their order, each queued event's through the move sender (`0x6ef860` -> `0x7413f0`)
+/// and each heartbeat (`0x6f0b4d`), then the step's landing, transport and medium edges. Sends are
+/// fire-and-forget; updates `player`'s last-sent flags, facing and pitch. Whether the stream
+/// itself sent a message past the update's, each of which set the heartbeat's deadline as it went
+/// (`0x6e9b70` at `0x71f1d7`). Every packet carries the mover's second word (`0x987153`) and
+/// `pitch`, which the status write gates (`0x4f4ed0`). An ack that syncs the mover runs the sync
+/// through `host` before the next send.
 pub(super) fn stream(
     sender: &Sender<ClientCommand>,
     host: &mut impl StreamHost,
@@ -321,11 +450,17 @@ pub(super) fn stream(
         // send (`0x7413f0` -> `0x71f0c0`); a teleport's carries no status.
         if !matches!(ack, OwedAck::Teleport(_)) {
             player.last_pos = p.pos;
-            player
-                .reported_angles
-                .stamp(p.orientation, p.pitch, pitches(words.0, words.1));
-            player.deferred_pitch.announced |= words.0.intersects(move_flags::PITCHES);
-            player.deferred_turn.announced |= words.0.intersects(TURN);
+            let st = WireStatus {
+                flags: words.0,
+                pos: p.pos,
+                facing: p.orientation,
+                pitch: p.pitch,
+                fall_time: p.fall_time,
+                jump: p.jump,
+                transport: p.transport,
+                time: None,
+            };
+            memory(player).record(&st, words.1);
         }
         // A root's or unroot's ack (`0x74167a`) and a teleport's (`0x7415ce`) sync the mover as
         // they go, ahead of the next event; the teleport's clears the halted bits first
@@ -338,33 +473,21 @@ pub(super) fn stream(
     if !owed.is_empty() {
         sent |= flush_deferred(sender, host.player(), head.flags2, head.post);
     }
-    // A flight edge's report, then the resync it triggers (`0x7413f0`), so a held key's
-    // `START_ASCEND` follows it.
-    if std::mem::take(&mut host.player().set_fly_owed) {
-        send_status(
-            sender,
-            host.player(),
-            head.flags2,
-            MoveKind::SetFly,
-            head.post,
-        );
-        sent = true;
-        sent |= flush_deferred(sender, host.player(), head.flags2, head.post);
-        // The report syncs the mover as it goes (`0x741659`).
-        host.sync(false);
-    }
     finish(sender, host.player(), &head, arc, now, sent)
 }
 
-/// One movement packet with status `st` (`0x71f0c0`), which vmangos relocates the mover to
-/// (`HandleMoverRelocation`).
-fn send_status(
-    sender: &Sender<ClientCommand>,
-    player: &mut Player,
-    flags2: u16,
-    kind: MoveKind,
-    st: WireStatus,
-) {
+/// The move sender's memory on our [`Player`].
+pub(super) fn memory(player: &mut Player) -> SendMemory<'_> {
+    SendMemory {
+        angles: &mut player.reported_angles,
+        turn: &mut player.deferred_turn,
+        pitch: &mut player.deferred_pitch,
+    }
+}
+
+/// One movement packet on the wire with status `st` (`0x71f0c0`), which vmangos relocates the
+/// mover to (`HandleMoverRelocation`).
+fn transmit(sender: &Sender<ClientCommand>, flags2: u16, kind: MoveKind, st: WireStatus) {
     if *crate::net::CAST_TRACE {
         bevy::log::info!(
             "cast-trace: SEND move {:?} flags={:#x} pos=[{:.3},{:.3},{:.3}] o={:.3}",
@@ -390,12 +513,19 @@ fn send_status(
         transport: st.transport,
         time: st.time,
     });
+}
+
+/// One movement packet with status `st`, recorded as it goes (`0x71f0c0`).
+fn send_status(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    flags2: u16,
+    kind: MoveKind,
+    st: WireStatus,
+) {
+    transmit(sender, flags2, kind, st);
     player.last_pos = st.pos;
-    player
-        .reported_angles
-        .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
-    player.deferred_pitch.announced |= st.flags.intersects(move_flags::PITCHES);
-    player.deferred_turn.announced |= st.flags.intersects(TURN);
+    memory(player).record(&st, flags2);
 }
 
 /// A command the move sender reports sends a deferred turn, then pitch, start behind it
@@ -406,21 +536,17 @@ fn flush_deferred(
     flags2: u16,
     post: WireStatus,
 ) -> bool {
-    let mut sent = false;
-    if let Some((kind, _)) = player.deferred_turn.pending.take() {
-        send_status(sender, player, flags2, kind, post);
-        sent = true;
-    }
-    if let Some((kind, _)) = player.deferred_pitch.pending.take() {
-        send_status(sender, player, flags2, kind, post);
-        sent = true;
+    let mut out = Vec::new();
+    let sent = memory(player).flush(&mut out, flags2, post);
+    for o in out {
+        transmit(sender, flags2, o.kind, o.status);
+        player.last_pos = o.status.pos;
     }
     sent
 }
 
-/// The stream past its drain and flight report: the update's sends in their order, each queued
-/// event through the move sender's rules ([`send_event`]) and each heartbeat, then the step's own
-/// edges.
+/// The stream past its acks: the update's messages in their order, then the step's own edges.
+/// Whether it sent a message past the update's.
 fn finish(
     sender: &Sender<ClientCommand>,
     player: &mut Player,
@@ -451,21 +577,11 @@ fn finish(
         }};
     }
     let mut jumped = false;
-    for s in ran {
-        let st = WireStatus {
-            flags: s.status.flags & OUTBOUND_FLAG_MASK,
-            ..s.status
-        };
-        match s.event {
-            None => {
-                send_status(sender, player, flags2, MoveKind::Heartbeat, st);
-                sent = true;
-            }
-            Some(e) => {
-                jumped |= e == MoveEvent::Jump;
-                sent |= send_event(sender, player, flags2, e, st, now_ms);
-            }
-        }
+    let updated = !ran.is_empty();
+    for o in ran {
+        jumped |= o.kind == MoveKind::Jump;
+        transmit(sender, flags2, o.kind, o.status);
+        player.last_pos = o.status.pos;
     }
     // The step's events (`0x6eb0b0`): the landing, else a transport change, then a fall reset.
     if landed {
@@ -497,7 +613,7 @@ fn finish(
         }
     }
     // A deferred start past its wait goes out by itself, the turn's first (`0x721b90`, from
-    // `0x6f1490`).
+    // `0x6f14fd`).
     for which in [Axis::Turn, Axis::Pitch] {
         if let Some((kind, at)) = which.of(player).pending {
             if now_ms.wrapping_sub(at) > PITCH_DEFER_MS {
@@ -507,7 +623,7 @@ fn finish(
             }
         }
     }
-    if sent {
+    if sent || updated {
         player.last_heartbeat = now;
     }
     player.move_flags = wire_flags;
@@ -533,92 +649,6 @@ impl Axis {
             Self::Pitch => &mut player.deferred_pitch,
         }
     }
-}
-
-/// One queued event's message through the move sender (`0x7413f0`), with status `st`: a
-/// full-speed turner's turn and a full-speed pitcher's pitch wait ([`floodsafe`], `0x7414f0`,
-/// `0x741504`); a facing or pitch set goes only once it leaves the last sent by 0.1 rad
-/// (`0x71ae80` at `0x741520`), a pitch set only while swimming, flying or always pitching
-/// (`0x7414c5`); every message sent sends the deferred starts behind it (`0x721c20` at
-/// `0x741557`). Whether anything went out.
-fn send_event(
-    sender: &Sender<ClientCommand>,
-    player: &mut Player,
-    flags2: u16,
-    e: MoveEvent,
-    st: WireStatus,
-    now_ms: u32,
-) -> bool {
-    let pitched = pitches(st.flags, flags2);
-    let kind = e.kind();
-    match e {
-        MoveEvent::StartTurn { .. } | MoveEvent::StopTurn if flags2 & FULL_SPEED_TURNING != 0 => {
-            return floodsafe(sender, player, flags2, Axis::Turn, kind, st, now_ms);
-        }
-        MoveEvent::StartPitch { .. } | MoveEvent::StopPitch
-            if flags2 & FULL_SPEED_PITCHING != 0 =>
-        {
-            return floodsafe(sender, player, flags2, Axis::Pitch, kind, st, now_ms);
-        }
-        MoveEvent::Facing(_)
-            if player
-                .reported_angles
-                .within_step(st.facing, st.pitch, pitched) =>
-        {
-            return false;
-        }
-        MoveEvent::Pitch(_)
-            if !pitched
-                || player
-                    .reported_angles
-                    .within_step(st.facing, st.pitch, true) =>
-        {
-            return false;
-        }
-        _ => {}
-    }
-    send_status(sender, player, flags2, kind, st);
-    flush_deferred(sender, player, flags2, st);
-    true
-}
-
-/// A full-speed mover's turn or pitch (`0x7219f0`, `0x721ac0`): a start waits; its stop sends
-/// the stop once the start went out, else drops the start and sends the set it made in its place,
-/// or nothing inside 0.1 rad.
-fn floodsafe(
-    sender: &Sender<ClientCommand>,
-    player: &mut Player,
-    flags2: u16,
-    axis: Axis,
-    kind: MoveKind,
-    st: WireStatus,
-    now_ms: u32,
-) -> bool {
-    let (stop, set) = match axis {
-        Axis::Turn => (MoveKind::StopTurn, MoveKind::SetFacing),
-        Axis::Pitch => (MoveKind::StopPitch, MoveKind::SetPitch),
-    };
-    let d = *axis.of(player);
-    if kind != stop {
-        axis.of(player).pending = Some((kind, now_ms));
-        return false;
-    }
-    if d.pending.is_some() && !d.announced {
-        axis.of(player).pending = None;
-        if player
-            .reported_angles
-            .within_step(st.facing, st.pitch, pitches(st.flags, flags2))
-        {
-            return false;
-        }
-        send_status(sender, player, flags2, set, st);
-        return true;
-    }
-    send_status(sender, player, flags2, stop, st);
-    let d = axis.of(player);
-    d.announced = false;
-    d.pending = None;
-    true
 }
 
 /// The parts of a `MSG_MOVE_*` payload the stream derives each frame beyond flags, position and
@@ -1927,21 +1957,40 @@ mod tests {
         }
     }
 
-    fn ev(event: MoveEvent, status: WireStatus) -> Sent {
-        Sent {
-            event: Some(event),
-            status,
-        }
+    /// An event the executor ran with the status its verb left; `None` for a heartbeat.
+    type Ran = (Option<MoveEvent>, WireStatus);
+
+    fn ev(event: MoveEvent, status: WireStatus) -> Ran {
+        (Some(event), status)
     }
 
-    /// One stream over the update's sends `ran`, with the frame's final `flags`: each message's
-    /// kind, facing and time.
+    /// One update's sends: each event `ran` through the move sender (`0x7413f0`) at its status's
+    /// time, each heartbeat as it went, then the stream with the frame's final `flags`: each
+    /// message's kind, facing and time.
     fn timeline(
         player: &mut Player,
         flags: MoveFlags,
-        ran: Vec<Sent>,
+        ran: Vec<Ran>,
         now: f32,
     ) -> Vec<(MoveKind, f32, Option<u32>)> {
+        let flags2 = player.move_flags2();
+        let mut out = Vec::new();
+        let mut m = memory(player);
+        for (e, st) in ran {
+            match e {
+                Some(e) => {
+                    m.send_event(&mut out, flags2, e, st, st.time.unwrap_or(0));
+                }
+                None => {
+                    m.record(&st, flags2);
+                    out.push(Outgoing {
+                        kind: MoveKind::Heartbeat,
+                        status: st,
+                    });
+                }
+            }
+        }
+        let ran = out;
         let (tx, rx) = crossbeam_channel::unbounded();
         stream_self_movement(
             &tx,
@@ -2032,10 +2081,7 @@ mod tests {
                     MoveEvent::Start { forward: true },
                     st(falling, 0.0, 0.0, 10),
                 ),
-                Sent {
-                    event: None,
-                    status: st(falling, 0.0, 0.0, 500),
-                },
+                (None, st(falling, 0.0, 0.0, 500)),
                 ev(MoveEvent::Stop, st(falling, 0.0, 0.0, 600)),
             ],
             0.6,

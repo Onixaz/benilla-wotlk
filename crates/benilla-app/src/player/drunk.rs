@@ -51,8 +51,8 @@ const PITCH_FACTOR: f32 = 4.0;
 /// update to run (`0x6ef860` at `0x6f0b58`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WobbleSets {
-    /// The facing set and the turn it makes, which the camera turns by with the body.
-    pub(super) facing: Option<(f32, f32)>,
+    /// The facing set.
+    pub(super) facing: Option<f32>,
     /// The pitch set.
     pub(super) pitch: Option<f32>,
 }
@@ -105,7 +105,7 @@ pub(super) fn wobble_sets(i: WobbleInput) -> WobbleSets {
         {
             facing -= crate::creature_anim::wrap_pi(facing - limit);
         }
-        sets.facing = Some((facing, facing - i.facing));
+        sets.facing = Some(facing);
     }
     let pitches =
         i.flags & (mf::SWIMMING | mf::FLYING) != 0 || i.flags2 & ALWAYS_ALLOW_PITCHING != 0;
@@ -174,11 +174,23 @@ fn queue_wobble(
         pitch: player.mover_pitch,
         facing_range: rig.vehicle_facing,
     });
-    let pitched = sets.pitch.is_some();
-    if sets != WobbleSets::default() {
-        player.wobble_owed = sets;
+    // Each set is an event on the mover's queue at the idle's time (`0x6ec090`): the facing's
+    // first (`0x72ea50`), then the pitch's (`0x72ead0`).
+    let at = time.elapsed().as_millis() as u32;
+    let queue = &mut player.driven.queue;
+    if let Some(facing) = sets.facing {
+        queue.enqueue(super::move_queue::Queued {
+            time: at,
+            event: super::move_queue::MoveEvent::Facing(facing),
+        });
     }
-    pitched
+    if let Some(pitch) = sets.pitch {
+        queue.enqueue(super::move_queue::Queued {
+            time: at,
+            event: super::move_queue::MoveEvent::Pitch(pitch),
+        });
+    }
+    sets.pitch.is_some()
 }
 
 // Deviation: no drunk field-of-view lane, because the reference's is invisible in play: its target
@@ -249,7 +261,7 @@ mod tests {
     fn a_moving_drunk_mover_gains_the_wobble_on_its_facing() {
         let w = wobble(0, 1.0);
         let sets = wobble_sets(running());
-        assert_eq!(sets.facing, Some((1.0 + w, (1.0 + w) - 1.0)));
+        assert_eq!(sets.facing, Some(1.0 + w));
         assert_eq!(sets.pitch, None, "on the ground no pitch set");
     }
 

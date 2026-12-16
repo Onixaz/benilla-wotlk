@@ -32,12 +32,22 @@ pub(super) struct JumpInputs {
     pub mount_jumps_when_still: bool,
     /// `CAN_FLY` (`0x72ec4a`).
     pub can_fly: bool,
-    /// A translate bit (`0x72ec5c`).
+    /// A translate bit with gravity on (`0x72ec5c`, `0x72ec68`).
     pub moving: bool,
     /// A turn bit (`0x72ec71`).
     pub turning: bool,
     /// The liquid surface is over half the collision height above the feet (`0x718a20`).
     pub deep: bool,
+}
+
+/// What the core reads of the movement block (`[unit+0xd8]+0x44`): a translate bit with gravity on
+/// (`0x72ec5c`, the gravity test `0x6e9ad0` at `0x72ec68`), and a turn bit (`0x72ec71`).
+pub(super) fn block_moves(b: &benilla_movement::block::MoveBlock) -> (bool, bool) {
+    use benilla_movement::flags as mf;
+    (
+        b.flags & mf::MOVING != 0 && !b.gravity_off(),
+        b.flags & (mf::LEFT | mf::RIGHT) != 0,
+    )
 }
 
 /// The core's arms, in its order: anything that can jump jumps, then a turn or deep water eats a
@@ -113,6 +123,25 @@ mod jump_press_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The jump core reads the block's own bits (`0x72ec5c`, `0x72ec71`): a translate bit counts
+    /// only under gravity (`0x6e9ad0` at `0x72ec68`), a turn bit always.
+    #[test]
+    fn the_core_reads_the_blocks_translate_and_turn_bits() {
+        use benilla_movement::flags as mf;
+        let block = |flags| benilla_movement::block::MoveBlock {
+            flags,
+            ..Default::default()
+        };
+        assert_eq!(block_moves(&block(0)), (false, false));
+        assert_eq!(block_moves(&block(mf::STRAFE_LEFT)), (true, false));
+        assert_eq!(
+            block_moves(&block(mf::FORWARD | mf::DISABLE_GRAVITY)),
+            (false, false),
+            "gravity off"
+        );
+        assert_eq!(block_moves(&block(mf::RIGHT)), (false, true));
+    }
 
     /// The hop band: at most 1/3 yd under the swim depth, and only ascending.
     #[test]

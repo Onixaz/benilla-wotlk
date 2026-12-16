@@ -8,18 +8,27 @@ use crate::creature_anim::move_flags::MoveFlags;
 
 /// The spline flag under which the time-skipped send still goes (`0x717da9`).
 const SPLINE_TIME_SKIP: u32 = 0x400;
-/// The block's internal hold (`+0x44` `0x200`), under which the executor drops movement events
-/// (`0x6ef927`).
-const BLOCK_HOLD: u32 = 0x200;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly. A server path on our mover runs first
-/// ([`server_ride::drive_self_ride`]), then the body, then the sends it owes.
+/// ([`server_ride::drive_self_ride`]), then the body up to its update, the update with the
+/// `World` lent between its pieces ([`drive_update`]), the body after it, then the sends it owes.
 pub(super) fn control(world: &mut World) {
     server_ride::drive_self_ride(world);
-    if let Some(Some(sends)) = crate::script_calls::raising_step_out(world, control_body) {
-        send_owed(world, sends);
-    }
+    let Some(Some(begun)) = crate::script_calls::raising_step_out(world, control_body) else {
+        return;
+    };
+    let sends = match begun {
+        Begun::Sends(sends) => sends,
+        Begun::Drive(mut drive) => {
+            drive_update(world, &mut drive);
+            match crate::script_calls::raising_step_out_with(world, control_after, drive) {
+                Some(sends) => sends,
+                None => return,
+            }
+        }
+    };
+    send_owed(world, sends);
 }
 
 /// What the movement idle's drain and update send once the frame's move is decided, each event
@@ -29,12 +38,81 @@ pub(super) fn control(world: &mut World) {
 enum Sends {
     /// A frame the controller does not drive: the acks alone, from the parked status.
     Undriven(Vec<movement_net::OwedAck>),
-    /// A driven frame's stream, and the time its sends re-arm the heartbeat from.
+    /// A driven frame's stream, and the time its own sends re-arm the heartbeat from.
     Stream(movement_net::StreamJob, u32),
 }
 
-/// The sends with the `World` lent, so a send that syncs the mover (`0x74167a`, `0x741659`,
-/// `0x7415ce`) runs the sync, its raises fired, before the next send.
+/// What the body before its update hands on.
+// One per frame, moved once, as [`Sends`].
+#[allow(clippy::large_enum_variant)]
+enum Begun {
+    /// No update this frame: the sends alone.
+    Sends(Sends),
+    /// The update to run, and what the body after it reads.
+    Drive(Box<Drive>),
+}
+
+/// A driven frame between the body before its update and the body after it.
+struct Drive {
+    run: driven::Run,
+    /// The transports the body may ride this frame.
+    decks: Vec<driven::Deck>,
+    /// The frame's step in seconds, and the clock.
+    dt: f32,
+    now: f32,
+    /// The knockbacks this frame took, the one flown, and whether its launch ran.
+    knockbacks: Vec<state::PendingKnockback>,
+    knockback: Option<state::PendingKnockback>,
+    knocked: bool,
+    /// The status ahead of a knockback's launch, which the acks the server sent before it carry.
+    pre_launch: Option<movement_net::AckStatus>,
+    acks: Vec<movement_net::OwedAck>,
+    dead: bool,
+    mouselook: bool,
+    turn_rate: f32,
+    stand_now: u8,
+    follow_command: u32,
+    subject: camera_dynamics::SubjectState,
+    surface_y: Option<f32>,
+    self_guid: Option<u64>,
+}
+
+/// The update (`0x6f09f0`) with the `World` lent between its pieces: where the executor stops
+/// behind a flight report, the mover sync the report runs (`0x5fbbc0` at `0x741659`) runs at the
+/// executor's time, its raises fired, and the executor goes on from there, so what the sync
+/// queues runs in the same pass (`0x6ef870`).
+fn drive_update(world: &mut World, drive: &mut Drive) {
+    loop {
+        match world.run_system_cached_with(update_piece, drive) {
+            Ok(false) => {}
+            _ => return,
+        }
+        let Some(time) = drive.run.asked.sync_at.take() else {
+            return;
+        };
+        mover_sync::sync_at(world, true, time);
+    }
+}
+
+/// One stretch of the update, up to its end or the executor's next stop ([`driven::Driven::step`]).
+fn update_piece(
+    InMut(drive): InMut<Drive>,
+    mut player: ResMut<Player>,
+    facets: benilla_world::terrain_stream::WorldFacets,
+) -> bool {
+    let p = &mut *player;
+    let send = movement_net::SendMemory {
+        angles: &mut p.reported_angles,
+        turn: &mut p.deferred_turn,
+        pitch: &mut p.deferred_pitch,
+    };
+    let mut source = facets.source();
+    p.driven
+        .step(&mut drive.run, &drive.decks, &mut source, &|_| None, send)
+}
+
+/// The sends with the `World` lent, so an ack that syncs the mover (`0x74167a`, `0x7415ce`) runs
+/// the sync, its raises fired, before the next send.
 fn send_owed(world: &mut World, sends: Sends) {
     let Some(sender) = world.get_resource::<NetCommands>().map(|n| n.0.clone()) else {
         return;
@@ -42,7 +120,7 @@ fn send_owed(world: &mut World, sends: Sends) {
     match sends {
         Sends::Undriven(owed) => movement_net::ack_undriven(&sender, world, &owed),
         Sends::Stream(job, now_ms) => {
-            // Every movement send sets the heartbeat's deadline (`0x6e9b70`).
+            // A message the stream sends sets the heartbeat's deadline (`0x6e9b70`).
             if movement_net::stream(&sender, world, job) {
                 world.resource_mut::<Player>().driven.deadline =
                     now_ms.wrapping_add(driven::HEARTBEAT_MS);
@@ -51,7 +129,7 @@ fn send_owed(world: &mut World, sends: Sends) {
     }
 }
 
-/// [`control`]'s body: what it raises fires as the step returns, ahead of the sends it hands on.
+/// [`control`]'s body up to the update: what it raises fires as the step returns.
 #[allow(clippy::type_complexity)]
 fn control_body(
     time: Res<Time>,
@@ -82,8 +160,6 @@ fn control_body(
         MessageReader<crate::net::SpeedChangeMessage>,
         // Root, water walk, feather fall and hover on our mover, acked with the live pose.
         MessageReader<crate::net::MoveModeMessage>,
-        // The hard-landing report (the wound vocal and the dust).
-        MessageWriter<crate::creature_anim::HardLanding>,
         // The mounted Space flourish plays locally at send; the net drain drops its echo.
         MessageWriter<crate::creature_anim::MountFlourish>,
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
@@ -125,7 +201,7 @@ fn control_body(
     collide: benilla_world::collision::WorldCollision,
     mut cameras: Query<(&mut Transform, &mut FlyCam), With<Camera>>,
     // The body we drive, a possessed creature's included ([`BodyQuery`]).
-    mut body: BodyQuery,
+    body: BodyQuery,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     // This frame's camera inputs, which the camera update [`seat`] reads in the world update.
     mut seat: ResMut<CameraSeat>,
@@ -133,7 +209,6 @@ fn control_body(
     world_q: (
         benilla_world::world_point::WorldPoint,
         TransportQuery,
-        benilla_world::terrain_stream::WorldFacets,
         Query<&crate::entities::CollisionRadius, With<Embodied>>,
         // Our own body while another unit is the mover, for the acks of its own mode changes.
         Query<
@@ -149,8 +224,8 @@ fn control_body(
             ),
         >,
     ),
-) -> Option<Sends> {
-    let (world, transports, facets) = (&world_q.0, &world_q.1, &world_q.2);
+) -> Option<Begun> {
+    let (world, transports) = (&world_q.0, &world_q.1);
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
         return None;
     };
@@ -216,18 +291,6 @@ fn control_body(
     // A shadow copy, written back only on change: a `Mut` each frame marks `CursorOptions` changed,
     // and bevy_winit then re-applies the cursor to the OS every frame, which can stall.
     let mut opts_shadow = cursor_opts.bypass_change_detection().clone();
-    // The drunk wobble's sets the last world frame's idle queued, the oldest of the update's events
-    // (`0x6ef860`), ahead of this frame's mouse turn; the camera turns with the facing set.
-    let wobble = std::mem::take(&mut player.wobble_owed);
-    let mut wobble_turn = 0.0;
-    if let Some((facing, turn)) = wobble.facing {
-        // The facing store wraps into one turn (`0x98c480`).
-        player.face_yaw = wrap_pi(facing);
-        wobble_turn = turn;
-    }
-    if let Some(pitch) = wobble.pitch {
-        player.mover_pitch = pitch;
-    }
     // The facing before the look session, restored below when the mouse may not turn the body.
     let yaw_before_look = player.face_yaw;
     // Off the driven body's descriptor. Stunned is `UNIT_FIELD_FLAGS & 0x40000`, which skips the
@@ -325,8 +388,8 @@ fn control_body(
         &mut net.2,
         &mut net.4,
         &mut net.5,
-        &mut net.10,
-        &mut net.8,
+        &mut net.9,
+        &mut net.7,
         &mut speed_ui.7,
         self_guid,
         transports,
@@ -347,7 +410,7 @@ fn control_body(
             )
         }),
         world_q
-            .4
+            .3
             .single()
             .ok()
             .map(|(t, rider, seat)| wire_in::OwnBody {
@@ -453,7 +516,7 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
-            return Some(Sends::Undriven(acks));
+            return Some(Begun::Sends(Sends::Undriven(acks)));
         }
         // The look turns the turn keys into strafes (`0x5fafbc`).
         let mouselook = both_buttons || rig.look == Some(LookButton::Right);
@@ -466,11 +529,7 @@ fn control_body(
             .map(|s| s.turn_rate)
             .filter(|r| *r > 0.0)
             .unwrap_or(TURN_RATE);
-        // This frame's own turn; `seat_camera` carries the camera by it, the two turning as one.
-        // The keyboard turn is a verb (`0x988df0`), which the block's plot turns (`0x987770`).
-        // The drunk veer's facing set joins it, so the camera follows the meander.
-        let mut turn_delta = wobble_turn;
-        // The input's started bits and the auto-move's, which the stand and the jump core read.
+        // The input's started bits and the auto-move's, which the stand reads.
         let moving = player.synced.moving() || player.auto_forward;
         let turned = player.synced.turning() || player.auto_turning;
         // The stand state and the sheath toggle, which interlock; returns the committed stand.
@@ -479,8 +538,8 @@ fn control_body(
             &body,
             &net.0,
             &mut net.3,
-            &mut net.9,
-            &mut net.11,
+            &mut net.8,
+            &mut net.10,
             &mut commands,
             moving,
             turned,
@@ -497,46 +556,28 @@ fn control_body(
             },
         };
         let was_swimming = player.swimming;
-        // The take-off its press asked for under `CAN_FLY` (`0x718860` at `0x5fc08a`).
-        let fly_press = std::mem::take(&mut player.fly_press);
-
-        // The flight status check, run beside the swim decision and ahead of it (`0x73ab20`); a
-        // press is the same take-off. Each edge reports and then resyncs (`0x7413f0`).
         let now = time.elapsed_secs();
         let feet = player.pos;
-        // The auto-move's take-off for a steep goal is the same edge (`0x731e0f`).
-        let auto_take_off = std::mem::take(&mut player.auto_take_off);
-        let edge = if fly_press || auto_take_off {
-            Some(flight::Edge::TakeOff)
-        } else {
-            flight::status(
-                player.modes.can_fly,
-                player.flying,
-                player.airborne_since.is_some(),
-                player.airborne_since.is_some() && player.vel_y > 0.0,
-                player.flight_since,
-                now,
-                || flight::height_above_ground(&collide, feet),
-            )
-        };
-        // The landing is a movement event, which the executor drops while rooted, while a root
-        // waits or under the block's hold (`0x6ef924`-`0x6ef9ad`); the status check asks again
-        // each frame (`0x73aa59`), so it lands the frame the root ends.
-        let land_dropped = player.modes.rooted
-            || player.modes.pending_root
-            || player.driven.block.flags & BLOCK_HOLD != 0;
-        let flew = match edge {
-            Some(flight::Edge::TakeOff) => flight::take_off(&mut player, now),
-            Some(flight::Edge::Land) if !land_dropped => {
-                flight::land(&mut player);
-                true
-            }
-            Some(flight::Edge::Land) | None => false,
-        };
-        // The edge's report syncs the mover as it goes (`0x741659`).
-        if flew {
-            player.set_fly_owed = true;
-            move_trace::flight(player.flying, feet);
+        // The flight status check at the last update's end, beside the swim decision and ahead of
+        // it (`0x73a890` from `0x73ab20`): its edge queues the flight start or end at that update's
+        // time (`0x6ef230`), the start stamping the flight status time.
+        let edge = flight::status(
+            player.modes.can_fly,
+            player.flying,
+            player.airborne_since.is_some(),
+            player.airborne_since.is_some() && player.vel_y > 0.0,
+            player.flight_since,
+            now,
+            || flight::height_above_ground(&collide, feet),
+        );
+        if let Some(edge) = edge {
+            let at = player
+                .driven
+                .last_ms
+                .unwrap_or(time.elapsed().as_millis() as u32);
+            let on = edge == flight::Edge::TakeOff;
+            flight::queue_edge(&mut player, on, at);
+            move_trace::flight(on, feet);
         }
 
         // Swim or walk, latched with hysteresis at the swim decision's boundary against flicker.
@@ -574,7 +615,9 @@ fn control_body(
         // fall start, `0x988370`). The swim decision jumps an ascent within a third of a yard of
         // the swim depth (`0x730e52`), reading the latch it enters with; a root refuses it, as every
         // jump (`0x9883f0`). It goes through the jump-key core (`0x72eb80`), which eats a mounted,
-        // still swimmer's press in deep water, and queues the jump (`0x6ecc20`).
+        // still swimmer's press in deep water, and queues the jump (`0x6ecc20`); the core reads the
+        // block's own bits.
+        let (block_moving, block_turning) = vertical::block_moves(&player.driven.block);
         let mount_display = body
             .single()
             .ok()
@@ -588,8 +631,8 @@ fn control_body(
                 .as_ref()
                 .is_some_and(|c| c.mount_jumps_when_still(mount_display)),
             can_fly: player.modes.can_fly,
-            moving,
-            turning: turned,
+            moving: block_moving,
+            turning: block_turning,
             deep: surface_y.is_some_and(|s| s - player.pos.y > player.collision_height.0 * 0.5),
         });
         let ascending = player.driven.block.flags & benilla_movement::flags::ASCENDING != 0;
@@ -647,7 +690,7 @@ fn control_body(
         let held = player.settling;
         let now_ms = time.elapsed().as_millis() as u32;
         let (radius, scale, ghost, hover_height) = {
-            let r = world_q.3.single().map_or(1.0 / 3.0, |r| r.0);
+            let r = world_q.2.single().map_or(1.0 / 3.0, |r| r.0);
             let q = body.single().ok();
             let scale = q.and_then(|q| q.10).map_or(1.0, |n| n.scale.max(1.0));
             let store = q.and_then(|q| q.5);
@@ -672,13 +715,12 @@ fn control_body(
             _ => now_ms,
         };
         let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
-        // The mouse's facing event, then its pitch event (`0x6ee3a0` at `0x6025c5`, `0x6ee460` at
-        // `0x6025f4`), and the swim decision's hop (`0x72eb80` at `0x730e7a`), each queued at its
-        // call (`0x6ec090`).
+        // The mouse's facing event, then its pitch event, at the clock at the call (`0x6025aa`;
+        // `0x5fb260` at `0x6025c5`, `0x5fbe70` at `0x6025f4`), and the swim decision's hop
+        // (`0x72eb80` at `0x730e7a`), each queued at its call (`0x6ec090`).
         let queue_now = |p: &mut Player, event| {
             p.driven.queue.enqueue(super::move_queue::Queued {
                 time: call_ms,
-                sent_at: call_ms.wrapping_add(packet_offset),
                 event,
             });
         };
@@ -755,285 +797,42 @@ fn control_body(
         if (before ^ after) & SENDS != 0 {
             p.driven.deadline = now_ms.wrapping_add(driven::HEARTBEAT_MS);
         }
-        let mut asked = driven::Asked::default();
         move_trace::block("in", now_ms, &p.driven.block);
-        if held {
-            // The settle hold: the clock runs on and nothing moves; the events due run.
-            p.driven.last_ms = Some(now_ms);
-            p.driven.run_due(now_ms, &decks, &mut asked);
-        } else {
-            let mover = benilla_movement::query::Mover {
-                locally_controlled: true,
-                active_mover: true,
-                ghost,
-            };
-            let mut source = facets.source();
-            p.driven.update(
-                now_ms,
-                &mut source,
-                mover,
-                &decks,
-                &mut asked,
-                &|_| None,
-                true,
-                packet_offset,
-            );
-        }
-        move_trace::block("out", now_ms, &p.driven.block);
-        if let Some(k) = knockback {
-            move_trace::knockback(knocked, k.launch);
-        }
-
-        // The block back into the body's state.
-        let b = p.driven.block;
-        let bf = b.flags;
-        p.pos = p.driven.world_pos(&decks);
-        let plotted = wrap_pi(p.driven.world_facing(&decks) - p.face_yaw);
-        // The facing store wraps into one turn (`0x98c480`).
-        p.face_yaw = wrap_pi(p.face_yaw + plotted);
-        turn_delta += plotted;
-        // A vehicle's key turn runs to its facing limit and stops there (`0x6f0f70`).
-        if let Some(limit) = rig
-            .vehicle_facing
-            .and_then(|r| crate::vehicle::facing::clamp(p.face_yaw, r))
-        {
-            let past = wrap_pi(p.face_yaw - limit);
-            p.face_yaw -= past;
-            turn_delta -= past;
-            let deck = p.driven.deck_facing(&decks);
-            p.driven.block.set_facing(p.face_yaw, deck);
-        }
-        p.driven.wrote = Some((p.pos, p.face_yaw));
-        p.mover_pitch = b.pitch;
-        p.walking = bf & benilla_movement::flags::WALKING != 0;
-        p.swimming = bf & benilla_movement::flags::SWIMMING != 0;
-        p.flying = bf & benilla_movement::flags::FLYING != 0;
-        p.modes.rooted = bf & benilla_movement::flags::ROOT != 0;
-        p.modes.pending_root = bf & benilla_movement::flags::PENDING_ROOT != 0;
-        let falling = bf & benilla_movement::flags::FALLING != 0;
-        p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
-        p.landed = asked.landing.is_some();
-        p.jump_zspeed = -b.fall_velocity;
-        p.vel_y = if falling {
-            -(benilla_movement::fall::fall_speed(&b) as f32)
-        } else {
-            0.0
+        let mover = benilla_movement::query::Mover {
+            locally_controlled: true,
+            active_mover: true,
+            ghost,
         };
-        // The move's speed along its ground direction, which the gait reads (`+0x8c`, `+0x70`).
-        let travels = falling || bf & 0xf != 0;
-        p.swim_stroke_speed = if travels { b.current_speed } else { 0.0 };
-        p.horiz_vel = if travels {
-            let v = b.move_dir_2d;
-            benilla_assets::coords::wow_to_bevy([v.x * b.current_speed, v.y * b.current_speed, 0.0])
-        } else {
-            Vec3::ZERO
+        let run = driven::Run {
+            now_ms,
+            held,
+            mover,
+            asked: driven::Asked::default(),
+            events: true,
+            packet_offset,
+            flags2: p.modes.flags2,
+            seat_tail: p.seat_tail,
+            stage: driven::Stage::Start,
         };
-        p.ride = decks
-            .iter()
-            .find(|d| d.guid == b.transport)
-            .map(|d| PlayerRide {
-                entity: d.entity,
-                guid: d.guid,
-                local_pos: benilla_assets::coords::wow_to_bevy([
-                    b.position.x,
-                    b.position.y,
-                    b.position.z,
-                ]),
-                boat_yaw: d.yaw,
-            });
-        let jump_tail = benilla_protocol::JumpInfo {
-            zspeed: b.fall_velocity,
-            cos_angle: b.move_dir_2d.x,
-            sin_angle: b.move_dir_2d.y,
-            xy_speed: b.current_speed,
-        };
-        // The update's sends, each with the status its event or heartbeat left.
-        let ran: Vec<_> = asked
-            .ran
-            .iter()
-            .map(|r| {
-                use benilla_movement::flags as mf;
-                let b = &r.block;
-                let deck = decks
-                    .iter()
-                    .find(|d| d.guid == b.transport)
-                    .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
-                let flags = movement_net::outbound_flags(
-                    b.flags,
-                    b.transport != 0 || p.seat_tail.is_some(),
-                );
-                movement_net::Sent {
-                    event: r.event,
-                    status: movement_net::WireStatus {
-                        flags,
-                        pos: benilla_assets::coords::bevy_to_wow(driven::world_of(b, &decks)),
-                        facing: (b.facing + deck).rem_euclid(std::f32::consts::TAU),
-                        pitch: if movement_net::pitches(flags, p.modes.flags2) {
-                            b.pitch
-                        } else {
-                            0.0
-                        },
-                        fall_time: b.fall_time_ms,
-                        jump: (b.flags & mf::FALLING != 0).then_some(benilla_protocol::JumpInfo {
-                            zspeed: b.fall_velocity,
-                            cos_angle: b.move_dir_2d.x,
-                            sin_angle: b.move_dir_2d.y,
-                            xy_speed: b.current_speed,
-                        }),
-                        transport: movement_net::wire_transport(p),
-                        time: Some(r.sent_at),
-                    },
-                }
-            })
-            .collect();
-        // The landing predictor runs for the unit the client controls (`0x73d3e7`).
-        let hard_landing_at = asked.landing.and_then(|(drop, soft)| {
-            let flags = body
-                .single()
-                .ok()
-                .and_then(|q| q.5)
-                .map_or(0, |s| s.0.player_flags());
-            // A ghost reads by `PLAYER_FLAGS` `0x10`.
-            let dead_or_ghost = dead || flags & 0x10 != 0;
-            crate::creature_anim::lands_hard(drop, soft, dead_or_ghost)
-                .then_some((drop as f32, !dead && flags & 0x4000 == 0))
-        });
-        let afloat = p.swimming || p.flying;
-        let airborne = falling;
-        let swim_pitch = if afloat { b.pitch } else { 0.0 };
-        let wire_fall_time = b.fall_time_ms;
-        // The block's word with the transport's bit, which the status adds from the transport
-        // (`0x9871ce`); the block's own `0x200` is the internal hold. The animation reads it as is.
-        let mut move_flags_now = MoveFlags::from_bits(bf & !0x200);
-        if b.transport != 0 || p.seat_tail.is_some() {
-            move_flags_now |= move_flags::ON_TRANSPORT;
-        }
-        let pose_flags = move_flags_now;
-        // `0x73dab0` runs the facing chase only for a living model with a twist bone, outside
-        // swimming/flying (`afloat`), a passenger's motion (states 2/5), and a fixed-facing vehicle.
-        let twists = body.single().is_ok_and(|q| q.8.is_some());
-        let anim_flags = gait::drive_body_heading(
-            &mut player,
-            pose_flags,
+        Some(Begun::Drive(Box::new(Drive {
+            run,
+            decks,
             dt,
-            afloat,
-            rig.vehicle_fixed_facing || dead || !twists,
-            bf & 0xf != 0,
-            airborne,
-            bf & (benilla_movement::flags::LEFT | benilla_movement::flags::RIGHT) != 0 || mouselook,
+            now,
+            knockbacks,
+            knockback,
+            knocked,
+            pre_launch,
+            acks,
+            dead,
+            mouselook,
             turn_rate,
-        );
-        player.swim_body_pitch = crate::creature_anim::ease_swim_pitch(
-            player.swim_body_pitch,
-            move_flags_now,
-            swim_pitch,
-            dt,
-        );
-        let facing_delta = wrap_pi(player.model_yaw - player.swim_smooth_facing);
-        player.swim_smooth_facing = player.model_yaw;
-        player.swim_body_roll = crate::creature_anim::ease_swim_roll(
-            player.swim_body_roll,
-            move_flags_now,
-            facing_delta,
-            dt,
-            // With no forward or back the pitch targets level, so off level is still easing.
-            player.swim_body_pitch != 0.0,
-        );
-        let cam_pivot_target = body_pose::drive(
-            &player,
-            &mut body,
-            &mut net.6,
-            afloat,
-            move_flags_now,
-            anim_flags,
-            hard_landing_at,
             stand_now,
-        );
-
-        // The spyglass lock (aura 76): re-parking each frame stands in for the reference's camera
-        // flag `0x8`, which makes the camera's view set return early.
-        if scoped.active() {
-            rig.park_distance(0.0);
-        }
-        // Far sight moves only the picture: the seat orbits the object, all else runs.
-
-        // `WOW_CAM_DUMP`: this frame's input beside `seat_camera`'s realized `[cam]` line.
-        if crate::player::camera::cam_dump_enabled() {
-            eprintln!(
-                "[turn] t={:.6} dt={:.6} dx={:.3} dy={:.3} look={} face={:.6} model={:.6} \
-                 pos [{:.4},{:.4},{:.4}] pivot={:.4}->{:.4}",
-                time.elapsed_secs_f64(),
-                dt,
-                mouse_motion.delta.x,
-                mouse_motion.delta.y,
-                match rig.look {
-                    Some(LookButton::Right) => "R",
-                    Some(LookButton::Left) => "L",
-                    None => "-",
-                },
-                player.face_yaw,
-                player.model_yaw,
-                player.pos.x,
-                player.pos.y,
-                player.pos.z,
-                // The pivot channel's live height and its target.
-                rig.pivot.probe().0,
-                rig.pivot.probe().1,
-            );
-        }
-        // `turn_delta` is our own turn; the deck's yaw reached `cam.yaw` in the ride carry.
-        seat.0 = Some(SeatInput {
-            dt,
-            turn_delta,
-            body_pivot: cam_pivot_target,
-            face_yaw: player.face_yaw,
             follow_command,
             subject: dynamics.subject,
             surface_y: dynamics.surface_y,
-        });
-
-        // Stream the movement: the update's sends in their order, the queued events each through
-        // the move sender (`0x6ef860` at `0x6f0b58` -> `0x7413f0`) and the heartbeats, then the
-        // step's landing, transport and medium edges.
-        let wire_transport = movement_net::wire_transport(&player);
-        // A held frame is simulation time skipped; the mover named is the one we drive.
-        let skip = movement_net::SkipClock {
-            dt: time.delta_secs(),
-            skipped: asked.skipped as f32 / 1000.0,
-            held: player.settling,
-            mover: player.foreign_mover.or(self_guid),
-            refused: {
-                let b = &player.driven.block;
-                b.spline.is_some_and(|s| s.flags & SPLINE_TIME_SKIP == 0)
-                    || b.flags & benilla_movement::flags::ON_TRANSPORT != 0
-            },
-        };
-        // Each launched knockback takes its place among the frame's acks in wire order
-        // (`0x6ed84e` drains one event at a time).
-        let mut owed = acks;
-        if knocked {
-            owed.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
-            owed.sort_by_key(movement_net::OwedAck::arrival);
-        }
-        let wire_pitch = player.wire_pitch();
-        let job = movement_net::StreamJob {
-            move_flags_now,
-            pitch: wire_pitch,
-            arc: movement_net::ArcEdges {
-                landed: asked.fall_land,
-                fall_time: wire_fall_time,
-                jump: jump_tail,
-                fall_reset: asked.fall_reset,
-                change_transport: asked.transport.is_some(),
-                ran,
-            },
-            now,
-            owed,
-            pre_launch,
-            transport: wire_transport,
-            skip,
-        };
-        Some(Sends::Stream(job, now_ms))
+            self_guid,
+        })))
     } else {
         // Free fly. Park the mover first, so a detach mid-move leaves no stale flags for observers
         // to extrapolate; a no-op once stopped.
@@ -1043,6 +842,262 @@ fn control_body(
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
         None
     }
+}
+
+/// [`control`]'s body after the update: the block back into the body's state, the body's pose and
+/// the camera's inputs, and the stream it owes; what it raises fires as the step returns.
+#[allow(clippy::too_many_arguments)]
+fn control_after(
+    In(drive): In<Box<Drive>>,
+    time: Res<Time>,
+    mouse_motion: Res<AccumulatedMouseMotion>,
+    mut player: ResMut<Player>,
+    mut rig: ResMut<CameraControl>,
+    mut body: BodyQuery,
+    // The hard-landing report (the wound vocal and the dust).
+    mut landing: MessageWriter<crate::creature_anim::HardLanding>,
+    mut seat: ResMut<CameraSeat>,
+    scoped: Res<scoped_view::ScopedView>,
+) -> Sends {
+    let d = *drive;
+    let Drive {
+        dt,
+        now,
+        ref knockbacks,
+        knockback,
+        knocked,
+        pre_launch,
+        dead,
+        mouselook,
+        turn_rate,
+        stand_now,
+        follow_command,
+        self_guid,
+        ..
+    } = d;
+    let now_ms = d.run.now_ms;
+    let decks = &d.decks;
+    let acks = d.acks;
+    let p = &mut *player;
+    // This frame's own turn, which the block's plot made (`0x987770`), the key turn's and every
+    // queued facing set's; `seat_camera` carries the camera by it, the two turning as one.
+    let mut turn_delta = 0.0;
+    move_trace::block("out", now_ms, &p.driven.block);
+    if let Some(k) = knockback {
+        move_trace::knockback(knocked, k.launch);
+    }
+
+    // The block back into the body's state.
+    let b = p.driven.block;
+    let bf = b.flags;
+    p.pos = p.driven.world_pos(decks);
+    let plotted = wrap_pi(p.driven.world_facing(decks) - p.face_yaw);
+    // The facing store wraps into one turn (`0x98c480`).
+    p.face_yaw = wrap_pi(p.face_yaw + plotted);
+    turn_delta += plotted;
+    // A vehicle's key turn runs to its facing limit and stops there (`0x6f0f70`).
+    if let Some(limit) = rig
+        .vehicle_facing
+        .and_then(|r| crate::vehicle::facing::clamp(p.face_yaw, r))
+    {
+        let past = wrap_pi(p.face_yaw - limit);
+        p.face_yaw -= past;
+        turn_delta -= past;
+        let deck = p.driven.deck_facing(decks);
+        p.driven.block.set_facing(p.face_yaw, deck);
+    }
+    p.driven.wrote = Some((p.pos, p.face_yaw));
+    p.mover_pitch = b.pitch;
+    p.walking = bf & benilla_movement::flags::WALKING != 0;
+    p.swimming = bf & benilla_movement::flags::SWIMMING != 0;
+    p.flying = bf & benilla_movement::flags::FLYING != 0;
+    p.modes.rooted = bf & benilla_movement::flags::ROOT != 0;
+    p.modes.pending_root = bf & benilla_movement::flags::PENDING_ROOT != 0;
+    let falling = bf & benilla_movement::flags::FALLING != 0;
+    p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
+    p.landed = d.run.asked.landing.is_some();
+    p.jump_zspeed = -b.fall_velocity;
+    p.vel_y = if falling {
+        -(benilla_movement::fall::fall_speed(&b) as f32)
+    } else {
+        0.0
+    };
+    // The move's speed along its ground direction, which the gait reads (`+0x8c`, `+0x70`).
+    let travels = falling || bf & 0xf != 0;
+    p.swim_stroke_speed = if travels { b.current_speed } else { 0.0 };
+    p.horiz_vel = if travels {
+        let v = b.move_dir_2d;
+        benilla_assets::coords::wow_to_bevy([v.x * b.current_speed, v.y * b.current_speed, 0.0])
+    } else {
+        Vec3::ZERO
+    };
+    p.ride = decks
+        .iter()
+        .find(|d| d.guid == b.transport)
+        .map(|d| PlayerRide {
+            entity: d.entity,
+            guid: d.guid,
+            local_pos: benilla_assets::coords::wow_to_bevy([
+                b.position.x,
+                b.position.y,
+                b.position.z,
+            ]),
+            boat_yaw: d.yaw,
+        });
+    let jump_tail = benilla_protocol::JumpInfo {
+        zspeed: b.fall_velocity,
+        cos_angle: b.move_dir_2d.x,
+        sin_angle: b.move_dir_2d.y,
+        xy_speed: b.current_speed,
+    };
+    // The landing predictor runs for the unit the client controls (`0x73d3e7`).
+    let hard_landing_at = d.run.asked.landing.and_then(|(drop, soft)| {
+        let flags = body
+            .single()
+            .ok()
+            .and_then(|q| q.5)
+            .map_or(0, |s| s.0.player_flags());
+        // A ghost reads by `PLAYER_FLAGS` `0x10`.
+        let dead_or_ghost = dead || flags & 0x10 != 0;
+        crate::creature_anim::lands_hard(drop, soft, dead_or_ghost)
+            .then_some((drop as f32, !dead && flags & 0x4000 == 0))
+    });
+    let afloat = p.swimming || p.flying;
+    let airborne = falling;
+    let swim_pitch = if afloat { b.pitch } else { 0.0 };
+    let wire_fall_time = b.fall_time_ms;
+    // The block's word with the transport's bit, which the status adds from the transport
+    // (`0x9871ce`); the block's own `0x200` is the internal hold. The animation reads it as is.
+    let mut move_flags_now = MoveFlags::from_bits(bf & !0x200);
+    if b.transport != 0 || p.seat_tail.is_some() {
+        move_flags_now |= move_flags::ON_TRANSPORT;
+    }
+    let pose_flags = move_flags_now;
+    // `0x73dab0` runs the facing chase only for a living model with a twist bone, outside
+    // swimming/flying (`afloat`), a passenger's motion (states 2/5), and a fixed-facing vehicle.
+    let twists = body.single().is_ok_and(|q| q.8.is_some());
+    let anim_flags = gait::drive_body_heading(
+        &mut player,
+        pose_flags,
+        dt,
+        afloat,
+        rig.vehicle_fixed_facing || dead || !twists,
+        bf & 0xf != 0,
+        airborne,
+        bf & (benilla_movement::flags::LEFT | benilla_movement::flags::RIGHT) != 0 || mouselook,
+        turn_rate,
+    );
+    player.swim_body_pitch = crate::creature_anim::ease_swim_pitch(
+        player.swim_body_pitch,
+        move_flags_now,
+        swim_pitch,
+        dt,
+    );
+    let facing_delta = wrap_pi(player.model_yaw - player.swim_smooth_facing);
+    player.swim_smooth_facing = player.model_yaw;
+    player.swim_body_roll = crate::creature_anim::ease_swim_roll(
+        player.swim_body_roll,
+        move_flags_now,
+        facing_delta,
+        dt,
+        // With no forward or back the pitch targets level, so off level is still easing.
+        player.swim_body_pitch != 0.0,
+    );
+    let cam_pivot_target = body_pose::drive(
+        &player,
+        &mut body,
+        &mut landing,
+        afloat,
+        move_flags_now,
+        anim_flags,
+        hard_landing_at,
+        stand_now,
+    );
+
+    // The spyglass lock (aura 76): re-parking each frame stands in for the reference's camera
+    // flag `0x8`, which makes the camera's view set return early.
+    if scoped.active() {
+        rig.park_distance(0.0);
+    }
+    // Far sight moves only the picture: the seat orbits the object, all else runs.
+
+    // `WOW_CAM_DUMP`: this frame's input beside `seat_camera`'s realized `[cam]` line.
+    if crate::player::camera::cam_dump_enabled() {
+        eprintln!(
+            "[turn] t={:.6} dt={:.6} dx={:.3} dy={:.3} look={} face={:.6} model={:.6} \
+             pos [{:.4},{:.4},{:.4}] pivot={:.4}->{:.4}",
+            time.elapsed_secs_f64(),
+            dt,
+            mouse_motion.delta.x,
+            mouse_motion.delta.y,
+            match rig.look {
+                Some(LookButton::Right) => "R",
+                Some(LookButton::Left) => "L",
+                None => "-",
+            },
+            player.face_yaw,
+            player.model_yaw,
+            player.pos.x,
+            player.pos.y,
+            player.pos.z,
+            // The pivot channel's live height and its target.
+            rig.pivot.probe().0,
+            rig.pivot.probe().1,
+        );
+    }
+    // `turn_delta` is our own turn; the deck's yaw reached `cam.yaw` in the ride carry.
+    seat.0 = Some(SeatInput {
+        dt,
+        turn_delta,
+        body_pivot: cam_pivot_target,
+        face_yaw: player.face_yaw,
+        follow_command,
+        subject: d.subject,
+        surface_y: d.surface_y,
+    });
+
+    // Stream the movement: the update's sends in their order, the queued events each through
+    // the move sender (`0x6ef860` at `0x6f0b58` -> `0x7413f0`) and the heartbeats, then the
+    // step's landing, transport and medium edges.
+    let wire_transport = movement_net::wire_transport(&player);
+    // A held frame is simulation time skipped; the mover named is the one we drive.
+    let skip = movement_net::SkipClock {
+        dt: time.delta_secs(),
+        skipped: d.run.asked.skipped as f32 / 1000.0,
+        held: player.settling,
+        mover: player.foreign_mover.or(self_guid),
+        refused: {
+            let b = &player.driven.block;
+            b.spline.is_some_and(|s| s.flags & SPLINE_TIME_SKIP == 0)
+                || b.flags & benilla_movement::flags::ON_TRANSPORT != 0
+        },
+    };
+    // Each launched knockback takes its place among the frame's acks in wire order
+    // (`0x6ed84e` drains one event at a time).
+    let mut owed = acks;
+    if knocked {
+        owed.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
+        owed.sort_by_key(movement_net::OwedAck::arrival);
+    }
+    let wire_pitch = player.wire_pitch();
+    let job = movement_net::StreamJob {
+        move_flags_now,
+        pitch: wire_pitch,
+        arc: movement_net::ArcEdges {
+            landed: d.run.asked.fall_land,
+            fall_time: wire_fall_time,
+            jump: jump_tail,
+            fall_reset: d.run.asked.fall_reset,
+            change_transport: d.run.asked.transport.is_some(),
+            ran: d.run.asked.ran,
+        },
+        now,
+        owed,
+        pre_launch,
+        transport: wire_transport,
+        skip,
+    };
+    Sends::Stream(job, now_ms)
 }
 
 /// What the movement idle hands the camera update: its own step's clock, turn, pivot, facing,

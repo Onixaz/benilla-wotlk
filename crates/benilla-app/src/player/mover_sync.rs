@@ -68,6 +68,8 @@ struct Head {
     on_spline: bool,
     /// A vehicle record with `0x40` turns the pitch keys into its own aim (`0x6f1310`).
     aims: bool,
+    /// The call's time raised to the last update's (`0x5fbc29`), which each event takes.
+    time: u32,
 }
 
 impl Head {
@@ -87,7 +89,7 @@ const ALWAYS_PITCHES: u16 = 0x20;
 /// `allowed` false (`0x73c611`) the mover may neither move nor turn. `None` with no mover to
 /// steer, where the sync returns at once (`0x5fbbed`).
 fn plan(
-    In(allowed): In<bool>,
+    In((allowed, time)): In<(bool, u32)>,
     binds: Res<BindingsState>,
     mut player: ResMut<Player>,
     rig: Option<Res<CameraControl>>,
@@ -139,6 +141,7 @@ fn plan(
         flags2: player.move_flags2(),
         on_spline: player.server_riding,
         aims: vehicle_flags.is_some_and(|f| f & 0x40 != 0),
+        time,
     };
     // A refused move drops autorun (`0x5fbcff`).
     if !head.may_move {
@@ -293,31 +296,36 @@ fn refused_step(bit: i8, stop: MoveEvent, sends: bool) -> Step {
     }
 }
 
-/// The sync's time: the movement clock at the call, raised to its last update's (`0x5fbc29`), and
-/// the packet clock its event's message carries.
-fn call_time(world: &World) -> (u32, u32) {
-    let now = world
+/// The movement clock now.
+fn clock_now(world: &World) -> u32 {
+    world
         .get_resource::<Time>()
-        .map_or(0, |t| t.elapsed().as_millis() as u32);
-    let last = world
-        .get_resource::<Player>()
-        .and_then(|p| p.driven.last_ms);
-    let time = match last {
-        Some(l) if (now.wrapping_sub(l) as i32) < 0 => l,
-        _ => now,
-    };
-    (time, benilla_protocol::client_uptime_ms())
+        .map_or(0, |t| t.elapsed().as_millis() as u32)
 }
 
-/// Queues `event` on the mover we drive (`0x6ebc70`, `0x6ec090`), stamped now.
-pub(super) fn queue(world: &mut World, event: MoveEvent) {
-    let (time, sent_at) = call_time(world);
+/// The time a verb's call carries, where 12340 hands its sync the OS time of the input event being
+/// handled, stored per key and mouse event (`0xb499a4`, at `0x4943e2`, `0x4944ae`, `0x4954ad`;
+/// read at `0x5fc216`). The window layer gives our input events no OS time, so this is the clock
+/// at the dispatch.
+pub(crate) fn input_time(world: &World) -> u32 {
+    clock_now(world)
+}
+
+/// A call's time `t` raised to the movement's last update (`0x5fbc29`-`0x5fbc3f`).
+fn raised(world: &World, t: u32) -> u32 {
+    match world
+        .get_resource::<Player>()
+        .and_then(|p| p.driven.last_ms)
+    {
+        Some(l) if (t.wrapping_sub(l) as i32) < 0 => l,
+        _ => t,
+    }
+}
+
+/// Queues `event` on the mover we drive at `time` (`0x6ebc70`, `0x6ec090`).
+pub(super) fn queue_at(world: &mut World, event: MoveEvent, time: u32) {
     if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.driven.queue.enqueue(Queued {
-            time,
-            sent_at,
-            event,
-        });
+        player.driven.queue.enqueue(Queued { time, event });
     }
 }
 
@@ -343,11 +351,11 @@ fn emit(world: &mut World, ch: Channel, h: &Head, legs: (bool, bool), step: fn(i
     else {
         return;
     };
-    apply(world, ch, step(bit, h));
+    apply(world, ch, step(bit, h), h.time);
 }
 
-/// A step's queueing and its bit.
-fn apply(world: &mut World, ch: Channel, step: Step) {
+/// A step's queueing at the sync's `time` and its bit.
+fn apply(world: &mut World, ch: Channel, step: Step, time: u32) {
     let (event, bit, clears) = match step {
         Step::Hold => return,
         Step::Start(e, dir) => (Some(e), dir, true),
@@ -360,7 +368,7 @@ fn apply(world: &mut World, ch: Channel, step: Step) {
         crate::ui_loot::close_on_move_start_now(world);
     }
     if let Some(e) = event {
-        queue(world, e);
+        queue_at(world, e, time);
     }
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         *player.synced.bit(ch) = bit;
@@ -374,8 +382,9 @@ fn apply(world: &mut World, ch: Channel, step: Step) {
 /// drops autorun (`0x5fbcff`); then the turn emitter (`0x5fb0b0` at `0x5fbd48`) and, for a mover
 /// swimming, flying or always pitching, the pitch keys' (`0x5fb1a0` at `0x5fbd6a`), or their
 /// stops (`0x71ae40` at `0x5fbdbd`, `0x72e9b0` at `0x5fbdf7`).
-fn run_sync(world: &mut World, allowed: bool) {
-    let Ok(Some(h)) = world.run_system_cached_with(plan, allowed) else {
+fn run_sync(world: &mut World, allowed: bool, time: u32) {
+    let time = raised(world, time);
+    let Ok(Some(h)) = world.run_system_cached_with(plan, (allowed, time)) else {
         return;
     };
     if h.may_move {
@@ -403,7 +412,7 @@ fn run_sync(world: &mut World, allowed: bool) {
             (Channel::Vertical, MoveEvent::StopAscend),
         ] {
             let bit = world.resource_mut::<Player>().synced.bit(ch).to_owned();
-            apply(world, ch, refused_step(bit, stop, sends));
+            apply(world, ch, refused_step(bit, stop, sends), h.time);
         }
     }
     if h.may_turn {
@@ -420,12 +429,14 @@ fn run_sync(world: &mut World, allowed: bool) {
             world,
             Channel::Turn,
             refused_step(turn, MoveEvent::StopTurn, sends),
+            h.time,
         );
         let pitch = world.resource_mut::<Player>().synced.pitch;
         apply(
             world,
             Channel::Pitch,
             refused_step(pitch, MoveEvent::StopPitch, sends && h.afloat()),
+            h.time,
         );
     }
 }
@@ -441,9 +452,11 @@ fn aim_step(bit: i8, h: &Head) -> Step {
     }
 }
 
-/// The mover sync inside the verb's call (`0x5fbbc0`), after its bit change and cast abort.
+/// The mover sync inside the verb's call (`0x5fbbc0`), after its bit change and cast abort, at
+/// the input event's time (`0x5fc216`).
 pub(crate) fn resync_mover(world: &mut World) {
-    run_sync(world, true);
+    let time = input_time(world);
+    run_sync(world, true, time);
 }
 
 /// The sync a handler runs at its own step, its raises fired before the handler goes on: the
@@ -453,7 +466,14 @@ pub(crate) fn resync_mover(world: &mut World) {
 /// `0x6e2a3d`, `0x6e2aef`), and each send that syncs: an ack (`0x74167a`, `0x7415ce`), the flight
 /// report (`0x741659`), a spline's done (`0x71f28a`) and a monster move on the mover (`0x73d18b`).
 pub(crate) fn sync_at_site(world: &mut World, allowed: bool) {
-    crate::script_calls::in_call_step(world, |world| run_sync(world, allowed));
+    let time = clock_now(world);
+    sync_at(world, allowed, time);
+}
+
+/// [`sync_at_site`] at `time`: a flight report's sync runs at the executor's time (`0x741659`,
+/// its time pushed at `0x741651`).
+pub(crate) fn sync_at(world: &mut World, allowed: bool, time: u32) {
+    crate::script_calls::in_call_step(world, |world| run_sync(world, allowed, time));
 }
 
 /// The input's halted bits clear (`0x5f95e0`), the move, strafe, turn and pitch, so the next sync
@@ -550,7 +570,8 @@ fn auto_move_walk_start(world: &mut World) {
     sync_at_site(world, true);
     crate::script_calls::in_call_step(world, |world| {
         crate::ui_loot::close_on_move_start_now(world);
-        queue(world, MoveEvent::Start { forward: true });
+        let time = raised(world, clock_now(world));
+        queue_at(world, MoveEvent::Start { forward: true }, time);
     });
 }
 
@@ -688,7 +709,6 @@ pub(crate) fn drop_auto_move(world: &mut World, face: bool) {
     }
     let Some((walked, turned)) = world.get_resource_mut::<Player>().map(|mut player| {
         player.auto_as_move = false;
-        player.auto_take_off = false;
         player.synced.track = (false, false);
         (
             std::mem::take(&mut player.auto_forward),
@@ -732,7 +752,10 @@ pub(super) fn stop_leg(world: &mut World, walked: bool, turned: bool) {
                     != 0
         });
         if stops {
-            crate::script_calls::in_call_step(world, |world| queue(world, MoveEvent::Stop));
+            crate::script_calls::in_call_step(world, |world| {
+                let time = raised(world, clock_now(world));
+                queue_at(world, MoveEvent::Stop, time);
+            });
             if let Some(mut player) = world.get_resource_mut::<Player>() {
                 player.synced.forward = 0;
                 player.autorun = false;
@@ -802,10 +825,11 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
 
 /// `JumpOrAscendStart`'s jump half (`0x5fbf80`), after its abort: off a mover neither swimming
 /// nor flying (`0x5fbfed`), alive, off a spline and free to move (`0x5fc005`-`0x5fc030`), it
-/// stands (`0x71a360` at `0x5fc057`), clears AFK (`0x5fc069`), then takes flight under `CAN_FLY`
-/// (`0x718860` at `0x5fc08a`) or runs the jump core (`0x72eb80` at `0x5fc07c`), which closes the
-/// loot (`0x523640` at `0x72ebd2`) and then queues the jump (`0x6ecc20`), eats the press, or plays
-/// the mounted flourish and sends `CMSG_MOUNTSPECIAL_ANIM`.
+/// stands (`0x71a360` at `0x5fc057`), clears AFK (`0x5fc069`), then at the input event's time
+/// (`0x5fc045`) takes flight under `CAN_FLY`, queueing the flight start and stamping the flight
+/// status time (`0x718860` at `0x5fc08a`), or runs the jump core (`0x72eb80` at `0x5fc07c`), which
+/// closes the loot (`0x523640` at `0x72ebd2`) and then queues the jump (`0x6ecc20`), eats the
+/// press, or plays the mounted flourish and sends `CMSG_MOUNTSPECIAL_ANIM`.
 pub(crate) fn jump(world: &mut World) {
     let can = world
         .run_system_cached(
@@ -834,9 +858,10 @@ pub(crate) fn jump(world: &mut World) {
         super::posture::change_stand_state(world, 0);
     }
     crate::ui_chat::input::clear_afk(world, false);
+    let time = input_time(world);
     if can_fly {
         if let Some(mut player) = world.get_resource_mut::<Player>() {
-            player.fly_press = true;
+            super::flight::queue_edge(&mut player, true, time);
         }
         return;
     }
@@ -845,7 +870,7 @@ pub(crate) fn jump(world: &mut World) {
         return;
     };
     match press {
-        super::vertical::JumpPress::Jump => queue(world, MoveEvent::Jump),
+        super::vertical::JumpPress::Jump => queue_at(world, MoveEvent::Jump, time),
         super::vertical::JumpPress::Eaten => {}
         super::vertical::JumpPress::Flourish => {
             if let Some(unit) = unit {
@@ -857,8 +882,9 @@ pub(crate) fn jump(world: &mut World) {
 }
 
 /// The jump core's arm for the mover as it stands (`0x72eb80`): its mount, the mount model's
-/// still-jump flag (`0x72ec25`), `CAN_FLY` (`0x72ec4a`), a translate or turn bit (`0x72ec5c`,
-/// `0x72ec71`), and the liquid over half its height (`0x718a20`), with the mover's entity.
+/// still-jump flag (`0x72ec25`), `CAN_FLY` (`0x72ec4a`), the movement block's translate bits under
+/// gravity and its turn bits ([`super::vertical::block_moves`]), and the liquid over half its
+/// height (`0x718a20`), with the mover's entity.
 fn jump_core(
     player: Res<Player>,
     mover: Query<(Entity, &ObjectStore), With<Embodied>>,
@@ -866,12 +892,13 @@ fn jump_core(
 ) -> (super::vertical::JumpPress, Option<Entity>) {
     let unit = mover.single().ok();
     let mount_display = unit.map_or(0, |(_, s)| s.0.unit_mount_display_id());
+    let (moving, turning) = super::vertical::block_moves(&player.driven.block);
     let press = super::vertical::jump_press(super::vertical::JumpInputs {
         mount_display,
         mount_jumps_when_still: creatures.is_some_and(|c| c.mount_jumps_when_still(mount_display)),
         can_fly: player.modes.can_fly,
-        moving: player.synced.moving() || player.auto_forward,
-        turning: player.synced.turning() || player.auto_turning,
+        moving,
+        turning,
         deep: player
             .liquid_surface
             .is_some_and(|s| s - player.pos.y > player.collision_height.0 * 0.5),
@@ -886,8 +913,9 @@ pub(crate) fn toggle_autorun(world: &mut World) {
     }
 }
 
-/// `ToggleRun`: past its guard ([`super::walk::toggle_refused`]) the run toggle (`0x71ae50`) queues
-/// the run-mode event (`0x6ecf10` at `0x71ae69`), asking to run while the mover walks.
+/// `ToggleRun`: past its guard ([`super::walk::toggle_refused`]) the run toggle (`0x71ae50` at
+/// `0x5fab62`) queues the run-mode event at the input event's time (`0x6ecf10` at `0x71ae69`),
+/// asking to run while the mover walks.
 pub(crate) fn toggle_run(world: &mut World) {
     let Ok(Some(walking)) = world.run_system_cached(
         |player: Res<Player>, mover: Query<&ObjectStore, With<Embodied>>| {
@@ -904,7 +932,8 @@ pub(crate) fn toggle_run(world: &mut World) {
     ) else {
         return;
     };
-    queue(world, MoveEvent::RunMode { run: walking });
+    let time = input_time(world);
+    queue_at(world, MoveEvent::RunMode { run: walking }, time);
 }
 
 #[cfg(test)]
@@ -1083,54 +1112,8 @@ mod tests {
             player.driven.queue.events().collect::<Vec<_>>(),
             [FWD, MoveEvent::Stop]
         );
-        let mut ran = Vec::new();
-        let b = &mut player.driven.block;
-        super::super::driven::run_events(&mut player.driven.queue, b, 1000, 0.0, &mut ran);
-        let sent = ran
-            .iter()
-            .map(|r| super::super::movement_net::Sent {
-                event: r.event,
-                status: super::super::movement_net::WireStatus {
-                    flags: crate::creature_anim::move_flags::MoveFlags::from_bits(r.block.flags),
-                    pos: [0.0; 3],
-                    facing: 0.0,
-                    pitch: 0.0,
-                    fall_time: 0,
-                    jump: None,
-                    transport: None,
-                    time: Some(r.sent_at),
-                },
-            })
-            .collect();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        super::super::movement_net::stream_self_movement(
-            &tx,
-            &mut player,
-            Default::default(),
-            0.0,
-            super::super::movement_net::ArcEdges {
-                ran: sent,
-                ..Default::default()
-            },
-            1.0,
-            &[],
-            None,
-            None,
-            super::super::movement_net::SkipClock {
-                dt: 0.0,
-                skipped: 0.0,
-                held: false,
-                mover: None,
-                refused: false,
-            },
-        );
-        let kinds: Vec<_> = rx
-            .try_iter()
-            .filter_map(|c| match c {
-                crate::net::ClientCommand::Move { kind, .. } => Some(kind),
-                _ => None,
-            })
-            .collect();
+        let (ran, _) = super::super::driven::run_queue(&mut player, 1000);
+        let kinds: Vec<_> = ran.iter().map(|o| o.kind).collect();
         assert_eq!(
             kinds,
             [
@@ -1140,8 +1123,51 @@ mod tests {
         );
     }
 
+    /// A take-off with the jump key held: the executor sends `CMSG_MOVE_SET_FLY` with FLYING and
+    /// stops behind it for its mover sync (`0x5fbbc0` at `0x741659`), which queues the ascent at
+    /// the executor's time; the executor goes on and sends `START_ASCEND` in the same pass
+    /// (`0x6ef870`).
+    #[test]
+    fn a_take_off_reports_set_fly_then_the_ascent_in_one_pass() {
+        use crate::net::MoveKind;
+        use benilla_movement::flags as mf;
+        let mut world = world_at(1000);
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.modes.can_fly = true;
+            p.driven.block.flags |= mf::CAN_FLY;
+        }
+        key(&mut world, benilla_ui::script::HeldInput::Ascend, true);
+        jump(&mut world);
+        let mut player = world.remove_resource::<Player>().unwrap();
+        let (mut ran, stopped) = super::super::driven::run_queue(&mut player, 1000);
+        assert!(stopped, "the executor stops behind the report");
+        world.insert_resource(player);
+        sync_at(&mut world, true, 1000);
+        let mut player = world.remove_resource::<Player>().unwrap();
+        ran.extend(super::super::driven::run_queue(&mut player, 1000).0);
+        assert_eq!(
+            ran.iter()
+                .map(|o| (o.kind, o.status.time))
+                .collect::<Vec<_>>(),
+            [
+                (MoveKind::SetFly, Some(1000)),
+                (MoveKind::StartAscend, Some(1000))
+            ]
+        );
+        assert!(ran[0]
+            .status
+            .flags
+            .intersects(crate::creature_anim::move_flags::FLYING));
+        assert_eq!(
+            player.driven.block.flags & (mf::FLYING | mf::ASCENDING),
+            mf::FLYING | mf::ASCENDING
+        );
+    }
+
     /// Two starts in one pass queue in their call order, each stamped with its call's time
-    /// (`0x5fbc29`, `0x6ec090`), and run in that order.
+    /// (`0x5fbc29`, `0x6ec090`), and the executor sends them in that order, each message at its
+    /// executor's time (`0x6ef860` at `0x6f0b58`).
     #[test]
     fn two_starts_in_one_pass_queue_in_call_order_with_their_times() {
         use benilla_ui::script::HeldInput::{MoveForward, StrafeLeft};
@@ -1156,9 +1182,19 @@ mod tests {
             queued.iter().map(|q| (q.event, q.time)).collect::<Vec<_>>(),
             [(FWD, 1000), (MoveEvent::StartStrafe { left: true }, 1003)]
         );
-        assert!(
-            queued[0].sent_at <= queued[1].sent_at,
-            "the packet clock runs on"
+        let mut player = world.remove_resource::<Player>().unwrap();
+        for q in queued {
+            player.driven.queue.enqueue(q);
+        }
+        let (ran, _) = super::super::driven::run_queue(&mut player, 1003);
+        assert_eq!(
+            ran.iter()
+                .map(|o| (o.kind, o.status.time))
+                .collect::<Vec<_>>(),
+            [
+                (crate::net::MoveKind::StartForward, Some(1003)),
+                (crate::net::MoveKind::StartStrafeLeft, Some(1003))
+            ]
         );
     }
 

@@ -44,6 +44,21 @@ pub struct Update {
     pub heartbeat: Option<u32>,
 }
 
+/// Where a frame's update stands between its pieces ([`Resolve::run_span`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    /// The ms the update moves.
+    span: u32,
+    /// The time the last piece ended at.
+    at: u32,
+    /// The ms moved so far.
+    done: u32,
+    /// What the update did so far.
+    pub out: Update,
+    /// The piece and the queued time whose commands stopped, to go on from.
+    paused: Option<(u32, Option<u32>)>,
+}
+
 impl Resolve<'_, '_> {
     /// The unit's update for the frame from `last` to `now` (`0x6f09f0`): a span over 250 ms
     /// gives up the rest ([`crate::resolve::Unit::skip_time`]); the span is cut at the queued
@@ -52,42 +67,68 @@ impl Resolve<'_, '_> {
     /// The transport bit (`0x200`) moves nothing and pushes the deadline instead. The queued
     /// commands run after each piece ([`crate::resolve::Unit::run_commands`]).
     pub fn update(&mut self, now: u32, last: u32) -> Update {
-        let mut out = Update::default();
-        let mut span = now.wrapping_sub(last);
-        let mut at = last;
-        let active = self.gather.mover.active_mover;
-        if span > MAX_SPAN_MS {
-            let skip = span - MAX_SPAN_MS;
-            at = at.wrapping_add(skip);
+        let Some(mut span) = self.begin(now, last) else {
+            return Update::default();
+        };
+        while !self.run_span(&mut span) {}
+        span.out
+    }
+
+    /// [`Self::update`]'s head (`0x6f0a12`): the span from `last` to `now`, a span over 250 ms
+    /// giving up the rest; `None` for an empty one.
+    pub fn begin(&mut self, now: u32, last: u32) -> Option<Span> {
+        let mut s = Span {
+            span: now.wrapping_sub(last),
+            at: last,
+            ..Span::default()
+        };
+        if s.span > MAX_SPAN_MS {
+            let skip = s.span - MAX_SPAN_MS;
+            s.at = s.at.wrapping_add(skip);
             self.unit.skip_time(self.block, skip);
-            out.skipped = skip;
-            span = MAX_SPAN_MS;
-        } else if span == 0 {
-            return out;
+            s.out.skipped = skip;
+            s.span = MAX_SPAN_MS;
+        } else if s.span == 0 {
+            return None;
         }
-        let mut done = 0u32;
-        while done < span {
-            let mut piece = span - done;
+        Some(s)
+    }
+
+    /// [`Self::update`]'s pieces from where `s` stands: false when the unit's commands stopped
+    /// ([`crate::resolve::Unit::yields`]), to go on from those commands at the same time on the
+    /// next call; true when the update is done.
+    pub fn run_span(&mut self, s: &mut Span) -> bool {
+        let active = self.gather.mover.active_mover;
+        if let Some((piece, due)) = s.paused.take() {
+            match self.commands(s, piece, due) {
+                Some(true) => {}
+                Some(false) => return true,
+                None => return false,
+            }
+        }
+        while s.done < s.span {
+            let mut piece = s.span - s.done;
             // `0x6f0a5e`: a queued status due already cuts the piece to nothing.
             if let Some(q) = self.unit.queued() {
-                let to = (q.time.wrapping_sub(at) as i32).max(0) as u32;
+                let to = (q.time.wrapping_sub(s.at) as i32).max(0) as u32;
                 piece = piece.min(to);
             }
             if active && self.block.flags & PLOTTED != 0 && self.block.live_spline().is_none() {
                 // `0x6f0aa8`: unsigned, so a deadline behind the body leaves the piece whole.
-                let to_deadline = self.unit.heartbeat_deadline().wrapping_sub(at);
+                let to_deadline = self.unit.heartbeat_deadline().wrapping_sub(s.at);
                 if to_deadline < piece {
                     piece = to_deadline;
                 }
             }
-            at = at.wrapping_add(piece);
+            s.at = s.at.wrapping_add(piece);
+            let at = s.at;
             if piece != 0 {
                 let f = self.block.flags;
                 if f & RUNS != 0 {
                     if f & HELD != 0 {
                         self.unit.delay_heartbeat(piece);
                     } else {
-                        out.landed |= self.apply(at, piece);
+                        s.out.landed |= self.apply(at, piece);
                         let b = &*self.block;
                         // `0x6f0b28`: signed, the heartbeat goes once the deadline is reached.
                         if active
@@ -96,22 +137,35 @@ impl Resolve<'_, '_> {
                             && (at.wrapping_sub(self.unit.heartbeat_deadline()) as i32) >= 0
                         {
                             self.unit.heartbeat(self.block, at);
-                            out.heartbeat = Some(at);
+                            s.out.heartbeat = Some(at);
                         }
                     }
                 }
-                done = done.wrapping_add(piece);
+                s.done = s.done.wrapping_add(piece);
             }
             let due = self.unit.queued().map(|q| q.time);
-            if !self.unit.run_commands(self.block, at) {
-                break;
-            }
-            // A piece of nothing that ran no command would never end.
-            if piece == 0 && self.unit.queued().map(|q| q.time) == due {
-                break;
+            match self.commands(s, piece, due) {
+                Some(true) => {}
+                Some(false) => return true,
+                None => return false,
             }
         }
-        out
+        true
+    }
+
+    /// The commands after a piece (`0x6ef860` at `0x6f0b58`): `Some(true)` to go on, `Some(false)`
+    /// when the update ends, `None` when the unit stopped them, `s` keeping where.
+    fn commands(&mut self, s: &mut Span, piece: u32, due: Option<u32>) -> Option<bool> {
+        let listed = self.unit.run_commands(self.block, s.at);
+        if self.unit.yields() {
+            s.paused = Some((piece, due));
+            return None;
+        }
+        if !listed {
+            return Some(false);
+        }
+        // A piece of nothing that ran no command would never end.
+        Some(!(piece == 0 && self.unit.queued().map(|q| q.time) == due))
     }
 
     /// Moves the body through `ms` ending at `time` (`0x6eac40`): from a start inside the world,

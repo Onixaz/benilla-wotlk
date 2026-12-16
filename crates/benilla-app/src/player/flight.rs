@@ -1,8 +1,8 @@
 //! 3.3.5a flight, `MOVEFLAG_FLYING` under `CAN_FLY`. The jump key takes flight instead of jumping
 //! (`JumpOrAscendStart` `0x5fbf80` → the local flight handler `0x718860`); a fall with
 //! [`CLEARANCE`] under it takes flight by itself, and a flight past [`LANDING_HOLD`] ends inside it
-//! (the flight status check, `0x73a890`). Each edge sends `CMSG_MOVE_SET_FLY` and then resyncs the
-//! vertical channel (`0x7413f0`), so a held jump key climbs at once. The flight itself is the
+//! (the flight status check, `0x73a890`). Each edge is a queued event whose send reports
+//! `CMSG_MOVE_SET_FLY` and syncs the mover (`0x741659`), so a held jump key climbs in the same pass. The flight itself is the
 //! movement block's ([`super::driven`]): the start and stop (`0x989890`, `0x98c240`) and the
 //! frame's resolve.
 
@@ -60,19 +60,17 @@ pub(super) fn height_above_ground(
         .map_or(reach, |hit| hit.distance)
 }
 
-/// Take flight, the flight start (`0x989890`): refused without `CAN_FLY` or under a pending root, and
-/// under a root, whose press never reaches it. SWIMMING, FALLING and FALLING_FAR end silently, so
-/// the arc owes no landing.
-pub(super) fn take_off(player: &mut Player, now: f32) -> bool {
-    if !player.modes.can_fly || player.modes.rooted || player.modes.pending_root {
-        return false;
+/// Queue a flight edge at `time` (ms), as the status check and the jump key do (`0x6ef230`): the
+/// executor starts or ends the flight (`0x989890`, `0x98c240`), reports it and syncs the mover. A
+/// take-off stamps the flight status time (`0x718860`).
+pub(super) fn queue_edge(player: &mut Player, on: bool, time: u32) {
+    if on {
+        player.flight_since = time as f32 / 1000.0;
     }
-    player.flying = true;
-    player.swimming = false;
-    player.airborne_since = None;
-    player.vel_y = 0.0;
-    player.flight_since = now;
-    true
+    player.driven.queue.enqueue(super::move_queue::Queued {
+        time,
+        event: super::move_queue::MoveEvent::Fly { on },
+    });
 }
 
 /// End flight, the flight stop (`0x98c240`): FLYING and the vertical flags clear, the pitch levels,
@@ -138,22 +136,28 @@ mod tests {
         );
     }
 
-    /// Taking flight ends the swim and the arc, and stamps the hold; no `CAN_FLY` or a root refuses.
+    /// A take-off queues the flight start at its time and stamps the hold; a landing stamps nothing.
     #[test]
-    fn take_off_needs_can_fly_and_ends_the_swim_and_the_arc() {
+    fn an_edge_queues_the_flight_event_at_its_time() {
         let mut p = Player::default();
-        assert!(!take_off(&mut p, 1.0));
-        p.modes.can_fly = true;
-        p.modes.rooted = true;
-        assert!(!take_off(&mut p, 1.0));
-        p.modes.rooted = false;
-        p.swimming = true;
-        p.airborne_since = Some(0.5);
-        p.vel_y = -9.0;
-        assert!(take_off(&mut p, 1.0));
-        assert!(p.flying && !p.swimming);
-        assert_eq!(p.airborne_since, None, "no FALL_LAND owed");
-        assert_eq!((p.vel_y, p.flight_since), (0.0, 1.0));
+        queue_edge(&mut p, true, 1500);
+        assert_eq!(p.flight_since, 1.5);
+        queue_edge(&mut p, false, 4000);
+        assert_eq!(p.flight_since, 1.5);
+        let q: Vec<_> = p.driven.queue.take().into_iter().collect();
+        assert_eq!(
+            q,
+            vec![
+                super::super::move_queue::Queued {
+                    time: 1500,
+                    event: super::super::move_queue::MoveEvent::Fly { on: true },
+                },
+                super::super::move_queue::Queued {
+                    time: 4000,
+                    event: super::super::move_queue::MoveEvent::Fly { on: false },
+                },
+            ]
+        );
     }
 
     /// Landing clears flight and levels the pitch.

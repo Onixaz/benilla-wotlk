@@ -36,6 +36,8 @@ pub(crate) enum MoveEvent {
     Facing(f32),
     /// The pitch set (`0x6ee460`).
     Pitch(f32),
+    /// The flight start or end (`0x6ef230`), `on` for the start.
+    Fly { on: bool },
 }
 
 impl MoveEvent {
@@ -62,12 +64,13 @@ impl MoveEvent {
             Self::RunMode { run: false } => MoveKind::SetWalkMode,
             Self::Facing(_) => MoveKind::SetFacing,
             Self::Pitch(_) => MoveKind::SetPitch,
+            Self::Fly { .. } => MoveKind::SetFly,
         }
     }
 
     /// A movement event, which the executor drops under the block's hold (`0x6ef927`), a root
-    /// (`0x6ef967`) or a pending root (`0x6ef98f`): the move and strafe starts and stops and the
-    /// jump (ids 0-5 and 10).
+    /// (`0x6ef967`) or a pending root (`0x6ef98f`): the move and strafe starts and stops, the
+    /// jump and the flight start and end.
     pub(crate) fn is_movement(self) -> bool {
         matches!(
             self,
@@ -76,16 +79,16 @@ impl MoveEvent {
                 | Self::StartStrafe { .. }
                 | Self::StopStrafe
                 | Self::Jump
+                | Self::Fly { .. }
         )
     }
 }
 
-/// An event with its times: `time` on the movement's clock, which the update cuts its span at,
-/// and `sent_at` on the packet clock, which its message carries (`0x71f0c0`).
+/// An event with its time on the movement's clock, which the update cuts its span at
+/// (`0x6f0a5e`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Queued {
     pub(crate) time: u32,
-    pub(crate) sent_at: u32,
     pub(crate) event: MoveEvent,
 }
 
@@ -142,11 +145,7 @@ mod tests {
     use super::*;
 
     fn at(time: u32, event: MoveEvent) -> Queued {
-        Queued {
-            time,
-            sent_at: time,
-            event,
-        }
+        Queued { time, event }
     }
 
     /// An event goes in before the first with a later time, so equal times keep call order and an
