@@ -1915,4 +1915,51 @@ mod tests {
             "a move past the threshold puts the unit at the tail"
         );
     }
+
+    /// A generation or link-change resample with no move past `0x780240`'s threshold keeps the group link key (`0x7c2f80` relinks only on a move).
+    #[test]
+    fn a_resample_with_no_move_keeps_the_units_link_order_in_the_room_lane() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let model = floors(&[(-10.0, 0.0, 0)]);
+        let (mut world, building) = world_with(model, vec![true]);
+        let at = GlobalTransform::from_translation(wow_to_bevy([-5.0, 5.0, 0.0]));
+        let one = world.spawn((at, unit(None))).id();
+        let two = world.spawn((at, unit(None))).id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        let order = |world: &World, e: Entity| world.get::<UnitWmoRoom>(e).unwrap().link_order();
+        let first = order(&world, one);
+        assert!(first < order(&world, two), "the first unit is ahead on the tail");
+
+        // A late link re-casts the claim without moving the body: no relink.
+        let link = Some(ObjectLink {
+            anchor: Vec3::ZERO,
+            bbox: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+        });
+        world.entity_mut(one).insert(unit(link));
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(
+            order(&world, one),
+            first,
+            "a link change with no move keeps the link key"
+        );
+        assert!(order(&world, one) < order(&world, two));
+
+        // A building streaming in bumps the residency generation: a resample, not a relink.
+        let handle = world
+            .get::<WmoPortalInstance>(building)
+            .unwrap()
+            .handle
+            .id();
+        world
+            .resource_mut::<crate::interior::WmoResidency>()
+            .update([handle]);
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(
+            order(&world, one),
+            first,
+            "a generation resample with no move keeps the link key"
+        );
+        assert!(order(&world, one) < order(&world, two));
+    }
 }
