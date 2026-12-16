@@ -19,8 +19,10 @@ use crate::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
 use crate::vis_chain::VisChainOnly;
 
 mod lazy;
+mod light_anim;
 mod mat_anim;
 pub(crate) use lazy::{LazyRig, SkinnedTwin};
+pub use light_anim::{sample_light_anims, LightAnimClock};
 use mat_anim::tick_anim_materials;
 pub use mat_anim::{
     playing_seq, register_entity_uv, register_fx_uv, register_tint, sample_mat_anim, AnimMatPart,
@@ -700,6 +702,11 @@ impl Plugin for DoodadAnimPlugin {
         );
         // `sample_mat_anim` runs before the fades and the visibility authority, which compose its
         // value the same frame.
+        // Animated lights, sampled ahead of the light pack and the fog (PostUpdate) that read them.
+        app.add_systems(
+            Update,
+            sample_light_anims.in_set(crate::schedule::WorldWork::Update),
+        );
         app.add_systems(
             Update,
             sample_mat_anim

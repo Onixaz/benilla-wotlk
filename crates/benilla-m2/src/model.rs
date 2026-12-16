@@ -214,6 +214,11 @@ pub struct M2LightDef {
     pub attenuation_end: M2ScalarTrack,
     /// One byte a key, as `0..=255`.
     pub visibility: M2ScalarTrack,
+    /// The diffuse colour track keeps more than one timestamp array, or one with more than one key:
+    /// 12340 re-samples such a track, and with it the light's colour × intensity × model alpha, on
+    /// every update of a model already updated at full alpha (`0x830572`); the timeline above
+    /// flattens the arrays away.
+    pub diffuse_color_resampled: bool,
 }
 
 /// The texture lookup table and the collision hull's raw bytes.

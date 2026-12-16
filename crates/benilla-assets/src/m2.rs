@@ -221,10 +221,26 @@ pub struct ModelRibbon {
 
 /// One M2 light and its bone's rest pivot: the reference moves the light with the live bone each
 /// frame, so a torch's glow follows the hand.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct ModelLight {
     pub def: M2Light,
     pub bone_pivot: [f32; 3],
+    /// Its tracks per sequence, `None` when no frame differs from [`Self::def`]: the reference
+    /// re-samples the visibility on the playing sequence each frame, and the colour and intensity
+    /// as [`benilla_formats::LightAnim`] says.
+    pub anim: Option<std::sync::Arc<benilla_formats::LightAnim>>,
+}
+
+impl ModelLight {
+    /// Whether the light can ever register: a point light that some sequence shows. A static
+    /// light is judged by its first visibility key, an animated one by every frame of every slot.
+    pub fn spawns(&self) -> bool {
+        self.def.is_point()
+            && self
+                .anim
+                .as_ref()
+                .map_or(!self.def.visibility_off, |a| a.ever_visible())
+    }
 }
 
 /// Bevy [`AssetLoader`] decoding `*.m2` → [`M2Model`].
@@ -403,9 +419,12 @@ impl AssetLoader for M2ModelLoader {
             })
             .collect();
 
+        let light_anims = benilla_formats::parse_m2_light_anims(&m2);
         let lights = light_defs
             .into_iter()
-            .map(|def| ModelLight {
+            .zip(light_anims)
+            .map(|(def, anim)| ModelLight {
+                anim,
                 bone_pivot: skeleton_raw
                     .bones
                     .get(def.bone as usize)

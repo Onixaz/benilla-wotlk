@@ -211,7 +211,12 @@ fn build_light_data(
     quality: Option<Res<ExtShadowQuality>>,
     viewer: Option<Res<Viewer>>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
-    lights_q: Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
+    lights_q: Query<(
+        &WorldPointLight,
+        &GlobalTransform,
+        Option<&LightRooms>,
+        Option<&crate::doodad_anim::LightAnimClock>,
+    )>,
     // The per-frame portal PVS, for the rooms term.
     portals: Query<&crate::wmo_portal::WmoPortalInstance>,
     mut data: ResMut<WowLightData>,
@@ -269,15 +274,17 @@ fn build_light_data(
     }
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q
         .iter()
-        .filter(|(_, _, rooms)| {
-            // A culled room's light registers nothing in the reference ([`LightRooms`]); a light
-            // that names no rooms always passes.
-            crate::wmo_portal::room_admits(
-                rooms.map(|r| &r.0),
-                rooms.and_then(|r| portals.get(r.0.instance).ok()),
-            )
+        .filter(|(_, _, rooms, clock)| {
+            // A light its visibility hides is unlinked (`0x828aa8`). A culled room's light
+            // registers nothing in the reference ([`LightRooms`]); a light that names no rooms
+            // always passes.
+            clock.is_none_or(|c| c.visible())
+                && crate::wmo_portal::room_admits(
+                    rooms.map(|r| &r.0),
+                    rooms.and_then(|r| portals.get(r.0.instance).ok()),
+                )
         })
-        .filter_map(|(pl, gt, _)| {
+        .filter_map(|(pl, gt, ..)| {
             let p = gt.translation();
             let d2 = p.distance_squared(cam_pos);
             (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
