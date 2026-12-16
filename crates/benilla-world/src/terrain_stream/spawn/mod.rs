@@ -31,6 +31,7 @@ use crate::liquid::{spawn_wmo_liquids, LiquidAssets};
 use crate::model_forms::{FormSlices, ModelForms, ModelKey, WANT_SKINNED, WANT_STATIC};
 use crate::model_render::ModelKind;
 use crate::model_render::ShadeSel;
+use crate::scene_list::DoodadOrder;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance, WmoRoom};
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
@@ -335,6 +336,11 @@ pub(super) fn spawn_loaded_placements(
                             None,
                             SpawnMode::Entities(&s.mask),
                         );
+                        if let Some(h) = host.as_ref() {
+                            commands.entity(h.root()).insert(DoodadOrder {
+                                modr: d.modr.clone(),
+                            });
+                        }
                         entity_tail(
                             &mut commands,
                             &mut ents,
@@ -992,6 +998,11 @@ pub(super) fn spawn_loaded_placements(
                     &object,
                 );
             }
+            if let Some(h) = host.as_ref() {
+                commands.entity(h.root()).insert(DoodadOrder {
+                    modr: d.modr.clone(),
+                });
+            }
             *sleeper_epoch += 1;
             d.sleeper =
                 (sleepy && dormancy::has_entity_phase(&entity_batches, m)).then(|| Sleeper {
@@ -1109,11 +1120,24 @@ fn resolve_wmo_doodads(
                 },
                 _ => PropLight::Exterior,
             };
+            let groups = wmo.doodad_groups.get(di).cloned().unwrap_or_default();
+            let modr: Arc<[u16]> = groups
+                .iter()
+                .map(|&g| {
+                    wmo.group_doodad_refs
+                        .get(g as usize)
+                        .and_then(|refs| refs.iter().position(|&r| usize::from(r) == di))
+                        .and_then(|p| u16::try_from(p).ok())
+                        .unwrap_or(u16::MAX)
+                })
+                .collect::<Vec<_>>()
+                .into();
             out.push(WmoDoodadInst {
                 handle: asset_server.load(m2_url(&d.model)),
                 transform: wmo_world.mul_transform(local),
                 // Every group whose MODR names the prop, inverted at asset load.
-                groups: wmo.doodad_groups.get(di).cloned().unwrap_or_default(),
+                groups,
+                modr,
                 light,
                 spawned: false,
                 sleeper: None,
@@ -1258,6 +1282,7 @@ mod retire_tests {
             handle,
             transform: Transform::IDENTITY,
             groups: Arc::from([]),
+            modr: Arc::from([]),
             light: PropLight::Exterior,
             spawned: false,
             sleeper: None,

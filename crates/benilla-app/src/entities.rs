@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::model_fade::apply_render_fade;
+use benilla_world::scene_list::MapLinkOrder;
 use benilla_world::schedule::WorldStage;
 
 /// The per-display model cache: a display id's [`DisplayModel`] and its spawn parts.
@@ -501,12 +502,52 @@ pub(crate) struct CharCreate(pub(crate) CharCreateCatalog);
 #[component(storage = "SparseSet")]
 pub(crate) struct Arrival(pub(crate) f32);
 
-/// Stamp each net entity's [`Arrival`] the frame it streams in.
+/// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
+/// observer pushes them so the map link sequence keeps 12340's create order.
+#[derive(Resource, Default)]
+struct MapLinkQueue(Vec<Entity>);
+
+/// Note each new wire entity as it is created, in order, for [`stamp_arrivals`] to stamp its
+/// [`MapLinkOrder`].
+fn queue_map_link_order(ev: On<Add, NetEntity>, mut queue: ResMut<MapLinkQueue>) {
+    queue.0.push(ev.entity);
+}
+
+/// The map entity list's two ends' keys: head-linked entities take decreasing negative keys,
+/// tail-linked ones increasing positive keys (`0x7c0670`).
+#[derive(Default)]
+struct MapLinkCursor {
+    head: i64,
+    tail: i64,
+}
+
+/// Stamp each net entity's [`Arrival`] and [`MapLinkOrder`] the frame it streams in, the link
+/// order in the order the entities were created.
 fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
+    mut cursor: Local<MapLinkCursor>,
+    queued: Option<ResMut<MapLinkQueue>>,
+    nets: Query<&NetEntity>,
     arrived: Query<Entity, (Added<NetEntity>, Without<Arrival>)>,
 ) {
+    if let Some(mut queued) = queued {
+        for entity in queued.0.drain(..) {
+            let Ok(net) = nets.get(entity) else {
+                continue;
+            };
+            // GameObjects and dynamic objects head-link the map entity list; units and corpses
+            // tail-link it (`0x7c0670`, `0x743760`).
+            let order = if matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject) {
+                cursor.head -= 1;
+                cursor.head
+            } else {
+                cursor.tail += 1;
+                cursor.tail
+            };
+            commands.entity(entity).try_insert(MapLinkOrder(order));
+        }
+    }
     let now = time.elapsed_secs();
     for entity in &arrived {
         commands.entity(entity).insert(Arrival(now));
@@ -723,6 +764,8 @@ pub(crate) struct EntitiesPlugin;
 
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<MapLinkQueue>()
+            .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         mount::register(app);
         mirror_image::register(app);

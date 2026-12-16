@@ -85,6 +85,16 @@ impl UnitWmoRoom {
             ..Self::default()
         }
     }
+
+    /// A synthetic claim also linked into `also` groups, for tests of a room consumer's
+    /// first-visited group pick.
+    pub fn claimed_with(room: WmoRoom, also: &[u16]) -> Self {
+        Self {
+            room: Some(room),
+            also: also.to_vec(),
+            ..Self::default()
+        }
+    }
 }
 
 /// `WMOAreaTable` lookup keys: `(WMOID, NameSetID, WMOGroupID)`.

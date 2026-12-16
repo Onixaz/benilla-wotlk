@@ -5,6 +5,12 @@
 //! order is the order the router plays the one-shots, claims the ambient emitter pool's 32 entries
 //! and draws a kit's file from the one random stream.
 //!
+//! Within a lane the walk runs 12340's set order backwards, and that order is the map's link order:
+//! the map entity list's order for objects (`0xaeedd0`, reversed by a bucket's head link at
+//! `0x792f46`), the listing group's MODR order for doodads (`0x7bf740`), and the portal walk's
+//! visit order for rooms (`0x799310`); the chunk lane orders by entity until the chunks' MCRF
+//! references are read (#1804).
+//!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
 //! take ([`crate::sound::object_effect`]).
@@ -30,7 +36,7 @@ use bevy::prelude::*;
 use benilla_world::doodad_anim::DoodadAnimHost;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::{
-    self, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
+    self, DoodadOrder, MapLinkOrder, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
 };
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
@@ -67,9 +73,9 @@ enum Model {
 #[derive(Default)]
 pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>);
 
-/// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head), a
-/// lane's models tied on the entity, the reference's map link order having no counterpart here
-/// (#1798).
+/// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head),
+/// each lane's ties carried by [`SetStep`]; the chunk lane orders by entity until the chunks' MCRF
+/// references are read (#1804).
 fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
@@ -83,8 +89,10 @@ pub(crate) fn fire_scene_anim_keys(
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
+    doodad_orders: Query<&'static DoodadOrder>,
     gos: Query<(ScannedGo, PlacedGo), KeyedGo>,
     units: Query<ScannedUnit>,
+    map_orders: Query<&'static MapLinkOrder>,
     placed: crate::pass_now::PlacedNow,
     (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
     mut out: MessageWriter<AnimSoundEvent>,
@@ -119,7 +127,7 @@ pub(crate) fn fire_scene_anim_keys(
         if !host.active {
             continue;
         }
-        match scene_list::doodad_step(host, &view, &rooms) {
+        match scene_list::doodad_step(host, doodad_orders.get(entity).ok(), &view, &rooms) {
             Some(step) => list.push((step, entity, Model::Doodad)),
             None => _ = last.remove(&entity),
         }
@@ -127,7 +135,8 @@ pub(crate) fn fire_scene_anim_keys(
     for ((entity, _, _, _, world, _), (bounds, room)) in &gos {
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
-        match scene_list::object_step(&view, &cull, &at, room, &rooms) {
+        let link = map_orders.get(entity).copied().unwrap_or_default();
+        match scene_list::object_step(&view, &cull, &at, link, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Object)),
             None => _ = last.remove(&entity),
         }
@@ -138,7 +147,8 @@ pub(crate) fn fire_scene_anim_keys(
     for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
-        match scene_list::object_step(&view, &cull, &at, room, &rooms) {
+        let link = map_orders.get(entity).copied().unwrap_or_default();
+        match scene_list::object_step(&view, &cull, &at, link, room, &rooms) {
             Some(step) => list.push((step, entity, Model::Unit)),
             None => tracks.forget(entity),
         }
@@ -225,9 +235,7 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_world::scene_list::{
-        LeftOut, MapLinkOrder, RoomLane, RoomTie, SortLane, SortTie,
-    };
+    use benilla_world::scene_list::{LeftOut, MapLinkOrder, RoomLane, RoomTie, SortLane, SortTie};
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -242,8 +250,21 @@ mod tests {
     /// Two buckets: the sort table sets the nearer first, so the farther fires first.
     #[test]
     fn the_farther_bucket_fires_first() {
-        let near = (SetStep::SortTable(0, SortLane::Object), e(1), Model::Object);
-        let far = (SetStep::SortTable(3, SortLane::Chunk), e(2), Model::Doodad);
+        let link = MapLinkOrder::default();
+        let near = (
+            SetStep::SortTable(
+                0,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(1),
+            Model::Object,
+        );
+        let far = (
+            SetStep::SortTable(3, SortLane::Chunk, SortTie::Entity),
+            e(2),
+            Model::Doodad,
+        );
         assert_eq!(walked(vec![near, far]), [e(2), e(1)]);
     }
 
@@ -251,9 +272,34 @@ mod tests {
     /// group doodad fires before the object and a map doodad after it.
     #[test]
     fn within_a_bucket_group_doodads_then_objects_then_map_doodads_fire() {
-        let map = (SetStep::SortTable(2, SortLane::Chunk), e(1), Model::Doodad);
-        let object = (SetStep::SortTable(2, SortLane::Object), e(2), Model::Object);
-        let group = (SetStep::SortTable(2, SortLane::Group), e(3), Model::Doodad);
+        let link = MapLinkOrder::default();
+        let map = (
+            SetStep::SortTable(2, SortLane::Chunk, SortTie::Entity),
+            e(1),
+            Model::Doodad,
+        );
+        let object = (
+            SetStep::SortTable(
+                2,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(2),
+            Model::Object,
+        );
+        let group = (
+            SetStep::SortTable(
+                2,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 2,
+                    group: 0,
+                    modr: 0,
+                },
+            ),
+            e(3),
+            Model::Doodad,
+        );
         assert_eq!(walked(vec![map, object, group]), [e(3), e(2), e(1)]);
     }
 
@@ -262,14 +308,27 @@ mod tests {
     #[test]
     fn an_interior_group_fires_ahead_of_the_sort_table() {
         let building = e(9);
-        let outside = (SetStep::SortTable(63, SortLane::Group), e(1), Model::Doodad);
+        let link = MapLinkOrder::default();
+        let outside = (
+            SetStep::SortTable(
+                63,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 63,
+                    group: 0,
+                    modr: 0,
+                },
+            ),
+            e(1),
+            Model::Doodad,
+        );
         let prop = (
-            SetStep::Room(building, 4, RoomLane::Doodad),
+            SetStep::Room(building, 4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
             e(2),
             Model::Doodad,
         );
         let chest = (
-            SetStep::Room(building, 4, RoomLane::Object),
+            SetStep::Room(building, 4, 4, RoomLane::Object, RoomTie::Object(link)),
             e(3),
             Model::Object,
         );
@@ -282,10 +341,35 @@ mod tests {
     /// GameObject.
     #[test]
     fn a_units_keys_fire_in_the_lists_order_among_objects_and_doodads() {
-        let far = (SetStep::SortTable(3, SortLane::Chunk), e(1), Model::Doodad);
-        let roomed = (SetStep::Room(e(9), 2, RoomLane::Object), e(2), Model::Unit);
-        let chest = (SetStep::SortTable(1, SortLane::Object), e(3), Model::Object);
-        let ogre = (SetStep::SortTable(2, SortLane::Object), e(4), Model::Unit);
+        let link = MapLinkOrder::default();
+        let far = (
+            SetStep::SortTable(3, SortLane::Chunk, SortTie::Entity),
+            e(1),
+            Model::Doodad,
+        );
+        let roomed = (
+            SetStep::Room(e(9), 2, 2, RoomLane::Object, RoomTie::Object(link)),
+            e(2),
+            Model::Unit,
+        );
+        let chest = (
+            SetStep::SortTable(
+                1,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(3),
+            Model::Object,
+        );
+        let ogre = (
+            SetStep::SortTable(
+                2,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(4),
+            Model::Unit,
+        );
         let behind = (SetStep::LeftOut(LeftOut::Rejected, 0), e(5), Model::Unit);
         assert_eq!(
             walked(vec![far, roomed, chest, ogre, behind]),
@@ -297,10 +381,19 @@ mod tests {
     /// after every cull, so a chest behind the camera fires before the room walk and the buckets.
     #[test]
     fn a_left_out_object_fires_ahead_of_every_cull() {
-        let near = (SetStep::SortTable(0, SortLane::Object), e(1), Model::Object);
+        let link = MapLinkOrder::default();
+        let near = (
+            SetStep::SortTable(
+                0,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(1),
+            Model::Object,
+        );
         let chest = (SetStep::LeftOut(LeftOut::Rejected, 0), e(2), Model::Object);
         let prop = (
-            SetStep::Room(e(9), 4, RoomLane::Doodad),
+            SetStep::Room(e(9), 4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
             e(3),
             Model::Doodad,
         );
@@ -320,12 +413,20 @@ mod tests {
         let second = MapLinkOrder(-2);
         // The first enterer has the larger entity id, so an entity tie would fire it first.
         let a = (
-            SetStep::SortTable(1, SortLane::Object, SortTie::Object(std::cmp::Reverse(first))),
+            SetStep::SortTable(
+                1,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(first)),
+            ),
             e(2),
             Model::Object,
         );
         let b = (
-            SetStep::SortTable(1, SortLane::Object, SortTie::Object(std::cmp::Reverse(second))),
+            SetStep::SortTable(
+                1,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(second)),
+            ),
             e(1),
             Model::Object,
         );
@@ -347,8 +448,16 @@ mod tests {
             modr,
         };
         // MODR entry 0 has the larger entity id, so an entity tie would fire it first.
-        let earlier = (SetStep::SortTable(1, SortLane::Group, tie(0)), e(2), Model::Doodad);
-        let later = (SetStep::SortTable(1, SortLane::Group, tie(1)), e(1), Model::Doodad);
+        let earlier = (
+            SetStep::SortTable(1, SortLane::Group, tie(0)),
+            e(2),
+            Model::Doodad,
+        );
+        let later = (
+            SetStep::SortTable(1, SortLane::Group, tie(1)),
+            e(1),
+            Model::Doodad,
+        );
         assert_eq!(
             walked(vec![earlier, later]),
             [e(1), e(2)],
