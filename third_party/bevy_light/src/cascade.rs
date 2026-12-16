@@ -1,3 +1,4 @@
+use bevy_camera::visibility::RenderLayers;
 use bevy_camera::{Camera, Projection};
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_math::{ops, Mat4, Vec3A, Vec4};
@@ -164,6 +165,10 @@ impl From<CascadeShadowConfigBuilder> for CascadeShadowConfig {
 /// A camera that takes no directional-light shadow cascades: a UI model frame draws its own scene
 /// with no world shadows, so it skips cascade building and the per-view shadow-caster visibility
 /// pass.
+///
+/// An opted-out camera must share no render layer with a shadow-casting [`DirectionalLight`]:
+/// `bevy_pbr` 0.18.1 `prepare_lights` unwraps the view's cascade entry for every view the light's
+/// layers intersect.
 #[derive(Component, Clone, Copy, Debug, Default, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 pub struct NoDirectionalLightCascades;
@@ -207,28 +212,51 @@ pub fn build_directional_light_cascades(
         &Projection,
         &Camera,
         Has<NoDirectionalLightCascades>,
+        Option<&RenderLayers>,
     )>,
     mut lights: Query<(
         &GlobalTransform,
         &DirectionalLight,
         &CascadeShadowConfig,
+        Option<&RenderLayers>,
         &mut Cascades,
     )>,
 ) {
+    let mut opted_out: Vec<(Entity, Option<&RenderLayers>)> = Vec::new();
     let views = views
         .iter()
-        .filter_map(|(entity, transform, projection, camera, no_cascades)| {
-            if camera.is_active && !no_cascades {
-                Some((entity, projection, transform.to_matrix()))
-            } else {
-                None
-            }
-        })
+        .filter_map(
+            |(entity, transform, projection, camera, no_cascades, layers)| {
+                if camera.is_active && !no_cascades {
+                    Some((entity, projection, transform.to_matrix()))
+                } else {
+                    if camera.is_active {
+                        opted_out.push((entity, layers));
+                    }
+                    None
+                }
+            },
+        )
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades) in &mut lights {
+    for (transform, directional_light, cascades_config, _light_layers, mut cascades) in
+        &mut lights
+    {
         if !directional_light.shadows_enabled {
             continue;
+        }
+        #[cfg(debug_assertions)]
+        {
+            let light_layers = _light_layers.cloned().unwrap_or_default();
+            for (view, view_layers) in &opted_out {
+                let view_layers = view_layers.cloned().unwrap_or_default();
+                debug_assert!(
+                    !view_layers.intersects(&light_layers),
+                    "view {view} opts out of directional-light shadow cascades but shares a render \
+                     layer with a shadow-casting DirectionalLight: bevy_pbr prepare_lights unwraps \
+                     the cascade for every view the light's layers intersect"
+                );
+            }
         }
 
         // It is very important to the numerical and thus visual stability of shadows that

@@ -24,3 +24,6 @@ In `check_dir_light_mesh_visibility`:
   draws no world shadows. `build_directional_light_cascades` skips a camera carrying it, and
   `update_directional_light_frusta` and `check_dir_light_mesh_visibility` drop its entries as
   they drop any view without cascades.
+- An opted-out camera must share no render layer with a shadow-casting `DirectionalLight`:
+  `bevy_pbr` 0.18.1 `prepare_lights` unwraps the view's cascade entry for every view the light's
+  layers intersect. `build_directional_light_cascades` debug-asserts the two never share a layer.
