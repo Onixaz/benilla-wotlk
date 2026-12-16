@@ -835,6 +835,8 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
             }
         }
         // avian's unordered collider constructors share only the mesh cache: its tuple's order.
+        // Matched by system name, which needs Bevy's `debug` feature (workspace `Cargo.toml`);
+        // `avians_collider_constructors_run_in_their_tuples_order` fails if the edge is lost.
         let named = |suffix: &str| {
             engine
                 .iter()
