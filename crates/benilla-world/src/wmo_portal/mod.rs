@@ -1556,6 +1556,338 @@ mod tests {
         assert!(pvs.visible[0] && pvs.visible[1]);
     }
 
+    /// A doorway into an exterior (`0x8`) or callback-pass (`0x10000`) group stops the interior
+    /// recursion (`0x7ac3c0`-`0x7ac3df`, `0x7ac097`-`0x7ac09d`), so neither group takes a Pass-1
+    /// view and nothing behind them is reached through them.
+    #[test]
+    fn the_walk_stops_at_an_exterior_or_callback_doorway() {
+        let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
+            WmoGroupNav {
+                flags,
+                bbox_min: min,
+                bbox_max: max,
+                ref_start,
+                ref_count,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        };
+        let door = |x: f32, y: f32| {
+            vec![
+                [x, y, 0.0],
+                [x, y + 2.0, 0.0],
+                [x, y + 2.0, 2.0],
+                [x, y, 2.0],
+            ]
+        };
+        let floor = vec![
+            [[-10.0, -10.0, 0.0], [0.0, -10.0, 0.0], [0.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ];
+        let portal_infos = vec![
+            WmoPortalInfo {
+                start_vertex: 0,
+                count: 4,
+                plane: [1.0, 0.0, 0.0, 0.0],
+            },
+            WmoPortalInfo {
+                start_vertex: 4,
+                count: 4,
+                plane: [1.0, 0.0, 0.0, 0.0],
+            },
+            WmoPortalInfo {
+                start_vertex: 8,
+                count: 4,
+                plane: [1.0, 0.0, 0.0, -1.0],
+            },
+            WmoPortalInfo {
+                start_vertex: 12,
+                count: 4,
+                plane: [1.0, 0.0, 0.0, -1.0],
+            },
+        ];
+        let model = WmoModel {
+            portal_vertices: [
+                door(0.0, -2.0),
+                door(0.0, 0.0),
+                door(1.0, -2.0),
+                door(1.0, 0.0),
+            ]
+            .concat(),
+            portal_infos,
+            // g0's lower doorway opens onto exterior g1, whose own doorway leads to interior g3;
+            // its upper doorway opens onto callback-pass g2, whose doorway leads to interior g4.
+            portal_refs: vec![
+                WmoPortalRef {
+                    portal: 0,
+                    group: 1,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 1,
+                    group: 2,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 2,
+                    group: 3,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 3,
+                    group: 4,
+                    side: -1,
+                },
+            ],
+            group_nav: vec![
+                nav(0x2000, [-10.0, -10.0, 0.0], [0.0, 10.0, 3.0], 0, 2),
+                nav(EXTERIOR, [0.0, -2.0, 0.0], [5.0, 0.0, 2.0], 2, 1),
+                nav(CALLBACK_PASS, [0.0, 0.0, 0.0], [5.0, 2.0, 2.0], 3, 1),
+                nav(0x2000, [1.0, -2.0, 0.0], [6.0, 0.0, 2.0], 0, 0),
+                nav(0x2000, [1.0, 0.0, 0.0], [6.0, 2.0, 2.0], 0, 0),
+            ],
+            group_collision_tris: vec![floor, Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            ..portal_model()
+        };
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 3.0),
+            bevy::math::Vec3::new(0.0, 1.0, -10.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let pvs = compute_pvs_traced(
+            &model,
+            [-3.0, 0.0, 1.0],
+            None,
+            &clip,
+            &Affine3A::IDENTITY,
+            &mut (),
+        );
+        assert_eq!(
+            pvs.views.iter().map(|(g, _)| *g).collect::<Vec<_>>(),
+            vec![0, 1, 3, 2],
+            "Pass 1 visits only the seed; Pass 2 enters the admitted exterior g1 and walks on to \
+             g3; Pass 3 admits callback-pass g2 full-screen"
+        );
+        assert!(
+            !pvs.visible[4],
+            "the interior behind a 0x10000 group is never reached through it"
+        );
+        let g2_views: Vec<Rect> = pvs
+            .views
+            .iter()
+            .filter(|(g, _)| *g == 2)
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(
+            g2_views,
+            vec![FULL_SCREEN],
+            "the callback-pass group is Pass 3's full frustum, not a doorway rect from Pass 1"
+        );
+    }
+
+    fn two_windows_model(shared_portal: bool) -> WmoModel {
+        let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
+            WmoGroupNav {
+                flags,
+                bbox_min: min,
+                bbox_max: max,
+                ref_start,
+                ref_count,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        };
+        let door = |x: f32, y: f32| {
+            vec![
+                [x, y, 0.0],
+                [x, y + 2.0, 0.0],
+                [x, y + 2.0, 2.0],
+                [x, y, 2.0],
+            ]
+        };
+        let floor = vec![
+            [[-10.0, -10.0, 0.0], [0.0, -10.0, 0.0], [0.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ];
+        if shared_portal {
+            // g0's doorway enters interior g1, whose doorway to exterior g2 reuses g0's second
+            // doorway portal index; that leaf doorway overlaps only half of the first doorway.
+            WmoModel {
+                portal_vertices: [door(0.0, -2.0), door(0.0, -1.0)].concat(),
+                portal_infos: vec![
+                    WmoPortalInfo {
+                        start_vertex: 0,
+                        count: 4,
+                        plane: [1.0, 0.0, 0.0, 0.0],
+                    },
+                    WmoPortalInfo {
+                        start_vertex: 4,
+                        count: 4,
+                        plane: [1.0, 0.0, 0.0, 0.0],
+                    },
+                ],
+                portal_refs: vec![
+                    WmoPortalRef {
+                        portal: 0,
+                        group: 1,
+                        side: -1,
+                    },
+                    WmoPortalRef {
+                        portal: 1,
+                        group: 3,
+                        side: -1,
+                    },
+                    WmoPortalRef {
+                        portal: 1,
+                        group: 2,
+                        side: -1,
+                    },
+                ],
+                group_nav: vec![
+                    nav(0x2000, [-10.0, -10.0, 0.0], [0.0, 10.0, 3.0], 0, 2),
+                    nav(0x2000, [0.0, -2.0, 0.0], [5.0, 1.0, 2.0], 2, 1),
+                    nav(EXTERIOR, [0.0, 0.0, 0.0], [5.0, 2.0, 2.0], 0, 0),
+                    nav(EXTERIOR, [0.0, -2.0, 0.0], [5.0, 1.0, 2.0], 0, 0),
+                ],
+                group_collision_tris: vec![floor, Vec::new(), Vec::new(), Vec::new()],
+                ..portal_model()
+            }
+        } else {
+            // g0's lower doorway enters interior g1 and g1's doorway opens exterior g2; g0's upper
+            // doorway opens exterior g3 directly.
+            WmoModel {
+                portal_vertices: [door(0.0, -2.0), door(0.0, 0.0), door(0.5, -2.0)].concat(),
+                portal_infos: vec![
+                    WmoPortalInfo {
+                        start_vertex: 0,
+                        count: 4,
+                        plane: [1.0, 0.0, 0.0, 0.0],
+                    },
+                    WmoPortalInfo {
+                        start_vertex: 4,
+                        count: 4,
+                        plane: [1.0, 0.0, 0.0, 0.0],
+                    },
+                    WmoPortalInfo {
+                        start_vertex: 8,
+                        count: 4,
+                        plane: [1.0, 0.0, 0.0, -0.5],
+                    },
+                ],
+                portal_refs: vec![
+                    WmoPortalRef {
+                        portal: 0,
+                        group: 1,
+                        side: -1,
+                    },
+                    WmoPortalRef {
+                        portal: 1,
+                        group: 3,
+                        side: -1,
+                    },
+                    WmoPortalRef {
+                        portal: 2,
+                        group: 2,
+                        side: -1,
+                    },
+                ],
+                group_nav: vec![
+                    nav(0x2000, [-10.0, -10.0, 0.0], [0.0, 10.0, 3.0], 0, 2),
+                    nav(0x2000, [0.0, -2.0, 0.0], [5.0, 0.0, 2.0], 2, 1),
+                    nav(EXTERIOR, [0.5, -2.0, 0.0], [6.0, 0.0, 2.0], 0, 0),
+                    nav(EXTERIOR, [0.0, 0.0, 0.0], [5.0, 2.0, 2.0], 0, 0),
+                ],
+                group_collision_tris: vec![floor, Vec::new(), Vec::new(), Vec::new()],
+                ..portal_model()
+            }
+        }
+    }
+
+    fn pvs_looking_through_door(model: &WmoModel) -> (GroupPvs, Mat4) {
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 3.0),
+            bevy::math::Vec3::new(0.0, 1.0, -10.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let pvs = compute_pvs_traced(
+            model,
+            [-3.0, 0.0, 1.0],
+            None,
+            &clip,
+            &Affine3A::IDENTITY,
+            &mut (),
+        );
+        (pvs, clip)
+    }
+
+    /// Each exterior doorway's window is recorded inside its ref's recursion (`0x7ac48d` after
+    /// `0x7ac3d8`), so a child room's window comes before its parent's later sibling's.
+    #[test]
+    fn windows_are_recorded_depth_first_in_ref_order() {
+        let model = two_windows_model(false);
+        let (pvs, clip) = pvs_looking_through_door(&model);
+        let rect_of = |portal: usize| {
+            intersect_rect(
+                FULL_SCREEN,
+                portal_screen_rect(
+                    &model,
+                    &model.portal_infos[portal],
+                    &clip,
+                    &Affine3A::IDENTITY,
+                )
+                .expect("portal in view keeps a rect"),
+            )
+            .expect("portal overlaps the screen")
+        };
+        let lower = rect_of(0);
+        let upper = rect_of(1);
+        let far = rect_of(2);
+        let from_child = intersect_rect(lower, far).expect("the far doorway is inside the lower");
+        assert_ne!(from_child, upper, "the two doorways project apart");
+        assert_eq!(
+            pvs.windows,
+            vec![from_child, upper],
+            "the child room's exterior window precedes the seed's second doorway window"
+        );
+    }
+
+    /// The first path to reuse a portal index wins its window, and in recursion order the child
+    /// room's narrower carried rect wins over the seed's full-screen one (`0x7ac3d8`, `0x7ac48d`).
+    #[test]
+    fn a_portals_window_takes_the_first_recursion_rect() {
+        let model = two_windows_model(true);
+        let (pvs, clip) = pvs_looking_through_door(&model);
+        let rect_of = |portal: usize| {
+            intersect_rect(
+                FULL_SCREEN,
+                portal_screen_rect(
+                    &model,
+                    &model.portal_infos[portal],
+                    &clip,
+                    &Affine3A::IDENTITY,
+                )
+                .expect("portal in view keeps a rect"),
+            )
+            .expect("portal overlaps the screen")
+        };
+        let first = rect_of(0);
+        let second = rect_of(1);
+        let child = intersect_rect(first, second).expect("the doorways overlap");
+        assert_ne!(
+            child, second,
+            "the child's carried rect clips the reused portal"
+        );
+        assert_eq!(
+            pvs.windows,
+            vec![child],
+            "one window, recorded from the child's recursion before the seed's second ref"
+        );
+    }
+
     /// Pass 2 is a per-window test: of two portal-disconnected shells, the one through the doorway
     /// draws and the one 30 yd aside does not.
     #[test]
