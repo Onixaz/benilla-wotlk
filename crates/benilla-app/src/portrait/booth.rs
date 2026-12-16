@@ -1026,10 +1026,10 @@ pub(super) fn face_booth_billboards(
 
 /// Spends each [`BoothMatAlpha`] part's alpha, as the world's visibility pass does: the sampled
 /// material alpha, the instance alpha and the model frame's pane alpha (`0x95fb40` -> model
-/// `+0x178`, multiplied into every draw alpha at `0x82f1ad`, `0x82f26e`, `0x82f288`). `A <= 0`
-/// hides it, since the reference culls before reading the blend mode; while `A < 0.99999`
-/// (`0x821a20`) the part draws through its blend twin (and its z-fill twin, `0x82f288`), and at 1
-/// its steady material.
+/// `+0x178`, folded into the model's `+0x19c` at `0x82f1ad`/`0x82f288` and `+0x198` at
+/// `0x82f26e`). `A <= 0` hides it, since the reference culls before reading the blend mode; while
+/// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
+/// 1 its steady material.
 /// The alpha field is written alone, keeping the rig slot. A flag change updates the part's view
 /// membership in the same call, after the booth pass's seen set was built. Writes on change only.
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
@@ -1956,7 +1956,8 @@ mod tests {
     }
 
     /// An opaque bake's part draws its blend twin once its model frame's pane alpha drops below 1,
-    /// and returns to the steady material at 1 (`0x95fb40` -> model `+0x178` -> `0x82f288`).
+    /// and returns to the steady material at 1 (`0x95fb40` -> model `+0x178`, folded into `+0x19c`
+    /// at `0x82f288`).
     #[test]
     fn an_opaque_bake_part_carries_the_blend_material_at_pane_alpha_half() {
         use crate::ui_pass::ModelSlot;
@@ -2176,7 +2177,7 @@ mod instance_tests {
     }
 
     /// An opaque bake draws steady; the record still rides so a model frame alpha below 1 can
-    /// swap to the blend twin (`0x95fb8a` -> model `+0x178` -> `0x82f288`).
+    /// swap to the blend twin (`0x95fb8a` -> model `+0x178`, folded into `+0x19c` at `0x82f288`).
     #[test]
     fn an_opaque_bake_draws_steady_and_carries_the_fade_record() {
         let (steady, blend, zfill) = handles();

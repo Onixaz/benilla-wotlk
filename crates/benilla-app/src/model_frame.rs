@@ -32,8 +32,9 @@ pub(crate) struct ModelFrameRects(pub(crate) std::collections::HashMap<ModelSlot
 
 /// Each model frame's effective alpha this frame, in `0..=1`: the frame's own alpha times its
 /// inherited alpha (`0x95fb40`, `0x95fb57`..`0x95fb7b`), scaled (`0x95fb84`) into the model's
-/// `+0x178` (`0x95fb8a`), which its animate multiplies into every draw alpha (`0x82f1ad`,
-/// `0x82f26e`, `0x82f288`). Kept while the converted quads are, beside [`ModelFrameRects`].
+/// `+0x178` (`0x95fb8a`), which its animate folds into the model's `+0x19c` (`0x82f1ad`,
+/// `0x82f288`) and `+0x198` (`0x82f26e`). Kept while the converted quads are, beside
+/// [`ModelFrameRects`].
 #[derive(Resource, Default)]
 pub(crate) struct ModelFrameAlphas(pub(crate) std::collections::HashMap<ModelSlot, f32>);
 

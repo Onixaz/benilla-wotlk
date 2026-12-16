@@ -936,7 +936,7 @@ fn keep_tiles(
 
 /// One tile batch's frame alpha: `A <= 0` hides the batch; otherwise the tag takes `alpha` and the
 /// material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
-/// (`0x95fb40` -> model `+0x178`, folded into every draw alpha at `0x82f288`).
+/// (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at `0x82f1ad`/`0x82f288`).
 fn place_tile_part(
     tag: &mut MeshTag,
     visibility: &mut Visibility,
@@ -1542,8 +1542,9 @@ fn build_tile(
             sub.texture.clone()
         };
         let world = render.mats.steady(sub, texture.clone(), (i + 1) as u16)?;
-        // The twins a fade rides (`0x95fb40` -> model `+0x178`): the blend material under alpha 1
-        // and the z-fill twin while translucent (`0x82f288`).
+        // The twins a fade rides (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at
+        // `0x82f288`): the blend material under alpha 1 and the z-fill twin while translucent
+        // (`alpha < 0.99999`, `0x821a20`).
         let (world_blend, world_zfill) = render.mats.steady_twins(sub, texture, (i + 1) as u16)?;
         // The twin: this rig's light buffer, and when the pane armed fog the batch's authored fog
         // policy, so an `UNFOGGED` material stays unfogged; no fog forces it off.
@@ -1757,7 +1758,8 @@ mod tests {
     use benilla_ui::script::UiScript;
 
     /// A tile batch of an opaque material draws its blend twin while the pane alpha is below 1,
-    /// and its steady material at 1 (`0x95fb40` -> model `+0x178` -> `0x82f288`).
+    /// and its steady material at 1 (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at
+    /// `0x82f288`).
     #[test]
     fn a_tile_part_at_pane_alpha_half_carries_the_blend_material() {
         let assets = Assets::<WowModelMaterial>::default();
