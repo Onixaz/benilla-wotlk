@@ -98,8 +98,8 @@ fn clear_focus(world: &mut World, guid: u64) {
 /// The target break (`0x524350`) at its caller's step: on our target the auto-repeat cancel with
 /// its send (`0x524358`-`0x52436e`), the target's clear (`0x52437a`) with its tail's
 /// `PLAYER_TARGET_CHANGED`, the last-target memories, the mouseover track's drop
-/// (`0x5243d8`-`0x5243f4`), then the focus's clear (`0x524413`) with `PLAYER_FOCUS_CHANGED`. The
-/// direction-target memory's zero (`0x52442b`) waits on its verbs (#1656).
+/// (`0x5243d8`-`0x5243f4`), the focus's clear (`0x524413`) with `PLAYER_FOCUS_CHANGED`, and the
+/// direction-target memory's zero when it names `guid` (`0x52441b`-`0x52442b`).
 pub(crate) fn break_target(world: &mut World, guid: u64) {
     let targeted = world
         .get_resource::<crate::target::Selection>()
@@ -111,6 +111,11 @@ pub(crate) fn break_target(world: &mut World, guid: u64) {
     forget_last(world, guid);
     crate::ui_tooltip::drop_track(world, guid);
     clear_focus(world, guid);
+    if let Some(mut dir) = world.get_resource_mut::<crate::target::DirectionalTarget>() {
+        if dir.0 == Some(guid) {
+            dir.0 = None;
+        }
+    }
 }
 
 /// The UI's targeted clear (`0x5241b0`, argument 1) at the step, with its tail.
@@ -253,8 +258,8 @@ pub(crate) fn pet_watch(
 }
 
 /// The world leave's focus leg (`0x528e32`-`0x528e5a`): a focus other than us, our pet, the group
-/// and its pets cleared, after the target's (`0x528e17`); then the last-friend, last-enemy and
-/// last-target memories zeroed whatever they name (`0x528e62`-`0x528e80`).
+/// and its pets cleared, after the target's (`0x528e17`); then the last-friend, last-enemy,
+/// last-target and directional-target memories zeroed whatever they name (`0x528e62`-`0x528e8c`).
 pub(crate) fn leave_world(world: &mut World) {
     let focus = world
         .get_non_send_resource::<UiScript>()
@@ -278,6 +283,9 @@ pub(crate) fn leave_world(world: &mut World) {
     }
     if let Some(mut s) = world.get_resource_mut::<crate::target::Selection>() {
         s.last = None;
+    }
+    if let Some(mut dir) = world.get_resource_mut::<crate::target::DirectionalTarget>() {
+        dir.0 = None;
     }
 }
 

@@ -83,7 +83,8 @@ pub(crate) use relations::{
 // The attack validator's target half, run in the call that asks, for the player's Attack and the
 // pet bar's; the melee probe's press with nothing selected.
 pub(crate) use scan::{
-    select_round_attacker, AttackNearestRequest, AttackPick, LastEnemy, LastFriend,
+    select_round_attacker, AttackNearestRequest, AttackPick, DirectionalTarget, LastEnemy,
+    LastFriend,
 };
 // The setter's rest after its tail, held by the steps that run the tail in the call.
 pub(crate) use scan::{
@@ -91,8 +92,8 @@ pub(crate) use scan::{
 };
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
-    arm_follow, emote_name_match, AssistRequest, FollowArm, Match as NameMatch, PlayerLookup,
-    TargetByNameRequest, FOLLOW_TOO_FAR,
+    arm_follow, emote_name_match, resolve_interact_unit, AssistRequest, FollowArm, InteractResolve,
+    Match as NameMatch, PlayerLookup, TargetByNameRequest, FOLLOW_TOO_FAR,
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
@@ -105,7 +106,7 @@ pub(crate) use ring::{
 };
 
 pub use click::Interact;
-pub(crate) use click::{deselect_guid_now, DeselectGuid};
+pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
 
 /// Our target, set the instant we click, as the 1.12 client does without waiting for the server,
 /// and cleared on deselect or when it streams out. `CMSG_SET_SELECTION` carries the guid, which the
@@ -445,6 +446,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<scan::TabHistory>()
             .init_resource::<scan::LastEnemy>()
             .init_resource::<scan::LastFriend>()
+            .init_resource::<scan::DirectionalTarget>()
             .add_message::<WorldDropClick>()
             .add_message::<AttackNearestRequest>()
             .add_message::<TargetByNameRequest>()

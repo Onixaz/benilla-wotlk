@@ -93,6 +93,10 @@ pub enum HostAsk {
     /// The world frame lost the mouse focus (`0x4f5c10`): where it tracks an object (`0x4f5c38`)
     /// the host runs the track with nothing (`0x4f5c4d`) and clears the cell (`0x4f5c55`).
     WorldFrameExit,
+    /// `InteractUnit(unitToken[, exactMatch])` (`0x527f00`): resolves `"mouseover"` (`[0xbd07a0]`)
+    /// or the closest object match (`0x520190`, typemask 0x1, mode 0) and runs the world
+    /// right-click (`0x5277b0`), answering `Done` on success else `Declined`.
+    InteractUnit { unit: String, exact: bool },
 }
 
 /// Where the walk's cursor fell for the Minimap's track update.
@@ -195,9 +199,17 @@ pub enum ScriptCall {
     Select(SelectionRequest),
     /// `TargetByName(name, exactMatch)`, the stock `/target`.
     TargetByName { name: String, exact: bool },
-    /// `TargetNearestEnemy`, `TargetNearestFriend`, `TargetNearestPartyMember` and
-    /// `TargetNearestRaidMember`: one TAB cycle, `(reverse, mode)`.
+    /// `TargetNearest`, `TargetNearestEnemy`, `TargetNearestEnemyPlayer`, `TargetNearestFriend`,
+    /// `TargetNearestFriendPlayer`, `TargetNearestPartyMember` and `TargetNearestRaidMember`: one
+    /// TAB cycle, `(reverse, mode)`.
     TargetNearest { mode: NearestMode, reverse: bool },
+    /// `TargetDirectionEnemy(facing [, cone])` (`0x525c30`) and `TargetDirectionFriend(facing [,
+    /// cone])` (`0x525cd0`): directional cone search (`0x5252d0`), mode 1 (`enemy = true`) or 3.
+    TargetDirection { facing: f32, cone: f32, enemy: bool },
+    /// `TargetDirectionFinished()` (`0x515560`): zeroes the directional-target latch (`[0xbd07d8]`).
+    TargetDirectionFinished,
+    /// `TargetTotem(slot)` (`0x5262e0`): targets the 0-based totem slot's guid (`[0xbd0b00]`).
+    TargetTotem(usize),
     /// `TargetLastTarget()`: re-select the last-target pair, or deselect when it is empty.
     TargetLastTarget,
     /// `ClearTarget()`, a no-op when nothing is selected by then.
@@ -248,6 +260,17 @@ pub enum ScriptCall {
     CastPetSpell { spell_id: u32, on_self: bool },
     /// `CastShapeshiftForm(index)`, as the form's spell.
     CastShapeshiftForm(u32),
+    /// `Stuck()` (`0x510410`): casts the spell book's stuck spell (`[0xbe7d8c]`) through `0x80da40`
+    /// with no target guid.
+    Stuck,
+    /// `SummonFriend(unit)` (`0x523260`): sends selection to `guid` when `restore` is set
+    /// (`0x5232cd`), casts `spell` (`[0xbe7d88]`) at `guid` through `0x80da40` (`0x5232e1`), then
+    /// restores selection (`0x5232fb`).
+    SummonFriend {
+        guid: u64,
+        spell: u32,
+        restore: Option<u64>,
+    },
     /// `UseAction(slot [, unit [, button]])` (`0x5ac000` → `0x5abbc0`); a macro slot runs its
     /// lines inside it.
     UseAction(ActionUse),
@@ -513,21 +536,23 @@ pub(crate) fn cast_at_arg(lua: &mlua::Lua, v: Option<&mlua::Value>) -> Option<Ca
     (!unknown).then_some(CastAt::Unit(token))
 }
 
-/// The mode the four `TargetNearest*` shims hand the TAB cycler, the only byte that differs between
+/// The mode the `TargetNearest*` shims hand the TAB cycler, the only byte that differs between
 /// them; it reaches only the per-candidate filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NearestMode {
-    /// Mode 1, `TargetNearestEnemy`.
+    /// Mode 0, `TargetNearest`: any unit (`0x525a90`).
+    Any,
+    /// Mode 1, `TargetNearestEnemy` (`0x525ae8`).
     Enemy,
-    /// Mode 2, `TargetNearestFriend`.
+    /// Mode 3, `TargetNearestFriend` (`0x525b68`).
     Friend,
-    /// Mode 2 of 12340's table, `TargetNearestEnemyPlayer`: [`Self::Enemy`] for players alone.
+    /// Mode 2, `TargetNearestEnemyPlayer` (`0x525b28`): [`Self::Enemy`] for players alone.
     EnemyPlayer,
-    /// Mode 4 of 12340's table, `TargetNearestFriendPlayer`: [`Self::Friend`] for players alone.
+    /// Mode 4, `TargetNearestFriendPlayer` (`0x525ba8`): [`Self::Friend`] for players alone.
     FriendPlayer,
-    /// Mode 3, `TargetNearestPartyMember`: a party member other than us.
+    /// Mode 5, `TargetNearestPartyMember`: a party member other than us.
     PartyMember,
-    /// Mode 4, `TargetNearestRaidMember`: a party or raid member other than us.
+    /// Mode 6, `TargetNearestRaidMember`: a party or raid member other than us.
     RaidMember,
 }
 

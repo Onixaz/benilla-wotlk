@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::spellbook::{book_slot, resolve_spell_by_name, BOOKTYPE_PET, BOOKTYPE_SPELL};
+use super::spellbook::{book_slot, is_pet_book, spell_slot_args};
 
 /// One spell as `GetSpellInfo` returns it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,62 +144,24 @@ impl super::UiScript {
     }
 }
 
-/// The Lua spell-argument resolver's spell (`0x540670`), `Ok(None)` for a name the book lacks: a
-/// number and a string are a book slot below 1024, else the binding raises; a string is a book
-/// name, with the second argument its subtext unless it names a unit. The error names the binding,
-/// `verb`.
+/// The Lua spell-argument resolver's spell (`0x540670`), `Ok(None)` for a name the book lacks or
+/// an empty slot inside `[1, 1024]`: a number and a string are a book slot below 1024, else the
+/// binding raises; a string is a book name, with the second argument its subtext unless it names a
+/// unit. The error names the binding, `verb`.
 pub(super) fn spell_of(
     lua: &Lua,
     args: &MultiValue,
     verb: &str,
 ) -> mlua::Result<Option<(u32, bool)>> {
-    let invalid = || mlua::Error::runtime(format!("{verb}(): Invalid spell slot"));
     let first = args.front().cloned().unwrap_or(Value::Nil);
     let second = args.get(1).cloned().unwrap_or(Value::Nil);
-    let is_string =
-        |v: &Value| matches!(v, Value::String(_) | Value::Integer(_) | Value::Number(_));
-    let number = lua.coerce_number(first.clone())?;
+    let Some((slot, book)) = spell_slot_args(lua, first, second, verb, true)? else {
+        return Ok(None);
+    };
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
-    if let (Some(n), true) = (number, is_string(&second)) {
-        let slot = super::binding_abi::ftol(n - 1.0) as u32;
-        if slot > 1023 {
-            return Err(invalid());
-        }
-        let book = lua
-            .coerce_string(second)?
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        let pet = book.eq_ignore_ascii_case(BOOKTYPE_PET);
-        let book = if pet { BOOKTYPE_PET } else { BOOKTYPE_SPELL };
-        return Ok(book_slot(&model, slot + 1, book).map(|s| (s.spell_id, pet)));
-    }
-    if !is_string(&first) {
-        return Err(invalid());
-    }
-    let name = lua
-        .coerce_string(first)?
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let subtext = match &second {
-        Value::String(_) | Value::Integer(_) | Value::Number(_) => {
-            let s = lua
-                .coerce_string(second)?
-                .map(|s| s.to_string_lossy())
-                .unwrap_or_default();
-            model.token_unknown(&s).then_some(s)
-        }
-        _ => None,
-    };
-    let query = match subtext {
-        Some(sub) => format!("{name}({sub})"),
-        None => name,
-    };
-    Ok(
-        resolve_spell_by_name(&super::spellbook::live_book().book, &query)
-            .map(|s| (s.spell_id, false)),
-    )
+    Ok(book_slot(&model, slot, book).map(|s| (s.spell_id, is_pet_book(book))))
 }
 
 /// [`spell_of`] as the bindings index with it: the book's array is read past its spells too, so a
@@ -210,8 +172,18 @@ pub(super) fn spell_or_zero(
     args: &MultiValue,
     verb: &str,
 ) -> mlua::Result<Option<(u32, bool)>> {
-    let slot = lua.coerce_number(args.front().cloned().unwrap_or(Value::Nil))?;
-    Ok(spell_of(lua, args, verb)?.or(slot.map(|_| (0, false))))
+    let first = args.front().cloned().unwrap_or(Value::Nil);
+    let second = args.get(1).cloned().unwrap_or(Value::Nil);
+    let Some((slot, book)) = spell_slot_args(lua, first, second, verb, true)? else {
+        return Ok(None);
+    };
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
+    Ok(Some((
+        book_slot(&model, slot, book).map_or(0, |s| s.spell_id),
+        is_pet_book(book),
+    )))
 }
 
 /// The argument the slot parser (`0x540670`) leaves the unit at, 1-based: 3 after a book slot or a

@@ -14,9 +14,9 @@ use benilla_assets::coords::bevy_to_wow;
 
 use crate::net::{ClientCommand, NetCommands};
 
-/// Spell 7355 "Stuck", what `Stuck()` casts: the only spell with `SPELL_EFFECT_STUCK` (84), which
-/// moves the player to their last safe position.
-const SPELL_STUCK: u32 = 7355;
+/// `SPELL_EFFECT_STUCK` (84, `0x54`): the `Effect[0]` that registers the spell book's stuck spell
+/// (`[0xbe7d8c]` at `0x5420b7`), cast by `Stuck()` (`0x510410`).
+pub(crate) const SPELL_EFFECT_STUCK: u32 = 84;
 
 /// The longest ticket text, in UTF-8 characters (the ticket text check, `0x5ac170`).
 const TICKET_TEXT_MAX: usize = 500;
@@ -161,17 +161,6 @@ impl GmTicketLive<'_> {
         });
         None
     }
-}
-
-/// `Stuck()`'s cast (`0x510410` -> `0x80da40`): the stuck spell's `CMSG_CAST_SPELL` with no
-/// target, sent in the call; the cast entry's own path is #1611.
-pub(crate) fn cast_stuck(net: &NetCommands, pending: Option<&mut crate::spell::PendingCast>) {
-    let count = pending.map_or(0, |p| p.take_count());
-    let _ = net.0.send(ClientCommand::CastSpell {
-        count,
-        spell_id: SPELL_STUCK,
-        target: None,
-    });
 }
 
 /// `UPDATE_TICKET`'s arguments, `"%d%s%f%f%f%d%d"` (`0x5ad3e6`): category, text, the three day
