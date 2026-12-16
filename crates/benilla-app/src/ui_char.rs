@@ -514,9 +514,11 @@ pub(crate) fn unit_combat_stats(
         attack_power: f.unit_attack_power().unwrap_or(0),
         attack_power_pos: i32::from(ap_pos),
         attack_power_neg: i32::from(ap_neg),
+        attack_power_multiplier: f.unit_attack_power_multiplier().unwrap_or(0.0),
         ranged_attack_power: f.unit_ranged_attack_power().unwrap_or(0),
         ranged_attack_power_pos: i32::from(rap_pos),
         ranged_attack_power_neg: i32::from(rap_neg),
+        ranged_attack_power_multiplier: f.unit_ranged_attack_power_multiplier().unwrap_or(0.0),
         ranged_attack_time_ms: base_swing(f.unit_ranged_attack_time()),
         ranged_min_damage: f.unit_min_ranged_damage().unwrap_or(0.0),
         ranged_max_damage: f.unit_max_ranged_damage().unwrap_or(0.0),
@@ -960,6 +962,11 @@ impl CharLive<'_, '_> {
             self.tables.as_deref(),
             classes,
         )
+    }
+
+    /// Any held unit's descriptor-only combat stats at the call (`0x610300`, `0x610ec0`).
+    pub(crate) fn unit_combat_stats(&self, store: &ObjectStore) -> UnitCombatStats {
+        unit_combat_stats(store, self.tables.as_deref())
     }
 
     /// The pet page's figures off the pet's `store` at the call: its descriptor-only core, with the

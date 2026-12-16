@@ -155,23 +155,31 @@ impl ObjectFields {
             || self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0
             || self.unit_stand_state() == STAND_STATE_DEAD
     }
-    /// Health as `UnitHealth` reads it: 0 under `UNIT_DYNFLAG_DEAD`, else the predicted copy
-    /// `SMSG_HEALTH_UPDATE` set (`0x71c2cb`), else raw. `UnitHealthMax` has no such gate, so a
-    /// feigning unit's bar shows empty.
-    pub fn unit_shown_health(&self) -> Option<u32> {
-        if self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0 {
+    /// Health as `UnitHealth` (`0x60eb60`) reads it: 0 under `UNIT_DYNFLAG_DEAD` for a unit
+    /// outside our party/raid and its pets (`!in_group`, `0x512a30`), else the predicted copy
+    /// `SMSG_HEALTH_UPDATE` set (`0x71c2cb`), else raw. `UnitHealthMax` has no such gate.
+    pub fn unit_shown_health_for(&self, in_group: bool) -> Option<u32> {
+        if !in_group && self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0 {
             return Some(0);
         }
         self.unit_predicted_health()
     }
-    /// Power as `UnitMana` reads it: 0 under `UNIT_DYNFLAG_DEAD`, else divided by
-    /// [`power_display_scale`]. Its `POWER_HEALTH` leg compares a zero-extended byte with -2, so it
-    /// never matches and is left out.
-    pub fn unit_shown_power(&self, ty: u8) -> Option<u32> {
-        if self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0 {
+    /// Health as `UnitHealth` reads it for a unit outside our group (`0x60eb60`).
+    pub fn unit_shown_health(&self) -> Option<u32> {
+        self.unit_shown_health_for(false)
+    }
+    /// Power as `UnitPower` (`0x60ed40`) reads it: 0 under `UNIT_DYNFLAG_DEAD` for a unit outside
+    /// our party/raid and its pets (`!in_group`, `0x512a30`), else divided by
+    /// [`power_display_scale`].
+    pub fn unit_shown_power_for(&self, ty: u8, in_group: bool) -> Option<u32> {
+        if !in_group && self.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0 {
             return (ty < 7).then_some(0);
         }
         Some(self.unit_power(ty)? / power_display_scale(u32::from(ty)))
+    }
+    /// Power as `UnitPower` reads it for a unit outside our group (`0x60ed40`).
+    pub fn unit_shown_power(&self, ty: u8) -> Option<u32> {
+        self.unit_shown_power_for(ty, false)
     }
     /// Maximum power as `UnitManaMax` reads it: divided, with no dead gate.
     pub fn unit_shown_max_power(&self, ty: u8) -> Option<u32> {

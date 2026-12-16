@@ -248,7 +248,7 @@ fn xp_loss_two_step_confirm_then_range_hide() {
     benilla_formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_death(DeathUiState {
-        sickness_minutes: Some(8),
+        sickness_duration_ms: Some(8 * 60_000),
         spirit_healer_in_range: true,
         ..Default::default()
     });
@@ -282,7 +282,7 @@ fn xp_loss_two_step_confirm_then_range_hide() {
     assert!(!s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
 
     s.set_death(DeathUiState {
-        sickness_minutes: None,
+        sickness_duration_ms: None,
         spirit_healer_in_range: true,
         ..Default::default()
     });
@@ -292,7 +292,7 @@ fn xp_loss_two_step_confirm_then_range_hide() {
         "XP_LOSS_NO_SICKNESS"
     );
     s.set_death(DeathUiState {
-        sickness_minutes: None,
+        sickness_duration_ms: None,
         spirit_healer_in_range: false,
         ..Default::default()
     });
@@ -312,7 +312,7 @@ fn xp_loss_cancel_then_reconfirm_reshows_with_the_alert_dress() {
     benilla_formats::wow_data_or_skip!();
     let mut s = setup();
     s.set_death(DeathUiState {
-        sickness_minutes: Some(8),
+        sickness_duration_ms: Some(8 * 60_000),
         spirit_healer_in_range: true,
         ..Default::default()
     });

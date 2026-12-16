@@ -223,10 +223,6 @@ pub struct UnitState {
     pub is_pvp_ffa: bool,
     /// `UnitIsPVPSanctuary`: `UNIT_FIELD_BYTES_2` byte 1 bit `0x8` (`0x60cf20`).
     pub pvp_sanctuary: bool,
-    /// `UnitPVPRank`: the current rank on the internal `0..=18` scale (0 none), from the public
-    /// `PLAYER_BYTES_3` byte 3. The private lifetime highest rides
-    /// [`HonorState`](super::HonorState); [`super::pvp`] converts to the `-4..=14` visual scale.
-    pub pvp_rank: u8,
     /// The city-protector title, `PLAYER_BYTES_3` byte 2 (0 none): `UnitPVPName` appends the
     /// `PVP_MEDAL<n>` line under a chosen title for a non-zero one (`0x72a3f5`).
     pub pvp_medal: u8,

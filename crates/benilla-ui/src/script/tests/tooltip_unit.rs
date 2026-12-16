@@ -249,7 +249,6 @@ fn tooltip_titles(s: &mut UiScript) {
         race: Some("Human".into()),
         class: Some("Warrior".into()),
         sex,
-        pvp_rank: 7,
         chosen_title,
         ..Default::default()
     };
