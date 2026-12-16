@@ -453,7 +453,11 @@ pub(super) fn track_unit_interiors(
                 }
             }
         };
-        let order = cursor.next(body.head_links);
+        // 0x7a1bc0 relinks through 0x7c2f80 only after the move test at 0x7804e9; a first claim links at 0x7c1ff0.
+        let order = match claim.as_ref() {
+            Some(c) if !moved => c.order,
+            _ => cursor.next(body.head_links),
+        };
         let next = UnitWmoRoom {
             room,
             also,
