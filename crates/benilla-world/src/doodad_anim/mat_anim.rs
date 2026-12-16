@@ -523,6 +523,9 @@ fn attach_affine(
     let Some(entry) = reg.0.get_mut(&id) else {
         return;
     };
+    if entry.affine.is_some() {
+        return;
+    }
     match table.alloc() {
         Some(slot) => {
             crate::model_render::lazy::with_material_mut(materials, id, |mat| {
@@ -1381,6 +1384,46 @@ mod delta_tests {
         assert_eq!(entry.delta(0.0, 0.0, Some((0, 3.0))), [0.0; 4]);
         // An unresolvable host degrades to the same identity, never a shared-clock sample.
         assert_eq!(entry.delta(99.0, 99.0, None), [0.0; 4]);
+    }
+
+    /// Registering the same id twice with a UV rotation allocates its affine row once.
+    #[test]
+    fn a_second_registration_does_not_take_a_second_affine_row() {
+        use benilla_assets::materials::WowModelMaterial;
+        let mut reg = UvAnimMaterials::default();
+        let mut table = crate::mat_anim_table::MatAnimTable::default();
+        let mut materials = bevy::asset::Assets::<WowModelMaterial>::default();
+        let id = materials.reserve_handle().id();
+        // The entry `register_uv` leaves behind; the store has no GPU buffer in a unit test.
+        reg.0.insert(
+            id,
+            UvAnimEntry {
+                anim: UvLoop::Shared(None),
+                slot: table.alloc().expect("a fresh table has room"),
+                seed: [0.0, 0.0],
+                affine: None,
+                stage1: None,
+            },
+        );
+        let rot = Some(quarter_turn());
+        attach_affine(&mut reg, &mut table, &mut materials, id, rot.clone(), None);
+        let free_after_first = table.free_remaining();
+        let slot = reg.0[&id]
+            .affine
+            .as_ref()
+            .expect("the first call takes the affine row")
+            .slot;
+        attach_affine(&mut reg, &mut table, &mut materials, id, rot, None);
+        assert_eq!(
+            table.free_remaining(),
+            free_after_first,
+            "the second registration allocates nothing"
+        );
+        assert_eq!(
+            reg.0[&id].affine.as_ref().map(|a| a.slot),
+            Some(slot),
+            "and keeps the first row"
+        );
     }
 
     #[test]

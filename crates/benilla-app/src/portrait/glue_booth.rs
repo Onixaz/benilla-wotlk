@@ -997,8 +997,12 @@ pub(super) fn sync_glue_scene(
             // `host: None` is exact. The blend twin is on the same lane, registered with it.
             let loops = benilla_world::doodad_anim::UvLoops::of(s);
             let mut mat_anim = false;
+            // A batch that already blends or multiplies is its own twin: register its id once.
+            let (steady_id, blend_id) = (material.id(), blend.id());
+            let ids = [steady_id, blend_id];
+            let id_count = if steady_id == blend_id { 1 } else { 2 };
             if loops.animates() {
-                for id in [material.id(), blend.id()] {
+                for &id in &ids[..id_count] {
                     benilla_world::doodad_anim::register_entity_uv(
                         &mut uv_reg,
                         &mut anim_table,
@@ -1011,7 +1015,7 @@ pub(super) fn sync_glue_scene(
                 mat_anim = true;
             }
             if let Some(rgb) = s.rgb_anim.as_ref().filter(|a| a.period > 0.0) {
-                for id in [material.id(), blend.id()] {
+                for &id in &ids[..id_count] {
                     benilla_world::doodad_anim::register_tint(
                         &mut tint_reg,
                         &mut anim_table,

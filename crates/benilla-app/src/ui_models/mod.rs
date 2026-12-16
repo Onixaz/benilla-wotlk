@@ -935,8 +935,8 @@ fn keep_tiles(
 }
 
 /// One tile batch's frame alpha: `A <= 0` hides the batch; otherwise the tag takes `alpha` and the
-/// material follows its fade twin while `alpha < 1`, its steady material at 1 (`0x95fb40` ->
-/// model `+0x178`, folded into every draw alpha at `0x82f288`).
+/// material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
+/// (`0x95fb40` -> model `+0x178`, folded into every draw alpha at `0x82f288`).
 fn place_tile_part(
     tag: &mut MeshTag,
     visibility: &mut Visibility,
@@ -958,7 +958,10 @@ fn place_tile_part(
         tag.0 = bits;
     }
     if let (Some(fm), Some(material)) = (fm, material) {
-        fm.apply(material, alpha < 1.0);
+        fm.apply(
+            material,
+            benilla_world::model_render::is_partial_alpha(alpha),
+        );
     }
 }
 
@@ -1589,16 +1592,24 @@ fn build_tile(
         if let Some(rows) = steady_rows {
             push_uv_part(&mut uv_parts, &steady_mat, rows, sub);
         }
-        let (blend_mat, blend_rows) = tile_material(
-            render.mats.materials(),
-            &mut render.table,
-            &blend_twin,
-            clip_slot,
-            sub,
-            animated,
-        )?;
-        if let Some(rows) = blend_rows {
-            push_uv_part(&mut uv_parts, &blend_mat, rows, sub);
+        // A batch that already blends or multiplies is its own twin: one clone, one set of rows.
+        let own_twin = blend_twin.id() == twin.id();
+        let (blend_mat, blend_rows) = if own_twin {
+            (steady_mat.clone(), steady_rows)
+        } else {
+            tile_material(
+                render.mats.materials(),
+                &mut render.table,
+                &blend_twin,
+                clip_slot,
+                sub,
+                animated,
+            )?
+        };
+        if !own_twin {
+            if let Some(rows) = blend_rows {
+                push_uv_part(&mut uv_parts, &blend_mat, rows, sub);
+            }
         }
         let zfill_mat = match &zfill_twin {
             Some(z) => Some(
@@ -1763,6 +1774,11 @@ mod tests {
         let mut mat = MeshMaterial3d(cutout.clone());
         place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5);
         assert_eq!(mat.0, blend, "a pane alpha below 1 draws the blend twin");
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.999_995);
+        assert_eq!(
+            mat.0, cutout,
+            "a hair under 1 stays opaque, the 0x821a20 alpha < 0.99999 threshold"
+        );
         place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0);
         assert_eq!(mat.0, cutout, "alpha 1 settles back to the steady material");
         place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0);

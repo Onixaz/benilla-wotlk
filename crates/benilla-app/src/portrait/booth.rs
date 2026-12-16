@@ -280,10 +280,11 @@ pub(super) fn spawn_booth_effects(
         let Some(joint) = rig.anchor(commands, fx.bone) else {
             continue; // bad bone index: bake the body without this model's effects
         };
-        // The host stands for the attached model: the reference composes its alpha every frame as
-        // `child+0x19c = parent+0x19c × child+0x180` and folds it into every particle through
-        // `emitter+0x1a8`; `ModelAlphas` walks that chain. `ModelFade`, not `ModelAlpha`: a bake
-        // has no ramps, so the declared value is read as is.
+        // The host stands for the attached model: the reference composes an attached model's alpha
+        // into the model's `+0x19c`/`+0x198` each frame (`0x82f288`, `0x82f26e`), and the emitter
+        // takes the model's `+0x198` clamped into `emitter+0x130` (`0x830c05`, `0x830c29`);
+        // `ModelAlphas` walks that chain. `ModelFade`, not `ModelAlpha`: a bake has no ramps, so
+        // the declared value is read as is.
         let mut host = commands.spawn((
             Transform::from_translation(fx.offset),
             Visibility::default(),
@@ -1026,8 +1027,9 @@ pub(super) fn face_booth_billboards(
 /// Spends each [`BoothMatAlpha`] part's alpha, as the world's visibility pass does: the sampled
 /// material alpha, the instance alpha and the model frame's pane alpha (`0x95fb40` -> model
 /// `+0x178`, multiplied into every draw alpha at `0x82f1ad`, `0x82f26e`, `0x82f288`). `A <= 0`
-/// hides it, since the reference culls before reading the blend mode; while `A < 1` the part
-/// draws through its blend twin (and its z-fill twin, `0x82f288`), and at 1 its steady material.
+/// hides it, since the reference culls before reading the blend mode; while `A < 0.99999`
+/// (`0x821a20`) the part draws through its blend twin (and its z-fill twin, `0x82f288`), and at 1
+/// its steady material.
 /// The alpha field is written alone, keeping the rig slot. A flag change updates the part's view
 /// membership in the same call, after the booth pass's seen set was built. Writes on change only.
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
@@ -1108,7 +1110,10 @@ pub(super) fn push_booth_mat_alpha(
             tag.0 = bits;
         }
         if let (Some(fm), Some(mut mat)) = (fm, mat) {
-            fm.apply(&mut mat, alpha < 1.0);
+            fm.apply(
+                &mut mat,
+                benilla_world::model_render::is_partial_alpha(alpha),
+            );
         }
     }
 }
@@ -2059,6 +2064,17 @@ mod tests {
         app.world_mut()
             .resource_mut::<crate::model_frame::ModelFrameAlphas>()
             .0
+            .insert(slot, 0.999_995);
+        app.update();
+        assert_eq!(
+            material(&app),
+            cutout,
+            "a hair under 1 stays opaque, the 0x821a20 alpha < 0.99999 threshold"
+        );
+
+        app.world_mut()
+            .resource_mut::<crate::model_frame::ModelFrameAlphas>()
+            .0
             .insert(slot, 1.0);
         app.update();
         assert_eq!(
@@ -2202,8 +2218,9 @@ mod instance_tests {
         );
     }
 
-    /// An attached model's emitters compose onto the instance alpha (into `emitter+0x1a8`); the
-    /// fold is tested in `benilla_world`, this pins the gate.
+    /// An attached model's emitters compose onto the instance alpha (into `emitter+0x130`, the
+    /// model's `+0x198` clamped at `0x830c05`); the fold is tested in `benilla_world`, this pins
+    /// the gate.
     #[test]
     fn a_feathering_bake_hands_its_effect_host_an_alpha_to_compose() {
         assert!(BoothInstance { alpha: 0.5 }.feathering());
