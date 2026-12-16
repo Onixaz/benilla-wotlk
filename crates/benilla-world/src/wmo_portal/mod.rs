@@ -1269,10 +1269,12 @@ mod tests {
         );
     }
 
-    /// Only `0x8` opens a window. The flags are Stormwind's own, from a live cull trace: of its 306
-    /// groups only `g46` (`0x08809`) carries `0x8`; its streets and rooms are `0x40` without `0x8`.
+    /// A destination carrying `0x10008` merges a window: an exterior (`0x8`) group or a
+    /// callback-pass (`0x10000`) group. The flags are Stormwind's own, from a live cull trace: of
+    /// its 306 groups only `g46` (`0x08809`) carries `0x8`; its streets and rooms are `0x40`
+    /// without `0x8`.
     #[test]
-    fn only_an_exterior_group_opens_a_window_onto_the_open_world() {
+    fn an_exterior_or_callback_pass_group_opens_a_window_onto_the_open_world() {
         let g = |flags: u32| WmoGroupNav {
             flags,
             bbox_min: [0.0; 3],
@@ -1284,7 +1286,14 @@ mod tests {
             group_liquid: 0xf,
         };
         // Stormwind rooms and streets…
-        let nav = [g(0x0b841), g(0x0a841), g(0x0ba41), g(0x08809), g(0x02a05)];
+        let nav = [
+            g(0x0b841),
+            g(0x0a841),
+            g(0x0ba41),
+            g(0x08809),
+            g(0x02a05),
+            g(CALLBACK_PASS),
+        ];
         for to in [0, 1, 2] {
             assert!(
                 !opens_a_window(&nav, to),
@@ -1297,6 +1306,10 @@ mod tests {
         assert!(
             opens_a_window(&nav, 3),
             "0x08809 carries 0x8 — this one IS the open world"
+        );
+        assert!(
+            opens_a_window(&nav, 5),
+            "0x10000 callback-pass also widens the exterior frustum rect"
         );
         // A destination past the nav (a corrupt MOPR ref) fails closed: no doorway.
         assert!(
@@ -1750,6 +1763,111 @@ mod tests {
             g2_views,
             vec![FULL_SCREEN],
             "the callback-pass group is Pass 3's full frustum, not a doorway rect from Pass 1"
+        );
+        let rect_of = |portal: usize| {
+            intersect_rect(
+                FULL_SCREEN,
+                portal_screen_rect(
+                    &model,
+                    &model.portal_infos[portal],
+                    &clip,
+                    &Affine3A::IDENTITY,
+                )
+                .expect("portal in view keeps a rect"),
+            )
+            .expect("portal overlaps the screen")
+        };
+        assert_eq!(
+            pvs.windows,
+            vec![rect_of(0), rect_of(1)],
+            "the exterior doorway and the callback-pass doorway each merge a window before the \
+             walk stops"
+        );
+    }
+
+    /// `0x7a8f20` stamps the portal record (`0x7a8f3b`) for any `0x50148` destination before it
+    /// decides whether to merge into the frustum rect (`0x7a9069`-`0x7a9072`): an exterior-lit
+    /// (`0x40`) room stamps a doorway, so a later exterior group through the same portal index
+    /// adds no window.
+    #[test]
+    fn a_non_merging_exterior_view_doorway_still_stamps_the_portal() {
+        let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
+            WmoGroupNav {
+                flags,
+                bbox_min: min,
+                bbox_max: max,
+                ref_start,
+                ref_count,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        };
+        let door = |x: f32, y: f32| {
+            vec![
+                [x, y, 0.0],
+                [x, y + 2.0, 0.0],
+                [x, y + 2.0, 2.0],
+                [x, y, 2.0],
+            ]
+        };
+        let floor = vec![
+            [[-10.0, -10.0, 0.0], [0.0, -10.0, 0.0], [0.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ];
+        let model = WmoModel {
+            portal_vertices: [door(0.0, -2.0), door(0.0, -1.0)].concat(),
+            portal_infos: vec![
+                WmoPortalInfo {
+                    start_vertex: 0,
+                    count: 4,
+                    plane: [1.0, 0.0, 0.0, 0.0],
+                },
+                WmoPortalInfo {
+                    start_vertex: 4,
+                    count: 4,
+                    plane: [1.0, 0.0, 0.0, 0.0],
+                },
+            ],
+            // g0's lower doorway enters interior g1; g1's doorway (portal 1) opens onto
+            // exterior-lit g2, which stamps portal 1 without merging a window; g0's upper doorway
+            // reuses portal 1 onto exterior g3, which then adds no window.
+            portal_refs: vec![
+                WmoPortalRef {
+                    portal: 0,
+                    group: 1,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 1,
+                    group: 3,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 1,
+                    group: 2,
+                    side: -1,
+                },
+            ],
+            group_nav: vec![
+                nav(0x2000, [-10.0, -10.0, 0.0], [0.0, 10.0, 3.0], 0, 2),
+                nav(0x2000, [0.0, -2.0, 0.0], [5.0, 1.0, 2.0], 2, 1),
+                nav(EXTERIOR_LIT, [0.0, 0.0, 0.0], [5.0, 2.0, 2.0], 0, 0),
+                nav(EXTERIOR, [0.0, -2.0, 0.0], [5.0, 1.0, 2.0], 0, 0),
+            ],
+            group_collision_tris: vec![floor, Vec::new(), Vec::new(), Vec::new()],
+            ..portal_model()
+        };
+        let (pvs, _) = pvs_looking_through_door(&model);
+        assert_eq!(
+            pvs.views.iter().map(|(g, _)| *g).collect::<Vec<_>>(),
+            vec![0, 1, 2],
+            "g0 seeds, its lower doorway enters g1, whose doorway enters the exterior-lit g2; the \
+             exterior g3 is behind a stamped portal and is not entered"
+        );
+        assert!(
+            pvs.windows.is_empty(),
+            "portal 1 was stamped by the exterior-lit g2 before the exterior g3 reused it"
         );
     }
 
