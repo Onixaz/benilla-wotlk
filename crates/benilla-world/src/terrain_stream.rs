@@ -173,6 +173,9 @@ pub(crate) struct Placements {
     /// Bumped wherever a placement or prop gains its [`spawn::Sleeper`]: with
     /// [`Self::spawn_epoch`], the dormant table's inputs. A prop's spawn moves no spawn epoch.
     sleeper_epoch: u64,
+    /// The next WMO placement's place in the map object defs' prepare order (`0x7b6110` walks
+    /// `mapObjDefHash.m_fulllist` from its head), stamped at registration.
+    next_placement_order: u32,
 }
 
 impl Placements {
@@ -197,6 +200,8 @@ struct Placement {
     doodad_set: u16,
     /// The MODF name set (WMOs only): the placement's `WMOAreaTable.NameSetID`.
     name_set: u16,
+    /// The WMO def's place in the prepare order (`0x7b6110`); zero for an M2 doodad.
+    placement_order: u32,
     /// WMO doodad props, resolved when the root loads and spawned as each M2 arrives.
     doodads: Vec<WmoDoodadInst>,
     /// The building's portal instance, held so later props cull with the group that owns them.
@@ -1013,6 +1018,7 @@ fn register_doodad<'a>(
             spawned: false,
             doodad_set: 0, // M2 doodads carry no doodad set
             name_set: 0,
+            placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,
@@ -1031,6 +1037,8 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
         return;
     }
     let handle: Handle<WmoModel> = asset_server.load(wmo_url(&w.model));
+    let placement_order = placements.next_placement_order;
+    placements.next_placement_order += 1;
     placements.by_id.insert(
         w.unique_id,
         Placement {
@@ -1044,6 +1052,7 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
             spawned: false,
             doodad_set: w.doodad_set,
             name_set: w.name_set,
+            placement_order,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,
@@ -1487,6 +1496,7 @@ mod straddler_tests {
             spawned: true,
             doodad_set: 0,
             name_set: 0,
+            placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,

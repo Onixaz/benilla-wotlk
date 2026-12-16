@@ -737,6 +737,7 @@ fn publish_world_units(
                 )
             }),
             link: link.map(|l| l.0),
+            head_links: net.kind == EntityKind::GameObject,
         };
         // Written only on a real change: its readers are change-detected.
         let same = current.is_some_and(|c| {
@@ -746,6 +747,7 @@ fn publish_world_units(
                 && c.height == want.height
                 && c.bound == want.bound
                 && c.link == want.link
+                && c.head_links == want.head_links
         });
         if !same {
             commands.entity(entity).insert(want);

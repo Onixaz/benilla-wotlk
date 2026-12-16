@@ -175,6 +175,7 @@ pub(super) fn spawn_loaded_placements(
         pending_spawns,
         spawn_epoch,
         sleeper_epoch,
+        ..
     } = placements;
 
     // At most `SPAWN_BUDGET` per frame while live (`COVER_SPAWN_BUDGET` behind the loading cover
@@ -581,7 +582,10 @@ pub(super) fn spawn_loaded_placements(
                                     })
                                     .collect(),
                             })
-                            .insert(crate::wmo_portal::WmoPlacementId(unique_id))
+                            .insert((
+                                crate::wmo_portal::WmoPlacementId(unique_id),
+                                crate::wmo_portal::WmoPlacementOrder(p.placement_order),
+                            ))
                             .id()
                     });
                     let SpawnedModel {
@@ -1121,17 +1125,11 @@ fn resolve_wmo_doodads(
                 _ => PropLight::Exterior,
             };
             let groups = wmo.doodad_groups.get(di).cloned().unwrap_or_default();
-            let modr: Arc<[u16]> = groups
-                .iter()
-                .map(|&g| {
-                    wmo.group_doodad_refs
-                        .get(g as usize)
-                        .and_then(|refs| refs.iter().position(|&r| usize::from(r) == di))
-                        .and_then(|p| u16::try_from(p).ok())
-                        .unwrap_or(u16::MAX)
-                })
-                .collect::<Vec<_>>()
-                .into();
+            let modr: Arc<[u16]> = wmo
+                .doodad_modr
+                .get(di)
+                .cloned()
+                .unwrap_or_else(|| Arc::from(Vec::<u16>::new()));
             out.push(WmoDoodadInst {
                 handle: asset_server.load(m2_url(&d.model)),
                 transform: wmo_world.mul_transform(local),
@@ -1268,6 +1266,7 @@ mod retire_tests {
             spawned: false,
             doodad_set: 0,
             name_set: 0,
+            placement_order: 0,
             doodads,
             portal_instance: None,
             refs: 1,

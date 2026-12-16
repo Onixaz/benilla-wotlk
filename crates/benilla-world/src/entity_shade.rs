@@ -521,6 +521,7 @@ mod tests {
             height: 2.0,
             bound: None,
             link: None,
+            head_links: false,
         };
         let shaded = || GroundShade {
             sampled: true,

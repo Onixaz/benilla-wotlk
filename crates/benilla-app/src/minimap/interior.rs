@@ -322,6 +322,7 @@ mod tests {
             doodad_base: Default::default(),
             doodad_owner: Default::default(),
             doodad_groups: Default::default(),
+            doodad_modr: Default::default(),
         };
 
         let drawable =
@@ -419,6 +420,7 @@ mod tests {
             doodad_base: Default::default(),
             doodad_owner: Default::default(),
             doodad_groups: Default::default(),
+            doodad_modr: Default::default(),
         };
 
         let drawable =

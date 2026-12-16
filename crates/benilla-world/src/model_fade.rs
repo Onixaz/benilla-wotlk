@@ -1636,6 +1636,7 @@ mod inversion_tests {
             height: 2.0,
             bound: None,
             link: None,
+            head_links: false,
         }
     }
 }

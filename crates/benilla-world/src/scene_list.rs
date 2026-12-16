@@ -18,16 +18,20 @@
 //! A bucket is the distance along the camera's horizontal facing times `0.03` (33.3 yd a bucket):
 //! the nearest corner of an object's box (`0x792e60`), of a map chunk's (`0x7c3e70`) and of an
 //! exterior group's (`0x792ad0`), and a group doodad's sphere centre, never below its group's
-//! (`0x7998a0`). Within one lane the reference keeps the map's link order: a bucket's objects are
-//! walked from the map entity list (`0x7b5590`) and linked at its head (`0x792f46`), an exterior
-//! group's doodads follow its MODR list in the order groups are culled (`0x79995f`), and the room
-//! walk takes groups in the portal walk's visit order (`0x799310`) with each group's MODR list.
-//! benilla orders the room's objects by the map entity list instead of the group's entity link
-//! list, which head-links GameObjects (`0x7c1ff0`) and is refilled on every move (`0x7c2f80`).
-//! The walk runs the set order backwards, so [`SetStep`] carries each lane's set order; the
-//! chunk lane still orders by entity until the chunks' MCRF references are read (#1804).
-//! The reference keeps the list across frames, a set model staying at its first link (`0x823f39`);
-//! benilla rebuilds it each frame from that frame's culls (#1799).
+//! (`0x7998a0`). Within one lane the reference keeps the map's link order: a bucket's objects fire
+//! in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, walked from its
+//! head at `0x793060`); an exterior group's doodads follow cull bucket, the map object defs'
+//! prepare order (`0x7b6110` at `0x7b6412`), group (`0x7bde50`) and the group's MODR list
+//! (`0x7bf740`, `0x79995f`); the room walk takes placements in the global walk order (`0x79a99e`
+//! before `0x79aa2c`), groups in the portal walk's visit order (`0x799310`) with each group's MODR
+//! list and its entity link list (`0x7c1ff0` head-links GameObjects at `0x7c201c`, tail-links the
+//! rest, and `0x7c2f80` refills it on a move past `0x780240`); and the sorted-models pass walks
+//! interior-linked objects in map entity list order (`0x792ee1`) then rejected ones per bucket in
+//! reverse map entity list order (`0x793205`-`0x79324b`). The walk runs the set order backwards,
+//! so [`SetStep`] carries each lane's set order; the chunk lane still orders by entity until the
+//! chunks' MCRF references are read (#1804). The reference keeps the list across frames, a set
+//! model staying at its first link (`0x823f39`); benilla rebuilds it each frame from that frame's
+//! culls (#1799).
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -42,7 +46,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::WmoModel;
 
 use crate::doodad_anim::DoodadAnimHost;
-use crate::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
+use crate::wmo_portal::{UnitWmoRoom, WmoPlacementOrder, WmoPortalInstance, WmoWalkOrder};
 
 /// The bucket scale (`0x792f1b`): one bucket per 33.3 yd.
 const BUCKET_SCALE: f32 = 0.03;
@@ -90,8 +94,18 @@ pub enum RoomLane {
 #[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]
 pub struct MapLinkOrder(pub i64);
 
-/// A WMO prop's index in each listing group's MODR list (`0x7bf740` links a group's doodads in
-/// that order, tail), parallel to the `WmoGroupVis` groups the prop rides.
+/// An entity's place in its room group's entity link list (`0x7c1ff0` into group `+0x84`),
+/// ascending from its head: head-linked GameObjects (object-create flag bit `0x1` sets static flag
+/// `0x2`, `0x781ab2`-`0x781ab7`) take decreasing negative keys, tail-linked units and dynamic
+/// objects increasing positive keys; a move past the object update's threshold (`0x780240`)
+/// frees and relinks every link (`0x7c2f80` at `0x7a1bde`), taking a fresh key on the same side.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]
+pub struct GroupLinkOrder(pub i64);
+
+/// A WMO prop's index in each listing group's MODR list: `0x7bf740` walks a group's MODR list in
+/// order and tail-links the props of set 0 and the placement's own set (`0x7bf80a`), while a prop
+/// of an override set (`[def+0x150]`) head-links (`0x7bf7fd` -> `0x7bf803`), parallel to the
+/// `WmoGroupVis` groups the prop rides.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DoodadOrder {
     /// One MODR index per group of `EmitterFade.room.groups`, or `u16::MAX` when unknown.
@@ -106,10 +120,12 @@ pub enum SortTie {
     Entity,
     /// The object lane: the map entity list reversed by the bucket's head link (`0x792f46`).
     Object(Reverse<MapLinkOrder>),
-    /// The exterior-group lane: the listing group's bucket and order in that bucket, then its
-    /// MODR index (`0x79995f`).
+    /// The exterior-group lane: the listing group's bucket, the defs' prepare order (`0x7b6110`
+    /// at `0x7b6412`), its group (`0x7bde50` tail-links groups in index order), then its MODR
+    /// index (`0x79995f`).
     Group {
         cull_bucket: u8,
+        place: u32,
         group: u16,
         modr: u16,
     },
@@ -123,10 +139,9 @@ pub enum RoomTie {
     Entity,
     /// The doodad lane: the doodad's MODR index in the group (`0x7bf740`).
     Doodad(u16),
-    /// The object lane: benilla passes the map entity list's order (`0xaeedd0`); 12340 walks the
-    /// group's entity link list, which head-links GameObjects (`0x7c1ff0`) and tail-links the
-    /// rest, refilled on every move (`0x7c2f80`).
-    Object(MapLinkOrder),
+    /// The object lane: the group's entity link list order (`0x7c1ff0` head-links GameObjects,
+    /// tail-links the rest, and `0x7c2f80` refills it on a move past `0x780240`).
+    Object(GroupLinkOrder),
 }
 
 /// Which part of the sorted-models pass's list an object sits in, in list order.
@@ -138,18 +153,32 @@ pub enum LeftOut {
     Rejected,
 }
 
+/// The sorted-models pass's order within its list, ascending = the order `0x793450` walks it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum LeftOutTie {
+    #[default]
+    Entity,
+    /// Interior-linked objects, tail-linked while the map entity list is walked from its head
+    /// (`0x7b5590` at `0x7b55c0`, tail link `0x792ee1`).
+    Interior(MapLinkOrder),
+    /// Rejected objects: each bucket list is walked from its head (`0x793060` at `0x793205`-
+    /// `0x79324b`), its head-link `0x792f46` reversing the map entity list's order.
+    Rejected(Reverse<MapLinkOrder>),
+}
+
 /// Where the world scene's render sets a model animating; ascending is the set order, so the key
 /// walk runs it descending.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SetStep {
     /// The sort table's cull (`0x79a790`): bucket, lane, then the lane's set order.
     SortTable(u8, SortLane, SortTie),
-    /// The room walk (`0x79a260`): the placement, the group's rank in the portal walk's visit
+    /// The room walk (`0x79a260`): the placement's rank in the global walk (the order
+    /// `0x7b3b20` runs the placements' portal walks), the group's rank in the portal walk's visit
     /// order (`0x799310`), the group, then lane and set order (`0x799b70`, `0x793270`).
-    Room(Entity, u16, u16, RoomLane, RoomTie),
-    /// The sorted-models pass (`0x793450`): its list's part, then the bucket a rejected object was
-    /// listed from.
-    LeftOut(LeftOut, u8),
+    Room(u32, u16, u16, RoomLane, RoomTie),
+    /// The sorted-models pass (`0x793450`): its list's part, the bucket a rejected object was
+    /// listed from, then its order.
+    LeftOut(LeftOut, u8, LeftOutTie),
 }
 
 /// The camera's horizontal facing plane (`0x795400`): the camera position and the facing's
@@ -242,7 +271,7 @@ pub struct SceneBounds {
 }
 
 /// A scene entity's box and sphere this frame, as the object update places them (`0x780240`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Placed {
     /// The world box in WoW axes, `(min, max)`.
     pub world_box: (Vec3, Vec3),
@@ -335,14 +364,49 @@ impl SceneCull {
 /// The buildings' groups: their flags and world boxes.
 #[derive(SystemParam)]
 pub struct SceneRooms<'w, 's> {
-    portals: Query<'w, 's, &'static WmoPortalInstance>,
+    portals: Query<
+        'w,
+        's,
+        (
+            &'static WmoPortalInstance,
+            Option<&'static WmoPlacementOrder>,
+            Option<&'static WmoWalkOrder>,
+        ),
+    >,
     wmos: Res<'w, Assets<WmoModel>>,
 }
 
 impl SceneRooms<'_, '_> {
+    /// The placement's portal-cull state; `None` after it despawns.
+    fn portal(&self, instance: Entity) -> Option<&WmoPortalInstance> {
+        self.portals.get(instance).ok().map(|(p, _, _)| p)
+    }
+
+    /// The placement's place among the map object defs' prepare order (`0x7b6110` walks
+    /// `mapObjDefHash.m_fulllist` from its head; `0x792ad0` at `0x7b6412` tail-links into the
+    /// bucket's exterior-group list in that walk's order), zero when unstamped.
+    fn place_order(&self, instance: Entity) -> u32 {
+        self.portals
+            .get(instance)
+            .ok()
+            .and_then(|(_, order, _)| order.copied())
+            .map_or(0, |o| o.0)
+    }
+
+    /// The placement's rank in the frame's global room walk: `0x79a99e` runs the moved placement's
+    /// callback before `0x79aa2c` runs the viewer's, so the viewer's placement is walked last
+    /// (benilla has no moved placement) and the rest follow their prepare order.
+    fn walk_place(&self, instance: Entity) -> u32 {
+        self.portals
+            .get(instance)
+            .ok()
+            .and_then(|(_, _, order)| order.copied())
+            .map_or(0, |o| o.0)
+    }
+
     /// A placed group's MOGP flags and world box in WoW axes; `None` before its building loads.
     fn group(&self, instance: Entity, group: u16) -> Option<(u32, Vec3, Vec3)> {
-        let portal = self.portals.get(instance).ok()?;
+        let portal = self.portal(instance)?;
         let nav = self
             .wmos
             .get(&portal.handle)?
@@ -370,7 +434,7 @@ impl SceneRooms<'_, '_> {
     /// group the walk skips keeps nothing; a building no flood has narrowed, or a seam that fails,
     /// is tested against the camera's frustum.
     fn walk_keeps(&self, instance: Entity, group: u16, cull: &SceneCull, at: &Placed) -> bool {
-        let Ok(p) = self.portals.get(instance) else {
+        let Some(p) = self.portal(instance) else {
             return cull.keeps(&cull.frustum, at.centre, at.radius);
         };
         if !p.visible.get(group as usize).copied().unwrap_or(true) {
@@ -394,7 +458,7 @@ impl SceneRooms<'_, '_> {
     /// which `0x799310` tail-links into the room walk's list (`0x799366`). A building no flood
     /// narrowed (`views` empty) orders by group index; a group the walk did not reach ranks last.
     fn walk_rank(&self, instance: Entity, group: u16) -> u16 {
-        let Ok(portal) = self.portals.get(instance) else {
+        let Some(portal) = self.portal(instance) else {
             return group;
         };
         if portal.views.is_empty() {
@@ -434,14 +498,20 @@ pub fn object_step(
                 .min_by_key(|&g| (rooms.walk_rank(r.instance, g), g));
             if let Some(g) = kept {
                 return Some(SetStep::Room(
-                    r.instance,
+                    rooms.walk_place(r.instance),
                     rooms.walk_rank(r.instance, g),
                     g,
                     RoomLane::Object,
-                    RoomTie::Object(link),
+                    RoomTie::Object(
+                        room.map_or(GroupLinkOrder::default(), UnitWmoRoom::link_order),
+                    ),
                 ));
             }
-            return near.then_some(SetStep::LeftOut(LeftOut::Interior, 0));
+            return near.then_some(SetStep::LeftOut(
+                LeftOut::Interior,
+                0,
+                LeftOutTie::Interior(link),
+            ));
         }
     }
     let (min, max) = at.world_box;
@@ -454,7 +524,11 @@ pub fn object_step(
             SortTie::Object(Reverse(link)),
         ))
     } else {
-        near.then_some(SetStep::LeftOut(LeftOut::Rejected, b))
+        near.then_some(SetStep::LeftOut(
+            LeftOut::Rejected,
+            b,
+            LeftOutTie::Rejected(Reverse(link)),
+        ))
     }
 }
 
@@ -514,7 +588,7 @@ pub fn doodad_step(
         }
         let (rank, group, modr) = first.unwrap_or((0, 0, 0));
         return Some(SetStep::Room(
-            instance,
+            rooms.walk_place(instance),
             rank,
             group,
             RoomLane::Doodad,
@@ -534,6 +608,7 @@ pub fn doodad_step(
         SortLane::Group,
         SortTie::Group {
             cull_bucket,
+            place: rooms.place_order(instance),
             group,
             modr,
         },
@@ -719,24 +794,25 @@ mod tests {
     /// ones by bucket.
     #[test]
     fn the_set_order_is_the_render_cull_order() {
-        let room = Entity::from_raw_u32(7).unwrap();
         let link = MapLinkOrder::default();
+        let order = GroupLinkOrder::default();
         let mut steps = [
-            SetStep::LeftOut(LeftOut::Rejected, 2),
-            SetStep::Room(room, 3, 3, RoomLane::Object, RoomTie::Object(link)),
-            SetStep::LeftOut(LeftOut::Interior, 0),
-            SetStep::LeftOut(LeftOut::Rejected, 0),
+            SetStep::LeftOut(LeftOut::Rejected, 2, LeftOutTie::Rejected(Reverse(link))),
+            SetStep::Room(0, 3, 3, RoomLane::Object, RoomTie::Object(order)),
+            SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link)),
+            SetStep::LeftOut(LeftOut::Rejected, 0, LeftOutTie::Rejected(Reverse(link))),
             SetStep::SortTable(1, SortLane::Chunk, SortTie::Entity),
             SetStep::SortTable(
                 0,
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 0,
+                    place: 0,
                     group: 0,
                     modr: 0,
                 },
             ),
-            SetStep::Room(room, 3, 3, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(0, 3, 3, RoomLane::Doodad, RoomTie::Doodad(0)),
             SetStep::SortTable(0, SortLane::Object, SortTie::Object(Reverse(link))),
             SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity),
         ];
@@ -751,16 +827,17 @@ mod tests {
                     SortLane::Group,
                     SortTie::Group {
                         cull_bucket: 0,
+                        place: 0,
                         group: 0,
                         modr: 0,
                     }
                 ),
                 SetStep::SortTable(1, SortLane::Chunk, SortTie::Entity),
-                SetStep::Room(room, 3, 3, RoomLane::Doodad, RoomTie::Doodad(0)),
-                SetStep::Room(room, 3, 3, RoomLane::Object, RoomTie::Object(link)),
-                SetStep::LeftOut(LeftOut::Interior, 0),
-                SetStep::LeftOut(LeftOut::Rejected, 0),
-                SetStep::LeftOut(LeftOut::Rejected, 2),
+                SetStep::Room(0, 3, 3, RoomLane::Doodad, RoomTie::Doodad(0)),
+                SetStep::Room(0, 3, 3, RoomLane::Object, RoomTie::Object(order)),
+                SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link)),
+                SetStep::LeftOut(LeftOut::Rejected, 0, LeftOutTie::Rejected(Reverse(link))),
+                SetStep::LeftOut(LeftOut::Rejected, 2, LeftOutTie::Rejected(Reverse(link))),
             ]
         );
     }
@@ -903,6 +980,7 @@ mod tests {
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 1,
+                    place: 0,
                     group: 0,
                     modr: 0,
                 }
@@ -910,13 +988,7 @@ mod tests {
         );
         assert_eq!(
             step_of(room_prop),
-            Some(SetStep::Room(
-                building,
-                1,
-                1,
-                RoomLane::Doodad,
-                RoomTie::Doodad(0)
-            ))
+            Some(SetStep::Room(0, 1, 1, RoomLane::Doodad, RoomTie::Doodad(0)))
         );
         let object = Entity::from_raw_u32(900).expect("valid entity id");
         let chest = Entity::from_raw_u32(901).expect("valid entity id");
@@ -931,11 +1003,11 @@ mod tests {
         assert_eq!(
             step_of(chest),
             Some(SetStep::Room(
-                building,
+                0,
                 1,
                 1,
                 RoomLane::Object,
-                RoomTie::Object(MapLinkOrder::default())
+                RoomTie::Object(GroupLinkOrder::default())
             ))
         );
         let mut walk = steps;
@@ -995,6 +1067,7 @@ mod tests {
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 3,
+                    place: 0,
                     group: 0,
                     modr: 0,
                 }
@@ -1089,33 +1162,37 @@ mod tests {
             SortTie::Object(Reverse(MapLinkOrder::default())),
         );
         let roomed = |instance| {
+            let _ = instance;
             SetStep::Room(
-                instance,
+                0,
                 0,
                 0,
                 RoomLane::Object,
-                RoomTie::Object(MapLinkOrder::default()),
+                RoomTie::Object(GroupLinkOrder::default()),
             )
         };
+        let link = MapLinkOrder::default();
+        let rejected = SetStep::LeftOut(LeftOut::Rejected, 0, LeftOutTie::Rejected(Reverse(link)));
+        let interior = SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link));
         assert_eq!(
             steps,
             [
-                Some(SetStep::LeftOut(LeftOut::Rejected, 0)),
+                Some(rejected),
                 None,
                 Some(object),
                 Some(object),
-                Some(SetStep::LeftOut(LeftOut::Interior, 0)),
+                Some(interior),
                 None,
                 Some(roomed(open)),
                 None,
-                Some(SetStep::LeftOut(LeftOut::Interior, 0)),
+                Some(interior),
                 Some(roomed(unwalked)),
             ]
         );
         let walk_first = steps.iter().flatten().max().copied();
         assert_eq!(
             walk_first,
-            Some(SetStep::LeftOut(LeftOut::Rejected, 0)),
+            Some(rejected),
             "the pass sets after every cull, so its objects fire before the buckets and rooms"
         );
     }
@@ -1252,6 +1329,7 @@ mod tests {
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 1,
+                    place: 0,
                     group: 0,
                     modr: 0,
                 }
@@ -1264,6 +1342,7 @@ mod tests {
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 1,
+                    place: 0,
                     group: 0,
                     modr: 1,
                 }
@@ -1340,23 +1419,11 @@ mod tests {
         let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
         assert_eq!(
             step_of(room0),
-            Some(SetStep::Room(
-                building,
-                1,
-                0,
-                RoomLane::Doodad,
-                RoomTie::Doodad(0)
-            ))
+            Some(SetStep::Room(0, 1, 0, RoomLane::Doodad, RoomTie::Doodad(0)))
         );
         assert_eq!(
             step_of(room1),
-            Some(SetStep::Room(
-                building,
-                0,
-                1,
-                RoomLane::Doodad,
-                RoomTie::Doodad(0)
-            ))
+            Some(SetStep::Room(0, 0, 1, RoomLane::Doodad, RoomTie::Doodad(0)))
         );
         let mut walk = steps;
         walk.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -1431,15 +1498,377 @@ mod tests {
                 )
             })
             .expect("the step system runs");
+        let order = GroupLinkOrder(0);
         assert_eq!(
             steps.0,
-            SetStep::Room(open, 0, 1, RoomLane::Object, RoomTie::Object(link)),
+            SetStep::Room(0, 0, 1, RoomLane::Object, RoomTie::Object(order)),
             "group 1 is visited first and keeps the sphere"
         );
         assert_eq!(
             steps.1,
-            SetStep::Room(door, 1, 0, RoomLane::Object, RoomTie::Object(link)),
+            SetStep::Room(0, 1, 0, RoomLane::Object, RoomTie::Object(order)),
             "group 1's doorway misses it, so the later-visited group 0 sets it"
+        );
+    }
+
+    /// Two units and a GameObject in one room fire in the group's entity link list order
+    /// (`0x793270` walks it from the head): the GameObject head-links (`0x7c201c`) in front of
+    /// the tail-linked units, so the tail units fire first, latest tail first.
+    #[test]
+    fn room_objects_fire_in_their_group_link_list_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0])],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let claims = [
+            ("go", GroupLinkOrder(-1)),
+            ("unit_a", GroupLinkOrder(1)),
+            ("unit_b", GroupLinkOrder(2)),
+        ];
+        let mut steps: Vec<(SetStep, &str)> = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let steps: Vec<(SetStep, &str)> = claims
+                    .iter()
+                    .map(|&(name, order)| {
+                        let claim = UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
+                            instance: building,
+                            group: 0,
+                        })
+                        .with_order(order);
+                        (
+                            object_step(
+                                &view,
+                                &cull,
+                                &self::chest([1.0, 0.0, 1.0], 1.0),
+                                MapLinkOrder::default(),
+                                Some(&claim),
+                                &rooms,
+                            )
+                            .expect("in the room"),
+                            name,
+                        )
+                    })
+                    .collect();
+                steps
+            })
+            .expect("the step system runs");
+        for ((step, _), (_, order)) in steps.iter().zip(claims.iter()) {
+            assert_eq!(
+                *step,
+                SetStep::Room(0, 0, 0, RoomLane::Object, RoomTie::Object(*order))
+            );
+        }
+        steps.sort_by_key(|&s| std::cmp::Reverse(s.0));
+        let fired: Vec<&str> = steps.into_iter().map(|(_, name)| name).collect();
+        assert_eq!(
+            fired,
+            ["unit_b", "unit_a", "go"],
+            "the tail-linked units fire in reverse list order and the head-linked GameObject last"
+        );
+    }
+
+    /// Left-out objects: the sorted-models pass walks its culled list from the head (`0x793450`).
+    /// Interior-linked objects were tail-linked in map entity list order (`0x792ee1`), so the
+    /// later list entry fires first; rejected objects were appended per bucket in the bucket
+    /// list's reverse map entity order (`0x793205`-`0x79324b`), so the earlier entity fires first.
+    #[test]
+    fn left_out_objects_follow_the_culled_lists_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![nav(0, [-20.0, -20.0, -5.0], [60.0, 60.0, 15.0])],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![false],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let first = MapLinkOrder(1);
+        let second = MapLinkOrder(2);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let interior = |link| {
+                    let claim = UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
+                        instance: building,
+                        group: 0,
+                    });
+                    object_step(
+                        &view,
+                        &cull,
+                        &self::chest([10.0, 0.0, 1.0], 1.0),
+                        link,
+                        Some(&claim),
+                        &rooms,
+                    )
+                    .expect("in the walk")
+                };
+                let rejected = |link| {
+                    object_step(
+                        &view,
+                        &cull,
+                        &self::chest([-10.0, 0.0, 1.0], 1.0),
+                        link,
+                        None,
+                        &rooms,
+                    )
+                    .expect("in the pass")
+                };
+                [
+                    interior(first),
+                    interior(second),
+                    rejected(first),
+                    rejected(second),
+                ]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            steps[0],
+            SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(MapLinkOrder(1)))
+        );
+        assert_eq!(
+            steps[1],
+            SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(MapLinkOrder(2)))
+        );
+        assert_eq!(
+            steps[2],
+            SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(Reverse(MapLinkOrder(1)))
+            )
+        );
+        assert_eq!(
+            steps[3],
+            SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(Reverse(MapLinkOrder(2)))
+            )
+        );
+        let mut interior = [steps[0], steps[1]];
+        interior.sort_by_key(|&s| Reverse(s));
+        assert!(
+            interior[0] > interior[1],
+            "the interior list's later entry is set last and fires first"
+        );
+        let mut rejected = [steps[2], steps[3]];
+        rejected.sort_by_key(|&s| Reverse(s));
+        assert!(
+            rejected[0] > rejected[1],
+            "the rejected bucket list's later entry is set last and fires first"
+        );
+        assert!(
+            interior[0] < rejected[0],
+            "the interior list precedes every rejected bucket in the set order"
+        );
+    }
+
+    /// A building with one exterior group at 60-70 yd ahead, whose nearest corner buckets to 1.
+    fn exterior_building(world: &mut World) -> Entity {
+        let model = WmoModel {
+            group_nav: vec![nav(0x8, [60.0, -5.0, 0.0], [70.0, 5.0, 10.0])],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id()
+    }
+
+    /// Two placements whose rooms are both visible fire in the global walk's placement order
+    /// (`0x79a99e` moved callback before `0x79aa2c` viewer callback), not entity order.
+    #[test]
+    fn two_placements_rooms_follow_the_global_walk_order() {
+        use crate::wmo_portal::WmoWalkOrder;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0])],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let spawn = |world: &mut World, walk: u32| {
+            world
+                .spawn((
+                    WmoPortalInstance {
+                        handle: handle.clone(),
+                        world_from_local: bevy::math::Affine3A::IDENTITY,
+                        name_set: 0,
+                        visible: vec![true],
+                        interior_fog: vec![false],
+                        liquid_visited: vec![false],
+                        views: Vec::new(),
+                        flooded: vec![None],
+                    },
+                    WmoWalkOrder(walk),
+                ))
+                .id()
+        };
+        // The lower entity walks later: entity order is the reverse of the reference's.
+        let later = spawn(&mut world, 1);
+        let earlier = spawn(&mut world, 0);
+        let first = world.spawn(host([1.0, 0.0, 0.0], Some((later, &[0])))).id();
+        let second = world
+            .spawn(host([2.0, 0.0, 0.0], Some((earlier, &[0]))))
+            .id();
+        let order = DoodadOrder {
+            modr: std::sync::Arc::from(vec![0]),
+        };
+        let (camera, _, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let steps = world
+            .run_system_once(
+                move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    hosts
+                        .iter()
+                        .map(|(entity, host)| {
+                            (
+                                doodad_step(host, Some(&order), &view, &rooms)
+                                    .expect("in the room walk"),
+                                entity,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .expect("the step system runs");
+        let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
+        assert_eq!(
+            step_of(first),
+            Some(SetStep::Room(1, 0, 0, RoomLane::Doodad, RoomTie::Doodad(0)))
+        );
+        assert_eq!(
+            step_of(second),
+            Some(SetStep::Room(0, 0, 0, RoomLane::Doodad, RoomTie::Doodad(0)))
+        );
+        let mut walk = steps;
+        walk.sort_by_key(|a| std::cmp::Reverse(a.0));
+        assert_eq!(
+            walk.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
+            [first, second],
+            "the placement walked later is set later and fires first"
+        );
+    }
+
+    /// Two placements' exterior groups in one bucket follow the defs' prepare order (`0x7b6110`
+    /// walks the map object defs' list from its head and `0x792ad0` at `0x7b6412` tail-links
+    /// into the bucket), not entity order.
+    #[test]
+    fn two_placements_exterior_groups_follow_the_prepare_order() {
+        use crate::wmo_portal::WmoPlacementOrder;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let spawn = |world: &mut World, place: u32| {
+            let building = exterior_building(world);
+            world.entity_mut(building).insert(WmoPlacementOrder(place));
+            building
+        };
+        // The lower entity prepares later: entity order is the reverse of the reference's.
+        let later = spawn(&mut world, 1);
+        let earlier = spawn(&mut world, 0);
+        let first = world
+            .spawn(host([65.0, 0.0, 0.0], Some((later, &[0]))))
+            .id();
+        let second = world
+            .spawn(host([66.0, 1.0, 0.0], Some((earlier, &[0]))))
+            .id();
+        let order = DoodadOrder {
+            modr: std::sync::Arc::from(vec![0]),
+        };
+        let (camera, _, _) = camera_at([10.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let steps = world
+            .run_system_once(
+                move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    hosts
+                        .iter()
+                        .map(|(entity, host)| {
+                            (
+                                doodad_step(host, Some(&order), &view, &rooms)
+                                    .expect("in the table"),
+                                entity,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .expect("the step system runs");
+        let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
+        assert_eq!(
+            step_of(first),
+            Some(SetStep::SortTable(
+                1,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 1,
+                    place: 1,
+                    group: 0,
+                    modr: 0,
+                }
+            ))
+        );
+        assert_eq!(
+            step_of(second),
+            Some(SetStep::SortTable(
+                1,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 1,
+                    place: 0,
+                    group: 0,
+                    modr: 0,
+                }
+            ))
+        );
+        let mut walk = steps;
+        walk.sort_by_key(|a| std::cmp::Reverse(a.0));
+        assert_eq!(
+            walk.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
+            [first, second],
+            "the group prepared later is culled later and fires first"
         );
     }
 }

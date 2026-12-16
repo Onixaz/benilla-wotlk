@@ -43,6 +43,10 @@ pub struct WorldUnit {
     /// (`0x7c2e70`) instead of from its feet. `None` for a unit, a player or a body whose model has
     /// not resolved.
     pub link: Option<ObjectLink>,
+    /// Whether the reference head-links this body into its room groups (`0x7c1ff0` at `0x7c201c`):
+    /// a GameObject's object-create flag bit `0x1` sets static flag `0x2` (`0x781ab2`-`0x781ab7`);
+    /// units and dynamic objects tail-link.
+    pub head_links: bool,
 }
 
 /// What a GameObject's room link reads of its model, in model space, unscaled (`0x7438e0`).

@@ -356,6 +356,36 @@ impl MoverGate {
 }
 
 impl DoodadAnimHost {
+    /// A synthetic host with its rooms and clip set directly, for tests of a scene consumer in
+    /// another crate that build a doodad without the loader pipeline.
+    pub fn staged(
+        radius: f32,
+        center: Vec3,
+        instance: Entity,
+        groups: &[u16],
+        clip: Option<(AnimationNodeIndex, f32)>,
+        armed_at: f32,
+        active: bool,
+    ) -> Self {
+        let mut fade = crate::particles::EmitterFade::sphere(radius, center);
+        fade.instance = Some(instance);
+        fade.room = Some(crate::wmo_portal::WmoGroupVis {
+            instance,
+            groups: groups.into(),
+        });
+        Self {
+            meshes: Vec::new(),
+            fade,
+            clip,
+            armed_at,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            active,
+            parked_at: 0.0,
+            fade_out: None,
+        }
+    }
+
     /// The animation id the host plays and the end of its current play-window on the shared
     /// clock; `None` on the gseq-only tier. The window is `NEG_INFINITY` until the next re-roll
     /// arms the requested id.

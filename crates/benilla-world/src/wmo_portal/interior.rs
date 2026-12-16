@@ -35,6 +35,7 @@ use benilla_assets::{AdtTile, WmoModel};
 
 use super::seed::{down_ray_claim, down_ray_seeds, link_ray, up_ray_claim, DownRayClaim};
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
+use crate::scene_list::{GroupLinkOrder, Placed, SceneBounds};
 use crate::terrain_stream::{terrain_height_under, PropLobeLight, TerrainStreamer};
 use crate::world_unit::ObjectLink;
 
@@ -63,6 +64,36 @@ pub struct UnitWmoRoom {
     /// The link inputs the claim was cast from: a GameObject's arrive with its model, after its
     /// first claim, and must re-cast it.
     link: Option<ObjectLink>,
+    /// The claim's place in its room groups' entity link lists (`0x7c1ff0`), ascending from the
+    /// head: head-linked GameObjects take decreasing negative keys, tail-linked units increasing
+    /// positive keys; a move past the object update's threshold (`0x780240`) frees and relinks
+    /// every link (`0x7c2f80`), taking a fresh key on the same side.
+    order: GroupLinkOrder,
+    /// The object update's last position and placement (`0x780240`), for the relink threshold.
+    seen: Vec3,
+    placed: Placed,
+}
+
+/// The entity link lists' two ends' keys (`0x7c1ff0` links at the head or tail): head-linked
+/// entities take decreasing negative keys, tail-linked ones increasing positive keys.
+#[derive(Resource, Default)]
+pub(super) struct RoomLinkCursor {
+    head: i64,
+    tail: i64,
+}
+
+impl RoomLinkCursor {
+    /// A fresh link key on the side the entity links: the head for static-flag `0x2` GameObjects,
+    /// the tail for the rest (`0x7c2015` tests the flag, `0x7c201c` head-links).
+    fn next(&mut self, head: bool) -> GroupLinkOrder {
+        if head {
+            self.head -= 1;
+            GroupLinkOrder(self.head)
+        } else {
+            self.tail += 1;
+            GroupLinkOrder(self.tail)
+        }
+    }
 }
 
 impl UnitWmoRoom {
@@ -77,6 +108,11 @@ impl UnitWmoRoom {
         &self.also
     }
 
+    /// The claim's place in its room group's entity link list, for the room walk's object lane.
+    pub(crate) fn link_order(&self) -> GroupLinkOrder {
+        self.order
+    }
+
     /// A synthetic claim for tests of a room consumer. Not `#[cfg(test)]`: the consumer under test
     /// is `benilla-app`'s, and a dependent crate does not compile this one's test cfg.
     pub fn claimed(room: WmoRoom) -> Self {
@@ -88,12 +124,20 @@ impl UnitWmoRoom {
 
     /// A synthetic claim also linked into `also` groups, for tests of a room consumer's
     /// first-visited group pick.
-    pub fn claimed_with(room: WmoRoom, also: &[u16]) -> Self {
+    #[cfg(test)]
+    pub(crate) fn claimed_with(room: WmoRoom, also: &[u16]) -> Self {
         Self {
             room: Some(room),
             also: also.to_vec(),
             ..Self::default()
         }
+    }
+
+    /// A synthetic claim carrying a link order, for tests of the room object lane.
+    #[cfg(test)]
+    pub(crate) fn with_order(mut self, order: GroupLinkOrder) -> Self {
+        self.order = order;
+        self
     }
 }
 
@@ -267,10 +311,24 @@ pub(super) fn track_current_interior(
 /// so the claim may lag a transition by this much, well inside the wade band.
 const UNIT_ROOM_RESAMPLE_DIST_SQ: f32 = 0.25 * 0.25;
 
+/// Whether the object update (`0x780240`) calls `0x7a1bc0`, which frees and relinks every group
+/// link (`0x7c2f80` at `0x7a1bde`): the position moved past `0.000001` squared, a box end or the
+/// sphere centre past `0.0001` squared, or the radius shrank past `0.0001`.
+fn moved_past_threshold(seen: Vec3, before: Placed, pos: Vec3, after: Placed) -> bool {
+    const POS_OUT: f32 = 0.000_001;
+    const OUT: f32 = 0.000_1;
+    (pos - seen).length_squared() > POS_OUT
+        || (after.centre - before.centre).length_squared() > OUT
+        || (after.world_box.0 - before.world_box.0).length_squared() > OUT
+        || (after.world_box.1 - before.world_box.1).length_squared() > OUT
+        || before.radius - after.radius > OUT
+}
+
 /// Maintain [`UnitWmoRoom`] on every net entity with the faces-only down-ray of the zone-text
 /// claim, cast from the unit's own position as the client casts its position legs. Which leg the
 /// reference's per-unit liquid depth uses, and whether it scopes to the group rather than the
 /// placement, is untraced.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn track_unit_interiors(
     mut commands: Commands,
     wmos: Res<Assets<WmoModel>>,
@@ -278,16 +336,18 @@ pub(super) fn track_unit_interiors(
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     residency: Res<crate::interior::WmoResidency>,
+    mut cursor: ResMut<RoomLinkCursor>,
     mut units: Query<(
         Entity,
-        &GlobalTransform,
+        Ref<GlobalTransform>,
+        Option<Ref<SceneBounds>>,
         &crate::world_unit::WorldUnit,
         Option<&mut UnitWmoRoom>,
     )>,
     footprints: Query<&WmoFootprint>,
 ) {
     let generation = residency.generation();
-    for (entity, transform, body, claim) in &mut units {
+    for (entity, transform, bounds, body, claim) in &mut units {
         // World position, not the local one: a mounted unit's `Transform` is seat-relative.
         let pos = transform.translation();
         // A settled unit keeps its room; the generation leg re-claims one a building streamed in
@@ -295,64 +355,91 @@ pub(super) fn track_unit_interiors(
         if let Some(claim) = claim.as_ref() {
             if claim.generation == generation
                 && claim.link == body.link
-                && pos.distance_squared(claim.at) < UNIT_ROOM_RESAMPLE_DIST_SQ
+                && !transform.is_changed()
+                && bounds.as_ref().is_none_or(|b| !b.is_changed())
             {
                 continue;
             }
         }
-        let (room, also) = match body.link {
-            // A GameObject (`0x7c2e70`): one cast from its collision-box centre, not its feet, and
-            // every other interior group of the hit placement its box overlaps.
-            Some(link) => {
-                let cast = object_link_cast(transform, &link);
-                let room = room_cast(
-                    &wmos,
-                    &instances,
-                    &footprints,
-                    &streamer,
-                    &adt_tiles,
-                    cast.probe,
-                    cast.mid,
-                    cast.at,
-                );
-                let also = room.map_or_else(Vec::new, |room| {
-                    room_overlaps(&wmos, &instances, &footprints, room, cast.bbox)
-                });
-                (room, also)
+        let placed = Placed::of(bounds.as_deref(), &transform);
+        let (moved, resample) = match claim.as_ref() {
+            Some(c) => (
+                moved_past_threshold(c.seen, c.placed, pos, placed),
+                // The generation leg re-claims a unit a building streamed in under, or it would
+                // read the lake overhead forever.
+                c.generation != generation
+                    || c.link != body.link
+                    || pos.distance_squared(c.at) >= UNIT_ROOM_RESAMPLE_DIST_SQ,
+            ),
+            None => (true, true),
+        };
+        // Below the object update's threshold nothing relinks; keep its last placement so the
+        // next frame's delta stays the per-update one `0x780240` compares.
+        if !moved && !resample {
+            if let Some(mut c) = claim {
+                let held = c.bypass_change_detection();
+                held.seen = pos;
+                held.placed = placed;
             }
-            None => {
-                // `0x7370d0`: a unit links from half its collision height through its model
-                // matrix, the cast 0.1 above that (`0x7c2a70`).
-                let mid = transform.transform_point(Vec3::Y * (body.height * 0.5));
-                let room = room_cast(
-                    &wmos,
-                    &instances,
-                    &footprints,
-                    &streamer,
-                    &adt_tiles,
-                    mid + Vec3::Y * POSITION_PROBE_LIFT,
-                    mid,
-                    mid,
-                );
-                // Trace `room`: a unit's link when it changes, beside the feet's for comparison.
-                if benilla_assets::trace::enabled_for("room")
-                    && claim.as_ref().is_none_or(|c| c.room != room)
-                {
-                    let up = Vec3::Y * POSITION_PROBE_LIFT;
-                    let feet = room_cast(
+            continue;
+        }
+        let (room, also) = if !resample {
+            let c = claim.as_ref().expect("an existing claim");
+            (c.room, c.also.clone())
+        } else {
+            match body.link {
+                // A GameObject (`0x7c2e70`): one cast from its collision-box centre, not its feet, and
+                // every other interior group of the hit placement its box overlaps.
+                Some(link) => {
+                    let cast = object_link_cast(&transform, &link);
+                    let room = room_cast(
                         &wmos,
                         &instances,
                         &footprints,
                         &streamer,
                         &adt_tiles,
-                        pos + up,
-                        pos,
-                        pos,
+                        cast.probe,
+                        cast.mid,
+                        cast.at,
                     );
-                    let w = benilla_assets::coords::bevy_to_wow(pos);
-                    benilla_assets::trace::line(
-                        "room",
-                        &format!(
+                    let also = room.map_or_else(Vec::new, |room| {
+                        room_overlaps(&wmos, &instances, &footprints, room, cast.bbox)
+                    });
+                    (room, also)
+                }
+                None => {
+                    // `0x7370d0`: a unit links from half its collision height through its model
+                    // matrix, the cast 0.1 above that (`0x7c2a70`).
+                    let mid = transform.transform_point(Vec3::Y * (body.height * 0.5));
+                    let room = room_cast(
+                        &wmos,
+                        &instances,
+                        &footprints,
+                        &streamer,
+                        &adt_tiles,
+                        mid + Vec3::Y * POSITION_PROBE_LIFT,
+                        mid,
+                        mid,
+                    );
+                    // Trace `room`: a unit's link when it changes, beside the feet's for comparison.
+                    if benilla_assets::trace::enabled_for("room")
+                        && claim.as_ref().is_none_or(|c| c.room != room)
+                    {
+                        let up = Vec3::Y * POSITION_PROBE_LIFT;
+                        let feet = room_cast(
+                            &wmos,
+                            &instances,
+                            &footprints,
+                            &streamer,
+                            &adt_tiles,
+                            pos + up,
+                            pos,
+                            pos,
+                        );
+                        let w = benilla_assets::coords::bevy_to_wow(pos);
+                        benilla_assets::trace::line(
+                            "room",
+                            &format!(
                             "{entity} at=[{:.2},{:.2},{:.2}] h={:.3} mid={room:?} feet={feet:?}{}",
                             w[0],
                             w[1],
@@ -360,21 +447,42 @@ pub(super) fn track_unit_interiors(
                             body.height,
                             if feet == room { "" } else { " DIFFERS" }
                         ),
-                    );
+                        );
+                    }
+                    (room, Vec::new())
                 }
-                (room, Vec::new())
             }
         };
+        let order = cursor.next(body.head_links);
         let next = UnitWmoRoom {
             room,
             also,
-            at: pos,
+            at: if resample {
+                pos
+            } else {
+                claim.as_ref().expect("an existing claim").at
+            },
             generation,
             link: body.link,
+            order,
+            seen: pos,
+            placed,
         };
         match claim {
             Some(mut claim) => {
-                if *claim != next {
+                // A relink that keeps the same room leaves the claim's readers untouched: only
+                // the link order and the object update's snapshot move.
+                let same_claim = claim.room == next.room
+                    && claim.also == next.also
+                    && claim.at == next.at
+                    && claim.generation == next.generation
+                    && claim.link == next.link;
+                if same_claim {
+                    let held = claim.bypass_change_detection();
+                    held.order = next.order;
+                    held.seen = next.seen;
+                    held.placed = next.placed;
+                } else if *claim != next {
                     *claim = next;
                 }
             }
@@ -1080,6 +1188,7 @@ mod tests {
             doodad_base: Default::default(),
             doodad_owner: Default::default(),
             doodad_groups: Default::default(),
+            doodad_modr: Default::default(),
         }
     }
 
@@ -1472,6 +1581,7 @@ mod tests {
         world.init_resource::<Assets<AdtTile>>();
         world.init_resource::<TerrainStreamer>();
         world.init_resource::<crate::interior::WmoResidency>();
+        world.init_resource::<RoomLinkCursor>();
         let body = world
             .spawn((GlobalTransform::from_xyz(1.0, 2.0, 3.0), unit(None)))
             .id();
@@ -1496,6 +1606,7 @@ mod tests {
             height: 1.0,
             bound: None,
             link,
+            head_links: link.is_some(),
         }
     }
 
@@ -1538,6 +1649,7 @@ mod tests {
         world.init_resource::<Assets<AdtTile>>();
         world.init_resource::<TerrainStreamer>();
         world.init_resource::<crate::interior::WmoResidency>();
+        world.init_resource::<RoomLinkCursor>();
         let n = visible.len();
         let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
         let building = world
@@ -1757,5 +1869,50 @@ mod tests {
         });
         assert_eq!(world.get::<UnitWmoRoom>(object).unwrap().room(), room);
         assert_eq!(world.get::<UnitWmoRoom>(body).unwrap().room(), room);
+    }
+
+    /// The room group's entity link list order (`0x7c1ff0`): tail-linked units take increasing
+    /// keys in link order and a head-linked GameObject a decreasing key; a move past the object
+    /// update's threshold (`0x780240`) frees and relinks every link (`0x7c2f80`), moving the
+    /// moved unit back to the tail, while a move below the threshold leaves it in place.
+    #[test]
+    fn a_moved_unit_relinks_to_the_tail_of_the_group_list() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let model = floors(&[(-10.0, 0.0, 0)]);
+        let (mut world, _building) = world_with(model, vec![true]);
+        let at = GlobalTransform::from_translation(wow_to_bevy([-5.0, 5.0, 0.0]));
+        let unit_one = world.spawn((at, unit(None))).id();
+        let unit_two = world.spawn((at, unit(None))).id();
+        let object = world.spawn((at, unit(None))).id();
+        world
+            .entity_mut(object)
+            .get_mut::<crate::world_unit::WorldUnit>()
+            .unwrap()
+            .head_links = true;
+        world.run_system_once(track_unit_interiors).unwrap();
+        let order = |world: &World, e: Entity| world.get::<UnitWmoRoom>(e).unwrap().link_order();
+        let (one, two, head) = (
+            order(&world, unit_one),
+            order(&world, unit_two),
+            order(&world, object),
+        );
+        assert!(head < one && one < two, "the head-linked GO and tail order");
+
+        // A move below the 0.001 yd position threshold (`0x780240`): no relink.
+        let nudge = wow_to_bevy([-5.0 + 0.0005, 5.0, 0.0]);
+        *world.get_mut::<GlobalTransform>(unit_one).unwrap() =
+            GlobalTransform::from_translation(nudge);
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(order(&world, unit_one), one, "below the threshold");
+        // Past the threshold: `0x7c2f80` relinks it onto the tail.
+        let moved = wow_to_bevy([-5.0 + 0.01, 5.0, 0.0]);
+        *world.get_mut::<GlobalTransform>(unit_one).unwrap() =
+            GlobalTransform::from_translation(moved);
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert!(
+            order(&world, unit_one) > two,
+            "a move past the threshold puts the unit at the tail"
+        );
     }
 }

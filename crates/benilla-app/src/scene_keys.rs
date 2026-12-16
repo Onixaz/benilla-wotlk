@@ -5,12 +5,16 @@
 //! order is the order the router plays the one-shots, claims the ambient emitter pool's 32 entries
 //! and draws a kit's file from the one random stream.
 //!
-//! Within a lane the walk runs 12340's set order backwards, and that order is the map's link order:
-//! the map entity list's order for objects (`0xaeedd0`, reversed by a bucket's head link at
-//! `0x792f46`; the room's objects use it in place of the group's entity link list, which
-//! head-links GameObjects at `0x7c1ff0` and relinks on move at `0x7c2f80`), the listing group's
-//! MODR order for doodads (`0x7bf740`), and the portal walk's visit order for rooms (`0x799310`);
-//! the chunk lane orders by entity until the chunks' MCRF references are read (#1804).
+//! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
+//! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
+//! doodads by cull bucket, the map object defs' prepare order (`0x7b6110` at `0x7b6412`), group
+//! (`0x7bde50`) and MODR order (`0x7bf740`); the room walk's placements in the global walk order
+//! (`0x79a99e` before `0x79aa2c`), groups in the portal walk's visit order (`0x799310`), each
+//! group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects and tail-links
+//! units, refilled on a move past `0x780240` at `0x7c2f80`); and the sorted-models pass in its
+//! culled list order (`0x793450`), interior-linked objects in map entity list order (`0x792ee1`)
+//! and rejected ones per bucket in reverse map entity list order (`0x793205`). The chunk lane
+//! orders by entity until the chunks' MCRF references are read (#1804).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
@@ -236,7 +240,9 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_world::scene_list::{LeftOut, MapLinkOrder, RoomLane, RoomTie, SortLane, SortTie};
+    use benilla_world::scene_list::{
+        GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomTie, SortLane, SortTie,
+    };
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -294,6 +300,7 @@ mod tests {
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 2,
+                    place: 0,
                     group: 0,
                     modr: 0,
                 },
@@ -308,14 +315,14 @@ mod tests {
     /// doodads before its objects, so its object fires first and the table's models after.
     #[test]
     fn an_interior_group_fires_ahead_of_the_sort_table() {
-        let building = e(9);
-        let link = MapLinkOrder::default();
+        let order = GroupLinkOrder(0);
         let outside = (
             SetStep::SortTable(
                 63,
                 SortLane::Group,
                 SortTie::Group {
                     cull_bucket: 63,
+                    place: 0,
                     group: 0,
                     modr: 0,
                 },
@@ -324,12 +331,12 @@ mod tests {
             Model::Doodad,
         );
         let prop = (
-            SetStep::Room(building, 4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(0, 4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
             e(2),
             Model::Doodad,
         );
         let chest = (
-            SetStep::Room(building, 4, 4, RoomLane::Object, RoomTie::Object(link)),
+            SetStep::Room(0, 4, 4, RoomLane::Object, RoomTie::Object(order)),
             e(3),
             Model::Object,
         );
@@ -349,7 +356,13 @@ mod tests {
             Model::Doodad,
         );
         let roomed = (
-            SetStep::Room(e(9), 2, 2, RoomLane::Object, RoomTie::Object(link)),
+            SetStep::Room(
+                0,
+                2,
+                2,
+                RoomLane::Object,
+                RoomTie::Object(GroupLinkOrder(0)),
+            ),
             e(2),
             Model::Unit,
         );
@@ -371,7 +384,15 @@ mod tests {
             e(4),
             Model::Unit,
         );
-        let behind = (SetStep::LeftOut(LeftOut::Rejected, 0), e(5), Model::Unit);
+        let behind = (
+            SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(std::cmp::Reverse(link)),
+            ),
+            e(5),
+            Model::Unit,
+        );
         assert_eq!(
             walked(vec![far, roomed, chest, ogre, behind]),
             [e(5), e(2), e(1), e(4), e(3)]
@@ -392,13 +413,25 @@ mod tests {
             e(1),
             Model::Object,
         );
-        let chest = (SetStep::LeftOut(LeftOut::Rejected, 0), e(2), Model::Object);
+        let chest = (
+            SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(std::cmp::Reverse(link)),
+            ),
+            e(2),
+            Model::Object,
+        );
         let prop = (
-            SetStep::Room(e(9), 4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(0, 4, 4, RoomLane::Doodad, RoomTie::Doodad(0)),
             e(3),
             Model::Doodad,
         );
-        let linked = (SetStep::LeftOut(LeftOut::Interior, 0), e(4), Model::Object);
+        let linked = (
+            SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link)),
+            e(4),
+            Model::Object,
+        );
         assert_eq!(
             walked(vec![near, chest, prop, linked]),
             [e(2), e(4), e(3), e(1)]
@@ -445,6 +478,7 @@ mod tests {
     fn two_group_doodads_fire_in_reverse_modr_order() {
         let tie = |modr| SortTie::Group {
             cull_bucket: 1,
+            place: 0,
             group: 0,
             modr,
         };
@@ -470,15 +504,14 @@ mod tests {
     /// tail link `0x799366`), so the later visit fires first.
     #[test]
     fn rooms_fire_in_reverse_visit_order() {
-        let building = e(9);
         // The first visit is group 1, the later one group 0: the reverse of group index order.
         let first_visit = (
-            SetStep::Room(building, 0, 1, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(0, 0, 1, RoomLane::Doodad, RoomTie::Doodad(0)),
             e(1),
             Model::Doodad,
         );
         let later_visit = (
-            SetStep::Room(building, 4, 0, RoomLane::Doodad, RoomTie::Doodad(0)),
+            SetStep::Room(0, 4, 0, RoomLane::Doodad, RoomTie::Doodad(0)),
             e(2),
             Model::Doodad,
         );
@@ -487,5 +520,202 @@ mod tests {
             [e(2), e(1)],
             "the later visit fires first"
         );
+    }
+
+    /// A minimal app running the scene key walk over a camera facing WoW +X.
+    fn key_app() -> App {
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<benilla_assets::WmoModel>();
+        app.init_resource::<ViewDistance>();
+        app.add_message::<AnimSoundEvent>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.add_systems(PostUpdate, fire_scene_anim_keys);
+        let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+            benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+            Vec3::Y,
+        );
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::from(looking),
+            Projection::Perspective(bevy::camera::PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 1.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
+        ));
+        app
+    }
+
+    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node `node`.
+    fn clip_anims(node: usize, event_time: f32) -> benilla_assets::ModelAnimations {
+        use bevy::animation::graph::AnimationNodeIndex;
+        benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 7,
+                seq_index: 0,
+                node: AnimationNodeIndex::new(node),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: vec![benilla_assets::ClipEvent {
+                    time: event_time,
+                    ident: *b"$TST",
+                    data: 0,
+                    bone: 0,
+                    offset: Vec3::ZERO,
+                    point: Vec3::ZERO,
+                }]
+                .into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: false,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// Two GameObjects in one bucket fire in the map entity list's order from their real
+    /// [`MapLinkOrder`] components, so dropping the component lookup falls back to entity order.
+    #[test]
+    fn the_scene_walk_fires_two_bucket_objects_in_map_link_order() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let go = |app: &mut App, link| {
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            app.world_mut()
+                .spawn((
+                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    clip_anims(0, 0.5),
+                    player,
+                    GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
+                        40.0, 0.0, 0.0,
+                    ])),
+                    MapLinkOrder(link),
+                ))
+                .id()
+        };
+        // The first-spawned entity carries the map list's tail key, so entity order is the reverse.
+        let a = go(&mut app, -1);
+        let b = go(&mut app, -2);
+        let seek = |app: &mut App, e: Entity, t: f32| {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+            player.animation_mut(node).unwrap().pause().seek_to(t);
+        };
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            seek(&mut app, a, t);
+            seek(&mut app, b, t);
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(fired, [b, a], "the map entity list's head fires first");
+    }
+
+    /// Two exterior-group doodads of one group fire in reverse MODR order from their real
+    /// [`DoodadOrder`] components, so dropping the component lookup falls back to entity order.
+    #[test]
+    fn the_scene_walk_fires_two_group_doodads_in_reverse_modr_order() {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        use benilla_world::doodad_anim::DoodadAnimHost;
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [60.0, -5.0, 0.0],
+                bbox_max: [70.0, 5.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        let building = app
+            .world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
+        let doodad = |app: &mut App, modr: u16| {
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged(
+                        1.0,
+                        center,
+                        building,
+                        &[0],
+                        Some((node, 1.0)),
+                        0.0,
+                        true,
+                    ),
+                    clip_anims(0, 0.5),
+                    GlobalTransform::from_translation(center),
+                    DoodadOrder {
+                        modr: std::sync::Arc::from(vec![modr]),
+                    },
+                ))
+                .id()
+        };
+        // The first-spawned entity is the earlier MODR entry, so entity order is the reverse.
+        let a = doodad(&mut app, 0);
+        let b = doodad(&mut app, 1);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for _ in 0..5 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(fired, [b, a], "the later MODR entry fires first");
     }
 }

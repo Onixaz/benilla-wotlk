@@ -564,6 +564,7 @@ mod tests {
                         height: 2.0,
                         bound: Some(*bound),
                         link: None,
+                        head_links: false,
                     },
                     Visibility::Inherited,
                 ));
@@ -742,6 +743,7 @@ mod tests {
                     height: 2.0,
                     bound: Some(creature_box()),
                     link: None,
+                    head_links: false,
                 },
                 crate::wmo_portal::UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
                     instance: inst,
