@@ -2895,6 +2895,7 @@ mod extract_gate_tests {
                     pivot_height: 0.0,
                     facing: yaw,
                 }),
+                ..Default::default()
             });
         };
         let slot_facing = |app: &App| {

@@ -1761,14 +1761,9 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
             let Some(kind) = route_raise(world, script, &event, Some(record)) else {
                 return;
             };
-            // The bubble after the event, ahead of the log (`0x50a970`, `0x50a975`).
-            if world.contains_resource::<crate::chat_bubble::BubbleQueue>() {
-                world.resource_scope(|world, mut bubbles: Mut<crate::chat_bubble::BubbleQueue>| {
-                    if let Some(cfg) = world.get_resource::<crate::chat_bubble::BubbleConfig>() {
-                        bubbles.push(cfg, event.sender_guid, kind, &text);
-                    }
-                });
-            }
+            // The bubble after the event, ahead of the log (`0x50a970`, `0x50a975`), spawned in
+            // the line's handling (`0x720010`).
+            crate::chat_bubble::spawn_bubble(world, event.sender_guid, kind, &text);
             route_log(world, script, &event, kind);
         }
         Step::Deliver(mut event) => {
@@ -2374,7 +2369,6 @@ pub(crate) fn insert_add_resources(
     world.init_resource::<ChannelState>();
     world.init_resource::<NameCache>();
     world.init_resource::<crate::names::NameWaits>();
-    world.init_resource::<crate::chat_bubble::BubbleQueue>();
     world.init_resource::<crate::chat_bubble::BubbleConfig>();
     world.init_resource::<crate::creature_anim::GestureQueue>();
     world.insert_resource(NetCommands(tx));

@@ -535,6 +535,16 @@ fn load_spells(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
                     Default::default()
                 })
             };
+            let race_res_sickness = {
+                let mut chain = assets.chain.lock_recover();
+                benilla_formats::load_race_res_sickness_spells(&mut chain).unwrap_or_else(|e| {
+                    warn!(
+                        "ui_action: ChrRaces.dbc failed — resurrection sickness defaults to 15007: {e:#}"
+                    );
+                    Default::default()
+                })
+            };
+            commands.insert_resource(crate::death::RaceResSickness(race_res_sickness));
             let radii = {
                 let mut chain = assets.chain.lock_recover();
                 benilla_formats::load_spell_radii(&mut chain).unwrap_or_else(|e| {

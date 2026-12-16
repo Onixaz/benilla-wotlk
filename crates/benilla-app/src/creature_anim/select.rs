@@ -274,6 +274,9 @@ pub(crate) struct MovementState {
     /// On a flying server spline (a taxi): the selector plays Fly 135 on its Flying bit 0x200;
     /// [`unify`] stamps it from the live [`Spline`].
     pub(crate) flying: bool,
+    /// A fall ended on the ground within this frame's moves, even if `flags` is airborne again:
+    /// 12340 runs its landing pick per move (`0x73d2b0`), not once a frame.
+    pub(crate) landed: bool,
 }
 
 /// A bracketed animation state: an enter one-shot, a loop, an exit one-shot.

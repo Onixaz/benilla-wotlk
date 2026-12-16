@@ -504,6 +504,28 @@ pub(crate) fn ring_reaction(
         .min(REACTION_CAP)
 }
 
+/// The vendor's reaction toward our player (`0x7251c0`) capped at 7 (Exalted), as
+/// `0x7279a0` reads it for the 5%/10%/15%/20% standing discount.
+pub(super) fn unit_reaction_for_discount(
+    factions: Option<&Factions>,
+    reputations: &Reputations,
+    party: &dyn GroupMembers,
+    target_store: Option<&ObjectStore>,
+    self_store: Option<&ObjectStore>,
+) -> u8 {
+    if let (Some(target), Some(own)) = (target_store, self_store) {
+        if let PvpRung::Rank(rank) = pvp_rungs(&target.0, &own.0, party) {
+            return rank;
+        }
+    }
+    let template = target_store.and_then(|t| t.0.unit_faction_template());
+    template
+        .map_or(Reaction::Neutral as u8, |id| {
+            generic_reaction(factions, reputations, id, self_store)
+        })
+        .min(7)
+}
+
 /// `UNIT_FIELD_FLAGS_2` bit `0x4`: the viewer's reputation is not asked (`0x71f845`).
 const UNIT_FLAG2_IGNORE_REPUTATION: u32 = 0x4;
 /// `PLAYER_FLAGS` `0x100`, contested PvP, hostile to a template carrying bit `0x1000` (`0x71f809`).

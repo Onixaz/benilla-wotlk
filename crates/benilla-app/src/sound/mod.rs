@@ -494,8 +494,8 @@ impl Plugin for SoundPlugin {
         .add_systems(
             Update,
             engine::restart_on_lost_device
-                .before(benilla_world::schedule::WorldStage::Net)
-                .in_set(crate::game_loop::GameLoop::Net),
+                .after(crate::char_select::publish_world_live)
+                .in_set(crate::game_loop::NetStep::Runtime),
         )
         .add_systems(PreUpdate, feed_world_hold)
         .add_systems(
@@ -517,7 +517,8 @@ impl Plugin for SoundPlugin {
                 // The device's state, on the sound engine's heartbeat, which the poll runs
                 // (`0x87c9be` registers `0x87c4b0` on it).
                 (apply_master_volume, apply_focus_gate, poll_mix_health)
-                    .in_set(crate::game_loop::GameLoop::Net),
+                    .chain()
+                    .in_set(crate::game_loop::NetStep::Startup),
             ),
         );
         probe::plugin(app);

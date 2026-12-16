@@ -59,6 +59,9 @@ bevy_ecs = { path = "third_party/bevy_ecs" }
 bevy_animation = { path = "third_party/bevy_animation" }
 # Avoid rebuilding a `QueryState<&mut ViewVisibility>` per frame (`third_party/bevy_light/BENILLA.md`).
 bevy_light = { path = "third_party/bevy_light" }
+# bevy_asset 0.18.1, with the asset flush public so benilla runs it again after the render
+# (`third_party/bevy_asset/BENILLA.md`).
+bevy_asset = { path = "third_party/bevy_asset" }
 
 # Two builds. `dev` (`cargo dev`): every run, probe, test and gate builds it, so they share one
 # set of compiled artifacts. `release` is built, never tested: to play (`cargo play`), to ship

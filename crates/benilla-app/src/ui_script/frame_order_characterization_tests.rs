@@ -234,7 +234,8 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
     );
 }
 
-/// The idle's handler list (`0x4804f0`) as 12340 keeps it: the glue idle from process start
+/// The idle's handler list (`0x4804f0`) as 12340 keeps it: the console's at 7.0 ahead of all
+/// (`0x76601d`); the glue idle from process start
 /// (`0x4dbb27`) runs behind every later registration; after a fresh login the client idle runs
 /// ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
 /// (`0x40566e`); a `/reload` re-registers the UI idle inside its shutdown and init (`0x52b03e`,
@@ -243,7 +244,7 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
 #[test]
 fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     use crate::game_loop::{IdleHandler, IdleList};
-    use IdleHandler::{Client, Glue, Movement, Ui, WorldFrame};
+    use IdleHandler::{Client, Console, Glue, Movement, Ui, WorldFrame};
     const MOB: u64 = 0xF130_0000_0300_0001;
     // A human (faction template 1) against a monster (14), hostile to all.
     let Some(mut rig) = Rig::login(&[
@@ -255,14 +256,14 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
     assert_eq!(
         order(&rig),
-        [Movement, Client, Ui, Glue, WorldFrame],
+        [Console, Movement, Client, Ui, Glue, WorldFrame],
         "a fresh login"
     );
     lua(&mut rig, "ReloadUI()");
     rig.run(3);
     assert_eq!(
         order(&rig),
-        [Movement, Ui, Client, Glue, WorldFrame],
+        [Console, Movement, Ui, Client, Glue, WorldFrame],
         "after a /reload"
     );
     rig.packets(
@@ -291,7 +292,7 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     rig.run(1);
     assert_eq!(
         order(&rig),
-        [Movement, Ui, Client, Glue, WorldFrame],
+        [Console, Movement, Ui, Client, Glue, WorldFrame],
         "a melee attack"
     );
     rig.packets(
@@ -304,7 +305,7 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     );
     assert_eq!(
         order(&rig),
-        [Movement, Ui, Client, Glue, WorldFrame],
+        [Console, Movement, Ui, Client, Glue, WorldFrame],
         "the attack stopped"
     );
 }
@@ -453,7 +454,9 @@ fn repeat_signals(seen: &[super::characterization_tests::Seen]) -> Vec<String> {
 /// reach (`0x6e2c61` -> `0x6e2c8c`) and not again while the swing is sent (`0x71af90`).
 #[test]
 fn a_hunters_attack_in_melee_reach() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{
+        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+    };
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -463,7 +466,7 @@ fn a_hunters_attack_in_melee_reach() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
     );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
@@ -474,7 +477,7 @@ fn a_hunters_attack_in_melee_reach() {
 /// and auto-combat never registers; the swing goes out.
 #[test]
 fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
-    use crate::game_loop::IdleHandler::{Client, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{Client, Console, Glue, Movement, Ui, WorldFrame};
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -485,7 +488,10 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
         r#"SetCVar("autoRangedCombat", "0") StartAttack()"#,
     );
     rig.run(2);
-    assert_eq!(idle_order(&rig), [Movement, Client, Ui, Glue, WorldFrame]);
+    assert_eq!(
+        idle_order(&rig),
+        [Console, Movement, Client, Ui, Glue, WorldFrame]
+    );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
 
@@ -498,7 +504,9 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
 /// was sent, so no stop goes out (`0x6e167a`-`0x6e168c`).
 #[test]
 fn a_hunters_attack_at_range() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{
+        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+    };
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -509,7 +517,7 @@ fn a_hunters_attack_at_range() {
     let seen = rig.packets(Vec::new(), 2);
     assert_eq!(
         idle_order(&rig),
-        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
     );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(
@@ -521,7 +529,10 @@ fn a_hunters_attack_at_range() {
     );
     lua(&mut rig, "StopAttack()");
     let seen = rig.packets(Vec::new(), 1);
-    assert_eq!(idle_order(&rig), [Movement, Client, Ui, Glue, WorldFrame]);
+    assert_eq!(
+        idle_order(&rig),
+        [Console, Movement, Client, Ui, Glue, WorldFrame]
+    );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(repeat_signals(&seen), ["STOP_AUTOREPEAT_SPELL"]);
 }
@@ -533,7 +544,9 @@ fn a_hunters_attack_at_range() {
 /// leaves the mode standing (`0x756770` calls no teardown).
 #[test]
 fn a_hunters_auto_shot_press_at_range() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{
+        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+    };
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -544,7 +557,7 @@ fn a_hunters_auto_shot_press_at_range() {
     let seen = rig.packets(Vec::new(), 2);
     assert_eq!(
         idle_order(&rig),
-        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
     );
     assert_eq!(
         (
@@ -569,7 +582,7 @@ fn a_hunters_auto_shot_press_at_range() {
     );
     assert_eq!(
         idle_order(&rig),
-        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
     );
 }
 
@@ -911,7 +924,9 @@ fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
 /// `0x7fe176`) between the two packets' events, and unregisters auto-combat (`0x6e16e5`).
 #[test]
 fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
-    use crate::game_loop::IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{
+        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+    };
     let Some((mut rig, _rx)) = hunter() else {
         return;
     };
@@ -920,7 +935,7 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
     );
     rig.take();
     let seen = rig.packets(
@@ -939,7 +954,10 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
             "PLAYERBANKBAGSLOTS_CHANGED | bankslots=2",
         ]
     );
-    assert_eq!(idle_order(&rig), [Movement, Client, Ui, Glue, WorldFrame]);
+    assert_eq!(
+        idle_order(&rig),
+        [Console, Movement, Client, Ui, Glue, WorldFrame]
+    );
 }
 
 /// A hunter in melee whom the server attacks back, then one frame with `SMSG_CANCEL_COMBAT` between
@@ -1227,4 +1245,36 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         w.resource::<crate::loading_screen::LoadingScreen>().covering(),
         w.get_resource::<crate::screen_fade::ScreenFade>().map(|f| f.is_black()),
     );
+}
+
+/// The area-trigger check is a client timer (`0x6dbe30`), run by the event timers at the loop's
+/// head (`0x481100` at `0x47f113`): a claim due this frame is on the wire before the answer the
+/// same frame's packet handler sends in the poll (`0x47dc20` at `0x47f149`).
+#[test]
+fn a_due_area_trigger_claim_goes_out_before_the_frames_packet_answers() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    let world = rig.app.world_mut();
+    world.insert_resource(benilla_world::world_map::CurrentMap(0));
+    world.insert_resource(crate::area_trigger::InsideTrigger::default());
+    {
+        let mut player = world.resource_mut::<crate::player::Player>();
+        player.active = true;
+        // Inside the Stockades door (101).
+        player.pos = benilla_assets::coords::wow_to_bevy([-8763.73, 847.11, 86.97]);
+    }
+    world.insert_resource(crate::area_trigger::AreaTriggerTimer::due_at(0.0));
+    let _ = rx.try_iter().count();
+    rig.packets(vec![SessionEvent::TimeSyncReq { counter: 9 }], 1);
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AreaTrigger { trigger_id } => Some(format!("claim {trigger_id}")),
+            ClientCommand::TimeSyncResp { counter, .. } => Some(format!("time sync {counter}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["claim 101", "time sync 9"]);
 }

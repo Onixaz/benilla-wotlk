@@ -449,7 +449,7 @@ mod race_sound;
 pub use race_sound::{load_exploration_sound_catalog, ExplorationSoundCatalog};
 
 mod race_creature_type;
-pub use race_creature_type::load_race_creature_types;
+pub use race_creature_type::{load_race_creature_types, load_race_res_sickness_spells};
 mod race_pvp_team;
 pub use race_pvp_team::load_race_pvp_teams;
 mod zone_map;

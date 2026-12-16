@@ -376,9 +376,10 @@ impl Plugin for UiTaxiPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.init_resource::<TaxiState>().add_systems(
-            Update,
-            // A one-time table load, no 12340 counterpart, ahead of the packets that open the map.
-            load_taxi_catalogs.in_set(crate::game_loop::GameLoop::Net),
+            Startup,
+            // The client's init loads every table before its first frame (`0x6337d0`, from
+            // `0x634e00` at `0x634e2f`, called by the init `0x404130` at `0x40414b`).
+            load_taxi_catalogs.after(benilla_assets::AssetSet::Open),
         );
     }
 }

@@ -523,14 +523,17 @@ pub(crate) fn unit_reaction(
     ring_reaction(factions, reputations, party, Some(store), self_store) + 1
 }
 
-/// Build a unit snapshot from a streamed descriptor, its guid, its cached name and its
-/// `UnitReaction` (`1..=7`, or `0` where none is resolved, as for `"player"`); `classes` feeds the
-/// relic column and `types` the creature type, which every unit carries, players included.
+/// Build a unit snapshot from a streamed descriptor, its guid, its cached name, its
+/// `UnitReaction` (`1..=7`, or `0` where none is resolved, as for `"player"`), and whether it
+/// passes the party-or-raid member/pet test (`0x512a30`, exempting `UnitHealth`/`UnitPower` from
+/// `UNIT_DYNFLAG_DEAD`); `classes` feeds the relic column and `types` the creature type, which
+/// every unit carries, players included.
 pub(crate) fn snapshot(
     store: &ObjectStore,
     guid: u64,
     name: Option<String>,
     reaction: u8,
+    in_group: bool,
     classes: Option<&ChrClasses>,
     types: CreatureTypeSources<'_>,
 ) -> UnitState {
@@ -550,16 +553,24 @@ pub(crate) fn snapshot(
         guid,
         faction_template: store.0.unit_faction_template().unwrap_or(0),
         name,
-        // The UI getters: `UNIT_DYNFLAG_DEAD` (feign death) zeroes `UnitHealth` and `UnitMana` but
-        // not the maxima, so its edge fires the reference's pair; the power getters divide rage by
-        // 10 and happiness by 1000.
-        health: store.0.unit_shown_health().unwrap_or(0),
+        // The UI getters (`0x60eb60`, `0x60ed40`): `UNIT_DYNFLAG_DEAD` (feign death) zeroes
+        // `UnitHealth` and `UnitPower` only for a unit outside our party/raid and its pets
+        // (`0x512a30`), and never zeroes the maxima.
+        health: store.0.unit_shown_health_for(in_group).unwrap_or(0),
         max_health: store.0.unit_max_health().unwrap_or(0),
         level: store.0.unit_level().unwrap_or(0),
         power_type,
-        power: store.0.unit_shown_power(power_type).unwrap_or(0),
+        power: store
+            .0
+            .unit_shown_power_for(power_type, in_group)
+            .unwrap_or(0),
         max_power: store.0.unit_shown_max_power(power_type).unwrap_or(0),
-        shown_powers: std::array::from_fn(|ty| store.0.unit_shown_power(ty as u8).unwrap_or(0)),
+        shown_powers: std::array::from_fn(|ty| {
+            store
+                .0
+                .unit_shown_power_for(ty as u8, in_group)
+                .unwrap_or(0)
+        }),
         shown_max_powers: std::array::from_fn(|ty| {
             store.0.unit_shown_max_power(ty as u8).unwrap_or(0)
         }),
@@ -640,7 +651,7 @@ pub(crate) fn snapshot(
         pvp_sanctuary: store.0.unit_byte2_flags() & 0x8 != 0,
         // No honor rank streams: 3.3.5a's `PLAYER_BYTES_3` bytes 2 and 3 are the PvP title and the
         // arena faction.
-        pvp_rank: 0,
+        // `0x611c40`: 3.3.5a has no current PvP rank (`PLAYER_BYTES_3` byte 3 is arena faction).
         // The team digit of `PVP_RANK_<rank>_<team>`, from the race ([`race_pvp_team`]).
         pvp_team: store.0.unit_race().map_or(-1, race_pvp_team),
         // No city-protector medal streams: 3.3.5a's `PLAYER_BYTES_3` byte 2 is the PvP title.
@@ -799,12 +810,13 @@ fn npc_state(
     held: &held::HeldUnits,
     store: &ObjectStore,
     guid: u64,
+    in_group: bool,
     go_templates: Option<&crate::go_templates::GameObjectTemplates>,
     items: Option<&crate::items::Items>,
 ) -> UnitState {
     use benilla_protocol::guid::{is_gameobject, is_item};
     if store.0.is_unit() || !(is_gameobject(guid) || is_item(guid)) {
-        return held.state(store, guid);
+        return held.state(store, guid, in_group);
     }
     // `UnitName` (`0x60e740`) reads a GameObject's template name and an item's cached template
     // name; neither is a unit to `UnitExists`.
@@ -869,13 +881,16 @@ fn target_tail_writes(
         return None;
     }
     script.set_target_signalled(guid);
-    let self_store = tail.self_q.iter().next().map(|(s, _)| s);
+    let self_row = tail.self_q.iter().next();
+    let self_store = self_row.map(|(s, _)| s);
+    let self_guid = self_row.map(|(_, g)| g.0);
     let held = held::HeldUnits {
         names: &tail.names,
         commands: &tail.commands,
         factions: tail.factions.as_deref(),
         reputations: &tail.reputations,
         group: &tail.group,
+        self_guid,
         self_store,
         viewer: tail.viewer.colour_store(),
         classes: tail.tables.classes(),
@@ -888,7 +903,13 @@ fn target_tail_writes(
         .selection
         .target
         .or_else(|| guid.and_then(|g| tail.index.as_ref()?.0.get(&g).copied()));
-    let target = held.target(&tail.stores, &tail.guild, entity, guid);
+    let target = held.target(
+        tail.index.as_deref(),
+        &tail.stores,
+        &tail.guild,
+        entity,
+        guid,
+    );
     script.set_unit("target", target);
     if let (Some(target), Some(reread)) = (guid, tail.reread.as_mut()) {
         reread.reread(target);
@@ -1221,6 +1242,7 @@ mod tests {
                 0,
                 None,
                 0,
+                false,
                 None,
                 Default::default(),
             )
@@ -2074,6 +2096,7 @@ mod tests {
                 0,
                 None,
                 0,
+                false,
                 None,
                 Default::default(),
             )
@@ -2301,6 +2324,7 @@ mod tests {
             0,
             Some("Hunter".into()),
             0,
+            false,
             None,
             Default::default(),
         );
@@ -2308,30 +2332,52 @@ mod tests {
         assert_eq!((alive.power, alive.max_power), (300, 900));
         assert!(!alive.dead);
 
+        let feigning_fields = ObjectStore(ObjectFields::from_pairs(
+            &[vitals.as_slice(), &[(DYNFLAGS, 0x20)]].concat(),
+        ));
         let feigning = snapshot(
-            &ObjectStore(ObjectFields::from_pairs(
-                &[vitals.as_slice(), &[(DYNFLAGS, 0x20)]].concat(),
-            )),
+            &feigning_fields,
             0,
             Some("Hunter".into()),
             0,
+            false,
             None,
             Default::default(),
         );
         assert_eq!(
             (feigning.health, feigning.max_health),
             (0, 1500),
-            "UnitHealth zeroes, UnitHealthMax does not — an EMPTY bar, not a gone one"
+            "stranger: UnitHealth zeroes, UnitHealthMax does not"
         );
         assert_eq!(
             (feigning.power, feigning.max_power),
             (0, 900),
-            "UnitMana zeroes, UnitManaMax does not"
+            "stranger: UnitPower zeroes, UnitPowerMax does not"
         );
         assert!(feigning.dead, "UnitIsDead's dynflag leg");
         assert!(
             !feigning.ghost,
             "feign is not a ghost — PLAYER_FLAGS is clear"
+        );
+
+        let feigning_member = snapshot(
+            &feigning_fields,
+            0,
+            Some("Hunter".into()),
+            0,
+            true,
+            None,
+            Default::default(),
+        );
+        assert_eq!(
+            (feigning_member.health, feigning_member.max_health),
+            (1200, 1500),
+            "party/raid member or self keeps health under UNIT_DYNFLAG_DEAD (0x512a30)"
+        );
+        assert_eq!(
+            (feigning_member.power, feigning_member.max_power),
+            (300, 900),
+            "party/raid member or self keeps power under UNIT_DYNFLAG_DEAD (0x512a30)"
         );
 
         // The flag moves only health and power, the pair the reference's watcher fires.

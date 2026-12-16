@@ -1523,6 +1523,96 @@ fn a_deepening_step_off_fall_never_becomes_a_jump() {
     }
 }
 
+/// A jump that lands on a slope and slides off again within one frame still lands: 12340 runs its
+/// landing pick per move (`0x73d2b0`), so JumpLandRun plays though the frame ends airborne.
+#[test]
+fn a_landing_inside_the_frame_ends_the_jump() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update(); // settle: Stand
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Entering(super::super::select::Special::Jump)
+    );
+    // The frame's moves land, then step off the slope: FALLING again, at rest vertically.
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.0,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+}
+
+/// A slope's fall flicker leaves a playing landing alone: a fall start with no FALLING_FAR plays
+/// nothing (`0x73ad00`) and its landing re-picks only on a `0x40F` change (`0x73d2b0`).
+#[test]
+fn a_fall_flicker_does_not_cut_the_landing() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(matches!(
+        mode(&app),
+        super::super::select::Mode::Land { id: 187, .. }
+    ));
+    for (flags, landed) in [
+        (move_flags::FALLING | move_flags::FORWARD, false),
+        (move_flags::FORWARD, true),
+        (move_flags::FORWARD | move_flags::SPLINE_ELEVATION, false),
+    ] {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            speed: 7.0,
+            vertical_speed: -0.5,
+            landed,
+            ..Default::default()
+        });
+        app.update();
+        assert!(
+            matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+            "flags {flags:?} keep the landing: {:?}",
+            mode(&app)
+        );
+    }
+    // A key change still re-picks at once.
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD | move_flags::STRAFE_LEFT,
+        speed: 7.0,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(mode(&app), super::super::select::Mode::Gait);
+}
+
 /// A cast id is in the upper set, so a jump in place splits it: the key bone plays it and the legs
 /// keep the jump.
 #[test]

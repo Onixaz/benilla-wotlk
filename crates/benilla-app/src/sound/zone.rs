@@ -1324,7 +1324,10 @@ fn stop_lua_stream_keep_flag(zone: &mut ZoneAudio) {
 
 /// Report this module's live stream voices into the global budget, recounted from the held
 /// handles every frame; a released outgoing ambience bed is not counted.
-fn report_stream_voices(zone: NonSend<ZoneAudio>, mut out: NonSendMut<super::SoundOutput>) {
+pub(super) fn report_stream_voices(
+    zone: NonSend<ZoneAudio>,
+    mut out: NonSendMut<super::SoundOutput>,
+) {
     let live = |s: kira::sound::PlaybackState| s != kira::sound::PlaybackState::Stopped;
     out.zone_streams = usize::from(zone.music.as_ref().is_some_and(|h| live(h.state())))
         + usize::from(zone.lua_music.as_ref().is_some_and(|h| live(h.state())))
@@ -1355,7 +1358,9 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             // The voice budget's count, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`).
-            report_stream_voices.in_set(crate::game_loop::GameLoop::Net),
+            report_stream_voices
+                .after(super::glue::report_stream_voices)
+                .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),

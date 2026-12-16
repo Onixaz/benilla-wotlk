@@ -920,3 +920,57 @@ fn a_one_wmo_map_fails_the_query_until_its_building_is_placed() {
         "a terrain map has no building to wait on"
     );
 }
+
+/// A WMO game object is a map object of its own (`0x783500` -> `0x7bf120`): Orgrim's Hammer's
+/// faces answer the query with the ship's guid where it stands, and where it moves to
+/// (`0x7b67b0`), never where it was; once it leaves the stream it answers nothing.
+#[test]
+fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
+    use benilla_movement::object::object_matrix;
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = Chain::open(&data).expect("open the chain");
+    let mut app = AppModels {
+        chain: &chain,
+        m2: RefCell::default(),
+        wmo: HashMap::new(),
+    };
+    let model = "World\\wmo\\Northrend\\Buildings\\WinterOrc\\ND_HordeGunship.wmo";
+    app.load_wmo(model);
+    let root = app
+        .wmo(model)
+        .and_then(|m| m.movement.clone())
+        .expect("the gunship reads");
+    let b = root.bounds;
+    // A column through the hull's middle, in model space.
+    let (cx, cy) = ((b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5);
+    let column = |at: Vec3| {
+        Bounds::new(
+            Vec3::new(at.x + cx - 1.0, at.y + cy - 1.0, at.z + b.min.z - 1.0),
+            Vec3::new(at.x + cx + 1.0, at.y + cy + 1.0, at.z + b.max.z + 1.0),
+        )
+    };
+    const GUID: u64 = 0x1fc0_0000_0000_0014;
+    let placed = |at: Vec3| super::FacetWmoObject {
+        guid: GUID,
+        model: model.into(),
+        matrix: object_matrix(at, [0.0, 0.0, 0.0, 1.0], 1.0),
+        id: GUID,
+    };
+    let (here, there) = (
+        Vec3::new(7400.0, 2100.0, 600.0),
+        Vec3::new(7500.0, 2100.0, 610.0),
+    );
+    let mut map = FacetMap::new(false, |_, _| false);
+    map.set_wmo_objects(&[placed(here)], &app);
+    assert!(map.holds_wmo_object(GUID));
+    assert_eq!(object_ids(&map, column(here), wmo::WMO), vec![GUID]);
+    assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
+
+    map.move_wmo_object(GUID, placed(there).matrix, GUID);
+    assert_eq!(object_ids(&map, column(there), wmo::WMO), vec![GUID]);
+    assert!(object_ids(&map, column(here), wmo::WMO).is_empty());
+
+    map.set_wmo_objects(&[], &app);
+    assert!(!map.holds_wmo_object(GUID));
+    assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
+}

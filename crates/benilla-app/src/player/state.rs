@@ -383,6 +383,9 @@ pub(crate) struct Player {
     /// When the current airborne phase began (`Time::elapsed_secs`): the wire `fall_time`, and the
     /// take-off and landing edges that emit `MSG_MOVE_JUMP` and `MSG_MOVE_FALL_LAND`.
     pub(super) airborne_since: Option<f32>,
+    /// A fall ended on the ground in one of this frame's moves (`0x6eb0b0`), though a later
+    /// one may have left it again: the landing the animation plays (`0x73d2b0`).
+    pub(super) landed: bool,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
@@ -533,7 +536,7 @@ impl Player {
     /// Turn the aim by `radians`, the scripted mouse turn (`capture::probe_look`): the same
     /// `face_yaw` a real mouse turn writes and the facing stream diffs.
     pub(crate) fn turn_aim(&mut self, radians: f32) {
-        self.face_yaw += radians;
+        self.face_yaw = crate::creature_anim::wrap_pi(self.face_yaw + radians);
     }
 
     /// Set the mover pitch, the scripted dive (`capture::probe_pitch`), under the pitch setter's

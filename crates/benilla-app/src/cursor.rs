@@ -333,6 +333,8 @@ impl Plugin for CursorPlugin {
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
             .add_systems(
                 Update,
+                // The cursor slot of the layer drain, as on the other platforms: a handler's
+                // write after it stands at the frame's end.
                 park_displayed_cursor.in_set(crate::game_loop::LayerDrain::Cursor),
             )
             .add_systems(

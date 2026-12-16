@@ -4,8 +4,8 @@
 //! The local player's counters are private descriptor fields the app pushes as a [`HonorState`];
 //! another player's arrive as a `MSG_INSPECT_HONOR_STATS` reply ([`InspectHonorData`]), whose
 //! presence is `HasInspectHonorData`. With nothing held every getter answers zeros at full width,
-//! as the reference reads zero-initialised slots ungated. A foreign player's current rank is
-//! public and rides [`UnitState::pvp_rank`](super::UnitState::pvp_rank).
+//! as the reference reads zero-initialised slots ungated. In 3.3.5a `UnitPVPRank` (`0x611c40`)
+//! always returns 0.
 //!
 //! The internal rank (0 none, 1..=4 dishonorable, 5..=18 Scout or Private to High Warlord or
 //! Grand Marshal, 19 the racial "Leader") keys the `PVP_RANK_<rank>_<team>` GlobalStrings; the
@@ -35,9 +35,6 @@ pub struct HonorState {
     /// `PLAYER_FIELD_BYTES` byte 3: the highest lifetime rank, internal scale. Carried raw: only
     /// `GetPVPLifetimeStats` hides a value below 5.
     pub highest_rank: u8,
-    /// The current rank, internal scale, 0 for none; the same public byte as
-    /// [`UnitState::pvp_rank`](super::UnitState).
-    pub rank: u8,
     /// `PLAYER_FIELD_HONOR_CURRENCY` and `_ARENA_CURRENCY`, the point balances.
     pub honor_currency: u32,
     pub arena_currency: u32,
@@ -419,25 +416,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitPVPRank(unit) → the unit's current rank, internal, 0 for none. The reference reads the
-    // named object's own byte (`[+0xe68]+0x1f`, in public `PLAYER_BYTES_3`), which is how the
-    // inspect pane reads a foreign rank. Anything unresolved reads 0, never nil; a non-string
-    // argument raises.
-    //
-    // The engine's player gate is not re-applied: it tests the type mask, while our `is_player`
-    // comes from the app's later guid-keyed enrichment, so a snapshot pushed before it would zero a
-    // real player's rank. A creature has no player block, so its byte is 0.
+    // UnitPVPRank(unit) (`0x611c40`): 3.3.5a has no current PvP rank; validates a string
+    // argument (raising `Usage: UnitPVPRank("unit")` otherwise) and always pushes 0.
     g.set(
         "UnitPVPRank",
         lua.create_function(|lua, token: Value| {
-            let token = Some(string_arg(lua, token, "Usage: UnitPVPRank(\"unit\")")?);
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            Ok(token
-                .as_ref()
-                .and_then(|t| model.unit(t))
-                .map_or(0i64, |u| i64::from(u.pvp_rank)))
+            let _ = string_arg(lua, token, "Usage: UnitPVPRank(\"unit\")")?;
+            Ok(0i64)
         })?,
     )?;
 

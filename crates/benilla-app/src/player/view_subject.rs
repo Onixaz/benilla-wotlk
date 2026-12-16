@@ -13,12 +13,29 @@ use bevy::prelude::*;
 
 use super::{head_height, CameraPivot};
 use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
+use benilla_protocol::EntityKind;
+
+/// The active camera's own world position (`[cam+0x8]`) and facing (`[cam+0x11c]`), used by
+/// `GetPlayerFacing` (`0x60a4ea`), the minimap layer update (`0x57c6fa`) and the minimap draw
+/// (`0x581ef6`) when the camera's followed guid does not resolve to a held object.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CameraPose {
+    pub(crate) position: Vec3,
+    pub(crate) facing: f32,
+}
 
 /// Where the camera rig sits this frame when it is not our body; `None` is the body. It carries a
 /// resolved pose because the controller, holding our own `Transform`, cannot query another's.
 #[derive(Resource, Default)]
 pub(crate) struct ViewSubject {
     pub(crate) remote: Option<RemoteView>,
+    /// `true` when the camera's followed guid (`[cam+0x88]`/`[cam+0x8c]`) does not resolve to a
+    /// held object (for instance, a far-sight target that despawned or left the stream before the
+    /// clear). `GetPlayerFacing` (`0x60a4ea`) and the minimap (`0x57c6fa`, `0x581ef6`) then read
+    /// the camera's own pose instead of our body.
+    pub(crate) unheld_subject: bool,
+    /// Last published active camera pose; `None` when no active camera exists (`0x60a494`).
+    pub(crate) camera_pose: Option<CameraPose>,
 }
 
 /// A vehicle seat's camera focus (`0x759200`), which the camera orbits while no far sight does:
@@ -37,7 +54,7 @@ pub(crate) struct RemoteView {
     pub(crate) entity: Entity,
     /// The subject's feet in world space, which the rig orbits.
     pub(crate) feet: Vec3,
-    /// Its framing pivot height above the feet, as [`head_height`] gives it.
+    /// Its framing pivot height above the feet, under the unit ceiling `0x718080` sets.
     pub(crate) pivot_height: f32,
     /// Its facing, the yaw of its rotation, which a unit builds from its wire yaw alone; what
     /// `GetPlayerFacing` (`0x60a490`) answers while the camera follows it.
@@ -121,6 +138,14 @@ pub(crate) fn on_far_sight_field(
     }
 }
 
+/// A far-sight subject's pose, model pivot, wire kind and scale, and collision height.
+type SubjectPose = (
+    &'static Transform,
+    Option<&'static CameraPivot>,
+    Option<&'static crate::net::NetEntity>,
+    Option<&'static crate::entities::CollisionHeight>,
+);
+
 /// Resolves our `PLAYER_FARSIGHT` into a pose, before the controller runs; a subject not yet
 /// streamed leaves the camera on the body.
 pub(super) fn publish_view_subject(
@@ -128,11 +153,8 @@ pub(super) fn publish_view_subject(
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     index: Res<GuidIndex>,
     // The pivot height takes the raw `OBJECT_FIELD_SCALE_X`, not the eased render scale.
-    poses: Query<(
-        &Transform,
-        Option<&CameraPivot>,
-        Option<&crate::net::NetEntity>,
-    )>,
+    poses: Query<SubjectPose>,
+    cams: Query<(&Transform, &super::camera::FlyCam)>,
     vehicle: Option<Res<VehicleFocus>>,
     clear: Res<FarSightClear>,
 ) {
@@ -141,16 +163,29 @@ pub(super) fn publish_view_subject(
         .next()
         .and_then(|store| store.0.player_farsight());
     let anchor = field.filter(|&f| !clear.cuts(f));
-    subject.remote = anchor
+    let resolved_anchor = anchor
         .and_then(|guid| index.0.get(&guid).copied())
         .and_then(|entity| Some((entity, poses.get(entity).ok()?)))
-        .map(|(entity, (t, pivot, net))| RemoteView {
+        .map(|(entity, (t, pivot, net, height))| RemoteView {
             entity,
             feet: t.translation,
-            pivot_height: head_height(pivot, net.map_or(1.0, |n| n.scale)),
+            // `0x604e00` caps a unit subject's pivot under `0x718080` (`0x604e85`), as any target's.
+            pivot_height: if net
+                .is_some_and(|n| matches!(n.kind, EntityKind::Unit | EntityKind::Player))
+            {
+                super::body_pose::pivot_target(pivot, net, height, false)
+                    .unwrap_or_else(|| head_height(None, 1.0))
+            } else {
+                head_height(pivot, net.map_or(1.0, |n| n.scale))
+            },
             facing: t.rotation.to_euler(EulerRot::YXZ).0,
-        })
-        .or_else(|| vehicle.as_deref().and_then(|v| v.0));
+        });
+    subject.unheld_subject = anchor.is_some() && resolved_anchor.is_none();
+    subject.remote = resolved_anchor.or_else(|| vehicle.as_deref().and_then(|v| v.0));
+    subject.camera_pose = cams.iter().next().map(|(t, c)| CameraPose {
+        position: t.translation,
+        facing: c.yaw(),
+    });
 }
 
 #[cfg(test)]
@@ -265,6 +300,74 @@ mod tests {
         assert!(
             app.world().resource::<ViewSubject>().remote.is_some(),
             "a fresh set looks again"
+        );
+    }
+
+    #[test]
+    fn a_far_sight_unit_frames_under_the_unit_ceiling_and_an_effect_does_not() {
+        let mut app = App::new();
+        const ME: u64 = 0x7;
+        app.init_resource::<ViewSubject>()
+            .init_resource::<FarSightClear>()
+            .init_resource::<GuidIndex>()
+            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .add_systems(Update, publish_view_subject);
+        register(&mut app);
+        let tall = CameraPivot {
+            height_local: 12.86,
+            swim_drop_local: 0.0,
+        };
+        let net = |kind| crate::net::NetEntity {
+            kind,
+            display_id: None,
+            scale: 1.0,
+        };
+        // A vehicle whose model has no neck attachment, so its pivot is its whole box.
+        let vehicle = app
+            .world_mut()
+            .spawn((Transform::default(), tall, net(EntityKind::Unit)))
+            .id();
+        let effect = app
+            .world_mut()
+            .spawn((Transform::default(), tall, net(EntityKind::DynamicObject)))
+            .id();
+        let me = app
+            .world_mut()
+            .spawn((
+                SelfPlayer,
+                Transform::default(),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
+            ))
+            .id();
+        let look_at = |app: &mut App, guid: u32, entity: Entity| {
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(u64::from(guid), entity);
+            const FARSIGHT: u16 = benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
+            let fields =
+                benilla_protocol::ObjectFields::from_pairs(&[(FARSIGHT, guid), (FARSIGHT + 1, 0)]);
+            *app.world_mut().get_mut::<ObjectStore>(me).unwrap() = ObjectStore(fields.clone());
+            crate::net::handlers::dispatch(
+                app.world_mut(),
+                vec![benilla_protocol::SessionEvent::ObjectValues { guid: ME, fields }],
+            );
+            app.update();
+            app.world()
+                .resource::<ViewSubject>()
+                .remote
+                .unwrap()
+                .pivot_height
+        };
+        let unit_cap = crate::player::camera::pivot_ceiling(None, false);
+        assert_eq!(
+            look_at(&mut app, 0x10, vehicle),
+            unit_cap,
+            "a unit is capped at the default collision height less 1/6 yd, as `0x718080` sets"
+        );
+        assert!(
+            look_at(&mut app, 0x20, effect) > 12.0,
+            "a dynamic object takes no unit ceiling (`0x604e85` tests the unit bit)"
         );
     }
 }

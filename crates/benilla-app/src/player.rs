@@ -80,10 +80,11 @@ use controller::control;
 pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
+pub(crate) use camera::FlyCam;
 pub(crate) use camera::{
     clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, VehicleChase, VehicleFade,
 };
-use camera::{model_pivot_height, run_look_session, CollisionArm, FlyCam, LookButton};
+use camera::{model_pivot_height, run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
@@ -110,6 +111,8 @@ pub(crate) use state::{
 pub(crate) use swim::{may_swim, swim_enter_depth};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
+#[cfg(test)]
+pub(crate) use view_subject::CameraPose;
 pub(crate) use view_subject::{RemoteView, VehicleFocus, ViewSubject};
 
 /// The camera subject's publish, which the vehicle camera's feed precedes.
@@ -249,8 +252,6 @@ impl Plugin for PlayerPlugin {
             (world_focus::publish_viewer, world_focus::publish_view_focus)
                 .chain()
                 .in_set(crate::game_loop::StreamStep::Interest)
-                // The timers (`0x481100` at `0x47f113`) ahead of the world's update (`0x4faadf`).
-                .after(crate::area_trigger::check_area_triggers)
                 .before(benilla_world::schedule::WorldStage::Stream),
         )
         .add_systems(
@@ -354,14 +355,14 @@ impl Plugin for PlayerPlugin {
                 .in_set(crate::char_select::InWorldGated),
         )
         // A session end (a `/logout` or a lost session) drops `active`, re-arming the take-control
-        // latch for the next login: the game's destroy drops the movement's state (`0x4065e6`),
-        // here off the session's end in the poll; ungated, as the message lands while the state
-        // flips.
+        // latch for the next login: the game's destroy drops the movement's state (`0x4065e6` in
+        // `0x406510`), here off the session's end in the poll, with the handlers' data ahead of
+        // the passes that raise; ungated, as the message lands while the state flips.
         .add_systems(
             Update,
             wire_in::release_on_session_end
-                .in_set(crate::game_loop::GameLoop::Net)
-                .after(WorldStage::Net),
+                .in_set(crate::game_loop::NetStep::Handlers)
+                .before(crate::char_select::debug_logout_smoke),
         )
         // Embodiment, before every reader of the marker.
         .add_systems(

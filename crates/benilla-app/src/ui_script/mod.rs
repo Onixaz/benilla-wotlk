@@ -470,20 +470,22 @@ impl Plugin for UiScriptPlugin {
             .add_systems(
                 Update,
                 // Our player's create, in the poll's packet.
-                lifecycle::arm_leaving_world_on_self_create.in_set(crate::game_loop::GameLoop::Net),
+                lifecycle::arm_leaving_world_on_self_create
+                    .in_set(crate::game_loop::NetStep::Handlers),
             )
             // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
             // ahead of it, else the next.
             .init_resource::<ReloadUiPending>()
             .init_resource::<ReloadEntry>()
             // The glue idle (`0x4dab40`), after the frame's packets: the alert, the native
-            // login's news and the screen state's arm, each raise with the `World` lent; then its
-            // world-entry leg, the login the last frame's load owes (`0x4db95a`), or the game
+            // login's news and the screen state's arm, each raise with the `World` lent; the
+            // status poll's screen move (`0x4dacd1`, `0x4dacf6`); then its world-entry leg, the login the last frame's load owes (`0x4db95a`), or the game
             // init with the UI load (`0x4db8f5`), one per call. Exclusive edges on the VM.
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
                     glue_mgr::drive_glue_mgr,
+                    crate::login::to_select_on_auth,
                     lifecycle::send_owed_login,
                     lifecycle::run_pending_entry_load,
                 )

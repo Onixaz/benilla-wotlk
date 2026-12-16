@@ -238,6 +238,10 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::target::latch_press_pick", "Input"),
     ("benilla_app::ui_action::", "Input"),
     ("benilla_app::ui_chat::", "Input"),
+    (
+        "benilla_app::ui_chat::channels::end_session_channels_on_disconnect",
+        "Net",
+    ),
     ("benilla_app::ui_merchant::", "Input"),
     ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_script::", "Input"),
@@ -246,7 +250,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::", "Input"),
     ("benilla_app::train::", "Input"),
     // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
-    ("benilla_app::account_data::", "Net"),
     ("benilla_app::char_select::", "Net"),
     ("benilla_app::entities::model_scale::", "Net"),
     ("benilla_app::entities::collision_height::", "Net"),
@@ -290,7 +293,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_loot::", "Net"),
     ("benilla_app::ui_party::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
-    ("benilla_app::ui_taxi::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
     ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
@@ -374,7 +376,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::combat_log::", "World/Lists"),
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
-    ("benilla_app::area_trigger::", "World/Stream"),
     ("benilla_app::facet_objects::", "World/Stream"),
     ("benilla_app::entities::scope_entity_art", "World/Stream"),
     ("benilla_app::player::world_focus::", "World/Stream"),
@@ -563,7 +564,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
     // #1796), and the font engine's build.
     ("benilla_app::area::feed_zone_events", "Render/Ahead"),
-    ("benilla_app::ui_chat::channels::", "Render/Ahead"),
     ("benilla_app::ui_text::", "Render/Ahead"),
     ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
     // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
@@ -584,6 +584,9 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
     // (Their `creature_anim` and `entities` systems take those modules' rows.)
     ("benilla_app::scene_keys::", "Post/Scene"),
+    // A GameObject model's completion callback and its re-arm, called inside the time advance
+    // (`0x832415`).
+    ("benilla_app::go_anim::", "Post/Scene"),
     ("benilla_app::ranged_flex::", "Post/Scene"),
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
@@ -698,6 +701,13 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::capture::probes::world_census::",
         "Render/Read",
     ),
+    // The present (`0x682a00`): the glyph sheet's hand-off, then Bevy's asset flush again, for
+    // what the render changed.
+    (
+        "benilla_app::ui_text::engine::gpu::publish_sheet",
+        "Post/Present",
+    ),
+    ("benilla_app::game_loop::flush_at_present", "Post/Present"),
     // Engine systems: transform propagation, visibility, animation, text (the dev overlay's) and
     // the render's extraction prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
@@ -743,12 +753,14 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::WorldFrame,
     ),
     ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
+    ("::login::to_select_on_auth", IdleHandler::Glue),
     ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
     (
         "::ui_script::lifecycle::run_pending_entry_load",
         IdleHandler::Glue,
     ),
     ("::minimap::tick_game_clock", IdleHandler::Client),
+    ("::console::console_idle", IdleHandler::Console),
     (
         "::ui_script::lifecycle::run_pending_reload",
         IdleHandler::Ui,
@@ -1178,22 +1190,90 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     let idle = at("benilla_app::game_loop::run_idle");
-    for system in [
-        "benilla_app::go_anim::sync_wire_go_state",
-        "benilla_app::go_anim::drive_go_anim",
-        "benilla_app::go_anim::drive_go_collision",
-    ] {
-        assert!(
-            at(system) < idle,
-            "{system} runs after the movement idle that reads its door"
-        );
-        let key = f.order[at(system)];
-        assert_eq!(
-            f.slot.get(&NodeId::System(key)).copied(),
-            Some("Net"),
-            "{system} is the poll's"
-        );
+    let system = "benilla_app::go_anim::drive_go_collision";
+    assert!(
+        at(system) < idle,
+        "{system} runs after the movement idle that reads its door"
+    );
+    let key = f.order[at(system)];
+    assert_eq!(
+        f.slot.get(&NodeId::System(key)).copied(),
+        Some("Net"),
+        "{system} is the poll's"
+    );
+}
+
+/// A dead connection's channel session ends in the poll that sees the drop (`0x401fd0`, from
+/// `0x47dc20` at `0x47f149`): after the packet pass and before the same frame's idle
+/// (`0x47f15b`), so no idle or layer update reads the old roster.
+#[test]
+fn a_dead_connections_channels_end_in_the_poll_ahead_of_the_idle() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
     }
+    let at = |path: &str| {
+        f.order
+            .iter()
+            .position(|k| f.names[&NodeId::System(*k)] == path)
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let end = at("benilla_app::ui_chat::channels::end_session_channels_on_disconnect");
+    assert!(at("benilla_app::net::apply::apply_net_updates") < end);
+    assert!(end < at("benilla_app::game_loop::run_idle"));
+    assert_eq!(
+        f.slot.get(&NodeId::System(f.order[end])).copied(),
+        Some("Net")
+    );
+}
+
+/// The poll runs in its steps ([`NetStep`]): every pair in it with a conflict no class explains
+/// is ordered, by the handlers' order (`0x47dc20` at `0x47f149`) or the data ahead of the raises.
+#[test]
+fn the_poll_has_no_undeclared_order() {
+    use crate::game_plugins::schedule_tests::{census, SyncPoints};
+    let mut app = census_client();
+    let c = census(&mut app, Update, SyncPoints::Declared);
+    if !c.systems.values().any(|s| s.name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let in_poll = |k: SystemKey| c.systems.get(&k).and_then(|s| s.slot) == Some("Net");
+    let left: Vec<String> = c
+        .conflicts
+        .iter()
+        .filter(|(a, b, what)| {
+            let both_hold_vm = c.holds_vm.contains(a) && c.holds_vm.contains(b);
+            c.classes.class_of(what, both_hold_vm).is_none() && (in_poll(*a) || in_poll(*b))
+        })
+        .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
+        .collect();
+    assert!(left.is_empty(), "undeclared in the poll: {left:#?}");
+}
+
+/// The client's init loads every table before the loop's first frame (`0x6337d0`, from `0x634e00`
+/// at `0x634e2f`, from the init `0x404130` at `0x40414b`): the taxi tables load at startup, not in
+/// a frame's poll.
+#[test]
+fn the_taxi_tables_load_at_the_clients_init() {
+    let mut app = census_client();
+    let load = "benilla_app::ui_taxi::routing::load_taxi_catalogs";
+    let update = frame(&mut app, Update);
+    if !named(&update) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(
+        !update.names.values().any(|n| n == load),
+        "{load} runs in a frame"
+    );
+    let startup = frame(&mut app, Startup);
+    assert!(
+        startup.names.values().any(|n| n == load),
+        "{load} runs at startup"
+    );
 }
 
 /// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
@@ -1524,14 +1604,6 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::entities::missile::release_missiles",
             "::scene_keys::fire_scene_anim_keys",
         ),
-        (
-            "::area_trigger::check_area_triggers",
-            "::world_focus::publish_viewer",
-        ),
-        (
-            "::area_trigger::check_area_triggers",
-            "::terrain_stream::stream_terrain",
-        ),
         ("::player::controller::seat", "::view::publish_camera_pose"),
         (
             "::ui_loot::drain_loot",
@@ -1813,6 +1885,17 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
             "::creature_anim::drive_nock_latch",
             "::bowstring::draw_bowstrings",
         ),
+        // A model's completion is queued behind its keys (`0x8323dc` after `0x8323bf`) and called
+        // in the advance (`0x832415`), the re-arm ahead of the animate.
+        (keys, "::go_anim::retire_transient_anim"),
+        (
+            "::go_anim::retire_transient_anim",
+            "::go_anim::drive_go_anim",
+        ),
+        (
+            "::go_anim::drive_go_anim",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
         (keys, "::bowstring::draw_bowstrings"),
         (keys, "::fishing_line::draw_fishing_lines"),
         (keys, "::weapon_trail::draw_weapon_trails"),
@@ -1853,10 +1936,6 @@ fn the_render_runs_in_its_sub_order() {
     let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
     let update_order = [
         ("::ui_text::engine::gpu::init", "::area::feed_zone_events"),
-        (
-            "::ui_chat::channels::end_session_channels_on_disconnect",
-            "::area::feed_zone_events",
-        ),
         (
             "::area::feed_zone_events",
             "::sound::liquid_loop::drive_liquid_loop",
@@ -2358,6 +2437,115 @@ fn no_render_system_writes_what_a_bevy_pass_draws_after_it() {
     );
 }
 
+/// The image asset's type path.
+const IMAGE: &str = "bevy_image::image::Image";
+
+/// The paint tail's exclusive systems that write an asset, which their declared access cannot show,
+/// each with the asset types it writes, by type path.
+const EXCLUSIVE_ASSET_WRITERS: &[(&str, &[&str])] = &[
+    // Each lends the `World` to Lua, whose texture verbs load images.
+    ("::vplates::drive_vplates", &[IMAGE]),
+    ("::ui_script::extract::paint_script", &[IMAGE]),
+    ("::minimap::draw_minimap", &[IMAGE]),
+    ("::cinematic::feed_ui", &[IMAGE]),
+    // The model panes' tiles: their atlas image, their meshes and their batch materials.
+    (
+        "::ui_models::sync_tiles",
+        &[
+            IMAGE,
+            "bevy_mesh::mesh::Mesh",
+            "benilla_assets::materials::WowModelMaterial",
+        ],
+    ),
+    // The movie's frame uploaded into its image.
+    ("::ui_movie::player::drive_movie", &[IMAGE]),
+];
+
+/// Every asset type a system of the paint's tail writes (`Assets<A>`), by `A`'s path, with its
+/// writers: declared by the non-exclusive ones, listed for the exclusive ones.
+fn paint_tail_asset_writes(app: &mut App) -> std::collections::BTreeMap<String, Vec<String>> {
+    let post = slotted_access(app, PostUpdate);
+    let components = app.world().components();
+    let mut writes: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (name, slot, access, exclusive) in &post {
+        let Some(slot) = slot else {
+            continue;
+        };
+        if *slot == "Post/Present" {
+            continue;
+        }
+        if *exclusive {
+            for (_, kinds) in EXCLUSIVE_ASSET_WRITERS
+                .iter()
+                .filter(|(k, _)| name.contains(k))
+            {
+                for kind in *kinds {
+                    writes
+                        .entry(kind.to_string())
+                        .or_default()
+                        .push(name.clone());
+                }
+            }
+            continue;
+        }
+        for id in access.resource_writes() {
+            let Some(resource) = components.get_name(id) else {
+                continue;
+            };
+            let resource = resource.to_string();
+            let Some(kind) = resource
+                .strip_prefix("bevy_asset::assets::Assets<")
+                .and_then(|k| k.strip_suffix('>'))
+            else {
+                continue;
+            };
+            writes
+                .entry(kind.to_string())
+                .or_default()
+                .push(name.clone());
+        }
+    }
+    writes
+}
+
+/// Every asset type the paint's tail writes is flushed again at the present, after every writer:
+/// a render-step `get_mut` reaches the draw the frame it lands.
+#[test]
+fn every_asset_the_paint_tail_writes_is_flushed_at_the_present() {
+    let mut app = census_client();
+    let writes = paint_tail_asset_writes(&mut app);
+    let post = slotted_access(&mut app, PostUpdate);
+    if !post.iter().any(|(n, ..)| n.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let flushed: BTreeSet<String> = post
+        .iter()
+        .filter(|(_, slot, ..)| *slot == Some("Post/Present"))
+        .filter_map(|(n, ..)| {
+            let kind = n
+                .strip_prefix("benilla_app::game_loop::flush_at_present<")?
+                .strip_suffix('>')?;
+            Some(kind.to_string())
+        })
+        .collect();
+    let missing: Vec<String> = writes
+        .iter()
+        .filter(|(kind, _)| !flushed.contains(*kind))
+        .map(|(kind, writers)| format!("{kind}: {writers:#?}"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "asset types the paint's tail writes with no flush at the present: {missing:#?}"
+    );
+    // Every flush stands for a writer.
+    let idle: Vec<&String> = flushed
+        .iter()
+        .filter(|k| !writes.contains_key(*k))
+        .collect();
+    assert!(idle.is_empty(), "flushes with no writer: {idle:?}");
+}
+
 /// The tick's walk runs the world frame's work in the world frame's slot, after its `OnUpdate`
 /// (`0x4fa052` -> `0x490770`, then `0x4fa057` onward), with the `World` lent: a hooked
 /// `WorldFrame` `OnUpdate` runs before the hit test, and a child of the world frame after it.
@@ -2754,9 +2942,10 @@ fn configures_a_slot(text: &str) -> bool {
 
 #[test]
 fn a_new_entry_runs_ahead_of_equal_priorities() {
-    use IdleHandler::{AutoCombat, Client, Glue, Movement, Ui, WorldFrame};
+    use IdleHandler::{AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame};
     let mut list = IdleList::default();
-    // The glue init at process start (`0x4dbb27`).
+    // The console at 7.0 (`0x76601d`), then the glue init at process start (`0x4dbb27`).
+    list.register(Console);
     list.register(Glue);
     // A fresh login: FrameXML makes the world frame (-1000.0, `0x4fae91`) and the UI init registers
     // the UI idle, then the movement init (2.0, `0x4015d3`) and the world entry the client idle
@@ -2766,27 +2955,36 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
     list.register(Ui);
     list.register(Movement);
     list.register(Client);
-    assert_eq!(list.order(), [Movement, Client, Ui, Glue, WorldFrame]);
+    assert_eq!(
+        list.order(),
+        [Console, Movement, Client, Ui, Glue, WorldFrame]
+    );
     // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`), the world
     // frame going and made again with it.
     list.unregister(Ui);
     list.unregister(WorldFrame);
     list.register(WorldFrame);
     list.register(Ui);
-    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    assert_eq!(
+        list.order(),
+        [Console, Movement, Ui, Client, Glue, WorldFrame]
+    );
     // The auto-ranged combat-mode enter: auto-combat runs first among the 0.0 group while it
     // exists (`0x6e4b3a`, `0x6e16e5`), never ahead of the movement.
     list.register(AutoCombat);
     assert_eq!(
         list.order(),
-        [Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
+        [Console, Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
     );
     list.unregister(AutoCombat);
-    assert_eq!(list.order(), [Movement, Ui, Client, Glue, WorldFrame]);
+    assert_eq!(
+        list.order(),
+        [Console, Movement, Ui, Client, Glue, WorldFrame]
+    );
     // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`).
     list.unregister(Client);
     list.unregister(Movement);
-    assert_eq!(list.order(), [Ui, Glue, WorldFrame]);
+    assert_eq!(list.order(), [Console, Ui, Glue, WorldFrame]);
 }
 
 #[derive(Resource, Default)]
@@ -2819,13 +3017,18 @@ fn the_walk_runs_an_entry_registered_ahead_of_it_and_skips_one_removed() {
         list.register(IdleHandler::Client);
         list.register(IdleHandler::Ui);
     }
-    // Ui, Client, AutoCombat, Glue: the re-registered UI idle runs again behind the marker
+    // Console, Ui, Client, AutoCombat, Glue: the re-registered UI idle runs again behind the marker
     // (`0x480ad0`).
     app.update();
     assert_eq!(app.world().resource::<Ran>().0, ["ui", "ui", "client"]);
     assert_eq!(
         app.world().resource::<IdleList>().order(),
-        [IdleHandler::Ui, IdleHandler::Client, IdleHandler::Glue]
+        [
+            IdleHandler::Console,
+            IdleHandler::Ui,
+            IdleHandler::Client,
+            IdleHandler::Glue
+        ]
     );
     app.update();
     assert_eq!(app.world().resource::<Ran>().0[3..], ["ui", "client"]);
@@ -2947,6 +3150,7 @@ fn frame_map() {
                 ));
             }
             let mut list = IdleList::default();
+            list.register(IdleHandler::Console);
             list.register(IdleHandler::Glue);
             out.push_str(&format!("  - at process start: {:?}\n", list.order()));
             list.register(IdleHandler::WorldFrame);
@@ -3013,4 +3217,41 @@ fn frame_map() {
         ));
     }
     std::fs::write(path, out).expect("the frame map is written");
+}
+
+/// The area-trigger check and the account-data save run from the timers' dispatch at the loop's
+/// head (`0x481100` at `0x47f113`), ahead of the same frame's packets (`0x47f149`): no polled
+/// system of either is left in the frame.
+#[test]
+fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
+    let mut app = census_client();
+    let f = frame(&mut app, Update);
+    if !named(&f) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let slot_of = |path: &str| {
+        f.order
+            .iter()
+            .find(|k| f.names[&NodeId::System(**k)] == path)
+            .and_then(|k| f.slot.get(&NodeId::System(*k)).copied())
+    };
+    assert_eq!(
+        slot_of("benilla_app::game_loop::run_timers"),
+        Some("Timers")
+    );
+    assert_eq!(
+        slot_of("benilla_app::net::apply::apply_net_updates"),
+        Some("Net")
+    );
+    for gone in [
+        "benilla_app::area_trigger::check_area_triggers",
+        "benilla_app::area_trigger::check",
+        "benilla_app::account_data::tick_and_send",
+    ] {
+        assert!(
+            !f.names.values().any(|n| n == gone),
+            "{gone} is polled in the frame"
+        );
+    }
 }

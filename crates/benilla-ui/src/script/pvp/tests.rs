@@ -14,7 +14,6 @@ fn honor_state() -> HonorState {
         yesterday_honor: 23,
         lifetime_hk: 51,
         highest_rank: 11,
-        rank: 9,
         honor_currency: 4_321,
         arena_currency: 765,
     }
@@ -44,7 +43,6 @@ fn player() -> UnitState {
         // walk that keys every rank title.
         faction_group: Some("Alliance".into()),
         pvp_team: 1,
-        pvp_rank: 9,
         ..Default::default()
     }
 }
@@ -390,7 +388,6 @@ fn a_sideless_player_still_has_a_team_digit_because_his_race_has_one() {
                 // …and the race still names Alliance.
                 pvp_team: 1,
                 sex: 2,
-                pvp_rank: 18,
                 ..player()
             }),
         );
@@ -405,7 +402,6 @@ fn a_sideless_player_still_has_a_team_digit_because_his_race_has_one() {
             Some(UnitState {
                 faction_group: Some("Alliance".into()),
                 pvp_team: -1,
-                pvp_rank: 18,
                 ..player()
             }),
         );
@@ -502,7 +498,6 @@ fn get_pvp_rank_info_takes_a_second_argument_three_different_ways() {
                 is_player: true,
                 faction_group: Some("Horde".into()),
                 pvp_team: 0,
-                pvp_rank: 14,
                 ..Default::default()
             }),
         );
@@ -607,9 +602,10 @@ fn get_pvp_rank_info_raises_without_a_numeric_first_argument() {
     });
 }
 
-/// `PLAYER_BYTES_3` is public, and the reference's inspect pane calls `UnitPVPRank("target")`.
+/// `UnitPVPRank` (`0x611c40`): 3.3.5a has no current PvP rank; always returns 0 for any string
+/// token and raises on a missing or non-string argument.
 #[test]
-fn unit_pvp_rank_answers_for_a_foreign_unit() {
+fn unit_pvp_rank_always_returns_zero_in_335a() {
     let (mut s, mut live_v) = seated();
     crate::script::live::lending(&mut live_v, || {
         s.set_unit(
@@ -620,35 +616,14 @@ fn unit_pvp_rank_answers_for_a_foreign_unit() {
                 is_player: true,
                 faction_group: Some("Horde".into()),
                 pvp_team: 0,
-                pvp_rank: 14,
                 ..Default::default()
             }),
         );
-        assert_eq!(
-            s.eval::<i64>(r#"return UnitPVPRank("target")"#).unwrap(),
-            14
-        );
-        assert_eq!(s.eval::<i64>(r#"return UnitPVPRank("player")"#).unwrap(), 9);
-        // A creature reads 0 because it has no player descriptor block to decode a rank from; the
-        // binding does not re-gate on `is_player`.
-        s.set_unit(
-            "mouseover",
-            Some(UnitState {
-                exists: true,
-                name: Some("Timber Wolf".into()),
-                is_player: false,
-                ..Default::default()
-            }),
-        );
+        assert_eq!(s.eval::<i64>(r#"return UnitPVPRank("target")"#).unwrap(), 0);
+        assert_eq!(s.eval::<i64>(r#"return UnitPVPRank("player")"#).unwrap(), 0);
         assert_eq!(
             s.eval::<i64>(r#"return UnitPVPRank("mouseover")"#).unwrap(),
             0
-        );
-        s.set_unit("mouseover", None);
-        assert_eq!(
-            s.eval::<i64>(r#"return UnitPVPRank("mouseover")"#).unwrap(),
-            0,
-            "no snapshot reads 0, like every other numeric Unit* getter"
         );
         // A non-string argument raises rather than answering 0.
         assert!(s.eval::<i64>("return UnitPVPRank()").is_err());

@@ -152,7 +152,6 @@ pub(crate) struct Scene<'w, 's> {
     loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
     cast_events: MessageWriter<'w, CastEvent>,
     go_targets: MessageWriter<'w, SpellGoTargets>,
-    go_lid: MessageWriter<'w, crate::go_anim::GoLidOpen>,
     sheaths: MessageWriter<'w, crate::creature_anim::SheathRequest>,
     /// Where a GO's extra points' transports are.
     decks: Query<'w, 's, &'static GlobalTransform>,
@@ -943,7 +942,6 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
             &mut l.ui,
             &mut l.pending,
             &mut l.queued_melee,
-            &mut sc.go_lid,
             &mut sc.loot_latch,
             (
                 &mut l.cooldowns,
@@ -1220,6 +1218,7 @@ fn on_resume_cast_bar(In(ev): In<SessionEvent>, mut l: Lifecycle) {
         if l.index.0.contains_key(&r.caster) {
             l.ui.cast_edge(CastBarEdge::Resume {
                 caster: r.caster,
+                target: (r.target != 0).then_some(r.target),
                 spell_id: r.spell_id,
                 remaining_ms: r.remaining_ms,
                 total_ms: r.total_ms,
@@ -1830,6 +1829,7 @@ fn spell_start(
         spell_id,
         cast_count,
         cast_time_ms,
+        target,
         immunities,
         hidden,
     });
@@ -1967,7 +1967,6 @@ fn spell_go(
     ui: &mut crate::ui_script::live::UiEvents,
     pending: &mut PendingCast,
     queued_melee: &mut QueuedMeleeSpell,
-    go_lid: &mut MessageWriter<crate::go_anim::GoLidOpen>,
     // The loot-target latch, armed here for a chest.
     loot_latch: &mut crate::ui_loot::LootLatch,
     // The cooldown store and what it reads; the last member is the pet's, the second bank this
@@ -2063,11 +2062,6 @@ fn spell_go(
                 misses.len()
             ),
         );
-    }
-    // A cast naming a GameObject goes to the GameObject animation driver, which opens the lid on
-    // an open-lock cast, streamed caster or not.
-    if let Some(go_guid) = go_target {
-        go_lid.write(crate::go_anim::GoLidOpen { go_guid, spell_id });
     }
     let (auto_repeat, sheath, (attacking, seen)) = attack_ctx;
     let now = Instant::now();
@@ -3477,7 +3471,6 @@ mod tests {
     fn every_go_reaches_the_unit_cast_feed() {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
-        use crate::go_anim::GoLidOpen;
         use crate::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -3485,7 +3478,6 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<GoLidOpen>()
             .add_message::<crate::creature_anim::SheathRequest>()
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
@@ -3536,7 +3528,6 @@ mod tests {
                           mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
                           mut pending: ResMut<PendingCast>,
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
-                          mut go_lid: MessageWriter<GoLidOpen>,
                           mut cooldowns: ResMut<Cooldowns>,
                           mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                           mut items: ResMut<crate::items::Items>,
@@ -3567,7 +3558,6 @@ mod tests {
                             &mut cast_bar,
                             &mut pending,
                             &mut queued_melee,
-                            &mut go_lid,
                             &mut crate::ui_loot::LootLatch::default(),
                             (
                                 &mut cooldowns,
@@ -4001,7 +3991,6 @@ mod tests {
     ) -> (u32, u32, u32, u64) {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
-        use crate::go_anim::GoLidOpen;
         use crate::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -4023,7 +4012,6 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<GoLidOpen>()
             .add_message::<crate::creature_anim::SheathRequest>()
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
@@ -4073,7 +4061,6 @@ mod tests {
                       mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
                       mut pending: ResMut<PendingCast>,
                       mut queued_melee: ResMut<QueuedMeleeSpell>,
-                      mut go_lid: MessageWriter<GoLidOpen>,
                       mut cooldowns: ResMut<Cooldowns>,
                       mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                       mut items: ResMut<crate::items::Items>,
@@ -4104,7 +4091,6 @@ mod tests {
                         &mut cast_bar,
                         &mut pending,
                         &mut queued_melee,
-                        &mut go_lid,
                         &mut crate::ui_loot::LootLatch::default(),
                         (
                             &mut cooldowns,
@@ -4227,7 +4213,6 @@ mod tests {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
         use crate::entities::ChainHops;
-        use crate::go_anim::GoLidOpen;
         use crate::net::Guid;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -4235,7 +4220,6 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<GoLidOpen>()
             .add_message::<crate::creature_anim::SheathRequest>()
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
@@ -4284,7 +4268,6 @@ mod tests {
                       mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
                       mut pending: ResMut<PendingCast>,
                       mut queued_melee: ResMut<QueuedMeleeSpell>,
-                      mut go_lid: MessageWriter<GoLidOpen>,
                       mut cooldowns: ResMut<Cooldowns>,
                       mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                       mut items: ResMut<crate::items::Items>,
@@ -4315,7 +4298,6 @@ mod tests {
                         &mut cast_bar,
                         &mut pending,
                         &mut queued_melee,
-                        &mut go_lid,
                         &mut crate::ui_loot::LootLatch::default(),
                         (
                             &mut cooldowns,
@@ -4597,7 +4579,6 @@ mod tests {
     fn a_go_deferred_spell_swings_at_its_first_hit_and_the_hunter_shots_do_not() {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::{Casting, Engaged};
-        use crate::go_anim::GoLidOpen;
         use crate::net::{ClientCommand, Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -4635,7 +4616,6 @@ mod tests {
             app.add_message::<CastEvent>()
                 .add_message::<SpellGoTargets>()
                 .add_message::<CombatTextSpawn>()
-                .add_message::<GoLidOpen>()
                 .add_message::<crate::creature_anim::SheathRequest>()
                 .add_message::<crate::player::StandStateRequest>()
                 .init_resource::<GuidIndex>()
@@ -4679,7 +4659,6 @@ mod tests {
                           mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
                           mut pending: ResMut<PendingCast>,
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
-                          mut go_lid: MessageWriter<GoLidOpen>,
                           mut cooldowns: ResMut<Cooldowns>,
                           mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                           mut items: ResMut<crate::items::Items>,
@@ -4711,7 +4690,6 @@ mod tests {
                             &mut cast_bar,
                             &mut pending,
                             &mut queued_melee,
-                            &mut go_lid,
                             &mut crate::ui_loot::LootLatch::default(),
                             (
                                 &mut cooldowns,

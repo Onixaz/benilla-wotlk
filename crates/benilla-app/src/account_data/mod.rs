@@ -35,13 +35,7 @@ impl Plugin for AccountDataPlugin {
             .net_handler(SessionEventKind::AccountDataTimes, on_times)
             .net_handler(SessionEventKind::AccountDataUpdate, on_update)
             .init_resource::<ConfigSlotsOwed>()
-            .net_handler(SessionEventKind::WorldAuthenticated, open_account_scope)
-            .add_systems(
-                Update,
-                tick_and_send
-                    .in_set(benilla_world::schedule::WorldStage::Net)
-                    .after(crate::net::apply_net_updates),
-            );
+            .net_handler(SessionEventKind::WorldAuthenticated, open_account_scope);
         // A quit from the world never leaves `InWorld`: the shutdown's saves run on the exit
         // edge, after the UI's own exit tail fired `PLAYER_LOGOUT`.
         crate::shutdown::on_app_exit(
@@ -111,6 +105,7 @@ fn on_times(In(ev): In<SessionEvent>, world: &mut World) {
         let cvars = world.resource::<Cvars>();
         data.on_times(&times, &gate(cvars))
     });
+    send_outbox(world);
     run_due_loads(world, due);
 }
 
@@ -162,27 +157,43 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
     });
 }
 
-/// The save timers, and what the store queued for the server: through the world writer in the
-/// world, else through the character park, which holds the socket there.
-fn tick_and_send(
-    time: Res<Time>,
-    state: Res<State<crate::char_select::ClientState>>,
-    net: Res<crate::net::NetCommands>,
-    park: Res<crate::net::CharPick>,
-    mut data: ResMut<AccountData>,
-) {
-    data.tick(time.delta_secs());
-    if !data.has_outbox() {
-        return;
-    }
-    let in_world = *state.get() == crate::char_select::ClientState::InWorld;
-    for wire in data.take_outbox() {
+/// What the store queued for the server, sent where it was queued: through the world writer in
+/// the world, else through the character park, which holds the socket there; whether any went.
+pub(crate) fn send_outbox(world: &mut World) -> bool {
+    let Some(wires) = world
+        .get_resource_mut::<AccountData>()
+        .filter(|d| d.has_outbox())
+        .map(|mut d| d.take_outbox())
+    else {
+        return false;
+    };
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    for wire in wires {
         if in_world {
-            let _ = net.0.send(crate::net::ClientCommand::AccountData(wire));
-        } else {
+            if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                let _ = net.0.send(crate::net::ClientCommand::AccountData(wire));
+            }
+        } else if let Some(park) = world.get_resource::<crate::net::CharPick>() {
             let _ = park.0.send(crate::net::CharRequest::AccountData(wire));
         }
     }
+    true
+}
+
+/// When the earliest slot's save timer comes due on the client timers' clock.
+pub(crate) fn save_timer_due(world: &World) -> Option<f64> {
+    world.get_resource::<AccountData>()?.save_due()
+}
+
+/// The earliest slot's save timer (`0x6b9340`), run from the client timers' dispatch: its check,
+/// and the upload it queued sent.
+pub(crate) fn run_save_timer(world: &mut World) {
+    if let Some(mut data) = world.get_resource_mut::<AccountData>() {
+        data.run_save_timer();
+    }
+    send_outbox(world);
 }
 
 /// The account variables' join (`0xbcfb88`): the CVar slots the UI init's load still waits on,
@@ -263,6 +274,7 @@ fn config_slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, byt
 
 /// The slot save (`0x6b9be0`) for each `(slot, bytes)`: written now, uploaded per the gate.
 pub(crate) fn save_slots(world: &mut World, slots: &[(usize, Vec<u8>)]) {
+    let now = crate::game_loop::timer_clock_now(world);
     let Some(cvars) = world.get_resource::<Cvars>() else {
         return;
     };
@@ -274,24 +286,27 @@ pub(crate) fn save_slots(world: &mut World, slots: &[(usize, Vec<u8>)]) {
         return;
     };
     for ((slot, bytes), allow) in slots.iter().zip(allowed) {
-        data.save(*slot, bytes, &move |_: &SlotDef| allow);
+        data.save(*slot, bytes, &move |_: &SlotDef| allow, now);
     }
 }
 
 /// The UI shutdown's writes (`0x528f00`), in its order: the chat cache, the macros, the bindings,
-/// the placed frames, then the CVar slots, `Config.wtf` and the flush ([`shutdown`]).
-pub(crate) fn save_ui(world: &mut World) {
+/// the placed frames, then the CVar slots, `Config.wtf` and the flush ([`shutdown`]); whether the
+/// flush sent an upload.
+pub(crate) fn save_ui(world: &mut World) -> bool {
     crate::ui_chat::settings::save_to_account_data(world);
     crate::ui_macro::save_to_account_data(world);
     crate::bindings::save_to_account_data(world);
     crate::ui_layout::save_to_account_data(world);
-    shutdown(world);
+    shutdown(world)
 }
 
 /// The CVar half of the UI shutdown (`0x5290a0`-`0x5290bb`): the camera into its rows, the
 /// account's and the character's `config-cache.wtf`, `Config.wtf`, the character's rows dropped,
-/// and every pending upload sent now (the flush, `0x6b9b90`).
-pub(crate) fn shutdown(world: &mut World) {
+/// and every pending upload sent now: the flush (`0x6b9b90`) kills each pending slot's timer and
+/// runs its save (`0x6b9340`), which sends the upload in the call, on every shutdown root; whether
+/// one went.
+pub(crate) fn shutdown(world: &mut World) -> bool {
     crate::player::save_camera_to_cvars(world);
     let bodies = world.get_resource::<Cvars>().map(|c| {
         (
@@ -299,12 +314,13 @@ pub(crate) fn shutdown(world: &mut World) {
             c.compose_scope(Scope::Character),
         )
     });
+    let now = crate::game_loop::timer_clock_now(world);
     if let Some((account, character)) = bodies {
         world.resource_scope(|world, mut data: Mut<AccountData>| {
             let cvars = world.resource::<Cvars>();
             let gate = gate(cvars);
-            data.save(store::CONFIG_ACCOUNT, account.as_bytes(), &gate);
-            data.save(store::CONFIG_CHARACTER, character.as_bytes(), &gate);
+            data.save(store::CONFIG_ACCOUNT, account.as_bytes(), &gate, now);
+            data.save(store::CONFIG_CHARACTER, character.as_bytes(), &gate, now);
         });
     }
     crate::cvars::save_config_now(world);
@@ -312,6 +328,7 @@ pub(crate) fn shutdown(world: &mut World) {
     if let Some(mut data) = world.get_resource_mut::<AccountData>() {
         data.flush();
     }
+    send_outbox(world)
 }
 
 /// The logout's end: the character's slots close, after [`shutdown`] sent their uploads.
@@ -334,19 +351,14 @@ fn save_on_exit(world: &mut World) {
         return;
     }
     crate::cvars::fold_dying_vm_cvars(world);
-    save_ui(world);
-    // The uploads the flush queued go out before the process ends: its threads are not joined, so
-    // the exit waits on a barrier behind them, bounded for a link that is gone.
-    let wires = world.resource_mut::<AccountData>().take_outbox();
-    if wires.is_empty() {
+    // The uploads the flush sent reach the socket before the process ends: its threads are not
+    // joined, so the exit waits on a barrier behind them, bounded for a link that is gone.
+    if !save_ui(world) {
         return;
     }
     let Some(net) = world.get_resource::<crate::net::NetCommands>() else {
         return;
     };
-    for wire in wires {
-        let _ = net.0.send(crate::net::ClientCommand::AccountData(wire));
-    }
     let (done, written) = crossbeam_channel::bounded(1);
     if net.0.send(crate::net::ClientCommand::Flush(done)).is_ok()
         && written.recv_timeout(EXIT_FLUSH_WAIT).is_err()
@@ -357,3 +369,61 @@ fn save_on_exit(world: &mut World) {
 
 /// How long the exit waits for its uploads to reach the socket.
 const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A store whose account config slot has a save armed to come due at `due` on the timer clock, its
+/// files under `dir`.
+#[cfg(test)]
+pub(crate) fn armed_for_test(dir: std::path::PathBuf, due: f64) -> AccountData {
+    let mut data = AccountData::default();
+    data.initialize(true, Some(dir));
+    let mut times = [None; 8];
+    times[store::CONFIG_ACCOUNT] = Some(0);
+    data.on_times(
+        &benilla_protocol::messages::AccountDataTimes {
+            server_time: 5000,
+            flag: 1,
+            mask: 0x15,
+            times,
+        },
+        &|_: &SlotDef| true,
+    );
+    // A save arms its slot's timer 30 s out (`0x6b94a1`).
+    assert!(data.save(
+        store::CONFIG_ACCOUNT,
+        b"SET a \"1\"\n",
+        &|_: &SlotDef| true,
+        due - 30.0
+    ));
+    assert_eq!(data.save_due(), Some(due));
+    data
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    /// The flush (`0x6b9b90`) runs each pending slot's save (`0x6b9340`), which sends its upload in
+    /// the call: a `/reload`'s shutdown, like a logout's, has it on the wire before it returns.
+    #[test]
+    fn the_shutdown_sends_the_flushs_uploads_in_the_call() {
+        let dir =
+            std::env::temp_dir().join(format!("benilla-acct-shutdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut world = World::new();
+        world.insert_resource(armed_for_test(dir.clone(), 30.0));
+        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(crate::net::NetCommands(tx));
+
+        assert!(shutdown(&mut world), "the flush sent its upload");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::net::ClientCommand::AccountData(Wire::Upload {
+                slot: 0,
+                ..
+            }))
+        ));
+        assert!(!world.resource::<AccountData>().has_outbox());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

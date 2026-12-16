@@ -66,12 +66,35 @@ pub fn wow_rotation_to_bevy(q: [f32; 4]) -> Quat {
     (to_bevy * q_wow * to_bevy.inverse()).normalize()
 }
 
+/// Inverse of [`wow_rotation_to_bevy`]: a Bevy-space rotation as the WoW-space quaternion
+/// `(x, y, z, w)`, the conjugation `B⁻¹ · q · B`.
+pub fn bevy_rotation_to_wow(q: Quat) -> [f32; 4] {
+    let to_bevy = wow_to_bevy_quat();
+    let w = (to_bevy.inverse() * q * to_bevy).normalize();
+    [w.x, w.y, w.z, w.w]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-5
+    }
+
+    #[test]
+    fn a_rotation_round_trips_through_bevy_space() {
+        for q in [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.38268343, 0.9238795],
+            [0.1, -0.2, 0.3, 0.9273618],
+        ] {
+            let back = bevy_rotation_to_wow(wow_rotation_to_bevy(q));
+            let n = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+            let same = q.iter().zip(back).all(|(a, b)| (a / n - b).abs() < 1e-5);
+            let flipped = q.iter().zip(back).all(|(a, b)| (a / n + b).abs() < 1e-5);
+            assert!(same || flipped, "{q:?} came back as {back:?}");
+        }
     }
 
     #[test]

@@ -67,6 +67,7 @@ impl Plugin for TransportPlugin {
                     drive_ship_props,
                     car_sequence::drive_car_sequences,
                     watch_ridden_transport_map,
+                    move_world_object_defs,
                     refit_changed_collider_aabbs::<With<Transport>>,
                     compose_riders,
                     compose_deck_passengers,
@@ -669,6 +670,23 @@ fn tick_transports(
         }
         visibility.set_if_neq(Visibility::Inherited);
         write_deck_pose(&sample, &mut transform, position, rotation);
+    }
+}
+
+/// Move each transport's WMO def to where the tick put it, as the transport's movement update
+/// does before the mover runs (`0x7134a0` -> `0x77fdd0` -> `0x7b67b0`), so a body on its deck
+/// meets the faces where they are drawn this frame.
+#[allow(clippy::type_complexity)] // one moved-transport filter
+fn move_world_object_defs(
+    map: Option<ResMut<benilla_world::terrain_stream::FacetMap>>,
+    transports: Query<(&Guid, &Transform), (With<Transport>, Changed<Transform>)>,
+) {
+    let Some(mut map) = map else { return };
+    for (guid, transform) in &transports {
+        if map.holds_wmo_object(guid.0) {
+            let m = crate::facet_objects::world_object_matrix(transform);
+            map.move_wmo_object(guid.0, m, guid.0);
+        }
     }
 }
 

@@ -454,7 +454,7 @@ impl ObjectFields {
     /// `SMSG_HEALTH_UPDATE` (`0x716d20`): `UnitHealth` reads `value`, uncapped, until the health
     /// field next moves and its watcher re-seeds the copy (`0x73f35c`). Whether the read moved.
     pub fn set_predicted_health(&mut self, value: u32) -> bool {
-        if self.unit_shown_health() == Some(value) {
+        if self.unit_predicted_health() == Some(value) {
             return false;
         }
         self.shadow.get_or_insert_default().health = Some(value);

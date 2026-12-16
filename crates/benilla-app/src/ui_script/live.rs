@@ -79,7 +79,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// What the `Unit*` getters read of a resolved guid's object at the call (`0x60c1f0`).
     unit_live: crate::ui_unit::held::UnitLive<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
-    minimap: crate::minimap::MinimapLive<'w>,
+    minimap: crate::minimap::MinimapLive<'w, 's>,
     /// The primary window and monitor and the picked size, the video verbs' reads.
     display: crate::video::DisplayLive<'w, 's>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
@@ -140,8 +140,11 @@ pub(crate) struct LiveView<'w, 's> {
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     /// `SummonProperties.dbc`, the dismiss's no-dismiss row (`0x5d484c`).
     summons: Option<Res<'w, crate::spell::SummonSlots>>,
-    /// Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
+    /// Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`) and
+    /// `UnitCastingInfo`'s lock-cast open/close text (`0x611df0`).
     go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
+    /// `Lock.dbc`, for `UnitCastingInfo`'s lock-cast text (`0x611df0`).
+    locks: Option<Res<'w, crate::go_templates::Locks>>,
     /// The active mover (`[0xca1238]`), the dismiss's controlled-vehicle test (`0x5d4744`).
     mover: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
@@ -543,6 +546,14 @@ impl LiveState for LiveView<'_, '_> {
         self.unit_live.state(guid)
     }
 
+    fn unit_in_my_guild(
+        &self,
+        arg: &str,
+        resolved_token: Result<Option<u64>, ()>,
+    ) -> Option<benilla_ui::script::GuildCheckLive> {
+        self.unit_live.unit_in_my_guild(arg, resolved_token)
+    }
+
     fn unit_name(&self, guid: u64) -> Option<Option<String>> {
         self.unit_live.name(guid)
     }
@@ -923,8 +934,8 @@ impl LiveState for LiveView<'_, '_> {
         self.death.spirit_healer_in_range()
     }
 
-    fn res_sickness_minutes(&self) -> Option<u32> {
-        self.death.res_sickness_minutes()
+    fn res_sickness_duration_ms(&self) -> Option<u32> {
+        self.death.res_sickness_duration_ms()
     }
 
     fn resurrect_offerer(&self) -> Option<String> {
@@ -1610,6 +1621,10 @@ impl LiveState for LiveView<'_, '_> {
 
     fn group_record_status(&self, guid: u64) -> Option<u16> {
         self.party.record_status(guid)
+    }
+
+    fn group_record_level(&self, guid: u64) -> Option<u16> {
+        self.party.record_level(guid)
     }
 
     fn raid_targets(&self) -> Option<[u64; 8]> {
@@ -2501,7 +2516,18 @@ impl LiveState for LiveView<'_, '_> {
     fn unit_cast(&self, guid: u64, channel: bool) -> Option<benilla_ui::script::UnitCast> {
         let casts = self.cast.unit_casts.as_deref()?;
         let schools = self.schools.as_deref().copied().unwrap_or_default();
-        casts.live_cast(guid, channel, self.spells.as_deref(), schools)
+        casts.live_cast(
+            guid,
+            channel,
+            self.spells.as_deref(),
+            schools,
+            crate::ui_cast::LockTextSources {
+                index: self.index.as_deref(),
+                stores: &self.stores,
+                go_templates: self.go_templates.as_deref(),
+                locks: self.locks.as_deref(),
+            },
+        )
     }
 
     /// The auto-repeating spell, else the in-flight slot the cancel resolves (`0x7fe130`,
@@ -3201,6 +3227,46 @@ impl LiveState for LiveView<'_, '_> {
             .and_then(|e| self.stores.get(e).ok())
             .filter(|s| s.0.is_unit());
         Some(store.map(|s| sheet.pet_combat_stats(s, owner_class)))
+    }
+
+    /// Any held unit's combat stats (`0x610300` et al.): our full sheet stats for our active
+    /// player, pet stats for our pet, and the descriptor-only stats for any other held unit.
+    fn unit_combat_stats(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitCombatStats>> {
+        let sheet = self.char_sheet.as_ref()?;
+        let index = self.index.as_ref()?;
+        if guid == 0 {
+            return Some(None);
+        }
+        if self.active_player() == Some(guid) {
+            return Some(self.player_combat_stats());
+        }
+        if let Some(Some(me)) = self.active_fields() {
+            if me.unit_pet_guid() == Some(guid) {
+                return self.pet_combat_stats();
+            }
+        }
+        let store = index
+            .0
+            .get(&guid)
+            .copied()
+            .and_then(|e| self.stores.get(e).ok())
+            .filter(|s| s.0.is_unit());
+        Some(store.map(|s| sheet.unit_combat_stats(s)))
+    }
+
+    fn unit_summoned_by_active(&self, guid: u64) -> Option<bool> {
+        let index = self.index.as_ref()?;
+        let Some(active) = self.active_player() else {
+            return Some(false);
+        };
+        let summoned = index
+            .0
+            .get(&guid)
+            .copied()
+            .and_then(|e| self.stores.get(e).ok())
+            .filter(|s| s.0.is_unit())
+            .is_some_and(|s| s.0.unit_summoned_by() == Some(active));
+        Some(summoned)
     }
 
     fn inventory_slot(&self, slot: usize) -> Option<Option<benilla_ui::script::InvSlotView>> {

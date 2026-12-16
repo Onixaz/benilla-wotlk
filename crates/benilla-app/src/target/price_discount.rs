@@ -1,40 +1,27 @@
-//! The reference's price discount `(vendor, player)`, which the client takes off the two prices it
-//! computes from its own DBCs: the repair cost and the taxi map's fare. The merchant's goods and
-//! the trainer's services are the server's prices, shown as sent.
+//! 3.3.5a's vendor price discount (`0x7279a0`), which the client takes off the two prices it
+//! computes from its own DBCs: the repair cost and the taxi map's fare. Purely reputation-based
+//! when the vendor's faction has a reputation slot (`rep_index >= 0`): Friendly 5%, Honored 10%,
+//! Revered 15%, Exalted 20%, and 0 otherwise; no PvP rank term exists in 3.3.5a.
 
 use crate::net::{ObjectStore, Reputations};
 
-use super::{ring_reaction, Factions, GroupMembers};
+use super::{ring::unit_reaction_for_discount, Factions, GroupMembers};
 
-/// The f32 0.1 the reputation term loads.
-const REPUTATION_TERM: f32 = 0.1;
-/// The f32 0.05 each honor step adds.
-const HONOR_STEP: f32 = 0.05;
-/// `UNIT_FLAG_PVP`, bit 12 of the vendor's `UNIT_FIELD_FLAGS`, which the honor steps need.
-const UNIT_FLAG_PVP: u32 = 0x1000;
-
-/// 0.1 when the vendor's reaction to the player is at least 5, Honored (signed), then, only at a
-/// vendor flagged `UNIT_FLAG_PVP`, 0.05 at an honor rank byte of 6 and 0.05 more at 8 (unsigned),
-/// whatever the reaction. The f32 terms are summed in f64 and never narrowed, so 0.15 is no f32.
-fn price_discount(reaction: u8, vendor_unit_flags: u32, pvp_rank: u8) -> f64 {
-    let mut d = if reaction >= 5 {
-        f64::from(REPUTATION_TERM)
-    } else {
-        0.0
-    };
-    if vendor_unit_flags & UNIT_FLAG_PVP != 0 && pvp_rank >= 6 {
-        d += f64::from(HONOR_STEP);
-        if pvp_rank >= 8 {
-            d += f64::from(HONOR_STEP);
-        }
+/// The four f32 discount constants at `0x727a27`-`0x727a54` (`0x9f1958`, `0xa349f0`, `0x9f23d4`,
+/// `0x9e8d84`).
+fn price_discount(reaction: u8) -> f64 {
+    match reaction {
+        4 => f64::from(0.05f32),
+        5 => f64::from(0.10f32),
+        6 => f64::from(0.15f32),
+        7 => f64::from(0.20f32),
+        _ => 0.0,
     }
-    d
 }
 
-/// [`price_discount`] for `vendor` and the player: the vendor's reaction toward the player
-/// ([`ring_reaction`], `vendor->UnitReaction(player)`), the vendor's own `UNIT_FIELD_FLAGS`
-/// and the player's current honor rank, which no 3.3.5a field carries: `PLAYER_BYTES_3` byte 3 is
-/// the arena faction, so it is 0.
+/// [`price_discount`] for `vendor` and `player` (`0x7279a0`): requires the vendor's
+/// `FactionTemplate.dbc` row to point to a `Faction.dbc` row with a reputation slot
+/// (`0x7279fe`-`0x727a0b`), then switches on the vendor's reaction toward the player (`0x7251c0`).
 pub(crate) fn vendor_price_discount(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -42,11 +29,25 @@ pub(crate) fn vendor_price_discount(
     vendor: &ObjectStore,
     player: &ObjectStore,
 ) -> f64 {
-    price_discount(
-        ring_reaction(factions, reputations, party, Some(vendor), Some(player)),
-        vendor.0.unit_flags(),
-        0,
-    )
+    let Some(catalog) = factions.map(Factions::catalog) else {
+        return 0.0;
+    };
+    let Some(tpl_id) = vendor.0.unit_faction_template() else {
+        return 0.0;
+    };
+    let Some(tpl) = catalog.template(tpl_id) else {
+        return 0.0;
+    };
+    if catalog.reputation_faction(tpl.faction).is_none() {
+        return 0.0;
+    }
+    price_discount(unit_reaction_for_discount(
+        factions,
+        reputations,
+        party,
+        Some(vendor),
+        Some(player),
+    ))
 }
 
 /// A fixture off the install's `Faction.dbc`: the catalog, a `FactionTemplate` of Stormwind
@@ -96,112 +97,62 @@ mod tests {
     use benilla_protocol::field::{FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS};
     use benilla_protocol::ObjectFields;
 
-    /// The five values can return, as the f64 bits its `st0` holds.
+    /// The five f32 constants `0x7279a0` loads widened to f64.
     const ZERO: u64 = 0;
-    const D05: u64 = 0x3fa9_9999_a000_0000;
-    const D10: u64 = 0x3fb9_9999_a000_0000;
-    const D15: u64 = 0x3fc3_3333_3800_0000;
-    const D20: u64 = 0x3fc9_9999_a000_0000;
+    const D05: u64 = (0.05f32 as f64).to_bits();
+    const D10: u64 = (0.10f32 as f64).to_bits();
+    const D15: u64 = (0.15f32 as f64).to_bits();
+    const D20: u64 = (0.20f32 as f64).to_bits();
 
-    /// Every branch: the reputation term at reaction 5 only, the honor steps only at a PvP-flagged
-    /// vendor, rank 6 and 8 the thresholds, and a Friendly (4) player still earning them.
+    /// `0x7279a0`: Friendly 5%, Honored 10%, Revered 15%, Exalted 20%, Neutral or below 0.
     #[test]
-    fn the_discount_is_the_references_sum_bit_for_bit() {
-        for (reaction, flags, rank, want) in [
-            (4u8, 0u32, 0u8, ZERO),
-            (4, 0, 5, ZERO),
-            (4, 0, 6, ZERO),
-            (4, 0, 7, ZERO),
-            (4, 0, 8, ZERO),
-            (4, 0, 19, ZERO),
-            (4, UNIT_FLAG_PVP, 0, ZERO),
-            (4, UNIT_FLAG_PVP, 5, ZERO),
-            (4, UNIT_FLAG_PVP, 6, D05),
-            (4, UNIT_FLAG_PVP, 7, D05),
-            (4, UNIT_FLAG_PVP, 8, D10),
-            (4, UNIT_FLAG_PVP, 19, D10),
-            (5, 0, 0, D10),
-            (5, 0, 5, D10),
-            (5, 0, 6, D10),
-            (5, 0, 7, D10),
-            (5, 0, 8, D10),
-            (5, 0, 19, D10),
-            (5, UNIT_FLAG_PVP, 0, D10),
-            (5, UNIT_FLAG_PVP, 5, D10),
-            (5, UNIT_FLAG_PVP, 6, D15),
-            (5, UNIT_FLAG_PVP, 7, D15),
-            (5, UNIT_FLAG_PVP, 8, D20),
-            (5, UNIT_FLAG_PVP, 19, D20),
-            // Revered, which Exalted reads too, passes the same signed `cmp eax,5`; Neutral does
-            // not.
-            (6, UNIT_FLAG_PVP, 19, D20),
-            (3, UNIT_FLAG_PVP, 19, D10),
-            // Every other flag bit set but the PvP one: no honor step.
-            (5, !UNIT_FLAG_PVP, 19, D10),
-            // The rank compares are unsigned: a byte past 19 takes both steps.
-            (4, UNIT_FLAG_PVP, 255, D10),
+    fn the_discount_scales_by_reputation_standing() {
+        for (reaction, want) in [
+            (0u8, ZERO),
+            (3, ZERO),
+            (4, D05),
+            (5, D10),
+            (6, D15),
+            (7, D20),
+            (8, ZERO),
         ] {
-            let got = price_discount(reaction, flags, rank);
-            assert_eq!(
-                got.to_bits(),
-                want,
-                "reaction {reaction}, flags {flags:#x}, rank {rank}: got {got:e}"
-            );
+            let got = price_discount(reaction);
+            assert_eq!(got.to_bits(), want, "reaction {reaction}: got {got:e}");
         }
-    }
-
-    /// The 0.15 case is the f64 sum of the two f32 constants, which no f32 holds: narrowing it would
-    /// move the taxi fare.
-    #[test]
-    fn the_fifteen_percent_discount_is_an_f64() {
-        let d = price_discount(5, UNIT_FLAG_PVP, 6);
-        assert_eq!(d.to_bits(), (0.1f32 as f64 + 0.05f32 as f64).to_bits());
-        assert_ne!(f64::from(d as f32).to_bits(), d.to_bits());
     }
 
     const PLAYER_BYTES_3: u16 = benilla_protocol::field::FIELD_PLAYER_BYTES_3;
     const PLAYER_FIELD_BYTES: u16 = benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES;
+    const UNIT_FLAG_PVP: u32 = 0x1000;
 
-    /// The flag is read off the vendor; no player byte is a current rank: `PLAYER_BYTES_3` byte 3
-    /// is the arena faction and `PLAYER_FIELD_BYTES` byte 3 the highest rank held. With no faction
-    /// catalog the reaction is Neutral, so only the honor steps could show.
+    /// No player byte discounts in 3.3.5a (`0x7279a0`): without a faction catalog (or a vendor
+    /// faction without a reputation slot) the discount is always 0.
     #[test]
-    fn the_inputs_are_the_vendors_flag_and_no_player_rank() {
+    fn no_player_rank_byte_discounts() {
         let reps = Reputations::default();
         let store = |pairs: &[(u16, u32)]| ObjectStore(ObjectFields::from_pairs(pairs));
         let pvp_vendor = store(&[(FIELD_UNIT_FLAGS, UNIT_FLAG_PVP)]);
-        let plain_vendor = store(&[(FIELD_UNIT_FLAGS, 0)]);
-        let rank_8 = store(&[(PLAYER_BYTES_3, 8 << 24), (PLAYER_FIELD_BYTES, 0)]);
-        let held_8 = store(&[(PLAYER_BYTES_3, 0), (PLAYER_FIELD_BYTES, 8 << 24)]);
-        let flagged_player = store(&[(PLAYER_BYTES_3, 8 << 24), (FIELD_UNIT_FLAGS, UNIT_FLAG_PVP)]);
-        let disc = |v: &ObjectStore, p: &ObjectStore| {
-            vendor_price_discount(None, &reps, &crate::target::NoGroup, v, p).to_bits()
-        };
-        assert_eq!(
-            disc(&pvp_vendor, &rank_8),
-            ZERO,
-            "the arena faction is no rank"
-        );
-        assert_eq!(
-            disc(&pvp_vendor, &held_8),
-            ZERO,
-            "the highest rank held is not the byte"
-        );
-        assert_eq!(
-            disc(&plain_vendor, &flagged_player),
-            ZERO,
-            "the player's own PvP flag is not the vendor's"
-        );
+        let rank_8 = store(&[(PLAYER_BYTES_3, 8 << 24), (PLAYER_FIELD_BYTES, 8 << 24)]);
+        let disc =
+            vendor_price_discount(None, &reps, &crate::target::NoGroup, &pvp_vendor, &rank_8);
+        assert_eq!(disc.to_bits(), ZERO);
     }
 
-    /// The reputation term reads the vendor's reaction to the player, the standing rank: Friendly
-    /// (8999) earns nothing, Honored (9000) the 0.1. The player's reaction to the vendor would be
-    /// 4 at both (not at war), so the other direction never discounts.
+    /// The reputation discount (`0x7279a0`) reads the vendor's reaction to the player: Neutral (0)
+    /// earns 0, Friendly (3000) 5%, Honored (9000) 10%, Revered (21000) 15%, Exalted (42000) 20%.
     #[test]
     fn the_reputation_term_is_the_vendors_reaction_to_the_player() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        for (total, want) in [(8999, ZERO), (9000, D10), (42000, D10)] {
+        for (total, want) in [
+            (0, ZERO),
+            (2999, ZERO),
+            (3000, D05),
+            (8999, D05),
+            (9000, D10),
+            (21000, D15),
+            (42000, D20),
+        ] {
             let (factions, template, reps) = stormwind_fixture(&mut chain, total);
             let vendor = ObjectStore(ObjectFields::from_pairs(&[(
                 FIELD_UNIT_FACTIONTEMPLATE,
