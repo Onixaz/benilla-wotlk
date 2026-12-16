@@ -527,17 +527,17 @@ pub(crate) fn cast_at_arg(lua: &mlua::Lua, v: Option<&mlua::Value>) -> Option<Ca
 pub enum NearestMode {
     /// Mode 0, `TargetNearest`: any unit (`0x525a90`).
     Any,
-    /// Mode 1, `TargetNearestEnemy`.
+    /// Mode 1, `TargetNearestEnemy` (`0x525ae8`).
     Enemy,
-    /// Mode 2, `TargetNearestFriend`.
+    /// Mode 3, `TargetNearestFriend` (`0x525b68`).
     Friend,
-    /// Mode 2 of 12340's table, `TargetNearestEnemyPlayer`: [`Self::Enemy`] for players alone.
+    /// Mode 2, `TargetNearestEnemyPlayer` (`0x525b28`): [`Self::Enemy`] for players alone.
     EnemyPlayer,
-    /// Mode 4 of 12340's table, `TargetNearestFriendPlayer`: [`Self::Friend`] for players alone.
+    /// Mode 4, `TargetNearestFriendPlayer` (`0x525ba8`): [`Self::Friend`] for players alone.
     FriendPlayer,
-    /// Mode 3, `TargetNearestPartyMember`: a party member other than us.
+    /// Mode 5, `TargetNearestPartyMember`: a party member other than us.
     PartyMember,
-    /// Mode 4, `TargetNearestRaidMember`: a party or raid member other than us.
+    /// Mode 6, `TargetNearestRaidMember`: a party or raid member other than us.
     RaidMember,
 }
 

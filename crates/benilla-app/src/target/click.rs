@@ -4874,9 +4874,9 @@ mod tests {
         }
     }
 
-    /// `#1035` (`InteractUnit`, `0x527f00` -> `0x520190`, `0x5277b0`): covers token (`"target"`),
-    /// name (prefix & exact, including GameObjects), `"mouseover"` (`MouseoverGuid`), missing
-    /// object, and tainted caller.
+    /// `#1035` (`InteractUnit`, `0x527f00` -> `0x520190`, `0x5277b0`): covers token (`"target"`)
+    /// and the empty name, name (prefix & exact, including GameObjects, untrimmed), `"mouseover"`
+    /// (`MouseoverGuid`), missing object, and tainted caller.
     #[test]
     fn interact_unit_covers_token_name_go_mouseover_missing_and_taint() {
         use crate::net::NetEntity;
@@ -5011,6 +5011,13 @@ mod tests {
                 .any(|c| matches!(c, ClientCommand::ListInventory { guid } if guid == VENDOR_GUID)),
             "target vendor opens inventory"
         );
+        // The empty name is the target too (`0x5201d8`).
+        assert_eq!(eval_opt(&mut world, r#"return InteractUnit("")"#), Some(1));
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::ListInventory { guid } if guid == VENDOR_GUID)),
+            "the empty name opens the target's inventory"
+        );
 
         // 2. Name (prefix vs exact) interacts with gossip NPC and returns 1.
         assert_eq!(
@@ -5062,6 +5069,11 @@ mod tests {
         );
         assert_eq!(
             eval_opt(&mut world, r#"return InteractUnit("NoSuchNpc")"#),
+            None
+        );
+        // The name is matched as given: a leading space matches nothing (`0x52029d`).
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit(" Marshal")"#),
             None
         );
         assert!(rx.try_iter().next().is_none());

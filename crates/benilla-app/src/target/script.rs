@@ -215,10 +215,13 @@ impl ScriptSelect<'_, '_> {
         }
     }
 
-    /// `TargetTotem(slot)` (`0x5262e0`): targets the 0-based totem slot's guid via `0x524bf0`.
+    /// `TargetTotem(slot)` (`0x5262e0`): the 0-based slot's guid straight to the setter
+    /// (`0x526340`), held or not; an empty slot does nothing (`0x52633c`).
     pub(crate) fn target_totem(&mut self, slot: usize, ui: &mut UiEvents) {
         if let Some(guid) = self.totems.as_deref().and_then(|t| t.guid(slot)) {
-            self.commit.commit_held(guid, ui);
+            if self.commit.commit_guid(guid, ui) {
+                ui.write(|s| s.play_sound_kit("igCharacterSelect"));
+            }
         }
     }
 
@@ -1724,8 +1727,8 @@ mod tests {
         };
         // Forward is -Z in Bevy (WoW +X); Right is +X in Bevy (WoW -Y).
         spawn_mob(&mut world, FWD_ENEMY, Vec3::new(0.0, 0.0, -15.0), 2);
-        spawn_mob(&mut world, RIGHT_ENEMY, Vec3::new(15.0, 0.0, 0.0), 2);
-        spawn_mob(&mut world, RIGHT_FRIEND, Vec3::new(14.0, 0.0, 0.0), 1);
+        spawn_mob(&mut world, RIGHT_ENEMY, Vec3::new(8.0, 0.0, 0.0), 2);
+        spawn_mob(&mut world, RIGHT_FRIEND, Vec3::new(7.0, 0.0, 0.0), 1);
 
         let run_dir = |world: &mut World, lua: &str| -> Option<u64> {
             world
@@ -1846,10 +1849,11 @@ mod tests {
         );
     }
 
-    /// `TargetTotem(slot)` (`0x5262e0`): targets the live totem guid in `slot`, leaving selection
-    /// untouched when the slot is empty.
+    /// `TargetTotem(slot)` (`0x5262e0`): targets the live totem guid in `slot`, held or out of
+    /// view (the setter selects a guid it does not hold), leaving selection untouched when the slot
+    /// is empty.
     #[test]
-    fn target_totem_selects_held_totem_and_ignores_empty_slot() {
+    fn target_totem_selects_held_and_unheld_totems_and_ignores_empty_slot() {
         use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
         use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
         use benilla_ui::script::UiScript;
@@ -1908,5 +1912,12 @@ mod tests {
 
         assert_eq!(run_totem(&mut world, "TargetTotem(2)"), None);
         assert_eq!(run_totem(&mut world, "TargetTotem(1)"), Some(TOTEM));
+
+        // A totem out of view still goes to the setter, which selects its guid alone.
+        const FAR_TOTEM: u64 = 0xF130_0000_0900_0002;
+        world
+            .resource_mut::<crate::ui_totem::Totems>()
+            .set_slot_for_test(1, FAR_TOTEM);
+        assert_eq!(run_totem(&mut world, "TargetTotem(2)"), Some(FAR_TOTEM));
     }
 }

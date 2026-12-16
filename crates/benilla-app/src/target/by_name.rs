@@ -984,16 +984,31 @@ impl SelectCommit<'_, '_> {
         );
     }
 
-    /// Select a held guid (`0x524bf0`) without the unheld group-member branch; a no-op when
-    /// `guid` is not held (`TargetTotem`, `0x5262e0`).
-    pub(super) fn commit_held(
+    /// The setter (`0x524bf0`) on any guid, as `TargetTotem` (`0x526340`) calls it: a held object
+    /// through [`Self::commit`], an unheld guid selected by guid alone (the setter's no-object arm,
+    /// with no group check). True when an unheld guid was newly selected, which the caller sounds.
+    pub(super) fn commit_guid(
         &mut self,
         guid: u64,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
-    ) {
+    ) -> bool {
         if let Some(&entity) = self.index.0.get(&guid) {
             self.commit(entity, guid, sink);
+            return false;
         }
+        let me = self.me.single().ok();
+        scan::commit_at(
+            self.selection.as_mut(),
+            &mut self.seam,
+            None,
+            guid,
+            None,
+            me.is_some_and(|(_, _, engaged)| engaged),
+            self.setter.head(me.map(|(g, _, _)| g.0)),
+            false,
+            sink,
+        )
+        .changed
     }
 }
 
@@ -1007,8 +1022,8 @@ pub(crate) enum InteractResolve {
 }
 
 /// `InteractUnit` (`0x527f00`) object lookup: `"mouseover"` reads `[0xbd07a0]`; any other string
-/// runs the closest object match (`0x520190`, typemask `0x1`, filter 0, `exact`), unit token first
-/// (`0x5201e5`) then all held objects (units, players, GameObjects, corpses) by name.
+/// runs the closest object match (`0x520190`, typemask `0x1`, filter 0, `exact`): the token first
+/// (`0x5201e5`), then the out-of-view party and raid members, then every held object by name.
 pub(crate) fn resolve_interact_unit(
     world: &mut World,
     vm: benilla_ui::script::UiScript,
@@ -1038,6 +1053,7 @@ fn resolve_interact_unit_step(
     index: Res<GuidIndex>,
     names: Res<NameCache>,
     go_templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
+    group: Option<Res<crate::ui_party::GroupState>>,
 ) -> InteractResolve {
     use benilla_protocol::messages::ObjectType;
     use benilla_protocol::EntityKind;
@@ -1053,25 +1069,37 @@ fn resolve_interact_unit_step(
             .and_then(|g| index.0.get(&g).copied());
         return InteractResolve::Target(entity);
     }
-    // `0x5201e5`: token first; a recognized token naming nobody returns no match without falling
-    // through to the name scan (`0x520209`).
+    // The empty name is the target: the match asks the resolver to default to it (`0x5201d8`,
+    // `0x60ac15`-`0x60ac20`); no target is guid 0, no match (`0x520209`).
+    if unit.is_empty() {
+        return InteractResolve::Target(selection.target);
+    }
+    // `0x5201e5`: a token naming a unit is the match, held or not (an unheld one finds no object at
+    // `0x5277fa`). `"none"` reads guid all-ones, no object either. Any other token naming nobody
+    // resolves to the sentinel (`0x60b00a`), which the match takes as a name (`0x5201f5`-`0x520203`).
     match tokens.token_guid_or_unknown(&unit, &selection, crate::ui_unit::VmUnits::of(&vm)) {
         Ok(Some(guid)) => {
             return InteractResolve::Target(index.0.get(&guid).copied());
         }
-        Ok(None) => return InteractResolve::Target(None),
-        Err(()) => {}
+        Ok(None) if unit.eq_ignore_ascii_case("none") => return InteractResolve::Target(None),
+        Ok(None) | Err(()) => {}
     }
-    // `0x52027e`: name scan over all held objects (typemask `0x1`, filter 0).
-    let query = unit.trim();
-    if query.is_empty() {
-        return InteractResolve::Target(None);
-    }
+    // `0x52027e`: the name as given, untrimmed (`0x52029d`).
+    let query = unit.as_str();
     let mode = if exact {
         Match::ExactOnly
     } else {
         Match::PrefixOk
     };
+    // The party and raid members the object manager does not hold, at the group distance, before
+    // the visible walk; such a match has no object, so the right-click finds none (`0x5277fa`).
+    let roster = group
+        .as_deref()
+        .map(|g| crate::spell::group_relation::GroupRoster::of(g, Some(self_guid.0)))
+        .unwrap_or_default();
+    let mut best: Option<(f32, Option<Entity>)> =
+        unheld_group_match(&names, &roster, |g| index.0.contains_key(&g), query, mode)
+            .map(|_| (GROUP_DIST, None));
     let realm_form = query.contains('-');
     let (record_entity, record_guid) = viewer.charm_in_view().unwrap_or((self_entity, self_guid.0));
     let origin = objects
@@ -1081,7 +1109,6 @@ fn resolve_interact_unit_step(
         .or_else(|| self_tf.map(|t| t.translation))
         .unwrap_or(Vec3::ZERO);
 
-    let mut best: Option<(f32, Entity)> = None;
     for (entity, guid_c, tf, store, net) in &objects {
         let g = guid_c.0;
         let kind = net.map(|n| n.kind);
@@ -1091,17 +1118,11 @@ fn resolve_interact_unit_step(
             || store.is_some_and(ObjectStore::is_unit);
         let is_go = matches!(kind, Some(EntityKind::GameObject))
             || store.is_some_and(|s| matches!(s.0.object_type(), Some(ObjectType::GameObject)));
-        let is_corpse = matches!(kind, Some(EntityKind::Corpse))
-            || store.is_some_and(|s| matches!(s.0.object_type(), Some(ObjectType::Corpse)));
-
+        // A corpse or dynamic object names nothing (the name getter's null), so never matches.
         let raw_name = if is_unit {
             names.peek_unit(g, store)
         } else if is_go {
             go_templates.as_deref().and_then(|t| t.peek_name(g, store))
-        } else if is_corpse {
-            store
-                .and_then(|s| s.0.corpse_owner())
-                .and_then(|owner| names.peek(owner))
         } else {
             None
         };
@@ -1132,10 +1153,10 @@ fn resolve_interact_unit_step(
             raw_dist
         };
         if nearer(dist, best.map(|(d, _)| d)) {
-            best = Some((dist, entity));
+            best = Some((dist, Some(entity)));
         }
     }
-    InteractResolve::Target(best.map(|(_, e)| e))
+    InteractResolve::Target(best.and_then(|(_, e)| e))
 }
 
 #[cfg(test)]

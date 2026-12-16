@@ -228,6 +228,10 @@ pub(crate) struct TargetScan<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// The setter's head, which the pick's commit reads.
     pub(super) setter: SetterInputs<'w, 's>,
+    /// The draw election's verdict, which the directional walk's culled skip reads.
+    visibility: Query<'w, 's, &'static Visibility>,
+    /// The current map's arena test, for the directional walk's commentator skip.
+    arena: crate::ui_items::ArenaMap<'w>,
 }
 
 impl TargetScan<'_, '_> {
@@ -1074,9 +1078,17 @@ pub(crate) struct LastFriend(pub(crate) Option<u64>);
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DirectionalTarget(pub(crate) Option<u64>);
 
-/// Project `world` to 12340's `[0, 1]` screen coordinates (y-up) and camera-forward depth
-/// (`0x4f6d20`). Rejects points behind the near plane. In headless worlds whose camera has no
-/// viewport pass, falls back to direct pinhole projection off the camera's basis.
+/// `PLAYER_FLAGS` bit 19, a commentator (`0x6de9b1`).
+const PLAYER_FLAGS_COMMENTATOR: u32 = 1 << 19;
+/// `PLAYER_FLAGS` bit 22, an uber commentator (`0x6de9b9`).
+const PLAYER_FLAGS_COMMENTATOR_UBER: u32 = 1 << 22;
+
+/// Project `world` to 12340's screen coordinates (`0x4f6d20`): `[0, 1]` across the viewport,
+/// y-up, each axis then scaled as the client's NDC-to-DDC step does (`0x47bff0`, scales set at
+/// `0x47bf90`: x by `aspect / sqrt(aspect² + 1)`, y by `1 / sqrt(aspect² + 1)`), with
+/// camera-forward depth. A point behind the near plane (`0x4f6da6`-`0x4f6dc2`) or outside the
+/// viewport (`0x4f6e4a` on) has none. In headless worlds whose camera has no viewport, a direct
+/// pinhole projection off the camera's basis at aspect 1.
 fn project_direction_screen(camera: &Camera, cam_pose: &Transform, world: Vec3) -> Option<Vec3> {
     let delta = world - cam_pose.translation;
     let depth = delta.dot(cam_pose.forward().as_vec3());
@@ -1084,15 +1096,25 @@ fn project_direction_screen(camera: &Camera, cam_pose: &Transform, world: Vec3) 
         return None;
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
-    if let Some(ndc) = camera
-        .logical_viewport_size()
-        .and_then(|_| camera.world_to_ndc(&cam_tf, world))
-    {
-        return Some(Vec3::new((ndc.x + 1.0) * 0.5, (ndc.y + 1.0) * 0.5, depth));
+    let viewport = camera.logical_viewport_size();
+    let (x, y) = match viewport.and_then(|_| camera.world_to_ndc(&cam_tf, world)) {
+        Some(ndc) => ((ndc.x + 1.0) * 0.5, (ndc.y + 1.0) * 0.5),
+        None => {
+            let x = delta.dot(cam_pose.right().as_vec3()) / depth;
+            let y = delta.dot(cam_pose.up().as_vec3()) / depth;
+            (0.5 + 0.5 * x, 0.5 + 0.5 * y)
+        }
+    };
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return None;
     }
-    let x = delta.dot(cam_pose.right().as_vec3()) / depth;
-    let y = delta.dot(cam_pose.up().as_vec3()) / depth;
-    Some(Vec3::new(0.5 + 0.5 * x, 0.5 + 0.5 * y, depth))
+    let aspect = viewport.map_or(1.0, |v| v.x / v.y.max(1.0));
+    let height_scale = 1.0 / (aspect * aspect + 1.0).sqrt();
+    Some(Vec3::new(
+        x * aspect * height_scale,
+        y * height_scale,
+        depth,
+    ))
 }
 
 /// `TargetDirectionEnemy` / `TargetDirectionFriend` (`0x5252d0`, callback `0x518f40`): cone search
@@ -1203,6 +1225,24 @@ pub(super) fn target_direction(
                 if types.0.no_tab_target(ty) {
                     return;
                 }
+            }
+        }
+        // A body the draw election culled (`0x519019`, `0x77f0b0`).
+        if scan
+            .visibility
+            .get(entity)
+            .is_ok_and(|v| *v == Visibility::Hidden)
+        {
+            return;
+        }
+        // An uber commentator, or a commentator in an arena (`0x519039`, `0x6de980`): player flags
+        // bit 19 with bit 22 or a map of `InstanceType` 4.
+        if guid::is_player(guid) {
+            let flags = store.map_or(0, |s| s.0.player_flags());
+            if flags & PLAYER_FLAGS_COMMENTATOR != 0
+                && (flags & PLAYER_FLAGS_COMMENTATOR_UBER != 0 || scan.arena.in_arena())
+            {
+                return;
             }
         }
         let Some(cand_screen) = project_direction_screen(camera, cam_pose, tf.translation) else {
