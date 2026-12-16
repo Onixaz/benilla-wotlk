@@ -11,12 +11,14 @@
 //! (`0x7bde50`) and MODR order (`0x7bf740`); each portal walk's visited groups tail-link into the
 //! room walk's list in visit order (`0x799310`, tail-linked at `0x799366`), the second containing
 //! placement (`0xcd87a0`, when set) walked at `0x79a99e` ahead of the viewer's (`0xcd87a4`) at
-//! `0x79aa2c`, both before the sort-table cull (`0x79aa56`) that links other placements' groups,
-//! each group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects and
-//! tail-links units, refilled on a move past `0x780240` at `0x7c2f80`); and the sorted-models
-//! pass in its culled list order (`0x793450`), interior-linked objects in map entity list order
-//! (`0x792ee1`) and rejected ones per bucket in reverse map entity list order (`0x793205`). The
-//! chunk lane orders by entity until the chunks' MCRF references are read (#1804).
+//! `0x79aa2c`, both before the sort-table cull (`0x79aa56`). Each group's MODR list and its entity
+//! link list (`0x7c1ff0` head-links GameObjects and tail-links units, refilled on a move past
+//! `0x780240` at `0x7c2f80`) order the room lanes; other placements' groups enter the room walk by
+//! the exterior-group cull (`0x79a160` -> `0x7b3a10`), ordered here by prepare order (#1957). The
+//! sorted-models pass walks in its culled list order (`0x793450`), interior-linked objects in map
+//! entity list order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order
+//! (`0x793205`). The chunk lane orders by entity until the chunks' MCRF references are read
+//! (#1804).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
@@ -80,9 +82,7 @@ enum Model {
 #[derive(Default)]
 pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>);
 
-/// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head),
-/// each lane's ties carried by [`SetStep`]; the chunk lane orders by entity until the chunks' MCRF
-/// references are read (#1804).
+/// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`]; the chunk lane orders by entity until its MCRF references are read (#1804).
 fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
@@ -459,21 +459,19 @@ mod tests {
         );
     }
 
-    /// Two objects in one bucket: the map entity list is walked head to tail (`0x7b5590`) into
-    /// the bucket's head (`0x792f46`), so the cull sets the bucket list backwards (`0x793060`) and
-    /// the walk fires in map entity list order (`0xaeedd0`).
+    /// Two objects in one bucket fire in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, set from `0x793060`, walked at `0xaeedd0`).
     #[test]
     fn two_objects_in_one_bucket_fire_in_map_entity_list_order() {
         let first = MapLinkOrder(-1);
         let second = MapLinkOrder(-2);
-        // The first enterer has the larger entity id, so an entity tie would fire it first.
+        // The first enterer has the lower entity index, which compares larger, so an entity tie would fire it first.
         let a = (
             SetStep::SortTable(
                 1,
                 SortLane::Object,
                 SortTie::Object(std::cmp::Reverse(first)),
             ),
-            e(2),
+            e(1),
             Model::Object,
         );
         let b = (
@@ -482,19 +480,17 @@ mod tests {
                 SortLane::Object,
                 SortTie::Object(std::cmp::Reverse(second)),
             ),
-            e(1),
+            e(2),
             Model::Object,
         );
         assert_eq!(
             walked(vec![a, b]),
-            [e(1), e(2)],
+            [e(2), e(1)],
             "the second enterer, at the map entity list's head, fires first"
         );
     }
 
-    /// Two doodads of one exterior group: the group's MODR order (`0x7bf740`) tail-links them
-    /// into the bucket's doodad list as the group is culled (`0x79995f`), and the cull walks that
-    /// list from its head (`0x7987a0`), so the later MODR entry fires first.
+    /// Two doodads of one exterior group fire later MODR first (`0x7bf740` tail-links into the bucket at `0x79995f`, walked from its head at `0x7987a0`).
     #[test]
     fn two_group_doodads_fire_in_reverse_modr_order() {
         let tie = |modr| SortTie::Group {
@@ -503,26 +499,25 @@ mod tests {
             group: 0,
             modr,
         };
-        // MODR entry 0 has the larger entity id, so an entity tie would fire it first.
+        // MODR entry 0 has the lower entity index, which compares larger, so an entity tie would fire it first.
         let earlier = (
             SetStep::SortTable(1, SortLane::Group, tie(0)),
-            e(2),
+            e(1),
             Model::Doodad,
         );
         let later = (
             SetStep::SortTable(1, SortLane::Group, tie(1)),
-            e(1),
+            e(2),
             Model::Doodad,
         );
         assert_eq!(
             walked(vec![earlier, later]),
-            [e(1), e(2)],
+            [e(2), e(1)],
             "the later MODR entry fires first"
         );
     }
 
-    /// Two rooms: the room walk takes its groups in the portal walk's visit order (`0x799310`,
-    /// tail link `0x799366`), so the later visit fires first.
+    /// Two rooms fire in reverse portal-walk visit order (`0x799310` tail-links, `0x799366`).
     #[test]
     fn rooms_fire_in_reverse_visit_order() {
         // The first visit is group 1, the later one group 0: the reverse of group index order.
@@ -626,8 +621,7 @@ mod tests {
         }
     }
 
-    /// Two GameObjects in one bucket fire in the map entity list's order from their real
-    /// [`MapLinkOrder`] components, so dropping the component lookup falls back to entity order.
+    /// Two GameObjects in one bucket fire in the map entity list's order from their [`MapLinkOrder`] components, so dropping the lookup falls back to entity order.
     #[test]
     fn the_scene_walk_fires_two_bucket_objects_in_map_link_order() {
         use bevy::animation::graph::AnimationNodeIndex;
@@ -648,7 +642,7 @@ mod tests {
                 ))
                 .id()
         };
-        // The first-spawned entity carries the map list's tail key, so entity order is the reverse.
+        // The first-spawned entity has the lower index, which compares larger, so an entity tie would fire it first.
         let a = go(&mut app, -1);
         let b = go(&mut app, -2);
         let seek = |app: &mut App, e: Entity, t: f32| {
@@ -673,8 +667,7 @@ mod tests {
         assert_eq!(fired, [b, a], "the map entity list's head fires first");
     }
 
-    /// Two exterior-group doodads of one group fire in reverse MODR order from their real
-    /// [`DoodadOrder`] components, so dropping the component lookup falls back to entity order.
+    /// Two exterior-group doodads of one group fire in reverse MODR order from their [`DoodadOrder`] components, so dropping the lookup falls back to entity order.
     #[test]
     fn the_scene_walk_fires_two_group_doodads_in_reverse_modr_order() {
         use benilla_assets::{WmoGroupNav, WmoModel};
@@ -733,7 +726,7 @@ mod tests {
                 ))
                 .id()
         };
-        // The first-spawned entity is the earlier MODR entry, so entity order is the reverse.
+        // The earlier MODR entry has the lower entity index, which compares larger, so an entity tie would fire it first.
         let a = doodad(&mut app, 0);
         let b = doodad(&mut app, 1);
         let mut cursor = app
