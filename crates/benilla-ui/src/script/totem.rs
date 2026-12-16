@@ -160,6 +160,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `TargetTotem(slot)` (`0x5262e0`): targets the live totem in `slot` (`1..=4`) through the
+    // selection setter (`0x524bf0`); an empty slot does nothing.
+    g.set(
+        "TargetTotem",
+        lua.create_function(|lua, v: Value| {
+            let slot = slot_arg(lua, v, "Usage: TargetTotem(slot)")?;
+            super::calls::make(lua, super::calls::ScriptCall::TargetTotem(slot));
+            Ok(())
+        })?,
+    )?;
+
     Ok(())
 }
 
@@ -314,5 +325,41 @@ mod tests {
             );
             assert_eq!(s.eval::<i64>("return #SEEN").unwrap(), 1);
         });
+    }
+
+    /// `TargetTotem(slot)` (`0x5262e0`): raises usage on non-numbers and range outside `1..=4`,
+    /// otherwise emits `ScriptCall::TargetTotem(slot - 1)`.
+    #[test]
+    fn target_totem_validates_slot_and_records_call() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s
+            .run("TargetTotem()")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: TargetTotem(slot)"));
+        assert!(s
+            .run("TargetTotem('fire')")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: TargetTotem(slot)"));
+        assert!(s
+            .run("TargetTotem(0)")
+            .unwrap_err()
+            .to_string()
+            .contains("Totem slot must be in range of 1 to 4"));
+        assert!(s
+            .run("TargetTotem(5)")
+            .unwrap_err()
+            .to_string()
+            .contains("Totem slot must be in range of 1 to 4"));
+
+        s.run("TargetTotem(1) TargetTotem(4)").unwrap();
+        assert_eq!(
+            s.take_script_calls(),
+            vec![
+                crate::script::ScriptCall::TargetTotem(0),
+                crate::script::ScriptCall::TargetTotem(3),
+            ]
+        );
     }
 }

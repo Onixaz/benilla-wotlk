@@ -54,6 +54,8 @@ fn tab_trace_on() -> bool {
 /// and the mode reaches only the per-candidate filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScanSide {
+    /// Mode 0 (`TargetNearest`, `0x525a90`): any unit (`0x518e40` underflows into accept-all).
+    Any,
     /// Mode 1: alive by the reads-dead triple, and the attack check.
     Enemy,
     /// [`Self::Enemy`] for players alone (`0x518e40`, type 2).
@@ -74,6 +76,7 @@ impl ScanSide {
     pub(crate) fn of(mode: benilla_ui::script::NearestMode) -> Self {
         use benilla_ui::script::NearestMode;
         match mode {
+            NearestMode::Any => Self::Any,
             NearestMode::Enemy => Self::Enemy,
             NearestMode::EnemyPlayer => Self::EnemyPlayer,
             NearestMode::Friend => Self::Friend,
@@ -199,6 +202,7 @@ pub(crate) struct TargetScan<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static Transform,
             Option<&'static ObjectStore>,
             Option<&'static Guid>,
@@ -236,6 +240,7 @@ impl TargetScan<'_, '_> {
         self_store: Option<&ObjectStore>,
     ) -> bool {
         match side {
+            ScanSide::Any => true,
             ScanSide::EnemyPlayer | ScanSide::FriendPlayer
                 if !benilla_protocol::guid::is_player(guid) =>
             {
@@ -285,21 +290,21 @@ impl TargetScan<'_, '_> {
     }
 
     fn self_store(&self) -> Option<&ObjectStore> {
-        self.self_q.single().ok().and_then(|(_, store, _)| store)
+        self.self_q.single().ok().and_then(|(_, _, store, _)| store)
     }
 
     fn self_guid(&self) -> Option<u64> {
         self.self_q
             .single()
             .ok()
-            .and_then(|(_, _, g)| g)
+            .and_then(|(_, _, _, g)| g)
             .map(|g| g.0)
     }
 
     /// A mounted player past melee reach of `guid`: `reach² < d²`, centre to centre (`0x72bdb0`).
     /// The range of an auto-ranged spell waits on its combat mode (#671).
     fn mounted_out_of_reach(&self, guid: u64, target: &ObjectStore) -> bool {
-        let Ok((me_at, Some(me), _)) = self.self_q.single() else {
+        let Ok((_, me_at, Some(me), _)) = self.self_q.single() else {
             return false;
         };
         let at = self
@@ -321,7 +326,7 @@ impl TargetScan<'_, '_> {
 
     /// Filter, project, score and sort every known unit, fresh each press.
     fn build(&self, side: ScanSide) -> Vec<Candidate> {
-        let Ok((self_tf, self_store, self_guid)) = self.self_q.single() else {
+        let Ok((_, self_tf, self_store, self_guid)) = self.self_q.single() else {
             return Vec::new();
         };
         let me = self_guid.map(|g| g.0);
@@ -363,6 +368,7 @@ impl TargetScan<'_, '_> {
                     guid_c.0,
                     tf,
                     match side {
+                        ScanSide::Any => "REJECT",
                         ScanSide::Enemy | ScanSide::EnemyPlayer => "REJECT dead-or-unattackable",
                         ScanSide::Friend | ScanSide::FriendPlayer => "REJECT dead-or-unassistable",
                         ScanSide::Party => "REJECT not-in-party",
@@ -1060,6 +1066,212 @@ pub(super) fn remember_last_enemy(
 /// `TargetLastFriend`'s memory (`[0xbd07c8]`), set beside [`LastEnemy`].
 #[derive(Resource, Default)]
 pub(crate) struct LastFriend(pub(crate) Option<u64>);
+
+/// The directional-target latch (`[0xbd07d8]`): written by `TargetDirectionEnemy` /
+/// `TargetDirectionFriend` (`0x525514`), blocking further directional picks (`0x5252f2`) until
+/// `TargetDirectionFinished` (`0x515560`), `break_target` (`0x52442b`) or world leave (`0x528e86`)
+/// zeroes it.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DirectionalTarget(pub(crate) Option<u64>);
+
+/// Project `world` to 12340's `[0, 1]` screen coordinates (y-up) and camera-forward depth
+/// (`0x4f6d20`). Rejects points behind the near plane. In headless worlds whose camera has no
+/// viewport pass, falls back to direct pinhole projection off the camera's basis.
+fn project_direction_screen(camera: &Camera, cam_pose: &Transform, world: Vec3) -> Option<Vec3> {
+    let delta = world - cam_pose.translation;
+    let depth = delta.dot(cam_pose.forward().as_vec3());
+    if depth <= 0.1 {
+        return None;
+    }
+    let cam_tf = GlobalTransform::from(*cam_pose);
+    if let Some(ndc) = camera
+        .logical_viewport_size()
+        .and_then(|_| camera.world_to_ndc(&cam_tf, world))
+    {
+        return Some(Vec3::new((ndc.x + 1.0) * 0.5, (ndc.y + 1.0) * 0.5, depth));
+    }
+    let x = delta.dot(cam_pose.right().as_vec3()) / depth;
+    let y = delta.dot(cam_pose.up().as_vec3()) / depth;
+    Some(Vec3::new(0.5 + 0.5 * x, 0.5 + 0.5 * y, depth))
+}
+
+/// `TargetDirectionEnemy` / `TargetDirectionFriend` (`0x5252d0`, callback `0x518f40`): cone search
+/// from the selected unit (or the possessed/active unit if off-screen or unselected), latching the
+/// winner into [`DirectionalTarget`] until cleared.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn target_direction(
+    facing: f32,
+    cone: f32,
+    enemy: bool,
+    possessed: Option<Entity>,
+    scan: &TargetScan,
+    directional: Option<&mut DirectionalTarget>,
+    selection: &mut Selection,
+    seam: &mut crate::creature_anim::AttackSeam,
+    engaged: bool,
+    sink: &mut dyn crate::ui_action::signals::SignalSink,
+) {
+    // Latch (`0x5252f2`-`0x5252fd`): hold one pick until `TargetDirectionFinished` or a break.
+    if directional.as_deref().is_some_and(|d| d.0.is_some()) {
+        return;
+    }
+    let Ok((self_entity, self_tf, self_store, self_guid)) = scan.self_q.single() else {
+        return;
+    };
+    let self_guid_val = self_guid.map(|g| g.0);
+    // Actor (`0x52532c` -> `0x6dd060`): the possessed unit, else the active player.
+    let actor = possessed
+        .and_then(|e| {
+            scan.units
+                .get(e)
+                .ok()
+                .map(|(e, _, g, tf, s)| (e, g.0, *tf, s))
+        })
+        .unwrap_or((
+            self_entity,
+            self_guid_val.unwrap_or(0),
+            *self_tf,
+            self_store,
+        ));
+    let Ok((camera, cam_pose)) = scan.camera.single() else {
+        return;
+    };
+    // Origin (`0x525348`-`0x5253df`): the selected unit when held and on-screen, else the actor.
+    let lookup_unit = |entity: Entity| -> Option<(Entity, u64, Transform, Option<&ObjectStore>)> {
+        if entity == self_entity {
+            Some((
+                self_entity,
+                self_guid_val.unwrap_or(0),
+                *self_tf,
+                self_store,
+            ))
+        } else {
+            scan.units
+                .get(entity)
+                .ok()
+                .filter(|(_, net, ..)| matches!(net.kind, EntityKind::Unit | EntityKind::Player))
+                .map(|(e, _, g, tf, s)| (e, g.0, *tf, s))
+        }
+    };
+    let mut origin = selection.target.and_then(lookup_unit).unwrap_or(actor);
+    let origin_screen = match project_direction_screen(camera, cam_pose, origin.2.translation) {
+        Some(screen) => screen,
+        None => {
+            origin = actor;
+            project_direction_screen(camera, cam_pose, actor.2.translation).unwrap_or(Vec3::ZERO)
+        }
+    };
+    // Camera facing rotated by `TAU - facing` around WoW Z (`0x5253df`-`0x52542a`).
+    let cam_fwd_wow = benilla_assets::coords::bevy_to_wow(cam_pose.forward().as_vec3());
+    let (sin_f, cos_f) = facing.sin_cos();
+    let world_facing = Vec2::new(
+        cam_fwd_wow[0] * cos_f + cam_fwd_wow[1] * sin_f,
+        -cam_fwd_wow[0] * sin_f + cam_fwd_wow[1] * cos_f,
+    );
+    let screen_dir = Vec2::new(sin_f, cos_f);
+    let origin_wow_v = benilla_assets::coords::bevy_to_wow(origin.2.translation);
+    let origin_wow = Vec2::new(origin_wow_v[0], origin_wow_v[1]);
+    // Cone minimum `PI / 8` (`0xa02d7c`), half-angle cosine (`0x52547e`-`0x5254df`).
+    const MIN_CONE: f32 = std::f32::consts::FRAC_PI_8;
+    let cos_half_angle = (cone.max(MIN_CONE) * 0.5).cos();
+    let side = if enemy {
+        ScanSide::Enemy
+    } else {
+        ScanSide::Friend
+    };
+    const MAX_RANGE_SQ: f32 = TAB_RANGE * TAB_RANGE; // 1681.0 (`0x9fe7f8`)
+
+    let mut best: Option<(Entity, u64)> = None;
+    let mut best_in_cone = false;
+    let mut best_distance = f32::MAX;
+
+    let mut consider = |entity: Entity, guid: u64, tf: &Transform, store: Option<&ObjectStore>| {
+        if entity == actor.0 || entity == origin.0 {
+            return;
+        }
+        if !scan.is_valid(side, guid, store, actor.3) {
+            return;
+        }
+        if (tf.translation - actor.2.translation).length_squared() > MAX_RANGE_SQ {
+            return;
+        }
+        if guid::is_creature_or_pet(guid) {
+            if let (Some(types), Some(ty)) = (
+                scan.creature_types.as_deref(),
+                crate::ui_unit::record_entry(guid, store).and_then(|e| scan.names.creature_type(e)),
+            ) {
+                if types.0.no_tab_target(ty) {
+                    return;
+                }
+            }
+        }
+        let Some(cand_screen) = project_direction_screen(camera, cam_pose, tf.translation) else {
+            return;
+        };
+        let cand_wow_v = benilla_assets::coords::bevy_to_wow(tf.translation);
+        let cand_wow = Vec2::new(cand_wow_v[0], cand_wow_v[1]);
+        let world_dir = (cand_wow - origin_wow).normalize_or_zero();
+        let dot = world_facing.dot(world_dir);
+        let s_dir = (cand_screen.truncate() - origin_screen.truncate()).normalize_or_zero();
+        if screen_dir.dot(s_dir) < 0.0 {
+            return;
+        }
+        let in_cone = dot >= cos_half_angle;
+        if in_cone {
+            if !best_in_cone {
+                best_distance = f32::MAX;
+            }
+        } else if best_in_cone {
+            return;
+        }
+        let mut distance = (cand_screen - origin_screen).length_squared();
+        if !in_cone {
+            let miss = 1.0 - dot;
+            distance *= miss * miss;
+        }
+        if distance <= best_distance {
+            best_distance = distance;
+            best = Some((entity, guid));
+            best_in_cone = in_cone;
+        }
+    };
+
+    for (entity, net, guid_c, tf, store) in &scan.units {
+        if matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
+            consider(entity, guid_c.0, tf, store);
+        }
+    }
+    if actor.0 != self_entity {
+        if let Some(me_guid) = self_guid_val {
+            consider(self_entity, me_guid, self_tf, self_store);
+        }
+    }
+
+    if let Some((entity, guid)) = best {
+        let store = scan.store_at(entity);
+        let attackable = attack_target_valid(
+            store,
+            scan.factions.as_deref(),
+            &scan.reputations,
+            super::party_of(scan.group.as_deref()),
+            self_store,
+        );
+        commit(
+            selection,
+            seam,
+            entity,
+            guid,
+            store,
+            engaged,
+            scan.setter.head(self_guid_val),
+            attackable,
+            sink,
+        );
+        if let Some(dir) = directional {
+            dir.0 = Some(guid);
+        }
+    }
+}
 
 /// Stamp [`LastFriend`]: a selected unit the player cannot attack but can assist (`0x524bf0`).
 pub(super) fn remember_last_friend(

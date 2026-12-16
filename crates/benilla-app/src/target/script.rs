@@ -21,6 +21,10 @@ pub(crate) struct ScriptSelect<'w, 's> {
     last_enemy: Res<'w, scan::LastEnemy>,
     /// `TargetLastFriend`'s memory, stamped by `scan::remember_last_friend`.
     last_friend: Res<'w, scan::LastFriend>,
+    /// `TargetDirection*`'s latch (`[0xbd07d8]`), optional for minimal test worlds.
+    directional: Option<ResMut<'w, scan::DirectionalTarget>>,
+    /// The player's four totem slots (`[0xbd0b00]`), for `TargetTotem` (`0x5262e0`).
+    totems: Option<Res<'w, crate::ui_totem::Totems>>,
     /// The SetSelection tail shared with the world click, `/target` and `/assist`, classification
     /// included.
     commit: SelectCommit<'w, 's>,
@@ -180,6 +184,44 @@ impl ScriptSelect<'_, '_> {
         );
     }
 
+    /// `TargetDirectionEnemy` / `TargetDirectionFriend` (`0x5252d0`, callback `0x518f40`).
+    pub(crate) fn target_direction(
+        &mut self,
+        facing: f32,
+        cone: f32,
+        enemy: bool,
+        ui: &mut UiEvents,
+    ) {
+        let engaged = self.commit.engaged();
+        let possessed = self.by_name.viewer.charm_in_view().map(|(e, _)| e);
+        scan::target_direction(
+            facing,
+            cone,
+            enemy,
+            possessed,
+            &self.scan,
+            self.directional.as_deref_mut(),
+            self.commit.selection.as_mut(),
+            &mut self.commit.seam,
+            engaged,
+            ui,
+        );
+    }
+
+    /// `TargetDirectionFinished()` (`0x515560`): zeroes `[0xbd07d8]`.
+    pub(crate) fn target_direction_finished(&mut self) {
+        if let Some(dir) = self.directional.as_deref_mut() {
+            dir.0 = None;
+        }
+    }
+
+    /// `TargetTotem(slot)` (`0x5262e0`): targets the 0-based totem slot's guid via `0x524bf0`.
+    pub(crate) fn target_totem(&mut self, slot: usize, ui: &mut UiEvents) {
+        if let Some(guid) = self.totems.as_deref().and_then(|t| t.guid(slot)) {
+            self.commit.commit_held(guid, ui);
+        }
+    }
+
     /// `TargetLastTarget()` (`0x525d70`): a last-target pair goes to the shared helper, so a held
     /// unit or a group member is committed (which stamps the outgoing target, swapping the two)
     /// and anything else is a no-op; an empty pair deselects.
@@ -292,6 +334,8 @@ mod tests {
         world.init_resource::<super::super::Selection>();
         world.init_resource::<scan::LastEnemy>();
         world.init_resource::<scan::LastFriend>();
+        world.init_resource::<scan::DirectionalTarget>();
+        world.init_resource::<crate::ui_totem::Totems>();
         world.init_resource::<crate::names::NameCache>();
         world.init_resource::<scan::TabHistory>();
         world.init_resource::<Time>();
@@ -1429,5 +1473,440 @@ mod tests {
             Some(CLARA)
         );
         assert_eq!(sounds(&mut world), select_sound);
+    }
+
+    /// `#645` & `TargetNearest` (`0x525a90`, `0x525b10`, `0x525b90`): `TargetNearestEnemyPlayer`
+    /// and `TargetNearestFriendPlayer` skip closer creatures and pick matching players (with
+    /// reverse `1`), while `TargetNearest` picks any unit.
+    #[test]
+    fn target_nearest_player_modes_skip_creatures_and_target_nearest_picks_any() {
+        use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+        };
+        use benilla_ui::script::UiScript;
+        use bevy::ecs::system::RunSystemOnce;
+        use std::collections::HashMap;
+
+        const ME: u64 = 0x10;
+        const ALLY_PLAYER: u64 = 0x20;
+        const ENEMY_PLAYER: u64 = 0x30;
+        const ENEMY_PLAYER_2: u64 = 0x31;
+        const ALLY_CREATURE: u64 = 0xF130_0000_0100_0001;
+        const ENEMY_CREATURE: u64 = 0xF130_0000_0200_0001;
+
+        let human_tpl = FactionTemplate {
+            faction: 1,
+            group_mask: 3,
+            friend_group_mask: 2,
+            enemy_group_mask: 12,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        let orc_tpl = FactionTemplate {
+            faction: 2,
+            group_mask: 5,
+            friend_group_mask: 4,
+            enemy_group_mask: 10,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        let mut world = script_world();
+        world.insert_resource(super::super::Factions::from_catalog(
+            FactionCatalog::from_rows(
+                HashMap::from([(1, human_tpl), (2, orc_tpl)]),
+                HashMap::new(),
+            ),
+        ));
+        let unit_store = |obj_type: u32, faction: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, obj_type),
+                (FIELD_UNIT_FACTIONTEMPLATE, faction),
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_MAXHEALTH, 100),
+            ]))
+        };
+        let me = world
+            .spawn((
+                SelfPlayer,
+                Guid(ME),
+                Transform::from_xyz(0.0, 0.0, 0.0),
+                unit_store(0x19, 1),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+
+        let mut spawn_unit =
+            |guid: u64, kind: benilla_protocol::EntityKind, x: f32, faction: u32| {
+                let obj_type = if kind == benilla_protocol::EntityKind::Player {
+                    0x19
+                } else {
+                    0x09
+                };
+                let e = world
+                    .spawn((
+                        NetEntity {
+                            kind,
+                            display_id: None,
+                            scale: 1.0,
+                        },
+                        Guid(guid),
+                        Transform::from_xyz(x, 0.0, 0.0),
+                        unit_store(obj_type, faction),
+                    ))
+                    .id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(guid, e);
+                e
+            };
+        // Closer creatures at 5 yd, players further at 15 yd / 25 yd.
+        spawn_unit(ENEMY_CREATURE, benilla_protocol::EntityKind::Unit, 5.0, 2);
+        spawn_unit(ALLY_CREATURE, benilla_protocol::EntityKind::Unit, 6.0, 1);
+        spawn_unit(ENEMY_PLAYER, benilla_protocol::EntityKind::Player, 15.0, 2);
+        spawn_unit(
+            ENEMY_PLAYER_2,
+            benilla_protocol::EntityKind::Player,
+            25.0,
+            2,
+        );
+        spawn_unit(ALLY_PLAYER, benilla_protocol::EntityKind::Player, 18.0, 1);
+
+        let run_lua = |world: &mut World, lua: &str| -> Option<u64> {
+            world
+                .non_send_resource_mut::<UiScript>()
+                .eval::<()>(lua)
+                .unwrap();
+            world
+                .run_system_once(
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
+                        for call in script.take_script_calls() {
+                            if let benilla_ui::script::ScriptCall::TargetNearest { mode, reverse } =
+                                call
+                            {
+                                select.target_nearest(mode, reverse, &mut ui);
+                            }
+                        }
+                    },
+                )
+                .unwrap();
+            world.resource::<super::super::Selection>().guid
+        };
+
+        // Enemy player skips closer enemy creature at 5 yd, picks player at 15 yd, then 25 yd,
+        // and reverse `1` walks back to 15 yd.
+        assert_eq!(
+            run_lua(&mut world, "TargetNearestEnemyPlayer()"),
+            Some(ENEMY_PLAYER)
+        );
+        assert_eq!(
+            run_lua(&mut world, "TargetNearestEnemyPlayer()"),
+            Some(ENEMY_PLAYER_2)
+        );
+        assert_eq!(
+            run_lua(&mut world, "TargetNearestEnemyPlayer(1)"),
+            Some(ENEMY_PLAYER)
+        );
+        // Friend player skips closer friendly creature at 6 yd, picks friendly player at 18 yd.
+        assert_eq!(
+            run_lua(&mut world, "TargetNearestFriendPlayer()"),
+            Some(ALLY_PLAYER)
+        );
+        // `TargetNearest` (`0x525a90`, mode 0) picks the closest unit regardless of side.
+        assert_eq!(run_lua(&mut world, "TargetNearest()"), Some(ENEMY_CREATURE));
+    }
+
+    /// `#1811` (`0x525c30`, `0x525cd0`, `0x515560`, `0x5252d0`, `0x518f40`): cone direction pick,
+    /// latch on `DirectionalTarget`, `TargetDirectionFinished`, `break_target` (`0x52442b`),
+    /// `leave_world` (`0x528e86`), and possessed unit as origin (`0x52532c`).
+    #[test]
+    fn target_direction_cone_latch_zero_legs_and_possessed_origin() {
+        use crate::net::{Guid, NetEntity, ObjectStore, SelfGuid, SelfPlayer};
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARMEDBY,
+            FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+        };
+        use benilla_ui::script::UiScript;
+        use bevy::ecs::system::RunSystemOnce;
+        use std::collections::HashMap;
+
+        const ME: u64 = 0x10;
+        const FWD_ENEMY: u64 = 0xF130_0000_0100_0001;
+        const RIGHT_ENEMY: u64 = 0xF130_0000_0200_0001;
+        const RIGHT_FRIEND: u64 = 0xF130_0000_0300_0001;
+        const POSSESSED: u64 = 0xF130_0000_0400_0001;
+        const FAR_ENEMY: u64 = 0xF130_0000_0500_0001;
+
+        let human_tpl = FactionTemplate {
+            faction: 1,
+            group_mask: 3,
+            friend_group_mask: 2,
+            enemy_group_mask: 12,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        let orc_tpl = FactionTemplate {
+            faction: 2,
+            group_mask: 5,
+            friend_group_mask: 4,
+            enemy_group_mask: 10,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        let mut world = script_world();
+        world.insert_resource(SelfGuid(Some(ME)));
+        world.insert_resource(super::super::Factions::from_catalog(
+            FactionCatalog::from_rows(
+                HashMap::from([(1, human_tpl), (2, orc_tpl)]),
+                HashMap::new(),
+            ),
+        ));
+        // Camera sits behind origin at (0, 2, 10) looking toward -Z (WoW North = +X).
+        world.spawn((
+            Camera::default(),
+            Transform::from_xyz(0.0, 2.0, 10.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y),
+            benilla_world::view::WorldCamera,
+        ));
+        let unit_store = |faction: u32, extra: &[(u16, u32)]| {
+            let mut pairs = vec![
+                (FIELD_OBJECT_TYPE, 0x09),
+                (FIELD_UNIT_FACTIONTEMPLATE, faction),
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_MAXHEALTH, 100),
+            ];
+            pairs.extend_from_slice(extra);
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
+        };
+        let me = world
+            .spawn((
+                SelfPlayer,
+                Guid(ME),
+                Transform::from_xyz(0.0, 0.0, 0.0),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x19),
+                    (FIELD_UNIT_FACTIONTEMPLATE, 1),
+                    (FIELD_UNIT_HEALTH, 100),
+                    (FIELD_UNIT_MAXHEALTH, 100),
+                ])),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+
+        let spawn_mob = |world: &mut World, guid: u64, pos: Vec3, faction: u32| {
+            let e = world
+                .spawn((
+                    NetEntity {
+                        kind: benilla_protocol::EntityKind::Unit,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                    Guid(guid),
+                    Transform::from_translation(pos),
+                    unit_store(faction, &[]),
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(guid, e);
+            e
+        };
+        // Forward is -Z in Bevy (WoW +X); Right is +X in Bevy (WoW -Y).
+        spawn_mob(&mut world, FWD_ENEMY, Vec3::new(0.0, 0.0, -15.0), 2);
+        spawn_mob(&mut world, RIGHT_ENEMY, Vec3::new(15.0, 0.0, 0.0), 2);
+        spawn_mob(&mut world, RIGHT_FRIEND, Vec3::new(14.0, 0.0, 0.0), 1);
+
+        let run_dir = |world: &mut World, lua: &str| -> Option<u64> {
+            world
+                .non_send_resource_mut::<UiScript>()
+                .eval::<()>(lua)
+                .unwrap();
+            world
+                .run_system_once(
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
+                        for call in script.take_script_calls() {
+                            match call {
+                                benilla_ui::script::ScriptCall::TargetDirection {
+                                    facing,
+                                    cone,
+                                    enemy,
+                                } => select.target_direction(facing, cone, enemy, &mut ui),
+                                benilla_ui::script::ScriptCall::TargetDirectionFinished => {
+                                    select.target_direction_finished();
+                                }
+                                benilla_ui::script::ScriptCall::ClearTarget => {
+                                    select.clear_target(&mut ui);
+                                }
+                                _ => {}
+                            }
+                        }
+                    },
+                )
+                .unwrap();
+            world.resource::<super::super::Selection>().guid
+        };
+
+        // 1. `facing = 0` picks forward enemy and latches `DirectionalTarget`.
+        assert_eq!(
+            run_dir(&mut world, "TargetDirectionEnemy(0)"),
+            Some(FWD_ENEMY)
+        );
+        assert_eq!(
+            world.resource::<scan::DirectionalTarget>().0,
+            Some(FWD_ENEMY)
+        );
+        // 2. While latched, a second call selects nothing even after clearing target.
+        assert_eq!(
+            run_dir(&mut world, "ClearTarget() TargetDirectionEnemy(1.5708)"),
+            None,
+            "latch blocks second pick before TargetDirectionFinished"
+        );
+        // 3. `TargetDirectionFinished` zeroes the latch; now `facing = PI/2` picks right enemy,
+        // and `TargetDirectionFriend` picks right friend.
+        assert_eq!(
+            run_dir(
+                &mut world,
+                "TargetDirectionFinished() TargetDirectionEnemy(1.5708)"
+            ),
+            Some(RIGHT_ENEMY)
+        );
+        assert_eq!(
+            run_dir(
+                &mut world,
+                "ClearTarget() TargetDirectionFinished() TargetDirectionFriend(1.5708)"
+            ),
+            Some(RIGHT_FRIEND)
+        );
+        assert_eq!(
+            world.resource::<scan::DirectionalTarget>().0,
+            Some(RIGHT_FRIEND)
+        );
+
+        // 4. `break_target` zeroes the latch only when it names the latched guid (`0x52441b`).
+        crate::ui_focus::break_target(&mut world, FWD_ENEMY);
+        assert_eq!(
+            world.resource::<scan::DirectionalTarget>().0,
+            Some(RIGHT_FRIEND)
+        );
+        crate::ui_focus::break_target(&mut world, RIGHT_FRIEND);
+        assert_eq!(world.resource::<scan::DirectionalTarget>().0, None);
+
+        // 5. `leave_world` zeroes the latch unconditionally (`0x528e86`).
+        world.resource_mut::<scan::DirectionalTarget>().0 = Some(FWD_ENEMY);
+        crate::ui_focus::leave_world(&mut world);
+        assert_eq!(world.resource::<scan::DirectionalTarget>().0, None);
+
+        // 6. Possessed unit as origin (`0x52532c` -> `0x6dd060`): enemy 55 yd from player (out of
+        // 41 yd range) but 15 yd in front of possessed unit at z = -40 is picked.
+        let possessed_e = spawn_mob(&mut world, POSSESSED, Vec3::new(0.0, 0.0, -40.0), 1);
+        *world.get_mut::<ObjectStore>(possessed_e).unwrap() = unit_store(
+            1,
+            &[
+                (FIELD_UNIT_FLAGS, super::super::UNIT_FLAG_POSSESSED),
+                (FIELD_UNIT_CHARMEDBY, ME as u32),
+                (FIELD_UNIT_CHARMEDBY + 1, (ME >> 32) as u32),
+            ],
+        );
+        spawn_mob(&mut world, FAR_ENEMY, Vec3::new(0.0, 0.0, -55.0), 2);
+        // Move camera behind possessed unit looking -Z.
+        world
+            .query_filtered::<&mut Transform, With<benilla_world::view::WorldCamera>>()
+            .single_mut(&mut world)
+            .unwrap()
+            .translation = Vec3::new(0.0, 2.0, -30.0);
+        *world.get_mut::<ObjectStore>(me).unwrap() =
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (FIELD_UNIT_FACTIONTEMPLATE, 1),
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_MAXHEALTH, 100),
+                (FIELD_PLAYER_FARSIGHT, POSSESSED as u32),
+                (FIELD_PLAYER_FARSIGHT + 1, (POSSESSED >> 32) as u32),
+            ]));
+        world.insert_resource(crate::auto_combat::CombatModeFlags(
+            crate::auto_combat::MODE_FAR_SIGHT,
+        ));
+        assert_eq!(
+            run_dir(&mut world, "ClearTarget() TargetDirectionEnemy(0)"),
+            Some(FAR_ENEMY),
+            "possessed unit supplies the 41 yd range and cone origin"
+        );
+    }
+
+    /// `TargetTotem(slot)` (`0x5262e0`): targets the live totem guid in `slot`, leaving selection
+    /// untouched when the slot is empty.
+    #[test]
+    fn target_totem_selects_held_totem_and_ignores_empty_slot() {
+        use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
+        use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
+        use benilla_ui::script::UiScript;
+        use bevy::ecs::system::RunSystemOnce;
+
+        const ME: u64 = 0x10;
+        const TOTEM: u64 = 0xF130_0000_0900_0001;
+
+        let mut world = script_world();
+        world.insert_resource(crate::ui_script::UiClock::default());
+        world.spawn((SelfPlayer, Guid(ME)));
+        let totem_e = world
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(TOTEM),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_UNIT_HEALTH, 5),
+                    (FIELD_UNIT_MAXHEALTH, 5),
+                ])),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(TOTEM, totem_e);
+
+        // Populate slot 0 (1-based slot 1) via `SMSG_TOTEM_CREATED`.
+        let mut totems = crate::ui_totem::Totems::default();
+        totems.set_slot_for_test(0, TOTEM);
+        world.insert_resource(totems);
+
+        let run_totem = |world: &mut World, lua: &str| -> Option<u64> {
+            world
+                .non_send_resource_mut::<UiScript>()
+                .eval::<()>(lua)
+                .unwrap();
+            world
+                .run_system_once(
+                    |mut script: NonSendMut<UiScript>,
+                     mut select: ScriptSelect,
+                     mut ui: ResMut<UiEvents>| {
+                        for call in script.take_script_calls() {
+                            if let benilla_ui::script::ScriptCall::TargetTotem(slot) = call {
+                                select.target_totem(slot, &mut ui);
+                            }
+                        }
+                    },
+                )
+                .unwrap();
+            world.resource::<super::super::Selection>().guid
+        };
+
+        assert_eq!(run_totem(&mut world, "TargetTotem(2)"), None);
+        assert_eq!(run_totem(&mut world, "TargetTotem(1)"), Some(TOTEM));
     }
 }

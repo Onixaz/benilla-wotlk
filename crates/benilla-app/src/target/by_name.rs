@@ -168,7 +168,7 @@ pub(crate) struct ByNameScan<'w, 's> {
     /// The form table behind a unit's creature type, for `StartAttack`'s totem skip.
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     /// The possessed unit, the search record's unit while we possess one (`0x5201c8`).
-    viewer: crate::far_sight::Viewer<'w, 's>,
+    pub(super) viewer: crate::far_sight::Viewer<'w, 's>,
 }
 
 /// The per-candidate filter, the mode argument the reference hands its filter.
@@ -983,6 +983,159 @@ impl SelectCommit<'_, '_> {
             sink,
         );
     }
+
+    /// Select a held guid (`0x524bf0`) without the unheld group-member branch; a no-op when
+    /// `guid` is not held (`TargetTotem`, `0x5262e0`).
+    pub(super) fn commit_held(
+        &mut self,
+        guid: u64,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
+        if let Some(&entity) = self.index.0.get(&guid) {
+            self.commit(entity, guid, sink);
+        }
+    }
+}
+
+/// Resolution result for `InteractUnit(unitToken[, exactMatch])` (`0x527f00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InteractResolve {
+    /// Active player object is absent (`0x5277ce` returns 1 without interacting).
+    NoActivePlayer,
+    /// Active player is held; `Some(entity)` is the resolved held object, `None` a miss.
+    Target(Option<Entity>),
+}
+
+/// `InteractUnit` (`0x527f00`) object lookup: `"mouseover"` reads `[0xbd07a0]`; any other string
+/// runs the closest object match (`0x520190`, typemask `0x1`, filter 0, `exact`), unit token first
+/// (`0x5201e5`) then all held objects (units, players, GameObjects, corpses) by name.
+pub(crate) fn resolve_interact_unit(
+    world: &mut World,
+    vm: benilla_ui::script::UiScript,
+    unit: String,
+    exact: bool,
+) -> InteractResolve {
+    world
+        .run_system_cached_with(resolve_interact_unit_step, (vm, unit, exact))
+        .unwrap_or(InteractResolve::Target(None))
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn resolve_interact_unit_step(
+    In((vm, unit, exact)): In<(benilla_ui::script::UiScript, String, bool)>,
+    self_q: Query<(Entity, &Guid, Option<&Transform>), With<SelfPlayer>>,
+    viewer: crate::far_sight::Viewer,
+    objects: Query<(
+        Entity,
+        &Guid,
+        Option<&Transform>,
+        Option<&ObjectStore>,
+        Option<&crate::net::NetEntity>,
+    )>,
+    tokens: crate::ui_unit::UnitTokens,
+    selection: Res<Selection>,
+    mouseover: Option<Res<super::MouseoverGuid>>,
+    index: Res<GuidIndex>,
+    names: Res<NameCache>,
+    go_templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
+) -> InteractResolve {
+    use benilla_protocol::messages::ObjectType;
+    use benilla_protocol::EntityKind;
+
+    let Ok((self_entity, self_guid, self_tf)) = self_q.single() else {
+        return InteractResolve::NoActivePlayer;
+    };
+    // `0x527f44`: case-insensitive `"mouseover"` reads `[0xbd07a0]` directly.
+    if unit.eq_ignore_ascii_case("mouseover") {
+        let entity = mouseover
+            .as_deref()
+            .and_then(|m| m.0)
+            .and_then(|g| index.0.get(&g).copied());
+        return InteractResolve::Target(entity);
+    }
+    // `0x5201e5`: token first; a recognized token naming nobody returns no match without falling
+    // through to the name scan (`0x520209`).
+    match tokens.token_guid_or_unknown(&unit, &selection, crate::ui_unit::VmUnits::of(&vm)) {
+        Ok(Some(guid)) => {
+            return InteractResolve::Target(index.0.get(&guid).copied());
+        }
+        Ok(None) => return InteractResolve::Target(None),
+        Err(()) => {}
+    }
+    // `0x52027e`: name scan over all held objects (typemask `0x1`, filter 0).
+    let query = unit.trim();
+    if query.is_empty() {
+        return InteractResolve::Target(None);
+    }
+    let mode = if exact {
+        Match::ExactOnly
+    } else {
+        Match::PrefixOk
+    };
+    let realm_form = query.contains('-');
+    let (record_entity, record_guid) = viewer.charm_in_view().unwrap_or((self_entity, self_guid.0));
+    let origin = objects
+        .get(record_entity)
+        .ok()
+        .and_then(|(_, _, tf, ..)| tf.map(|t| t.translation))
+        .or_else(|| self_tf.map(|t| t.translation))
+        .unwrap_or(Vec3::ZERO);
+
+    let mut best: Option<(f32, Entity)> = None;
+    for (entity, guid_c, tf, store, net) in &objects {
+        let g = guid_c.0;
+        let kind = net.map(|n| n.kind);
+        let is_unit = matches!(kind, Some(EntityKind::Unit | EntityKind::Player))
+            || guid::is_player(g)
+            || guid::is_creature_or_pet(g)
+            || store.is_some_and(ObjectStore::is_unit);
+        let is_go = matches!(kind, Some(EntityKind::GameObject))
+            || store.is_some_and(|s| matches!(s.0.object_type(), Some(ObjectType::GameObject)));
+        let is_corpse = matches!(kind, Some(EntityKind::Corpse))
+            || store.is_some_and(|s| matches!(s.0.object_type(), Some(ObjectType::Corpse)));
+
+        let raw_name = if is_unit {
+            names.peek_unit(g, store)
+        } else if is_go {
+            go_templates.as_deref().and_then(|t| t.peek_name(g, store))
+        } else if is_corpse {
+            store
+                .and_then(|s| s.0.corpse_owner())
+                .and_then(|owner| names.peek(owner))
+        } else {
+            None
+        };
+        let Some(base_name) = raw_name else {
+            continue;
+        };
+        let full;
+        let name = if is_unit && realm_form {
+            match names.player_realm(g) {
+                Some(realm) => {
+                    full = format!("{base_name}-{realm}");
+                    full.as_str()
+                }
+                None => base_name,
+            }
+        } else {
+            base_name
+        };
+        if !name_matches(query, name, mode) {
+            continue;
+        }
+        let raw_dist = tf.map_or(0.0, |t| origin.distance(t.translation));
+        let dist = if g == record_guid {
+            GROUP_DIST
+        } else if is_unit {
+            match_distance(raw_dist, store)
+        } else {
+            raw_dist
+        };
+        if nearer(dist, best.map(|(d, _)| d)) {
+            best = Some((dist, entity));
+        }
+    }
+    InteractResolve::Target(best.map(|(_, e)| e))
 }
 
 #[cfg(test)]
