@@ -8,14 +8,15 @@
 //! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
 //! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
 //! doodads by cull bucket, the map object defs' prepare order (`0x7b6110` at `0x7b6412`), group
-//! (`0x7bde50`) and MODR order (`0x7bf740`); the room walk's viewer placement first (`0x79aa2c`
-//! before the sort-table cull at `0x79aa56`), then other placements' groups in the portal walk's
-//! visit order (`0x799310`, tail-linked at `0x799366`), each group's MODR list and its entity link
-//! list (`0x7c1ff0` head-links GameObjects and tail-links units, refilled on a move past `0x780240` at
-//! `0x7c2f80`); and the sorted-models pass in its culled list order (`0x793450`), interior-linked
-//! objects in map entity list order (`0x792ee1`) and rejected ones per bucket in reverse map
-//! entity list order (`0x793205`). The chunk lane orders by entity until the chunks' MCRF
-//! references are read (#1804).
+//! (`0x7bde50`) and MODR order (`0x7bf740`); each portal walk's visited groups tail-link into the
+//! room walk's list in visit order (`0x799310`, tail-linked at `0x799366`), the second containing
+//! placement (`0xcd87a0`, when set) walked at `0x79a99e` ahead of the viewer's (`0xcd87a4`) at
+//! `0x79aa2c`, both before the sort-table cull (`0x79aa56`) that links other placements' groups,
+//! each group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects and
+//! tail-links units, refilled on a move past `0x780240` at `0x7c2f80`); and the sorted-models
+//! pass in its culled list order (`0x793450`), interior-linked objects in map entity list order
+//! (`0x792ee1`) and rejected ones per bucket in reverse map entity list order (`0x793205`). The
+//! chunk lane orders by entity until the chunks' MCRF references are read (#1804).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects

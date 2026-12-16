@@ -22,17 +22,18 @@
 //! in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, walked from its
 //! head at `0x793060`); an exterior group's doodads follow cull bucket, the map object defs'
 //! prepare order (`0x7b6110` at `0x7b6412`), group (`0x7bde50`) and the group's MODR list
-//! (`0x7bf740`, `0x79995f`); the room walk takes the viewer's placement first (`0x79aa2c` before
-//! the sort-table cull at `0x79aa56`), then other placements' groups in the portal walk's visit
-//! order (`0x799310`, tail-linked at `0x799366`) with each group's MODR list and its entity link
-//! list (`0x7c1ff0` head-links GameObjects at `0x7c201c`, tail-links the rest, and `0x7c2f80` refills
-//! it on a move past `0x780240`); and the sorted-models pass walks interior-linked objects in
-//! map entity list order (`0x792ee1`) then rejected ones per bucket in
-//! reverse map entity list order (`0x793205`-`0x79324b`). The walk runs the set order backwards,
-//! so [`SetStep`] carries each lane's set order; the chunk lane still orders by entity until the
-//! chunks' MCRF references are read (#1804). The reference keeps the list across frames, a set
-//! model staying at its first link (`0x823f39`); benilla rebuilds it each frame from that frame's
-//! culls (#1799).
+//! (`0x7bf740`, `0x79995f`); each portal walk's visited groups tail-link into the room walk's
+//! list in visit order (`0x799310`, tail-linked at `0x799366`): the second containing placement
+//! (`0xcd87a0`, when set) walks at `0x79a99e`, then the viewer's (`0xcd87a4`) at `0x79aa2c`,
+//! both before the sort-table cull (`0x79aa56`) that links other placements' groups, with each
+//! group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects at `0x7c201c`,
+//! tail-links the rest, and `0x7c2f80` refills it on a move past `0x780240`); and the
+//! sorted-models pass walks interior-linked objects in map entity list order (`0x792ee1`) then
+//! rejected ones per bucket in reverse map entity list order (`0x793205`-`0x79324b`). The walk
+//! runs the set order backwards, so [`SetStep`] carries each lane's set order; the chunk lane
+//! still orders by entity until the chunks' MCRF references are read (#1804). The reference keeps
+//! the list across frames, a set model staying at its first link (`0x823f39`); benilla rebuilds
+//! it each frame from that frame's culls (#1799).
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -148,9 +149,10 @@ pub enum RoomTie {
 /// Which placement a room-walk step belongs to, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum RoomPlace {
-    /// The viewer's placement: `0x79aa2c` runs its portal walk before the sort-table cull
-    /// (`0x79aa56`), tail-linking its visited groups into the room walk's list first (`0x799366`),
-    /// so its rooms are one block set before every other placement's.
+    /// The viewer's containing placement (`0xcd87a4`): `0x79aa2c` walks its portals and
+    /// tail-links its visited groups into the room walk's list (`0x799366`) before the sort-table
+    /// cull (`0x79aa56`), after the second containing placement (`0xcd87a0`, when set) walked at
+    /// `0x79a99e`; that second placement is not modelled, the claim carrying one placement.
     Viewer,
     /// Any other placement, by the map object defs' prepare order (`0x7bf120` tail-links each def
     /// at `0x7bf1a5`, `0x7b6110` walks the list from its head at `0x7b6135`) until the sort table's
@@ -186,9 +188,11 @@ pub enum LeftOutTie {
 pub enum SetStep {
     /// The sort table's cull (`0x79a790`): bucket, lane, then the lane's set order.
     SortTable(u8, SortLane, SortTie),
-    /// The room walk (`0x79a260`): the placement (`0x79aa2c` before `0x79aa56`), the group's rank
-    /// in the portal walk's visit order (`0x799310` tail-links at `0x799366`), the group, then lane
-    /// and set order (`0x799b70`, `0x793270`).
+    /// The room walk (`0x79a260`): the placement (in 12340 the second containing placement walks
+    /// at `0x79a99e` ahead of the viewer's at `0x79aa2c`, both before the sort-table cull at
+    /// `0x79aa56`; only the viewer's placement is keyed), the group's rank in the portal walk's
+    /// visit order (`0x799310` tail-links at `0x799366`), the group, then lane and set order
+    /// (`0x799b70`, `0x793270`).
     Room(RoomPlace, u16, u16, RoomLane, RoomTie),
     /// The sorted-models pass (`0x793450`): its list's part, the bucket a rejected object was
     /// listed from, then its order.
@@ -397,7 +401,8 @@ impl SceneRooms<'_, '_> {
     }
 
     /// The placement term of a room-walk step: the camera's claiming placement is the viewer's
-    /// (`0x79aa2c` before the sort-table cull at `0x79aa56`), every other by prepare order.
+    /// (`0x79aa2c` before the sort-table cull at `0x79aa56`, after the second containing
+    /// placement's `0x79a99e` walk), every other by prepare order.
     fn room_place(&self, instance: Entity) -> RoomPlace {
         let viewer = self
             .viewer
@@ -1875,12 +1880,13 @@ mod tests {
         );
     }
 
-    /// Two placements' rooms do not interleave: the viewer's placement walks its portals before the
-    /// sort-table cull (`0x79aa2c` before `0x79aa56`) and tail-links its visited groups into the
-    /// room walk's list first (`0x799310`, `0x799366`), so its rooms are one block set before any
-    /// other placement's.
+    /// Two placements' rooms do not interleave: the viewer's containing placement (`0xcd87a4`) walks
+    /// its portals before the sort-table cull (`0x79aa2c` before `0x79aa56`) and tail-links its
+    /// visited groups into the room walk's list (`0x799310`, `0x799366`) ahead of the groups the
+    /// cull links for another placement, so its rooms are one block set before the other's. A
+    /// second containing placement (`0xcd87a0`, when set) walks ahead of the viewer's at `0x79a99e`.
     #[test]
-    fn two_placements_rooms_stay_in_one_block_with_the_viewers_first() {
+    fn two_placements_rooms_stay_in_one_block_viewer_before_other() {
         use crate::wmo_portal::{CameraInteriorClaim, InteriorClaim, WmoRoom};
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
@@ -1954,7 +1960,7 @@ mod tests {
         };
         assert!(
             step_of(viewer_room1) < step_of(other_room0),
-            "the viewer's rooms are all set before any other placement's"
+            "the viewer's rooms are all set before the other placement's"
         );
         steps.sort_by_key(|&s| Reverse(s));
         assert_eq!(
