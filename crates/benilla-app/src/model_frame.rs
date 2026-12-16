@@ -271,6 +271,10 @@ pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Enti
             }
         }
     });
+    // The rigs posed above wrote palette rows after the world render's own publish (WorldWork::
+    // Render runs before the UI steps): hand them to extraction now, so this frame's draw takes
+    // the pose the camera settled against (`0x82f0f0`, `0x4f8ea0`).
+    benilla_world::rig_palette::publish_now(world);
 }
 
 /// [`settle_scene_in`] for one tree, queued on its root after the commands that build it.
@@ -341,6 +345,35 @@ mod tests {
         let frustum = *world.get::<Frustum>(cam).unwrap();
         let expected = crate::pass_now::frustum_of(lens, &global);
         assert_eq!(format!("{frustum:?}"), format!("{expected:?}"));
+    }
+
+    /// Palette writes a render writer poses while settling a frame reach the render extract
+    /// inside the same settle call (`publish_now`), so the skinned tile draws this frame's pose.
+    #[test]
+    fn settle_scene_publishes_palette_writes_in_the_call() {
+        let mut world = World::new();
+        world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        world.init_resource::<benilla_world::rig_palette::RigPaletteExtract>();
+        {
+            let mut palettes = world.resource_mut::<benilla_world::rig_palette::RigPalettes>();
+            benilla_world::rig_palette::RigSkin::allocate_bones(
+                &mut palettes,
+                1,
+                Handle::default(),
+            )
+            .expect("a free rig slot");
+        }
+        let unpublished = world
+            .resource::<benilla_world::rig_palette::RigPaletteExtract>()
+            .table_generation();
+        settle_scene_in(&mut world, &[], &[]);
+        let published = world
+            .resource::<benilla_world::rig_palette::RigPaletteExtract>()
+            .table_generation();
+        assert_ne!(
+            unpublished, published,
+            "the slot table written after the world publish reached the extract in the call"
+        );
     }
 
     /// A model frame camera draws with no indirect parameters and takes no world shadow cascades.

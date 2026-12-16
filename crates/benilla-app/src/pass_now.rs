@@ -337,6 +337,7 @@ pub(crate) fn settle_in(world: &mut World, root: Entity) {
     let walked = settle_tree_in(world, root);
     // A rig in it takes its first pose, rows and anchor seats from the propagated root.
     benilla_world::rig_anim::repose_now(world, &walked);
+    benilla_world::rig_palette::publish_now(world);
     place_in_views(world, &walked);
 }
 

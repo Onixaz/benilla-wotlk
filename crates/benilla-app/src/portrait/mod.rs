@@ -2318,10 +2318,15 @@ fn sync_body_booth(
         booth.turn.faced = Some(yaw);
     }
     if parts_changed || *last_pose != Some((yaw, model_scale)) {
-        commands.entity(booth.root).insert(
-            Transform::from_rotation(Quat::from_rotation_y(yaw))
-                .with_scale(Vec3::splat(model_scale)),
-        );
+        commands
+            .entity(booth.root)
+            .insert(
+                Transform::from_rotation(Quat::from_rotation_y(yaw))
+                    .with_scale(Vec3::splat(model_scale)),
+            )
+            // The pose lands after Bevy's transform and palette passes, so it takes its
+            // propagated root, rig rows and anchor seats here for this paint (`0x82f0f0`).
+            .queue(crate::model_frame::settle_scene);
         *last_pose = Some((yaw, model_scale));
         booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
     }

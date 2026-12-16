@@ -898,7 +898,7 @@ fn compute_rig_palettes(
 
 /// The render-world mirror: `Arc` bumps and the frame's dirty ranges.
 #[derive(Resource, Clone, ExtractResource)]
-struct RigPaletteExtract {
+pub struct RigPaletteExtract {
     rows: Arc<Vec<[f32; 4]>>,
     table: Arc<Vec<u32>>,
     origins: Arc<Vec<[f32; 4]>>,
@@ -906,6 +906,13 @@ struct RigPaletteExtract {
     table_generation: u64,
     origin_generation: u64,
     origin_mirror_generation: u64,
+}
+
+impl RigPaletteExtract {
+    /// The slot table generation this extract holds.
+    pub fn table_generation(&self) -> u64 {
+        self.table_generation
+    }
 }
 
 impl Default for RigPaletteExtract {
@@ -925,13 +932,18 @@ impl Default for RigPaletteExtract {
 
 /// Main world, after the compute: hand the frame's dirty ranges and the shared rows to extraction.
 fn publish_rig_palettes(mut palettes: ResMut<RigPalettes>, mut out: ResMut<RigPaletteExtract>) {
+    publish_into(&mut palettes, &mut out);
+}
+
+/// Hand the dirty ranges and shared rows to extraction: the fields of a publish.
+fn publish_into(palettes: &mut RigPalettes, out: &mut RigPaletteExtract) {
     if palettes.dirty.is_empty()
         && out.table_generation == palettes.table_generation
         && out.origin_generation == palettes.origin_generation
     {
         return;
     }
-    let p = palettes.as_mut();
+    let p = palettes;
     if rig_cost_enabled() {
         eprintln!(
             "[rig-cost] ranges={} rows={} copies={} copy_ms={:.3}",
@@ -949,6 +961,20 @@ fn publish_rig_palettes(mut palettes: ResMut<RigPalettes>, mut out: ResMut<RigPa
     out.table_generation = p.table_generation;
     out.origin_generation = p.origin_generation;
     out.origin_mirror_generation = p.origin_mirror_generation;
+}
+
+/// Publish the palette rows a render writer posed after [`publish_rig_palettes`] ran, so this
+/// frame's extraction and upload draw the pose it wrote (`0x82f0f0`, `0x4f8ea0`).
+pub fn publish_now(world: &mut World) {
+    if !world.contains_resource::<RigPalettes>() || !world.contains_resource::<RigPaletteExtract>() {
+        return;
+    }
+    world.resource_scope(|world, mut out: Mut<RigPaletteExtract>| {
+        let Some(mut palettes) = world.get_resource_mut::<RigPalettes>() else {
+            return;
+        };
+        publish_into(&mut palettes, &mut out);
+    });
 }
 
 /// The glue and portrait booths' studio light buffers, which mirror the palette regions.
@@ -1249,6 +1275,30 @@ pub fn spawn_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows a render writer poses after the frame's scheduled publish reach the extract in the
+    /// same call (`publish_now`), so this frame's upload draws the pose it wrote.
+    #[test]
+    fn publish_now_hands_late_rows_to_extraction() {
+        let mut p = RigPalettes::default();
+        let mut out = RigPaletteExtract::default();
+        let skin = RigSkin::allocate_bones(&mut p, 1, Handle::default()).unwrap();
+        publish_into(&mut p, &mut out);
+        assert!(p.dirty.is_empty(), "the scheduled publish cleared the table bump");
+        let rows = [[[2.0, 0.0, 0.0, 0.0]; 3]];
+        p.write_rig_rows(&skin, &rows, Vec3::ZERO);
+        let mut world = World::new();
+        world.insert_resource(p);
+        world.insert_resource(out);
+        publish_now(&mut world);
+        let out = world.resource::<RigPaletteExtract>();
+        assert_eq!(out.dirty.len(), 1, "the late range is published");
+        assert_eq!(out.rows[0], [2.0, 0.0, 0.0, 0.0], "with its written row");
+        assert!(
+            world.resource::<RigPalettes>().dirty.is_empty(),
+            "and drained from the main world"
+        );
+    }
 
     /// A hidden rig's moving joint writes nothing; the frame its holder shows writes the joint's
     /// pose of that frame, not the one it hid with.
