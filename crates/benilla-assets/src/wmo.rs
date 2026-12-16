@@ -112,6 +112,9 @@ pub struct WmoModel {
     /// Per-MODD every group whose MODR names it: the portal-cull key, as the reference admits a
     /// group's props each frame its portal walk visits it.
     pub doodad_groups: Vec<Arc<[u16]>>,
+    /// Per-MODD, per [`Self::doodad_groups`] entry, its modular index in that group's MODR list
+    /// (`0x7bf740` walks a group's MODR list in order), the exterior-group cull's tie key.
+    pub doodad_modr: Vec<Arc<[u16]>>,
     /// Per-group footprint faces (render faces, MOCV, MOPY flags); `None` for exterior groups and
     /// groups without MOCV. A GameObject M2 down-rays them for its MOCV lighting.
     pub group_footprints: Vec<Option<FootprintTris>>,
@@ -404,6 +407,34 @@ fn modr_refs(doodad_count: usize, group_doodad_refs: &[Vec<u16>]) -> Vec<Arc<[u1
         }
     }
     refs.into_iter().map(Arc::from).collect()
+}
+
+/// Per-MODD, per referencing group, its first index in that group's MODR list: the reference's
+/// doodad link order (`0x7bf740` walks each group's MODR list in file order).
+fn modr_indices(
+    doodad_count: usize,
+    groups: &[Arc<[u16]>],
+    group_doodad_refs: &[Vec<u16>],
+) -> Vec<Arc<[u16]>> {
+    (0..doodad_count)
+        .map(|di| {
+            groups
+                .get(di)
+                .map(|gs| {
+                    gs.iter()
+                        .map(|&g| {
+                            group_doodad_refs
+                                .get(g as usize)
+                                .and_then(|refs| refs.iter().position(|&r| usize::from(r) == di))
+                                .and_then(|p| u16::try_from(p).ok())
+                                .unwrap_or(u16::MAX)
+                        })
+                        .collect::<Vec<_>>()
+                        .into()
+                })
+                .unwrap_or_else(|| Arc::from(Vec::new()))
+        })
+        .collect()
 }
 
 /// Every MODD doodad's lighting base, from MODR ownership, never a spatial test; an unnamed MODD is
@@ -761,6 +792,7 @@ impl AssetLoader for WmoModelLoader {
         }
         let doodad_owner = modr_owners(root.doodads().len(), &group_doodad_refs);
         let doodad_groups = modr_refs(root.doodads().len(), &group_doodad_refs);
+        let doodad_modr = modr_indices(root.doodads().len(), &doodad_groups, &group_doodad_refs);
         let doodad_base = resolve_doodad_bases(
             root.doodads(),
             root.group_infos(),
@@ -828,6 +860,7 @@ impl AssetLoader for WmoModelLoader {
             doodad_base,
             doodad_owner,
             doodad_groups,
+            doodad_modr,
             group_footprints,
             material_ground_type: root.material_ground_types(),
             material_diff_color: root.material_diff_colors(),
@@ -1112,5 +1145,21 @@ mod doodad_base_tests {
         // A doodad named twice by one group counts once.
         assert_eq!(&*modr_refs(1, &[vec![0u16, 0u16]])[0], &[0]);
         assert!(modr_refs(2, &[])[0].is_empty());
+    }
+
+    /// Each prop's per-group MODR index at load matches its first position in that group's refs.
+    #[test]
+    fn each_prop_carries_its_modr_index_in_every_referencing_group() {
+        let modr = vec![vec![2u16], vec![1u16, 0u16, 2u16], vec![2u16, 1u16]];
+        let groups = modr_refs(3, &modr);
+        let idx = modr_indices(3, &groups, &modr);
+        assert_eq!(&*idx[0], &[1], "doodad 0 sits at g1 index 1");
+        assert_eq!(&*idx[1], &[0, 1], "g1 index 0, g2 index 1");
+        assert_eq!(&*idx[2], &[0, 2, 0], "g0 index 0, g1 index 2, g2 index 0");
+        assert_eq!(
+            &*modr_indices(1, &modr_refs(1, &[vec![0u16, 0u16]]), &[vec![0u16, 0u16]])[0],
+            &[0]
+        );
+        assert!(modr_indices(2, &modr_refs(2, &[]), &[])[0].is_empty());
     }
 }
