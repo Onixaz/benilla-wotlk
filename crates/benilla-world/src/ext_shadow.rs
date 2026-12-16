@@ -1040,6 +1040,7 @@ mod tests {
                     height: 2.0,
                     bound: Some(Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0))),
                     link: None,
+                    head_links: false,
                 },
                 Transform::default(),
                 Visibility::Visible,
