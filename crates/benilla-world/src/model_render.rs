@@ -15,7 +15,9 @@ pub mod park;
 mod sort;
 mod visibility;
 
-pub use batch::{BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, SkyboxBatch};
+pub use batch::{
+    BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, OffWorldBatch, SkyboxBatch,
+};
 pub use sort::{M2BatchSort, SortOrigin};
 
 /// Yards of transparent sort bias per authored batch step: a model's coplanar batches tie on one

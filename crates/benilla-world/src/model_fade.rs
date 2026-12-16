@@ -752,6 +752,17 @@ impl FadeMaterials {
             (false, None) => &self.cutout,
         }
     }
+
+    /// Writes the material a part draws through by `feathering` into `material`: the blend twin
+    /// while translucent, the steady material at 1. The swap for a part whose alpha is its model
+    /// instance's or model frame's (`0x95fb8a` -> model `+0x178` -> `0x82f288`), not a
+    /// [`RenderFade`] ramp.
+    pub fn apply(&self, material: &mut MeshMaterial3d<WowModelMaterial>, feathering: bool) {
+        let want = self.material_for(None, feathering);
+        if material.0 != *want {
+            material.0 = want.clone();
+        }
+    }
 }
 
 /// The materials a spawning batch fades through. `blend: None` means it cannot feather (a

@@ -17,8 +17,8 @@ use super::light::BoothLight;
 use super::{
     aim, body_frame, booth_anchors, spawn_booth_effects, spawn_booth_model, wake_booth, Booth,
     BoothBillboardSpec, BoothCam, BoothCams, BoothEffects, BoothInstance, BoothMotion, BoothPart,
-    BoothRider, BoothTwins, Booths, PortraitImages, PortraitSource, PreviewBillboard,
-    PreviewEffects, PreviewPart, PreviewRider, BOOTH_SETTLE_FRAMES, DRESSUP_LAYER,
+    BoothRider, Booths, PortraitImages, PortraitSource, PreviewBillboard, PreviewEffects,
+    PreviewPart, PreviewRider, BOOTH_SETTLE_FRAMES, DRESSUP_LAYER,
 };
 
 /// The dressing-room booth's key in [`PortraitImages`] and [`Booths`].
@@ -177,8 +177,6 @@ pub(super) fn sync_dressup_booth(
             booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
             return;
         };
-        let mut relight =
-            |m: &Handle<WowModelMaterial>| booth_light.pane.variant(m, &mut materials);
         let booth_parts: Vec<BoothPart> = bake
             .parts
             .iter()
@@ -186,10 +184,10 @@ pub(super) fn sync_dressup_booth(
                 sort: None,
                 skinned: p.skinned_mesh.clone(),
                 static_mesh: p.static_mesh.clone(),
-                material: relight(&p.material),
+                material: booth_light.pane.variant(&p.material, &mut materials),
                 // Not built, as in the glue preview.
                 alpha_anim: None,
-                twins: BoothTwins::default(),
+                twins: booth_light.pane.relight(&p.twins, &mut materials),
                 mat_anim: false,
             })
             .collect();
@@ -198,10 +196,10 @@ pub(super) fn sync_dressup_booth(
             .iter()
             .map(|r| BoothRider {
                 mesh: r.mesh.clone(),
-                material: relight(&r.material),
+                material: booth_light.pane.variant(&r.material, &mut materials),
                 bone: r.bone,
                 offset: r.offset,
-                twins: BoothTwins::default(),
+                twins: booth_light.pane.relight(&r.twins, &mut materials),
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = bake
@@ -210,11 +208,11 @@ pub(super) fn sync_dressup_booth(
             .map(|b| BoothBillboardSpec {
                 sort: None,
                 mesh: b.mesh.clone(),
-                material: relight(&b.material),
+                material: booth_light.pane.variant(&b.material, &mut materials),
                 bone: b.bone,
                 offset: b.offset,
                 kind: b.kind,
-                twins: BoothTwins::default(),
+                twins: booth_light.pane.relight(&b.twins, &mut materials),
                 alpha_anim: None,
                 mat_anim: false,
             })

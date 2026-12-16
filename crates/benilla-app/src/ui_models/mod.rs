@@ -29,6 +29,7 @@ use benilla_ui::widget::{FrameHandle, ModelFileFacts, ModelFog, ModelLight, Sequ
 use benilla_world::doodad_anim::spawn_anim_host;
 use benilla_world::lighting::LightBlob;
 use benilla_world::mat_anim_table::{affine_row, MatAnimMirrors, MatAnimTable};
+use benilla_world::model_fade::FadeMaterials;
 use benilla_world::model_forms::ModelForms;
 use benilla_world::model_render::M2BatchMaterials;
 use benilla_world::particles::buffer::EffectLightOverride;
@@ -933,6 +934,34 @@ fn keep_tiles(
     Some(KeptTiles { live, names })
 }
 
+/// One tile batch's frame alpha: `A <= 0` hides the batch; otherwise the tag takes `alpha` and the
+/// material follows its fade twin while `alpha < 1`, its steady material at 1 (`0x95fb40` ->
+/// model `+0x178`, folded into every draw alpha at `0x82f288`).
+fn place_tile_part(
+    tag: &mut MeshTag,
+    visibility: &mut Visibility,
+    material: Option<&mut MeshMaterial3d<WowModelMaterial>>,
+    fm: Option<&FadeMaterials>,
+    alpha: f32,
+) {
+    // The `A <= 0` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
+    let want = if alpha > 0.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if *visibility != want {
+        *visibility = want;
+    }
+    let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+    if tag.0 != bits {
+        tag.0 = bits;
+    }
+    if let (Some(fm), Some(material)) = (fm, material) {
+        fm.apply(material, alpha < 1.0);
+    }
+}
+
 /// [`sync_tiles`]'s second half, over the trees [`keep_tiles`] built: aim every drawing tile's
 /// camera at its pane's rect, place the tile and its play head, and park what does not draw.
 #[allow(clippy::type_complexity)] // a Bevy system's full input set
@@ -969,7 +998,12 @@ fn place_tiles(
         ),
     >,
     mut parts: Query<
-        (&mut MeshTag, &mut Visibility),
+        (
+            &mut MeshTag,
+            &mut Visibility,
+            Option<&mut MeshMaterial3d<WowModelMaterial>>,
+            Option<&FadeMaterials>,
+        ),
         (Without<TileRoot>, Without<TileFrameCamera>),
     >,
     mut emitters: Query<&mut ParticleEmitter>,
@@ -1176,21 +1210,8 @@ fn place_tiles(
             if trace_on() {
                 trace_alphas.push(a);
             }
-            if let Ok((mut tag, mut pvis)) = parts.get_mut(part.entity) {
-                // The `A ≤ 0` cull: a batch keyed off in this sequence, or a frame at alpha 0, is
-                // skipped.
-                let want = if a > 0.0 {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
-                if *pvis != want {
-                    *pvis = want;
-                }
-                let bits = benilla_world::mesh_tag::with_alpha(tag.0, a);
-                if tag.0 != bits {
-                    tag.0 = bits;
-                }
+            if let Ok((mut tag, mut pvis, mut mat, fm)) = parts.get_mut(part.entity) {
+                place_tile_part(&mut tag, &mut pvis, mat.as_deref_mut(), fm, a);
             }
         }
         for part in &tile.uv_parts {
@@ -1419,6 +1440,59 @@ fn facts_of(model: &M2Model) -> ModelFileFacts {
     }
 }
 
+/// The table rows a tile material's UV transform reads, allocated per material.
+#[derive(Clone, Copy, Default)]
+struct UvRows {
+    trans: Option<(u16, [f32; 2])>,
+    affine: Option<u16>,
+}
+
+/// Clones a tile batch's relit material with its frame-clip row and, when animated, its own UV
+/// rows; `None` when the source is not resident.
+fn tile_material(
+    materials: &mut Assets<WowModelMaterial>,
+    table: &mut MatAnimTable,
+    base: &Handle<WowModelMaterial>,
+    clip_slot: Option<u16>,
+    sub: &benilla_assets::ModelSubmesh,
+    animated: bool,
+) -> Option<(Handle<WowModelMaterial>, Option<UvRows>)> {
+    let mut own = materials.get(base).cloned()?;
+    own.extension.anim_slots.w = clip_slot.map_or(0.0, f32::from);
+    let seed = [own.extension.sun_scale.z, own.extension.sun_scale.w];
+    let trans = (animated && (sub.uv_anim.is_some() || sub.uv_seq.is_some()))
+        .then(|| table.alloc())
+        .flatten()
+        .map(|slot| {
+            own.extension.anim_slots.x = f32::from(slot);
+            (slot, seed)
+        });
+    let affine = (animated && (sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some()))
+        .then(|| table.alloc())
+        .flatten()
+        .inspect(|&slot| own.extension.anim_slots.z = f32::from(slot));
+    let handle = materials.add(own);
+    Some((handle, animated.then_some(UvRows { trans, affine })))
+}
+
+/// Pushes the UV rows a tile material's clone owns into `uv_parts`.
+fn push_uv_part(
+    uv_parts: &mut Vec<UvPart>,
+    material: &Handle<WowModelMaterial>,
+    rows: UvRows,
+    sub: &benilla_assets::ModelSubmesh,
+) {
+    uv_parts.push(UvPart {
+        material: material.clone(),
+        trans: rows.trans,
+        affine: rows.affine,
+        uv_anim: sub.uv_anim.clone(),
+        uv_seq: sub.uv_seq.clone(),
+        uv_rot: sub.uv_rot_seq.clone(),
+        uv_scale: sub.uv_scale_seq.clone(),
+    });
+}
+
 /// What [`build_tile`] made.
 struct BuiltTile {
     clips: HashMap<u16, (AnimationNodeIndex, usize)>,
@@ -1457,7 +1531,7 @@ fn build_tile(
     // (material, light), so every batch draws through a clone of its own.
     let clip_slot = render.table.alloc();
     // Materials first, so a `None` return leaves no half-built tree.
-    let mut part_mats: Vec<Handle<WowModelMaterial>> = Vec::with_capacity(model.submeshes.len());
+    let mut part_fades: Vec<FadeMaterials> = Vec::with_capacity(model.submeshes.len());
     let mut uv_parts: Vec<UvPart> = Vec::new();
     for (i, sub) in model.submeshes.iter().enumerate() {
         let texture = if sub.icon_slot {
@@ -1465,7 +1539,10 @@ fn build_tile(
         } else {
             sub.texture.clone()
         };
-        let world = render.mats.steady(sub, texture, (i + 1) as u16)?;
+        let world = render.mats.steady(sub, texture.clone(), (i + 1) as u16)?;
+        // The twins a fade rides (`0x95fb40` -> model `+0x178`): the blend material under alpha 1
+        // and the z-fill twin while translucent (`0x82f288`).
+        let (world_blend, world_zfill) = render.mats.steady_twins(sub, texture, (i + 1) as u16)?;
         // The twin: this rig's light buffer, and when the pane armed fog the batch's authored fog
         // policy, so an `UNFOGGED` material stays unfogged; no fog forces it off.
         let lane = if fogged {
@@ -1480,40 +1557,70 @@ fn build_tile(
             render.mats.materials(),
             lane,
         )?;
+        let blend_twin = material_variant(
+            &mut render.rig.lights[light_slot].variants,
+            &light,
+            &world_blend,
+            render.mats.materials(),
+            lane,
+        )?;
+        let zfill_twin = match &world_zfill {
+            Some(z) => Some(material_variant(
+                &mut render.rig.lights[light_slot].variants,
+                &light,
+                z,
+                render.mats.materials(),
+                lane,
+            )?),
+            None => None,
+        };
         // An animated texture transform also gets its own table rows, off this pane's play head.
         let animated = sub.uv_anim.is_some()
             || sub.uv_seq.is_some()
             || sub.uv_rot_seq.is_some()
             || sub.uv_scale_seq.is_some();
-        {
-            let mut own = render.mats.materials().get(&twin).cloned()?;
-            own.extension.anim_slots.w = clip_slot.map_or(0.0, f32::from);
-            let seed = [own.extension.sun_scale.z, own.extension.sun_scale.w];
-            let trans = (animated && (sub.uv_anim.is_some() || sub.uv_seq.is_some()))
-                .then(|| render.table.alloc())
-                .flatten()
-                .map(|slot| {
-                    own.extension.anim_slots.x = f32::from(slot);
-                    (slot, seed)
-                });
-            let affine = (animated && (sub.uv_rot_seq.is_some() || sub.uv_scale_seq.is_some()))
-                .then(|| render.table.alloc())
-                .flatten()
-                .inspect(|&slot| own.extension.anim_slots.z = f32::from(slot));
-            let handle = render.mats.materials().add(own);
-            if animated {
-                uv_parts.push(UvPart {
-                    material: handle.clone(),
-                    trans,
-                    affine,
-                    uv_anim: sub.uv_anim.clone(),
-                    uv_seq: sub.uv_seq.clone(),
-                    uv_rot: sub.uv_rot_seq.clone(),
-                    uv_scale: sub.uv_scale_seq.clone(),
-                });
-            }
-            part_mats.push(handle);
+        let (steady_mat, steady_rows) = tile_material(
+            render.mats.materials(),
+            &mut render.table,
+            &twin,
+            clip_slot,
+            sub,
+            animated,
+        )?;
+        if let Some(rows) = steady_rows {
+            push_uv_part(&mut uv_parts, &steady_mat, rows, sub);
         }
+        let (blend_mat, blend_rows) = tile_material(
+            render.mats.materials(),
+            &mut render.table,
+            &blend_twin,
+            clip_slot,
+            sub,
+            animated,
+        )?;
+        if let Some(rows) = blend_rows {
+            push_uv_part(&mut uv_parts, &blend_mat, rows, sub);
+        }
+        let zfill_mat = match &zfill_twin {
+            Some(z) => Some(
+                tile_material(
+                    render.mats.materials(),
+                    &mut render.table,
+                    z,
+                    clip_slot,
+                    sub,
+                    false,
+                )?
+                .0,
+            ),
+            None => None,
+        };
+        part_fades.push(FadeMaterials {
+            cutout: steady_mat,
+            blend: blend_mat,
+            bake_blend: None,
+            zfill: zfill_mat,
+        });
     }
 
     // The rig, when the file has bones: the collapsed pose and a palette slot. Bone billboards
@@ -1568,13 +1675,14 @@ fn build_tile(
         let tag_slot = if use_rig { slot } else { 0 };
         let mut child = commands.spawn((
             Mesh3d(mesh),
-            MeshMaterial3d(part_mats[i].clone()),
+            MeshMaterial3d(part_fades[i].cutout.clone()),
             MeshTag(benilla_world::mesh_tag::spawn_tag(tag_slot, 1.0)),
             Transform::IDENTITY,
             layer.clone(),
             ChildOf(root),
             // Skinned or not, a tile's part is framed by construction; there is no cull to lose.
             NoFrustumCulling,
+            part_fades[i].clone(),
         ));
         if use_rig {
             child.insert(RigPart(root));
@@ -1637,6 +1745,30 @@ fn build_tile(
 mod tests {
     use super::*;
     use benilla_ui::script::UiScript;
+
+    /// A tile batch of an opaque material draws its blend twin while the pane alpha is below 1,
+    /// and its steady material at 1 (`0x95fb40` -> model `+0x178` -> `0x82f288`).
+    #[test]
+    fn a_tile_part_at_pane_alpha_half_carries_the_blend_material() {
+        let assets = Assets::<WowModelMaterial>::default();
+        let cutout = assets.reserve_handle();
+        let blend = assets.reserve_handle();
+        let fm = FadeMaterials {
+            cutout: cutout.clone(),
+            blend: blend.clone(),
+            bake_blend: None,
+            zfill: None,
+        };
+        let mut tag = MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0));
+        let mut vis = Visibility::Inherited;
+        let mut mat = MeshMaterial3d(cutout.clone());
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5);
+        assert_eq!(mat.0, blend, "a pane alpha below 1 draws the blend twin");
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0);
+        assert_eq!(mat.0, cutout, "alpha 1 settles back to the steady material");
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0);
+        assert_eq!(vis, Visibility::Hidden, "A <= 0 hides the batch");
+    }
 
     #[test]
     fn the_composite_places_the_bridges_frames_at_their_requests() {

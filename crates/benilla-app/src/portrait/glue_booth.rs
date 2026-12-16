@@ -990,33 +990,42 @@ pub(super) fn sync_glue_scene(
             // The authored order; the transparent pass ranks the scene's batches by their keys
             // (`benilla_world::model_render::M2BatchSort`).
             let order = u16::try_from(pi + 1).unwrap_or(u16::MAX);
-            let material = mats.off_world(s, s.texture.clone(), order, &light, true);
+            let batch = mats.off_world_variants(s, s.texture.clone(), order, &light, true);
+            let (material, blend, zfill) = (batch.steady, batch.blend, batch.zfill);
             // Texture transforms and M2Color tints run live, as in the reference's per-frame
             // animate kernel. Every glue model's loops are shared, none per-placement, so
-            // `host: None` is exact.
+            // `host: None` is exact. The blend twin is on the same lane, registered with it.
             let loops = benilla_world::doodad_anim::UvLoops::of(s);
             let mut mat_anim = false;
             if loops.animates() {
-                benilla_world::doodad_anim::register_entity_uv(
-                    &mut uv_reg,
-                    &mut anim_table,
-                    mats.materials(),
-                    material.id(),
-                    &loops,
-                    None,
-                );
+                for id in [material.id(), blend.id()] {
+                    benilla_world::doodad_anim::register_entity_uv(
+                        &mut uv_reg,
+                        &mut anim_table,
+                        mats.materials(),
+                        id,
+                        &loops,
+                        None,
+                    );
+                }
                 mat_anim = true;
             }
             if let Some(rgb) = s.rgb_anim.as_ref().filter(|a| a.period > 0.0) {
-                benilla_world::doodad_anim::register_tint(
-                    &mut tint_reg,
-                    &mut anim_table,
-                    mats.materials(),
-                    material.id(),
-                    benilla_world::doodad_anim::TintLoop::Shared(rgb.clone()),
-                );
+                for id in [material.id(), blend.id()] {
+                    benilla_world::doodad_anim::register_tint(
+                        &mut tint_reg,
+                        &mut anim_table,
+                        mats.materials(),
+                        id,
+                        benilla_world::doodad_anim::TintLoop::Shared(rgb.clone()),
+                    );
+                }
                 mat_anim = true;
             }
+            let twins = BoothTwins {
+                blend: Some(blend),
+                zfill,
+            };
             let static_mesh = stat_forms
                 .get(pi)
                 .map(|(h, _)| h.clone())
@@ -1029,7 +1038,7 @@ pub(super) fn sync_glue_scene(
                     bone: bb.bone,
                     offset: Vec3::ZERO,
                     kind: bb.kind,
-                    twins: BoothTwins::default(),
+                    twins: twins.clone(),
                     alpha_anim: s.alpha_anim.clone(),
                     mat_anim,
                 });
@@ -1042,7 +1051,7 @@ pub(super) fn sync_glue_scene(
                 material,
                 // The scene's authored per-batch alpha (UI_Tauren's 0.55 corner vignette).
                 alpha_anim: s.alpha_anim.clone(),
-                twins: BoothTwins::default(),
+                twins,
                 mat_anim,
             });
         }
@@ -1358,15 +1367,13 @@ pub(super) fn sync_glue_booth(
         let instance = BoothInstance {
             alpha: bake.ghost.map_or(1.0, |g| g.alpha),
         };
-        // Each twin relights onto its steady sibling's buffer.
-        let relight_twins = |t: &BoothTwins,
-                             scene: &mut Option<ResMut<CreateScene>>,
-                             booth_light: &mut BoothLight,
-                             materials: &mut Assets<WowModelMaterial>| {
-            if !instance.feathering() {
-                return BoothTwins::default(); // an opaque bake never reads them
-            }
-            BoothTwins {
+        // Each twin relights onto its steady sibling's buffer; a pane alpha below 1 reads them
+        // even when the bake itself spawned opaque.
+        let relight_twins =
+            |t: &BoothTwins,
+             scene: &mut Option<ResMut<CreateScene>>,
+             booth_light: &mut BoothLight,
+             materials: &mut Assets<WowModelMaterial>| BoothTwins {
                 blend: t
                     .blend
                     .as_ref()
@@ -1375,8 +1382,7 @@ pub(super) fn sync_glue_booth(
                     .zfill
                     .as_ref()
                     .map(|m| relight(m, scene, booth_light, materials)),
-            }
-        };
+            };
         let mut booth_parts = Vec::with_capacity(bake.parts.len());
         for p in &bake.parts {
             booth_parts.push(BoothPart {
@@ -1560,20 +1566,31 @@ pub(super) fn sync_glue_pet(
     let Some(rig) = creatures.display_rig(pet.display_id) else {
         return;
     };
-    let mut relight = |material: &Handle<WowModelMaterial>,
-                       variants: &mut std::collections::HashMap<
+    let relight = |material: &Handle<WowModelMaterial>,
+                   variants: &mut std::collections::HashMap<
         AssetId<WowModelMaterial>,
         Handle<WowModelMaterial>,
-    >| {
+    >,
+                   materials: &mut Assets<WowModelMaterial>| {
         super::material_variant(
             variants,
             &light,
             material,
-            &mut materials,
+            materials,
             VariantLane::RigUnfogged,
         )
         .unwrap_or_else(|| material.clone())
     };
+    let relight_twins =
+        |t: &BoothTwins,
+         variants: &mut std::collections::HashMap<
+            AssetId<WowModelMaterial>,
+            Handle<WowModelMaterial>,
+        >,
+         materials: &mut Assets<WowModelMaterial>| BoothTwins {
+            blend: t.blend.as_ref().map(|m| relight(m, variants, materials)),
+            zfill: t.zfill.as_ref().map(|m| relight(m, variants, materials)),
+        };
     let booth_parts: Vec<BoothPart> = pet
         .parts
         .iter()
@@ -1581,9 +1598,9 @@ pub(super) fn sync_glue_pet(
             sort: None,
             skinned: p.skinned_mesh.clone(),
             static_mesh: p.static_mesh.clone(),
-            material: relight(&p.material, &mut scene.variants),
+            material: relight(&p.material, &mut scene.variants, &mut materials),
             alpha_anim: p.alpha_anim.clone(),
-            twins: BoothTwins::default(),
+            twins: relight_twins(&p.twins, &mut scene.variants, &mut materials),
             mat_anim: false,
         })
         .collect();
@@ -1593,11 +1610,11 @@ pub(super) fn sync_glue_pet(
         .map(|b| BoothBillboardSpec {
             sort: None,
             mesh: b.mesh.clone(),
-            material: relight(&b.material, &mut scene.variants),
+            material: relight(&b.material, &mut scene.variants, &mut materials),
             bone: b.bone,
             offset: b.offset,
             kind: b.kind,
-            twins: BoothTwins::default(),
+            twins: relight_twins(&b.twins, &mut scene.variants, &mut materials),
             alpha_anim: None,
             mat_anim: false,
         })

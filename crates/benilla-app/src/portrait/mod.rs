@@ -240,6 +240,8 @@ pub(crate) struct PortraitPart {
     /// `None` for a WMO-display part, which never skins; the booth draws the static twin.
     pub(crate) skinned_mesh: Option<Handle<Mesh>>,
     pub(crate) material: Handle<WowModelMaterial>,
+    /// The batch's fade and depth-prime twins, so a model frame alpha below 1 draws it blended.
+    pub(crate) twins: BoothTwins,
 }
 
 /// Stamped on every bone-rider mesh child (helm, shoulder, held item). A booth seats it under its
@@ -255,6 +257,8 @@ pub(crate) struct PortraitRider {
     /// The M2 attachment id the rider hangs from, for [`attach_reset`]; `None` for the host
     /// model's own geometry, which sits in no attachment node.
     pub(crate) attach: Option<u16>,
+    /// As [`PortraitPart::twins`].
+    pub(crate) twins: BoothTwins,
 }
 
 /// Stamped on an anchor child for each camera-facing batch a unit wears (the eye-glow, an item's
@@ -270,6 +274,8 @@ pub(crate) struct PortraitBillboard {
     /// The M2 attachment id, for [`attach_reset`]; `None` for the host model's own batch (the
     /// eye-glow), which the reset's attachment walk never reaches.
     pub(crate) attach: Option<u16>,
+    /// As [`PortraitPart::twins`].
+    pub(crate) twins: BoothTwins,
 }
 
 /// Whose model a mirrored camera-facing batch belongs to, which decides its pivot and whether a
@@ -1691,7 +1697,7 @@ fn sync_portraits(
                     material: booth_light.studio.variant(&p.material, &mut wow_mats),
                     // `None`: a mirrored part does not carry the batch's alpha loops.
                     alpha_anim: None,
-                    twins: BoothTwins::default(),
+                    twins: booth_light.studio.relight(&p.twins, &mut wow_mats),
                     mat_anim: false,
                 })
                 .collect();
@@ -1702,7 +1708,7 @@ fn sync_portraits(
                     material: booth_light.studio.variant(&r.material, &mut wow_mats),
                     bone: r.bone,
                     offset: r.offset,
-                    twins: BoothTwins::default(),
+                    twins: booth_light.studio.relight(&r.twins, &mut wow_mats),
                 })
                 .collect();
             let booth_billboards: Vec<BoothBillboardSpec> = billboards
@@ -1714,7 +1720,7 @@ fn sync_portraits(
                     bone: b.bone,
                     offset: b.seat.offset(),
                     kind: b.kind,
-                    twins: BoothTwins::default(),
+                    twins: booth_light.studio.relight(&b.twins, &mut wow_mats),
                     alpha_anim: None,
                     mat_anim: false,
                 })
@@ -2209,7 +2215,7 @@ fn sync_body_booth(
                 static_mesh: p.static_mesh.clone(),
                 material: booth_light.pane.variant(&p.material, wow_mats),
                 alpha_anim: None,
-                twins: BoothTwins::default(),
+                twins: booth_light.pane.relight(&p.twins, wow_mats),
                 mat_anim: false,
             })
             .collect();
@@ -2220,7 +2226,7 @@ fn sync_body_booth(
                 material: booth_light.pane.variant(&r.material, wow_mats),
                 bone: r.bone,
                 offset: r.offset,
-                twins: BoothTwins::default(),
+                twins: booth_light.pane.relight(&r.twins, wow_mats),
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = billboards
@@ -2232,7 +2238,7 @@ fn sync_body_booth(
                 bone: b.bone,
                 offset: b.seat.offset(),
                 kind: b.kind,
-                twins: BoothTwins::default(),
+                twins: booth_light.pane.relight(&b.twins, wow_mats),
                 alpha_anim: None,
                 mat_anim: false,
             })
@@ -2757,6 +2763,7 @@ mod tests {
                     static_mesh: Handle::default(),
                     skinned_mesh: None,
                     material: Handle::default(),
+                    twins: BoothTwins::default(),
                 },
                 ChildOf(unit),
             ));
@@ -2972,6 +2979,7 @@ mod tests {
             static_mesh: Handle::default(),
             skinned_mesh: None,
             material: Handle::default(),
+            twins: BoothTwins::default(),
         }
     }
 
@@ -2987,6 +2995,7 @@ mod tests {
             seat,
             kind: benilla_formats::BillboardKind::Spherical,
             attach,
+            twins: BoothTwins::default(),
         }
     }
 
@@ -3004,6 +3013,7 @@ mod tests {
             bone: 4,
             offset: Vec3::new(0.21, 1.42, 0.06),
             attach: Some(attach),
+            twins: BoothTwins::default(),
         }
     }
 
@@ -3138,6 +3148,7 @@ mod tests {
             bone: 4,
             offset: Vec3::ZERO,
             attach: Some(attach),
+            twins: BoothTwins::default(),
         }
     }
 

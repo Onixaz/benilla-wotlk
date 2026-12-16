@@ -517,6 +517,10 @@ fn spawn_slot(
                     bone,
                     offset,
                     attach: Some(hs.attach),
+                    twins: crate::portrait::BoothTwins {
+                        blend: part.fade_blend.clone(),
+                        zfill: part.zfill.clone(),
+                    },
                 },
             ));
             // The model's batches rank inside one transparent group.
@@ -582,6 +586,10 @@ fn spawn_slot(
                 seat: crate::portrait::PortraitSeat::Rider(offset + info.pivot),
                 kind: info.kind,
                 attach: Some(hs.attach),
+                twins: crate::portrait::BoothTwins {
+                    blend: part.fade_blend.clone(),
+                    zfill: part.zfill.clone(),
+                },
             },
         ));
         // A card joins the wearer's appear-fade like its mesh siblings.
