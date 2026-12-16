@@ -1377,6 +1377,181 @@ mod tests {
         }
     }
 
+    /// A seed room (g0) with two vertical doorways in its x=0 wall: ref 0 onto g1, ref 1 onto g2.
+    fn two_door_model() -> WmoModel {
+        let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
+            WmoGroupNav {
+                flags,
+                bbox_min: min,
+                bbox_max: max,
+                ref_start,
+                ref_count,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        };
+        let floor = vec![
+            [[-10.0, -10.0, 0.0], [0.0, -10.0, 0.0], [0.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ];
+        let door = |x: f32| {
+            vec![
+                [x, -1.0, 0.0],
+                [x, 1.0, 0.0],
+                [x, 1.0, 2.0],
+                [x, -1.0, 2.0],
+            ]
+        };
+        WmoModel {
+            portal_vertices: [door(0.0), door(1.0)].concat(),
+            portal_infos: vec![
+                WmoPortalInfo {
+                    start_vertex: 0,
+                    count: 4,
+                    plane: [1.0, 0.0, 0.0, 0.0],
+                },
+                WmoPortalInfo {
+                    start_vertex: 4,
+                    count: 4,
+                    plane: [1.0, 0.0, 0.0, -1.0],
+                },
+            ],
+            portal_refs: vec![
+                WmoPortalRef {
+                    portal: 0,
+                    group: 1,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 1,
+                    group: 2,
+                    side: -1,
+                },
+            ],
+            group_nav: vec![
+                nav(0x2000, [-10.0, -10.0, 0.0], [0.0, 10.0, 3.0], 0, 2),
+                nav(0x2000, [0.0, -1.0, 0.0], [5.0, 1.0, 2.0], 0, 0),
+                nav(0x2000, [1.0, -1.0, 0.0], [6.0, 1.0, 2.0], 0, 0),
+            ],
+            group_collision_tris: vec![floor, Vec::new(), Vec::new()],
+            ..portal_model()
+        }
+    }
+
+    /// The portal flood enters a group's portal refs in table order: the callback runs at entry
+    /// (`0x7ac0ea`), then the recursion at `0x7ac48d` walks refs `0x7ac4a1`-`0x7ac4ad` ascending,
+    /// so ref 0's group is visited before ref 1's and is tail-linked into the room walk's group
+    /// list first (`0x799310` at `0x799366`).
+    #[test]
+    fn the_flood_enters_portal_refs_in_table_order() {
+        let model = two_door_model();
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 1.0, 3.0),
+            bevy::math::Vec3::new(0.0, 1.0, -10.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let pvs = compute_pvs_traced(
+            &model,
+            [-3.0, 0.0, 1.0],
+            None,
+            &clip,
+            &Affine3A::IDENTITY,
+            &mut (),
+        );
+        assert_eq!(
+            pvs.views.iter().map(|(g, _)| *g).collect::<Vec<_>>(),
+            vec![0, 1, 2],
+            "seed room, then ref 0's group, then ref 1's"
+        );
+        assert_eq!(pvs.visible, vec![true, true, true]);
+    }
+
+    /// A floor-hole portal at z=10: the eye in the taproom (g1) over the stairwell (g0) gets g1
+    /// as the seed group and g0 as the across group, both full-screen roots.
+    fn stairwell_model() -> WmoModel {
+        let nav = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
+            WmoGroupNav {
+                flags,
+                bbox_min: min,
+                bbox_max: max,
+                ref_start,
+                ref_count,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        };
+        WmoModel {
+            portal_vertices: vec![
+                [-5.0, -5.0, 10.0],
+                [5.0, -5.0, 10.0],
+                [5.0, 5.0, 10.0],
+                [-5.0, 5.0, 10.0],
+            ],
+            portal_infos: vec![WmoPortalInfo {
+                start_vertex: 0,
+                count: 4,
+                plane: [0.0, 0.0, 1.0, -10.0],
+            }],
+            portal_refs: vec![
+                WmoPortalRef {
+                    portal: 0,
+                    group: 1,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 0,
+                    group: 0,
+                    side: 1,
+                },
+            ],
+            group_nav: vec![
+                nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 11.0], 0, 1),
+                nav(0, [-20.0, -20.0, 10.0], [20.0, 20.0, 20.0], 1, 1),
+            ],
+            group_collision_tris: vec![
+                vec![
+                    [[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 5.0, 0.0]],
+                    [[-5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]],
+                ],
+                Vec::new(),
+            ],
+            ..portal_model()
+        }
+    }
+
+    /// The inside leg walks the containing-group set in order (`0x795d40` at `0x7ad261`-`0x7ad2b5`),
+    /// so the seed group is entered before the across group.
+    #[test]
+    fn the_flood_visits_the_seed_group_before_the_across_group() {
+        let model = stairwell_model();
+        let seeds = down_ray_seeds(&model, [0.0, 0.0, 12.0], None);
+        assert_eq!(seeds.in_group, Some(1));
+        assert_eq!(seeds.across, Some(0));
+        let view = Mat4::look_at_rh(
+            bevy::math::Vec3::new(0.0, 12.0, 0.0),
+            bevy::math::Vec3::new(0.0, 12.0, -10.0),
+            bevy::math::Vec3::Y,
+        );
+        let clip = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0) * view;
+        let pvs = compute_pvs_traced(
+            &model,
+            [0.0, 0.0, 12.0],
+            None,
+            &clip,
+            &Affine3A::IDENTITY,
+            &mut (),
+        );
+        assert_eq!(
+            pvs.views[0],
+            (1, FULL_SCREEN),
+            "the seed group is entered first"
+        );
+        assert!(pvs.visible[0] && pvs.visible[1]);
+    }
+
     /// Pass 2 is a per-window test: of two portal-disconnected shells, the one through the doorway
     /// draws and the one 30 yd aside does not.
     #[test]

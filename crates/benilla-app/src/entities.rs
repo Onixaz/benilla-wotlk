@@ -1728,6 +1728,66 @@ mod world_unit_tests {
             "the next tail-linked entity goes behind"
         );
     }
+
+    /// A unit whose creature template's `type_flags` has bit `0x400000` head-links the map entity
+    /// list (`0x715d90`, `0x743760`'s flag 8 at `0x7c0670`), as a GameObject does; a unit with no
+    /// record or the bit clear tail-links it.
+    #[test]
+    fn a_unit_with_the_template_flag_head_links_the_map_entity_list() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<MapLinkQueue>()
+            .init_resource::<crate::names::NameCache>()
+            .add_observer(queue_map_link_order)
+            .add_systems(Update, stamp_arrivals);
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .insert_creature(
+                7,
+                Some(crate::names::CreatureRecord {
+                    type_flags: 0x40_0000,
+                    ..Default::default()
+                }),
+            );
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .insert_creature(
+                8,
+                Some(crate::names::CreatureRecord {
+                    type_flags: 0,
+                    ..Default::default()
+                }),
+            );
+        let order = |app: &App, e: Entity| {
+            app.world()
+                .get::<benilla_world::scene_list::MapLinkOrder>(e)
+                .map(|o| o.0)
+        };
+        let store = |entry: u32| {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_OBJECT_ENTRY,
+                entry,
+            )]))
+        };
+        let plain = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), store(9)))
+            .id();
+        app.update();
+        let head = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), store(7)))
+            .id();
+        app.update();
+        let clear = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), store(8)))
+            .id();
+        app.update();
+        assert_eq!(order(&app, plain), Some(1), "no record: tail-linked");
+        assert_eq!(order(&app, head), Some(-1), "the flagged unit head-links");
+        assert_eq!(order(&app, clear), Some(2), "the bit clear: tail-linked");
+    }
 }
 
 #[cfg(test)]
