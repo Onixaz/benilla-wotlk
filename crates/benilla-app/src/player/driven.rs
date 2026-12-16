@@ -433,6 +433,42 @@ pub(super) fn run_queue(
     (asked.ran, stopped)
 }
 
+/// One server's event as the outgoing mover's flush runs it (`0x6ed0f0` at `0x6ed84e`): applied
+/// to the block and acked through the move sender (`0x6ed703` -> `0x6ed70a`) at the last update's
+/// time (`0x6ed0fd`, stored at `0x6f1502`). What it asked: the ack sent, and the mover sync a root's,
+/// unroot's or teleport's ack runs (`0x74167a`, `0x7415ce`).
+pub(super) fn flush_server(
+    player: &mut super::Player,
+    ack: super::movement_net::OwedAck,
+    time: u32,
+    decks: &[Deck],
+    packet_offset: u32,
+) -> Asked {
+    let flags2 = player.modes.flags2;
+    let seat_tail = player.seat_tail;
+    let p = player;
+    let d = &mut p.driven;
+    let mut asked = Asked::default();
+    let mut unit = PlayerUnit {
+        asked: &mut asked,
+        deadline: &mut d.deadline,
+        decks,
+        path: &mut d.path,
+        target: &|_| None,
+        events: None,
+        packet_offset,
+        send: super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        },
+        flags2,
+        seat_tail,
+    };
+    unit.run_server(&mut d.block, ack, time);
+    asked
+}
+
 impl Unit for PlayerUnit<'_> {
     /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
     /// (`0x74b5e0`), its box for a hull not read; a facet of a transport boards it, any other leaves (`0x6f0c70`), the

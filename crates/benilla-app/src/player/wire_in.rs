@@ -24,17 +24,54 @@ use super::{movement_net, Player, SETTLE_TIMEOUT};
 /// The pitch a login opens at when no saved camera pose names one.
 const LOGIN_PITCH: f32 = -0.45;
 
-/// The outgoing mover's flush (`0x6ee920` -> `0x6ed7e0`) on the body we drive: each queued event
-/// runs without its send (`0x6ed0f0` at `0x6ed84e`), the walk toggle's setting its run mode and the
-/// channels' let go by the halt that follows (`0x6ed871` -> `0x6e9980`), whose stops send nothing
-/// (`send` 0 at `0x6e99bc`, `0x6e99f0`, `0x6e9a32`). The setter's sync, gated at `0x7291a2`, takes
-/// the held keys up for the next mover (`0x5fbbc0` at `0x729205`).
-fn flush_outgoing(player: &mut Player) {
-    for q in player.driven.queue.take() {
-        if let super::move_queue::MoveEvent::RunMode { run } = q.event {
-            player.driven.block.set_run_mode(run);
+/// The outgoing mover's flush (`0x6ee920` -> `0x6ed7e0`) on the body we drive, each queued event
+/// in order (`0x6ed0f0` at `0x6ed84e`): the walk toggle's sets its run mode; a server's is applied
+/// and acked through the move sender (`0x6ed70a`), the mover sync its ack runs inline
+/// (`0x74167a`, `0x7415ce`); the input's channels are let go unsent by the halt that follows
+/// (`0x6ed871` -> `0x6e9980`), whose stops send nothing (`send` 0 at `0x6e99bc`, `0x6e99f0`,
+/// `0x6e9a32`). The setter's sync, gated at `0x7291a2`, takes the held keys up for the next mover
+/// (`0x5fbbc0` at `0x729205`).
+fn flush_outgoing(world: &mut World) {
+    use super::move_queue::MoveEvent;
+    let decks = world
+        .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
+        .unwrap_or_default();
+    let now_ms = world
+        .get_resource::<Time>()
+        .map_or(0, |t| t.elapsed().as_millis() as u32);
+    let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
+    let sender = world.get_resource::<NetCommands>().map(|n| n.0.clone());
+    let queued = world.resource_mut::<Player>().driven.queue.take();
+    for q in queued {
+        match q.event {
+            MoveEvent::RunMode { run } => world
+                .resource_mut::<Player>()
+                .driven
+                .block
+                .set_run_mode(run),
+            MoveEvent::Server(ack) => {
+                let asked = {
+                    let mut player = world.resource_mut::<Player>();
+                    let time = player.driven.last_ms.unwrap_or(q.time);
+                    let mut asked =
+                        super::driven::flush_server(&mut player, ack, time, &decks, packet_offset);
+                    if let Some(sender) = &sender {
+                        let ran = std::mem::take(&mut asked.ran);
+                        movement_net::send_ran(sender, &mut player, ran);
+                    }
+                    asked
+                };
+                if asked.sync_halts {
+                    super::mover_sync::halted(world);
+                }
+                if let Some(time) = asked.sync_at {
+                    super::mover_sync::sync_at(world, true, time);
+                }
+            }
+            _ => {}
         }
     }
+    let mut player = world.resource_mut::<Player>();
     player.driven.block.halt();
     player.walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
     player.move_flags = MoveFlags::empty();
@@ -208,7 +245,8 @@ fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
 }
 
 /// The setter's outgoing half (`0x7290c1`-`0x7290fd`), for a held outgoing mover past its tracking
-/// clear: with no server path on it (`0x7290cd`-`0x7290d8`), the flush of whichever mover we drive
+/// clear: with no live server path on it, which a monster move builds at its receipt
+/// (`0x7290cd`-`0x7290d8`), the flush of whichever mover we drive
 /// ([`flush_outgoing`], `0x7290dc`), then for our player alone `CMSG_MOVE_NOT_ACTIVE_MOVER`
 /// (`0x7290ee`-`0x7290fd`).
 pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
@@ -221,15 +259,15 @@ pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     else {
         return;
     };
-    let Some(mut player) = world.get_resource_mut::<Player>() else {
+    let Some(player) = world.get_resource::<Player>() else {
         return;
     };
     if player.foreign_mover.or(self_guid) != Some(old) || player.server_riding {
         return;
     }
-    flush_outgoing(&mut player);
+    flush_outgoing(world);
     if self_guid == Some(old) {
-        send_not_active_mover(&net, &mut player, old);
+        send_not_active_mover(&net, &mut world.resource_mut::<Player>(), old);
     }
 }
 
@@ -1272,9 +1310,9 @@ mod control_tests {
     }
 
     /// A vehicle we drive, handed off with events queued, is flushed at the setter (`0x7290dc` ->
-    /// `0x6ee920`): each queued event runs without its send, the jump running no case and the walk
-    /// toggle setting its run mode (`0x6ed0f0`), then it halts with no send (`0x6e9980`); only our
-    /// player sends the hand-over (`0x7290ee`-`0x7290fd`).
+    /// `0x6ee920`): an input's event runs no case and sends nothing, the walk toggle sets its run
+    /// mode (`0x6ed0f0`), then it halts with no send (`0x6e9980`); only our player sends the
+    /// hand-over (`0x7290ee`-`0x7290fd`).
     #[test]
     fn a_vehicle_handed_off_mid_move_is_flushed_at_the_setter() {
         use super::super::move_queue::{MoveEvent, Queued};
@@ -1324,6 +1362,76 @@ mod control_tests {
         crate::vehicle::set_active_mover(&mut world, 0);
         assert_eq!(sends(&rx), [format!("not {ME:#x}")]);
         assert!(world.resource::<Player>().move_flags.is_empty());
+    }
+
+    /// A server's event queued on the outgoing mover runs in the flush: applied to the block and
+    /// acked through the move sender (`0x6ed0f0` -> `0x6ed70a`), ahead of the hand-over
+    /// (`0x7290fd`); the input's event beside it sends nothing.
+    #[test]
+    fn a_queued_root_is_applied_and_acked_ahead_of_the_hand_over() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::OwedAck;
+        let (mut world, rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.driven.block.flags = benilla_movement::flags::FORWARD;
+            p.driven.last_ms = Some(20);
+            let root = crate::net::MoveModeMessage {
+                guid: ME,
+                counter: 3,
+                mode: MoveMode::Root,
+                apply: true,
+                arrival: 0,
+            };
+            for event in [
+                MoveEvent::StartStrafe { left: true },
+                MoveEvent::Server(OwedAck::Mode {
+                    msg: root,
+                    flipped: move_flags::ROOT,
+                    before: MoveFlags::empty(),
+                    before2: 0,
+                }),
+            ] {
+                p.driven.queue.enqueue(Queued { time: 10, event });
+            }
+        }
+        crate::vehicle::set_active_mover(&mut world, 0);
+        let sent: Vec<String> = rx
+            .try_iter()
+            .map(|c| match c {
+                ClientCommand::MoveModeAck { counter, .. } => format!("ack {counter}"),
+                ClientCommand::NotActiveMover { guid, .. } => format!("not {guid:#x}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, ["ack 3".to_string(), format!("not {ME:#x}")]);
+        let p = world.resource::<Player>();
+        assert!(p.driven.queue.is_empty());
+        assert_ne!(
+            p.driven.block.flags & benilla_movement::flags::ROOT,
+            0,
+            "the root applied to the block"
+        );
+    }
+
+    /// A live server path on the outgoing mover skips the flush and the hand-over
+    /// (`0x7290cd`-`0x7290d8` jump to `0x729104`): the queue waits, only the claim goes.
+    #[test]
+    fn a_live_server_path_skips_the_flush_and_the_hand_over() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let (mut world, rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.server_riding = true;
+            p.driven.queue.enqueue(Queued {
+                time: 10,
+                event: MoveEvent::Stop,
+            });
+        }
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        assert_eq!(sends(&rx), [format!("set {VEHICLE:#x}")]);
+        assert!(!world.resource::<Player>().driven.queue.is_empty());
     }
 
     /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another

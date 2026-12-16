@@ -1307,6 +1307,10 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.transforms,
             &mut sc.riders,
         );
+        // A seat's path on the unit we drive is on it from its receipt (`0x73c8e0`).
+        if entity.is_some_and(|e| sc.embodied.contains(e)) {
+            sc.ui.world(crate::player::seat_ride_at_receipt);
+        }
     }
 }
 
@@ -1317,8 +1321,9 @@ fn drives(embodied: bool, ours: bool, none_embodied: bool) -> bool {
     embodied || (ours && none_embodied)
 }
 
-/// A monster move on the unit we drive: the mover builds it on its own block ([`DrivenMove`]);
-/// the walk beside it only tells the animation, and the un-nock tail runs as on every path.
+/// A monster move on the unit we drive: the mover builds it on its own block at receipt
+/// ([`DrivenMove`]); the walk beside it only tells the animation, and the un-nock tail runs as on
+/// every path.
 #[allow(clippy::too_many_arguments)]
 fn driven_move(
     sc: &mut Scene,
@@ -1386,6 +1391,8 @@ fn driven_move(
         target,
         arc: arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
     });
+    // Built on the block at receipt, before the next packet is handled (`0x73c8e0`).
+    sc.ui.world(crate::player::build_ride_at_receipt);
 }
 
 /// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and

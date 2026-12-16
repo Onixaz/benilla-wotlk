@@ -48,21 +48,14 @@ impl RideWorld<'_, '_> {
     }
 }
 
-/// Builds each monster move on the unit we drive onto its block, then runs the block's path for
-/// the frame and mirrors it into [`Player`] and the body; a path that ends or never starts is
+/// Builds each path held until a body was driven and our create's onto the block (a monster move
+/// is built at its receipt, [`build_ride_at_receipt`]), then runs the block's path for the frame and mirrors it into [`Player`] and the body; a path that ends or never starts is
 /// acked. Runs at the head of `control`, which yields to the ride (`Player::server_riding`). Each
 /// step that sends or builds runs whole with the `World` lent, its mover syncs (`0x73d18b`,
 /// `0x71f28a`) run, their raises fired, before the next.
 pub(super) fn drive_self_ride(world: &mut World) {
-    let Ok(Some(held)) = world.run_system_cached(ride_head) else {
+    if !build_held(world) {
         return;
-    };
-    // Held paths first, each built as of its arrival, then this frame's.
-    for (at, ride) in held {
-        let syncs = world
-            .run_system_cached_with(take_one, (at, ride))
-            .unwrap_or(0);
-        sync_each(world, syncs);
     }
     let Ok(step) = world.run_system_cached(ride_step) else {
         return;
@@ -71,6 +64,28 @@ pub(super) fn drive_self_ride(world: &mut World) {
     if step.rode {
         let _ = world.run_system_cached(mirror_body);
     }
+}
+
+/// A monster move on the unit we drive built at its receipt, ahead of the next packet's handler
+/// (`0x73c8e0` from `0x73f64e`): its path is on the block from then on (`0x6eb680`), which the
+/// mover setter's gate reads (`0x7290c1`-`0x7290d8`), and its sync runs (`0x73d18b`).
+pub(crate) fn build_ride_at_receipt(world: &mut World) {
+    build_held(world);
+}
+
+/// The paths named on the unit we drive and not yet built, each built as of its arrival in the
+/// order read, creates ahead of moves; false while no body is driven, the paths then held.
+fn build_held(world: &mut World) -> bool {
+    let Ok(Some(held)) = world.run_system_cached(ride_head) else {
+        return false;
+    };
+    for (at, ride) in held {
+        let syncs = world
+            .run_system_cached_with(take_one, (at, ride))
+            .unwrap_or(0);
+        sync_each(world, syncs);
+    }
+    true
 }
 
 /// The syncs a step's sends owe, each with the `World` lent.
@@ -509,13 +524,7 @@ fn legacy_seat_ride(
 ) -> u8 {
     match spline {
         Some(spline) => {
-            let yaw = yaw_of(transform.rotation);
-            player.pos = transform.translation;
-            player.face_yaw = yaw;
-            player.model_yaw = yaw;
-            player.server_riding = true;
-            player.ride_spline_id = spline.id;
-            player.move_flags = move_flags::FORWARD;
+            seat_ride_live(player, transform, spline);
             0
         }
         None if player.server_riding => {
@@ -551,6 +560,32 @@ fn legacy_seat_ride(
             )
         }
         None => 0,
+    }
+}
+
+/// A seat's path under way on the unit we drive: its pose into [`Player`], which yields to it.
+fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
+    let yaw = yaw_of(transform.rotation);
+    player.pos = transform.translation;
+    player.face_yaw = yaw;
+    player.model_yaw = yaw;
+    player.server_riding = true;
+    player.ride_spline_id = spline.id;
+    player.move_flags = move_flags::FORWARD;
+}
+
+/// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),
+/// so the mover setter's gate later in the poll reads it (`0x7290c1`-`0x7290d8`).
+pub(crate) fn seat_ride_at_receipt(world: &mut World) {
+    let _ = world.run_system_cached(seat_ride_taken);
+}
+
+fn seat_ride_taken(mut player: ResMut<Player>, q: RideBody) {
+    let Ok((_, transform, Some(spline), ..)) = q.single() else {
+        return;
+    };
+    if player.driven.path.is_none() {
+        seat_ride_live(&mut player, transform, spline);
     }
 }
 

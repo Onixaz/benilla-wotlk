@@ -1528,6 +1528,73 @@ fn a_server_path_stops_a_held_key_and_its_done_starts_it_again() {
     );
 }
 
+/// A monster move on our player is on its block from its receipt (`0x73c8e0` from `0x73f64e`),
+/// so a far sight engaged later in the same poll finds its live path at the mover setter's gate
+/// (`0x7290c1`-`0x7290d8`) and skips the flush and `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x7290fd`):
+/// only the claim of the vehicle goes (`0x729157`). The same holds for a path on the ground and
+/// for a seat's path onto the vehicle.
+#[test]
+fn a_path_in_the_setters_poll_skips_the_hand_over() {
+    const VEHICLE: u64 = 0xF150_0000_0000_0042;
+    for transport in [None, Some(VEHICLE)] {
+        let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        rig.run(1);
+        rig.packets(
+            vec![
+                super::characterization_tests::npc_create(VEHICLE, 0),
+                SessionEvent::ClientControl {
+                    mover: VEHICLE,
+                    allow_move: true,
+                },
+            ],
+            2,
+        );
+        rx.try_iter().count();
+        let start = match transport {
+            None => benilla_assets::coords::bevy_to_wow(pos(&rig)),
+            Some(_) => [0.0; 3],
+        };
+        let end = [start[0] + 1.0, start[1], start[2]];
+        rig.packets(
+            vec![
+                SessionEvent::MonsterMove {
+                    guid: ME,
+                    transport,
+                    seat: if transport.is_some() { 0 } else { -1 },
+                    start,
+                    spline_id: 9,
+                    path: vec![start, end],
+                    facing: benilla_protocol::MonsterMoveFacing::None,
+                    stop: false,
+                    duration_ms: 1000,
+                    flying: false,
+                    run_mode: true,
+                    arc: None,
+                    facing_fixed: false,
+                    falling: false,
+                    animation: None,
+                    cycle: None,
+                    spline_flags: 0,
+                    waypoints: vec![end],
+                },
+                farsight(VEHICLE),
+            ],
+            1,
+        );
+        let claims: Vec<String> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::SetActiveMover { guid } => Some(format!("set {guid:#x}")),
+                ClientCommand::NotActiveMover { guid, .. } => Some(format!("not {guid:#x}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(claims, [format!("set {VEHICLE:#x}")], "{transport:?}");
+    }
+}
+
 /// The mover setter syncs the new mover ahead of its tail (`0x729010`, the sync at `0x729205`, the
 /// tail `0x747f40`): a held key's stopped move starts there, its loot close ahead of the tail's
 /// `VEHICLE_UPDATE`.
