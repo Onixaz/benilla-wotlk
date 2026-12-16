@@ -481,7 +481,7 @@ fn seated(world: &mut World) -> bool {
         .unwrap_or(false)
 }
 
-/// The tracking clear with its stop leg (`0x7272c0(0, 1)` at `0x5fbc88`, `0x72e606`, `0x72908d`,
+/// The tracking clear with its stop leg (`0x7272c0(0, 1)` at `0x528fdf`, `0x5fbc88`, `0x72e606`, `0x72908d`,
 /// `0x72aefc`, `0x72d1e9`): a follow's `AUTOFOLLOW_END` (`0x727306`), then the walk's stop
 /// (`0x71aee0` at `0x727397`), whose input bit's clear syncs the mover past the forced run's gate
 /// (`0x71aef2`-`0x71af03`; `0x5fbe10` at `0x71af18`, the sync at `0x5fbe64`), then the turn bit's

@@ -514,6 +514,47 @@ fn a_click_to_move_walk_after_a_feign_walks_at_once() {
     );
 }
 
+/// The UI shutdown's tracking clear with its stop leg (`0x528f00` -> `0x7272c0(0, 1)` at
+/// `0x528fdf`) ends a Click to Move walk as well as a follow: the approach goes and the walk's bit
+/// is cleared by its stop (`0x71aee0` at `0x727397`) inside the call.
+#[test]
+fn the_ui_shutdown_ends_a_click_to_move_walk_inside_its_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .end_settle(true, 0.0);
+    lua(&mut rig, r#"SetCVar("AutoInteract", "1")"#);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::PressPick>()
+        .occlusion = crate::target::PickOcclusion {
+        ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
+        ..Default::default()
+    };
+    rig.app
+        .world_mut()
+        .write_message(benilla_world::interact::WorldRightClick);
+    rig.run(4);
+    assert!(
+        moves(&rx).contains(&crate::net::MoveKind::StartForward),
+        "the walk is under way"
+    );
+    crate::ui_follow::cancel_at_shutdown(rig.app.world_mut());
+    let world = rig.app.world();
+    assert_eq!(
+        (
+            world.resource::<crate::player::Approach>().active(),
+            world.resource::<crate::player::Player>().auto_forward(),
+        ),
+        (false, false)
+    );
+}
+
 /// A lent call's binding functions act inside the call: the sheath toggle sets the state there
 /// (`0x6e23a0` at `0x51a6d1`), the zoom moves the camera's target there (`0x5ff950` at
 /// `0x60182d`), and a key's body (the binding execute, with the `World` lent as the
