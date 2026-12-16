@@ -37,6 +37,9 @@ pub struct RigPose {
     pub anchors: Vec<(u16, Entity)>,
     /// `locals` changed since the last world pass; starts raised so the bind pose is written.
     pub pose_dirty: bool,
+    /// The root frame the last world pass composed the rows from, so a moved root re-poses the
+    /// skin even when `pose_dirty` is clear (a tile or booth settled after the passes).
+    pub(crate) last_root: Option<Affine3A>,
 }
 
 impl RigPose {
@@ -66,6 +69,7 @@ impl RigPose {
                 .any(|j| j.billboard.is_some() || j.parent_arm.is_some()),
             anchors: Vec::new(),
             pose_dirty: true,
+            last_root: None,
         };
         rig.compose();
         rig
