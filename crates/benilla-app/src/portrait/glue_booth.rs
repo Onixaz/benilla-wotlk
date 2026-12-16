@@ -592,6 +592,21 @@ pub(crate) struct PreviewRider {
     pub(crate) offset: Vec3,
     /// As [`PreviewPart::twins`]; an attached model composes onto its wearer's instance alpha.
     pub(crate) twins: BoothTwins,
+    /// The batch's material loops ([`PreviewLoops`]).
+    pub(crate) loops: PreviewLoops,
+}
+
+/// A rider's or card's animated material: its authored alpha (colour alpha × transparency weight),
+/// its time-varying tint and its texture transform, each sampled off the attached model's own
+/// sequence on the glue scene's clock, as in the world (`0x82f0f0` at `0x82e6fd`).
+#[derive(Clone, Default)]
+pub(crate) struct PreviewLoops {
+    pub(crate) alpha: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// The colour track's tint, only when it varies in time; a constant one is already in the
+    /// material.
+    pub(crate) rgb: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    /// The texture transform, only when it animates.
+    pub(crate) uv: Option<std::sync::Arc<benilla_world::doodad_anim::UvLoops>>,
 }
 
 /// One camera-facing batch on the preview, the world's billboard card rebuilt for the booth
@@ -609,6 +624,10 @@ pub(crate) struct PreviewBillboard {
     pub(crate) kind: benilla_formats::BillboardKind,
     /// As [`PreviewPart::twins`].
     pub(crate) twins: BoothTwins,
+    /// The batch's material loops ([`PreviewLoops`]).
+    pub(crate) loops: PreviewLoops,
+    /// The card belongs to a worn item or its glow, not the character itself.
+    pub(crate) attached: bool,
 }
 
 /// One effect-bearing model on the preview: its emitters and its seat, a body bone and an offset
@@ -1038,6 +1057,7 @@ pub(super) fn sync_glue_scene(
             if let Some(bb) = &s.geometry.billboard {
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
+                    attached: false,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
@@ -1292,6 +1312,12 @@ pub(super) fn sync_glue_booth(
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     // The ghost's whole-model tint, the reference's `cc+0x184..0x18c`.
     mut tints: ResMut<benilla_world::instance_tint::InstanceTints>,
+    // The scene's UV and tint lane, which a rider's and a card's loops join.
+    (mut uv_reg, mut tint_reg, mut anim_table): (
+        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+        ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
+        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+    ),
     mut last: Local<Option<(u64, f32, u64)>>,
 ) {
     let Some(booth) = booths.0.get_mut(GLUE_SLOT) else {
@@ -1401,30 +1427,59 @@ pub(super) fn sync_glue_booth(
                 mat_anim: false,
             });
         }
+        // A rider's or card's texture transform and tint run on the scene's lane, as the scene's
+        // own batches do; only on the scene's relit variants, since a studio variant is shared
+        // with the stills.
+        let mut lane = |loops: &PreviewLoops,
+                        material: &Handle<WowModelMaterial>,
+                        twins: &BoothTwins,
+                        materials: &mut Assets<WowModelMaterial>| {
+            if scene_buf.is_none() {
+                return false;
+            }
+            register_preview_loops(
+                loops,
+                material,
+                twins,
+                (&mut uv_reg, &mut tint_reg, &mut anim_table),
+                materials,
+            )
+        };
         let booth_riders: Vec<BoothRider> = bake
             .riders
             .iter()
-            .map(|r| BoothRider {
-                mesh: r.mesh.clone(),
-                material: relight(&r.material, &mut scene, &mut booth_light, &mut materials),
-                bone: r.bone,
-                offset: r.offset,
-                twins: relight_twins(&r.twins, &mut scene, &mut booth_light, &mut materials),
+            .map(|r| {
+                let material = relight(&r.material, &mut scene, &mut booth_light, &mut materials);
+                let twins = relight_twins(&r.twins, &mut scene, &mut booth_light, &mut materials);
+                BoothRider {
+                    mesh: r.mesh.clone(),
+                    mat_anim: lane(&r.loops, &material, &twins, &mut materials),
+                    material,
+                    bone: r.bone,
+                    offset: r.offset,
+                    twins,
+                    alpha_anim: r.loops.alpha.clone(),
+                }
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = bake
             .billboards
             .iter()
-            .map(|b| BoothBillboardSpec {
-                sort: None,
-                mesh: b.mesh.clone(),
-                material: relight(&b.material, &mut scene, &mut booth_light, &mut materials),
-                bone: b.bone,
-                offset: b.offset,
-                kind: b.kind,
-                twins: relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials),
-                alpha_anim: None,
-                mat_anim: false,
+            .map(|b| {
+                let material = relight(&b.material, &mut scene, &mut booth_light, &mut materials);
+                let twins = relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials);
+                BoothBillboardSpec {
+                    sort: None,
+                    mesh: b.mesh.clone(),
+                    mat_anim: lane(&b.loops, &material, &twins, &mut materials),
+                    material,
+                    bone: b.bone,
+                    offset: b.offset,
+                    kind: b.kind,
+                    twins,
+                    alpha_anim: b.loops.alpha.clone(),
+                    attached: b.attached,
+                }
             })
             .collect();
         // `WOW_BOOTH_LOG=1`: which display was baked, and whether the look or the scene rig
@@ -1533,6 +1588,47 @@ pub(super) fn sync_glue_booth(
     ));
 }
 
+/// Registers a relit rider's or card's texture transform and tint on the UV and tint lane, on its
+/// steady material and its blend twin alike, as the scene's batches are. `true` when the part must
+/// carry the draw gate's marker.
+fn register_preview_loops(
+    loops: &PreviewLoops,
+    material: &Handle<WowModelMaterial>,
+    twins: &BoothTwins,
+    (uv_reg, tint_reg, table): (
+        &mut benilla_world::doodad_anim::UvAnimMaterials,
+        &mut benilla_world::doodad_anim::TintAnimMaterials,
+        &mut benilla_world::mat_anim_table::MatAnimTable,
+    ),
+    materials: &mut Assets<WowModelMaterial>,
+) -> bool {
+    // A batch that already blends is its own twin: one id.
+    let steady = material.id();
+    let blend = twins
+        .blend
+        .as_ref()
+        .map(|b| b.id())
+        .filter(|&b| b != steady);
+    let ids = std::iter::once(steady).chain(blend);
+    if let Some(uv) = &loops.uv {
+        for id in ids.clone() {
+            benilla_world::doodad_anim::register_entity_uv(uv_reg, table, materials, id, uv, None);
+        }
+    }
+    if let Some(rgb) = &loops.rgb {
+        for id in ids {
+            benilla_world::doodad_anim::register_tint(
+                tint_reg,
+                table,
+                materials,
+                id,
+                benilla_world::doodad_anim::TintLoop::Shared(rgb.clone()),
+            );
+        }
+    }
+    loops.uv.is_some() || loops.rgb.is_some()
+}
+
 /// Stand the select screen's pet on scene attachment 1 (the reference's secondary model), relit
 /// onto the scene's rig, only while a scene is up. It does not yaw: the reference's facing call
 /// turns the character alone.
@@ -1615,6 +1711,7 @@ pub(super) fn sync_glue_pet(
         .iter()
         .map(|b| BoothBillboardSpec {
             sort: None,
+            attached: false,
             mesh: b.mesh.clone(),
             material: relight(&b.material, &mut scene.variants, &mut materials),
             bone: b.bone,
