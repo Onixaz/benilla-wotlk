@@ -44,6 +44,17 @@ pub struct EntityUvLane<'a> {
     pub instance: Option<Entity>,
 }
 
+/// One off-world batch's material and fade twins ([`M2BatchMaterials::off_world_variants`]).
+pub struct OffWorldBatch {
+    /// The authored batch at alpha 1.
+    pub steady: Handle<WowModelMaterial>,
+    /// The `AlphaMode::Blend` twin a fade draws through; [`Self::steady`] when the batch already
+    /// blends or multiplies.
+    pub blend: Handle<WowModelMaterial>,
+    /// The depth-prime twin (`M2UseZFill`); `None` when the batch cannot feather.
+    pub zfill: Option<Handle<WowModelMaterial>>,
+}
+
 /// One skybox batch's pair ([`M2BatchMaterials::skybox`]): the authored blend at full alpha, and
 /// the SRC_ALPHA twin a partial weight or a fading batch rides.
 pub struct SkyboxBatch {
@@ -94,6 +105,47 @@ impl M2BatchMaterials<'_> {
             false,
             &light,
         ))
+    }
+
+    /// [`Self::steady`]'s fade twins, lit from the shared light buffer like it: the blend twin a
+    /// fade draws through (the steady material itself for a batch that already blends or
+    /// multiplies) and the depth-prime twin (`None` when the batch cannot feather).
+    pub fn steady_twins(
+        &mut self,
+        sub: &ModelSubmesh,
+        texture: Option<Handle<Image>>,
+        order: u16,
+    ) -> Option<(Handle<WowModelMaterial>, Option<Handle<WowModelMaterial>>)> {
+        let light = self.light.as_ref()?.0.clone();
+        let own_twin = matches!(
+            sub.blend,
+            ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
+        );
+        let blend = if own_twin {
+            self.build(
+                sub,
+                texture.clone(),
+                order,
+                shade_for(sub),
+                false,
+                false,
+                false,
+                &light,
+            )
+        } else {
+            self.build(
+                sub,
+                texture.clone(),
+                order,
+                shade_for(sub),
+                false,
+                true,
+                false,
+                &light,
+            )
+        };
+        let zfill = self.zfill_for(sub, texture, &light);
+        Some((blend, zfill))
     }
 
     /// The pair for a batch of a skybox ([`crate::skybox`]), an ordinary M2 but for its depth and
@@ -187,6 +239,36 @@ impl M2BatchMaterials<'_> {
     ) -> Handle<WowModelMaterial> {
         let shade = if rig { ShadeSel::Rig } else { ShadeSel::Lit };
         self.build(sub, texture, order, shade, false, false, rig, light)
+    }
+
+    /// [`Self::off_world`]'s material with the twins a fade rides: the steady material, its blend
+    /// twin (the steady itself for a batch that already blends or multiplies) and its depth-prime
+    /// twin (`None` when the batch cannot feather).
+    pub fn off_world_variants(
+        &mut self,
+        sub: &ModelSubmesh,
+        texture: Option<Handle<Image>>,
+        order: u16,
+        light: &Buffer,
+        rig: bool,
+    ) -> OffWorldBatch {
+        let shade = if rig { ShadeSel::Rig } else { ShadeSel::Lit };
+        let steady = self.build(sub, texture.clone(), order, shade, false, false, rig, light);
+        let own_twin = matches!(
+            sub.blend,
+            ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
+        );
+        let blend = if own_twin {
+            steady.clone()
+        } else {
+            self.build(sub, texture.clone(), order, shade, false, true, rig, light)
+        };
+        let zfill = self.zfill_for(sub, texture, light);
+        OffWorldBatch {
+            steady,
+            blend,
+            zfill,
+        }
     }
 
     /// The variant set of any entity part, all lit with one indoor pair: the reference gives every

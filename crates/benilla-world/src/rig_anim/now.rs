@@ -57,7 +57,10 @@ impl RigNow<'_, '_> {
         };
         // The evaluator, the key-bone clocks held.
         pose_one(None, player, anims, &mut rig, key_bones);
-        if !rig.pose_dirty {
+        let root_g = self.nodes.get(rig.joints_root).map(|(_, g)| *g).ok();
+        // A root moved after Bevy's transform pass leaves the joints at the new place with no
+        // pose change: the palette rows still follow it (`0x82f0f0`).
+        if !rig.pose_dirty && root_g.map(|g| g.affine()) == rig.last_root {
             return true;
         }
         // The model pass: the fold and the anchors' seats, then their subtrees propagated.
@@ -90,7 +93,7 @@ impl RigNow<'_, '_> {
         }
         propagate(&mut self.nodes, &self.links, &mut stack, None);
         // The world pass: the chain from the root's frame, the rows and the replaced seats.
-        let Ok(root_g) = self.nodes.get(rig.joints_root).map(|(_, g)| *g) else {
+        let Some(root_g) = root_g else {
             rig.pose_dirty = false;
             return true;
         };
@@ -139,6 +142,7 @@ impl RigNow<'_, '_> {
             }
             propagate(&mut self.nodes, &self.links, &mut stack, Some(&fx_roots));
         }
+        rig.last_root = Some(root_g.affine());
         rig.pose_dirty = false;
         true
     }
@@ -177,5 +181,80 @@ fn propagate(
                     .map(|c| (c, g)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_assets::{ModelAnimations, ModelSkeleton, PoseSource};
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+
+    /// A root moved after Bevy's transform pass, with no pose change, re-poses its skinning rows
+    /// in the settle call (`0x82f0f0`).
+    #[test]
+    fn repose_follows_a_moved_root_with_no_pose_change() {
+        let mut world = World::new();
+        world.init_resource::<crate::rig_palette::RigPalettes>();
+        let mut ibps = Assets::<SkinnedMeshInverseBindposes>::default();
+        let ibp = ibps.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        world.insert_resource(ibps);
+        let holder = world.spawn_empty().id();
+        let skeleton = ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let pose = RigPose::new(holder, &skeleton);
+        let skin = crate::rig_palette::RigSkin::allocate_bones(
+            &mut world.resource_mut::<crate::rig_palette::RigPalettes>(),
+            1,
+            ibp,
+        )
+        .expect("a free rig slot");
+        let slot = skin.slot;
+        let anims = ModelAnimations {
+            graph: Handle::default(),
+            clips: Vec::new(),
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            hand_close: [None, None],
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: std::sync::Arc::new(PoseSource::default()),
+        };
+        world.entity_mut(holder).insert((
+            Transform::default(),
+            GlobalTransform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+            AnimationPlayer::default(),
+            anims,
+            pose,
+            skin,
+        ));
+        assert!(crate::rig_anim::repose_now(&mut world, &[holder]));
+        let origin = |world: &World| {
+            world
+                .resource::<crate::rig_palette::RigPalettes>()
+                .slot_origin(slot)
+        };
+        assert_eq!(origin(&world), Some(Vec3::new(1.0, 0.0, 0.0)));
+        assert!(
+            !world.get::<RigPose>(holder).unwrap().pose_dirty,
+            "the first repose cleared the pose"
+        );
+        *world.get_mut::<GlobalTransform>(holder).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(3.0, 0.0, 0.0));
+        assert!(crate::rig_anim::repose_now(&mut world, &[holder]));
+        assert_eq!(
+            origin(&world),
+            Some(Vec3::new(3.0, 0.0, 0.0)),
+            "a moved root re-poses the skin in the settle call"
+        );
     }
 }

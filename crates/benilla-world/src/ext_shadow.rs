@@ -290,6 +290,7 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
         )
+        .add_systems(Last, check_no_cascade_layers)
         .add_observer(drop_gone_view);
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.add_systems(
@@ -321,6 +322,30 @@ fn keep_held_maps(
 
 fn light_exists(lights: Query<(), With<ShadowLight>>) -> bool {
     !lights.is_empty()
+}
+
+/// An opted-out view must share no render layer with a shadow-casting directional light:
+/// `bevy_pbr` 0.18.1 `prepare_lights` unwraps the view's cascade for every view the light's
+/// layers intersect. Cheap, and debug-only: our crates keep debug assertions on in dev tests.
+fn check_no_cascade_layers(
+    views: Query<(Entity, Option<&RenderLayers>), With<bevy::light::NoDirectionalLightCascades>>,
+    lights: Query<(&DirectionalLight, Option<&RenderLayers>)>,
+) {
+    for (view, view_layers) in &views {
+        let view_layers = view_layers.cloned().unwrap_or_default();
+        for (light, light_layers) in &lights {
+            if !light.shadows_enabled {
+                continue;
+            }
+            let light_layers = light_layers.cloned().unwrap_or_default();
+            debug_assert!(
+                !view_layers.intersects(&light_layers),
+                "view {view} opts out of directional-light shadow cascades but shares a render \
+                 layer with a shadow-casting DirectionalLight: bevy_pbr prepare_lights unwraps \
+                 the cascade for every view the light's layers intersect"
+            );
+        }
+    }
 }
 
 /// Spawn, reshape or drop the light on a mode change; a fresh mode re-centres every band.
@@ -758,6 +783,39 @@ fn owned_by_body(mut e: Entity, parents: &Query<&ChildOf>, units: &Query<&WorldU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An opted-out view on its own layer is clean.
+    #[test]
+    fn an_opted_out_view_on_its_own_layer_is_clean() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::NoDirectionalLightCascades;
+        let mut world = World::new();
+        world.spawn((NoDirectionalLightCascades, RenderLayers::layer(5)));
+        world.spawn(DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        });
+        world
+            .run_system_once(check_no_cascade_layers)
+            .expect("the check runs");
+    }
+
+    /// An opted-out view sharing a shadow-casting light's layer trips the check.
+    #[test]
+    #[should_panic(expected = "opts out of directional-light shadow cascades")]
+    fn an_opted_out_view_sharing_a_shadow_lights_layers_is_rejected() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::NoDirectionalLightCascades;
+        let mut world = World::new();
+        world.spawn(NoDirectionalLightCascades);
+        world.spawn(DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        });
+        world
+            .run_system_once(check_no_cascade_layers)
+            .expect("the check runs");
+    }
 
     #[test]
     fn map_sizes_follow_the_mode() {

@@ -26,7 +26,7 @@ pub(crate) enum ScreenLayer {
     LoadingScreen,
     /// The fading screen's (z 10.0, `0x5ed53e`, paint `0x5ed120`).
     Fade,
-    /// Not a 12340 layer: the create-test instrument's full-screen bake, over every 12340 layer and
+    /// Not a 12340 layer: the create-test instrument's glue scene, over every 12340 layer and
     /// under the device cursor.
     CreateTest,
     /// Not one of 12340's layers: the device draws the software cursor (`0x687a90`) over every

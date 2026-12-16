@@ -978,3 +978,11 @@ fn no_scheduled_system_writes_the_handler_queue_without_the_world() {
 {writers:#?}"
     );
 }
+
+/// The live view's members share no component one writes and another reads: Bevy refuses the
+/// param at init otherwise (B0001), and every verb call with it.
+#[test]
+fn the_live_view_has_no_conflicting_access() {
+    let mut world = World::new();
+    let _ = bevy::ecs::system::SystemState::<super::live::LiveView>::new(&mut world);
+}

@@ -1168,7 +1168,6 @@ mod tests {
     use crate::nameplates::NameConfig;
     use crate::player::camera::{FollowConfig, FollowStyle, LookConfig, FOLLOW_SPEED_RANGE};
     use crate::player::camera_zoom::ZoomLimit;
-    use crate::portrait::PaneRate;
     use crate::sound::SoundConfig;
     use crate::target::ClickConfig;
     use crate::ui_loot::LootConfig;
@@ -1437,7 +1436,6 @@ mod tests {
         assert_eq!(zoom.outdoor, benilla_ui::widget::MINIMAP_DEFAULT_ZOOM);
         // `video::tests` welds `VideoConfig::vsync` to the window's boot present mode.
         assert_eq!(d["gxVSync"] != 0.0, VideoConfig::default().vsync);
-        assert_eq!(d["boothHalfRate"] != 0.0, PaneRate::default().half);
         // Every visual golden assumes a 1:1 backdrop.
         assert_eq!(d["renderScale"], 1.0);
     }
@@ -2105,7 +2103,6 @@ mod tests {
             .insert_resource(crate::realmlist::Realmlist::unpinned(
                 crate::realmlist::DEFAULT_REALMLIST,
             ))
-            .init_resource::<PaneRate>()
             .init_resource::<crate::ui_guild::GuildMemberNotify>()
             .init_resource::<crate::ui_trade::BlockTrades>()
             .init_resource::<crate::spell::AutoSelfCast>()
@@ -2180,9 +2177,6 @@ mod tests {
         },
         |app| {
             app.add_observer(crate::minimap::on_cvar);
-        },
-        |app| {
-            app.add_observer(crate::portrait::on_cvar);
         },
         |app| {
             app.add_observer(crate::perf::on_cvar);

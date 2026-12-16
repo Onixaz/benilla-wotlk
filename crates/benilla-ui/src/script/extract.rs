@@ -183,7 +183,7 @@ fn extract_one(
                     facing: m.facing,
                     model_scale: m.scale,
                     position: m.position,
-                    own_alpha: frame.map_or(1.0, |f| f.alpha),
+                    own_alpha: alpha,
                     icon: m.icon.clone(),
                     camera: m.camera,
                     light: m.light,

@@ -237,15 +237,24 @@ fn retarget_world_camera(
     }
 }
 
-/// Point the player-UI camera's ground pass ([`FfxBackdrop`]) at the active world camera; with
-/// none it is `None`, and the UI camera clears to transparent rather than show a stale world frame.
+/// A camera that grounds the UI pass while no world camera draws: the glue scene, the FFX model
+/// frame (`0x4e6190`), which clears the screen and draws its scene under the GlueXML frames.
+#[derive(Component, Clone, Copy, Default)]
+pub(crate) struct SceneBackdrop;
+
+/// Point the player-UI camera's ground pass ([`FfxBackdrop`]) at the active world camera, else at
+/// the [`SceneBackdrop`]; with neither it is `None`, and the UI camera clears to transparent rather
+/// than show a stale frame. The scene is named whether or not it draws: the ground takes a source
+/// only on a frame it rendered, so its gate may run after this.
 fn claim_backdrop(
     cameras: Query<(Entity, &Camera), With<WorldCamera>>,
+    scenes: Query<Entity, (With<SceneBackdrop>, Without<WorldCamera>)>,
     mut ui: Query<&mut FfxBackdrop, With<PlayerUiCamera>>,
 ) {
     let source = cameras
         .iter()
-        .find_map(|(entity, camera)| camera.is_active.then_some(entity));
+        .find_map(|(entity, camera)| camera.is_active.then_some(entity))
+        .or_else(|| scenes.iter().next());
     for mut backdrop in &mut ui {
         // Compare first: a write would trip change detection for nothing.
         if backdrop.source != source {
@@ -339,6 +348,41 @@ mod tests {
             .is_active = false;
         app.update();
         assert_eq!(source(&mut app), None, "gated: the claim goes with it");
+    }
+
+    /// The glue scene grounds the pass while no world camera draws, and yields to one that does.
+    #[test]
+    fn the_scene_grounds_the_pass_until_a_world_camera_draws() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_systems(Update, claim_backdrop);
+        let ui = app
+            .world_mut()
+            .spawn((PlayerUiCamera, FfxBackdrop::default()))
+            .id();
+        let scene = app
+            .world_mut()
+            .spawn((SceneBackdrop, Camera::default()))
+            .id();
+        let source = |app: &mut App| app.world().get::<FfxBackdrop>(ui).unwrap().source;
+        app.update();
+        assert_eq!(
+            source(&mut app),
+            Some(scene),
+            "no world: the scene is the ground"
+        );
+        let world_cam = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera {
+                    is_active: true,
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        assert_eq!(source(&mut app), Some(world_cam), "a drawing world wins");
     }
 
     /// The window's factor, not `1.0`, re-stamped when the window moves to another display.

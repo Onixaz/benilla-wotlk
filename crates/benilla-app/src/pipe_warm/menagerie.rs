@@ -46,16 +46,169 @@ pub(super) struct WarmLanes<'w> {
     ui_quads: ResMut<'w, Assets<crate::ui_pass::UiQuadMaterial>>,
 }
 
-/// A portrait booth camera and its layer. Booths run `Msaa::Off`, so each model pipeline has a
-/// samples=1 twin per projection class: a real booth's Perspective placeholder, and the custom
-/// projection its first bake installs, which the twin booth
-/// ([`crate::portrait::spawn_warm_booth`]) carries.
+/// A booth camera, its layer and whether it is a bake (HDR) or a model frame (not). Booths run
+/// `Msaa::Off`, so each model pipeline has a samples=1 twin per projection class and HDR bit: a
+/// real booth's Perspective placeholder, and the custom projection its first bake installs, which
+/// the twins ([`crate::portrait::spawn_warm_booth`], [`crate::portrait::spawn_warm_frame`]) carry.
 pub(super) type BoothCamQuery<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static bevy::camera::visibility::RenderLayers),
+    (
+        Entity,
+        &'static bevy::camera::visibility::RenderLayers,
+        Has<bevy::render::view::Hdr>,
+    ),
     With<crate::portrait::BoothCam>,
 >;
+
+/// One material in the world/booth model cross: the flags `model_material` keys its pipeline
+/// specialization apart by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ModelVariant {
+    two_sided: bool,
+    emissive: bool,
+    blend: ModelBlend,
+    additive: bool,
+    fade: bool,
+    no_depth_write: bool,
+    no_depth_test: bool,
+}
+
+/// Every steady blend, additive glow card and fade twin the M2 producers can build
+/// (`entity_variants`, `char_variants`, `steady_twins`, `off_world_variants`), lit and unlit; an
+/// alpha-key fade twin carries its own `twin_cutout` pipeline.
+fn model_variants() -> Vec<ModelVariant> {
+    let mut out = Vec::new();
+    for two_sided in [false, true] {
+        for emissive in [false, true] {
+            for blend in [
+                ModelBlend::Opaque,
+                ModelBlend::AlphaTest,
+                ModelBlend::Blend,
+                ModelBlend::Mod,
+                ModelBlend::Mod2x,
+            ] {
+                // M2 Mod/Mod2x are unlit already (`WOW_UNLIT_M2`), so an M2 UNLIT 0x01 copy is the
+                // same pipeline.
+                if emissive && matches!(blend, ModelBlend::Mod | ModelBlend::Mod2x) {
+                    continue;
+                }
+                for no_depth_write in [false, true] {
+                    for no_depth_test in [false, true] {
+                        out.push(ModelVariant {
+                            two_sided,
+                            emissive,
+                            blend,
+                            additive: false,
+                            fade: false,
+                            no_depth_write,
+                            no_depth_test,
+                        });
+                    }
+                }
+            }
+            // The additive glow-card blend and the distance-fade blend, each over the full
+            // depth-flag cross: the builders forward the batch's 0x10/0x08 flags into both.
+            for additive in [true, false] {
+                for no_depth_write in [false, true] {
+                    for no_depth_test in [false, true] {
+                        out.push(ModelVariant {
+                            two_sided,
+                            emissive,
+                            blend: ModelBlend::Blend,
+                            additive,
+                            fade: !additive,
+                            no_depth_write,
+                            no_depth_test,
+                        });
+                    }
+                }
+            }
+            // The opaque and alpha-key sources' fade twins; an alpha-key source also carries its
+            // own `twin_cutout` pipeline (`WOW_TWIN_CUTOUT`).
+            for blend in [ModelBlend::Opaque, ModelBlend::AlphaTest] {
+                for no_depth_write in [false, true] {
+                    for no_depth_test in [false, true] {
+                        out.push(ModelVariant {
+                            two_sided,
+                            emissive,
+                            blend,
+                            additive: false,
+                            fade: true,
+                            no_depth_write,
+                            no_depth_test,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The off-world rig lane's material cross: the glue scene and character and the UI tiles
+/// relight the same builders' materials under `VariantLane::RigUnfogged`/`RigFogged`
+/// (`ShadeSel::Rig`), a distinct `WOW_RIG_LANE` pipeline.
+fn rig_lane_variants() -> Vec<ModelVariant> {
+    model_variants()
+}
+
+/// The depth-prime twins `zfill_material` builds: plain and alpha-key, either sidedness.
+fn zfill_combos() -> Vec<(bool, bool)> {
+    let mut out = Vec::new();
+    for two_sided in [false, true] {
+        for cutout in [false, true] {
+            out.push((two_sided, cutout));
+        }
+    }
+    out
+}
+
+/// One material of the model cross: the variant's batch axes with the lane's shade selector.
+fn model_cross_material(
+    v: &ModelVariant,
+    cache: &mut MaterialCache,
+    materials: &mut Assets<WowModelMaterial>,
+    light: &Buffer,
+    shade: ShadeSel,
+) -> Handle<WowModelMaterial> {
+    model_material(
+        cache,
+        materials,
+        None,
+        v.blend,
+        v.two_sided,
+        false,
+        false,
+        v.emissive,
+        v.additive,
+        v.fade,
+        v.no_depth_write,
+        v.no_depth_test,
+        FogPolicy::Scene,
+        false,
+        shade,
+        0,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        false,
+        light,
+        None,
+        None,
+    )
+}
+
+/// The layouts the off-world rig lane's cell-scissor clones warm on: every layout, both UV sets.
+fn rig_cell_layouts<'a>(
+    layouts: &'a [(Handle<Mesh>, Option<bevy::camera::primitives::Aabb>, bool)],
+    uv2_layouts: &'a [(Handle<Mesh>, Option<bevy::camera::primitives::Aabb>, bool)],
+) -> impl Iterator<Item = &'a (Handle<Mesh>, Option<bevy::camera::primitives::Aabb>, bool)> {
+    layouts.iter().chain(uv2_layouts)
+}
 
 /// Spawn one tiny quad per reachable pipeline variant and return the count. Materials come from
 /// the production builders or live stores and meshes from the production builders, so neither
@@ -63,8 +216,9 @@ pub(super) type BoothCamQuery<'w, 's> = Query<
 pub(super) fn spawn_menagerie(
     commands: &mut Commands,
     cam: Entity,
-    booth: Option<(Entity, &bevy::camera::visibility::RenderLayers)>,
-    warm_booth: &(Entity, bevy::camera::visibility::RenderLayers),
+    booths: &[(Entity, bevy::camera::visibility::RenderLayers, bool)],
+    twins: &[(Entity, bevy::camera::visibility::RenderLayers)],
+    warm_frame: &(Entity, bevy::camera::visibility::RenderLayers),
     warm_ortho: &(Entity, bevy::camera::visibility::RenderLayers),
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<WowModelMaterial>,
@@ -96,103 +250,25 @@ pub(super) fn spawn_menagerie(
     let mut sky_mats: Vec<Handle<WowModelMaterial>> = Vec::new();
     // M2 UNLIT 0x01 over the lit blends (`WOW_UNLIT_M2`): the world camera only, every layout.
     let mut unlit_mats: Vec<Handle<WowModelMaterial>> = Vec::new();
+    for v in &model_variants() {
+        let mat = model_cross_material(v, cache, materials, light, ShadeSel::Lit);
+        if v.emissive {
+            unlit_mats.push(mat);
+        } else {
+            mats.push(mat);
+        }
+    }
+    // The depth-prime twins (colour writes masked off), plain and cutout.
+    let mut zfill_mats: Vec<Handle<WowModelMaterial>> = Vec::new();
+    for (two_sided, cutout) in zfill_combos() {
+        let z = zfill_material(cache, materials, None, two_sided, cutout, light);
+        zfill_mats.push(z.clone());
+        mats.push(z);
+    }
+    // The skybox lane: `sky_depth` is a `WowModelKey` axis (the forced-far-depth branch), and
+    // each draw rung its own `depth_bias` integer. Built as `M2BatchMaterials::skybox` builds
+    // it: depth-write off, depth-test on, every blend and sidedness, steady and fade twin.
     for two_sided in [false, true] {
-        for emissive in [false, true] {
-            for blend in [
-                ModelBlend::Opaque,
-                ModelBlend::AlphaTest,
-                ModelBlend::Blend,
-                ModelBlend::Mod,
-                ModelBlend::Mod2x,
-            ] {
-                // M2 Mod/Mod2x are unlit already (`WOW_UNLIT_M2`), so an M2 UNLIT 0x01 copy is the
-                // same pipeline.
-                if emissive && matches!(blend, ModelBlend::Mod | ModelBlend::Mod2x) {
-                    continue;
-                }
-                for no_depth_write in [false, true] {
-                    for no_depth_test in [false, true] {
-                        if emissive { &mut unlit_mats } else { &mut mats }.push(model_material(
-                            cache,
-                            materials,
-                            None,
-                            blend,
-                            two_sided,
-                            false,
-                            false,
-                            emissive,
-                            false,
-                            false,
-                            no_depth_write,
-                            no_depth_test,
-                            FogPolicy::Scene,
-                            // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
-                            false,
-                            ShadeSel::Lit,
-                            0,
-                            None,
-                            None,
-                            None,
-                            None,
-                            false,
-                            None,
-                            false, // the world lane
-                            light,
-                            // The shared batch material; a per-placement clone has the same
-                            // pipeline.
-                            None,
-                            None,
-                        ));
-                    }
-                }
-            }
-            // The additive glow-card blend and the distance-fade blend, each over the full
-            // depth-flag cross: the builders forward the batch's 0x10/0x08 flags into both.
-            for additive_not_fade in [true, false] {
-                for no_depth_write in [false, true] {
-                    for no_depth_test in [false, true] {
-                        if emissive { &mut unlit_mats } else { &mut mats }.push(model_material(
-                            cache,
-                            materials,
-                            None,
-                            ModelBlend::Blend,
-                            two_sided,
-                            false,
-                            false,
-                            emissive,
-                            additive_not_fade,
-                            !additive_not_fade,
-                            no_depth_write,
-                            no_depth_test,
-                            FogPolicy::Scene,
-                            // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
-                            false,
-                            ShadeSel::Lit,
-                            0,
-                            None,
-                            None,
-                            None,
-                            None,
-                            false,
-                            None,
-                            false, // the world lane
-                            light,
-                            None,
-                            None,
-                        ));
-                    }
-                }
-            }
-        }
-        // The depth-prime twin (colour writes masked off), plain and cutout.
-        for cutout in [false, true] {
-            mats.push(zfill_material(
-                cache, materials, None, two_sided, cutout, light,
-            ));
-        }
-        // The skybox lane: `sky_depth` is a `WowModelKey` axis (the forced-far-depth branch), and
-        // each draw rung its own `depth_bias` integer. Built as `M2BatchMaterials::skybox` builds
-        // it: depth-write off, depth-test on, every blend and sidedness, steady and fade twin.
         for rung in 0..benilla_world::skybox::SKY_RUNGS {
             for blend in [
                 ModelBlend::Opaque,
@@ -340,6 +416,35 @@ pub(super) fn spawn_menagerie(
     let wall_sky_mats = wall_twins_of(materials, &sky_mats);
     let far_unlit_mats = far_twins_of(materials, &unlit_mats);
     let wall_unlit_mats = wall_twins_of(materials, &unlit_mats);
+    // The off-world rig lane: the same cross under `ShadeSel::Rig`, with its cell-scissor
+    // (`anim_slots.w`, the `ui_cell` key) tile clones craft in `ui_models::build_tile`, and the
+    // relit depth-prime twins.
+    let rig_mats: Vec<Handle<WowModelMaterial>> = rig_lane_variants()
+        .iter()
+        .map(|v| model_cross_material(v, cache, materials, light, ShadeSel::Rig))
+        .collect();
+    benilla_world::model_render::lazy::realize_all(materials);
+    let cell_clone = |materials: &mut Assets<WowModelMaterial>,
+                      src: &[Handle<WowModelMaterial>]|
+     -> Vec<Handle<WowModelMaterial>> {
+        src.iter()
+            .filter_map(|h| {
+                let mut m = materials.get(h)?.clone();
+                m.extension.anim_slots.w = 1.0;
+                Some(materials.add(m))
+            })
+            .collect()
+    };
+    let rig_cell_mats = cell_clone(materials, &rig_mats);
+    let rig_zfill_mats: Vec<Handle<WowModelMaterial>> = zfill_mats
+        .iter()
+        .filter_map(|h| {
+            let mut m = materials.get(h)?.clone();
+            m.extension.sun_scale.x = ShadeSel::Rig.selector();
+            Some(materials.add(m))
+        })
+        .collect();
+    let rig_zfill_cell_mats = cell_clone(materials, &rig_zfill_mats);
 
     let mut count = 0;
     for (mesh, aabb, skinned) in layouts.iter().chain(&uv2_layouts) {
@@ -371,10 +476,10 @@ pub(super) fn spawn_menagerie(
         for mat in &mats {
             spawn_model_rig(commands, cam, None, mesh, aabb, *skinned, mat);
             count += 1;
-            if let Some((booth_cam, layers)) = booth {
+            for (booth_cam, layers, _) in booths {
                 spawn_model_rig(
                     commands,
-                    booth_cam,
+                    *booth_cam,
                     Some(layers.clone()),
                     mesh,
                     aabb,
@@ -385,18 +490,18 @@ pub(super) fn spawn_menagerie(
             }
         }
     }
-    // The main cross and its far twins ride every layout, on the world camera, one real booth and
-    // the twin booth; the orthographic twin (the UI model tile camera) takes the main cross only,
-    // as no water classify runs over a tile. Shard rows ride the static layouts on the world
-    // camera only: shard models are static and never on a booth.
+    // The main cross and its far twins ride every layout, on the world camera, a real bake and a
+    // real model frame booth, and the twins; the orthographic twin (an orthographic UI model tile's
+    // camera) takes the main cross only, as no water classify runs over a tile. Shard rows ride
+    // the static layouts on the world camera only: shard models are static and never on a booth.
     for (mesh, aabb, skinned) in &layouts {
         for mat in mats.iter().chain(far_mats.iter()) {
             spawn_model_rig(commands, cam, None, mesh, aabb, *skinned, mat);
             count += 1;
-            if let Some((booth_cam, layers)) = booth {
+            for (booth_cam, layers, _) in booths {
                 spawn_model_rig(
                     commands,
-                    booth_cam,
+                    *booth_cam,
                     Some(layers.clone()),
                     mesh,
                     aabb,
@@ -405,16 +510,18 @@ pub(super) fn spawn_menagerie(
                 );
                 count += 1;
             }
-            spawn_model_rig(
-                commands,
-                warm_booth.0,
-                Some(warm_booth.1.clone()),
-                mesh,
-                aabb,
-                *skinned,
-                mat,
-            );
-            count += 1;
+            for (twin, layers) in twins {
+                spawn_model_rig(
+                    commands,
+                    *twin,
+                    Some(layers.clone()),
+                    mesh,
+                    aabb,
+                    *skinned,
+                    mat,
+                );
+                count += 1;
+            }
         }
         for mat in &mats {
             spawn_model_rig(
@@ -433,6 +540,48 @@ pub(super) fn spawn_menagerie(
                 spawn_model_rig(commands, cam, None, mesh, aabb, false, mat);
                 count += 1;
             }
+        }
+    }
+    // The off-world rig lane: the glue scene and glue character draw it on the glue camera (the
+    // HDR Perspective booth), and the UI tiles draw it on the non-HDR custom and orthographic
+    // model-frame cameras, with the tile's cell scissor clone (`anim_slots.w`).
+    if let Some((glue_cam, glue_layers, _)) = booths.iter().find(|(_, _, hdr)| *hdr) {
+        for (mesh, aabb, skinned) in layouts.iter().chain(&uv2_layouts) {
+            for mat in rig_mats.iter().chain(rig_zfill_mats.iter()) {
+                spawn_model_rig(
+                    commands,
+                    *glue_cam,
+                    Some(glue_layers.clone()),
+                    mesh,
+                    aabb,
+                    *skinned,
+                    mat,
+                );
+                count += 1;
+            }
+        }
+    }
+    for (mesh, aabb, skinned) in rig_cell_layouts(&layouts, &uv2_layouts) {
+        for mat in rig_cell_mats.iter().chain(rig_zfill_cell_mats.iter()) {
+            spawn_model_rig(
+                commands,
+                warm_frame.0,
+                Some(warm_frame.1.clone()),
+                mesh,
+                aabb,
+                *skinned,
+                mat,
+            );
+            spawn_model_rig(
+                commands,
+                warm_ortho.0,
+                Some(warm_ortho.1.clone()),
+                mesh,
+                aabb,
+                *skinned,
+                mat,
+            );
+            count += 2;
         }
     }
 
@@ -575,10 +724,10 @@ pub(super) fn spawn_menagerie(
                 mat.clone(),
                 &mut count,
             );
-            if let Some((booth_cam, layers)) = booth {
+            for (booth_cam, layers, _) in booths {
                 spawn_lane_rig(
                     commands,
-                    booth_cam,
+                    *booth_cam,
                     Some(layers.clone()),
                     &cube_mesh,
                     None,
@@ -586,15 +735,17 @@ pub(super) fn spawn_menagerie(
                     &mut count,
                 );
             }
-            spawn_lane_rig(
-                commands,
-                warm_booth.0,
-                Some(warm_booth.1.clone()),
-                &cube_mesh,
-                None,
-                mat,
-                &mut count,
-            );
+            for (twin, layers) in twins {
+                spawn_lane_rig(
+                    commands,
+                    *twin,
+                    Some(layers.clone()),
+                    &cube_mesh,
+                    None,
+                    mat.clone(),
+                    &mut count,
+                );
+            }
         }
     }
     let plate = lanes.standard.add(StandardMaterial {
@@ -1020,6 +1171,296 @@ mod tests {
             "material lanes with no pipe_warm contributor: {missing:?} — every registered \
              lane's pipelines compile behind the loading cover, or its first sight is a live \
              render-thread stall"
+        );
+    }
+
+    /// The warm model cross holds every pipeline key the M2 producers ask for: `steady`,
+    /// `steady_twins`, `entity_variants`, `off_world_variants`, `build_tile`'s relit cell-clipped
+    /// twins and the depth-prime lanes.
+    #[test]
+    fn the_model_cross_covers_fade_twins_and_the_rig_lanes() {
+        use super::{
+            model_cross_material, model_variants, rig_lane_variants, zfill_combos, ModelBlend,
+        };
+        use benilla_assets::materials::{WowModelKey, WowModelMaterial};
+        use benilla_assets::ModelSubmesh;
+        use benilla_world::lighting::SharedLightBuffer;
+        use benilla_world::model_render::lazy;
+        use benilla_world::model_render::{
+            zfill_material, EntityUvLane, M2BatchMaterials, MaterialCache, ModelMaterials, ShadeSel,
+        };
+        use benilla_world::{doodad_anim::UvAnimMaterials, mat_anim_table::MatAnimTable};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::{AlphaMode, Assets, Handle, ResMut};
+        use bevy::render::render_resource::Buffer;
+        use std::collections::HashSet;
+
+        type Key = (WowModelKey, u8);
+        fn key_of(m: &WowModelMaterial) -> Key {
+            let alpha = match m.base.alpha_mode {
+                AlphaMode::Opaque => 0u8,
+                AlphaMode::Mask(_) => 1,
+                _ => 2,
+            };
+            (WowModelKey::from(m), alpha)
+        }
+        fn key_variant(m: &WowModelMaterial, rig: bool, cell: bool) -> Key {
+            let mut m = m.clone();
+            if rig {
+                m.extension.sun_scale.x = ShadeSel::Rig.selector();
+            }
+            if cell {
+                m.extension.anim_slots.w = 1.0;
+            }
+            key_of(&m)
+        }
+        fn fixture(
+            blend: ModelBlend,
+            two_sided: bool,
+            emissive: bool,
+            additive: bool,
+            no_depth_write: bool,
+            no_depth_test: bool,
+        ) -> ModelSubmesh {
+            let mut geometry = super::warm_quad(false, false, false);
+            geometry.blend = blend;
+            geometry.two_sided = two_sided;
+            geometry.emissive = emissive;
+            geometry.additive = additive;
+            geometry.no_depth_write = no_depth_write;
+            geometry.no_depth_test = no_depth_test;
+            ModelSubmesh {
+                geometry: std::sync::Arc::new(geometry),
+                texture: None,
+                texture2: None,
+                skin_slot: None,
+                geoset_id: 0,
+                char_slot: None,
+                blend,
+                two_sided,
+                interior: false,
+                emissive,
+                icon_slot: false,
+                sidn: None,
+                window: false,
+                additive,
+                env_map: false,
+                no_depth_write,
+                no_depth_test,
+                fog_policy: benilla_formats::FogPolicy::Scene,
+                billboard: None,
+                alpha_anim: None,
+                uv_anim: None,
+                uv_seq: None,
+                uv_rot_seq: None,
+                uv_scale_seq: None,
+                rgb_anim: None,
+                rgb_seq: None,
+                wmo_batch: None,
+                ground_quad: None,
+            }
+        }
+
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("menagerie-cross-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut materials = Assets::<WowModelMaterial>::default();
+        let mut cache = MaterialCache::default();
+
+        // The keys the menagerie's warm set builds.
+        let variants = model_variants();
+        assert_eq!(
+            rig_lane_variants(),
+            variants,
+            "every world key has its off-world rig-lane twin"
+        );
+        assert_eq!(
+            zfill_combos(),
+            vec![(false, false), (false, true), (true, false), (true, true)],
+            "the depth-prime twins cover both cutout states on both sidednesses"
+        );
+        let mut warm: HashSet<Key> = HashSet::new();
+        for v in &variants {
+            let lit = model_cross_material(v, &mut cache, &mut materials, &light, ShadeSel::Lit);
+            let rig = model_cross_material(v, &mut cache, &mut materials, &light, ShadeSel::Rig);
+            lazy::with_material(&materials, lit.id(), |m| {
+                warm.insert(key_of(m));
+            });
+            lazy::with_material(&materials, rig.id(), |m| {
+                warm.insert(key_of(m));
+                warm.insert(key_variant(m, true, true));
+            });
+        }
+        for (two_sided, cutout) in zfill_combos() {
+            let z = zfill_material(&mut cache, &mut materials, None, two_sided, cutout, &light);
+            lazy::with_material(&materials, z.id(), |m| {
+                warm.insert(key_of(m));
+                warm.insert(key_variant(m, true, false));
+                warm.insert(key_variant(m, true, true));
+            });
+        }
+
+        // Every reachable batch axis, through the real producers.
+        let mut fixtures: Vec<(String, ModelSubmesh)> = Vec::new();
+        for two_sided in [false, true] {
+            for emissive in [false, true] {
+                for blend in [
+                    ModelBlend::Opaque,
+                    ModelBlend::AlphaTest,
+                    ModelBlend::Blend,
+                    ModelBlend::Mod,
+                    ModelBlend::Mod2x,
+                ] {
+                    if emissive && matches!(blend, ModelBlend::Mod | ModelBlend::Mod2x) {
+                        continue;
+                    }
+                    for no_depth_write in [false, true] {
+                        for no_depth_test in [false, true] {
+                            for additive in [false, true] {
+                                if additive && blend != ModelBlend::Blend {
+                                    continue;
+                                }
+                                let label = format!(
+                                    "{blend:?} ts={two_sided} em={emissive} add={additive} \
+                                     ndw={no_depth_write} ndt={no_depth_test}"
+                                );
+                                fixtures.push((
+                                    label,
+                                    fixture(
+                                        blend,
+                                        two_sided,
+                                        emissive,
+                                        additive,
+                                        no_depth_write,
+                                        no_depth_test,
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let requested: Vec<(String, Handle<WowModelMaterial>)> = {
+            let mut world = bevy::ecs::world::World::new();
+            world.insert_resource(materials);
+            world.insert_resource(ModelMaterials::default());
+            world.insert_resource(SharedLightBuffer(light.clone()));
+            world.insert_resource(UvAnimMaterials::default());
+            world.insert_resource(MatAnimTable::default());
+            let light_for_sys = light.clone();
+            let handles = world
+                .run_system_once(
+                    move |mut mats: M2BatchMaterials,
+                          mut uv: ResMut<UvAnimMaterials>,
+                          mut table: ResMut<MatAnimTable>| {
+                        let mut out = Vec::new();
+                        for (label, sub) in &fixtures {
+                            let mut lane = EntityUvLane {
+                                reg: &mut uv,
+                                table: &mut table,
+                                instance: None,
+                            };
+                            let steady = mats
+                                .steady(sub, None, 1)
+                                .expect("the shared light buffer is resident");
+                            out.push((format!("{label}: steady"), steady));
+                            let (blend, zfill) = mats
+                                .steady_twins(sub, None, 1)
+                                .expect("the shared light buffer is resident");
+                            out.push((format!("{label}: steady_twins blend"), blend));
+                            if let Some(z) = zfill {
+                                out.push((format!("{label}: steady_twins zfill"), z));
+                            }
+                            for rig in [false, true] {
+                                let batch =
+                                    mats.off_world_variants(sub, None, 1, &light_for_sys, rig);
+                                out.push((
+                                    format!("{label}: off_world rig={rig} steady"),
+                                    batch.steady,
+                                ));
+                                out.push((
+                                    format!("{label}: off_world rig={rig} blend"),
+                                    batch.blend,
+                                ));
+                                if let Some(z) = batch.zfill {
+                                    out.push((format!("{label}: off_world rig={rig} zfill"), z));
+                                }
+                            }
+                            let v = mats
+                                .entity_variants(sub, None, 1, &mut lane)
+                                .expect("the shared light buffer is resident");
+                            out.push((format!("{label}: entity steady"), v.steady));
+                            out.push((format!("{label}: entity interior"), v.interior));
+                            out.push((format!("{label}: entity interior_bake"), v.interior_bake));
+                            out.push((
+                                format!("{label}: entity interior_bake_blend"),
+                                v.interior_bake_blend,
+                            ));
+                            out.push((format!("{label}: entity fade_blend"), v.fade_blend));
+                            if let Some(z) = v.zfill {
+                                out.push((format!("{label}: entity zfill"), z));
+                            }
+                        }
+                        out
+                    },
+                )
+                .expect("the producer system runs");
+            materials = world
+                .remove_resource::<Assets<WowModelMaterial>>()
+                .expect("the material store returns");
+            handles
+        };
+
+        let mut missing: Vec<String> = Vec::new();
+        for (label, handle) in &requested {
+            let keys = lazy::with_material(&materials, handle.id(), |m| {
+                let mut keys = vec![key_of(m)];
+                // `build_tile` relights its world twins to the rig lane and clips each to its pane
+                // cell (`anim_slots.w`) before the material clones.
+                if label.ends_with(": steady")
+                    || label.ends_with(": steady_twins blend")
+                    || label.ends_with(": steady_twins zfill")
+                {
+                    keys.push(key_variant(m, true, false));
+                    keys.push(key_variant(m, true, true));
+                }
+                keys
+            });
+            let Some(keys) = keys else {
+                missing.push(format!("{label}: material unreadable"));
+                continue;
+            };
+            for key in keys {
+                if !warm.contains(&key) {
+                    missing.push(format!("{label}: not in the warm set"));
+                }
+            }
+        }
+        lazy::realize_all(&mut materials);
+        assert!(
+            missing.is_empty(),
+            "producer keys the warm set does not compile: {missing:?}"
+        );
+    }
+
+    /// The off-world rig lane's cell-scissor clones warm on both UV layouts.
+    #[test]
+    fn rig_cell_layouts_cover_both_uv_sets() {
+        use super::rig_cell_layouts;
+        use bevy::prelude::Handle;
+        let plain = [(Handle::default(), None, false)];
+        let uv2 = [(Handle::default(), None, true)];
+        assert_eq!(
+            rig_cell_layouts(&plain, &uv2).count(),
+            2,
+            "one layout from each set"
         );
     }
 }
