@@ -25,7 +25,6 @@ const ADDON_ONLY_UNBUILT: &[&str] = &[
     "GetRunningMacroButton",
     "GetUnitPitch",
     "GetUnitSpeed",
-    "InteractUnit",
     "MoveAndSteerStart",
     "MoveAndSteerStop",
     "OpenTrainer",
@@ -38,11 +37,6 @@ const ADDON_ONLY_UNBUILT: &[&str] = &[
     "SetChannelWatch",
     "SetMacroItem",
     "SetMacroSpell",
-    "TargetDirectionEnemy",
-    "TargetDirectionFinished",
-    "TargetDirectionFriend",
-    "TargetNearest",
-    "TargetTotem",
     "UploadSettings",
 ];
 
