@@ -690,12 +690,6 @@ impl LiveState for LiveView<'_, '_> {
         self.gm.send(intent, self.net.as_deref()?)
     }
 
-    fn cast_stuck(&mut self) {
-        if let Some(net) = self.net.as_deref() {
-            crate::ui_gm_ticket::cast_stuck(net, self.cast.pending.as_deref_mut());
-        }
-    }
-
     fn ui_time_now(&self) -> Option<i32> {
         self.notices.ui_time_now()
     }
@@ -713,30 +707,6 @@ impl LiveState for LiveView<'_, '_> {
             let _ = net
                 .0
                 .send(crate::net::ClientCommand::GrantLevel { friend: guid });
-        }
-    }
-
-    /// The cast goes out as its packet; the cast entry's own path is #1611.
-    fn summon_friend_send(&mut self, guid: u64, spell: u32, restore: Option<u64>) {
-        use crate::net::ClientCommand as C;
-        let Some(net) = self.net.as_deref() else {
-            return;
-        };
-        if restore.is_some() {
-            let _ = net.0.send(C::SetSelection { guid });
-        }
-        let count = self
-            .cast
-            .pending
-            .as_deref_mut()
-            .map_or(0, |p| p.take_count());
-        let _ = net.0.send(C::CastSpell {
-            count,
-            spell_id: spell,
-            target: Some(guid),
-        });
-        if let Some(guid) = restore {
-            let _ = net.0.send(C::SetSelection { guid });
         }
     }
 
@@ -1200,11 +1170,14 @@ impl LiveState for LiveView<'_, '_> {
         } = self;
         let giver = lent.giver.as_deref_mut()?;
         let held = giver.npc;
-        let npc_flags = held
+        let giver_obj = held
             .and_then(|npc| index.as_ref()?.0.get(&npc).copied())
             .and_then(|e| stores.get(e).ok())
-            .map(|s| s.0.unit_npc_flags());
-        let out = crate::ui_quest::act(giver, action, net.as_deref()?, npc_flags, own_player);
+            .map(|s| crate::ui_quest::GiverObject {
+                type_mask: s.0.type_mask(),
+                npc_flags: s.0.unit_npc_flags(),
+            });
+        let out = crate::ui_quest::act(giver, action, net.as_deref()?, giver_obj, own_player);
         // A finish with no gossip menu held clears the interact target on the old giver (`0x58cb83`-`0x58cb8a`, `0x58cdb7`-`0x58cde4`).
         if let (true, Some(npc), None) = (out.finished, held, self.gossip.npc()) {
             if let Some(t) = self.tabard.target_mut() {

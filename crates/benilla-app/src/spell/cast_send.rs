@@ -259,9 +259,25 @@ impl CastLadder<'_, '_> {
         let (Some(spells), Some(store)) = (self.spells.as_ref(), store) else {
             return;
         };
+        let form_byte = store.0.unit_shapeshift_form();
         let none = benilla_formats::SummonPropertiesCatalog::default();
         let summons = self.summons.as_ref().map_or(&none, |s| &s.0);
-        let sends = crate::ui_companion::dismiss(spell_id, &spells.catalog, summons, store, auras);
+        let sends: Vec<_> =
+            crate::ui_companion::dismiss(spell_id, &spells.catalog, summons, store, auras)
+                .into_iter()
+                .filter(|send| match send {
+                    ClientCommand::CancelAura { spell_id } => {
+                        !spells.catalog.get(*spell_id).is_some_and(|d| {
+                            crate::ui_action::toggle::form_cancel_blocked(
+                                d,
+                                form_byte,
+                                &spells.forms,
+                            )
+                        })
+                    }
+                    _ => true,
+                })
+                .collect();
         for send in sends {
             match send {
                 ClientCommand::CancelAura { spell_id } => self.cancel_aura(spell_id),

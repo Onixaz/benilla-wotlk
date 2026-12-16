@@ -265,9 +265,6 @@ pub trait LiveState {
         None
     }
 
-    /// `Stuck()`'s cast of the stuck spell (`0x510410`).
-    fn cast_stuck(&mut self) {}
-
     /// The UI clock, Unix seconds: `time()` plus the server's offset (`0x548700`); `None` where the
     /// view holds no clock.
     fn ui_time_now(&self) -> Option<i32> {
@@ -286,10 +283,6 @@ pub trait LiveState {
 
     /// `CMSG_GRANT_LEVEL` to `guid` (`0x5231e1`).
     fn grant_level_send(&mut self, _guid: u64) {}
-
-    /// `SummonFriend`'s send: the selection sent as `guid` when it is not (`0x5232cd`), the summon
-    /// spell cast at it (`0x5232e1`), and the selection `restore` sent back (`0x5232fb`).
-    fn summon_friend_send(&mut self, _guid: u64, _spell: u32, _restore: Option<u64>) {}
 
     /// The name a refer-a-friend refusal shows (`0x523341`): cached, or asked with the refusal's
     /// line left on the record's callbacks (`0x523210`), `None` meanwhile.
@@ -1242,12 +1235,15 @@ pub trait LiveState {
     /// A player book spell's texture at the call (`0x53dc20`): the weapon faces for the melee
     /// auto-attack and a ranged shot (`0x5a84d0`, `0x5a85e0`), else the record's icon.
     fn book_spell_texture(&self, spell_id: u32) -> Option<String> {
-        super::spellbook::live_book()
-            .book
-            .named()
-            .find(|s| s.spell_id == spell_id)?
-            .texture
-            .clone()
+        if let Some(book) = self.player_book() {
+            return book
+                .book
+                .named()
+                .find(|s| s.spell_id == spell_id)?
+                .texture
+                .clone();
+        }
+        super::spellbook::stand_in_slot(spell_id)?.texture
     }
 
     /// A book spell's selected test at the call, the pet book's too (`0x53d350`): the open trade-skill line's
@@ -3098,8 +3094,6 @@ pub(crate) struct GmTestView {
     pub sent: Vec<super::GmTicketIntent>,
     /// The refusal key every send answers.
     pub refuse: Option<&'static str>,
-    /// `Stuck()` casts.
-    pub stuck: u32,
 }
 
 /// A current map of `InstanceType` `ty`, for the VM's own tests.
@@ -3160,10 +3154,6 @@ impl LiveState for TestView {
             self.gm.sent.push(intent);
         }
         self.gm.refuse
-    }
-
-    fn cast_stuck(&mut self) {
-        self.gm.stuck += 1;
     }
 
     fn kb_motd(&self) -> Option<String> {

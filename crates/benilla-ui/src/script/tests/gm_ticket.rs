@@ -70,15 +70,17 @@ fn an_absent_catalog_returns_nothing_rather_than_erroring() {
 }
 
 /// Each call is its own send inside the call: `TicketStatus_OnUpdate` re-polls every 10 minutes,
-/// and `Stuck()` is the stuck spell's cast, not a ticket send (`0x510410`).
+/// and `Stuck()` casts through the spell cast entry, not a ticket send (`0x510410`).
 #[test]
 fn the_payload_free_verbs_send_in_their_calls() {
+    let mut s = script();
     let mut view = TestView::default();
+    s.with_live(&mut view, |s| {
+        s.run("GetGMTicket() GetGMTicket() GetGMStatus() DeleteGMTicket() Stuck() Stuck() Stuck()")
+            .unwrap()
+    });
     assert_eq!(
-        sent(
-            &mut view,
-            "GetGMTicket() GetGMTicket() GetGMStatus() DeleteGMTicket() Stuck() Stuck() Stuck()"
-        ),
+        view.gm.sent,
         vec![
             GmTicketIntent::Ask,
             GmTicketIntent::Ask,
@@ -86,7 +88,12 @@ fn the_payload_free_verbs_send_in_their_calls() {
             GmTicketIntent::Delete,
         ]
     );
-    assert_eq!(view.gm.stuck, 3);
+    let stuck = s
+        .take_script_calls()
+        .into_iter()
+        .filter(|c| matches!(c, crate::script::ScriptCall::Stuck))
+        .count();
+    assert_eq!(stuck, 3);
 }
 
 /// Call order is wire order: reversed, the get would answer with the ticket just deleted.

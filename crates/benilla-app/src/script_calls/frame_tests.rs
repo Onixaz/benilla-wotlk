@@ -2819,9 +2819,11 @@ fn in_bear_form(rig: &mut Rig) {
     let mut spells = world.resource_mut::<crate::ui_action::Spells>();
     let bear = SpellDisplay {
         name: "Bear Form".into(),
+        active_icon_id: 7,
         shapeshift_form: Some(FORM),
         effects: [6, 0, 0],
         effect_apply_aura: [36, 0, 0],
+        effect_misc_value: [5, 0, 0],
         ..Default::default()
     };
     spells.catalog = SpellCatalog::from_displays(HashMap::from([(BEAR, bear)]));
@@ -2920,6 +2922,7 @@ fn a_cancelled_form_reads_not_active_before_the_server_answers() {
             shapeshift_form: Some(5),
             effects: [6, 0, 0],
             effect_apply_aura: [36, 0, 0],
+            effect_misc_value: [5, 0, 0],
             ..Default::default()
         };
         spells.catalog = SpellCatalog::from_displays(HashMap::from([(BEAR, bear)]));
@@ -3033,6 +3036,7 @@ fn an_item_uses_form_drop_listener_sends_before_the_cancel_and_the_use() {
         shapeshift_form: Some(5),
         effects: [6, 0, 0],
         effect_apply_aura: [36, 0, 0],
+        effect_misc_value: [5, 0, 0],
         ..Default::default()
     };
     let drink = SpellDisplay {
@@ -4207,4 +4211,176 @@ fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
             false
         )
     );
+}
+
+/// `Stuck()` (`0x510410`) and `SummonFriend(unit)` (`0x523260`) cast through the cast entry
+/// (`0x80da40`) inside their calls with the spell book's stuck (`[0xbe7d8c]`) and summon-friend
+/// (`[0xbe7d88]`) spells: `UNIT_SPELLCAST_SENT` and cast-path refusal lines fire inside the call,
+/// and `SummonFriend` brackets its cast with `CMSG_SET_SELECTION` when the locked target differs.
+#[test]
+fn stuck_and_summon_friend_cast_through_the_cast_entry_inside_their_calls() {
+    const STUCK_SPELL: u32 = 97355;
+    const SUMMON_SPELL: u32 = 45927;
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    {
+        let world = rig.app.world_mut();
+        // Register custom book spells with `SPELL_EFFECT_STUCK` (84) and
+        // `SPELL_EFFECT_SUMMON_RAF_FRIEND` (152) to prove neither verb hardcodes a spell id.
+        let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+        let stuck = SpellDisplay {
+            name: "Auto-Unstuck".into(),
+            effects: [crate::ui_gm_ticket::SPELL_EFFECT_STUCK, 0, 0],
+            ..Default::default()
+        };
+        let summon = SpellDisplay {
+            name: "Summon Friend".into(),
+            effects: [152, 0, 0],
+            implicit_target_a1: 21, // TARGET_UNIT_TARGET_ALLY
+            ..Default::default()
+        };
+        spells.catalog = SpellCatalog::from_displays(HashMap::from([
+            (STUCK_SPELL, stuck),
+            (SUMMON_SPELL, summon),
+        ]));
+        let mut actions = world.resource_mut::<crate::ui_action::PlayerActions>();
+        actions.spells.insert(STUCK_SPELL);
+        actions.spells.insert(SUMMON_SPELL);
+        // Mark `party1` (`NEW`) as a linked Refer-a-Friend player on the same faction, alive.
+        world.insert_resource(crate::target::Factions::from_catalog(
+            benilla_formats::FactionCatalog::from_rows(
+                HashMap::from([(
+                    1,
+                    benilla_formats::FactionTemplate {
+                        faction: 1,
+                        group_mask: 2,
+                        friend_group_mask: 2,
+                        enemy_group_mask: 4,
+                        enemies: [0; 4],
+                        friends: [0; 4],
+                    },
+                )]),
+                HashMap::new(),
+            ),
+        ));
+        let friend = world.resource::<GuidIndex>().0[&NEW];
+        world
+            .entity_mut(friend)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_LEVEL, 30),
+                (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+                (benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS, 0x40),
+            ])));
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_LEVEL, 30),
+                (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+            ])));
+    }
+    rig.lua(TICK_DO);
+    rig.lua(
+        r#"CAST_LOG = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("UNIT_SPELLCAST_SENT")
+        f:RegisterEvent("UI_ERROR_MESSAGE")
+        f:SetScript("OnEvent", function(_, e, a, b)
+            CAST_LOG[#CAST_LOG + 1] = e .. ":" .. tostring(a) .. ":" .. tostring(b)
+        end)
+        TICK_DO = function()
+            Stuck()
+            CAST_LOG[#CAST_LOG + 1] = "after-stuck"
+            SummonFriend("party1")
+            CAST_LOG[#CAST_LOG + 1] = "after-summon"
+            TICK_DO = nil
+        end"#,
+    );
+    rig.frame();
+    let log: Vec<String> = rig.vm().eval("return CAST_LOG").unwrap();
+    assert_eq!(
+        log,
+        [
+            "UNIT_SPELLCAST_SENT:player:Auto-Unstuck",
+            "after-stuck",
+            "UNIT_SPELLCAST_SENT:player:Summon Friend",
+            "after-summon",
+        ],
+        "both verbs raise UNIT_SPELLCAST_SENT inside their calls: {log:?}"
+    );
+    let wire: Vec<String> = rig
+        .sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::CastSpell {
+                spell_id: STUCK_SPELL,
+                target: None,
+                ..
+            } => Some("stuck".into()),
+            ClientCommand::SetSelection { guid: NEW } => Some("sel:friend".into()),
+            ClientCommand::CastSpell {
+                spell_id: SUMMON_SPELL,
+                target: Some(NEW),
+                ..
+            } => Some("summon".into()),
+            ClientCommand::SetSelection { guid: OLD } => Some("sel:restore".into()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wire,
+        ["stuck", "sel:friend", "summon", "sel:restore"],
+        "SummonFriend brackets its cast with selection swap/restore: {wire:?}"
+    );
+
+    // While dead, both verbs refuse through the cast path inside their calls with no cast sent.
+    {
+        let world = rig.app.world_mut();
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_LEVEL, 30),
+                (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+            ])));
+    }
+    rig.lua(
+        r#"SPELL_FAILED_CASTER_DEAD = "You are dead"
+        CAST_LOG = {}
+        TICK_DO = function()
+            Stuck()
+            CAST_LOG[#CAST_LOG + 1] = "after-stuck-dead"
+            SummonFriend("party1")
+            CAST_LOG[#CAST_LOG + 1] = "after-summon-dead"
+            TICK_DO = nil
+        end"#,
+    );
+    rig.frame();
+    let log: Vec<String> = rig.vm().eval("return CAST_LOG").unwrap();
+    assert_eq!(
+        log,
+        [
+            "UI_ERROR_MESSAGE:You are dead:nil",
+            "after-stuck-dead",
+            "UI_ERROR_MESSAGE:You are dead:nil",
+            "after-summon-dead",
+        ],
+        "dead player refuses both through the cast path inside each call: {log:?}"
+    );
+    let casts: Vec<_> = rig
+        .sent()
+        .into_iter()
+        .filter(|c| matches!(c, ClientCommand::CastSpell { .. }))
+        .collect();
+    assert!(casts.is_empty(), "refused casts send nothing: {casts:?}");
 }
