@@ -2109,6 +2109,51 @@ fn the_render_runs_in_its_sub_order() {
     assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
 }
 
+/// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
+/// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
+/// hierarchies', so no frame picks the order.
+#[test]
+fn avians_collider_constructors_run_in_their_tuples_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let (single, hierarchy) = (
+        "::init_collider_constructors",
+        "::init_collider_constructor_hierarchies",
+    );
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    let key = |suffix: &str| {
+        let hits: Vec<SystemKey> = update
+            .systems
+            .iter()
+            .filter(|(_, s)| s.name.ends_with(suffix))
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}` in `Update`");
+        hits[0]
+    };
+    let (a, b) = (key(single), key(hierarchy));
+    let unordered = update
+        .conflicts
+        .iter()
+        .any(|(x, y, _)| (*x, *y) == (a, b) || (*x, *y) == (b, a));
+    assert!(
+        !unordered,
+        "the collider constructors run in no declared order"
+    );
+    let order: Vec<SystemKey> =
+        app.world_mut()
+            .schedule_scope(Update.intern(), |world, schedule| {
+                schedule.initialize(world).expect("the schedule builds");
+                schedule
+                    .systems()
+                    .expect("initialized")
+                    .map(|(k, _)| k)
+                    .collect()
+            });
+    let at = |k: SystemKey| order.iter().position(|&o| o == k).expect("built");
+    assert!(at(a) < at(b), "the hierarchies' constructor runs first");
+}
+
 /// One schedule's systems with their slot and their declared access, read off the graph before it
 /// builds, and whether it is exclusive (`&mut World`, no declared access).
 fn slotted_access(

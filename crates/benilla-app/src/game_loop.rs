@@ -824,14 +824,26 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
                     .any(in_loop)
             });
             if !placed {
-                engine.push(key);
+                engine.push((key, system.name().to_string()));
             }
         }
+        // avian's unordered collider constructors share only the mesh cache: its tuple's order.
+        let named = |suffix: &str| {
+            engine
+                .iter()
+                .find(|(_, name)| name.ends_with(suffix))
+                .map(|(k, _)| *k)
+        };
+        let colliders = named("::init_collider_constructors")
+            .zip(named("::init_collider_constructor_hierarchies"));
         let edges = flat.graph_mut();
-        for &e in &engine {
+        for &(e, _) in &engine {
             for &l in &inside {
                 edges.add_edge(l, e);
             }
+        }
+        if let Some((single, hierarchy)) = colliders {
+            edges.add_edge(single, hierarchy);
         }
         Ok(())
     }
