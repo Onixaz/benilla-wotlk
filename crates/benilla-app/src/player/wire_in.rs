@@ -139,6 +139,8 @@ pub(crate) fn control_update(world: &mut World, guid: u64, allow: bool) {
 }
 
 /// A unit's create replays the update deferred for it and empties the slot (`0x7401e6`).
+/// Deviation: 12340 also replays it at a revived unit's post-re-enable (`0x74039f`), run for each
+/// re-enabled object at the end of the update's second pass (`0x4d7202`); a revive here does not.
 pub(crate) fn replay_deferred_control(world: &mut World, guid: u64) {
     let Some((held, allow)) = world.get_resource::<DeferredControl>().and_then(|d| d.0) else {
         return;
@@ -191,7 +193,9 @@ fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
 
 /// The setter's outgoing half (`0x7290c1`-`0x7290fd`), for a held outgoing mover past its tracking
 /// clear: with no server path on it, its move queue flushed (`0x6ee920`) and, for our player,
-/// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
+/// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`). Deviation until the move queue is built
+/// (#1694): only our own body is parked here; an outgoing vehicle mover's flush (`0x7290dc`, gated
+/// at `0x7290c1`-`0x7290d8`) has no queue to run.
 pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     let self_guid = world
         .get_resource::<crate::net::SelfGuid>()
