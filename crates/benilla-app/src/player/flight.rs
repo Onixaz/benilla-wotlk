@@ -79,7 +79,6 @@ pub(super) fn take_off(player: &mut Player, now: f32) -> bool {
 /// and the body falls from rest wherever no ground holds it.
 pub(super) fn land(player: &mut Player) {
     player.flying = false;
-    player.vertical.end();
     player.mover_pitch = 0.0;
     player.vel_y = 0.0;
 }
@@ -157,19 +156,16 @@ mod tests {
         assert_eq!((p.vel_y, p.flight_since), (0.0, 1.0));
     }
 
-    /// Landing clears flight and the vertical flags and levels the pitch.
+    /// Landing clears flight and levels the pitch.
     #[test]
-    fn landing_levels_the_pitch_and_ends_the_vertical_flags() {
+    fn landing_levels_the_pitch() {
         let mut p = Player {
             flying: true,
             mover_pitch: 0.6,
             ..Default::default()
         };
-        p.vertical.resync(true, false, true, true, false);
-        assert!(!p.vertical.flags().is_empty());
         land(&mut p);
         assert!(!p.flying);
-        assert!(p.vertical.flags().is_empty());
         assert_eq!(p.mover_pitch, 0.0);
     }
 }

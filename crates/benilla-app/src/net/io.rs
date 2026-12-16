@@ -1421,6 +1421,7 @@ pub(super) fn writer_loop(
                         fall_time,
                         jump,
                         transport,
+                        time,
                     } => w.send_movement(
                         kind.opcode(),
                         flags,
@@ -1431,6 +1432,7 @@ pub(super) fn writer_loop(
                         fall_time,
                         jump,
                         transport,
+                        time,
                     ),
                     ClientCommand::MoveSplineDone {
                         flags,

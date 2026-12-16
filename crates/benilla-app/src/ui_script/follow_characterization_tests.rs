@@ -368,7 +368,7 @@ fn a_feign_while_following_with_a_key_held_holds_the_stop() {
         (
             walking,
             pin(&feigned, &["AUTOFOLLOW_END"], &[]).len(),
-            player.synced.halts(),
+            player.synced.started() == [0; 4],
             started(&rig),
             moves(&rx).last().copied(),
         ),
@@ -432,7 +432,8 @@ fn a_follow_after_a_feign_walks_at_once() {
         .world()
         .resource::<crate::player::Player>()
         .synced
-        .halts();
+        .started()
+        == [0; 4];
     rx.try_iter().count();
     assert_eq!(
         call(&mut rig, "FollowUnit('Meran')"),

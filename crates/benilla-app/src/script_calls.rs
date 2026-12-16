@@ -138,10 +138,17 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
-    // A vehicle verb's send, pitch or key inside the call (`0x5fb660`, `0x6139b0`, `0x5fb3a0`).
+    // A vehicle verb's send, pitch or key inside the call (`0x5fb660`, `0x6139b0`, `0x5fb3a0`); a
+    // pitch key's bit change syncs the mover there (`0x5fa170` at `0x5fc904`).
     if let ScriptCall::Vehicle(request) = call {
+        let key = matches!(request, benilla_ui::script::VehicleRequest::PitchKey { .. });
         return with_world(|world| {
-            in_call_step(world, |w| crate::vehicle::run_request(w, request))
+            in_call_step(world, |w| {
+                crate::vehicle::run_request(w, request);
+                if key {
+                    crate::player::mover_sync::resync_mover(w);
+                }
+            })
         })
         .is_some();
     }

@@ -50,6 +50,7 @@ mod input;
 pub(crate) mod land;
 mod move_trace;
 pub(crate) use move_trace::{path_json, status_json, unit_applies_on, unit_apply};
+pub(crate) mod move_queue;
 mod movement_net;
 pub(crate) mod mover_sync;
 mod posture;

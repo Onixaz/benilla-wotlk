@@ -943,8 +943,8 @@ impl GameTime {
 
 // ── Outbound commands + one-shot inbound events ──────────────────────────────────────────────────
 
-/// One self-movement event, each a `MSG_MOVE_*` opcode: the reference sends each axis transition,
-/// a jump, a standing facing change and a heartbeat while moving.
+/// One self-movement message, each a `MSG_MOVE_*` opcode: a move event's (`0x6ef860`), a step's
+/// edge or a heartbeat while moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoveKind {
     StartForward,
@@ -1200,6 +1200,9 @@ pub(crate) enum ClientCommand {
         jump: Option<JumpInfo>,
         /// The rider's pose in the transport's local frame.
         transport: Option<TransportPose>,
+        /// The time the message carries (`0x71f0c0`): its event's, on the packet clock; `None`
+        /// stamps it as it is written.
+        time: Option<u32>,
     },
     /// `CMSG_MOVE_SPLINE_DONE`: a server spline that drove our player ended. The server holds the
     /// mover spline-pending until it arrives.

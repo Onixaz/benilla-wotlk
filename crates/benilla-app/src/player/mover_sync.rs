@@ -1,53 +1,31 @@
 //! A binding verb's engine half inside its call, with the `World` lent: the mover sync
 //! (`0x5fbbc0`) a bit change owes, the same sync at each handler that runs it, and the one-shots.
-//! The jump and the walk toggle are owed to the movement idle's update as 12340 queues them
-//! (`0x6ec090`, sent by `0x6ef860` at `0x6f0b58`). The axis starts and stops are not queued: until
-//! #1694, [`super::controller::control`] diffs the keys held at the idle, where 12340 enqueues each
-//! inside the call (`0x6ecb50` at `0x72e669`, the stop `0x71ae10` at `0x5faed9`).
+//! Each emitter queues its move event on the mover inside the call (`0x6ec090`), stamped with the
+//! call's time, and the movement idle's update runs the queue in call order (`0x6ef860` at
+//! `0x6f0b58`).
 
 use bevy::prelude::*;
 
 use super::follow::FollowState;
+use super::move_queue::{MoveEvent, Queued};
 use super::state::MoverInput;
 use super::{Approach, CameraControl, Player};
 use crate::bindings::{BindingsState, Input};
-use crate::net::{Embodied, ObjectStore, SelfPlayer};
+use crate::net::{Embodied, ObjectStore};
 use crate::ui_script::live::UiEvents;
 
-/// The move events a verb's call queued for the next movement idle's update.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Owed {
-    /// The jump's event (`0x72eb80` -> `0x6ecc20`).
-    pub(crate) jump: bool,
-    /// The walk toggle's event (`0x71ae50` -> `0x6ecf10`).
-    pub(crate) walk_toggle: bool,
-    /// A held bit changed: the vertical and pitch channels resync against the mover.
-    pub(crate) resync: bool,
-}
-
 /// Each channel's started bit as the last sync left it (the input control's word, `0x10000` move,
-/// `0x20000` strafe, `0x40000` turn, `0x100000` vertical), held as the direction it started.
+/// `0x20000` strafe, `0x40000` turn, `0x80000` pitch, `0x100000` vertical), held as the direction
+/// it started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Synced {
     turn: i8,
     forward: i8,
     strafe: i8,
     vertical: i8,
-    /// The last sync past its mover read ran refused (`0x73c611`): its stops hold the mover still,
-    /// keys held or not, until the next sync, since no per-frame step re-reads the word
-    /// (`0x5fab70`).
-    refused: bool,
+    pitch: i8,
     /// The walk's tracking move and turn bits as their last toggle left them.
     track: (bool, bool),
-}
-
-/// What a sync reads besides the bits: whether its mover may move and turn (`0x5fac90` at
-/// `0x5fbc4c`, `0x5fa0d0` at `0x5fbc64`) and swims or flies (`0x5facf3`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Gates {
-    may_move: bool,
-    may_turn: bool,
-    afloat: bool,
 }
 
 /// One of the sync's emitters, by the started bit it owns.
@@ -57,180 +35,117 @@ enum Channel {
     Strafe,
     Vertical,
     Turn,
+    Pitch,
 }
 
-/// What one emitter does past its gates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Leg {
-    /// The emitter stands a seated body (`0x5faf05`, `0x5fb02e`, `0x5fb126`); the vertical one
-    /// does not.
-    stand: bool,
-    /// The emitter clears AFK unforced (`0x5faf49`, `0x5fb056`, `0x5fb14e`, `0x5fae0c`); the
-    /// pitching vertical one returns before it (`0x5fad24`).
-    afk: bool,
-    /// A start: the tracking clear and the loot close.
-    start: bool,
-    /// The move emitter's stand also syncs the free look's facing (`0x5faf21`).
-    free_look: bool,
+/// What a sync reads at its head (`0x5fbbc0`): the mover's gates (`0x5fac90` at `0x5fbc4c`,
+/// `0x5fa0d0` at `0x5fbc64`), the word's directions, and the mover's flags as its block holds
+/// them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Head {
+    may_move: bool,
+    may_turn: bool,
+    /// The move emitter's direction, forward positive (`0x5fae70`).
+    forward: i32,
+    /// The move emitter runs forward reading no key (`0x5fae81`-`0x5fae93`).
+    forced: bool,
+    /// The strafe emitter's direction, left positive (`0x5fafb0`).
+    strafe: i32,
+    /// The turn emitter's direction, left positive (`0x5fb0b0`).
+    turn: i32,
+    /// The vertical emitter's direction, up positive (`0x5face0`).
+    vertical: i32,
+    /// The pitch keys' direction, up positive (`0x5fb1a0`).
+    pitch: i32,
+    /// The word's player look (`0x2000001`), under which the turn keys strafe.
+    look: bool,
+    /// The mover's second word refuses strafes (`0x74b9a0`), so the turn keys turn under the look.
+    no_strafe: bool,
+    /// The block's flags and second word.
+    flags: u32,
+    flags2: u16,
+    /// A path holds the mover: a refused emitter clears its bit with no stop (`0x5fbcb5`).
+    on_spline: bool,
+    /// A vehicle record with `0x40` turns the pitch keys into its own aim (`0x6f1310`).
+    aims: bool,
 }
 
-/// One emitter over its started bit: moving at all stands and clears AFK; a start runs while the
-/// bit is clear, or on the move and vertical channels while the mover's flags still run the other
-/// way (`0x5faf62`, `0x5faf91`, `0x5fae25`, `0x5fae50`).
-fn channel(sent: &mut i8, dir: i32, allowed: bool, leg: Leg, reversed: bool) -> Option<Leg> {
-    let dir = if allowed { dir.signum() as i8 } else { 0 };
-    let was = std::mem::replace(sent, dir);
-    (dir != 0).then_some(Leg {
-        start: was == 0 || reversed,
-        ..leg
-    })
-}
-
-/// One emitter's reads, taken at the sync's head: its direction past its gate, its legs, and
-/// whether the mover still runs the other way.
-#[derive(Clone, Copy, Debug)]
-struct Emit {
-    channel: Channel,
-    dir: i32,
-    leg: Leg,
-    reversed: bool,
-}
-
-/// One sync's work: its emitters in their order, and whether it clears the tracking for a mover
-/// that may neither move nor turn (`0x7272c0` at `0x5fbc88`).
-#[derive(Debug, Default)]
-struct Sync {
-    emits: Vec<Emit>,
-    ends_tracking: bool,
-    /// The sync got past its mover read (`0x5fbbed`) and ran with this `allowed`.
-    ran: Option<bool>,
-}
-
-/// The sync's head (`0x5fbbc0`) over the input word, the mover's gates and its flags; with
-/// `allowed` false (`0x73c611`) the mover may neither move nor turn. A mover that may move runs the
-/// move (`0x5fae70` at `0x5fbd7f`), strafe (`0x5fafb0` at `0x5fbd88`) and vertical (`0x5face0` at
-/// `0x5fbd91`) emitters, else stops them (`0x5fbcba`, `0x5fbcee`, `0x5fbd34`) and drops autorun
-/// (`0x5fbcff`); then the turn emitter (`0x5fb0b0` at `0x5fbd48`), or its stop (`0x5fbdc2`).
-fn plan(
-    In(allowed): In<bool>,
-    binds: Res<BindingsState>,
-    mut player: ResMut<Player>,
-    rig: Option<Res<CameraControl>>,
-    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<SelfPlayer>>,
-    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    global: Option<Res<crate::vehicle::MoverGlobal>>,
-    tables: Option<Res<crate::vehicle::VehicleTables>>,
-) -> Sync {
-    use benilla_movement::flags as mf;
-    if global.is_some_and(|g| g.0 == 0) {
-        return Sync::default();
-    }
-    // The active player's far-sight bit, as the far-sight toggle left it (`0x5fa0ad`).
-    let remote_view = mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0);
-    let unit = mover.single().ok();
-    let Some(mut gates) = gates_of(&player, unit.map(|u| u.0), remote_view) else {
-        return Sync::default();
-    };
-    // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
-    // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
-    let forced = forced_of(&player, unit, tables.as_deref());
-    gates.may_move &= allowed;
-    gates.may_turn &= allowed;
-    let held = |i| i32::from(binds.pressed(i));
-    let both = binds.steering() || rig.as_ref().is_some_and(|r| r.world_mouse.both());
-    let mouselook = both || rig.is_some_and(|r| r.look == Some(super::camera::LookButton::Right));
-    let no_strafe = player.move_flags2() & super::input::NO_STRAFE != 0;
-    let (turn_left, turn_right) = (held(Input::TurnLeft), held(Input::TurnRight));
-    if !gates.may_move {
-        player.autorun = false;
-    }
-    let forward = if forced {
-        1
-    } else {
-        super::state::forward_axis(
-            binds.pressed(Input::MoveForward),
-            binds.pressed(Input::MoveBackward),
-            both,
-            player.autorun,
-        )
-    };
-    // Under the look the turn keys strafe too, `NO_STRAFE` or not (`0x5fafbc`); the mover refuses
-    // that strafe (`0x988b00`).
-    let strafe = held(Input::StrafeRight) - held(Input::StrafeLeft)
-        + if mouselook { turn_right - turn_left } else { 0 };
-    // The turn keys turn unless they strafe under the look (`0x5fb0df`).
-    let turn = if mouselook && !no_strafe {
-        0
-    } else {
-        turn_left - turn_right
-    };
-    // Only a swimming or flying mover reads the vertical channel (`0x5facf3`); under
-    // `FULL_SPEED_PITCHING` it pitches (`0x5fad24`), with no AFK clear.
-    let vertical = if gates.afloat {
-        held(Input::Ascend) - held(Input::Descend)
-    } else {
-        0
-    };
-    let pitching = player.move_flags2() & FULL_SPEED_PITCHING != 0;
-    let flags = player.driven.block.flags;
-    let runs = |f: u32| flags & f != 0;
-    let (up, down) = if pitching {
-        (mf::PITCH_UP, mf::PITCH_DOWN)
-    } else {
-        (mf::ASCENDING, mf::DESCENDING)
-    };
-    let walks = Leg {
-        stand: true,
-        afk: true,
-        ..Leg::default()
-    };
-    let floats = Leg {
-        afk: !pitching,
-        ..Leg::default()
-    };
-    let gate = |dir: i32, allowed: bool| if allowed { dir } else { 0 };
-    let emits = vec![
-        Emit {
-            channel: Channel::Move,
-            dir: gate(forward, gates.may_move),
-            leg: Leg {
-                free_look: true,
-                ..walks
-            },
-            reversed: if forward > 0 {
-                runs(mf::BACKWARD)
-            } else {
-                runs(mf::FORWARD)
-            },
-        },
-        Emit {
-            channel: Channel::Strafe,
-            dir: gate(strafe, gates.may_move),
-            leg: walks,
-            reversed: false,
-        },
-        Emit {
-            channel: Channel::Vertical,
-            dir: gate(vertical, gates.may_move),
-            leg: floats,
-            reversed: if vertical > 0 { runs(down) } else { runs(up) },
-        },
-        Emit {
-            channel: Channel::Turn,
-            dir: gate(turn, gates.may_turn),
-            leg: walks,
-            reversed: false,
-        },
-    ];
-    Sync {
-        emits,
-        ends_tracking: !gates.may_move && !gates.may_turn,
-        ran: Some(allowed),
+impl Head {
+    /// Swimming or flying (`0x5facf3`).
+    fn afloat(&self) -> bool {
+        self.flags & (benilla_movement::flags::SWIMMING | benilla_movement::flags::FLYING) != 0
     }
 }
 
 /// The second word's `FULL_SPEED_PITCHING`, under which the vertical keys pitch (`0x5fad24`).
 const FULL_SPEED_PITCHING: u16 = 0x10;
+/// The second word's `ALWAYS_ALLOW_PITCHING`, under which the pitch keys pitch on land
+/// (`0x5fbd53`).
+const ALWAYS_PITCHES: u16 = 0x20;
+
+/// The sync's head (`0x5fbbc0`) over the input word, the mover's gates and its flags; with
+/// `allowed` false (`0x73c611`) the mover may neither move nor turn. `None` with no mover to
+/// steer, where the sync returns at once (`0x5fbbed`).
+fn plan(
+    In(allowed): In<bool>,
+    binds: Res<BindingsState>,
+    mut player: ResMut<Player>,
+    rig: Option<Res<CameraControl>>,
+    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<Embodied>>,
+    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
+    global: Option<Res<crate::vehicle::MoverGlobal>>,
+    tables: Option<Res<crate::vehicle::VehicleTables>>,
+    aim: Option<Res<crate::vehicle::VehicleAim>>,
+) -> Option<Head> {
+    if global.is_some_and(|g| g.0 == 0) {
+        return None;
+    }
+    // The active player's far-sight bit, as the far-sight toggle left it (`0x5fa0ad`).
+    let remote_view = mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0);
+    let unit = mover.single().ok();
+    let (may_move, may_turn) = gates_of(&player, unit.map(|u| u.0), remote_view)?;
+    // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
+    // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
+    let forced = forced_of(&player, unit, tables.as_deref());
+    let vehicle_flags = unit.and_then(|(_, v)| Some(tables.as_deref()?.vehicle(v?.id)?.flags));
+    let held = |i| i32::from(binds.pressed(i));
+    let both = binds.steering() || rig.as_ref().is_some_and(|r| r.world_mouse.both());
+    let look = both || rig.is_some_and(|r| r.look == Some(super::camera::LookButton::Right));
+    let (turn_left, turn_right) = (held(Input::TurnLeft), held(Input::TurnRight));
+    let forward = super::state::forward_axis(
+        binds.pressed(Input::MoveForward),
+        binds.pressed(Input::MoveBackward),
+        both,
+        player.autorun,
+    );
+    // Under the look the turn keys strafe too (`0x5fafbc`); the mover refuses that strafe under
+    // `NO_STRAFE` (`0x988b00`).
+    let strafe = held(Input::StrafeLeft) - held(Input::StrafeRight)
+        + if look { turn_left - turn_right } else { 0 };
+    let keys = aim.as_deref().map_or([false; 2], |a| a.keys);
+    let b = &player.driven.block;
+    let head = Head {
+        may_move: may_move && allowed,
+        may_turn: may_turn && allowed,
+        forward,
+        forced,
+        strafe,
+        turn: turn_left - turn_right,
+        vertical: held(Input::Ascend) - held(Input::Descend),
+        pitch: i32::from(keys[0]) - i32::from(keys[1]),
+        look,
+        no_strafe: player.move_flags2() & super::input::NO_STRAFE != 0,
+        flags: b.flags,
+        flags2: player.move_flags2(),
+        on_spline: player.server_riding,
+        aims: vehicle_flags.is_some_and(|f| f & 0x40 != 0),
+    };
+    // A refused move drops autorun (`0x5fbcff`).
+    if !head.may_move {
+        player.autorun = false;
+    }
+    Some(head)
+}
 
 /// Our mover runs forward whatever the input: its `UNIT_FIELD_FLAGS_2` `0x40` or its vehicle that
 /// cannot stop (`0x74bb90`).
@@ -252,60 +167,283 @@ fn forced_of(
 /// [`forced_of`] on the world as it stands.
 fn forced_now(
     player: Res<Player>,
-    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<SelfPlayer>>,
+    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<Embodied>>,
     tables: Option<Res<crate::vehicle::VehicleTables>>,
 ) -> bool {
     forced_of(&player, mover.single().ok(), tables.as_deref())
 }
 
-/// The sync with the `World` lent, each emitter in its turn: a moving channel stands a seated body,
-/// whose stand syncs again (`0x6e2b71`), clears AFK unforced, then tests its started bit as it
-/// stands now and on a start ends the tracking (`0x7272c0` at `0x72e606`) and closes the loot
-/// (`0x523640` at `0x72e653`); its move event waits on the mover's queue for the movement idle.
-fn run_sync(world: &mut World, allowed: bool) {
-    let Ok(sync) = world.run_system_cached_with(plan, allowed) else {
-        return;
-    };
-    if sync.ends_tracking {
-        end_auto_move(world);
-    }
-    // Past the clear, whose bits' syncs run inside this one: this sync's stops are the last.
-    if let (Some(allowed), Some(mut player)) = (sync.ran, world.get_resource_mut::<Player>()) {
-        player.synced.refused = !allowed;
-    }
-    for e in sync.emits {
-        if e.dir != 0 {
-            if e.leg.stand && seated(world) {
-                super::posture::change_stand_state(world, 0);
-                if e.leg.free_look {
-                    let _ = world.run_system_cached(face_camera_on_stand);
-                }
-            }
-            if e.leg.afk {
-                crate::ui_chat::input::clear_afk(world, false);
-            }
+/// What one emitter does with its direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// Nothing.
+    Hold,
+    /// Its start, through the unit's start (`0x72e5d0` and its siblings), which clears the
+    /// tracking and closes the loot first; the bit takes the direction.
+    Start(MoveEvent, i8),
+    /// Its stop, the bit cleared.
+    Stop(MoveEvent),
+    /// The bit cleared with nothing queued.
+    Clear,
+    /// A start or stop the vehicle's aim turns, the bit taking the direction.
+    Aim(i8),
+}
+
+/// The move emitter (`0x5fae70`): a start while its bit is clear or while the mover's flags still
+/// run the other way (`0x5faf62`, `0x5faf91`); with no direction, the stop (`0x5faed9`).
+fn move_step(bit: i8, h: &Head) -> Step {
+    use benilla_movement::flags as mf;
+    let dir = if h.forced { 1 } else { h.forward.signum() };
+    match dir {
+        0 if bit != 0 => Step::Stop(MoveEvent::Stop),
+        0 => Step::Hold,
+        1 if bit == 0 || h.flags & mf::BACKWARD != 0 => {
+            Step::Start(MoveEvent::Start { forward: true }, 1)
         }
-        let starts = {
-            let Some(mut player) = world.get_resource_mut::<Player>() else {
-                return;
-            };
-            let bit = player.synced.bit(e.channel);
-            channel(bit, e.dir, true, e.leg, e.reversed).is_some_and(|l| l.start)
-        };
-        if starts {
-            end_auto_move(world);
-            crate::ui_loot::close_on_move_start_now(world);
+        -1 if bit == 0 || h.flags & mf::FORWARD != 0 => {
+            Step::Start(MoveEvent::Start { forward: false }, -1)
         }
+        _ => Step::Hold,
     }
 }
 
-/// The mover sync inside the verb's call (`0x5fbbc0`), after its bit change and cast abort; the
-/// vertical and pitch keys' events resync in the next movement idle.
+/// The strafe emitter (`0x5fafb0`): a start only while its bit is clear (`0x5fb071`).
+fn strafe_step(bit: i8, h: &Head) -> Step {
+    let dir = h.strafe.signum() as i8;
+    match dir {
+        0 if bit != 0 => Step::Stop(MoveEvent::StopStrafe),
+        0 => Step::Hold,
+        _ if bit == 0 => Step::Start(MoveEvent::StartStrafe { left: dir > 0 }, dir),
+        _ => Step::Hold,
+    }
+}
+
+/// The vertical emitter (`0x5face0`): off a mover neither swimming nor flying its bit clears
+/// unsent (`0x5facf3`); under `FULL_SPEED_PITCHING` it pitches, restarting over the opposite pitch
+/// (`0x5fad3b`, `0x5fad65`); else it ascends or descends, restarting over the opposite flag
+/// (`0x5fae25`, `0x5fae50`).
+fn vertical_step(bit: i8, h: &Head) -> Step {
+    use benilla_movement::flags as mf;
+    if !h.afloat() {
+        return if bit != 0 { Step::Clear } else { Step::Hold };
+    }
+    let dir = h.vertical.signum() as i8;
+    let pitching = h.flags2 & FULL_SPEED_PITCHING != 0;
+    let (up_again, down_again) = if pitching {
+        (h.flags & mf::PITCH_DOWN != 0, h.flags & mf::PITCH_UP != 0)
+    } else {
+        (h.flags & mf::DESCENDING != 0, h.flags & mf::ASCENDING != 0)
+    };
+    let (start, stop) = if pitching {
+        (MoveEvent::StartPitch { up: dir > 0 }, MoveEvent::StopPitch)
+    } else {
+        (
+            MoveEvent::StartAscend { up: dir > 0 },
+            MoveEvent::StopAscend,
+        )
+    };
+    match dir {
+        0 if bit != 0 => Step::Stop(stop),
+        0 => Step::Hold,
+        1 if bit == 0 || up_again => Step::Start(start, 1),
+        -1 if bit == 0 || down_again => Step::Start(start, -1),
+        _ => Step::Hold,
+    }
+}
+
+/// The turn emitter (`0x5fb0b0`): the turn keys turn unless they strafe under the look
+/// (`0x5fb0df`), a start only while its bit is clear (`0x5fb169`).
+fn turn_step(bit: i8, h: &Head) -> Step {
+    let dir = h.turn.signum() as i8;
+    if (!h.look || h.no_strafe) && dir != 0 {
+        if bit == 0 {
+            return Step::Start(MoveEvent::StartTurn { left: dir > 0 }, dir);
+        }
+        return Step::Hold;
+    }
+    if bit != 0 {
+        Step::Stop(MoveEvent::StopTurn)
+    } else {
+        Step::Hold
+    }
+}
+
+/// The pitch keys' emitter (`0x5fb1a0`): nothing under the look (`0x5fb1a9`); a start only while
+/// its bit is clear, the stop with no direction.
+fn pitch_step(bit: i8, h: &Head) -> Step {
+    if h.look {
+        return Step::Hold;
+    }
+    let dir = h.pitch.signum() as i8;
+    match dir {
+        0 if bit != 0 => Step::Stop(MoveEvent::StopPitch),
+        0 => Step::Hold,
+        _ if bit == 0 => Step::Start(MoveEvent::StartPitch { up: dir > 0 }, dir),
+        _ => Step::Hold,
+    }
+}
+
+/// A refused emitter (`0x5fbcb5`-`0x5fbdfc`): a standing bit clears, its stop queued unless a path
+/// holds the mover; the pitch's stop only while swimming or flying (`0x5fbdeb`).
+fn refused_step(bit: i8, stop: MoveEvent, sends: bool) -> Step {
+    match bit {
+        0 => Step::Hold,
+        _ if sends => Step::Stop(stop),
+        _ => Step::Clear,
+    }
+}
+
+/// The sync's time: the movement clock at the call, raised to its last update's (`0x5fbc29`), and
+/// the packet clock its event's message carries.
+fn call_time(world: &World) -> (u32, u32) {
+    let now = world
+        .get_resource::<Time>()
+        .map_or(0, |t| t.elapsed().as_millis() as u32);
+    let last = world
+        .get_resource::<Player>()
+        .and_then(|p| p.driven.last_ms);
+    let time = match last {
+        Some(l) if (now.wrapping_sub(l) as i32) < 0 => l,
+        _ => now,
+    };
+    (time, benilla_protocol::client_uptime_ms())
+}
+
+/// Queues `event` on the mover we drive (`0x6ebc70`, `0x6ec090`), stamped now.
+pub(super) fn queue(world: &mut World, event: MoveEvent) {
+    let (time, sent_at) = call_time(world);
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.driven.queue.enqueue(Queued {
+            time,
+            sent_at,
+            event,
+        });
+    }
+}
+
+/// One emitter in its turn, its bit read live: moving, it stands a seated body, whose stand syncs
+/// again (`0x6e2b71`), with the move emitter's free-look sync (`0x5faf21`), then clears AFK
+/// unforced (`0x5faf49`, `0x5fb056`, `0x5fb14e`, `0x5fae0c`); then its step. A start ends the
+/// tracking and closes the loot (`0x7272c0` at `0x72e606`, `0x523640` at `0x72e653`) before it
+/// queues its event, as the pitch's stop does (`0x72e9b0`).
+fn emit(world: &mut World, ch: Channel, h: &Head, legs: (bool, bool), step: fn(i8, &Head) -> Step) {
+    let (stand, afk) = legs;
+    if stand && seated(world) {
+        super::posture::change_stand_state(world, 0);
+        if ch == Channel::Move {
+            let _ = world.run_system_cached(face_camera_on_stand);
+        }
+    }
+    if afk {
+        crate::ui_chat::input::clear_afk(world, false);
+    }
+    let Some(bit) = world
+        .get_resource_mut::<Player>()
+        .map(|mut p| *p.synced.bit(ch))
+    else {
+        return;
+    };
+    apply(world, ch, step(bit, h));
+}
+
+/// A step's queueing and its bit.
+fn apply(world: &mut World, ch: Channel, step: Step) {
+    let (event, bit, clears) = match step {
+        Step::Hold => return,
+        Step::Start(e, dir) => (Some(e), dir, true),
+        Step::Stop(e) => (Some(e), 0, e == MoveEvent::StopPitch),
+        Step::Clear => (None, 0, false),
+        Step::Aim(dir) => (None, dir, true),
+    };
+    if clears {
+        end_auto_move(world);
+        crate::ui_loot::close_on_move_start_now(world);
+    }
+    if let Some(e) = event {
+        queue(world, e);
+    }
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        *player.synced.bit(ch) = bit;
+    }
+}
+
+/// The sync with the `World` lent (`0x5fbbc0`), each emitter in its turn: a mover that may move
+/// runs the move (`0x5fae70` at `0x5fbd7f`), strafe (`0x5fafb0` at `0x5fbd88`) and vertical
+/// (`0x5face0` at `0x5fbd91`) emitters, else, after the tracking clear for a mover that may not
+/// turn either (`0x7272c0` at `0x5fbc88`), stops them (`0x5fbcba`, `0x5fbcee`, `0x5fbd34`) and
+/// drops autorun (`0x5fbcff`); then the turn emitter (`0x5fb0b0` at `0x5fbd48`) and, for a mover
+/// swimming, flying or always pitching, the pitch keys' (`0x5fb1a0` at `0x5fbd6a`), or their
+/// stops (`0x71ae40` at `0x5fbdbd`, `0x72e9b0` at `0x5fbdf7`).
+fn run_sync(world: &mut World, allowed: bool) {
+    let Ok(Some(h)) = world.run_system_cached_with(plan, allowed) else {
+        return;
+    };
+    if h.may_move {
+        let moving = h.forced || h.forward != 0;
+        emit(world, Channel::Move, &h, (moving, moving), move_step);
+        let strafing = h.strafe != 0;
+        emit(
+            world,
+            Channel::Strafe,
+            &h,
+            (strafing, strafing),
+            strafe_step,
+        );
+        // The pitching vertical emitter returns before the AFK clear (`0x5fad24`).
+        let floats = h.afloat() && h.vertical != 0 && h.flags2 & FULL_SPEED_PITCHING == 0;
+        emit(world, Channel::Vertical, &h, (false, floats), vertical_step);
+    } else {
+        if !h.may_turn {
+            end_auto_move(world);
+        }
+        let sends = !h.on_spline;
+        for (ch, stop) in [
+            (Channel::Move, MoveEvent::Stop),
+            (Channel::Strafe, MoveEvent::StopStrafe),
+            (Channel::Vertical, MoveEvent::StopAscend),
+        ] {
+            let bit = world.resource_mut::<Player>().synced.bit(ch).to_owned();
+            apply(world, ch, refused_step(bit, stop, sends));
+        }
+    }
+    if h.may_turn {
+        let turning = (!h.look || h.no_strafe) && h.turn != 0;
+        emit(world, Channel::Turn, &h, (turning, turning), turn_step);
+        if h.afloat() || h.flags2 & ALWAYS_PITCHES != 0 {
+            let step = if h.aims { aim_step } else { pitch_step };
+            emit(world, Channel::Pitch, &h, (false, false), step);
+        }
+    } else {
+        let sends = !h.on_spline;
+        let turn = world.resource_mut::<Player>().synced.turn;
+        apply(
+            world,
+            Channel::Turn,
+            refused_step(turn, MoveEvent::StopTurn, sends),
+        );
+        let pitch = world.resource_mut::<Player>().synced.pitch;
+        apply(
+            world,
+            Channel::Pitch,
+            refused_step(pitch, MoveEvent::StopPitch, sends && h.afloat()),
+        );
+    }
+}
+
+/// The pitch keys' emitter on a vehicle whose record aims: its start and stop move the bit as
+/// [`pitch_step`] does, and the pitch turns to the record's limit (`0x6f1310`), which the aim runs
+/// ([`crate::vehicle::VehicleAim`]).
+fn aim_step(bit: i8, h: &Head) -> Step {
+    match pitch_step(bit, h) {
+        Step::Start(_, dir) => Step::Aim(dir),
+        Step::Stop(_) => Step::Aim(0),
+        other => other,
+    }
+}
+
+/// The mover sync inside the verb's call (`0x5fbbc0`), after its bit change and cast abort.
 pub(crate) fn resync_mover(world: &mut World) {
     run_sync(world, true);
-    if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.owed.resync = true;
-    }
 }
 
 /// The sync a handler runs at its own step, its raises fired before the handler goes on: the
@@ -318,6 +456,14 @@ pub(crate) fn sync_at_site(world: &mut World, allowed: bool) {
     crate::script_calls::in_call_step(world, |world| run_sync(world, allowed));
 }
 
+/// The input's halted bits clear (`0x5f95e0`), the move, strafe, turn and pitch, so the next sync
+/// takes up the keys still held: a spline's done (`0x71f280`) and a teleport's ack (`0x7415bf`).
+pub(crate) fn halted(world: &mut World) {
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.synced.halt();
+    }
+}
+
 /// The `World` lent to the movement idle's sends: the sync a send runs (`0x74167a`, `0x741659`,
 /// `0x7415ce`) runs there with it, its raises fired before the next send.
 impl super::movement_net::StreamHost for World {
@@ -325,11 +471,13 @@ impl super::movement_net::StreamHost for World {
         self.resource_mut::<Player>().into_inner()
     }
 
-    fn sync(&mut self) {
+    fn sync(&mut self, halt: bool) {
+        if halt {
+            halted(self);
+        }
         sync_at_site(self, true);
     }
 }
-
 /// A movement the server starts on `guid`, at its receipt (`0x72aec0(1, 0)`: a teleport's at
 /// `0x72d33b`, a knockback's inlined at `0x72d1be`-`0x72d236`): on our active mover, the tracking
 /// clear with its stop leg (`0x72aefc`, `0x72d1e9`), then an open loot's close (`0x523640`).
@@ -395,41 +543,62 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
 }
 
 /// A tracking walk's start (`0x72ecf0`): its input bit's change syncs the mover (`0x5fbe10` at
-/// `0x72ed0b`, the sync at `0x5fbe64`), which lifts a refused sync's hold, then its own move start
-/// closes the loot (`0x72e5d0` at `0x72ed2d`, `0x523640` at `0x72e653`).
+/// `0x72ed0b`, the sync at `0x5fbe64`), then its own move start (`0x72e5d0` at `0x72ed2d`), the
+/// tracking's own flag keeping the clear off, closes the loot (`0x523640` at `0x72e653`) and
+/// queues the start (`0x6ecb50` at `0x72e669`).
 fn auto_move_walk_start(world: &mut World) {
     sync_at_site(world, true);
-    crate::ui_loot::close_on_move_start_now(world);
+    crate::script_calls::in_call_step(world, |world| {
+        crate::ui_loot::close_on_move_start_now(world);
+        queue(world, MoveEvent::Start { forward: true });
+    });
 }
 
-/// The sync's gates on our own mover; `None` with no active mover of ours to steer, where the
-/// sync returns at once (`0x5fbbed`).
-fn gates_of(player: &Player, store: Option<&ObjectStore>, remote_view: bool) -> Option<Gates> {
-    if !player.active || player.foreign_mover.is_some() || player.detached {
+/// The sync's gates on the mover we drive, ours or a unit we control: whether it may move and
+/// turn; `None` with no active mover to steer, where the sync returns at once (`0x5fbbed`).
+fn gates_of(
+    player: &Player,
+    store: Option<&ObjectStore>,
+    remote_view: bool,
+) -> Option<(bool, bool)> {
+    if !player.active || player.detached {
         return None;
     }
     let store = store?;
     let gate = MoverInput {
         dead: store.0.unit_is_dead(),
-        view_is_out: super::state::view_is_out(true, remote_view),
+        view_is_out: super::state::view_is_out(player.foreign_mover.is_none(), remote_view),
     };
-    Some(Gates {
-        may_move: gate.may_translate(player.modes.rooted) && !player.server_riding,
-        may_turn: gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0),
-        afloat: player.swimming || player.flying,
-    })
+    Some((
+        gate.may_translate(player.modes.rooted) && !player.server_riding,
+        gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0),
+    ))
 }
 
 impl Synced {
-    /// The started directions: move, strafe, vertical, turn.
+    /// The started directions: move (forward positive), strafe and turn (left positive),
+    /// vertical (up positive).
     #[cfg(test)]
     pub(crate) fn started(&self) -> [i8; 4] {
         [self.forward, self.strafe, self.vertical, self.turn]
     }
 
-    /// A refused sync's stops still hold: the keys neither move nor turn the mover.
-    pub(crate) fn halts(&self) -> bool {
-        self.refused
+    /// A move or strafe the input started stands (`0x10000`, `0x20000`).
+    pub(crate) fn moving(&self) -> bool {
+        self.forward != 0 || self.strafe != 0
+    }
+
+    /// A turn the input started stands (`0x40000`).
+    pub(crate) fn turning(&self) -> bool {
+        self.turn != 0
+    }
+
+    /// The halted bits clear (`0x5f95e0`): the move, strafe, turn and pitch.
+    pub(crate) fn halt(&mut self) {
+        self.forward = 0;
+        self.strafe = 0;
+        self.turn = 0;
+        self.pitch = 0;
     }
 
     /// The world entry's reset clears every bit of the word, the started ones with it, and sends
@@ -445,6 +614,7 @@ impl Synced {
             Channel::Strafe => &mut self.strafe,
             Channel::Vertical => &mut self.vertical,
             Channel::Turn => &mut self.turn,
+            Channel::Pitch => &mut self.pitch,
         }
     }
 }
@@ -545,13 +715,29 @@ fn tracked_in_view(world: &World) -> bool {
 }
 
 /// The tracking clear's stop leg once its bits are taken (`0x7272c0` with its second flag): the
-/// walk's stop clears a set walk bit past the forced run's gate (`0x71aee0` at `0x727397`, gated at
-/// `0x71aef2`-`0x71af03`; `0x5fbe10` at `0x71af18`), then the turn bit's clear (`0x5fbe10` at
-/// `0x7273ab`), each change syncing the mover (`0x5fbe64`).
+/// walk's stop past the forced run's gate (`0x71aee0` at `0x727397`, gated at `0x71aef2`-`0x71af03`)
+/// clears its bit, which syncs the mover (`0x5fbe10` at `0x71af18`, the sync at `0x5fbe64`), then a
+/// mover we control still moving forward or back (`0x71af25`-`0x71af38`) queues its stop
+/// (`0x6ecde0` at `0x71af48`) and drops the move bit and autorun (`0x5f95f0` at `0x71af54`); then
+/// the turn bit's clear (`0x5fbe10` at `0x7273ab`) syncs again.
 pub(super) fn stop_leg(world: &mut World, walked: bool, turned: bool) {
     let forced = world.run_system_cached(forced_now).unwrap_or(false);
     if walked && !forced {
         sync_at_site(world, true);
+        let stops = world.get_resource::<Player>().is_some_and(|p| {
+            p.active
+                && !p.detached
+                && p.driven.block.flags
+                    & (benilla_movement::flags::FORWARD | benilla_movement::flags::BACKWARD)
+                    != 0
+        });
+        if stops {
+            crate::script_calls::in_call_step(world, |world| queue(world, MoveEvent::Stop));
+            if let Some(mut player) = world.get_resource_mut::<Player>() {
+                player.synced.forward = 0;
+                player.autorun = false;
+            }
+        }
     }
     if turned {
         sync_at_site(world, true);
@@ -617,8 +803,9 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
 /// `JumpOrAscendStart`'s jump half (`0x5fbf80`), after its abort: off a mover neither swimming
 /// nor flying (`0x5fbfed`), alive, off a spline and free to move (`0x5fc005`-`0x5fc030`), it
 /// stands (`0x71a360` at `0x5fc057`), clears AFK (`0x5fc069`), then takes flight under `CAN_FLY`
-/// (`0x718860` at `0x5fc08a`) or jumps (`0x72eb80` at `0x5fc07c`), whose start closes the loot
-/// (`0x523640` at `0x72ebd2`) and queues the jump's event (`0x6ecc20`).
+/// (`0x718860` at `0x5fc08a`) or runs the jump core (`0x72eb80` at `0x5fc07c`), which closes the
+/// loot (`0x523640` at `0x72ebd2`) and then queues the jump (`0x6ecc20`), eats the press, or plays
+/// the mounted flourish and sends `CMSG_MOUNTSPECIAL_ANIM`.
 pub(crate) fn jump(world: &mut World) {
     let can = world
         .run_system_cached(
@@ -647,12 +834,49 @@ pub(crate) fn jump(world: &mut World) {
         super::posture::change_stand_state(world, 0);
     }
     crate::ui_chat::input::clear_afk(world, false);
-    if !can_fly {
-        crate::ui_loot::close_on_move_start_now(world);
+    if can_fly {
+        if let Some(mut player) = world.get_resource_mut::<Player>() {
+            player.fly_press = true;
+        }
+        return;
     }
-    if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.owed.jump = true;
+    crate::ui_loot::close_on_move_start_now(world);
+    let Ok((press, unit)) = world.run_system_cached(jump_core) else {
+        return;
+    };
+    match press {
+        super::vertical::JumpPress::Jump => queue(world, MoveEvent::Jump),
+        super::vertical::JumpPress::Eaten => {}
+        super::vertical::JumpPress::Flourish => {
+            if let Some(unit) = unit {
+                world.write_message(crate::creature_anim::MountFlourish { unit });
+            }
+            crate::ui_items::watch::send_now(world, crate::net::ClientCommand::MountSpecial);
+        }
     }
+}
+
+/// The jump core's arm for the mover as it stands (`0x72eb80`): its mount, the mount model's
+/// still-jump flag (`0x72ec25`), `CAN_FLY` (`0x72ec4a`), a translate or turn bit (`0x72ec5c`,
+/// `0x72ec71`), and the liquid over half its height (`0x718a20`), with the mover's entity.
+fn jump_core(
+    player: Res<Player>,
+    mover: Query<(Entity, &ObjectStore), With<Embodied>>,
+    creatures: Option<Res<crate::entities::Creatures>>,
+) -> (super::vertical::JumpPress, Option<Entity>) {
+    let unit = mover.single().ok();
+    let mount_display = unit.map_or(0, |(_, s)| s.0.unit_mount_display_id());
+    let press = super::vertical::jump_press(super::vertical::JumpInputs {
+        mount_display,
+        mount_jumps_when_still: creatures.is_some_and(|c| c.mount_jumps_when_still(mount_display)),
+        can_fly: player.modes.can_fly,
+        moving: player.synced.moving() || player.auto_forward,
+        turning: player.synced.turning() || player.auto_turning,
+        deep: player
+            .liquid_surface
+            .is_some_and(|s| s - player.pos.y > player.collision_height.0 * 0.5),
+    });
+    (press, unit.map(|(e, _)| e))
 }
 
 /// `ToggleAutoRun` (`0x5fc190`): the autorun bit flipped in the call; its sync follows.
@@ -662,47 +886,290 @@ pub(crate) fn toggle_autorun(world: &mut World) {
     }
 }
 
-/// `ToggleRun` (`0x71ae50`): its move event queued (`0x6ecf10`) for the movement idle.
+/// `ToggleRun`: past its guard ([`super::walk::toggle_refused`]) the run toggle (`0x71ae50`) queues
+/// the run-mode event (`0x6ecf10` at `0x71ae69`), asking to run while the mover walks.
 pub(crate) fn toggle_run(world: &mut World) {
-    if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.owed.walk_toggle = true;
-    }
+    let Ok(Some(walking)) = world.run_system_cached(
+        |player: Res<Player>, mover: Query<&ObjectStore, With<Embodied>>| {
+            let dead = mover.single().is_ok_and(|s| s.0.unit_is_dead());
+            let (rooted, on_spline) = (player.modes.rooted, player.server_riding);
+            let walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
+            if super::walk::toggle_refused(dead, rooted, on_spline) {
+                super::move_trace::gait("REFUSED", !walking, dead, rooted, on_spline);
+                return None;
+            }
+            super::move_trace::gait("commit", !walking, dead, rooted, on_spline);
+            Some(walking)
+        },
+    ) else {
+        return;
+    };
+    queue(world, MoveEvent::RunMode { run: walking });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_movement::flags as mf;
 
-    const WALKS: Leg = Leg {
-        stand: true,
-        afk: true,
-        start: false,
-        free_look: false,
-    };
+    const FWD: MoveEvent = MoveEvent::Start { forward: true };
+    const BACK: MoveEvent = MoveEvent::Start { forward: false };
 
-    fn moving(start: bool) -> Option<Leg> {
-        Some(Leg { start, ..WALKS })
+    fn head(forward: i32) -> Head {
+        Head {
+            may_move: true,
+            may_turn: true,
+            forward,
+            ..Head::default()
+        }
     }
 
-    /// A channel starts while its bit is clear: held again it only moves, let go it stops and
-    /// clears the bit, and refused it neither moves nor starts (`0x5fb071`, `0x5fb169`).
+    /// The move emitter starts while its bit is clear, holds while it stands, stops with no
+    /// direction and starts again while the flags still run the other way (`0x5faf62`,
+    /// `0x5faf91`, `0x5faed9`).
     #[test]
-    fn a_channel_starts_while_its_bit_is_clear() {
-        let mut s = 0;
-        assert_eq!(channel(&mut s, 1, true, WALKS, false), moving(true));
-        assert_eq!(channel(&mut s, 1, true, WALKS, false), moving(false));
-        assert_eq!(channel(&mut s, -1, true, WALKS, false), moving(false));
-        assert_eq!(channel(&mut s, 0, true, WALKS, false), None);
-        assert_eq!(channel(&mut s, 1, false, WALKS, false), None);
-        assert_eq!(s, 0);
+    fn the_move_emitter_starts_on_a_clear_bit_or_a_reversal() {
+        assert_eq!(move_step(0, &head(1)), Step::Start(FWD, 1));
+        assert_eq!(move_step(1, &head(1)), Step::Hold);
+        assert_eq!(move_step(1, &head(0)), Step::Stop(MoveEvent::Stop));
+        assert_eq!(move_step(0, &head(0)), Step::Hold);
+        let reversed = Head {
+            flags: mf::FORWARD,
+            ..head(-1)
+        };
+        assert_eq!(move_step(1, &reversed), Step::Start(BACK, -1));
+        let forced = Head {
+            forced: true,
+            ..head(0)
+        };
+        assert_eq!(move_step(0, &forced), Step::Start(FWD, 1), "no key read");
     }
 
-    /// The move and vertical channels start again while the mover still runs the other way
-    /// (`0x5faf62`, `0x5faf91`, `0x5fae25`, `0x5fae50`).
+    /// The turn keys strafe under the look (`0x5fafbc`), so the turn emitter stops, unless the
+    /// mover refuses strafes (`0x5fb0df`).
     #[test]
-    fn a_reversed_move_starts_again() {
-        let mut s = 1;
-        assert_eq!(channel(&mut s, -1, true, WALKS, true), moving(true));
-        assert_eq!(channel(&mut s, -1, true, WALKS, false), moving(false));
+    fn the_turn_keys_turn_unless_they_strafe_under_the_look() {
+        let h = Head { turn: 1, ..head(0) };
+        assert_eq!(
+            turn_step(0, &h),
+            Step::Start(MoveEvent::StartTurn { left: true }, 1)
+        );
+        let look = Head { look: true, ..h };
+        assert_eq!(turn_step(1, &look), Step::Stop(MoveEvent::StopTurn));
+        let no_strafe = Head {
+            no_strafe: true,
+            ..look
+        };
+        assert_eq!(turn_step(1, &no_strafe), Step::Hold);
+    }
+
+    /// Off the water and the air the vertical bit clears unsent (`0x5facf3`); afloat it ascends,
+    /// or pitches under `FULL_SPEED_PITCHING` (`0x5fad24`), starting again over the opposite flag
+    /// (`0x5fae25`, `0x5fad3b`).
+    #[test]
+    fn the_vertical_emitter_ascends_or_pitches_afloat() {
+        let up = Head {
+            vertical: 1,
+            ..head(0)
+        };
+        assert_eq!(vertical_step(1, &up), Step::Clear);
+        let swim = Head {
+            flags: mf::SWIMMING,
+            ..up
+        };
+        assert_eq!(
+            vertical_step(0, &swim),
+            Step::Start(MoveEvent::StartAscend { up: true }, 1)
+        );
+        assert_eq!(vertical_step(1, &swim), Step::Hold);
+        let descending = Head {
+            flags: mf::SWIMMING | mf::DESCENDING,
+            ..up
+        };
+        assert_eq!(
+            vertical_step(1, &descending),
+            Step::Start(MoveEvent::StartAscend { up: true }, 1)
+        );
+        let pitching = Head {
+            flags2: FULL_SPEED_PITCHING,
+            ..swim
+        };
+        assert_eq!(
+            vertical_step(0, &pitching),
+            Step::Start(MoveEvent::StartPitch { up: true }, 1)
+        );
+        let released = Head {
+            vertical: 0,
+            ..pitching
+        };
+        assert_eq!(
+            vertical_step(1, &released),
+            Step::Stop(MoveEvent::StopPitch)
+        );
+    }
+
+    /// The pitch keys do nothing under the look (`0x5fb1a9`); a vehicle that aims takes their
+    /// start and stop in its aim (`0x6f1310`).
+    #[test]
+    fn the_pitch_keys_pitch_or_aim() {
+        let h = Head {
+            pitch: -1,
+            ..head(0)
+        };
+        assert_eq!(
+            pitch_step(0, &h),
+            Step::Start(MoveEvent::StartPitch { up: false }, -1)
+        );
+        assert_eq!(pitch_step(0, &Head { look: true, ..h }), Step::Hold);
+        assert_eq!(aim_step(0, &h), Step::Aim(-1));
+        assert_eq!(aim_step(-1, &head(0)), Step::Aim(0));
+    }
+
+    /// A refused emitter clears a standing bit, its stop queued unless a path holds the mover
+    /// (`0x5fbcb5`).
+    #[test]
+    fn a_refused_emitter_stops_unless_a_path_holds_the_mover() {
+        assert_eq!(refused_step(0, MoveEvent::Stop, true), Step::Hold);
+        assert_eq!(
+            refused_step(1, MoveEvent::Stop, true),
+            Step::Stop(MoveEvent::Stop)
+        );
+        assert_eq!(refused_step(1, MoveEvent::Stop, false), Step::Clear);
+    }
+
+    /// A world with our active body, alive, nothing held, at movement time `ms`.
+    fn world_at(ms: u64) -> World {
+        let mut world = World::new();
+        world.insert_resource(Player {
+            active: true,
+            ..Default::default()
+        });
+        world.init_resource::<BindingsState>();
+        let mut time = Time::<()>::default();
+        time.advance_to(std::time::Duration::from_millis(ms));
+        world.insert_resource(time);
+        world.spawn((
+            Embodied,
+            ObjectStore(benilla_protocol::messages::ObjectFields::default()),
+        ));
+        world
+    }
+
+    /// A binding body's verb with the `World` lent: its bit's set or clear, then the sync.
+    fn key(world: &mut World, input: benilla_ui::script::HeldInput, down: bool) {
+        use benilla_ui::script::BindingInput;
+        if down {
+            start(world, input);
+        } else {
+            world
+                .resource_mut::<BindingsState>()
+                .apply_script_input(BindingInput::Stop(input, false));
+        }
+        resync_mover(world);
+    }
+
+    /// A wheel notch bound to `MOVEFORWARD` runs its body's press and release in one input pass
+    /// (`MoveForwardStart` then `MoveForwardStop`): each sync queues its event inside its call
+    /// (`0x6ecb50` at `0x72e669`, `0x6ecde0` at `0x5faed9`), and the executor runs and sends both
+    /// in order (`0x6ef860` at `0x6f0b58`): `START_FORWARD` then `STOP`.
+    #[test]
+    fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
+        use benilla_ui::script::HeldInput::MoveForward;
+        let mut world = world_at(1000);
+        key(&mut world, MoveForward, true);
+        key(&mut world, MoveForward, false);
+        let mut player = world.remove_resource::<Player>().unwrap();
+        assert_eq!(
+            player.driven.queue.events().collect::<Vec<_>>(),
+            [FWD, MoveEvent::Stop]
+        );
+        let mut ran = Vec::new();
+        let b = &mut player.driven.block;
+        super::super::driven::run_events(&mut player.driven.queue, b, 1000, 0.0, &mut ran);
+        let sent = ran
+            .iter()
+            .map(|r| super::super::movement_net::Sent {
+                event: r.event,
+                status: super::super::movement_net::WireStatus {
+                    flags: crate::creature_anim::move_flags::MoveFlags::from_bits(r.block.flags),
+                    pos: [0.0; 3],
+                    facing: 0.0,
+                    pitch: 0.0,
+                    fall_time: 0,
+                    jump: None,
+                    transport: None,
+                    time: Some(r.sent_at),
+                },
+            })
+            .collect();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        super::super::movement_net::stream_self_movement(
+            &tx,
+            &mut player,
+            Default::default(),
+            0.0,
+            super::super::movement_net::ArcEdges {
+                ran: sent,
+                ..Default::default()
+            },
+            1.0,
+            &[],
+            None,
+            None,
+            super::super::movement_net::SkipClock {
+                dt: 0.0,
+                skipped: 0.0,
+                held: false,
+                mover: None,
+                refused: false,
+            },
+        );
+        let kinds: Vec<_> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::Move { kind, .. } => Some(kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                crate::net::MoveKind::StartForward,
+                crate::net::MoveKind::Stop
+            ]
+        );
+    }
+
+    /// Two starts in one pass queue in their call order, each stamped with its call's time
+    /// (`0x5fbc29`, `0x6ec090`), and run in that order.
+    #[test]
+    fn two_starts_in_one_pass_queue_in_call_order_with_their_times() {
+        use benilla_ui::script::HeldInput::{MoveForward, StrafeLeft};
+        let mut world = world_at(1000);
+        key(&mut world, MoveForward, true);
+        world
+            .resource_mut::<Time>()
+            .advance_to(std::time::Duration::from_millis(1003));
+        key(&mut world, StrafeLeft, true);
+        let queued = world.resource_mut::<Player>().driven.queue.take();
+        assert_eq!(
+            queued.iter().map(|q| (q.event, q.time)).collect::<Vec<_>>(),
+            [(FWD, 1000), (MoveEvent::StartStrafe { left: true }, 1003)]
+        );
+        assert!(
+            queued[0].sent_at <= queued[1].sent_at,
+            "the packet clock runs on"
+        );
+    }
+
+    /// The sync's time is raised to the movement's last update (`0x5fbc29`): a call behind it
+    /// queues at the update's time.
+    #[test]
+    fn a_call_behind_the_last_update_queues_at_its_time() {
+        let mut world = world_at(900);
+        world.resource_mut::<Player>().driven.last_ms = Some(1000);
+        key(&mut world, benilla_ui::script::HeldInput::MoveForward, true);
+        let queued = world.resource_mut::<Player>().driven.queue.take();
+        assert_eq!(queued[0].time, 1000);
     }
 }

@@ -8,6 +8,18 @@ use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
 use crate::net::ClientCommand;
+use crate::player::move_queue::MoveEvent;
+
+/// The move events the mover's queue holds, in their order.
+pub(super) fn queued(rig: &Rig) -> Vec<MoveEvent> {
+    rig.app
+        .world()
+        .resource::<crate::player::Player>()
+        .driven
+        .queue
+        .events()
+        .collect()
+}
 
 /// Run `chunk` with the `World` lent, as a script call between frames runs, and what the observer
 /// saw inside it.
@@ -488,7 +500,8 @@ fn a_click_to_move_walk_after_a_feign_walks_at_once() {
         .world()
         .resource::<crate::player::Player>()
         .synced
-        .halts();
+        .started()
+        == [0; 4];
     looting(&mut rig);
     lua(&mut rig, r#"SetCVar("AutoInteract", "1")"#);
     rx.try_iter().count();
@@ -597,12 +610,7 @@ fn a_lent_binding_call_against_the_binding_pass() {
         .world()
         .resource::<BindingsState>()
         .pressed(Input::MoveForward);
-    let resync_owed = rig
-        .app
-        .world()
-        .resource::<crate::player::Player>()
-        .owed
-        .resync;
+    let resync_owed = queued(&rig) == [MoveEvent::Start { forward: true }];
     assert!(key(&mut rig, false));
     let stop_in_call = !rig
         .app
@@ -800,6 +808,79 @@ pub(super) fn moves(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
         .collect()
 }
 
+/// A wheel notch on `MOVEFORWARD`: the binding pass hands the notch's press and release to the
+/// dispatch back to back (`isDown` 1 then 0), so `MoveForwardStart` and `MoveForwardStop` run in
+/// one input pass; each queues its event inside its call (`0x6ecb50` at `0x72e669`, `0x6ecde0` at
+/// `0x5faed9`), and the movement idle sends both, `START_FORWARD` then `STOP` (`0x6ef860` at
+/// `0x6f0b58`).
+#[test]
+fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(2);
+    lua(&mut rig, r#"SetBinding("MOUSEWHEELUP", "MOVEFORWARD")"#);
+    rig.run(1);
+    rx.try_iter().count();
+    // One notch up, over the world.
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseWheel {
+            unit: bevy::input::mouse::MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: bevy::prelude::Entity::PLACEHOLDER,
+        });
+    rig.run(1);
+    let over_ui = rig.app.world().resource::<super::PointerOverUiPanel>().0;
+    assert!(!over_ui, "the pointer is over the world");
+    assert_eq!(
+        moves(&rx),
+        [
+            crate::net::MoveKind::StartForward,
+            crate::net::MoveKind::Stop
+        ]
+    );
+}
+
+/// Two starts in one pass go out in their call order, each message carrying its call's time on
+/// the packet clock (`0x6ec090`, `0x71f0c0`).
+#[test]
+fn two_starts_in_one_pass_go_out_in_call_order_with_their_times() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rx.try_iter().count();
+    let before = benilla_protocol::client_uptime_ms();
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        assert!(s.execute_binding("MOVEFORWARD", true)?);
+        s.execute_binding("STRAFELEFT", true)
+    })
+    .expect("a VM")
+    .expect("the bodies run");
+    let after = benilla_protocol::client_uptime_ms();
+    rig.run(1);
+    let sent: Vec<_> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Move { kind, time, .. } => Some((kind, time)),
+            _ => None,
+        })
+        .collect();
+    use crate::net::MoveKind::{StartForward, StartStrafeLeft};
+    assert_eq!(
+        sent.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [StartForward, StartStrafeLeft]
+    );
+    let times: Vec<u32> = sent.iter().map(|s| s.1.expect("a call's time")).collect();
+    assert!(
+        times[0] <= times[1] && times[0] >= before && times[1] <= after,
+        "stamped at their calls: {times:?} in {before}..={after}"
+    );
+}
+
 /// `ToggleSheath()` sets the sheath inside its call (`0x6e23a0` at `0x51a6d1`), through the setter
 /// that commits the state and sends `CMSG_SETSHEATHED` there (`0x736d30`): the read after the call
 /// sees the drawn sword and the tap has the packet before the call returns. A second toggle in the
@@ -835,12 +916,7 @@ fn a_jump_closes_the_loot_inside_its_call_and_queues_its_event() {
     looting(&mut rig);
     rx.try_iter().count();
     let inside = key_body(&mut rig, "JUMP");
-    let owed = rig
-        .app
-        .world()
-        .resource::<crate::player::Player>()
-        .owed
-        .jump;
+    let owed = queued(&rig) == [MoveEvent::Jump];
     assert_eq!(
         (pin(&inside, &["LOOT_CLOSED"], &[]), owed, moves(&rx)),
         (vec!["LOOT_CLOSED".to_string()], true, Vec::new())
@@ -858,8 +934,8 @@ fn toggle_autorun_starts_the_run_inside_its_call() {
     looting(&mut rig);
     rx.try_iter().count();
     let inside = key_body(&mut rig, "TOGGLEAUTORUN");
-    let player = rig.app.world().resource::<crate::player::Player>();
-    let (autorun, owed) = (player.autorun, player.owed.resync);
+    let autorun = rig.app.world().resource::<crate::player::Player>().autorun;
+    let owed = queued(&rig) == [MoveEvent::Start { forward: true }];
     assert_eq!(
         (
             pin(&inside, &["LOOT_CLOSED"], &[]),
@@ -882,12 +958,7 @@ fn toggle_run_queues_its_event_inside_its_call() {
     rig.run(1);
     rx.try_iter().count();
     key_body(&mut rig, "TOGGLERUN");
-    let owed = rig
-        .app
-        .world()
-        .resource::<crate::player::Player>()
-        .owed
-        .walk_toggle;
+    let owed = queued(&rig) == [MoveEvent::RunMode { run: false }];
     assert_eq!((owed, moves(&rx)), (true, Vec::new()));
 }
 
@@ -1691,8 +1762,8 @@ fn each_axis_key_starts_and_stops_its_channel_in_its_call() {
         [
             ("MOVEFORWARD", [1, 0, 0, 0], off),
             ("MOVEBACKWARD", [-1, 0, 0, 0], off),
-            ("STRAFELEFT", [0, -1, 0, 0], off),
-            ("STRAFERIGHT", [0, 1, 0, 0], off),
+            ("STRAFELEFT", [0, 1, 0, 0], off),
+            ("STRAFERIGHT", [0, -1, 0, 0], off),
             ("TURNLEFT", [0, 0, 0, 1], off),
             ("TURNRIGHT", [0, 0, 0, -1], off),
         ]

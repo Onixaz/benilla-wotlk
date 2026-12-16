@@ -319,8 +319,7 @@ pub(crate) struct Player {
     /// Horizontal velocity (yd/s): from input while grounded, the frozen take-off momentum while
     /// airborne, bar one the air nudge speed steer after a standstill jump.
     pub(super) horiz_vel: Vec3,
-    /// The movement flags we last streamed; this frame's are diffed against them to emit a
-    /// `MSG_MOVE_*` per axis transition.
+    /// The movement flags we last streamed, against which a root's or a medium's edge is read.
     pub(super) move_flags: MoveFlags,
     /// The facing and pitch of the last movement packet sent, which a facing or pitch report must
     /// leave by 0.1 rad (`0x71ae80`).
@@ -329,8 +328,6 @@ pub(crate) struct Player {
     pub(super) deferred_pitch: super::movement_net::DeferredStart,
     /// A full-speed turner's deferred turn report (`0x7219f0`).
     pub(super) deferred_turn: super::movement_net::DeferredStart,
-    /// The pitch keys' input latch (`0x80000`, `0x5fb1a0`).
-    pub(super) key_pitch: super::vertical::KeyPitch,
     /// The exact position floats we last sent (WoW coords). vmangos interrupts a cast on any change
     /// to its stored position (`Player.cpp:6092`), so the resolver's tiny settle after a reported
     /// rest is sent on its own ([`super::movement_net::stream_self_movement`]) before the next
@@ -375,7 +372,7 @@ pub(crate) struct Player {
     /// carries ([`super::movement_net::heartbeat_now`]).
     pub(super) wire_tail: super::movement_net::WireTail,
     /// The body's movement block and its frame state ([`super::driven`]).
-    pub(super) driven: super::driven::Driven,
+    pub(crate) driven: super::driven::Driven,
     /// Milliseconds of movement the settle hold skipped, sent as `CMSG_MOVE_TIME_SKIPPED` on the
     /// release edge; fractional because it accrues a frame `dt` at a time.
     pub(super) skipped_ms: f32,
@@ -397,8 +394,6 @@ pub(crate) struct Player {
     /// Swimming (`MOVEFLAG_SWIMMING`): the water over the feet crossed the swim-enter depth,
     /// latched with hysteresis ([`super::swim::update_swimming`]).
     pub(crate) swimming: bool,
-    /// 3.3.5a's vertical channel: the ascend and descend flags the held keys drive while swimming.
-    pub(super) vertical: super::vertical::Vertical,
     /// Flying (3.3.5a `MOVEFLAG_FLYING`): taken off under [`MoveModes::can_fly`], ended by the
     /// landing check, a revoke or the water ([`super::flight`]).
     pub(crate) flying: bool,
@@ -453,10 +448,9 @@ pub(crate) struct Player {
     /// The drunk wobble's facing and pitch sets, queued by the world frame's idle on the mover's
     /// event queue (`0x6ec090`), which the next movement idle's update runs (`0x6ef860`).
     pub(super) wobble_owed: super::drunk::WobbleSets,
-    /// The move events a verb's call queued on the mover (`0x6ec090`) for the next movement idle's
-    /// update to run (`0x6ef860`): the jump (`0x6ecc20`), the walk toggle (`0x6ecf10`) and the
-    /// channel resync a bit change owes.
-    pub(crate) owed: super::mover_sync::Owed,
+    /// The jump key's take-off under `CAN_FLY` (`0x718860` at `0x5fc08a`), which the flight
+    /// status check runs as its take-off edge.
+    pub(crate) fly_press: bool,
     /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
     /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
     pub(crate) synced: super::mover_sync::Synced,

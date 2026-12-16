@@ -33,20 +33,11 @@ pub(crate) struct Driven {
     pub(super) deadline: u32,
     /// The position and facing the block last wrote to `Player`, to tell a write from elsewhere.
     pub(super) wrote: Option<(Vec3, f32)>,
-    /// The input the verbs last saw: the forward and strafe axes, the turn, the run mode.
-    pub(super) input: VerbInput,
     /// The server's path on the body (`+0xbc`), `None` once it ends: the unit we drive drops it
     /// with its end (`0x6eae70` -> `0x98b730`).
     pub(crate) path: Option<benilla_movement::spline::Path>,
-}
-
-/// The input state the verbs last saw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct VerbInput {
-    pub(super) fwd: i8,
-    pub(super) side: i8,
-    pub(super) turn: i8,
-    pub(super) walking: bool,
+    /// The move events the input's calls queued (`[movement+0x13c]`, `0x6ec090`).
+    pub(crate) queue: super::move_queue::MoveQueue,
 }
 
 /// One transport the body may ride: its guid, its matrix in world space, and its collision box in
@@ -116,6 +107,20 @@ pub(super) struct Asked {
     /// The path ran out and was dropped: its id, owed back in `CMSG_MOVE_SPLINE_DONE` with the
     /// block it left (`0x6eae70` -> `0x71f210`).
     pub(super) spline_done: Option<(u32, MoveBlock)>,
+    /// The update's sends in their order: each heartbeat (`0x6f0b4d`) and each queued event the
+    /// executor ran to its send (`0x6ef860` -> `0x7413f0`), with the block it left.
+    pub(super) ran: Vec<Ran>,
+}
+
+/// One send the update owes, at its time.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ran {
+    /// The event, or `None` for the heartbeat.
+    pub(super) event: Option<super::move_queue::MoveEvent>,
+    /// The block as the event or the heartbeat left it.
+    pub(super) block: MoveBlock,
+    /// Its time on the packet clock, which its message carries (`0x71f0c0`).
+    pub(super) sent_at: u32,
 }
 
 /// The unit's side of the player's move.
@@ -127,6 +132,11 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) path: &'a mut Option<benilla_movement::spline::Path>,
     /// Where a final facing's target stands.
     pub(super) target: &'a dyn Fn(u64) -> Option<MVec3>,
+    /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
+    /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
+    pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
+    /// The packet clock less the movement clock, ms, which puts a heartbeat's time on its message.
+    pub(super) packet_offset: u32,
 }
 
 impl PlayerUnit<'_> {
@@ -189,6 +199,11 @@ impl Unit for PlayerUnit<'_> {
 
     fn heartbeat(&mut self, b: &MoveBlock, time: u32) {
         self.asked.heartbeat = Some(*b);
+        self.asked.ran.push(Ran {
+            event: None,
+            block: *b,
+            sent_at: time.wrapping_add(self.packet_offset),
+        });
         *self.deadline = time.wrapping_add(HEARTBEAT_MS);
     }
 
@@ -208,7 +223,25 @@ impl Unit for PlayerUnit<'_> {
     /// `SPLINE_ENABLED` alone) ends here, else it would hold the input for good (`0x5fa060`).
     /// A hoverer stays listed until it stands at its height, which this side cannot measure: it
     /// keeps its path.
-    fn run_commands(&mut self, b: &mut MoveBlock, _: u32) -> bool {
+    fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
+        if let Some(q) = self.events.as_deref_mut() {
+            let deck_facing = self
+                .decks
+                .iter()
+                .find(|d| d.guid == b.transport)
+                .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
+            let before = self.asked.ran.len();
+            run_events(q, b, time, deck_facing, &mut self.asked.ran);
+            // A movement message sets the heartbeat's deadline from its time (`0x6e9b70` at
+            // `0x71f1d7`).
+            if self.asked.ran.len() > before {
+                *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+            }
+            // `0x6f082a`: events still queued keep the mover listed.
+            if !q.is_empty() {
+                return true;
+            }
+        }
         if b.flags & (mf::KEEPS_LISTED | mf::HOVER) != 0 {
             return true;
         }
@@ -223,6 +256,16 @@ impl Unit for PlayerUnit<'_> {
 
     fn traces_frames(&self) -> bool {
         super::move_trace::frames_on()
+    }
+
+    /// The head of the queue, which the update cuts its span at (`0x6f0a5e`); our events carry
+    /// no status to blend toward.
+    fn queued(&self) -> Option<benilla_movement::blend::Status> {
+        let time = self.events.as_deref()?.head_time()?;
+        Some(benilla_movement::blend::Status {
+            time,
+            ..Default::default()
+        })
     }
 
     fn spline_point(&mut self, b: &mut MoveBlock, time: u32, _ms: u32) -> Option<MVec3> {
@@ -262,6 +305,84 @@ impl Unit for PlayerUnit<'_> {
             || (b.flags & mf::FALLING_FAR != 0 && e.flags & mf::FALLING_FAR == 0)
         {
             self.asked.fell = true;
+        }
+    }
+}
+
+/// The executor over the events due at `time` (`0x6ef860`), in queue order: a movement event
+/// under the block's hold, a root or a pending root is dropped unsent (`0x6ef927`, `0x6ef967`,
+/// `0x6ef98f`); any other runs its verb on the block, and one whose verb ran goes to its send
+/// (`0x7413f0`) with the block it left. The ascent's, its stop's and the jump's sends wait on
+/// their verbs (`0x6efbce`, `0x6efc3f`, `0x6efcd6`); every other case sends whatever its verb did.
+pub(super) fn run_events(
+    q: &mut super::move_queue::MoveQueue,
+    b: &mut MoveBlock,
+    time: u32,
+    deck_facing: f32,
+    ran: &mut Vec<Ran>,
+) {
+    use super::move_queue::MoveEvent as E;
+    while let Some(e) = q.pop_due(time) {
+        let held = b.flags & 0x200 != 0;
+        let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
+        if e.event.is_movement() && (held || rooted) {
+            continue;
+        }
+        let sends = match e.event {
+            E::Start { forward } => {
+                b.start_move(forward, false);
+                true
+            }
+            E::Stop => {
+                b.stop_move();
+                true
+            }
+            E::StartStrafe { left } => {
+                b.start_strafe(left);
+                true
+            }
+            E::StopStrafe => {
+                b.stop_strafe();
+                true
+            }
+            E::StartTurn { left } => {
+                b.start_turn(left);
+                true
+            }
+            E::StopTurn => {
+                b.stop_turn();
+                true
+            }
+            E::StartPitch { up } => {
+                b.start_pitch(up);
+                true
+            }
+            E::StopPitch => {
+                b.stop_pitch();
+                true
+            }
+            E::StartAscend { up } => b.start_vertical(up),
+            E::StopAscend => b.stop_vertical(),
+            E::Jump => b.start_jump(true),
+            E::RunMode { run } => {
+                b.set_run_mode(run);
+                true
+            }
+            E::Facing(f) => {
+                b.set_facing(f, deck_facing);
+                true
+            }
+            E::Pitch(p) => {
+                b.set_pitch(p);
+                true
+            }
+        };
+        if sends {
+            ran.push(Ran {
+                event: Some(e.event),
+                block: *b,
+                sent_at: e.sent_at,
+            });
         }
     }
 }
@@ -376,7 +497,9 @@ impl Driven {
     }
 
     /// Runs the frame's update to `now_ms` over `world`, unless this is the first frame, which
-    /// only starts the clock.
+    /// only starts the clock and runs the events due. With `events` the queued events run in it
+    /// (`0x6ef860`); `packet_offset` is the packet clock less `now_ms`'s.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
         now_ms: u32,
@@ -385,9 +508,14 @@ impl Driven {
         decks: &[Deck],
         asked: &mut Asked,
         target: &dyn Fn(u64) -> Option<MVec3>,
+        events: bool,
+        packet_offset: u32,
     ) -> Update {
         let Some(last) = self.last_ms.replace(now_ms) else {
             self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
+            if events {
+                self.run_due(now_ms, decks, asked);
+            }
             return Update::default();
         };
         let transport = decks
@@ -399,6 +527,7 @@ impl Driven {
             lists,
             deadline,
             path,
+            queue,
             ..
         } = self;
         let mut unit = PlayerUnit {
@@ -407,6 +536,8 @@ impl Driven {
             decks,
             path,
             target,
+            events: events.then_some(queue),
+            packet_offset,
         };
         let mut r = Resolve {
             block,
@@ -422,25 +553,32 @@ impl Driven {
     }
 }
 
+impl Driven {
+    /// The events due at `now_ms` run with no span moved: a frame whose update only starts the
+    /// clock, or one the settle hold keeps still.
+    pub(super) fn run_due(&mut self, now_ms: u32, decks: &[Deck], asked: &mut Asked) {
+        let deck_facing = self.deck_facing(decks);
+        let before = asked.ran.len();
+        run_events(
+            &mut self.queue,
+            &mut self.block,
+            now_ms,
+            deck_facing,
+            &mut asked.ran,
+        );
+        if asked.ran.len() > before {
+            self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
+        }
+    }
+}
+
 /// What the frame's input and the server asked of the body, for the verbs.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Intent {
-    /// The net forward axis (+1 forward) and strafe axis (+1 right), zero when refused.
-    pub(super) fwd: i8,
-    pub(super) side: i8,
-    /// The keyboard turn, +1 left.
-    pub(super) turn: i8,
+    /// The run mode a server's status left, written into the block's word.
     pub(super) walking: bool,
-    /// A facing the mouse or a server set this frame, world radians.
-    pub(super) facing: Option<f32>,
-    /// A pitch the mouse or a vehicle set this frame.
-    pub(super) pitch: Option<f32>,
     pub(super) swim: bool,
     pub(super) fly: bool,
-    /// The vertical channel, +1 up.
-    pub(super) vertical: i8,
-    /// A jump press that reached the jump verb (`0x9883f0`).
-    pub(super) jump: bool,
     /// A knockback's launch: ground direction, xy speed, vertical speed downward positive.
     pub(super) knock: Option<(MVec2, f32, f32)>,
     pub(super) rooted: bool,
@@ -451,15 +589,12 @@ pub(super) struct Intent {
     pub(super) can_fly: bool,
     /// The mover's second flags word, as its create block, server moves and grants set it.
     pub(super) flags2: u16,
-    /// The pitch command the input ran this frame (`0x72e900`, `0x72e9b0`).
-    pub(super) pitch_cmd: Option<super::vertical::PitchCmd>,
 }
 
 impl Driven {
-    /// Turns the frame's intent into the block's verbs, each on its edge as the input layer
-    /// issues it (the starts and stops from `0x988a20` on). Whether a jump started.
-    pub(super) fn verbs(&mut self, i: &Intent, decks: &[Deck]) -> bool {
-        let deck_facing = self.deck_facing(decks);
+    /// Writes the server's grants and the frame's medium into the block ahead of its update; the
+    /// input's own moves are queued events the update runs ([`run_events`]).
+    pub(super) fn verbs(&mut self, i: &Intent) {
         let b = &mut self.block;
         let hover_revoked = b.flags & mf::HOVER != 0 && !i.hover;
         // The second word as the server's applies write it (`0x6eb904`, `0x6ed68d`).
@@ -497,12 +632,6 @@ impl Driven {
         if i.walking != (b.flags & mf::WALKING != 0) {
             b.set_run_mode(!i.walking);
         }
-        if let Some(f) = i.facing {
-            b.set_facing(f, deck_facing);
-        }
-        if let Some(p) = i.pitch {
-            b.set_pitch(p);
-        }
         // The medium before the moves, as the swim decision runs ahead of the input drain.
         if i.swim && b.flags & mf::SWIMMING == 0 {
             b.start_swim();
@@ -514,60 +643,9 @@ impl Driven {
         } else if !i.fly && b.flags & mf::FLYING != 0 {
             b.stop_flying();
         }
-        let last = self.input;
-        if i.fwd != last.fwd {
-            if i.fwd == 0 {
-                b.stop_move();
-            } else {
-                b.start_move(i.fwd > 0, false);
-            }
-        }
-        if i.side != last.side {
-            if i.side == 0 {
-                b.stop_strafe();
-            } else {
-                b.start_strafe(i.side < 0);
-            }
-        }
-        if i.turn != last.turn {
-            if i.turn == 0 {
-                b.stop_turn();
-            } else {
-                b.start_turn(i.turn > 0);
-            }
-        }
-        // The pitch keys' start (`0x989220`) or stop (`0x989450`), after the turn as the resync
-        // runs them (`0x5fbd48`, `0x5fbd6a`).
-        match i.pitch_cmd {
-            Some(super::vertical::PitchCmd::Start { up }) => b.start_pitch(up),
-            Some(super::vertical::PitchCmd::Stop) => {
-                b.stop_pitch();
-            }
-            None => {}
-        }
-        let vertical =
-            i8::from(b.flags & mf::ASCENDING != 0) - i8::from(b.flags & mf::DESCENDING != 0);
-        if i.vertical != vertical {
-            if i.vertical == 0 {
-                b.stop_vertical();
-            } else {
-                b.start_vertical(i.vertical > 0);
-            }
-        }
-        let mut jumped = false;
-        if i.jump {
-            jumped = b.start_jump(true);
-        }
         if let Some((dir, xy, vz)) = i.knock {
             b.launch(dir, xy, vz);
         }
-        self.input = VerbInput {
-            fwd: i.fwd.signum(),
-            side: i.side.signum(),
-            turn: i.turn.signum(),
-            walking: i.walking,
-        };
-        jumped
     }
 }
 
@@ -581,15 +659,12 @@ mod tests {
     #[test]
     fn a_hover_revoke_drops_the_body_far_at_once() {
         let mut d = Driven::default();
-        d.verbs(
-            &Intent {
-                hover: true,
-                ..Default::default()
-            },
-            &[],
-        );
+        d.verbs(&Intent {
+            hover: true,
+            ..Default::default()
+        });
         assert_eq!(d.block.flags & (mf::HOVER | mf::FALLING), mf::HOVER);
-        d.verbs(&Intent::default(), &[]);
+        d.verbs(&Intent::default());
         let f = d.block.flags;
         assert_eq!(
             f & (mf::HOVER | mf::FALLING | mf::FALLING_FAR),
@@ -620,6 +695,8 @@ mod tests {
             decks: &decks,
             path: &mut path,
             target: &|_| None,
+            events: None,
+            packet_offset: 0,
         };
         !unit.set_transport(&mut b, 0) && b.transport == guid
     }

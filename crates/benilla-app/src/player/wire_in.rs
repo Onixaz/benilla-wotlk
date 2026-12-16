@@ -25,25 +25,18 @@ use super::{movement_net, Player, SETTLE_TIMEOUT};
 const LOGIN_PITCH: f32 = -0.45;
 
 /// The outgoing mover's flush (`0x6ee920` -> `0x6ed7e0`) on the body we drive: each queued event
-/// runs without its send (`0x6ed0f0`), the walk toggle setting its run mode and the jump and the
-/// vertical and pitch channels' events running no case; then the halt (`0x6ed871` -> `0x6e9980`),
-/// whose stops send nothing (`send` 0 at `0x6e99bc`, `0x6e99f0`, `0x6e9a32`). The held keys start
-/// the next mover afresh, as the setter's sync takes them up (`0x7291a2`).
+/// runs without its send (`0x6ed0f0` at `0x6ed84e`), the walk toggle's setting its run mode and the
+/// channels' let go by the halt that follows (`0x6ed871` -> `0x6e9980`), whose stops send nothing
+/// (`send` 0 at `0x6e99bc`, `0x6e99f0`, `0x6e9a32`). The setter's sync, gated at `0x7291a2`, takes
+/// the held keys up for the next mover (`0x5fbbc0` at `0x729205`).
 fn flush_outgoing(player: &mut Player) {
-    let owed = std::mem::take(&mut player.owed);
-    if owed.walk_toggle
-        && !super::walk::toggle_refused(false, player.modes.rooted, player.server_riding)
-    {
-        player.walking = !player.walking;
+    for q in player.driven.queue.take() {
+        if let super::move_queue::MoveEvent::RunMode { run } = q.event {
+            player.driven.block.set_run_mode(run);
+        }
     }
-    let walking = player.walking;
-    player.driven.block.set_run_mode(!walking);
     player.driven.block.halt();
-    player.driven.input = super::driven::VerbInput {
-        walking,
-        ..Default::default()
-    };
-    player.vertical.end();
+    player.walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
     player.move_flags = MoveFlags::empty();
     player.wire_tail = Default::default();
 }
@@ -504,7 +497,6 @@ pub(super) fn apply_server_moves(
                     }
                     Some(_) => {}
                 }
-                player.vertical.end();
             }
             player.pos = pos;
             player.active = true;
@@ -1281,12 +1273,13 @@ mod control_tests {
             .collect()
     }
 
-    /// A vehicle we drive, handed off mid-move, is flushed at the setter (`0x7290dc` ->
-    /// `0x6ee920`): its queued jump and resync run no case and its walk toggle sets the run mode
-    /// (`0x6ed0f0`), then it halts with no send (`0x6e9980`); only our player sends the hand-over
-    /// (`0x7290ee`-`0x7290fd`).
+    /// A vehicle we drive, handed off with events queued, is flushed at the setter (`0x7290dc` ->
+    /// `0x6ee920`): each queued event runs without its send, the jump running no case and the walk
+    /// toggle setting its run mode (`0x6ed0f0`), then it halts with no send (`0x6e9980`); only our
+    /// player sends the hand-over (`0x7290ee`-`0x7290fd`).
     #[test]
     fn a_vehicle_handed_off_mid_move_is_flushed_at_the_setter() {
+        use super::super::move_queue::{MoveEvent, Queued};
         use benilla_movement::flags as mf;
         let (mut world, rx) = fixture();
         hold(&mut world, VEHICLE, 0x9);
@@ -1294,24 +1287,28 @@ mod control_tests {
         {
             let mut p = world.resource_mut::<Player>();
             p.foreign_mover = Some(VEHICLE);
-            p.driven.block.flags = mf::FORWARD | mf::STRAFE_LEFT | mf::LEFT;
-            p.driven.input.fwd = 1;
-            p.move_flags = move_flags::FORWARD | move_flags::STRAFE_LEFT | move_flags::LEFT;
-            p.owed.jump = true;
-            p.owed.resync = true;
-            p.owed.walk_toggle = true;
+            p.driven.block.flags = mf::FORWARD | mf::LEFT;
+            p.move_flags = move_flags::FORWARD | move_flags::LEFT;
+            for (time, event) in [
+                (10, MoveEvent::StartStrafe { left: true }),
+                (10, MoveEvent::Jump),
+                (11, MoveEvent::RunMode { run: false }),
+            ] {
+                p.driven.queue.enqueue(Queued {
+                    time,
+                    sent_at: time,
+                    event,
+                });
+            }
         }
         crate::vehicle::set_active_mover(&mut world, ME);
         let p = world.resource::<Player>();
-        assert_eq!(p.owed, Default::default(), "the queue is flushed");
+        assert!(p.driven.queue.is_empty(), "the queue is flushed");
         assert!(p.walking, "the walk toggle set its run mode");
         assert_eq!(
-            p.driven.block.flags & (mf::FORWARD | mf::STRAFE_LEFT | mf::LEFT),
-            0
-        );
-        assert_eq!(
-            p.driven.input.fwd, 0,
-            "the held keys start the next mover afresh"
+            p.driven.block.flags & (mf::FORWARD | mf::STRAFE_LEFT | mf::LEFT | mf::FALLING),
+            0,
+            "the halt lets every channel go and the jump ran no case"
         );
         assert_eq!(
             sends(&rx),
@@ -1844,7 +1841,25 @@ mod handover_tests {
                 move_flags::FORWARD,
                 pitch,
                 movement_net::ArcEdges {
-                    heartbeat: Some(([4.0, 5.0, 6.0], 0.0)),
+                    ran: [
+                        None,
+                        Some(super::super::move_queue::MoveEvent::Start { forward: true }),
+                    ]
+                    .into_iter()
+                    .map(|event| movement_net::Sent {
+                        event,
+                        status: movement_net::WireStatus {
+                            flags: move_flags::FORWARD,
+                            pos: [4.0, 5.0, 6.0],
+                            facing: 0.0,
+                            pitch,
+                            fall_time: 0,
+                            jump: None,
+                            transport: None,
+                            time: None,
+                        },
+                    })
+                    .collect(),
                     ..Default::default()
                 },
                 0.0,

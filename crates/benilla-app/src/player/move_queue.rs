@@ -1,0 +1,174 @@
+//! The mover's move-event queue: each input event is allocated (`0x6ebc70`) and enqueued
+//! (`0x6ec090`) inside the call that makes it, stamped with its time, and the movement idle's
+//! update runs the events due in call order (`0x6ef860` at `0x6f0b58`), cutting its span at each
+//! one's time (`0x6f0a5e`).
+
+use crate::net::MoveKind;
+
+/// One input move event, as the queue holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MoveEvent {
+    /// The move start (`0x6ecb50`).
+    Start { forward: bool },
+    /// The move stop (`0x6ecde0`).
+    Stop,
+    /// The strafe start (`0x6ecbb0`).
+    StartStrafe { left: bool },
+    /// The strafe stop (`0x6ece40`).
+    StopStrafe,
+    /// The turn start (`0x6f0f70`).
+    StartTurn { left: bool },
+    /// The turn stop (`0x6ecea0`).
+    StopTurn,
+    /// The pitch start (`0x6f1310`).
+    StartPitch { up: bool },
+    /// The pitch stop (`0x6eeca0`).
+    StopPitch,
+    /// The ascent or descent start (`0x6ef2a0`).
+    StartAscend { up: bool },
+    /// The ascent and descent stop (`0x6ef310`).
+    StopAscend,
+    /// The jump (`0x6ecc20`).
+    Jump,
+    /// The walk toggle's mode, `run` for a mover now walking (`0x6ecf10`).
+    RunMode { run: bool },
+    /// The facing set, world radians (`0x6ee3a0`).
+    Facing(f32),
+    /// The pitch set (`0x6ee460`).
+    Pitch(f32),
+}
+
+impl MoveEvent {
+    /// The message the executor's case sends for it (`0x6ef860`).
+    pub(crate) fn kind(self) -> MoveKind {
+        match self {
+            Self::Start { forward: true } => MoveKind::StartForward,
+            Self::Start { forward: false } => MoveKind::StartBackward,
+            Self::Stop => MoveKind::Stop,
+            Self::StartStrafe { left: true } => MoveKind::StartStrafeLeft,
+            Self::StartStrafe { left: false } => MoveKind::StartStrafeRight,
+            Self::StopStrafe => MoveKind::StopStrafe,
+            Self::StartTurn { left: true } => MoveKind::StartTurnLeft,
+            Self::StartTurn { left: false } => MoveKind::StartTurnRight,
+            Self::StopTurn => MoveKind::StopTurn,
+            Self::StartPitch { up: true } => MoveKind::StartPitchUp,
+            Self::StartPitch { up: false } => MoveKind::StartPitchDown,
+            Self::StopPitch => MoveKind::StopPitch,
+            Self::StartAscend { up: true } => MoveKind::StartAscend,
+            Self::StartAscend { up: false } => MoveKind::StartDescend,
+            Self::StopAscend => MoveKind::StopAscend,
+            Self::Jump => MoveKind::Jump,
+            Self::RunMode { run: true } => MoveKind::SetRunMode,
+            Self::RunMode { run: false } => MoveKind::SetWalkMode,
+            Self::Facing(_) => MoveKind::SetFacing,
+            Self::Pitch(_) => MoveKind::SetPitch,
+        }
+    }
+
+    /// A movement event, which the executor drops under the block's hold (`0x6ef927`), a root
+    /// (`0x6ef967`) or a pending root (`0x6ef98f`): the move and strafe starts and stops and the
+    /// jump (ids 0-5 and 10).
+    pub(crate) fn is_movement(self) -> bool {
+        matches!(
+            self,
+            Self::Start { .. }
+                | Self::Stop
+                | Self::StartStrafe { .. }
+                | Self::StopStrafe
+                | Self::Jump
+        )
+    }
+}
+
+/// An event with its times: `time` on the movement's clock, which the update cuts its span at,
+/// and `sent_at` on the packet clock, which its message carries (`0x71f0c0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Queued {
+    pub(crate) time: u32,
+    pub(crate) sent_at: u32,
+    pub(crate) event: MoveEvent,
+}
+
+/// The mover's queue (`[movement+0x13c]`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MoveQueue {
+    events: Vec<Queued>,
+}
+
+impl MoveQueue {
+    /// Enqueues `q` before the first event with a later time, so events with equal times keep
+    /// their call order (`0x6ec090`).
+    pub(crate) fn enqueue(&mut self, q: Queued) {
+        let at = self
+            .events
+            .iter()
+            .position(|n| (q.time.wrapping_sub(n.time) as i32) < 0)
+            .unwrap_or(self.events.len());
+        self.events.insert(at, q);
+    }
+
+    /// The head's time, which the update cuts its span at (`0x6f0a5e`).
+    pub(crate) fn head_time(&self) -> Option<u32> {
+        self.events.first().map(|q| q.time)
+    }
+
+    /// The head, when it is due at `time` (`0x6ef894`-`0x6ef89a`).
+    pub(crate) fn pop_due(&mut self, time: u32) -> Option<Queued> {
+        let due = self
+            .events
+            .first()
+            .is_some_and(|q| (time.wrapping_sub(q.time) as i32) >= 0);
+        due.then(|| self.events.remove(0))
+    }
+
+    /// Every event, in queue order, the queue left empty.
+    pub(crate) fn take(&mut self) -> Vec<Queued> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// The events, in queue order.
+    #[cfg(test)]
+    pub(crate) fn events(&self) -> impl Iterator<Item = MoveEvent> + '_ {
+        self.events.iter().map(|q| q.event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(time: u32, event: MoveEvent) -> Queued {
+        Queued {
+            time,
+            sent_at: time,
+            event,
+        }
+    }
+
+    /// An event goes in before the first with a later time, so equal times keep call order and an
+    /// earlier one passes later ones (`0x6ec090`).
+    #[test]
+    fn the_enqueue_keeps_call_order_among_equal_times() {
+        let mut q = MoveQueue::default();
+        q.enqueue(at(10, MoveEvent::Start { forward: true }));
+        q.enqueue(at(10, MoveEvent::StartStrafe { left: true }));
+        q.enqueue(at(5, MoveEvent::Jump));
+        q.enqueue(at(10, MoveEvent::Stop));
+        assert_eq!(
+            q.events().collect::<Vec<_>>(),
+            [
+                MoveEvent::Jump,
+                MoveEvent::Start { forward: true },
+                MoveEvent::StartStrafe { left: true },
+                MoveEvent::Stop,
+            ]
+        );
+        assert_eq!(q.pop_due(4), None, "nothing is due before its time");
+        assert_eq!(q.pop_due(5).map(|e| e.event), Some(MoveEvent::Jump));
+        assert_eq!(q.head_time(), Some(10));
+    }
+}

@@ -400,6 +400,7 @@ mod tests {
             fall_time: 0,
             jump: None,
             transport: None,
+            time: None,
         }
     }
 

@@ -145,11 +145,6 @@ impl BindingsState {
         self.held.contains(&i)
     }
 
-    /// A held bit set, as its key's Start leaves it.
-    #[cfg(test)]
-    pub(crate) fn hold_for_test(&mut self, i: Input) {
-        self.held.push(i);
-    }
     /// Both mouse bits held by their Lua Starts, the both-button run: MOVEANDSTEER's body
     /// (`Bindings.xml:3-11`) runs `CameraOrSelectOrMoveStart` and `TurnOrActionStart`.
     pub(crate) fn steering(&self) -> bool {

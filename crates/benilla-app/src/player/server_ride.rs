@@ -16,7 +16,7 @@ use crate::net::{
     SplineStopped,
 };
 
-use super::driven::{self, Asked, Deck, VerbInput};
+use super::driven::{self, Asked, Deck};
 use super::{movement_net, Player};
 
 /// The yaw of a pure-Y facing rotation, as the net bridge and `sample_splines` write it; Bevy yaw
@@ -289,10 +289,6 @@ fn take_held(
             let p = crate::net::created_path(&mut d.block, &c, at);
             p.sync(&mut d.block);
             d.path = Some(p);
-            d.input = VerbInput {
-                walking: d.input.walking,
-                ..VerbInput::default()
-            };
             0
         }
         HeldRide::Move(m) => take_move(player, &m, at, decks, world, target, net),
@@ -343,12 +339,7 @@ fn take_move(
     super::move_trace::ride_built(m, d.path.as_ref(), &d.block);
     let d = &mut player.driven;
     if d.path.as_ref().is_some_and(Path::live) {
-        // The sync's mover refuses the input's moves under the path (`0x5fa060`); the keys it held
-        // are let go and taken up again when the path ends.
-        d.input = VerbInput {
-            walking: d.input.walking,
-            ..VerbInput::default()
-        };
+        // The sync's mover refuses the input's moves under the path (`0x5fa060`).
         player.server_riding = true;
         // The built path syncs the mover (`0x73d18b`).
         return 1;
@@ -383,19 +374,16 @@ fn ride_frame(
     super::move_trace::block("in", now_ms, &player.driven.block);
     player
         .driven
-        .update(now_ms, world, mover, decks, &mut asked, target);
+        .update(now_ms, world, mover, decks, &mut asked, target, false, 0);
     super::move_trace::block("out", now_ms, &player.driven.block);
     super::move_trace::ride(now_ms, player.driven.path.as_ref(), &player.driven.block);
     mirror(player, decks);
     if let Some((id, b)) = asked.spline_done {
         player.server_riding = false;
         let syncs = send_done(net, player, id, &b, decks);
-        // `0x71f280`: the input takes up the keys still held from the next frame.
-        let walking = player.driven.input.walking;
-        player.driven.input = VerbInput {
-            walking,
-            ..VerbInput::default()
-        };
+        // The input's halted bits clear (`0x5f95e0` at `0x71f280`), so the done's sync takes up
+        // the keys still held.
+        player.synced.halt();
         syncs
     } else {
         player.server_riding = player.driven.path.is_some();
@@ -651,10 +639,8 @@ mod tests {
     fn a_path_walks_the_block_and_its_end_is_acked_once() {
         let (net, rx) = net();
         let mut p = standing(MVec3::new(0.0, 0.0, 0.0));
-        p.driven.input.fwd = 1;
         take(&mut p, &path(7, [0.0; 3], [10.0, 0.0, 0.0], 2000), &net);
         assert!(p.server_riding && p.driven.path.as_ref().is_some_and(Path::live));
-        assert_eq!(p.driven.input.fwd, 0, "the held key is let go to the path");
         assert_eq!(p.driven.block.flags & benilla_movement::flags::FORWARD, 1);
         let mut world = floor;
         let mut t = 1000;
