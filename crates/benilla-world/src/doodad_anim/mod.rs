@@ -356,8 +356,8 @@ impl MoverGate {
 }
 
 impl DoodadAnimHost {
-    /// A synthetic host with its rooms and clip set directly, for tests of a scene consumer in
-    /// another crate that build a doodad without the loader pipeline.
+    /// A synthetic host with its rooms and clip set directly, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
     pub fn staged(
         radius: f32,
         center: Vec3,
