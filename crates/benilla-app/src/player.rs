@@ -92,8 +92,8 @@ pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
 pub(crate) use posture::{change_stand_state, sit_or_stand, toggle_sheath};
 pub(crate) use wire_in::{
-    control_update, hand_back_control_at_create, in_local_control, mover_outgoing, mover_stored,
-    replay_deferred_control,
+    clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
+    mover_outgoing, mover_stored, replay_deferred_control,
 };
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.

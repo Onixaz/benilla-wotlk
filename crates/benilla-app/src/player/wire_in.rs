@@ -92,6 +92,13 @@ fn defer_control(world: &mut World, guid: u64, allow: bool) {
     }
 }
 
+/// The unit system's init empties the slot (`0x742b85`).
+pub(crate) fn clear_deferred_control(world: &mut World) {
+    if let Some(mut slot) = world.get_resource_mut::<DeferredControl>() {
+        slot.0 = None;
+    }
+}
+
 /// The unit `guid` names, held as a unit (`0x4d4db0`, mask 8).
 fn unit_entity(world: &World, guid: u64) -> Option<Entity> {
     let e = *world
@@ -1255,6 +1262,21 @@ mod control_tests {
         assert!(in_local_control(&world, VEHICLE));
         assert_eq!(world.resource::<DeferredControl>().0, None);
         assert_eq!(global(&world), ME);
+    }
+
+    /// A session's start empties the slot with the mover (`0x742b85`, `0x742b1e`): a grant held
+    /// for a vehicle out of view in the last session is not replayed at its create in the next.
+    #[test]
+    fn a_session_start_drops_an_update_held_for_a_unit_not_in_view() {
+        let (mut world, _rx) = fixture();
+        control_update(&mut world, VEHICLE, true);
+        assert_eq!(world.resource::<DeferredControl>().0, Some((VEHICLE, true)));
+        crate::vehicle::init_unit_system(&mut world);
+        assert_eq!(world.resource::<DeferredControl>().0, None);
+        assert_eq!(global(&world), 0);
+        hold(&mut world, VEHICLE, 0x9);
+        replay_deferred_control(&mut world, VEHICLE);
+        assert!(!in_local_control(&world, VEHICLE), "no stale grant");
     }
 }
 

@@ -108,11 +108,13 @@ pub(crate) fn mover_disabled(world: &mut World, guid: u64) {
     }
 }
 
-/// The unit system's init at a world session's start (`0x742b1e`): no mover.
-pub(crate) fn clear_mover(world: &mut World) {
+/// The unit system's init at a world session's start: no mover (`0x742b1e`), and no control update
+/// held for a unit not in view (`0x742b85`).
+pub(crate) fn init_unit_system(world: &mut World) {
     if let Some(mut global) = world.get_resource_mut::<MoverGlobal>() {
         global.0 = 0;
     }
+    crate::player::clear_deferred_control(world);
 }
 
 /// The active player's mover init (`0x717c50`): our guid stored and the tail run, as at every
