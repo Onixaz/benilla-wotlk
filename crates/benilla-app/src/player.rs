@@ -81,7 +81,6 @@ use controller::control;
 pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
-pub(crate) use camera::FlyCam;
 pub(crate) use camera::{
     clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, FlyCam, VehicleChase,
     VehicleFade,
