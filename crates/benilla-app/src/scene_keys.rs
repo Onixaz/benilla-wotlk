@@ -744,4 +744,90 @@ mod tests {
             .collect();
         assert_eq!(fired, [b, a], "the later MODR entry fires first");
     }
+
+    /// Two doodads of one exterior group 65 yd ahead, whose MODR positions in the group are `modr_of_a` and `modr_of_b`, as the placement spawn stamps them from the model's per-group MODR index; the `$TST` keys the scene walk fires, in order.
+    fn group_doodads_fired(modr_of_a: u16, modr_of_b: u16) -> (Entity, Entity, Vec<Entity>) {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        use benilla_world::doodad_anim::DoodadAnimHost;
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        // One exterior (`0x8`) group the sort table takes from outdoors, in bucket 2.
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [60.0, -10.0, 0.0],
+                bbox_max: [80.0, 10.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        let building = app
+            .world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let mut doodad = |at: [f32; 3], modr: u16| {
+            let center = benilla_assets::coords::wow_to_bevy(at);
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged(
+                        0.5,
+                        center,
+                        building,
+                        &[0],
+                        Some((node, 1.0)),
+                        0.0,
+                        true,
+                    ),
+                    clip_anims(0, 0.5),
+                    GlobalTransform::from_translation(center),
+                    DoodadOrder {
+                        modr: std::sync::Arc::from(vec![modr]),
+                    },
+                ))
+                .id()
+        };
+        let a = doodad([62.0, -3.0, 1.0], modr_of_a);
+        let b = doodad([62.0, 3.0, 1.0], modr_of_b);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for _ in 0..5 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        (a, b, fired)
+    }
+
+    /// An exterior group's doodads are tail-linked into its bucket in the group's MODR list order (`0x79995f`) and set from the bucket's head (`0x7987a0`), so the key walk fires the later MODR entry first, whichever entity is which.
+    #[test]
+    fn an_exterior_groups_later_modr_doodad_fires_its_keys_first() {
+        let (a, b, fired) = group_doodads_fired(3, 7);
+        assert_eq!(fired, [b, a], "b sits later in the group's MODR list");
+        let (a, b, fired) = group_doodads_fired(7, 3);
+        assert_eq!(fired, [a, b], "a sits later in the group's MODR list");
+    }
 }

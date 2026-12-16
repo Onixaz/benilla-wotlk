@@ -1953,3 +1953,134 @@ mod attach_bias_tests {
         assert_eq!(ATTACH_Z_BIAS.get(0x25), None);
     }
 }
+
+#[cfg(test)]
+mod map_link_walk_tests {
+    use super::*;
+    use crate::creature_anim::AnimSoundEvent;
+    use benilla_assets::coords::wow_to_bevy;
+    use benilla_world::view::{ViewDistance, WorldCamera};
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node 0.
+    fn keyed_clip() -> benilla_assets::ModelAnimations {
+        benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node: AnimationNodeIndex::new(0),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: vec![benilla_assets::ClipEvent {
+                    time: 0.5,
+                    ident: *b"$TST",
+                    data: 0,
+                    bone: 0,
+                    offset: Vec3::ZERO,
+                    point: Vec3::ZERO,
+                }]
+                .into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: false,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// Two animated GameObjects 40 yd ahead of a camera facing WoW +X, in one bucket, whose wire
+    /// creates land `first` then the other; the `$TST` keys the scene walk fires, in order.
+    fn fired_after_creates(first_is_a: bool) -> (Entity, Entity, Vec<Entity>) {
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<benilla_assets::WmoModel>();
+        app.init_resource::<ViewDistance>()
+            .init_resource::<MapLinkQueue>()
+            .add_message::<AnimSoundEvent>()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(200),
+            ))
+            .add_observer(queue_map_link_order)
+            .add_systems(Update, stamp_arrivals)
+            .add_systems(PostUpdate, crate::scene_keys::fire_scene_anim_keys);
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::from(
+                Transform::IDENTITY.looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y),
+            ),
+            Projection::Perspective(bevy::camera::PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 1.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
+        ));
+        let node = AnimationNodeIndex::new(0);
+        let mut go = |y: f32| {
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            app.world_mut()
+                .spawn((
+                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    keyed_clip(),
+                    player,
+                    GlobalTransform::from_translation(wow_to_bevy([40.0, y, 0.0])),
+                ))
+                .id()
+        };
+        let a = go(0.0);
+        let b = go(1.0);
+        // The wire creates, in order: each enters the map entity list as it is created.
+        let order = if first_is_a { [a, b] } else { [b, a] };
+        for e in order {
+            app.world_mut().entity_mut(e).insert(NetEntity {
+                kind: EntityKind::GameObject,
+                display_id: None,
+                scale: 1.0,
+            });
+        }
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            for e in [a, b] {
+                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+                player.animation_mut(node).unwrap().pause().seek_to(t);
+            }
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        (a, b, fired)
+    }
+
+    /// Two GameObjects in one bucket fire in the map entity list's order whichever entity is which: each create head-links the list (`0x7c0670` via `0x781a10`'s flag bit 3), the bucket walk takes the list from its head (`0x7b5590`), head-linking each into the bucket (`0x792f46`), and the key walk runs that set order backwards, so the later create fires first.
+    #[test]
+    fn the_later_created_game_object_in_a_bucket_fires_its_keys_first() {
+        let (a, b, fired) = fired_after_creates(true);
+        assert_eq!(fired, [b, a], "b was created last, at the list's head");
+        let (a, b, fired) = fired_after_creates(false);
+        assert_eq!(fired, [a, b], "a was created last, at the list's head");
+    }
+}

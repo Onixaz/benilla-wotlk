@@ -2368,4 +2368,164 @@ mod tests {
             doodad_modr: Default::default(),
         }
     }
+
+    /// Runs the frame's portal flood (`compute_wmo_pvs`) over the stairwell placed at the origin, the camera in the taproom (g1) over the stairwell (g0) looking along WoW +X.
+    fn flooded_stairwell() -> (World, Entity, Mat4) {
+        use bevy::camera::{CameraProjection, PerspectiveProjection};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        world.init_resource::<Assets<AdtTile>>();
+        world.init_resource::<TerrainStreamer>();
+        world.init_resource::<WmoCullProbe>();
+        world.init_resource::<CameraWmoFog>();
+        world.init_resource::<CameraInteriorClaim>();
+        world.init_resource::<ExteriorWindows>();
+        world.init_resource::<Messages<AssetEvent<WmoModel>>>();
+        let handle = world
+            .resource_mut::<Assets<WmoModel>>()
+            .add(stairwell_model());
+        let camera = Transform::from_translation(wow_to_bevy([0.0, 0.0, 12.0]))
+            .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+        let projection = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        };
+        let clip = projection.get_clip_from_view() * camera.to_matrix().inverse();
+        world.spawn((
+            WorldCamera,
+            GlobalTransform::from(camera),
+            Projection::Perspective(projection),
+        ));
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true, true],
+                interior_fog: vec![false, false],
+                liquid_visited: vec![false, false],
+                views: Vec::new(),
+                flooded: vec![None, None],
+            })
+            .id();
+        world
+            .run_system_once(compute_wmo_pvs)
+            .expect("the flood runs");
+        (world, building, clip)
+    }
+
+    /// An interior doodad host of `group` at a WoW point.
+    fn room_doodad(
+        building: Entity,
+        group: u16,
+        at: [f32; 3],
+    ) -> crate::doodad_anim::DoodadAnimHost {
+        let mut fade = crate::particles::EmitterFade::sphere(0.5, wow_to_bevy(at));
+        fade.instance = Some(building);
+        fade.room = Some(WmoGroupVis {
+            instance: building,
+            groups: [group].as_slice().into(),
+        });
+        crate::doodad_anim::DoodadAnimHost {
+            meshes: Vec::new(),
+            fade,
+            clip: None,
+            armed_at: 0.0,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            active: true,
+            parked_at: 0.0,
+            fade_out: None,
+        }
+    }
+
+    /// The room walk takes the groups in the order the portal walk reached them (`0x799310`, tail link `0x799366`): the taproom (g1) before the stairwell (g0), so g1's doodad is set first and its key fires last.
+    #[test]
+    fn the_room_walk_sets_the_first_visited_rooms_doodad_before_a_lower_group_index() {
+        use crate::scene_list::{doodad_step, DoodadOrder, SceneRooms, SetStep, SortView};
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, building, _) = flooded_stairwell();
+        let visits: Vec<u16> = world
+            .get::<WmoPortalInstance>(building)
+            .expect("the placement")
+            .views
+            .iter()
+            .map(|(g, _)| *g)
+            .collect();
+        assert_eq!(
+            visits.first(),
+            Some(&1),
+            "the flood enters the taproom before the stairwell: {visits:?}"
+        );
+        assert!(visits.contains(&0), "and reaches the stairwell: {visits:?}");
+        let stair = room_doodad(building, 0, [2.0, 0.0, 5.0]);
+        let tap = room_doodad(building, 1, [2.0, 0.0, 15.0]);
+        let order = DoodadOrder {
+            modr: Arc::from(vec![0]),
+        };
+        let view = SortView::new(wow_to_bevy([0.0, 0.0, 12.0]), wow_to_bevy([1.0, 0.0, 0.0]));
+        let (stair_step, tap_step): (SetStep, SetStep) = world
+            .run_system_once(move |rooms: SceneRooms| {
+                (
+                    doodad_step(&stair, Some(&order), &view, &rooms).expect("in the room walk"),
+                    doodad_step(&tap, Some(&order), &view, &rooms).expect("in the room walk"),
+                )
+            })
+            .expect("the step system runs");
+        assert!(
+            matches!(stair_step, SetStep::Room(..)) && matches!(tap_step, SetStep::Room(..)),
+            "both doodads are the room walk's: {stair_step:?} {tap_step:?}"
+        );
+        assert!(
+            tap_step < stair_step,
+            "the taproom is visited first, so its doodad is set first: {tap_step:?} {stair_step:?}"
+        );
+    }
+
+    /// An object linked into both rooms is set by the first group the walk reaches whose carried views keep its sphere (`0x793270` per group in visit order, guard `0x7932c4`): the taproom (g1), though its claim names the stairwell (g0).
+    #[test]
+    fn an_object_in_two_rooms_is_set_by_the_room_the_walk_reaches_first() {
+        use crate::scene_list::{
+            object_step, MapLinkOrder, Placed, SceneCull, SceneRooms, SetStep, SortView,
+        };
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, building, clip) = flooded_stairwell();
+        let eye = wow_to_bevy([0.0, 0.0, 12.0]);
+        let camera = GlobalTransform::from(
+            Transform::from_translation(eye).looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y),
+        );
+        let frustum = Frustum::from_clip_from_world(&clip);
+        // On the stairwell's rim, in both rooms' full-screen views.
+        let at = Placed {
+            world_box: (Vec3::new(3.0, -1.0, 9.0), Vec3::new(5.0, 1.0, 11.0)),
+            centre: wow_to_bevy([4.0, 0.0, 10.0]),
+            radius: 1.0,
+        };
+        let claim = UnitWmoRoom::claimed_with(
+            WmoRoom {
+                instance: building,
+                group: 0,
+            },
+            &[1],
+        );
+        let step = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let view = SortView::of_camera(&camera);
+                let cull = SceneCull::new(&camera, &frustum, 1000.0);
+                object_step(&view, &cull, &at, MapLinkOrder(-1), Some(&claim), &rooms)
+            })
+            .expect("the step system runs");
+        let Some(SetStep::Room(_, rank, group, ..)) = step else {
+            panic!("the room walk sets it: {step:?}");
+        };
+        assert_eq!(
+            (rank, group),
+            (0, 1),
+            "the first visited room, the taproom, takes it"
+        );
+    }
 }
