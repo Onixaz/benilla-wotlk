@@ -1232,10 +1232,9 @@ pub(crate) fn minimap_view_points(
 
 /// What the minimap and clock verbs read at the call, and the mask `SetMaskTexture` loads in it.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct MinimapLive<'w, 's> {
+pub(crate) struct MinimapLive<'w> {
     player: Option<Res<'w, Player>>,
     subject: Option<Res<'w, crate::player::ViewSubject>>,
-    cams: Query<'w, 's, (&'static Transform, &'static crate::player::FlyCam)>,
     inside: Option<Res<'w, MinimapInside>>,
     zoom: Option<ResMut<'w, MinimapLiveZoom>>,
     clock: Option<Res<'w, ClientGameTime>>,
@@ -1245,7 +1244,7 @@ pub(crate) struct MinimapLive<'w, 's> {
     images: Option<ResMut<'w, Assets<Image>>>,
 }
 
-impl MinimapLive<'_, '_> {
+impl MinimapLive<'_> {
     /// The game clock's hour and minute as stored (`0x608230` reads `0xd37f9c`, `0xd37f98`),
     /// `None` before the first time set.
     pub(crate) fn game_time(&self) -> Option<(i32, i32)> {
@@ -1264,15 +1263,12 @@ impl MinimapLive<'_, '_> {
     /// - an unheld followed guid answers the active camera's own facing `[cam+0x11c]` (`0x60a4ea`),
     ///   never our body, and `None` (0.0) with no active camera (`0x60a494`);
     /// - otherwise our body's facing when present, else the camera's own facing, else `None`.
-    pub(crate) fn camera_target_facing(&self) -> Option<f32> {
+    ///
+    /// `cam_yaw` is the active camera's own facing, read by the caller's one camera query.
+    pub(crate) fn camera_target_facing(&self, cam_yaw: Option<f32>) -> Option<f32> {
         let subject = self.subject.as_deref();
-        let cam_facing = || {
-            self.cams
-                .iter()
-                .next()
-                .map(|(_, c)| c.yaw())
-                .or_else(|| subject.and_then(|s| s.camera_pose.map(|p| p.facing)))
-        };
+        let cam_facing =
+            || cam_yaw.or_else(|| subject.and_then(|s| s.camera_pose.map(|p| p.facing)));
         if subject.is_some_and(|s| s.unheld_subject) {
             return cam_facing().map(|f| f.rem_euclid(std::f32::consts::TAU));
         }
@@ -2101,7 +2097,7 @@ mod mask_tests {
         let mut world = World::new();
         // No player, no camera → None (0).
         let mut live = SystemState::<super::MinimapLive>::new(&mut world);
-        assert_eq!(live.get_mut(&mut world).camera_target_facing(), None);
+        assert_eq!(live.get_mut(&mut world).camera_target_facing(None), None);
 
         // Player at facing 1.0, camera at facing 2.5 and pos (10, 20, 30), following unheld subject.
         let mut player = crate::player::Player::default();
@@ -2116,7 +2112,10 @@ mod mask_tests {
                 facing: 2.5,
             }),
         });
-        assert_eq!(live.get_mut(&mut world).camera_target_facing(), Some(2.5));
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_facing(None),
+            Some(2.5)
+        );
         let (draw_pt, indoor_pt) = super::minimap_view_points(
             Vec3::new(1.0, 2.0, 3.0),
             Some(world.resource::<crate::player::ViewSubject>()),
@@ -2129,7 +2128,7 @@ mod mask_tests {
         world
             .resource_mut::<crate::player::ViewSubject>()
             .camera_pose = None;
-        assert_eq!(live.get_mut(&mut world).camera_target_facing(), None);
+        assert_eq!(live.get_mut(&mut world).camera_target_facing(None), None);
 
         // Held remote subject → remote facing and position for both draw and indoor query.
         let dummy = world.spawn_empty().id();
@@ -2146,7 +2145,10 @@ mod mask_tests {
                 facing: 2.5,
             }),
         });
-        assert_eq!(live.get_mut(&mut world).camera_target_facing(), Some(4.0));
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_facing(None),
+            Some(4.0)
+        );
         let (draw_pt, indoor_pt) = super::minimap_view_points(
             Vec3::new(1.0, 2.0, 3.0),
             Some(world.resource::<crate::player::ViewSubject>()),

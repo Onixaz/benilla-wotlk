@@ -79,7 +79,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// What the `Unit*` getters read of a resolved guid's object at the call (`0x60c1f0`).
     unit_live: crate::ui_unit::held::UnitLive<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
-    minimap: crate::minimap::MinimapLive<'w, 's>,
+    minimap: crate::minimap::MinimapLive<'w>,
     /// The primary window and monitor and the picked size, the video verbs' reads.
     display: crate::video::DisplayLive<'w, 's>,
     pub(crate) place: Option<ResMut<'w, crate::area::PlayerPlace>>,
@@ -624,7 +624,9 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn camera_target_facing(&self) -> Option<f32> {
-        self.minimap.camera_target_facing()
+        // The camera's facing comes through the barber's query: `FlyCam` is held once, mutably,
+        // for the barber close's restore.
+        self.minimap.camera_target_facing(self.barber.camera_yaw())
     }
 
     fn minimap_inside(&self) -> bool {
