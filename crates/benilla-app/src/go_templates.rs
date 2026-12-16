@@ -319,6 +319,21 @@ impl GameObjectTemplates {
         self.entry(guid).and_then(|e| self.templates.get(e))
     }
 
+    /// The cached GameObject name without firing a query, for name scans (`0x52013d`).
+    pub(crate) fn peek_name(
+        &self,
+        guid: u64,
+        store: Option<&crate::net::ObjectStore>,
+    ) -> Option<&str> {
+        self.get(guid)
+            .or_else(|| {
+                store
+                    .and_then(|s| s.0.object_entry())
+                    .and_then(|e| self.templates.get(e))
+            })
+            .map(|t| t.name.as_str())
+    }
+
     /// The spawn's template entry: the descriptor's where it was recorded, else the guid's.
     fn entry(&self, guid: u64) -> Option<u32> {
         let recorded = self.entry_of.read().unwrap().get(&guid).copied();

@@ -39,6 +39,27 @@ pub(crate) struct Totems {
 }
 
 impl Totems {
+    /// The live totem guid in 0-based `slot` (`[0xbd0b00 + slot*0x20 + 0x8]`), for `TargetTotem`
+    /// (`0x5262e0`).
+    pub(crate) fn guid(&self, slot: usize) -> Option<u64> {
+        self.slots
+            .get(slot)?
+            .as_ref()
+            .map(|t| t.guid)
+            .filter(|&g| g != 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_slot_for_test(&mut self, slot: usize, guid: u64) {
+        self.slots[slot] = Some(Totem {
+            guid,
+            duration_ms: 60_000,
+            start_ms: 0,
+            icon: None,
+            name: None,
+        });
+    }
+
     /// The slot holding `guid` (`0x5139b0`); a zero guid holds none.
     fn slot_of(&self, guid: u64) -> Option<usize> {
         (guid != 0)

@@ -611,6 +611,26 @@ fn answer_step(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
+        // `InteractUnit(unitToken[, exactMatch])` (`0x527f00` -> `0x5277b0`): resolves the target
+        // object and runs the world right-click (select + interact) inside the call.
+        HostAsk::InteractUnit { unit, exact } => {
+            match crate::target::resolve_interact_unit(world, UiScript::in_call(lua), unit, exact) {
+                crate::target::InteractResolve::NoActivePlayer => Some(HostAnswer::Done),
+                crate::target::InteractResolve::Target(None) => Some(HostAnswer::Declined),
+                crate::target::InteractResolve::Target(Some(entity)) => {
+                    step_then_fire(
+                        world,
+                        |world| {
+                            crate::target::hold_setter_rest(world, |world| {
+                                crate::target::right_click_entity_in_call(world, entity);
+                            })
+                        },
+                        |world, &(_, rest)| crate::target::setter_tail(world, rest),
+                    );
+                    Some(HostAnswer::Done)
+                }
+            }
+        }
         // Answered above, outside the borrow.
         HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit => None,
     }
@@ -668,6 +688,19 @@ fn apply_one(
             }
             ScriptCall::TargetNearest { mode, reverse } => {
                 appliers.p0().target_nearest(mode, reverse, ui.0);
+            }
+            ScriptCall::TargetDirection {
+                facing,
+                cone,
+                enemy,
+            } => {
+                appliers.p0().target_direction(facing, cone, enemy, ui.0);
+            }
+            ScriptCall::TargetDirectionFinished => {
+                appliers.p0().target_direction_finished();
+            }
+            ScriptCall::TargetTotem(slot) => {
+                appliers.p0().target_totem(slot, ui.0);
             }
             ScriptCall::TargetLastTarget => appliers.p0().target_last_target(ui.0),
             ScriptCall::ClearTarget => appliers.p0().clear_target(ui.0),

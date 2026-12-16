@@ -14,9 +14,10 @@ use super::model::Model;
 const MACRO_LINE: usize = 1023;
 const MACRO_BODY: usize = 1023;
 
-/// The running macro's nearest-target bit (`0x20` of `[0xbeaf44]`): the first `TargetNearestEnemy`,
-/// `TargetNearestEnemyPlayer`, `TargetNearestFriend` or `TargetNearestFriendPlayer` of a run clears
-/// it, and the run's later ones do nothing (`0x525ad0` to `0x525b90`).
+/// The running macro's nearest-target bit (`0x20` of `[0xbeaf44]`): the first `TargetNearest`,
+/// `TargetNearestEnemy`, `TargetNearestEnemyPlayer`, `TargetNearestFriend`,
+/// `TargetNearestFriendPlayer`, `TargetDirectionEnemy` or `TargetDirectionFriend` of a run clears
+/// it, and the run's later ones do nothing (`0x525a90` to `0x525cd0`).
 pub(crate) const MACRO_TARGET_NEAREST: u32 = 0x20;
 
 /// One key's override entries by priority, newest first (`0x5603d0`).
