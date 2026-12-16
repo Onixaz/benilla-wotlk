@@ -900,16 +900,26 @@ pub(crate) mod tests {
         app.world().get::<ParticleEmitter>(e).unwrap().seq
     }
 
-    /// A model frame's pane alpha multiplies the emitter cloud's alpha, as 12340 folds the model's
-    /// `+0x178` into `+0x198` (`0x82f26e`, stored `0x82f279`), which `0x830c05` clamps into the
-    /// emitter's `+0x130` (`0x830c29`).
-    #[test]
-    fn a_pane_alpha_scales_the_emitter_cloud() {
-        assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
-        assert!((emitter_alpha(1.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
-        assert!((emitter_alpha(0.5, 0.5, 0.5) - 0.125).abs() < 1e-6);
+    /// Spawn a minimal emitter, set its pane alpha to `pane`, and run one frame of the sim; returns
+    /// the emitter's stored `pane_alpha` and `alpha` (the draw alpha its quads carry).
+    fn simulated_alpha(pane: f32) -> (f32, f32) {
+        use bevy::camera::primitives::Frustum;
+        use bevy::camera::{Camera, PerspectiveProjection, Projection};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
+        app.add_plugins(bevy::MinimalPlugins);
+        app.init_resource::<ParticleTuning>();
+        app.init_resource::<buffer::EffectQuads>();
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::liquid::Underwater>();
+        app.init_resource::<crate::liquid::WaterIndex>();
+        app.init_resource::<avian3d::collider_tree::ColliderTrees>();
+        app.insert_resource(Assets::<Image>::default());
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(16));
+        app.insert_resource(time);
         let e = app
             .world_mut()
             .run_system_once(move |mut c: Commands| {
@@ -925,14 +935,44 @@ pub(crate) mod tests {
             .unwrap();
         app.world_mut()
             .entity_mut(e)
+            .insert(GlobalTransform::IDENTITY);
+        app.world_mut()
+            .entity_mut(e)
             .get_mut::<ParticleEmitter>()
             .unwrap()
-            .set_alpha(0.5);
+            .set_alpha(pane);
+        app.world_mut().spawn((
+            crate::view::WorldCamera,
+            GlobalTransform::IDENTITY,
+            Frustum::default(),
+            Camera::default(),
+            Projection::from(PerspectiveProjection::default()),
+        ));
+        app.world_mut()
+            .run_system_once(super::sim::simulate_particles)
+            .unwrap();
         let cloud = app.world().get::<ParticleEmitter>(e).unwrap();
-        assert_eq!(cloud.pane_alpha, 0.5);
-        // The sim's draw alpha (what `DrawFrame.alpha` carries), not only the setter.
-        assert!((cloud.draw_alpha(1.0, 1.0) - 0.5).abs() < 1e-6);
-        assert!((cloud.draw_alpha(0.5, 0.5) - 0.125).abs() < 1e-6);
+        (cloud.pane_alpha, cloud.alpha)
+    }
+
+    /// A model frame's pane alpha multiplies the emitter cloud's alpha, as 12340 folds the model's
+    /// `+0x178` into `+0x198` (`0x82f26e`, stored `0x82f279`), which `0x830c05` clamps into the
+    /// emitter's `+0x130` (`0x830c29`).
+    #[test]
+    fn a_pane_alpha_scales_the_emitter_cloud() {
+        assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
+        assert!((emitter_alpha(1.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
+        assert!((emitter_alpha(0.5, 0.5, 0.5) - 0.125).abs() < 1e-6);
+        // The sim writes `*alpha = draw_alpha`, the value `DrawFrame.alpha` carries: a half-alpha
+        // pane must reach the emitter's stored alpha.
+        let (pane, alpha) = simulated_alpha(0.5);
+        assert_eq!(pane, 0.5);
+        assert!(
+            (alpha - 0.5).abs() < 1e-6,
+            "pane alpha 0.5 -> stored cloud alpha {alpha}"
+        );
+        let (_, full) = simulated_alpha(1.0);
+        assert!((full - 1.0).abs() < 1e-6, "pane alpha 1 -> {full}");
     }
 
     /// A Spawn/Stand/Despawn GameObject (the battlefield banners) keeps its idle in slot 1, slot 0
