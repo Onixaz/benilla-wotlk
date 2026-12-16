@@ -197,6 +197,8 @@ pub(crate) enum NameWait {
     QuestTooltip(benilla_ui::widget::FrameHandle),
     /// The companion lists' creature name lookup (`0x53ebc0`).
     Companion,
+    /// A linked trade skill's owner name lookup (`0x5de390` -> `0x5d9f50`).
+    TradeSkillLink(u32),
 }
 
 /// One cached creature template head.
@@ -744,6 +746,7 @@ fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
                 crate::ui_companion::creature_callback(world, entry, found);
             }
         }
+        NameWait::TradeSkillLink(id) => crate::ui_tradeskill::link_name_callback(world, id, found),
     }
 }
 

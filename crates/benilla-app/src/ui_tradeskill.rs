@@ -102,8 +102,8 @@ const ITEM_MOD_TOKENS: [&str; 49] = [
 
 /// The difficulty band on the raw rank (`0x5dd5a0`), a zero `trivialLow` read as
 /// `trivialHigh - 25`, or 0 when trivialHigh is 25.
-pub(crate) fn difficulty(rank: u32, low: u32, high: u32) -> TradeSkillDifficulty {
-    let (rank, high) = (i64::from(rank), i64::from(high));
+fn difficulty(rank: i64, low: u32, high: u32) -> TradeSkillDifficulty {
+    let high = i64::from(high);
     let low = match i64::from(low) {
         0 if high != 25 => high - 25,
         0 => 0,
@@ -118,6 +118,36 @@ pub(crate) fn difficulty(rank: u32, low: u32, high: u32) -> TradeSkillDifficulty
     } else {
         TradeSkillDifficulty::Trivial
     }
+}
+
+/// One byte of a `|Htrade:` recipe bitmap decoded through `0xa1b688` (`0x5dd712`).
+fn decode_base64(byte: u8) -> u8 {
+    match byte {
+        b'A'..=b'Z' => byte - b'A',
+        b'a'..=b'z' => byte - b'a' + 26,
+        b'0'..=b'9' => byte - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => 0,
+    }
+}
+
+/// The fields of a `trade:` hyperlink payload after `"trade:"` (`0x5de300`):
+/// `<spellId>:<rank>:<maxRank>:<guidHex>:<bits>`.
+fn parse_trade_link(raw: &str) -> Option<(u32, i32, i32, u64, &str)> {
+    if raw.is_empty() {
+        return None;
+    }
+    let (spell_str, rest) = raw.split_once(':')?;
+    let spell_id: u32 = spell_str.parse().ok().filter(|&id| id != 0)?;
+    let (rank_str, after_rank) = rest.split_once(':')?;
+    let rank: i32 = rank_str.parse().ok()?;
+    let (max_str, after_max) = after_rank.split_once(':')?;
+    let max_rank: i32 = max_str.parse().ok()?;
+    let (guid_str, _) = after_max.split_once(':')?;
+    let guid = u64::from_str_radix(guid_str, 16).ok().filter(|&g| g != 0)?;
+    let (_, bits) = rest.rsplit_once(':')?;
+    Some((spell_id, rank, max_rank, guid, bits))
 }
 
 /// The slot-filter bits of a product's `InventoryType`: a bag, a finger and a trinket take one
@@ -254,6 +284,9 @@ fn product_texts(
 #[derive(Resource, Default)]
 pub(crate) struct TradeSkillOpen {
     pub(crate) list: TradeSkillList,
+    /// Link payloads awaiting their owner's name query (`0x5de390` -> `0x5d9f50`), keyed by wait id.
+    pending_links: std::collections::HashMap<u32, String>,
+    next_link_wait: u32,
 }
 
 impl TradeSkillOpen {
@@ -295,6 +328,7 @@ impl Plugin for UiTradeSkillPlugin {
 /// The game shutdown's trade-skill reset (`0x5dcaf0`), which keeps the filters it does not write.
 fn shutdown_game(mut open: ResMut<TradeSkillOpen>) {
     open.list.shutdown();
+    open.pending_links.clear();
 }
 
 /// Our player's recipe arrays, one per line, the hash the rebuild finds the open line's in
@@ -418,25 +452,119 @@ fn line_rec(
     catalog.line(line).map(|_| line)
 }
 
-/// The opener's line (`0x5de131` -> `0x5da5f0`) for its caster, our player: benilla takes the
-/// opener branch (`0x80d08c`) for our own press alone.
-fn opener_line(world: &World, spell_id: u32) -> Option<u32> {
-    let caster = world.get_resource::<SelfGuid>()?.0?;
+/// The opener's line (`0x5de131` -> `0x5da5f0`) for `owner`'s name record.
+fn opener_line_for(world: &World, owner: u64, spell_id: u32) -> Option<u32> {
+    let is_self = world.get_resource::<SelfGuid>().and_then(|g| g.0) == Some(owner);
     let names = world.get_resource::<crate::names::NameCache>()?;
     let catalog = &world.get_resource::<SkillLines>()?.catalog;
-    line_rec(names, caster, own_store(world), catalog, spell_id)
+    line_rec(
+        names,
+        owner,
+        is_self.then(|| own_store(world)).flatten(),
+        catalog,
+        spell_id,
+    )
+}
+
+/// The link payload carried into the open (`0x5de120`) when viewing another character's book.
+struct LinkedOpen {
+    bits: String,
+    rank: i32,
+    max_rank: i32,
 }
 
 /// The open (`0x5de120`) for opener `spell_id`, a step of the press whose cast attempt took the
 /// opener branch (`0x80d0ab`): the opener's line (`0x5de131` -> `0x5da5f0`), else nothing at all
 /// (`0x5de13f`); a running repeat stops and signals (`0x5de1c4`), then the rest at its own step.
 pub(crate) fn set_trade_skill(world: &mut World, spell_id: u32) {
-    let Some(line) = opener_line(world, spell_id) else {
-        debug!("ui_tradeskill: opener {spell_id} has no line for our name record — no open");
+    let Some(caster) = world.get_resource::<SelfGuid>().and_then(|g| g.0) else {
         return;
     };
+    open_trade_skill(world, spell_id, caster, None);
+}
+
+/// `SetHyperlink`'s `trade:` setter (`0x5de300`): decodes `<spell>:<rank>:<maxRank>:<guidHex>:<bits>`,
+/// requests the owner's name if uncached (`0x5de390` -> `0x5d9f50`), and opens the linked book
+/// through `0x5de120`.
+pub(crate) fn set_link(world: &mut World, raw: &str) {
+    let Some((spell_id, rank, max_rank, guid, bits)) = parse_trade_link(raw) else {
+        debug!("ui_tradeskill: malformed trade link — ignored");
+        return;
+    };
+    let cached = world
+        .get_resource::<crate::names::NameCache>()
+        .is_some_and(|n| n.peek(guid).is_some());
+    if !cached {
+        if let (Some(names), Some(net)) = (
+            world.get_resource::<crate::names::NameCache>(),
+            world.get_resource::<NetCommands>(),
+        ) {
+            let _ = names.resolve(guid, net);
+        }
+        let id = {
+            let Some(mut open) = world.get_resource_mut::<TradeSkillOpen>() else {
+                return;
+            };
+            open.next_link_wait = open.next_link_wait.wrapping_add(1);
+            let id = open.next_link_wait;
+            open.pending_links.insert(id, raw.to_string());
+            id
+        };
+        if let Some(mut waits) = world.get_resource_mut::<crate::names::NameWaits>() {
+            waits.wait(
+                crate::names::NameKey::Player(guid),
+                crate::names::NameWait::TradeSkillLink(id),
+            );
+        }
+        return;
+    }
+    open_trade_skill(
+        world,
+        spell_id,
+        guid,
+        Some(LinkedOpen {
+            bits: bits.to_string(),
+            rank,
+            max_rank,
+        }),
+    );
+}
+
+/// The trade-link name callback (`0x5d9f50`): on a found name, re-runs `set_link` (`0x5d9f5e`).
+pub(crate) fn link_name_callback(world: &mut World, wait_id: u32, found: bool) {
+    let raw = world
+        .get_resource_mut::<TradeSkillOpen>()
+        .and_then(|mut o| o.pending_links.remove(&wait_id));
+    if found {
+        if let Some(raw) = raw {
+            set_link(world, &raw);
+        }
+    }
+}
+
+/// The shared open (`0x5de120`) for own (`link = None`) and linked (`link = Some`) books.
+fn open_trade_skill(world: &mut World, spell_id: u32, owner: u64, link: Option<LinkedOpen>) {
+    let Some(line) = opener_line_for(world, owner, spell_id) else {
+        debug!("ui_tradeskill: opener {spell_id} has no line for {owner:#x} — no open");
+        return;
+    };
+    if let Some(ref linked) = link {
+        let valid = world.get_resource::<SkillLines>().is_some_and(|sl| {
+            sl.catalog.line(line).is_some_and(|l| l.can_link)
+                && sl
+                    .catalog
+                    .link_run(line)
+                    .is_some_and(|run| linked.bits.len() == run.len().div_ceil(6))
+        });
+        if !valid {
+            debug!("ui_tradeskill: linked opener {spell_id} failed link-run validation");
+            return;
+        }
+    }
     stop_recast(world);
-    crate::ui_script::live::in_turn(world, move |world| open_rest(world, spell_id, line));
+    crate::ui_script::live::in_turn(world, move |world| {
+        open_rest(world, spell_id, line, owner, link)
+    });
 }
 
 /// The repeat stop (`0x5d9ff0`): a waiting repeat cleared and signalled (`0x5da012`).
@@ -451,21 +579,36 @@ pub(crate) fn stop_recast(world: &mut World) {
     }
 }
 
-/// The open after its repeat stop: the item callbacks cleared (`0x5de1cc`); the opener of the line
-/// already open closes it (`0x5de1eb`); else the line switch and the rebuild with its update
-/// (`0x5de2c3`), then the show at its own step.
-fn open_rest(world: &mut World, spell_id: u32, line: u32) {
+/// The open after its repeat stop: the item callbacks cleared (`0x5de1cc`); an own opener of the
+/// own line already open closes it (`0x5de1d1`-`0x5de1eb`); else the line switch and the rebuild
+/// with its update (`0x5de2c3`), then the show at its own step.
+fn open_rest(world: &mut World, spell_id: u32, line: u32, owner: u64, link: Option<LinkedOpen>) {
     clear_item_callbacks(world);
     let Some(mut open) = world.get_resource_mut::<TradeSkillOpen>() else {
         return;
     };
-    if open.list.line == line {
+    if link.is_none() && !open.list.is_linked() && open.list.line == line {
         debug!("ui_tradeskill: opener {spell_id} closes skill line {line}");
         close(world);
         return;
     }
-    debug!("ui_tradeskill: opener {spell_id} opens skill line {line}");
-    open.list.open_line(line, spell_id);
+    match link {
+        Some(linked) => {
+            debug!("ui_tradeskill: link opens skill line {line} of {owner:#x}");
+            open.list.open_linked(
+                line,
+                spell_id,
+                owner,
+                linked.bits,
+                linked.rank,
+                linked.max_rank,
+            );
+        }
+        None => {
+            debug!("ui_tradeskill: opener {spell_id} opens skill line {line}");
+            open.list.open_owned(line, spell_id, owner);
+        }
+    }
     refresh(world, true);
     crate::ui_script::live::in_turn(world, open_show);
 }
@@ -559,12 +702,17 @@ fn refresh_system(
     let known = actions.as_deref().map_or(&empty, |a| &a.spells);
     let line = open.list.line;
     let mut pending = Vec::new();
-    // The open line's array (`0x5dd7ac`); no player, or no array, exits with nothing filed
-    // (`0x5dd79e`, `0x5dd7b6`).
-    let rows = recipes
-        .line(line)
-        .filter(|_| line != 0)
-        .and_then(|array| live.rows(line, array, &mut pending));
+    // Linked mode decodes the base64 bitmap over `link_run` (`0x5dd6a6`-`0x5dd79a`); own mode
+    // reads the player's recipe array (`0x5dd79c`-`0x5dd7bf`).
+    let rows = if line == 0 {
+        None
+    } else if open.list.is_linked() {
+        live.linked_rows(&open.list, &mut pending)
+    } else {
+        recipes
+            .line(line)
+            .and_then(|array| live.rows(&open.list, array, &mut pending))
+    };
     for &product in &pending {
         if let Some(w) = waits.as_deref_mut() {
             w.wait(product, RecordWait::TradeSkillList, false);
@@ -690,16 +838,25 @@ impl TradeSkillLive<'_, '_> {
     /// The open line's recipes as the rebuild files them (`0x5dd5a0`), entry i of the line's
     /// array in add order (`0x5dd910`); a create-item recipe whose product record misses joins
     /// `pending`, asked (`0x5ddaf1`). `None` with no player.
-    fn rows(&self, line: u32, array: &[u32], pending: &mut Vec<u32>) -> Option<Vec<TradeSkillRow>> {
-        // The list's owner is our guid, as benilla opens no linked list (#1021).
-        let owner = self.self_guid.as_deref()?.0?;
+    fn rows(
+        &self,
+        list: &TradeSkillList,
+        array: &[u32],
+        pending: &mut Vec<u32>,
+    ) -> Option<Vec<TradeSkillRow>> {
+        let me = self.self_guid.as_deref()?.0?;
+        let owner = if list.owner != 0 { list.owner } else { me };
         let names = self.names.as_deref()?;
         // The owner's name record, looked up without an ask; a miss exits (`0x5dd696`, `0x5dd6a0`).
         names.peek(owner)?;
         let store = self.store()?;
         let spells = self.spells.as_deref()?;
         let skill_lines = self.skill_lines.as_deref()?;
-        let rank = raw_rank(store, line);
+        let rank = if owner == me {
+            i64::from(raw_rank(store, list.line))
+        } else {
+            i64::from(list.linked_rank)
+        };
         // The ability lookup's race and class are the record's (`0x5dd916`, `0x5dd91c`), else our descriptor's.
         let (race, class) = names
             .player_traits(owner)
@@ -713,60 +870,129 @@ impl TradeSkillLive<'_, '_> {
             let Some(sla) = skill_lines.catalog.ability(spell_id, race, class) else {
                 continue;
             };
-            // The fewest crafts the bags cover (`0x5dda7c` -> `0x754d00`), -1 with no reagent.
-            let mut num_available: i32 = -1;
-            for &(entry, need) in d.reagents.iter() {
-                if entry == 0 || need == 0 || num_available == 0 {
-                    continue;
-                }
-                let have = self.have(store, entry);
-                let can = (have / need) as i32;
-                if num_available == -1 || num_available >= can {
-                    num_available = can;
-                }
-            }
-            let creates_item = CREATE_ITEM_EFFECTS.contains(&d.effects[0]);
-            let product_item = d.effect_item_type[0];
-            let (group, item_level, inv_slots) = if creates_item && product_item != 0 {
-                match self.asked(product_item) {
-                    Some(t) => (
-                        Some(TradeSkillGroup::SubClass {
-                            class: t.class,
-                            subclass: t.subclass,
-                            name: self
-                                .subclasses
-                                .as_deref()
-                                .and_then(|sc| sc.0.name(t.class, t.subclass))
-                                .map(str::to_string),
-                        }),
-                        t.item_level,
-                        product_slots(t.inventory_type),
-                    ),
-                    None => {
-                        pending.push(product_item);
-                        (None, 0, SLOT_NONEQUIP)
-                    }
-                }
-            } else {
-                (Some(TradeSkillGroup::Verb), 0, enchant_slots(d))
-            };
-            rows.push(TradeSkillRow {
+            rows.push(self.build_row(
                 spell_id,
-                name: d.name.clone(),
-                difficulty: difficulty(rank, sla.trivial_low, sla.trivial_high),
-                num_available,
-                trivial_high: sla.trivial_high,
-                group,
-                item_level,
-                inv_slots,
-            });
+                d,
+                sla.trivial_low,
+                sla.trivial_high,
+                rank,
+                Some(store),
+                pending,
+            ));
         }
         Some(rows)
     }
 
-    /// The open line at the call (`0x5db810`): `SkillLine.dbc`'s name and alternate verb, the
-    /// player's value read (`0x51a250`) and max read (`0x594710`).
-    pub(crate) fn line_view(&self, line: u32) -> TradeSkillLineView {
+    /// The linked book's recipes decoded from its base64 bitmap (`0x5dd6a6`-`0x5dd79a`).
+    fn linked_rows(
+        &self,
+        list: &TradeSkillList,
+        pending: &mut Vec<u32>,
+    ) -> Option<Vec<TradeSkillRow>> {
+        let bits = list.link_bits.as_deref()?;
+        let names = self.names.as_deref()?;
+        // The owner's name record, looked up without an ask; a miss exits (`0x5dd696`, `0x5dd6a0`).
+        names.peek(list.owner)?;
+        let spells = self.spells.as_deref()?;
+        let skill_lines = self.skill_lines.as_deref()?;
+        let run = skill_lines.catalog.link_run(list.line)?;
+        let store = self.store();
+        let self_guid = self.self_guid.as_deref().and_then(|g| g.0);
+        // Active player's live rank when viewing own link, else the link's rank (`0x5dd8ab`-`0x5dd8f0`).
+        let rank = match (store, self_guid) {
+            (Some(s), Some(me)) if me == list.owner => i64::from(raw_rank(s, list.line)),
+            _ => i64::from(list.linked_rank),
+        };
+        let mut rows = Vec::new();
+        for (idx, ability) in run.iter().enumerate() {
+            let byte = bits.as_bytes().get(idx / 6).copied().unwrap_or(0);
+            if decode_base64(byte) & (1u8 << (idx % 6)) == 0 {
+                continue;
+            }
+            let Some(d) = spells.catalog.get(ability.spell_id) else {
+                continue;
+            };
+            if d.attributes & SPELL_ATTR_IS_TRADESKILL == 0 {
+                continue;
+            }
+            rows.push(self.build_row(
+                ability.spell_id,
+                d,
+                ability.trivial_low,
+                ability.trivial_high,
+                rank,
+                store,
+                pending,
+            ));
+        }
+        Some(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_row(
+        &self,
+        spell_id: u32,
+        d: &SpellDisplay,
+        trivial_low: u32,
+        trivial_high: u32,
+        rank: i64,
+        store: Option<&ObjectStore>,
+        pending: &mut Vec<u32>,
+    ) -> TradeSkillRow {
+        // The fewest crafts the bags cover (`0x5dda7c` -> `0x754d00`), -1 with no reagent.
+        let mut num_available: i32 = -1;
+        for &(entry, need) in d.reagents.iter() {
+            if entry == 0 || need == 0 || num_available == 0 {
+                continue;
+            }
+            let have = store.map_or(0, |s| self.have(s, entry));
+            let can = (have / need) as i32;
+            if num_available == -1 || num_available >= can {
+                num_available = can;
+            }
+        }
+        let creates_item = CREATE_ITEM_EFFECTS.contains(&d.effects[0]);
+        let product_item = d.effect_item_type[0];
+        let (group, item_level, inv_slots) = if creates_item && product_item != 0 {
+            match self.asked(product_item) {
+                Some(t) => (
+                    Some(TradeSkillGroup::SubClass {
+                        class: t.class,
+                        subclass: t.subclass,
+                        name: self
+                            .subclasses
+                            .as_deref()
+                            .and_then(|sc| sc.0.name(t.class, t.subclass))
+                            .map(str::to_string),
+                    }),
+                    t.item_level,
+                    product_slots(t.inventory_type),
+                ),
+                None => {
+                    pending.push(product_item);
+                    (None, 0, SLOT_NONEQUIP)
+                }
+            }
+        } else {
+            (Some(TradeSkillGroup::Verb), 0, enchant_slots(d))
+        };
+        TradeSkillRow {
+            spell_id,
+            name: d.name.clone(),
+            difficulty: difficulty(rank, trivial_low, trivial_high),
+            num_available,
+            trivial_high,
+            group,
+            item_level,
+            inv_slots,
+        }
+    }
+
+    /// The open line at the call (`0x5db810`, `0x5dae00`): `SkillLine.dbc`'s name and alternate
+    /// verb, and either the active player's ranks when the book's owner is our player or the
+    /// linked book's ranks (`0xc235e8`, `0xc235ec`).
+    pub(crate) fn line_view(&self, list: &TradeSkillList) -> TradeSkillLineView {
+        let line = list.line;
         let Some(l) = self
             .skill_lines
             .as_deref()
@@ -775,14 +1001,21 @@ impl TradeSkillLive<'_, '_> {
         else {
             return TradeSkillLineView::default();
         };
-        let (rank, max_rank) = self
-            .store()
-            .map_or((0, 0), |s| crate::ui_char::link_ranks(&s.0, line));
+        let self_guid = self.self_guid.as_deref().and_then(|g| g.0);
+        let own_owner = list.owner == 0 || self_guid == Some(list.owner);
+        let (rank, max_rank) = if own_owner {
+            self.store().map_or((0, 0), |s| {
+                let (r, m) = crate::ui_char::link_ranks(&s.0, line);
+                (i64::from(r), i64::from(m))
+            })
+        } else {
+            (i64::from(list.linked_rank), i64::from(list.linked_max_rank))
+        };
         TradeSkillLineView {
             name: Some(l.name.clone()),
             alt_verb: Some(l.alternate_verb.clone()),
-            rank: i64::from(rank),
-            max_rank: i64::from(max_rank),
+            rank,
+            max_rank,
         }
     }
 
@@ -995,8 +1228,8 @@ impl TradeSkillLive<'_, '_> {
         let Some(name) = name else {
             return true;
         };
-        // The text filter (`0x5dc110`) folds each text for case and accents before its search (`0x5dc24f` -> `0x7e11d0`): a lowercase fold for enUS.
-        let hit = |text: &str| text.to_lowercase().contains(name);
+        // The text filter (`0x5dc110`) folds each text for case and accents before its search (`0x5dc24f` -> `0x7e11d0`).
+        let hit = |text: &str| benilla_ui::locale::fold_case_accent(text).contains(name);
         let spell_text = |id: u32| self.description(id, known, global);
         if let Some(t) = product {
             let mut texts = Vec::new();
@@ -1314,6 +1547,8 @@ mod tests {
                 spell_id: 100 + i,
                 race_mask: if i == 2 { 1 << 1 } else { 0 },
                 class_mask: 0,
+                trivial_low: 0,
+                trivial_high: 0,
             })
             .collect();
         let catalog = SkillLineCatalog::from_link_run_for_tests(333, true, run);
@@ -1685,5 +1920,311 @@ mod tests {
             ]
         );
         assert_eq!(world.resource::<TradeSkillOpen>().line(), None);
+    }
+
+    /// `0x5dc110` folds recipe names with `0x7e11d0` for the active locale before matching.
+    #[test]
+    fn filter_spell_folds_accents_by_locale() {
+        let (mut app, _rx, _me) = craft_world();
+        let world = app.world_mut();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    1001,
+                    SpellDisplay {
+                        name: "Épée runique".into(),
+                        attributes: SPELL_ATTR_IS_TRADESKILL,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    1002,
+                    SpellDisplay {
+                        name: "Große Klinge".into(),
+                        attributes: SPELL_ATTR_IS_TRADESKILL,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    1003,
+                    SpellDisplay {
+                        name: "Poción menor".into(),
+                        attributes: SPELL_ATTR_IS_TRADESKILL,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    1004,
+                    SpellDisplay {
+                        name: "Ёжик".into(),
+                        attributes: SPELL_ATTR_IS_TRADESKILL,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        );
+        world.insert_resource(spells);
+        let matches = |world: &mut World, locale: usize, spell: u32, needle: &str| {
+            let needle = needle.to_string();
+            benilla_ui::locale::with_test_locale(locale, || {
+                world
+                    .run_system_cached_with(
+                        |In((spell, needle)): In<(u32, String)>, live: TradeSkillLive| {
+                            let empty = std::collections::BTreeSet::new();
+                            live.filter_spell(spell, 0, 0, Some(&needle), &empty, &|_| None)
+                        },
+                        (spell, needle),
+                    )
+                    .unwrap()
+            })
+        };
+        assert!(matches(world, 2, 1001, "epee"));
+        assert!(!matches(world, 0, 1001, "epee"));
+        assert!(matches(world, 3, 1002, "grosse"));
+        assert!(matches(world, 6, 1003, "pocion"));
+        assert!(matches(world, 8, 1004, "ежик"));
+    }
+
+    /// `SetHyperlink` on `trade:` (`0x62ddf3` -> `0x5de300` -> `0x5de120`): full mask decodes
+    /// every tradeskill recipe read-only with the link's rank/max and owner name, empty mask
+    /// opens with 0 entries and no `TRADE_SKILL_SHOW`, malformed links are ignored, and an
+    /// uncached owner waits on `NameWait::TradeSkillLink` (`0x5d9f50`).
+    #[test]
+    fn set_hyperlink_opens_linked_recipe_book_and_handles_empty_and_malformed_links() {
+        use benilla_formats::{LinkAbility, SkillLineCatalog};
+        const ALICE: u64 = 0xABC;
+        const BOB: u64 = 0xDEF;
+        const OPENER: u32 = 7411;
+        const LINE: u32 = 333;
+        const R1: u32 = 7421;
+        const R2: u32 = 7428;
+        const NON_TS: u32 = 7429;
+
+        let (mut app, rx, _me) = craft_world();
+        let world = app.world_mut();
+        // Close the default open window so we test fresh opens cleanly.
+        world.resource_mut::<TradeSkillOpen>().list.shutdown();
+        world
+            .resource_mut::<crate::names::NameCache>()
+            .insert_player(ALICE, "Alice".into(), None);
+        world.init_resource::<crate::names::NameWaits>();
+
+        let run = vec![
+            LinkAbility {
+                spell_id: OPENER,
+                race_mask: 0,
+                class_mask: 0,
+                trivial_low: 0,
+                trivial_high: 0,
+            },
+            LinkAbility {
+                spell_id: R1,
+                race_mask: 0,
+                class_mask: 0,
+                trivial_low: 100,
+                trivial_high: 200,
+            },
+            LinkAbility {
+                spell_id: R2,
+                race_mask: 0,
+                class_mask: 0,
+                trivial_low: 50,
+                trivial_high: 100,
+            },
+            LinkAbility {
+                spell_id: NON_TS,
+                race_mask: 0,
+                class_mask: 0,
+                trivial_low: 0,
+                trivial_high: 50,
+            },
+        ];
+        // 4 rows in link_run -> 1 base64 char: full bits 0..4 = 15 -> 'P'; empty = 'A'.
+        let linked_catalog = SkillLineCatalog::from_spell_lines([
+            (OPENER, LINE),
+            (R1, LINE),
+            (R2, LINE),
+            (NON_TS, LINE),
+        ])
+        .with_lines([(LINE, enchanting_line())])
+        .with_link_run(LINE, run);
+        world.insert_resource(SkillLines {
+            catalog: std::sync::Arc::new(linked_catalog),
+        });
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    OPENER,
+                    SpellDisplay {
+                        id: OPENER,
+                        name: "Enchanting".into(),
+                        effects: [benilla_formats::SPELL_EFFECT_TRADE_SKILL, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    R1,
+                    SpellDisplay {
+                        id: R1,
+                        name: "Runed Copper Rod".into(),
+                        attributes: SPELL_ATTR_IS_TRADESKILL,
+                        effects: [53, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    R2,
+                    SpellDisplay {
+                        id: R2,
+                        name: "Enchant Bracer".into(),
+                        attributes: SPELL_ATTR_IS_TRADESKILL,
+                        effects: [53, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    NON_TS,
+                    SpellDisplay {
+                        id: NON_TS,
+                        name: "Not A Recipe".into(),
+                        attributes: 0,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+        );
+        world.insert_resource(spells);
+
+        crate::ui_script::safe_world::lend(world, |s| {
+            s.run(
+                r#"EVENTS = {}
+                   local f = CreateFrame("Frame")
+                   f:RegisterEvent("TRADE_SKILL_UPDATE")
+                   f:RegisterEvent("TRADE_SKILL_SHOW")
+                   f:SetScript("OnEvent", function(_, e) EVENTS[#EVENTS + 1] = e end)
+                   TT = CreateFrame("GameTooltip", "ItemRefTooltip")"#,
+            )
+        })
+        .unwrap()
+        .unwrap();
+
+        // 1. Full mask ('P' = bits 0..4 set): decodes R1 & R2, drops OPENER & NON_TS (no 0x20 attr).
+        crate::ui_script::safe_world::lend(world, |s| {
+            s.run(r#"EVENTS = {} TT:SetHyperlink("trade:7411:150:225:ABC:P")"#)
+        })
+        .unwrap()
+        .unwrap();
+        let (events, linked, owner): (Vec<String>, Option<i64>, Option<String>) =
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.eval("local isL, who = IsTradeSkillLinked() return EVENTS, isL, who")
+            })
+            .unwrap()
+            .unwrap();
+        let (line_name, rank, max_rank, count, r1_diff, r2_diff): (
+            String,
+            i64,
+            i64,
+            i64,
+            String,
+            String,
+        ) = crate::ui_script::safe_world::lend(world, |s| {
+            s.eval(
+                r#"local ln, rk, mx = GetTradeSkillLine()
+                   local d1, d2 = "", ""
+                   for i = 1, GetNumTradeSkills() do
+                       local name, diff = GetTradeSkillInfo(i)
+                       if name == "Runed Copper Rod" then d1 = diff end
+                       if name == "Enchant Bracer" then d2 = diff end
+                   end
+                   return ln, rk, mx, GetNumTradeSkills(), d1, d2"#,
+            )
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(events, ["TRADE_SKILL_UPDATE", "TRADE_SKILL_SHOW"]);
+        assert_eq!((linked, owner.as_deref()), (Some(1), Some("Alice")));
+        assert_eq!(
+            (line_name.as_str(), rank, max_rank),
+            ("Enchanting", 150, 225)
+        );
+        // Header + 2 recipes = 3 entries.
+        assert_eq!(count, 3);
+        // At linked rank 150: R1 (100..200, mid 150) is "easy", R2 (50..100) is "trivial".
+        assert_eq!(r1_diff, "easy");
+        assert_eq!(r2_diff, "trivial");
+
+        // 2. Malformed links are silent no-ops and leave Alice's book open.
+        for bad in [
+            "trade:",
+            "trade:0:150:225:ABC:P",
+            "trade:7411:150:225:0:P",
+            "trade:7411:150:225:ABC",
+            "trade:7411:150:225:ABC:PP", // wrong mask length
+        ] {
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.run(&format!(r#"EVENTS = {{}} TT:SetHyperlink("{bad}")"#))
+            })
+            .unwrap()
+            .unwrap();
+            let (ev, cnt): (Vec<String>, i64) = crate::ui_script::safe_world::lend(world, |s| {
+                s.eval("return EVENTS, GetNumTradeSkills()")
+            })
+            .unwrap()
+            .unwrap();
+            assert!(ev.is_empty(), "{bad} should fire nothing");
+            assert_eq!(cnt, 3, "{bad} should leave the open book untouched");
+        }
+
+        // 3. Empty mask ('A'): 0 entries -> TRADE_SKILL_UPDATE fires, TRADE_SKILL_SHOW does not (`0x5de2d1`).
+        crate::ui_script::safe_world::lend(world, |s| {
+            s.run(r#"EVENTS = {} TT:SetHyperlink("trade:7411:150:225:ABC:A")"#)
+        })
+        .unwrap()
+        .unwrap();
+        let (ev, cnt, is_l): (Vec<String>, i64, Option<i64>) =
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.eval("return EVENTS, GetNumTradeSkills(), select(1, IsTradeSkillLinked())")
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev, ["TRADE_SKILL_UPDATE"]);
+        assert_eq!(cnt, 0);
+        assert_eq!(is_l, Some(1));
+
+        // 4. Uncached owner asks NameQuery and opens when the name callback runs (`0x5de390` -> `0x5d9f50`).
+        crate::ui_script::safe_world::lend(world, |s| {
+            s.run(r#"EVENTS = {} TT:SetHyperlink("trade:7411:75:150:DEF:P")"#)
+        })
+        .unwrap()
+        .unwrap();
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, crate::net::ClientCommand::NameQuery { guid } if guid == BOB)),
+            "uncached owner sends NameQuery"
+        );
+        let waits = world
+            .resource_mut::<crate::names::NameWaits>()
+            .take(crate::names::NameKey::Player(BOB));
+        assert_eq!(waits.len(), 1);
+        world
+            .resource_mut::<crate::names::NameCache>()
+            .insert_player(BOB, "Bob".into(), None);
+        if let crate::names::NameWait::TradeSkillLink(id) = waits[0] {
+            link_name_callback(world, id, true);
+            crate::ui_script::live::fire_handler_events(world);
+        }
+        let (who, rk, mx, cnt): (Option<String>, i64, i64, i64) =
+            crate::ui_script::safe_world::lend(world, |s| {
+                s.eval(
+                    "local _, w = IsTradeSkillLinked() local _, r, m = GetTradeSkillLine() return w, r, m, GetNumTradeSkills()",
+                )
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!((who.as_deref(), rk, mx, cnt), (Some("Bob"), 75, 150, 3));
     }
 }

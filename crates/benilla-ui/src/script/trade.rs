@@ -680,6 +680,45 @@ impl super::UiScript {
         }
     }
 
+    /// Add the held cursor item to the open trade (`0x586b50`): a bound item goes to slot 7 when
+    /// empty and nowhere otherwise (`0x586b82`-`0x586b93`); an unbound item goes to the first
+    /// empty of the six traded slots, and nowhere when it already sits in one
+    /// (`0x586ba0`-`0x586bcc`). On success (`0x586be5`), the cursor clears with the item still
+    /// locked (`0x586be9`-`0x586bed`).
+    pub fn add_cursor_item_to_trade(&mut self, bound: bool) {
+        let mut model = self.model_mut();
+        let Some(CursorPayload::Item(item)) = model.cursor.clone() else {
+            return;
+        };
+        let Some(guid) = cursor::guid_at(&model, item.bag, item.slot) else {
+            return;
+        };
+        let slot: i64 = if bound {
+            if model.trade_own_items[6].is_some() {
+                return;
+            }
+            6
+        } else {
+            let mut free = None;
+            for i in 0..6 {
+                if let Some(own) = &model.trade_own_items[i] {
+                    if own.guid == guid {
+                        return;
+                    }
+                } else if free.is_none() {
+                    free = Some(i as i64);
+                }
+            }
+            let Some(slot) = free else {
+                return;
+            };
+            slot
+        };
+        if set_own_item(&mut model, slot, Some(item)) {
+            cursor::clear_cursor_with(&mut model, false, true);
+        }
+    }
+
     /// The partner setter's open leg (`0x587124`-`0x5873c4`), past the interact target's set (`0x587124`): the partner kept, both accept flags, the enchant spells and coins last signalled and the completion flag zero (`0x587143`-`0x587167`), then each slot's target id, count and enchant (`0x58716d`-`0x5871d1`) and our slots (`0x5871d6`-`0x58727a`). When our own initiate asked for the cursor (`0x703c30`), held coins fold into the offer, are signalled with `PLAYER_TRADE_MONEY` then `PLAYER_MONEY` (`0x587297`-`0x5872ca`) and `TRADE_SHOW` follows (`0x5872d8`); else a held item goes out to slot 1, or to slot 7 past `TRADE_POTENTIAL_BIND_ENCHANT` when bound (`0x58735e`, `0x58737b`), the cursor clearing with the item still locked (`0x587383`) and the slot written unsignalled (`0x587391`). `TRADE_SHOW` ends it (`0x5873c4`).
     pub fn open_trade_partner(&mut self, partner: u64, use_cursor: bool) {
         let mut model = self.model_mut();
@@ -2181,5 +2220,62 @@ mod tests {
             "nothing waits for the press pass"
         );
         assert!(!locked(&s, 1) && locked(&s, 2));
+    }
+
+    /// `0x586b50`: an unbound held item takes the first free of the six traded slots (refusing
+    /// duplicates and a full window), a bound item takes slot 7 only when empty, and on success
+    /// the cursor clears with the item still locked (`0x586be9`-`0x586bed`).
+    #[test]
+    fn add_cursor_item_to_trade_places_unbound_and_bound_items() {
+        let mut s = UiScript::new().unwrap();
+        open(&mut s);
+        // Unbound item -> slot 1, cursor cleared, item stays locked.
+        s.run("PickupContainerItem(0, 1)").unwrap();
+        s.add_cursor_item_to_trade(false);
+        assert!(s.cursor_item().is_none(), "cursor cleared on success");
+        assert!(locked(&s, 1), "offered item stays locked");
+        assert_eq!(
+            s.take_trade_item_sends(),
+            [TradeItemSend::Set {
+                id: 1,
+                bag: 0,
+                slot: 1,
+                guid: 0x4000_0000_0000_0001,
+            }]
+        );
+        // Same unbound item already in offer -> refused silently, cursor kept (`0x586ba7`-`0x586bb4`).
+        cursor::set_item_lock(&mut s.model_mut(), 0, 1, false);
+        s.run("PickupContainerItem(0, 1)").unwrap();
+        assert!(s.cursor_item().is_some());
+        s.add_cursor_item_to_trade(false);
+        assert!(s.take_trade_item_sends().is_empty());
+        assert!(s.cursor_item().is_some(), "duplicate stays on cursor");
+        s.clear_cursor_payload();
+        // Bound item -> slot 7 when empty.
+        s.model_mut().trade_item_facts.insert(
+            (0, 2),
+            TradeItemFacts {
+                bound: true,
+                ..Default::default()
+            },
+        );
+        s.run("PickupContainerItem(0, 2)").unwrap();
+        s.add_cursor_item_to_trade(true);
+        assert!(s.cursor_item().is_none());
+        assert!(locked(&s, 2));
+        assert_eq!(
+            s.take_trade_item_sends(),
+            [TradeItemSend::Set {
+                id: 7,
+                bag: 0,
+                slot: 2,
+                guid: 0x4000_0000_0000_0002,
+            }]
+        );
+        // Second bound item when slot 7 is occupied -> refused silently, cursor kept.
+        s.run("PickupContainerItem(0, 3)").unwrap();
+        s.add_cursor_item_to_trade(true);
+        assert!(s.take_trade_item_sends().is_empty());
+        assert!(s.cursor_item().is_some());
     }
 }

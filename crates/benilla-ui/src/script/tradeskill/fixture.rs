@@ -126,7 +126,9 @@ impl TradeSkillRecipe {
         let Some(name) = name else {
             return true;
         };
-        self.search_text.iter().any(|t| t.contains(name))
+        self.search_text
+            .iter()
+            .any(|t| crate::locale::fold_case_accent(t).contains(name))
     }
 }
 
@@ -220,6 +222,10 @@ impl LiveState for TradeSkillFixture {
 
     fn trade_skill_list_link(&self) -> Option<String> {
         self.state.as_ref()?.list_link.clone()
+    }
+
+    fn trade_skill_linked(&self) -> Option<Option<String>> {
+        self.list.is_linked().then_some(None)
     }
 
     fn trade_skill_filter_spell(

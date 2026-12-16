@@ -408,17 +408,22 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // SetTradeSkillItemNameFilter(text) (`0x5dd070` -> `0x5dcf60`): an empty or absent text clears
-    // it; the same text, case aside, is a no-op. Fires TRADE_SKILL_FILTER_UPDATE.
+    // it; the same text by case-insensitive UTF-8 compare (`0x5dcf94` -> `0x76ea40`) is a no-op,
+    // and the stored text is case- and accent-folded (`0x5dcfe5` -> `0x7e11d0`). Fires
+    // TRADE_SKILL_FILTER_UPDATE.
     g.set(
         "SetTradeSkillItemNameFilter",
         lua.create_function(|lua, text: Value| {
             let text = binding_abi::optional_string(lua, &text).filter(|s| !s.is_empty());
-            let folded = text.map(|s| s.to_lowercase());
             filter_edit(lua, "TRADE_SKILL_FILTER_UPDATE", |t| {
-                if folded == t.name_filter {
-                    return Ok(false);
+                match (&text, &t.name_filter) {
+                    (None, None) => return Ok(false),
+                    (Some(new), Some(cur)) if crate::locale::cmp_utf8_i(new, cur).is_eq() => {
+                        return Ok(false);
+                    }
+                    _ => {}
                 }
-                t.name_filter = folded;
+                t.name_filter = text.map(|s| crate::locale::fold_case_accent(&s));
                 Ok(true)
             })
         })?,
@@ -909,11 +914,20 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // IsTradeSkillLinked() (`0x5da310`): (1, name) while viewing a linked list, which no link
-    // opens here yet, so (nil, nil).
+    // IsTradeSkillLinked() (`0x5da310`): (1, ownerName) while viewing a linked list (`[0xc235e4]
+    // != 0`), else (nil, nil).
     g.set(
         "IsTradeSkillLinked",
-        lua.create_function(|_, ()| Ok(nils(2)))?,
+        lua.create_function(|lua, ()| {
+            let linked = with_live(lua, |l| l.trade_skill_linked()).flatten();
+            match linked {
+                Some(name) => Ok(MultiValue::from_vec(vec![
+                    Value::Integer(1),
+                    opt_str(lua, name.as_deref())?,
+                ])),
+                None => Ok(nils(2)),
+            }
+        })?,
     )?;
 
     Ok(())

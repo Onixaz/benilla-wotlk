@@ -48,6 +48,14 @@ pub struct TradeSkillList {
     pub line: u32,
     /// The opener's spell id (`[0xc235a0]`), the list link's.
     pub opener: u32,
+    /// The open book's owner guid (`[0xc23598]`), 0 with none.
+    pub owner: u64,
+    /// The base64 recipe bitmap while viewing a linked book (`[0xc235e4]`), `None` for our own.
+    pub link_bits: Option<String>,
+    /// The linked book's skill rank (`[0xc235e8]`).
+    pub linked_rank: i32,
+    /// The linked book's maximum skill rank (`[0xc235ec]`).
+    pub linked_max_rank: i32,
     /// Product records the rebuild asked for and still waits on (`[0xc235ac]`).
     pub items_pending: u32,
     /// The entries' recipes as the last rebuild filed them; the display indexes them.
@@ -90,6 +98,10 @@ impl Default for TradeSkillList {
         Self {
             line: 0,
             opener: 0,
+            owner: 0,
+            link_bits: None,
+            linked_rank: 0,
+            linked_max_rank: 0,
             items_pending: 0,
             rows: Vec::new(),
             display: Vec::new(),
@@ -154,10 +166,45 @@ impl TradeSkillList {
         self.filtered
     }
 
+    /// Whether the open list is a linked book (`[0xc235e4] != 0`).
+    pub fn is_linked(&self) -> bool {
+        self.link_bits.is_some()
+    }
+
     /// The open's line switch (`0x5de1f7`): a line other than the last resets the name, level and
     /// makeable filters, the sub-class, slot and fold masks, the slot bits and the selection
     /// (`0x5de264`-`0x5de2bb`).
     pub fn open_line(&mut self, line: u32, opener: u32) {
+        self.open_owned(line, opener, 0);
+    }
+
+    /// Own-book open (`0x5de1f7`): clears any linked bitmap and stores `owner` (`0xc23598`).
+    pub fn open_owned(&mut self, line: u32, opener: u32, owner: u64) {
+        self.owner = owner;
+        self.link_bits = None;
+        self.linked_rank = 0;
+        self.linked_max_rank = 0;
+        self.switch_line(line, opener);
+    }
+
+    /// Linked-book open (`0x5de1f7`-`0x5de25c`): stores the link's owner, bitmap and ranks.
+    pub fn open_linked(
+        &mut self,
+        line: u32,
+        opener: u32,
+        owner: u64,
+        bits: String,
+        rank: i32,
+        max_rank: i32,
+    ) {
+        self.owner = owner;
+        self.link_bits = Some(bits);
+        self.linked_rank = rank;
+        self.linked_max_rank = max_rank;
+        self.switch_line(line, opener);
+    }
+
+    fn switch_line(&mut self, line: u32, opener: u32) {
         self.line = line;
         self.opener = opener;
         if self.last_line != line {
@@ -193,6 +240,10 @@ impl TradeSkillList {
     pub fn shutdown(&mut self) {
         self.line = 0;
         self.opener = 0;
+        self.owner = 0;
+        self.link_bits = None;
+        self.linked_rank = 0;
+        self.linked_max_rank = 0;
         self.rows.clear();
         self.display.clear();
         self.filtered = 0;

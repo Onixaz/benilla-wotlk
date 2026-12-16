@@ -117,6 +117,10 @@ pub struct LinkAbility {
     pub race_mask: u32,
     /// `classmask`, column 4; 0 admits every class.
     pub class_mask: u32,
+    /// `trivialSkillLineRankLow`, column 11 (`0x5dd96b`).
+    pub trivial_low: u32,
+    /// `trivialSkillLineRankHigh`, column 10 (`0x5dd968`).
+    pub trivial_high: u32,
 }
 
 impl LinkAbility {
@@ -443,6 +447,12 @@ impl SkillLineCatalog {
     /// The same catalog with these line displays filed, for tests.
     pub fn with_lines(mut self, lines: impl IntoIterator<Item = (u32, SkillLineInfo)>) -> Self {
         self.lines.extend(lines);
+        self
+    }
+
+    /// The same catalog with `line_id`'s link run filed, for tests.
+    pub fn with_link_run(mut self, line_id: u32, run: Vec<LinkAbility>) -> Self {
+        self.link_runs.insert(line_id, run);
         self
     }
 
@@ -823,10 +833,14 @@ pub fn load_skill_line_catalog(chain: &mut Chain) -> Result<SkillLineCatalog> {
         if let (Some(skill_id), Some(spell_id)) =
             (u32_at(r, COL_SLA_SKILL_ID), u32_at(r, COL_SLA_SPELL_ID))
         {
+            let trivial_low = u32_at(r, COL_SLA_TRIVIAL_LOW).unwrap_or(0);
+            let trivial_high = u32_at(r, COL_SLA_TRIVIAL_HIGH).unwrap_or(0);
             let row = LinkAbility {
                 spell_id,
                 race_mask: u32_at(r, COL_SLA_RACE_MASK).unwrap_or(0),
                 class_mask: u32_at(r, COL_SLA_CLASS_MASK).unwrap_or(0),
+                trivial_low,
+                trivial_high,
             };
             if last_linkable == Some(skill_id) {
                 if let Some(line) = run {
