@@ -221,17 +221,12 @@ impl WmoPortalInstance {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WmoPlacementId(pub u32);
 
-/// A WMO placement's place in the map object defs' prepare order: `0x7b6110` walks
-/// `mapObjDefHash.m_fulllist` from its head and calls `0x792ad0` (at `0x7b6412`) per exterior
-/// group, which tail-links it into the bucket's list, so a bucket's list follows this order.
+/// A WMO placement's place in the map object defs' prepare order: `0x7bf120` tail-links each new
+/// def at `0x7bf1a5`, `0x7b6110` walks that list from its head (`0xd25440`, `0x7b6135`) and calls
+/// `0x792ad0` (at `0x7b6412`) per exterior group, which tail-links it into the bucket's list, so
+/// a bucket's list follows this order.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WmoPlacementOrder(pub u32);
-
-/// A WMO placement's rank in the frame's global room walk (`0x79a99e` renders the moved map
-/// object's callback before `0x79aa2c` renders the viewer's): the viewer's placement walks last,
-/// and the rest follow their prepare order.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct WmoWalkOrder(pub u32);
 
 /// One WMO room: a placement's instance entity and an absolute group index in it, the client's
 /// containing placed map object for the camera, with the group its containing-group set carries. It
@@ -338,15 +333,9 @@ pub fn floods(model: &WmoModel) -> bool {
 /// flood cannot narrow ([`floods`]) stays all-visible.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn compute_wmo_pvs(
-    mut commands: Commands,
     wmos: Res<Assets<WmoModel>>,
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    mut instances: Query<(
-        Entity,
-        &mut WmoPortalInstance,
-        Option<&WmoPlacementOrder>,
-        Option<&mut WmoWalkOrder>,
-    )>,
+    mut instances: Query<(Entity, &mut WmoPortalInstance)>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     mut probe: ResMut<WmoCullProbe>,
@@ -364,7 +353,7 @@ fn compute_wmo_pvs(
     let wmo_changed = wmo_events
         .read()
         .any(|e| matches!(e, AssetEvent::Added { .. } | AssetEvent::Modified { .. }));
-    let any_added = instances.iter_mut().any(|(_, inst, _, _)| inst.is_added());
+    let any_added = instances.iter_mut().any(|(_, inst)| inst.is_added());
     let pvs_key = (
         cam_t.affine(),
         proj.get_clip_from_view(),
@@ -400,11 +389,7 @@ fn compute_wmo_pvs(
     let mut claim: Option<InteriorClaim> = None;
     // `None` is the driver's outside leg: no containing map object, one full-screen walk.
     let mut windows: Option<Vec<Rect>> = None;
-    let mut ranked: Vec<(Entity, u32)> = instances
-        .iter()
-        .map(|(e, _, order, _)| (e, order.map_or(0, |o| o.0)))
-        .collect();
-    for (entity, mut inst, _, _) in &mut instances {
+    for (entity, mut inst) in &mut instances {
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
@@ -536,25 +521,6 @@ fn compute_wmo_pvs(
         }
         if latched {
             inst.set_changed();
-        }
-    }
-    // The room walk's placement order: Render runs the moved placement's callback first
-    // (`0x79a99e`) and the viewer's last (`0x79aa2c`); the rest follow the defs' prepare order.
-    let viewer = claim.map(|c| c.room.instance);
-    ranked.sort_by_key(|&(e, order)| (Some(e) == viewer, order, e.index()));
-    for (rank, (e, _)) in ranked.into_iter().enumerate() {
-        let rank = u32::try_from(rank).unwrap_or(u32::MAX);
-        if let Ok((_, _, _, walk)) = instances.get_mut(e) {
-            match walk {
-                Some(mut w) => {
-                    if w.0 != rank {
-                        w.0 = rank;
-                    }
-                }
-                None => {
-                    commands.entity(e).try_insert(WmoWalkOrder(rank));
-                }
-            }
         }
     }
     if camera_fog.0 != fog_target {
@@ -944,8 +910,8 @@ fn compute_pvs_traced<T: FloodTrace>(
         .is_some_and(|n| n.flags & EXTERIOR == 0);
     match seeds.in_group {
         Some(c) => {
-            // The containing-group set is walked in order, the seed group then the across group
-            // (`0x795d40` at `0x7ad261`-`0x7ad2b5`).
+            // The containing-group set, the seed group then the across group, is the set
+            // `0x795d40` builds, walked in order at `0x7ad261`-`0x7ad2b5`.
             flood.enter(
                 Step {
                     group: c,
@@ -1655,8 +1621,8 @@ mod tests {
         }
     }
 
-    /// The inside leg walks the containing-group set in order (`0x795d40` at `0x7ad261`-`0x7ad2b5`),
-    /// so the seed group is entered before the across group.
+    /// The inside leg walks the containing-group set in order (the set `0x795d40` builds, walked
+    /// at `0x7ad261`-`0x7ad2b5`), so the seed group is entered before the across group.
     #[test]
     fn the_flood_visits_the_seed_group_before_the_across_group() {
         let model = stairwell_model();
