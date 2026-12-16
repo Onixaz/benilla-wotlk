@@ -32,7 +32,6 @@ const LOGIN_PITCH: f32 = -0.45;
 /// `0x6e9a32`). The setter's sync, gated at `0x7291a2`, takes the held keys up for the next mover
 /// (`0x5fbbc0` at `0x729205`).
 fn flush_outgoing(world: &mut World) {
-    use super::move_queue::MoveEvent;
     let decks = world
         .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
         .unwrap_or_default();
@@ -41,7 +40,31 @@ fn flush_outgoing(world: &mut World) {
         .map_or(0, |t| t.elapsed().as_millis() as u32);
     let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
     let sender = world.get_resource::<NetCommands>().map(|n| n.0.clone());
-    let queued = world.resource_mut::<Player>().driven.queue.take();
+    // The loop reads the queue's head afresh each pass (`0x6ed832`), so what a sync queues
+    // is flushed too.
+    loop {
+        let queued = world.resource_mut::<Player>().driven.queue.take();
+        if queued.is_empty() {
+            break;
+        }
+        flush_events(world, queued, &decks, packet_offset, sender.as_ref());
+    }
+    let mut player = world.resource_mut::<Player>();
+    player.driven.block.halt();
+    player.walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
+    player.move_flags = MoveFlags::empty();
+    player.wire_tail = Default::default();
+}
+
+/// One batch of the flush's events, in order ([`flush_outgoing`]).
+fn flush_events(
+    world: &mut World,
+    queued: Vec<super::move_queue::Queued>,
+    decks: &[super::driven::Deck],
+    packet_offset: u32,
+    sender: Option<&crossbeam_channel::Sender<ClientCommand>>,
+) {
+    use super::move_queue::MoveEvent;
     for q in queued {
         match q.event {
             MoveEvent::RunMode { run } => world
@@ -54,8 +77,8 @@ fn flush_outgoing(world: &mut World) {
                     let mut player = world.resource_mut::<Player>();
                     let time = player.driven.last_ms.unwrap_or(q.time);
                     let mut asked =
-                        super::driven::flush_server(&mut player, ack, time, &decks, packet_offset);
-                    if let Some(sender) = &sender {
+                        super::driven::flush_server(&mut player, ack, time, decks, packet_offset);
+                    if let Some(sender) = sender {
                         let ran = std::mem::take(&mut asked.ran);
                         movement_net::send_ran(sender, &mut player, ran);
                     }
@@ -71,11 +94,6 @@ fn flush_outgoing(world: &mut World) {
             _ => {}
         }
     }
-    let mut player = world.resource_mut::<Player>();
-    player.driven.block.halt();
-    player.walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
-    player.move_flags = MoveFlags::empty();
-    player.wire_tail = Default::default();
 }
 
 /// Our player's hand-over status, `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
