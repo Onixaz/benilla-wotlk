@@ -173,7 +173,7 @@ impl Plugin for BindingsPlugin {
             .add_systems(
                 Update,
                 // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm` runs
-                // in `load_ingame_ui_on_world_entry`, before FrameXML and every addon; the commands
+                // at the in-game UI load's start, before FrameXML and every addon; the commands
                 // come with the load. The pass runs at the glue screens too, its world half only
                 // in the world.
                 run_input_pass
