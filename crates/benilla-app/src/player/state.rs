@@ -318,6 +318,12 @@ pub(crate) struct Player {
     /// Our own body's events while another unit is the mover, acked from its own status at the
     /// movement idle as its own block runs its queue (`0x6ed5bd`, `0x6ed605`).
     pub(super) body_owed: Vec<super::movement_net::OwedAck>,
+    /// Our own body's queue while another unit is the mover (`[movement+0x13c]`): each unit keeps
+    /// its own, which the movers walk runs as that unit's (`0x6f09f0` at `0x6f147f`).
+    pub(super) body_queue: super::move_queue::MoveQueue,
+    /// Our own body's path while another unit is the mover (`[movement+0xbc]`), which holds its
+    /// queue until it runs out (`0x6f1421`).
+    pub(super) body_path: Option<benilla_movement::spline::Path>,
     /// Events with no mover driven to run them (before control is taken, or detached), acked from
     /// the parked status at the movement idle.
     pub(super) undriven_owed: Vec<super::movement_net::OwedAck>,

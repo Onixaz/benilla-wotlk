@@ -643,3 +643,124 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
         ]
     );
 }
+
+/// Each unit keeps its own move queue and the movers walk runs it as that unit's (`0x6f13e0` ->
+/// `0x6f09f0` at `0x6f147f`), skipping a unit on a path (`0x6f1421`): a root queued on our body
+/// under its path waits there, the mover setter skips the flush (`0x7290c7`-`0x7290d8`), and the
+/// root stays our body's across the store (`0x72910a`), never run on the vehicle taken. The control
+/// update, the root and the path come in one poll and the far sight that hands the vehicle over in
+/// the next; the root is acked from our own rooted status once our path runs out, and the
+/// vehicle's block takes no root.
+#[test]
+fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
+    use super::input_characterization_tests as input;
+    use crate::creature_anim::move_flags::ROOT;
+    use crate::net::ClientCommand;
+    use benilla_protocol::messages::MoveMode;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
+    input::uncovered(&mut rig);
+    rig.run(1);
+    input::key_body(&mut rig, "MOVEFORWARD");
+    rig.run(1);
+    rx.try_iter().for_each(drop);
+    let start = benilla_assets::coords::bevy_to_wow(input::pos(&rig));
+    let end = [start[0] + 1.0, start[1], start[2]];
+    let line = |c: ClientCommand| match c {
+        ClientCommand::Move { kind, flags, .. } => {
+            Some(format!("{kind:?} rooted={}", flags.contains(ROOT)))
+        }
+        ClientCommand::MoveModeAck {
+            guid, mode, flags, ..
+        } => Some(format!(
+            "ack {mode:?} {} rooted={}",
+            if guid == ME { "ours" } else { "theirs" },
+            flags.contains(ROOT)
+        )),
+        ClientCommand::SetActiveMover { guid } => Some(format!(
+            "set {}",
+            if guid == ME { "ours" } else { "vehicle" }
+        )),
+        ClientCommand::NotActiveMover { .. } => Some("not".into()),
+        _ => None,
+    };
+    rig.packets(
+        vec![
+            control(DEMOLISHER),
+            SessionEvent::MoveMode {
+                guid: ME,
+                counter: 4,
+                mode: MoveMode::Root,
+                apply: true,
+            },
+            SessionEvent::MonsterMove {
+                guid: ME,
+                transport: None,
+                seat: -1,
+                start,
+                spline_id: 9,
+                path: vec![start, end],
+                facing: benilla_protocol::MonsterMoveFacing::None,
+                stop: false,
+                duration_ms: 1500,
+                flying: false,
+                run_mode: true,
+                arc: None,
+                facing_fixed: false,
+                falling: false,
+                animation: None,
+                cycle: None,
+                spline_flags: 0,
+                waypoints: vec![end],
+            },
+        ],
+        1,
+    );
+    rig.packets(vec![charm(DEMOLISHER), farsight(DEMOLISHER)], 1);
+    let mut sent: Vec<String> = Vec::new();
+    // The path runs on the clock, so the frames wait it out.
+    for _ in 0..600 {
+        sent.extend(rx.try_iter().filter_map(line));
+        if sent.iter().any(|s| s.starts_with("ack")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rig.run(1);
+    }
+    sent.extend(rx.try_iter().filter_map(line));
+    let driven_rooted = rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .driven
+        .block
+        .flags
+        & benilla_movement::flags::ROOT
+        != 0;
+    let ack = sent.iter().position(|s| s.starts_with("ack"));
+    let set = sent.iter().position(|s| s == "set vehicle");
+    assert_eq!(
+        (
+            sent.first().cloned(),
+            ack.is_some_and(|a| set.is_some_and(|s| a > s)),
+            sent.iter()
+                .filter(|s| s.starts_with("ack"))
+                .cloned()
+                .collect::<Vec<_>>(),
+            sent.iter()
+                .filter(|s| !s.starts_with("ack") && s.contains("rooted=true"))
+                .count(),
+            driven_rooted,
+        ),
+        (
+            Some("set vehicle".to_string()),
+            true,
+            vec!["ack Root ours rooted=true".to_string()],
+            0,
+            false
+        ),
+        "{sent:?}"
+    );
+}

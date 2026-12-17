@@ -18,6 +18,9 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        wire_in::run_body_queue(&mut player, idle_ms);
+    }
     server_ride::drive_self_ride(world, idle_ms);
     let Some(begun) = crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
     else {
@@ -645,11 +648,16 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
-            // The server's events but the knockbacks, which wait for the executor.
-            let acks = player
-                .driven
-                .queue
-                .take_server(|a| !matches!(a, movement_net::OwedAck::Knock(_)));
+            // The server's events but the knockbacks, which wait for the executor; a path on the
+            // block holds them all, its unit skipped by the movers walk (`0x6f1421`).
+            let acks = if player.driven.path.is_some() {
+                Vec::new()
+            } else {
+                player
+                    .driven
+                    .queue
+                    .take_server(|a| !matches!(a, movement_net::OwedAck::Knock(_)))
+            };
             return Some(Begun::Sends(Sends::Undriven(acks)));
         }
         // The look turns the turn keys into strafes (`0x5fafbc`).

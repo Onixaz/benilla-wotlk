@@ -582,6 +582,19 @@ impl Path {
         f64::from(z)
     }
 
+    /// Whether the path has run out by `time`, as its plot finds it: stopped or ended, a factored
+    /// duration of zero (`0x98ca95`), or past that duration and not looping (`0x98cab6`,
+    /// `0x98cabe`).
+    pub fn runs_out_by(&self, time: u32) -> bool {
+        if !self.live() || self.flags & ENDED != 0 {
+            return true;
+        }
+        let duration = (fild_u32(self.duration_ms) * f64::from(self.duration_mod) + f64::from(HALF))
+            .trunc() as i64 as u32;
+        let elapsed = time.wrapping_sub(self.start_ms);
+        duration == 0 || ((elapsed as i32) >= 0 && elapsed >= duration && self.flags & CYCLIC == 0)
+    }
+
     /// Whether the path still runs (`0x4f5240`).
     pub fn live(&self) -> bool {
         self.flags & SPLINE_DONE == 0

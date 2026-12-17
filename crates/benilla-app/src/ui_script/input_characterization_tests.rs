@@ -1188,7 +1188,7 @@ pub(super) fn started(rig: &Rig) -> [i8; 4] {
 }
 
 /// Our body's position.
-fn pos(rig: &Rig) -> bevy::prelude::Vec3 {
+pub(super) fn pos(rig: &Rig) -> bevy::prelude::Vec3 {
     rig.app.world().resource::<crate::player::Player>().pos
 }
 

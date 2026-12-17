@@ -301,6 +301,7 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
         if guid == 0 {
             player.control_lost = true;
         } else {
+            hand_over_driven(&mut player, self_guid, guid);
             player.control_lost = false;
             player.foreign_mover = (self_guid != Some(guid)).then_some(guid);
             player.reseat = true;
@@ -313,6 +314,50 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
     if let Some(net) = world.get_resource::<NetCommands>() {
         let _ = net.0.send(ClientCommand::SetActiveMover { guid });
     }
+}
+
+/// The store's change of the unit we drive as the driven state's queue and path see it: each unit
+/// keeps its own (`[movement+0x13c]`, `[movement+0xbc]`), which the movers walk runs as that
+/// unit's (`0x6f09f0` at `0x6f147f`), so what the flush left (`0x7290c7`-`0x7290d8`) stays on the
+/// unit it was queued on. Our body's wait for it in [`Player::body_queue`] and come back with the
+/// reins; another unit's leave with it.
+fn hand_over_driven(player: &mut Player, self_guid: Option<u64>, new: u64) {
+    let old = player.foreign_mover.or(self_guid);
+    if old == Some(new) {
+        return;
+    }
+    let queue = std::mem::take(&mut player.driven.queue);
+    let path = player.driven.path.take();
+    if path.is_some() {
+        player.driven.block.release_path();
+        player.server_riding = false;
+    }
+    if old.is_some() && old == self_guid {
+        player.body_queue = queue;
+        player.body_path = path;
+    } else if Some(new) == self_guid {
+        player.driven.queue = std::mem::take(&mut player.body_queue);
+        player.body_path = None;
+    }
+}
+
+/// Our own body's update while another unit is the mover (`0x6f13e0`): skipped while its path
+/// runs (`0x6f1421`), then its server events run on its own state, their effects already there,
+/// and go to its acks from its own status ([`Player::body_owed`], `0x6ef860` -> `0x7413f0`).
+pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
+    if player.foreign_mover.is_none() || player.body_queue.is_empty() {
+        return;
+    }
+    if player
+        .body_path
+        .as_ref()
+        .is_some_and(|p| !p.runs_out_by(now_ms))
+    {
+        return;
+    }
+    player.body_path = None;
+    let mut ran = player.body_queue.take_server(|_| true);
+    player.body_owed.append(&mut ran);
 }
 
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
@@ -1613,9 +1658,10 @@ mod control_tests {
     }
 
     /// A server path on the outgoing mover skips the flush and the hand-over unless its flags hold
-    /// `0x400` (`0x7290c7`-`0x7290d8` jump to `0x729104` on a path without it): the queue waits and
-    /// only the claim goes; a `0x400` path still flushes (`0x7290dc`) and sends
-    /// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x7290fd`).
+    /// `0x400` (`0x7290c7`-`0x7290d8` jump to `0x729104` on a path without it): the queue waits on
+    /// our body, its own (`0x6f09f0` at `0x6f147f`), not on the unit taken, and only the claim goes;
+    /// a `0x400` path still flushes (`0x7290dc`) and sends `CMSG_MOVE_NOT_ACTIVE_MOVER`
+    /// (`0x7290fd`).
     #[test]
     fn a_server_path_skips_the_flush_and_the_hand_over_unless_it_holds_0x400() {
         use super::super::move_queue::{MoveEvent, Queued};
@@ -1636,17 +1682,20 @@ mod control_tests {
             }
             hold(&mut world, VEHICLE, 0x9);
             crate::vehicle::set_active_mover(&mut world, VEHICLE);
+            let p = world.resource::<Player>();
             seen.push((
                 sends(&rx),
-                world.resource::<Player>().driven.queue.is_empty(),
+                p.driven.queue.is_empty(),
+                p.body_queue.is_empty(),
             ));
         }
         assert_eq!(
             seen,
             [
-                (vec![format!("set {VEHICLE:#x}")], false),
+                (vec![format!("set {VEHICLE:#x}")], true, false),
                 (
                     vec![format!("not {ME:#x}"), format!("set {VEHICLE:#x}")],
+                    true,
                     true
                 ),
             ]
