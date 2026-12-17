@@ -122,9 +122,9 @@ pub(super) fn apply_look_sync(
 /// A relative move the input pass takes, handled as it takes it (`0x5fba60` at `0x512ce7`) when a
 /// look is engaged: the look's turn (`0x6020b0`) and its sync's sets at the move's read and places
 /// (`0x6023d0` at `0x5fbbb4`), so a binding later in the pass reads the camera this move left.
-/// Motion while the cursor is not held, or once the last mouse bit is let go, moves nothing.
-/// `false` with no look engaged: the move waits for the movement idle, which engages the look
-/// first.
+/// Motion while the cursor is not held, or with no mouse bit set, moves nothing, whether or not a
+/// look is engaged yet. `false` with a bit set and no look engaged: the move waits for the
+/// movement idle, which engages the look first.
 pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) -> bool {
     world
         .run_system_cached_with(relative_move, m)
@@ -150,11 +150,11 @@ fn relative_move(
     // reaches no handler; the handler syncs the body only under the turn bit (`0x5fa110` at
     // `0x5fbb03`).
     let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
-    if rig.look.is_none() {
-        return false;
-    }
     if word == 0 {
         return true;
+    }
+    if rig.look.is_none() {
+        return false;
     }
     let Ok(mut cam) = cam.single_mut() else {
         return false;

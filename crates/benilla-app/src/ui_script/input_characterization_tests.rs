@@ -2685,6 +2685,81 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
     assert_eq!(turned, [false, true, false, true]);
 }
 
+/// A press, its release and motion in one pass: the release's clear puts the mouse back to the
+/// cursor (`0x512dc0` at `0x5fa569`) before any look is engaged, so the motion is the cursor's
+/// and turns nothing, the idle's look included.
+#[test]
+fn motion_after_a_press_and_its_release_in_one_pass_turns_nothing() {
+    use bevy::input::mouse::{MouseButtonInput, MouseMotion};
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Burst(Option<bool>);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        let Some(release_first) = burst.0.take() else {
+            return;
+        };
+        let edge = |state| MouseButtonInput {
+            button: MouseButton::Right,
+            state,
+            window: Entity::PLACEHOLDER,
+        };
+        let press = edge(bevy::input::ButtonState::Pressed);
+        let release = edge(bevy::input::ButtonState::Released);
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        edges.write(press);
+        window.write(WindowEvent::MouseButtonInput(press));
+        if release_first {
+            edges.write(release);
+            window.write(WindowEvent::MouseButtonInput(release));
+        }
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        if !release_first {
+            edges.write(release);
+            window.write(WindowEvent::MouseButtonInput(release));
+        }
+    }
+    let mut turned = Vec::new();
+    for release_first in [true, false] {
+        let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        uncovered(&mut rig);
+        rig.app.init_resource::<Burst>().add_systems(First, deliver);
+        lua(&mut rig, r#"SetBinding("BUTTON2", "TURNORACTION")"#);
+        rig.run(2);
+        {
+            let world = rig.app.world_mut();
+            world.resource_mut::<crate::player::Player>().settling = false;
+            let mut q = world.query::<&mut bevy::window::Window>();
+            for mut w in q.iter_mut(world) {
+                w.focused = true;
+                let centre = Vec2::new(w.width(), w.height()) / 2.0;
+                w.set_cursor_position(Some(centre));
+            }
+        }
+        rig.run(1);
+        let yaw = |rig: &mut Rig| {
+            let world = rig.app.world_mut();
+            let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+            q.single(world).expect("the camera").yaw()
+        };
+        let before = yaw(&mut rig);
+        rig.app.world_mut().resource_mut::<Burst>().0 = Some(release_first);
+        rig.run(2);
+        turned.push(crate::creature_anim::wrap_pi(yaw(&mut rig) - before).abs() > 0.1);
+    }
+    assert_eq!(turned, [false, true]);
+}
+
 /// `TurnOrActionStop` clears the one turn bit whoever set it (`0x5fa450` at `0x5fc6a3`): a
 /// `MouselookStart`'s with no button ends inside the call, `IsMouselooking` answering it there,
 /// and a held right button's ends its look.
