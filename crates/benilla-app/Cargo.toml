@@ -115,10 +115,8 @@ objc2-foundation = { version = "0.2", features = ["NSArray", "NSData", "NSGeomet
 cpal = "0.17"
 
 # Windows CPU clocks for `perf::clock`; `GetLocalTime` for the log stamp (`ui_chat::logging`); the
-# layout's virtual keys for `bindings::layout`; the window subclass and message clock for
-# `input_stamp`.
+# layout's virtual keys for `bindings::layout`.
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
@@ -126,8 +124,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # The login cycle's fake realmd runs the server half of SRP6 (`net::io::cycle_tests`).

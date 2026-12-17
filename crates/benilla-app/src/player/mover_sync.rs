@@ -298,21 +298,18 @@ fn refused_step(bit: i8, stop: MoveEvent, sends: bool) -> Step {
     }
 }
 
-/// The movement clock now.
+/// The clock now (`0x86ae20`).
 fn clock_now(world: &World) -> u32 {
-    world
-        .get_resource::<Time>()
-        .map_or(0, |t| t.elapsed().as_millis() as u32)
+    crate::async_clock::now(world)
 }
 
-/// The time a verb's call carries: the OS time of the input event being handled, or of the last one
-/// handled for a call outside an input event (`0xb499a4` read at `0x5fc216`,
-/// [`crate::input_stamp::InputEventTime`]); with no OS time for it, the movement clock.
+/// The time a verb's call carries: the input event being handled, or the last one handled for a
+/// call outside an input event (`0xb499a4` read at `0x5fc216`,
+/// [`crate::async_clock::InputEventTime`]).
 pub(crate) fn input_time(world: &World) -> u32 {
     world
-        .get_resource::<crate::input_stamp::InputEventTime>()
-        .and_then(|t| t.0)
-        .unwrap_or_else(|| clock_now(world))
+        .get_resource::<crate::async_clock::InputEventTime>()
+        .map_or(0, |t| t.0)
 }
 
 /// A call's time `t` raised to the movement's last update (`0x5fbc29`-`0x5fbc3f`).
@@ -1121,6 +1118,9 @@ mod tests {
     /// A binding body's verb with the `World` lent: its bit's set or clear, then the sync.
     fn key(world: &mut World, input: benilla_ui::script::HeldInput, down: bool) {
         use benilla_ui::script::BindingInput;
+        // The key event's time, as its dispatch stores it (`0xb499a4` at `0x4943e2`).
+        let now = clock_now(world);
+        world.insert_resource(crate::async_clock::InputEventTime(now));
         if down {
             start(world, input);
         } else {

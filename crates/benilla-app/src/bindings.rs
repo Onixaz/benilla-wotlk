@@ -164,8 +164,7 @@ impl Plugin for BindingsPlugin {
         app.add_plugins(layout::plugin)
             .init_resource::<BindingDispatch>()
             .init_resource::<BindingsState>()
-            .init_resource::<crate::input_stamp::InputStamps>()
-            .init_resource::<crate::input_stamp::InputEventTime>()
+            .init_resource::<crate::async_clock::InputEventTime>()
             .add_systems(
                 Update,
                 (
@@ -368,9 +367,9 @@ pub(crate) struct DispatchInputs<'w, 's> {
     state: ResMut<'w, BindingsState>,
     focus_lost: MessageReader<'w, 's, bevy::input::keyboard::KeyboardFocusLost>,
     cover: Option<Res<'w, crate::loading_screen::LoadingScreen>>,
-    // Each event's OS time, lent to its dispatch (`0xb499a4`).
-    stamps: Res<'w, crate::input_stamp::InputStamps>,
-    event_time: ResMut<'w, crate::input_stamp::InputEventTime>,
+    // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
+    clock: crate::async_clock::AsyncClock<'w>,
+    event_time: ResMut<'w, crate::async_clock::InputEventTime>,
 }
 
 /// [`latch_and_dispatch`]'s memory across frames.
@@ -518,9 +517,8 @@ pub(crate) fn latch_and_dispatch(
     // release edges unlatch and run the `runOnUp` up-half.
     let typing = p.capture.typing;
     let events: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
-    let mut seen = crate::input_stamp::Seen::default();
     for ev in &events {
-        p.event_time.0 = seen.time(&p.stamps, ev.key_code, ev.state == ButtonState::Pressed);
+        p.event_time.0 = p.clock.now();
         let key = chord::normalize_key(ev.key_code);
         match ev.state {
             ButtonState::Pressed => {
@@ -581,8 +579,9 @@ pub(crate) fn latch_and_dispatch(
         MouseButton::Forward,
         MouseButton::Back,
     ] {
-        use crate::input_stamp::Source;
-        p.event_time.0 = p.stamps.time_of(Source::Button(b), true, 0);
+        if buttons.just_pressed(b) {
+            p.event_time.0 = p.clock.now();
+        }
         if buttons.just_pressed(b)
             && !sup
             && p.hover.0.is_none()
@@ -599,7 +598,7 @@ pub(crate) fn latch_and_dispatch(
             }
         }
         if buttons.just_released(b) {
-            p.event_time.0 = p.stamps.time_of(Source::Button(b), false, 0);
+            p.event_time.0 = p.clock.now();
             release!(Held::Mouse(b));
         }
     }
@@ -624,9 +623,9 @@ pub(crate) fn latch_and_dispatch(
             key,
         };
         if let Some(command) = resolve!(chord, false).map(str::to_owned) {
-            for n in 0..steps.unsigned_abs() as usize {
+            for _ in 0..steps.unsigned_abs() {
                 // The notch's press and release at its wheel message's time (`0x4948d0`).
-                p.event_time.0 = p.stamps.notch_time(steps > 0, n);
+                p.event_time.0 = p.clock.now();
                 press!(command.clone(), Held::Wheel);
                 release!(Held::Wheel);
             }
@@ -643,12 +642,11 @@ pub(crate) fn latch_and_dispatch(
             stuck.push(*k);
         }
     }
-    p.event_time.0 = None;
+    // No input event: the release reads the last event's time, which only an event's handler
+    // writes (`0xb499a4`).
     for k in stuck {
         release!(k);
     }
-    // The store holds the pass's last message's time once its events are handled.
-    p.event_time.0 = p.stamps.last();
 }
 
 /// Is this input physically down, per bevy's button planes? The stuck-latch sweep and the
@@ -809,8 +807,7 @@ mod tests {
             .init_resource::<PointerOverUiPanel>()
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
-            .init_resource::<crate::input_stamp::InputStamps>()
-            .init_resource::<crate::input_stamp::InputEventTime>()
+            .init_resource::<crate::async_clock::InputEventTime>()
             .init_resource::<LayoutNames>()
             .init_resource::<FrameEdges>()
             // The frame's edges, read off the word and the one-shot verbs' calls by the tests.

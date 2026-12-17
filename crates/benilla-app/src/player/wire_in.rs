@@ -36,9 +36,8 @@ fn flush_outgoing(world: &mut World) {
     let decks = world
         .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
         .unwrap_or_default();
-    let now_ms = world
-        .get_resource::<Time>()
-        .map_or(0, |t| t.elapsed().as_millis() as u32);
+    // The packet clock less the clock now (`0x86ae20`).
+    let now_ms = crate::async_clock::now(world);
     let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
     let sender = world.get_resource::<NetCommands>().map(|n| n.0.clone());
     // The loop reads the queue's head afresh each pass (`0x6ed832`), so what a sync queues
@@ -754,7 +753,7 @@ pub(crate) fn receive_server_moves(world: &mut World) {
 /// [`receive_server_moves`]'s step.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn receive(
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut commands: Commands,
     mut player: ResMut<Player>,
     mut cameras: Query<&mut FlyCam, With<Camera>>,
@@ -780,7 +779,8 @@ fn receive(
         return;
     };
     receive_messages(
-        &time,
+        clock.frame(),
+        clock.now(),
         &mut commands,
         &mut player,
         &mut cam,
@@ -797,10 +797,12 @@ fn receive(
     );
 }
 
-/// The events read, held and released at their handler's time ([`receive_server_moves`]).
+/// The events read, held and released at their handler's time, `now_ms`, the clock the handler
+/// reads (`0x86ae20` at `0x7307ab`) ([`receive_server_moves`]).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn receive_messages(
     time: &Time,
+    now_ms: u32,
     commands: &mut Commands,
     player: &mut Player,
     cam: &mut FlyCam,
@@ -815,7 +817,6 @@ pub(super) fn receive_messages(
     driven: Option<u64>,
     own_body: bool,
 ) {
-    let now_ms = time.elapsed().as_millis() as u32;
     let p = player;
     for t in teleports.read() {
         p.received_at.push((t.arrival, now_ms));
@@ -1805,6 +1806,7 @@ mod handover_tests {
         // The frame's packets in their handlers' step, then the movement idle's take-over.
         receive_messages(
             &time,
+            time.elapsed().as_millis() as u32,
             &mut commands,
             &mut player,
             cam,

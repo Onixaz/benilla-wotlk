@@ -686,6 +686,7 @@ fn a_move_key_closes_the_loot_ahead_of_a_same_frame_packets_event() {
 /// A key's body with the `World` lent, as the binding pass runs it, and what the observer saw
 /// inside it.
 pub(super) fn key_body(rig: &mut Rig, command: &str) -> Vec<Seen> {
+    key_event(rig);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         assert!(s.execute_binding(command, true)?);
         s.eval::<Vec<String>>("local t = CHARZ_LOG or {}; CHARZ_LOG = {}; return t")
@@ -695,6 +696,14 @@ pub(super) fn key_body(rig: &mut Rig, command: &str) -> Vec<Seen> {
     .iter()
     .map(|l| Seen::parse(l))
     .collect()
+}
+
+/// A key event's time stored as its dispatch stores it, the clock read as the pass takes it
+/// (`0x868d77`, `0xb499a4` at `0x4943e2`), for a body the test runs as that key's.
+pub(super) fn key_event(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let now = crate::async_clock::now(world);
+    world.resource_mut::<crate::async_clock::InputEventTime>().0 = now;
 }
 
 /// A move key's body closes the loot inside its call (`0x5fc290` -> `0x5fbbc0` at `0x5fc2c4` ->
@@ -844,11 +853,13 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
     );
 }
 
-/// Two starts in one pass each queue at their own key's OS time (`0xb499a4` written at `0x4943e2`,
-/// read at `0x5fc216`; `0x6ec090`), so they go out in call order, against the axis order a key
-/// sample would send them in, and each message carries its own call's time on the packet clock:
-/// the update runs the executor at each event's time (`0x6f0a5e`, `0x6ef860` -> `0x7413f0` ->
-/// `0x71f0c0`).
+/// Two starts in one pass each queue inside their own key's dispatch, at the clock the pass read
+/// as it took that key (`0x868d77` stored at `0x868da9`, handed to the key handler at `0x868dfb`,
+/// written to `0xb499a4` at `0x4943e2` and read at `0x5fc216`; `0x6ec090`), so they go out in call
+/// order, against the axis order a key sample would send them in, each message at its own call's
+/// time on the packet clock: the update runs the executor at each event's time (`0x6f0a5e`,
+/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). A manual clock has no wall time inside the pass, so
+/// both calls read the same millisecond, as two keys of one pass practically do in 12340.
 #[test]
 fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -871,33 +882,22 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
         .resource_mut::<crate::player::Player>()
         .settling = false;
     rx.try_iter().count();
-    // The next frame reads the clock 10 ms on; the strafe key went down 7 ms before that read and
-    // the forward key 3 ms before it.
-    let read = rig
-        .app
-        .world()
-        .resource::<bevy::time::Time<bevy::time::Real>>()
-        .last_update()
-        .expect("a clock read")
-        + std::time::Duration::from_millis(10);
-    let feed = rig
-        .app
-        .world_mut()
-        .resource_mut::<crate::input_stamp::InputStamps>()
-        .test_feed();
-    use crate::input_stamp::{RawStamp, Source};
     use bevy::prelude::KeyCode;
-    for (key, before) in [(KeyCode::F6, 7), (KeyCode::F7, 3)] {
-        let at = read - std::time::Duration::from_millis(before);
-        feed.send(RawStamp {
-            source: Source::Key(key),
-            down: true,
-            at,
-        })
-        .unwrap();
+    for key in [KeyCode::F6, KeyCode::F7] {
         super::frame_order_characterization_tests::key_code(&mut rig, key, true);
     }
     rig.run(1);
+    let pass_ms = rig
+        .app
+        .world()
+        .resource::<bevy::time::Time>()
+        .elapsed()
+        .as_millis() as u32;
+    let stored = rig
+        .app
+        .world()
+        .resource::<crate::async_clock::InputEventTime>()
+        .0;
     let sent: Vec<_> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -912,11 +912,8 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
         "in call order"
     );
     let times: Vec<u32> = sent.iter().map(|s| s.1.expect("a call's time")).collect();
-    assert_eq!(
-        times[1].wrapping_sub(times[0]),
-        4,
-        "each at its own key's time: {times:?}"
-    );
+    assert_eq!(times[0], times[1], "both at the pass's clock: {times:?}");
+    assert_eq!(stored, pass_ms, "the store keeps the last key's time");
 }
 
 /// `ToggleSheath()` sets the sheath inside its call (`0x6e23a0` at `0x51a6d1`), through the setter
@@ -2023,6 +2020,7 @@ fn a_seated_move_under_the_look_faces_the_camera_inside_its_call() {
         key_body(&mut rig, "MOVEFORWARD");
         let now = rig.app.world().resource::<crate::player::Player>().facing();
         seen.push((look, now == cam, now == facing));
+        key_event(&mut rig);
         super::live::with_live_world(rig.app.world_mut(), |s| {
             s.execute_binding("MOVEFORWARD", false)?;
             s.run("MouselookStop()")

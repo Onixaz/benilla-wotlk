@@ -40,6 +40,7 @@ mod area_poi;
 mod area_trigger;
 #[cfg(feature = "dev")]
 mod asset_churn;
+mod async_clock;
 mod aura_visual;
 mod auto_combat;
 mod bindings;
@@ -80,7 +81,6 @@ mod go_difficulty;
 mod go_templates;
 #[cfg(feature = "dev")]
 mod hover_log;
-mod input_stamp;
 mod items;
 mod loading_screen;
 mod local_state;

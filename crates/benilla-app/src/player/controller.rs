@@ -142,7 +142,8 @@ fn send_owed(world: &mut World, sends: Sends) {
 /// [`control`]'s body up to the update: what it raises fires as the step returns.
 #[allow(clippy::type_complexity)]
 fn control_body(
-    time: Res<Time>,
+    // The frame's clock, and the clock the movement idle reads as it starts (`0x6f1492`).
+    clock: crate::async_clock::AsyncClock,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     // Tupled parameters keep this system under Bevy's limit of 16.
@@ -228,6 +229,8 @@ fn control_body(
     ),
 ) -> Option<Begun> {
     let (world, transports) = (&world_q.0, &world_q.1);
+    let idle_ms = clock.now();
+    let time = clock.frame();
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
         return None;
     };
@@ -241,7 +244,7 @@ fn control_body(
     let view_subject = &speed_ui.4;
     let self_guid = speed_ui.5 .0;
     let scoped = &speed_ui.6;
-    let dt = super::mover::move_step(&time).as_secs_f32();
+    let dt = super::mover::move_step(time).as_secs_f32();
     // Free fly reads no keys while an EditBox is `typing` (not the per-key `consumed`, a binding's
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
     let typing = ui_capture.typing;
@@ -382,7 +385,7 @@ fn control_body(
     // queued at their handlers' times and run by the executor, which applies and acks each
     // (`0x6ef860`).
     let acks = wire_in::apply_server_moves(
-        &time,
+        time,
         &mut commands,
         &mut player,
         &mut cam,
@@ -433,9 +436,7 @@ fn control_body(
 
     // Each event released here on the mover's queue at its handler's time (`0x6ec090`).
     for ack in acks {
-        let at = player
-            .take_received_at(ack.arrival())
-            .unwrap_or(time.elapsed().as_millis() as u32);
+        let at = player.take_received_at(ack.arrival()).unwrap_or(idle_ms);
         player.driven.queue.enqueue(super::move_queue::Queued {
             time: at,
             event: super::move_queue::MoveEvent::Server(ack),
@@ -586,10 +587,7 @@ fn control_body(
             || flight::height_above_ground(&collide, feet),
         );
         if let Some(edge) = edge {
-            let at = player
-                .driven
-                .last_ms
-                .unwrap_or(time.elapsed().as_millis() as u32);
+            let at = player.driven.last_ms.unwrap_or(idle_ms);
             let on = edge == flight::Edge::TakeOff;
             flight::queue_edge(&mut player, on, at);
             move_trace::flight(on, feet);
@@ -696,7 +694,7 @@ fn control_body(
         }
         // The body on 12340's movement layer: this frame's verbs, then the update (`0x6f09f0`).
         let held = player.settling;
-        let now_ms = time.elapsed().as_millis() as u32;
+        let now_ms = idle_ms;
         let (radius, scale, ghost, hover_height) = {
             let r = world_q.2.single().map_or(1.0 / 3.0, |r| r.0);
             let q = body.single().ok();

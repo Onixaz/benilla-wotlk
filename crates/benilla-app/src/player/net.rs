@@ -35,7 +35,7 @@ fn on_time_sync_req(
     self_guid: Res<SelfGuid>,
     index: Res<GuidIndex>,
     commands: Res<NetCommands>,
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     player: Option<ResMut<Player>>,
     mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
 ) {
@@ -56,7 +56,8 @@ fn on_time_sync_req(
             if p.foreign_mover.is_some() {
                 p.body_owed.push(sync);
             } else {
-                let at = time.elapsed().as_millis() as u32;
+                // The handler's clock, the event's time (`0x86ae20` at `0x6dc04d`).
+                let at = clock.now();
                 p.driven.queue.enqueue(super::move_queue::Queued {
                     time: at,
                     event: super::move_queue::MoveEvent::Server(sync),
@@ -80,7 +81,7 @@ fn on_set_collision_height(
     In(ev): In<SessionEvent>,
     player: Option<ResMut<Player>>,
     mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut commands: Commands,
 ) {
     let SessionEvent::MoveSetCollisionHeight {
@@ -96,9 +97,8 @@ fn on_set_collision_height(
         return;
     };
     let arrival = arrivals.next();
-    player
-        .received_at
-        .push((arrival, time.elapsed().as_millis() as u32));
+    // The handler's clock, the event's time (`0x86ae20` at `0x7307ab`).
+    player.received_at.push((arrival, clock.now()));
     player.held_heights.push(super::movement_net::HeightGrant {
         guid,
         counter,
