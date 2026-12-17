@@ -2097,4 +2097,31 @@ mod tests {
         );
         assert_eq!(list_of(&app), [doodad], "and it links");
     }
+
+    /// The tile walk adds a chunk only when its 4x4 block rect overlaps the frustum corners'
+    /// chunk rect (`0x7d6ccc` -> `0x7d6690`, the bounding box of the frustum corners converted at
+    /// `0x7959cb`-`0x795a42`): chunk (12, 12) sits one 4x4 block past the frustum's chunk-X edge
+    /// though its box still passes the per-plane frustum test at the cone's far corner. Its
+    /// listed doodad is not reached; the in-rect control chunk (0, 12) is.
+    #[test]
+    fn a_map_doodad_in_a_chunk_block_outside_the_frustum_chunk_rect_is_not_reached() {
+        let mut app = key_app();
+        place_camera(&mut app, [-669.0, 928.0, 0.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(
+            &[(0, 12, &[1]), (12, 12, &[2])],
+            &[1, 2],
+        ));
+        let control = spawn_map_doodad(&mut app, 1, [-600.0, 928.0, 0.0]);
+        let beyond = spawn_map_doodad(&mut app, 2, [-600.0, 928.0, 10.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [control],
+            "the control chunk's doodad fires; the block past the frustum rect does not (beyond {beyond:?})"
+        );
+        assert_eq!(
+            list_of(&app),
+            [control],
+            "the doodad of the block past the frustum rect is not reached"
+        );
+    }
 }
