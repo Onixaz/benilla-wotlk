@@ -408,8 +408,9 @@ fn ride_frame(
         turn: &mut p.deferred_turn,
         pitch: &mut p.deferred_pitch,
     };
-    // A path frame runs no events, so its update never stops for a sync.
-    p.driven.step(&mut run, decks, world, target, send);
+    // A path frame runs no events, so its update never stops for a sync nor asks for liquid.
+    p.driven
+        .step(&mut run, decks, world, target, &|_| false, send);
     let asked = run.asked;
     super::move_trace::block("out", now_ms, &player.driven.block);
     super::move_trace::ride(now_ms, player.driven.path.as_ref(), &player.driven.block);

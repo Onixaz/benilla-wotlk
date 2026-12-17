@@ -129,6 +129,8 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) path: &'a mut Option<benilla_movement::spline::Path>,
     /// Where a final facing's target stands.
     pub(super) target: &'a dyn Fn(u64) -> Option<MVec3>,
+    /// Whether liquid stands at a world point, the unit's object's query (`0x77f1e0`).
+    pub(super) liquid: &'a dyn Fn(Vec3) -> bool,
     /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
     /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
     pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
@@ -235,6 +237,7 @@ impl PlayerUnit<'_> {
                 continue;
             }
             let before = b.flags;
+            let mut sent = false;
             let ran = match e.event {
                 E::Start { forward } => {
                     b.start_move(forward, false);
@@ -282,9 +285,20 @@ impl PlayerUnit<'_> {
                     b.set_facing(f, deck);
                     true
                 }
+                // `0x6e9380`: a set that sinks a still water walker (`0x989bc0`'s return) sends
+                // no set; with liquid at the body (`0x77f1e0` at `0x6e93eb`) and a fall started
+                // (`0x98b710` at `0x6e93f9`), a heartbeat goes in its place (`0x71f0c0` at
+                // `0x6e9422`).
                 E::Pitch(p) => {
-                    b.set_pitch(p);
-                    true
+                    if b.set_pitch(p) {
+                        if (self.liquid)(world_of(b, self.decks)) && b.start_falling_unless_free() {
+                            self.heartbeat(b, time);
+                            sent = true;
+                        }
+                        false
+                    } else {
+                        true
+                    }
                 }
                 E::Fly { on: true } => b.start_flight(),
                 E::Fly { on: false } => {
@@ -293,12 +307,15 @@ impl PlayerUnit<'_> {
                 }
                 E::Server(_) => false,
             };
-            let mut sent = false;
             if ran {
                 let st = self.status(b, time);
-                sent = self
-                    .send
-                    .send_event(&mut self.asked.ran, self.flags2, e.event, st, time);
+                sent = self.send.send_event(
+                    &mut self.asked.ran,
+                    self.flags2,
+                    e.event,
+                    st,
+                    time,
+                );
                 if sent {
                     *self.deadline = time.wrapping_add(HEARTBEAT_MS);
                 }
@@ -434,6 +451,16 @@ pub(super) fn run_queue(
     player: &mut super::Player,
     time: u32,
 ) -> (Vec<super::movement_net::Outgoing>, bool) {
+    run_queue_over(player, time, &|_| false)
+}
+
+/// [`run_queue`] over a world whose liquid `liquid` answers.
+#[cfg(test)]
+pub(super) fn run_queue_over(
+    player: &mut super::Player,
+    time: u32,
+    liquid: &dyn Fn(Vec3) -> bool,
+) -> (Vec<super::movement_net::Outgoing>, bool) {
     let flags2 = player.modes.flags2;
     let p = player;
     let d = &mut p.driven;
@@ -444,6 +471,7 @@ pub(super) fn run_queue(
         decks: &[],
         path: &mut d.path,
         target: &|_| None,
+        liquid,
         events: Some(&mut d.queue),
         packet_offset: 0,
         send: super::movement_net::SendMemory {
@@ -481,6 +509,8 @@ pub(super) fn flush_server(
         decks,
         path: &mut d.path,
         target: &|_| None,
+        // The flush runs the server's events alone, never a pitch set.
+        liquid: &|_| false,
         events: None,
         packet_offset,
         send: super::movement_net::SendMemory {
@@ -773,6 +803,7 @@ impl Driven {
         decks: &[Deck],
         world: &mut dyn FacetSource,
         target: &dyn Fn(u64) -> Option<MVec3>,
+        liquid: &dyn Fn(Vec3) -> bool,
         send: super::movement_net::SendMemory<'_>,
     ) -> bool {
         let now = run.now_ms;
@@ -814,6 +845,7 @@ impl Driven {
             decks,
             path,
             target,
+            liquid,
             events: run.events.then_some(queue),
             packet_offset: run.packet_offset,
             send,
@@ -1083,6 +1115,41 @@ mod tests {
         assert_eq!(player.driven.deadline, 200 + super::HEARTBEAT_MS);
     }
 
+    /// A pitch set that sinks a still water walker sends no set (`0x6e9380` on `0x989bc0`'s
+    /// return): over liquid (`0x77f1e0` at `0x6e93eb`) it starts the fall (`0x98b710` at
+    /// `0x6e93f9`) and a heartbeat goes in its place (`0x71f0c0` at `0x6e9422`); with none at the
+    /// body nothing goes and the walker stays up.
+    #[test]
+    fn a_sinking_pitch_set_sends_a_heartbeat_over_liquid_and_nothing_elsewhere() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let walker = || {
+            let mut player = crate::player::Player::default();
+            player.driven.block.flags = mf::WATER_WALKING;
+            player.driven.queue.enqueue(Queued {
+                time: 100,
+                event: MoveEvent::Pitch(-1.0),
+            });
+            player
+        };
+        let mut over = walker();
+        let (ran, _) = super::run_queue_over(&mut over, 100, &|_| true);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [super::super::movement_net::Sent::Move(
+                crate::net::MoveKind::Heartbeat
+            )]
+        );
+        assert!(
+            over.driven.block.flags & mf::FALLING != 0,
+            "the fall started"
+        );
+        assert_eq!(over.driven.deadline, 100 + super::HEARTBEAT_MS);
+        let mut dry = walker();
+        let (ran, _) = super::run_queue_over(&mut dry, 100, &|_| false);
+        assert!(ran.is_empty(), "nothing goes: {ran:?}");
+        assert_eq!(dry.driven.block.flags & mf::FALLING, 0);
+    }
+
     /// A clock read behind the last update's runs nothing and keeps the last update's time, where a
     /// wrapped span would give up four billion ms (`0x6f14a2`-`0x6f14aa`); the next read past it
     /// moves from there.
@@ -1118,7 +1185,9 @@ mod tests {
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
-        assert!(p.driven.step(&mut behind, &[], &mut none, &|_| None, send));
+        assert!(p
+            .driven
+            .step(&mut behind, &[], &mut none, &|_| None, &|_| false, send));
         assert_eq!(behind.asked.skipped, 0, "no time given up");
         assert_eq!(p.driven.last_ms, Some(1000), "the last update's time kept");
         assert_eq!(p.driven.queue.events().count(), 1, "the event waits");
@@ -1148,6 +1217,7 @@ mod tests {
             decks: &decks,
             path: &mut path,
             target: &|_| None,
+            liquid: &|_| false,
             events: None,
             packet_offset: 0,
             send: super::super::movement_net::memory(&mut player),

@@ -111,6 +111,7 @@ fn update_piece(
     InMut(drive): InMut<Drive>,
     mut player: ResMut<Player>,
     facets: benilla_world::terrain_stream::WorldFacets,
+    point: benilla_world::world_point::WorldPoint,
 ) -> bool {
     let p = &mut *player;
     let send = movement_net::SendMemory {
@@ -119,8 +120,15 @@ fn update_piece(
         pitch: &mut p.deferred_pitch,
     };
     let mut source = facets.source();
-    p.driven
-        .step(&mut drive.run, &drive.decks, &mut source, &|_| None, send)
+    let liquid = |at: Vec3| swim::surface_over_feet(&point, at).is_some();
+    p.driven.step(
+        &mut drive.run,
+        &drive.decks,
+        &mut source,
+        &|_| None,
+        &liquid,
+        send,
+    )
 }
 
 /// The sends with the `World` lent: an undriven frame's acks, so an ack that syncs the mover
