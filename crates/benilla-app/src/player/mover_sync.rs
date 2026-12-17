@@ -340,7 +340,7 @@ fn emit(world: &mut World, ch: Channel, h: &Head, legs: (bool, bool), step: fn(i
     if stand && seated(world) {
         super::posture::set_stand(world, 0);
         if ch == Channel::Move {
-            let _ = world.run_system_cached(face_camera_on_stand);
+            let _ = world.run_system_cached(sync_free_look);
         }
     }
     if afk {
@@ -641,17 +641,19 @@ impl Synced {
     }
 }
 
-/// The free look's facing sync on a stand (`0x6023d0` at `0x5faf21`), past its gate (`0x5fa110`): a
-/// mover that may turn, under the turn bit's look (`[ic+4] & 1`), now standing, faces the camera
-/// through a facing set at the sync's clock read (`0x6025aa`, `0x5fb260` at `0x6025c5`).
-fn face_camera_on_stand(
+/// The free look's sync outside a relative move (`0x6023d0`), on a stand (`0x5faf21`) and on the
+/// bit set that first holds both mouse channels (`0x5fa2bc`), past its gate (`0x5fa110`): a mover
+/// that may turn, under the turn bit (`[ic+4] & 0x2000001`), standing, takes the camera's facing
+/// and the aim's pitch through their sets at the sync's own clock read (`0x6025aa`).
+fn sync_free_look(
     clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
-    rig: Option<Res<CameraControl>>,
-    cam: Query<&super::FlyCam>,
+    rig: Option<ResMut<CameraControl>>,
+    binds: Option<Res<BindingsState>>,
+    mut cam: Query<&mut super::FlyCam>,
     mover: Query<&ObjectStore, With<Embodied>>,
 ) {
-    let (Some(rig), Ok(store), Ok(cam)) = (rig, mover.single(), cam.single()) else {
+    let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
         return;
     };
     let gate = MoverInput {
@@ -660,9 +662,18 @@ fn face_camera_on_stand(
     };
     let may_turn = gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0);
     let standing = player.committed_stand_state(store.0.unit_stand_state()) == 0;
-    if may_turn && rig.world_mouse.turn() && standing && player.face_yaw != cam.yaw {
-        player.queue_facing(cam.yaw, clock.now());
+    let turn_bit = rig.world_mouse.turn() || binds.is_some_and(|b| b.pressed(Input::TurnOrAction));
+    if !(may_turn && turn_bit && standing) {
+        return;
     }
+    let facing = super::camera::look_facing(&mut rig, &mut cam);
+    let sync = super::camera::LookSync {
+        facing,
+        aim_pitch: cam.pitch + rig.smart_pivot.bias(),
+        at: clock.now(),
+        place: None,
+    };
+    super::controller::apply_look_sync(&mut player, &rig, &sync, true);
 }
 
 /// The committed stand state is not standing.
@@ -797,11 +808,15 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
     };
     let was_set = binds.control_word() & input.bit() != 0;
     binds.apply_script_input(benilla_ui::script::BindingInput::Start(input));
+    let now_both = !was_both && both_held(world);
+    if !was_set && now_both {
+        sync_both_channels(world);
+    }
     let cancels = !was_set
         && super::state::autorun_cancelled(
             input == HeldInput::MoveForward,
             input == HeldInput::MoveBackward,
-            !was_both && both_held(world),
+            now_both,
             false,
         );
     if cancels {
@@ -809,6 +824,12 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
             player.autorun = false;
         }
     }
+}
+
+/// The bit set's free-look sync once both mouse channels are held and were not before
+/// (`0x5fa27a`-`0x5fa2bc`).
+fn sync_both_channels(world: &mut World) {
+    let _ = world.run_system_cached(sync_free_look);
 }
 
 /// `MouselookStart` and `MouselookStop` inside their call: the turn channel's bit through the set
@@ -819,6 +840,7 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
     let was_both = both_held(world);
     super::camera::mouselook_in_call(world, on);
     if on && !was_both && both_held(world) {
+        sync_both_channels(world);
         if let Some(mut player) = world.get_resource_mut::<Player>() {
             player.autorun = false;
         }

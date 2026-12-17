@@ -1269,22 +1269,7 @@ pub(super) fn run_look_session(
                 cam.pitch = (cam.pitch + d_pitch).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
             }
             if syncs {
-                // `0x6023d0`: inside the vehicle's legal range, latch (`m_flags & 0x4`) and sync both;
-                // past a limit, clamp the camera with the body only while latched, else clamp only the
-                // body (`0x6ee3a0`) until the camera re-enters the range.
-                if let Some(limit) = rig
-                    .vehicle_facing
-                    .and_then(|r| crate::vehicle::facing::clamp(cam.yaw, r))
-                {
-                    let clamped = cam.yaw - super::wrap_pi(cam.yaw - limit);
-                    if rig.vehicle_facing_latched {
-                        cam.yaw = clamped;
-                    }
-                    *face_yaw = clamped;
-                } else {
-                    rig.vehicle_facing_latched = true;
-                    *face_yaw = cam.yaw;
-                }
+                *face_yaw = look_facing(rig, cam);
                 syncs_out.push(LookSync {
                     facing: *face_yaw,
                     aim_pitch: cam.pitch + rig.smart_pivot.bias(),
@@ -1298,6 +1283,25 @@ pub(super) fn run_look_session(
     // orbit is not. This test and the `face_yaw` sync above must stay alike.
     rig.freelook = rig.look == Some(LookButton::Right) || (rig.look.is_some() && both_buttons);
     syncs_out
+}
+
+/// The facing a free-look sync hands the body (`0x6023d0`): the camera's, inside the vehicle's
+/// legal range latching (`[cam+0x9c] & 0x4`); past a limit (`0x71c1e0` at `0x602413`), clamped, the
+/// camera clamped with it only while latched (`0x60241c`-`0x602438`).
+pub(super) fn look_facing(rig: &mut CameraControl, cam: &mut FlyCam) -> f32 {
+    if let Some(limit) = rig
+        .vehicle_facing
+        .and_then(|r| crate::vehicle::facing::clamp(cam.yaw, r))
+    {
+        let clamped = cam.yaw - super::wrap_pi(cam.yaw - limit);
+        if rig.vehicle_facing_latched {
+            cam.yaw = clamped;
+        }
+        clamped
+    } else {
+        rig.vehicle_facing_latched = true;
+        cam.yaw
+    }
 }
 
 /// One relative move's free-look sync (`0x6023d0`): the body's facing it hands over, the aim its

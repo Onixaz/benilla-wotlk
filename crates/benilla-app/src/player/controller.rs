@@ -18,19 +18,12 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
-    // The input pass's relative moves, each with the read its sets are queued at; a frame with none
-    // syncs a held look once at the idle's read.
-    let mut look_moves = world
+    // The input pass's relative moves, each with the read its sets are queued at; a frame with
+    // none syncs nothing here.
+    let look_moves = world
         .get_resource_mut::<crate::async_clock::InputStamps>()
         .map(|mut s| s.take_looks())
         .unwrap_or_default();
-    if look_moves.is_empty() {
-        look_moves.push(crate::async_clock::LookMove {
-            delta: Vec2::ZERO,
-            at: idle_ms,
-            place: None,
-        });
-    }
     server_ride::drive_self_ride(world, idle_ms);
     let Some(Some(begun)) =
         crate::script_calls::raising_step_out_with(world, control_body, (idle_ms, look_moves))
@@ -48,6 +41,48 @@ pub(super) fn control(world: &mut World) {
         }
     };
     send_owed(world, sends);
+}
+
+/// One free-look sync's two sets (`0x6023d0`), at its clock read: its facing set (`0x5fb260` at
+/// `0x6025c5` -> `0x72ea50` at `0x5fb345`), then its pitch set (`0x5fbe70` at `0x6025f4`), in the
+/// places its caller took in the queue's call order, else two taken now. The body hand-off skips a
+/// body that is stunned, dead or seated (`mouse_turns_body`) or not ours to drive (`control_lost`,
+/// `reseat`), while the camera's turn stands; the hand-off commits the camera's facing, not a delta.
+/// A server path without `0x400` refuses the turn (`0x5fb266` -> `0x5fa70a`-`0x5fa721`); a free fly
+/// or a body not yet ours takes the facing as it is. The pitch set reaches only a body we drive: the
+/// mover pitch (the movement block's `+0x20`) is set to the aim through the pitch setter, a store
+/// clamped ±89° (the ±π/2 clamp is the pitch keys'), whose write precedes its SWIMMING test; the aim
+/// includes the pivot bias, as the reference passes `[cam+0x130] + [cam+0x120]` (`0x602469`).
+pub(super) fn apply_look_sync(
+    player: &mut Player,
+    rig: &CameraControl,
+    sync: &camera::LookSync,
+    mouse_turns_body: bool,
+) {
+    let turn_gate =
+        mouse_turns_body && !player.control_lost && !player.reseat && !player.path_holds();
+    let pitch_gate = player.active
+        && !player.detached
+        && !player.server_riding
+        && !player.control_lost
+        && !player.reseat;
+    let place = sync.place.unwrap_or_else(|| player.reserve_move_places(2));
+    if turn_gate && sync.facing != player.face_yaw {
+        if player.active && !player.detached {
+            player.queue_facing_at(sync.facing, sync.at, place);
+        } else {
+            player.face_yaw = sync.facing;
+        }
+    }
+    if pitch_gate && sync.aim_pitch != player.aim_pitch_seen {
+        player.aim_pitch_seen = sync.aim_pitch;
+        let pitch = sync
+            .aim_pitch
+            .clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+        if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
+            player.queue_pitch_at(pitch, sync.at, place + 1);
+        }
+    }
 }
 
 /// What the movement idle's drain and update send once the frame's move is decided, each event
@@ -374,45 +409,10 @@ fn control_body(
     if was_looking && rig.look.is_none() {
         rig.follow.sticky = binds.keep_smoothing();
     }
-    // Each relative move's sync (`0x6023d0`), in the pass's order at its handler's read (`0x6025aa`):
-    // its facing set (`0x5fb260` at `0x6025c5` -> `0x72ea50` at `0x5fb345`), then its pitch set
-    // (`0x5fbe70` at `0x6025f4`). The mouse turns the view, but the body hand-off skips a body that
-    // is stunned, dead or seated or not ours to drive (`control_lost`, `reseat`), while the camera
-    // rotate still runs. Standing up hands the camera's yaw back at the next sync, a snap, as the
-    // reference's hand-off commits the camera's facing rather than a delta. A server path without
-    // `0x400` refuses the turn (`0x5fb266` -> `0x5fa70a`-`0x5fa721`); a free fly or a body not yet
-    // ours takes the facing as it is.
-    let turn_gate =
-        mouse_turns_body && !player.control_lost && !player.reseat && !player.path_holds();
-    // The pitch set reaches only a body we drive. The mover pitch (the movement block's `+0x20`) is
-    // set to the aim through the pitch setter, an unconditional store clamped ±89° (the ±π/2 clamp
-    // is the pitch keys'), whose write precedes its SWIMMING test; a left-drag orbit steers nothing.
-    // It is written per relative move, not per frame, so other writers survive a still mouse. The
-    // aim includes the pivot bias, as the reference passes `[cam+0x104] + [cam+0xf4]`.
-    let pitch_gate = player.active
-        && !player.detached
-        && !player.server_riding
-        && !player.control_lost
-        && !player.reseat;
+    // Each relative move's sync (`0x6023d0` at `0x5fbbb4`), in the pass's order at its handler's
+    // read (`0x6025aa`).
     for sync in &look_syncs {
-        // The places the move's handler took in the queue's call order, else now.
-        let place = sync.place.unwrap_or_else(|| player.reserve_move_places(2));
-        if turn_gate && sync.facing != player.face_yaw {
-            if player.active && !player.detached {
-                player.queue_facing_at(sync.facing, sync.at, place);
-            } else {
-                player.face_yaw = sync.facing;
-            }
-        }
-        if pitch_gate && sync.aim_pitch != player.aim_pitch_seen {
-            player.aim_pitch_seen = sync.aim_pitch;
-            let pitch = sync
-                .aim_pitch
-                .clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
-            if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
-                player.queue_pitch_at(pitch, sync.at, place + 1);
-            }
-        }
+        apply_look_sync(&mut player, &rig, sync, mouse_turns_body);
     }
     {
         let cur = cursor_opts.bypass_change_detection();

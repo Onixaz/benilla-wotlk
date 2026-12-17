@@ -2329,6 +2329,16 @@ fn move_kinds(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
         .collect()
 }
 
+/// The camera's yaw, set by hand.
+fn set_camera_yaw(rig: &mut Rig, yaw: f32) {
+    use bevy::prelude::With;
+    let world = rig.app.world_mut();
+    let mut q = world.query_filtered::<&mut crate::player::FlyCam, With<bevy::prelude::Camera>>();
+    q.single_mut(world)
+        .expect("the camera")
+        .set_yaw_for_test(yaw);
+}
+
 /// A button's binding runs at its message's place among the window's messages (`0x869e00` takes
 /// one per call, pumping the next only once the last one's dispatch returned, `0x869f3f`-`0x869fb6`):
 /// a button press bound to a move posted ahead of a relative move starts the move first, and the
@@ -2373,6 +2383,58 @@ fn a_button_press_ahead_of_a_relative_move_starts_its_move_first() {
     rig.run(1);
     use crate::net::MoveKind::{SetFacing, StartForward};
     assert_eq!(move_kinds(&rx), [StartForward, SetFacing]);
+}
+
+/// A held look with a still mouse syncs nothing: 12340 syncs the free look's facing only per
+/// relative move (`0x5fbbb4`), on the bit set that holds both channels (`0x5fa2bc`), on a stand
+/// (`0x5faf21`) and in the input control's step under `[ic+4] & 0x6000000` (`0x5fabaf`, `0x5fac29`),
+/// so a camera turned off the body stays off it until the next of those.
+#[test]
+fn a_held_look_with_a_still_mouse_syncs_no_facing() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    looking(&mut rig, &rx);
+    let facing = rig.app.world().resource::<crate::player::Player>().facing();
+    set_camera_yaw(&mut rig, facing + 0.5);
+    rig.run(2);
+    assert_eq!(
+        rig.app.world().resource::<crate::player::Player>().facing(),
+        facing,
+        "the body keeps its facing"
+    );
+    assert_eq!(move_kinds(&rx), [], "no facing set goes out");
+}
+
+/// The bit set that first holds both mouse channels syncs the free look's facing inside its call
+/// (`0x5fa170`: was-both at `0x5fa1e9`-`0x5fa1f2`, the sync past `0x5fa110` at `0x5fa2bc`), ahead of
+/// the move start its caller's mover sync queues: the queue holds the camera's facing, then the
+/// start.
+#[test]
+fn both_mouse_channels_held_face_the_camera_inside_the_call() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    looking(&mut rig, &rx);
+    key_body(&mut rig, "TURNORACTION");
+    let facing = rig.app.world().resource::<crate::player::Player>().facing();
+    let cam = crate::creature_anim::wrap_pi(facing + 0.5);
+    set_camera_yaw(&mut rig, cam);
+    key_body(&mut rig, "CAMERAORSELECTORMOVE");
+    let events = queued(&rig);
+    let Some(MoveEvent::Facing(set)) = events.first().copied() else {
+        panic!("the facing set first: {events:?}");
+    };
+    assert!(
+        (crate::creature_anim::wrap_pi(set - cam)).abs() < 1e-5,
+        "{set} vs {cam}"
+    );
+    assert!(
+        events[1..].contains(&MoveEvent::Start { forward: true }),
+        "then the start: {events:?}"
+    );
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,
