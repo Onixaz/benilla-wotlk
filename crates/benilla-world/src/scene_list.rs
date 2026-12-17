@@ -17,10 +17,11 @@
 //!
 //! A bucket is the distance along the camera's horizontal facing times `0.03` (33.3 yd a bucket):
 //! the nearest corner of an object's box (`0x792e60`), of a map chunk's (`0x7c3e70`) and of an
-//! exterior group's (`0x792ad0`), and a group doodad's sphere centre, never below its group's
-//! (`0x7998a0`). Within one lane the reference keeps the map's link order: a bucket's objects fire
-//! in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, walked from its
-//! head at `0x793060`); an exterior group's doodads follow cull bucket, the map object defs'
+//! exterior group's (`0x792ad0`), and an exterior group doodad's sphere near edge (centre less its
+//! radius, `0x799920`), never below its group's (`0x7998a0`). Within one lane the reference keeps
+//! the map's link order: a bucket's objects fire in map entity list order (`0x7b5590` head-links
+//! into the bucket at `0x792f46`, walked from its head at `0x793060`); an exterior group's doodads
+//! follow cull bucket, the map object defs'
 //! prepare order (`0x7b6110` at `0x7b6412`), group (`0x7bde50`) and the group's MODR list
 //! (`0x7bf740`, `0x79995f`); each portal walk's visited groups tail-link into the room walk's
 //! list in visit order (`0x799310`, tail-linked at `0x799366`): the second containing placement
@@ -519,7 +520,7 @@ pub fn object_step(
     }
 }
 
-/// Where a placed doodad is set animating: a map doodad from its chunk (`0x799d40`); a building's from its first exterior group's bucket or its sphere centre's if farther (`0x7998a0`); interior-only from its room walk's first visited group (`0x799b70`, `0x799310`); `None` past the last bucket.
+/// Where a placed doodad is set animating: a map doodad from its chunk (`0x799d40`); a building's from its first exterior group's bucket or its sphere's near edge (centre less radius) if farther (`0x7998a0`); interior-only from its room walk's first visited group (`0x799b70`, `0x799310`); `None` past the last bucket.
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
@@ -578,7 +579,8 @@ pub fn doodad_step(
             RoomTie::Doodad(modr),
         ));
     }
-    let own = view.distance(centre);
+    // The facing-plane distance of the sphere's near edge: the centre's distance less its radius (`0x799920`).
+    let own = view.distance(centre) - fade.radius;
     let b = match (bucket(own), group_bucket) {
         (None, _) => return None,
         (Some(own_b), Some(g)) if own > 0.0 => own_b.max(g),
