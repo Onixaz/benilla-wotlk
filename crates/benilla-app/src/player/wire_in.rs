@@ -297,11 +297,12 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
     let self_guid = world
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
+    let modes = (guid != 0).then(|| unit_modes(world, guid));
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         if guid == 0 {
             player.control_lost = true;
         } else {
-            hand_over_driven(&mut player, self_guid, guid);
+            hand_over_driven(&mut player, self_guid, guid, modes.unwrap_or_default());
             player.control_lost = false;
             player.foreign_mover = (self_guid != Some(guid)).then_some(guid);
             player.reseat = true;
@@ -321,26 +322,78 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
 /// unit's (`0x6f09f0` at `0x6f147f`), so what the flush left (`0x7290c7`-`0x7290d8`) stays on the
 /// unit it was queued on. Our body's wait for it in [`Player::body_queue`] and come back with the
 /// reins; another unit's leave with it.
-fn hand_over_driven(player: &mut Player, self_guid: Option<u64>, new: u64) {
+fn hand_over_driven(
+    player: &mut Player,
+    self_guid: Option<u64>,
+    new: u64,
+    modes: super::state::MoveModes,
+) {
     let old = player.foreign_mover.or(self_guid);
     if old == Some(new) {
         return;
+    }
+    // The unit taken is the mover from the store on, its own root and modes what the setter's
+    // sync gates on (`0x5fbbc0` at `0x729205`): our body's wait in `own_modes`.
+    if Some(new) == self_guid {
+        if let Some(own) = player.own_modes {
+            player.modes = own;
+        }
+    } else {
+        if player.own_modes.is_none() {
+            player.own_modes = Some(player.modes);
+        }
+        player.modes = modes;
     }
     let queue = std::mem::take(&mut player.driven.queue);
     let path = player.driven.path.take();
     if path.is_some() {
         player.driven.block.release_path();
     }
-    // The ride the outgoing unit was on, a seat's on the legacy walk too, is its own: the unit
-    // taken rides none of it.
+    // The ride the outgoing unit was on, a seat's on the legacy walk too, is its own, and so are
+    // its moves (`[movement+0x44]`): the unit taken rides none of it and moves on its own block,
+    // which the setter's sync starts from (`0x5fbbc0` at `0x729205`).
     player.server_riding = false;
+    player.driven.block.halt();
+    player.move_flags = MoveFlags::empty();
     if old.is_some() && old == self_guid {
         player.body_queue = queue;
         player.body_path = path;
     } else if Some(new) == self_guid {
+        // Our body's queue comes back with the reins, the events still owed their acks behind it:
+        // its own unit runs them as the mover now (`0x6ef860` -> `0x7413f0`).
         player.driven.queue = std::mem::take(&mut player.body_queue);
         player.body_path = None;
+        let at = player.driven.last_ms.unwrap_or_default();
+        for ack in std::mem::take(&mut player.body_owed) {
+            player.driven.queue.enqueue(super::move_queue::Queued {
+                time: at,
+                event: super::move_queue::MoveEvent::Server(ack),
+            });
+        }
     }
+}
+
+/// The modes `guid`'s own word and second word hold, as the take-control edge reads them.
+fn unit_modes(world: &World, guid: u64) -> super::state::MoveModes {
+    let Some(e) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+    else {
+        return Default::default();
+    };
+    let word = world
+        .get::<crate::net::UnitMoveModes>(e)
+        .map_or(MoveFlags::empty(), |m| m.0);
+    let swim_fly = if world.get::<crate::net::SwimFlyTransition>(e).is_some() {
+        benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
+    } else {
+        0
+    };
+    let word2 = world
+        .get::<crate::vehicle::MoveFlags2>(e)
+        .map_or(0, |m| m.0)
+        | swim_fly;
+    super::state::MoveModes::of_unit(word, word2)
 }
 
 /// Our own body's update while another unit is the mover (`0x6f13e0`): skipped while its path
@@ -1706,7 +1759,8 @@ mod control_tests {
 
     /// A seat's path on our body, on the legacy walk, holds the flush like any path without
     /// `0x400` (`0x7290c7`-`0x7290d8`), and it is our body's own (`[movement+0xbc]`): after the
-    /// store (`0x72910a`) the vehicle taken rides none of it and our queue waits on our body.
+    /// store (`0x72910a`) the vehicle taken rides none of it nor moves with our moves or our root,
+    /// which the setter's sync gates on (`0x729205`), and our queue and modes wait on our body.
     #[test]
     fn a_seat_ride_on_our_body_stays_ours_across_the_store() {
         use super::super::move_queue::{MoveEvent, Queued};
@@ -1714,6 +1768,9 @@ mod control_tests {
         {
             let mut p = world.resource_mut::<Player>();
             p.server_riding = true;
+            p.modes.rooted = true;
+            p.driven.block.flags = benilla_movement::flags::FORWARD;
+            p.move_flags = move_flags::FORWARD;
             p.driven.queue.enqueue(Queued {
                 time: 10,
                 event: MoveEvent::Stop,
@@ -1726,11 +1783,53 @@ mod control_tests {
             (
                 sends(&rx),
                 p.server_riding,
+                p.driven.block.flags & benilla_movement::flags::FORWARD,
+                p.move_flags.is_empty(),
                 p.driven.queue.is_empty(),
-                p.body_queue.is_empty()
+                p.body_queue.is_empty(),
+                p.modes.rooted,
+                p.own_modes.map(|m| m.rooted)
             ),
-            (vec![format!("set {VEHICLE:#x}")], false, true, false)
+            (
+                vec![format!("set {VEHICLE:#x}")],
+                false,
+                0,
+                true,
+                true,
+                false,
+                false,
+                Some(true)
+            )
         );
+    }
+
+    /// Our body's acks still owed when the reins come back are its own queue's, which runs them as
+    /// the mover from then (`0x6ef860` -> `0x7413f0`): the store (`0x72910a`) hands them to the
+    /// driven queue instead of letting them drop with the body's own status.
+    #[test]
+    fn our_bodys_owed_acks_come_back_with_the_reins() {
+        use super::super::movement_net::OwedAck;
+        let (mut world, _rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.body_owed.push(OwedAck::Mode {
+                msg: crate::net::MoveModeMessage {
+                    guid: ME,
+                    counter: 5,
+                    mode: MoveMode::Root,
+                    apply: false,
+                    arrival: 0,
+                },
+                flipped: move_flags::ROOT,
+                before: move_flags::ROOT,
+                before2: 0,
+            });
+        }
+        crate::vehicle::set_active_mover(&mut world, ME);
+        let p = world.resource::<Player>();
+        assert_eq!((p.body_owed.len(), p.driven.queue.server().count()), (0, 1));
     }
 
     /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another
