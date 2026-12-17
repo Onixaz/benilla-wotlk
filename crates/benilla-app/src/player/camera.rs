@@ -1060,7 +1060,16 @@ pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
     let scripted = world
         .get_resource::<CameraControl>()
         .is_some_and(|r| r.world_mouse.scripted);
-    if word & 0x3 != 0 || scripted {
+    let word = word | u32::from(scripted);
+    if word & 0x3 != 0 {
+        // The set of one mouse bit with the other held kills the pending click (`0x5fa3f7`-
+        // `0x5fa406`); a bit already held sets nothing (`0x5fa180`).
+        let own = if right { 0x1 } else { 0x2 };
+        if word & own == 0 {
+            if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
+                *tests = WorldClickTests::default();
+            }
+        }
         return;
     }
     let inspecting = world

@@ -639,3 +639,20 @@ fn a_press_beside_a_mouselook_call_in_one_pass_arms_no_click() {
     let started = w.resource::<Messages<WorldRightClick>>().len();
     assert_eq!((stopped, armed, started), (0, false, 0));
 }
+
+/// The set of one mouse bit while the other is held kills the pending click (`0x5fa3f7`-
+/// `0x5fa406`): a right press arms its click, a key bound to `CameraOrSelectOrMoveStart` then sets
+/// the left bit with no left button down, and the right's short release clicks nothing.
+#[test]
+fn the_other_mouse_bits_set_kills_the_pending_click() {
+    let mut w = world(false);
+    press(&mut w, MouseButton::Right);
+    let armed = w.resource::<WorldClickTests>().right.is_some();
+    crate::player::mover_sync::start(&mut w, benilla_ui::script::HeldInput::CameraOrSelectOrMove);
+    let killed = w.resource::<WorldClickTests>().right.is_none();
+    frame(&mut w, 0.0);
+    release(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    let clicks = w.resource::<Messages<WorldRightClick>>().len();
+    assert_eq!((armed, killed, clicks), (true, true, 0));
+}
