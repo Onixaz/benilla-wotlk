@@ -340,7 +340,7 @@ fn emit(world: &mut World, ch: Channel, h: &Head, legs: (bool, bool), step: fn(i
     if stand && seated(world) {
         super::posture::set_stand(world, 0);
         if ch == Channel::Move {
-            let _ = world.run_system_cached(sync_free_look);
+            let _ = world.run_system_cached(face_body_to_camera);
         }
     }
     if afk {
@@ -645,7 +645,7 @@ impl Synced {
 /// bit set that first holds both mouse channels (`0x5fa2bc`), past its gate (`0x5fa110`): a mover
 /// that may turn, under the turn bit (`[ic+4] & 0x2000001`), standing, takes the camera's facing
 /// and the aim's pitch through their sets at the sync's own clock read (`0x6025aa`).
-fn sync_free_look(
+fn face_body_to_camera(
     clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     rig: Option<ResMut<CameraControl>>,
@@ -666,7 +666,7 @@ fn sync_free_look(
     if !(may_turn && turn_bit && standing) {
         return;
     }
-    let facing = super::camera::look_facing(&mut rig, &mut cam);
+    let facing = super::camera::body_facing_from_camera(&mut rig, &mut cam);
     let sync = super::camera::LookSync {
         facing,
         aim_pitch: cam.pitch + rig.smart_pivot.bias(),
@@ -829,7 +829,7 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
 /// The bit set's free-look sync once both mouse channels are held and were not before
 /// (`0x5fa27a`-`0x5fa2bc`).
 fn sync_both_channels(world: &mut World) {
-    let _ = world.run_system_cached(sync_free_look);
+    let _ = world.run_system_cached(face_body_to_camera);
 }
 
 /// `MouselookStart` and `MouselookStop` inside their call: the turn channel's bit through the set

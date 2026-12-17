@@ -1269,7 +1269,7 @@ pub(super) fn run_look_session(
                 cam.pitch = (cam.pitch + d_pitch).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
             }
             if syncs {
-                *face_yaw = look_facing(rig, cam);
+                *face_yaw = body_facing_from_camera(rig, cam);
                 syncs_out.push(LookSync {
                     facing: *face_yaw,
                     aim_pitch: cam.pitch + rig.smart_pivot.bias(),
@@ -1288,7 +1288,7 @@ pub(super) fn run_look_session(
 /// The facing a free-look sync hands the body (`0x6023d0`): the camera's, inside the vehicle's
 /// legal range latching (`[cam+0x9c] & 0x4`); past a limit (`0x71c1e0` at `0x602413`), clamped, the
 /// camera clamped with it only while latched (`0x60241c`-`0x602438`).
-pub(super) fn look_facing(rig: &mut CameraControl, cam: &mut FlyCam) -> f32 {
+pub(super) fn body_facing_from_camera(rig: &mut CameraControl, cam: &mut FlyCam) -> f32 {
     if let Some(limit) = rig
         .vehicle_facing
         .and_then(|r| crate::vehicle::facing::clamp(cam.yaw, r))
