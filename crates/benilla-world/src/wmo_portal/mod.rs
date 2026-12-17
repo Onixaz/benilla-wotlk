@@ -2488,9 +2488,18 @@ mod tests {
                         None,
                         &view,
                         &cull,
+                        &rooms.area_order(&view),
                         &rooms,
                     )),
-                    set(doodad_step(&tap, Some(&order), None, &view, &cull, &rooms)),
+                    set(doodad_step(
+                        &tap,
+                        Some(&order),
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    )),
                 )
             })
             .expect("the step system runs");

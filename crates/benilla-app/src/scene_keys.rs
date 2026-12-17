@@ -32,8 +32,9 @@
 //! entity list order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order
 //! (`0x793205`). The chunk lane sets a map doodad from the first chunk in the walk that lists it
 //! in its MCRF (`0x799d40` -> `0x799980`), whose 4×4 block rect overlaps the frustum corners'
-//! chunk rect (`0x7d6ccc` -> `0x7d6690`), ordered by the chunk's place in its bucket list
-//! (`0x792d80` tail-links, `0x6ded60`) then its MCRF index (`0x7c6150` tail-links).
+//! chunk rect (`0x7d6ccc` -> `0x7d6690`), ordered by the areas' distance order (`0x7b5950`), the
+//! chunk's place in its area's walk (`0x7d6bf0`), which `0x792d80` tail-links into the bucket
+//! list (`0x6ded60`), then its MCRF index (`0x7c6150` tail-links).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
@@ -247,6 +248,8 @@ pub(crate) fn fire_scene_anim_keys(
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
     let cull = SceneCull::of_camera(camera, projection, distance.farclip);
+    // The resident areas' distance order (`0x7b5950`), once for the frame's chunk-lane ties.
+    let areas = rooms.area_order(&view);
     let list = &mut *list;
     let mut linked = 0usize;
     let mut unlinked = 0usize;
@@ -287,6 +290,7 @@ pub(crate) fn fire_scene_anim_keys(
             map_id,
             &view,
             &cull,
+            &areas,
             &rooms,
         ) {
             scene_list::ModelStep::Set(step) => {
@@ -487,7 +491,15 @@ mod tests {
             Model::Object,
         );
         let far = (
-            SetStep::SortTable(3, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+            SetStep::SortTable(
+                3,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
             e(2),
             Model::Doodad,
         );
@@ -500,7 +512,15 @@ mod tests {
     fn within_a_bucket_group_doodads_then_objects_then_map_doodads_fire() {
         let link = MapLinkOrder::default();
         let map = (
-            SetStep::SortTable(2, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+            SetStep::SortTable(
+                2,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
             e(1),
             Model::Doodad,
         );
@@ -582,7 +602,15 @@ mod tests {
     fn a_units_keys_fire_in_the_lists_order_among_objects_and_doodads() {
         let link = MapLinkOrder::default();
         let far = (
-            SetStep::SortTable(3, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+            SetStep::SortTable(
+                3,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
             e(1),
             Model::Doodad,
         );
@@ -1774,10 +1802,13 @@ mod tests {
         map_facet_tiles(&[(31, 31, chunks)], placed_uids)
     }
 
+    /// A tile's chunks: `(index_x, index_y, mcrf_uids)` each list those unique ids.
+    type ChunkRefs<'a> = (u32, u32, &'a [u32]);
+
     /// A `FacetMap` of tiles `(tile_x, tile_y, chunks)`, each chunk `(index_x, index_y, mcrf_uids)`
     /// listing those unique ids, with a 1 yd placement per id in `placed_uids`.
     fn map_facet_tiles(
-        tiles: &[(u32, u32, &[(u32, u32, &[u32])])],
+        tiles: &[(u32, u32, &[ChunkRefs<'_>])],
         placed_uids: &[u32],
     ) -> benilla_world::terrain_stream::FacetMap {
         use benilla_movement::doodad;

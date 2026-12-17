@@ -52,7 +52,8 @@ pub struct DoodadChunkRef {
     pub chunk_y: u32,
     /// The doodad's index in the chunk's MCRF list (`0x7c6150` tail-links it in file order).
     pub mcrf: u32,
-    /// The chunk's add-order rank: its tile's place, then the tile walk's quadtree rank (`0x7d6bf0`).
+    /// The chunk's rank in its area's walk (`0x7d6bf0`): its place in `0x7b4df0`'s quadtree
+    /// order (`0x7b4e3d` hands depth 2 to `0x7d6bf0`).
     pub chunk_order: u32,
 }
 
@@ -143,12 +144,11 @@ const GLOBAL_WMO_UID: u32 = u32::MAX;
 /// `0x795a5c` sets; the grid's offsets are negative, so vertex 8 is low-y, 136 low-x and 144 both.
 const CHUNK_CORNER_VERTICES: [usize; 4] = [0, 8, 136, 144];
 
-/// A chunk's rank in the sort table's add order: its tile's grid place (standing in for `0x7b5950`'s
-/// area walk, as a unique id's MCRF chunks share its tile), then its place in `0x7d6bf0`'s walk
-/// (`0x7b4df0` splits 16×16 into four quadrants in the order low-y low-x, low-y high-x,
-/// high-y high-x, high-y low-x, recursing at `0x7b4e7e`/`0x7b4ea3`/`0x7b4ec7`/`0x7b4ee8` until
-/// depth 2 at `0x7b4e3d` hands a 4×4 block to `0x7d6bf0`, each block row-major).
-pub fn chunk_add_order(tile_x: u32, tile_y: u32, index_x: u32, index_y: u32) -> u32 {
+/// A chunk's rank in its area's walk (`0x7d6bf0`): `0x7b4df0` splits 16×16 into four quadrants in
+/// the order low-y low-x, low-y high-x, high-y high-x, high-y low-x, recursing at
+/// `0x7b4e7e`/`0x7b4ea3`/`0x7b4ec7`/`0x7b4ee8` until depth 2 at `0x7b4e3d` hands a 4×4 block to
+/// `0x7d6bf0`, each block row-major.
+pub fn chunk_add_order(index_x: u32, index_y: u32) -> u32 {
     fn quad(y: u32, x: u32) -> u32 {
         match (y & 1, x & 1) {
             (0, 0) => 0,
@@ -160,7 +160,92 @@ pub fn chunk_add_order(tile_x: u32, tile_y: u32, index_x: u32, index_y: u32) -> 
     let q0 = quad(index_y >> 3, index_x >> 3);
     let q1 = quad(index_y >> 2, index_x >> 2);
     let leaf = ((index_y & 3) << 2) | (index_x & 3);
-    ((tile_y * 64 + tile_x) << 8) | (q0 * 64 + q1 * 16 + leaf)
+    q0 * 64 + q1 * 16 + leaf
+}
+
+/// The resident areas a distance sort keeps: the streaming window holds at most 16 tiles, and 64
+/// leaves room for tiles a teleport has not released yet.
+const AREA_ORDER_TILES: usize = 64;
+
+/// The resident areas sorted nearest first from the camera point (`0x7b5950`): each area's
+/// squared distance from its bounds (`area+0x24`, filled at `0x7d9a70`) to the world point at
+/// `0xcd7778`/`0xcd777c` is taken at `0x7b5ae3` (`0x7b4830`) and the areas are ordered at
+/// `0x7b5b4c` by `0x7b47f0`, then `0x7b4df0` walks them in that order at `0x7b5c41`.
+#[derive(Clone, Copy)]
+pub struct AreaOrder {
+    tiles: [(u32, u32); AREA_ORDER_TILES],
+    len: usize,
+}
+
+impl AreaOrder {
+    /// An empty order, for a scaffold without a facet map.
+    pub fn empty() -> Self {
+        Self {
+            tiles: [(0, 0); AREA_ORDER_TILES],
+            len: 0,
+        }
+    }
+
+    /// Ranks the loaded tiles and the tiles whose models still settle nearest first from the WoW
+    /// point `(point_x, point_y)` (`0x7b5950`), equal distances in tile grid order.
+    pub fn new(map: &FacetMap, point_x: f32, point_y: f32) -> Self {
+        let mut entries = [((0u32, 0u32), 0f32); AREA_ORDER_TILES];
+        let mut len = 0;
+        let pending = map.pending.keys().map(|&(x, y)| (x, y));
+        for (tile_x, tile_y) in map.tile_keys().chain(pending) {
+            if len == AREA_ORDER_TILES {
+                break;
+            }
+            let dist = tile_distance_sq(tile_x, tile_y, point_x, point_y);
+            entries[len] = ((tile_x, tile_y), dist);
+            len += 1;
+        }
+        entries[..len].sort_unstable_by(|a, b| {
+            let ((ax, ay), ad) = *a;
+            let ((bx, by), bd) = *b;
+            ad.total_cmp(&bd)
+                .then_with(|| ay.cmp(&by).then_with(|| ax.cmp(&bx)))
+        });
+        let mut order = Self::empty();
+        order.len = len;
+        for (i, &(tile, _)) in entries[..len].iter().enumerate() {
+            order.tiles[i] = tile;
+        }
+        order
+    }
+
+    /// The area's rank in the distance order, `u32::MAX` when its tile is not resident.
+    pub fn rank(&self, tile_x: u32, tile_y: u32) -> u32 {
+        self.tiles[..self.len]
+            .iter()
+            .position(|&t| t == (tile_x, tile_y))
+            .map_or(u32::MAX, |i| i as u32)
+    }
+}
+
+/// The squared distance from the WoW point `(point_x, point_y)` to tile `(tile_x, tile_y)`'s
+/// world bounds in the WoW x/y plane (`0x7b4830`): each axis's gap to the tile square, zero
+/// inside. The square spans 16 chunks from its high edge, world x falling with `tile_y` and world
+/// y with `tile_x` (`0x7d9a70`).
+fn tile_distance_sq(tile_x: u32, tile_y: u32, point_x: f32, point_y: f32) -> f32 {
+    let chunk = benilla_movement::terrain::CHUNK_SIZE;
+    let origin = benilla_movement::terrain::MAP_ORIGIN;
+    let tile = 16.0 * chunk;
+    let x_max = origin - ((tile_y * 16) as f32) * chunk;
+    let x_min = x_max - tile;
+    let y_max = origin - ((tile_x * 16) as f32) * chunk;
+    let y_min = y_max - tile;
+    let gap = |v: f32, lo: f32, hi: f32| {
+        if v < lo {
+            lo - v
+        } else if v > hi {
+            v - hi
+        } else {
+            0.0
+        }
+    };
+    let (dx, dy) = (gap(point_x, x_min, x_max), gap(point_y, y_min, y_max));
+    dx * dx + dy * dy
 }
 
 impl FacetMap {
@@ -246,7 +331,7 @@ impl FacetMap {
             }
             let slot_index = (c.index_y * 16 + c.index_x) as usize;
             let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
-            let order = chunk_add_order(tile_x, tile_y, c.index_x, c.index_y);
+            let order = chunk_add_order(c.index_x, c.index_y);
             let mut list = Vec::with_capacity(c.doodad_refs.len());
             for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
                 let Some(p) = placed.get(uid) else { continue };
@@ -427,7 +512,7 @@ impl FacetMap {
             boxes[slot_index] = Some(benilla_movement::terrain::chunk_bounds(&chunk));
             geometry[slot_index] = Some(chunk);
             let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
-            let order = chunk_add_order(tile_x, tile_y, c.index_x, c.index_y);
+            let order = chunk_add_order(c.index_x, c.index_y);
             for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
                 self.pending_refs
                     .entry(*uid)

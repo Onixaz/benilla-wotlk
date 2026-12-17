@@ -57,8 +57,10 @@
 //! by prepare order (#1957); and the sorted-models pass walks interior-linked objects in map
 //! entity list order (`0x792ee1`) then rejected ones per bucket in reverse map entity list order
 //! (`0x793205`-`0x79324b`). The walk runs the set order backwards, so [`SetStep`] carries each
-//! lane's set order; the chunk lane's is the chunk's place in its bucket list (`0x792d80`
-//! tail-links, `0x6ded60`), then the doodad's MCRF index (`0x7c6150` tail-links).
+//! lane's set order; the chunk lane's is the areas' distance order (`0x7b5950`, ordered at
+//! `0x7b5b4c` by `0x7b47f0`), the chunk's rank in its area's walk (`0x7d6bf0`), which `0x792d80`
+//! tail-links into its bucket list at `0x792de6` (`0x6ded60`), then the doodad's MCRF index
+//! (`0x7c6150` tail-links).
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -73,7 +75,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::WmoModel;
 
 use crate::doodad_anim::DoodadAnimHost;
-use crate::terrain_stream::FacetMap;
+use crate::terrain_stream::{AreaOrder, FacetMap};
 use crate::wmo_portal::{
     CameraInteriorClaim, UnitWmoRoom, WmoPlacementId, WmoPlacementOrder, WmoPortalInstance,
 };
@@ -139,8 +141,11 @@ pub struct DoodadOrder {
 /// The order of the models set in one sort-table lane, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SortTie {
-    /// The chunk lane: the chunk's place in its bucket list (`0x792d80` tail-links, `0x6ded60`), then the doodad's index in the chunk's MCRF list (`0x7c6150` tail-links).
-    Chunk { chunk: u32, mcrf: u32 },
+    /// The chunk lane: the area's rank in the distance sort (`0x7b5950`: nearest bounds first,
+    /// ordered at `0x7b5b4c` by `0x7b47f0`), the chunk's rank in its area's walk (`0x7d6bf0`),
+    /// then the doodad's index in the chunk's MCRF list (`0x7c6150` tail-links). `0x792d80`
+    /// tail-links each chunk into its bucket list at `0x792de6`, and `0x799d40` walks from the head.
+    Chunk { area: u32, chunk: u32, mcrf: u32 },
     /// The object lane: the map entity list reversed by the bucket's head link (`0x792f46`).
     Object(Reverse<MapLinkOrder>),
     /// The exterior-group lane: cull bucket, the defs' prepare order (`0x7b6110` at `0x7b6412`), group (`0x7bde50`), then MODR index (`0x79995f`).
@@ -637,6 +642,15 @@ impl SceneRooms<'_, '_> {
         self.facets.is_some()
     }
 
+    /// The resident areas ranked nearest first from the camera eye (`0x7b5950`: bounds `[area+0x24]`
+    /// to the point at `0xcd7778`/`0xcd777c` at `0x7b5ae3`, ordered at `0x7b5b4c` by `0x7b47f0`);
+    /// empty without a facet map.
+    pub fn area_order(&self, view: &SortView) -> AreaOrder {
+        self.facets.as_deref().map_or_else(AreaOrder::empty, |map| {
+            AreaOrder::new(map, view.eye.x, view.eye.y)
+        })
+    }
+
     /// Whether the room walk reaches a group: the portal walk's list holds it (`0x799310`, tail
     /// link `0x799366`); a placement no flood has narrowed takes its visible groups.
     fn visited(&self, instance: Entity, group: u16) -> bool {
@@ -779,8 +793,10 @@ pub fn object_step(
 /// its MCRF, whose 4×4 chunk block overlaps the frustum corners' chunk rect (`0x7d6ccc` ->
 /// `0x7d6690`) and whose box passes the frustum (`0x799d40`, `0x799df5`), bucketed by the chunk's
 /// facing-near corner vertex at its terrain height (`0x7c3e70` -> `0x792d80`; the bucket plane's
-/// z is 0, so the bucket equals the box's nearest corner `0x790650`) and ordered by chunk list
-/// place then MCRF index (`0x6ded60`, `0x7c6150`); a building's from its first exterior
+/// z is 0, so the bucket equals the box's nearest corner `0x790650`) and ordered by the chunk's
+/// bucket-list place — the areas' distance order (`0x7b5950`) then the chunk's walk inside its
+/// area (`0x7d6bf0`), tail-linked at `0x6ded60` — then MCRF index (`0x7c6150`); a building's from
+/// its first exterior
 /// group's bucket or its sphere's near edge (centre less radius) if farther (`0x7998a0`), the
 /// group culled only when its box passes (`0x79a205`); interior-only from its room walk's first
 /// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
@@ -797,6 +813,7 @@ pub fn doodad_step(
     map_id: Option<u32>,
     view: &SortView,
     cull: &SceneCull,
+    areas: &AreaOrder,
     rooms: &SceneRooms,
 ) -> ModelStep {
     let fade = &host.fade;
@@ -827,7 +844,7 @@ pub fn doodad_step(
         // point, which `0x792d80` buckets on the horizontal facing plane and `0x6ded60` tail-links;
         // `0x799d40` walks each bucket's chunks in list order and `0x799980` their MCRF lists in
         // file order, the first chunk's stamp (`0x7999dc`) reaching a doodad.
-        let mut best: Option<(u8, u32, u32)> = None;
+        let mut best: Option<(u8, u32, u32, u32)> = None;
         if rooms.has_map() {
             if let Some(uid) = map_id {
                 let corner = view.near_corner_index();
@@ -851,7 +868,8 @@ pub fn doodad_step(
                     let Some(b) = bucket(view.distance(point)) else {
                         continue;
                     };
-                    let key = (b, r.chunk_order, r.mcrf);
+                    // `0x7b4df0` walks the areas nearest first at `0x7b5c41` and `0x792d80` tail-links each area's chunks at `0x6ded60`, so a chunk's bucket-list place is its area's rank then its walk rank.
+                    let key = (b, areas.rank(cx >> 4, cy >> 4), r.chunk_order, r.mcrf);
                     if best.is_none_or(|m| key < m) {
                         best = Some(key);
                     }
@@ -866,15 +884,15 @@ pub fn doodad_step(
                 return ModelStep::NotReached;
             }
             if let Some(b) = bucket(view.nearest(lo, hi)) {
-                best = Some((b, 0, 0));
+                best = Some((b, 0, 0, 0));
             }
         }
-        let Some((b, chunk, mcrf)) = best else {
+        let Some((b, area, chunk, mcrf)) = best else {
             return ModelStep::NotReached;
         };
         let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
         return verdict(
-            SetStep::SortTable(b, SortLane::Chunk, SortTie::Chunk { chunk, mcrf }),
+            SetStep::SortTable(b, SortLane::Chunk, SortTie::Chunk { area, chunk, mcrf }),
             kept,
         );
     };
@@ -1180,7 +1198,15 @@ mod tests {
             ),
             SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link)),
             SetStep::LeftOut(LeftOut::Rejected, 0, LeftOutTie::Rejected(Reverse(link))),
-            SetStep::SortTable(1, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+            SetStep::SortTable(
+                1,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
             SetStep::SortTable(
                 0,
                 SortLane::Group,
@@ -1199,13 +1225,29 @@ mod tests {
                 RoomTie::Doodad(0),
             ),
             SetStep::SortTable(0, SortLane::Object, SortTie::Object(Reverse(link))),
-            SetStep::SortTable(0, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+            SetStep::SortTable(
+                0,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
         ];
         steps.sort();
         assert_eq!(
             steps,
             [
-                SetStep::SortTable(0, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+                SetStep::SortTable(
+                    0,
+                    SortLane::Chunk,
+                    SortTie::Chunk {
+                        area: 0,
+                        chunk: 0,
+                        mcrf: 0
+                    }
+                ),
                 SetStep::SortTable(0, SortLane::Object, SortTie::Object(Reverse(link))),
                 SetStep::SortTable(
                     0,
@@ -1217,7 +1259,15 @@ mod tests {
                         modr: 0,
                     }
                 ),
-                SetStep::SortTable(1, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
+                SetStep::SortTable(
+                    1,
+                    SortLane::Chunk,
+                    SortTie::Chunk {
+                        area: 0,
+                        chunk: 0,
+                        mcrf: 0
+                    }
+                ),
                 SetStep::Room(
                     RoomPlace::Other(0),
                     3,
@@ -1321,7 +1371,20 @@ mod tests {
                     let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     let mut steps: Vec<(SetStep, Entity)> = hosts
                         .iter()
-                        .map(|(e, h)| (as_set(doodad_step(h, None, None, &view, &cull, &rooms)), e))
+                        .map(|(e, h)| {
+                            (
+                                as_set(doodad_step(
+                                    h,
+                                    None,
+                                    None,
+                                    &view,
+                                    &cull,
+                                    &rooms.area_order(&view),
+                                    &rooms,
+                                )),
+                                e,
+                            )
+                        })
                         .collect();
                     let object = Entity::from_raw_u32(900).expect("valid entity id");
                     let chest = Entity::from_raw_u32(901).expect("valid entity id");
@@ -1364,7 +1427,11 @@ mod tests {
             Some(SetStep::SortTable(
                 6,
                 SortLane::Chunk,
-                SortTie::Chunk { chunk: 0, mcrf: 0 }
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0
+                }
             ))
         );
         assert_eq!(
@@ -1372,7 +1439,11 @@ mod tests {
             Some(SetStep::SortTable(
                 1,
                 SortLane::Chunk,
-                SortTie::Chunk { chunk: 0, mcrf: 0 }
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0
+                }
             ))
         );
         assert_eq!(
@@ -1473,6 +1544,7 @@ mod tests {
                     None,
                     &view,
                     &cull,
+                    &rooms.area_order(&view),
                     &rooms,
                 ))
             })
@@ -1541,6 +1613,7 @@ mod tests {
                     None,
                     &view,
                     &cull,
+                    &rooms.area_order(&view),
                     &rooms,
                 ))
             })
@@ -1709,9 +1782,33 @@ mod tests {
                 let far = host([4.0, 14.0, 0.0], None);
                 let gone = host([2500.0, 0.0, 0.0], None);
                 [
-                    doodad_step(&near, None, None, &view, &cull, &rooms),
-                    doodad_step(&far, None, None, &view, &cull, &rooms),
-                    doodad_step(&gone, None, None, &view, &cull, &rooms),
+                    doodad_step(
+                        &near,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
+                    doodad_step(
+                        &far,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
+                    doodad_step(
+                        &gone,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
                     object_step(
                         &view,
                         &cull,
@@ -1776,8 +1873,24 @@ mod tests {
                 // An exterior group's doodad inside the group box behind the camera.
                 let group = host([-65.0, 0.0, 0.0], Some((building, &[0])));
                 [
-                    doodad_step(&chunk, None, None, &view, &cull, &rooms),
-                    doodad_step(&group, None, None, &view, &cull, &rooms),
+                    doodad_step(
+                        &chunk,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
+                    doodad_step(
+                        &group,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
                 ]
             })
             .expect("the step system runs");
@@ -1867,7 +1980,15 @@ mod tests {
         host.fade.radius = 5.0;
         let step = world
             .run_system_once(move |rooms: SceneRooms| {
-                doodad_step(&host, None, Some(9), &view, &cull, &rooms)
+                doodad_step(
+                    &host,
+                    None,
+                    Some(9),
+                    &view,
+                    &cull,
+                    &rooms.area_order(&view),
+                    &rooms,
+                )
             })
             .expect("the step system runs");
         assert_eq!(
@@ -1960,7 +2081,15 @@ mod tests {
         host.fade.radius = 60.0;
         let step = world
             .run_system_once(move |rooms: SceneRooms| {
-                doodad_step(&host, None, Some(1), &view, &cull, &rooms)
+                doodad_step(
+                    &host,
+                    None,
+                    Some(1),
+                    &view,
+                    &cull,
+                    &rooms.area_order(&view),
+                    &rooms,
+                )
             })
             .expect("the step system runs");
         assert_eq!(
@@ -1969,7 +2098,8 @@ mod tests {
                 1,
                 SortLane::Chunk,
                 SortTie::Chunk {
-                    chunk: crate::terrain_stream::chunk_add_order(31, 31, 12, 12),
+                    area: 0,
+                    chunk: crate::terrain_stream::chunk_add_order(12, 12),
                     mcrf: 0,
                 }
             )),
@@ -1995,7 +2125,15 @@ mod tests {
         let host = host([110.0, 110.0, 1.0], None);
         let step = world
             .run_system_once(move |rooms: SceneRooms| {
-                doodad_step(&host, None, Some(1), &view, &cull, &rooms)
+                doodad_step(
+                    &host,
+                    None,
+                    Some(1),
+                    &view,
+                    &cull,
+                    &rooms.area_order(&view),
+                    &rooms,
+                )
             })
             .expect("the step system runs");
         assert_eq!(
@@ -2004,7 +2142,8 @@ mod tests {
                 0,
                 SortLane::Chunk,
                 SortTie::Chunk {
-                    chunk: crate::terrain_stream::chunk_add_order(31, 31, 12, 12),
+                    area: 0,
+                    chunk: crate::terrain_stream::chunk_add_order(12, 12),
                     mcrf: 0,
                 }
             )),
@@ -2035,8 +2174,24 @@ mod tests {
                 let near = no_feather([20.0, 0.0, 0.0]);
                 let far = no_feather([40.0, 0.0, 0.0]);
                 [
-                    doodad_step(&near, None, None, &view, &cull, &rooms),
-                    doodad_step(&far, None, None, &view, &cull, &rooms),
+                    doodad_step(
+                        &near,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
+                    doodad_step(
+                        &far,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
                 ]
             })
             .expect("the step system runs");
@@ -2097,9 +2252,33 @@ mod tests {
                 let group = faded([65.0, 0.0, 0.0], Some((building, &[0])));
                 let room = faded([35.0, 0.0, 0.0], Some((building, &[1])));
                 [
-                    doodad_step(&chunk, None, None, &view, &cull, &rooms),
-                    doodad_step(&group, None, None, &view, &cull, &rooms),
-                    doodad_step(&room, None, None, &view, &cull, &rooms),
+                    doodad_step(
+                        &chunk,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
+                    doodad_step(
+                        &group,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
+                    doodad_step(
+                        &room,
+                        None,
+                        None,
+                        &view,
+                        &cull,
+                        &rooms.area_order(&view),
+                        &rooms,
+                    ),
                 ]
             })
             .expect("the step system runs");
@@ -2223,7 +2402,15 @@ mod tests {
                                 &orders[1]
                             };
                             (
-                                as_set(doodad_step(host, Some(order), None, &view, &cull, &rooms)),
+                                as_set(doodad_step(
+                                    host,
+                                    Some(order),
+                                    None,
+                                    &view,
+                                    &cull,
+                                    &rooms.area_order(&view),
+                                    &rooms,
+                                )),
                                 entity,
                             )
                         })
@@ -2411,7 +2598,15 @@ mod tests {
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                as_set(doodad_step(host, Some(&order), None, &view, &cull, &rooms)),
+                                as_set(doodad_step(
+                                    host,
+                                    Some(&order),
+                                    None,
+                                    &view,
+                                    &cull,
+                                    &rooms.area_order(&view),
+                                    &rooms,
+                                )),
                                 entity,
                             )
                         })
@@ -2740,7 +2935,15 @@ mod tests {
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                as_set(doodad_step(host, Some(&order), None, &view, &cull, &rooms)),
+                                as_set(doodad_step(
+                                    host,
+                                    Some(&order),
+                                    None,
+                                    &view,
+                                    &cull,
+                                    &rooms.area_order(&view),
+                                    &rooms,
+                                )),
                                 entity,
                             )
                         })
@@ -2843,7 +3046,15 @@ mod tests {
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                as_set(doodad_step(host, Some(&order), None, &view, &cull, &rooms)),
+                                as_set(doodad_step(
+                                    host,
+                                    Some(&order),
+                                    None,
+                                    &view,
+                                    &cull,
+                                    &rooms.area_order(&view),
+                                    &rooms,
+                                )),
                                 entity,
                             )
                         })
