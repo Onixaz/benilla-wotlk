@@ -454,7 +454,13 @@ fn unit_movement_quest_channel_and_client_addon_only_verbs() {
         1002
     );
     assert_eq!(s.arity("QuestPOIGetQuestIDByIndex(0)").unwrap(), 0);
-    assert_eq!(s.arity("QuestPOIGetQuestIDByIndex(3)").unwrap(), 0);
+    // A slot never filled is zero in the reference's array, which answers it (`0x5dfacc`).
+    assert_eq!(
+        s.eval::<i64>("return QuestPOIGetQuestIDByIndex(3)")
+            .unwrap(),
+        0
+    );
+    assert_eq!(s.arity("QuestPOIGetQuestIDByIndex(25)").unwrap(), 1);
     assert_eq!(s.arity("QuestPOIGetQuestIDByIndex(26)").unwrap(), 0);
 
     // SetChannelWatch (0x4ffc30) & ClearChannelWatch (0x4ffc50)

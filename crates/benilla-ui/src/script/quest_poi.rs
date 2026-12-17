@@ -380,26 +380,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `QuestPOIGetQuestIDByIndex(index)` (`0x5dfa80`): 1-based into the 25-slot POI array,
-    // answering the quest id or zero values when out of bounds or empty.
+    // `QuestPOIGetQuestIDByIndex(index)` (`0x5dfa80`): 1-based into the 25-slot POI array
+    // (`[0xc23b00]`), answering the slot's quest id, 0 for a slot never filled (the array starts
+    // zeroed and `0x5e7020` fills it in order), or zero values out of bounds.
     g.set(
         "QuestPOIGetQuestIDByIndex",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: QuestPOIGetQuestIDByIndex(index)")?;
-            let Some(slot) = usize::try_from(index - 1)
-                .ok()
-                .filter(|&i| i < 25)
-                .and_then(|i| {
-                    let model = lua
-                        .app_data_ref::<crate::script::ModelCell>()
-                        .expect("model app_data");
-                    model.quest_watch.pois.get(i).map(|p| p.quest_id)
-                })
-                .filter(|&id| id > 0)
-            else {
+            let Some(slot) = usize::try_from(index - 1).ok().filter(|&i| i < 25) else {
                 return Ok(MultiValue::new());
             };
-            Ok(MultiValue::from_vec(vec![Value::Number(f64::from(slot))]))
+            let quest_id = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .quest_watch
+                .pois
+                .get(slot)
+                .map_or(0, |p| p.quest_id);
+            Ok(MultiValue::from_vec(vec![Value::Number(f64::from(
+                quest_id,
+            ))]))
         })?,
     )?;
 
