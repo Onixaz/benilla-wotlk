@@ -196,6 +196,22 @@ pub(crate) fn run_save_timer(world: &mut World) {
     send_outbox(world);
 }
 
+/// `UploadSettings()` (`0x511f90` -> `0x6b9c60`): flush, queue uploads, and send them now.
+pub(crate) fn upload_settings(world: &mut World) {
+    if let Some(mut data) = world.get_resource_mut::<AccountData>() {
+        data.upload_all();
+    }
+    send_outbox(world);
+}
+
+/// `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`): flush, queue downloads, and send them now.
+pub(crate) fn download_settings(world: &mut World) {
+    if let Some(mut data) = world.get_resource_mut::<AccountData>() {
+        data.download_all();
+    }
+    send_outbox(world);
+}
+
 /// The account variables' join (`0xbcfb88`): the CVar slots the UI init's load still waits on,
 /// one bit per slot.
 #[derive(Resource, Default)]

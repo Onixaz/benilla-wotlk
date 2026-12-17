@@ -991,3 +991,94 @@ fn the_live_view_has_no_conflicting_access() {
     let mut world = World::new();
     let _ = bevy::ecs::system::SystemState::<super::live::LiveView>::new(&mut world);
 }
+
+#[test]
+fn batch5_live_verbs_wire_to_world_state_and_commands() {
+    use crate::net::{ClientCommand, NetCommands, SelfGuid};
+    use benilla_protocol::field::FIELD_PLAYER_FLAGS;
+
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    app.insert_resource(NetCommands(tx));
+    app.insert_resource(SelfGuid(Some(ME)));
+    app.init_resource::<crate::ui_trainer::TrainerOpen>();
+    app.init_resource::<crate::ui_trainer::TrainerAsked>();
+    app.init_resource::<crate::ui_party::GroupState>();
+    app.init_resource::<crate::ui_instance::InstanceState>();
+    app.init_resource::<crate::items::Items>();
+    app.init_resource::<crate::player::Player>();
+    app.world_mut()
+        .resource_mut::<crate::player::Player>()
+        .aim_pitch(0.25);
+
+    let store = ObjectFields::from_pairs(&[PLAYER_TYPE, (FIELD_PLAYER_FLAGS, 0x10000)])
+        .into_created(ObjectType::Player);
+    let me = app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(ME),
+            ObjectStore(store),
+            SelfPlayer,
+            crate::creature_anim::MovementState {
+                speed: 7.0,
+                ..Default::default()
+            },
+        ))
+        .id();
+    let other_guid = 0x20u64;
+    let other_store = ObjectFields::from_pairs(&[(2, 0x9)]).into_created(ObjectType::Unit);
+    let other = app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(other_guid),
+            ObjectStore(other_store),
+            crate::net::RemoteMotion::for_test(4.5, -0.4),
+        ))
+        .id();
+    app.insert_resource(GuidIndex([(ME, me), (other_guid, other)].into()));
+
+    let mut script = UiScript::new().unwrap();
+    benilla_ui::script::set_apply(script.lua(), crate::script_calls::apply_in_call);
+    script.set_unit_guids(&benilla_ui::script::UnitGuids {
+        player: ME,
+        target: other_guid,
+        held: [(ME, 0), (other_guid, 0)].into(),
+        ..Default::default()
+    });
+    app.insert_non_send_resource(script);
+
+    let (speed_p, speed_t, pitch_p, pitch_t, allow_raid): (f64, f64, f64, f64, bool) =
+        super::live::with_live_world(app.world_mut(), |s| {
+            s.run("SetAllowLowLevelRaid(false) OpenTrainer() ReportBug('oops') ReportSuggestion('hi')")
+                .unwrap();
+            (
+                s.eval("return GetUnitSpeed('player')").unwrap(),
+                s.eval("return GetUnitSpeed('target')").unwrap(),
+                s.eval("return GetUnitPitch('player')").unwrap(),
+                s.eval("return GetUnitPitch('target')").unwrap(),
+                s.eval("return GetAllowLowLevelRaid() == 1").unwrap(),
+            )
+        })
+        .expect("live world");
+
+    assert_eq!(speed_p, 7.0);
+    assert_eq!(speed_t, 4.5);
+    assert!((pitch_p - 0.25).abs() < 1e-6);
+    assert!((pitch_t - (-0.4)).abs() < 1e-6);
+    assert!(allow_raid);
+
+    let cmds: Vec<ClientCommand> = rx.try_iter().collect();
+    assert!(cmds
+        .iter()
+        .any(|c| matches!(c, ClientCommand::SetAllowLowLevelRaid { allow: false })));
+    assert!(cmds
+        .iter()
+        .any(|c| matches!(c, ClientCommand::TrainerList { trainer } if *trainer == ME)));
+    assert!(cmds.iter().any(|c| matches!(c, ClientCommand::ReportBug { suggestion: 0, description, .. } if description == "oops")));
+    assert!(cmds.iter().any(|c| matches!(c, ClientCommand::ReportBug { suggestion: 1, description, .. } if description == "hi")));
+    assert_eq!(
+        app.world().resource::<crate::ui_trainer::TrainerAsked>().0,
+        Some(ME)
+    );
+}

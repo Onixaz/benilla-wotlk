@@ -336,8 +336,9 @@ pub use battlefield_score::{
 pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
-    set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt, GuildBankVerdict, HostAnswer,
-    HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall, VerbPress,
+    set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, BugReportUi, CastAt,
+    GuildBankVerdict, HostAnswer, HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode,
+    ScriptCall, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,

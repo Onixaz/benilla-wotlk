@@ -591,7 +591,7 @@ fn getter(lua: &Lua, name: &str, usage: &'static str, f: Getter) -> mlua::Result
     )
 }
 
-/// Register the trainer globals: `s_ScriptFunctions` (`0xacf3e8`) less `OpenTrainer`.
+/// Register the trainer globals, the table at `0xacf3e8`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -1021,6 +1021,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if let Some(open) = super::live::read_live(|l| l.trainer_open()).flatten() {
                 set_none(lua, open);
             }
+            Ok(())
+        })?,
+    )?;
+
+    // OpenTrainer() (`0x595040` -> `0x6d1f20`): while our active player is held, runs
+    // `0x5940e0(0)` (`TRAINER_CLOSED`, interact-target release, and zeroing if a trainer is open)
+    // and sends `CMSG_TRAINER_LIST` (`0x1b0`) for the active player inside the call.
+    g.set(
+        "OpenTrainer",
+        lua.create_function(|lua, _: MultiValue| {
+            let held_player = super::live::read_live(|l| l.active_player_held()).unwrap_or(false);
+            if held_player {
+                if let Some(open) = super::live::read_live(|l| l.trainer_open()).flatten() {
+                    set_none(lua, open);
+                }
+            }
+            super::live::write_live(|l| l.trainer_open_self());
             Ok(())
         })?,
     )?;

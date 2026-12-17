@@ -949,6 +949,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     g.set(
+        "CursorHasMacro",
+        lua.create_function(|lua, ()| {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            // Mode 8 (`0x515180`).
+            let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
+            Ok(super::binding_abi::flag(mode == 8))
+        })?,
+    )?;
+    g.set(
         "ClearCursor",
         lua.create_function(|lua, ()| {
             let mut model = crate::script::model_mut_of(lua);

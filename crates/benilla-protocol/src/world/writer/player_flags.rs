@@ -31,4 +31,12 @@ impl WorldWriter {
     pub fn showing_cloak(&mut self, show: bool) -> Result<()> {
         self.send(opcode::CMSG_SHOWING_CLOAK, &[u8::from(show)])
     }
+
+    /// `CMSG_SET_ALLOW_LOW_LEVEL_RAID1` (`0x508`) and `CMSG_SET_ALLOW_LOW_LEVEL_RAID2` (`0x509`),
+    /// both carrying the same byte (`0x51d600`).
+    pub fn set_allow_low_level_raid(&mut self, allow: bool) -> Result<()> {
+        let byte = [u8::from(allow)];
+        self.send(opcode::CMSG_SET_ALLOW_LOW_LEVEL_RAID1, &byte)?;
+        self.send(opcode::CMSG_SET_ALLOW_LOW_LEVEL_RAID2, &byte)
+    }
 }

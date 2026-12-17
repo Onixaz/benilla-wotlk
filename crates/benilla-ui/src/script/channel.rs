@@ -106,10 +106,12 @@ pub enum ChannelCommand {
     ToggleAnnouncements {
         name: String,
     },
-    /// The channel pane's new selection: `CMSG_SET_CHANNEL_WATCH`.
+    /// The channel pane's new selection or `SetChannelWatch`: `CMSG_SET_CHANNEL_WATCH`.
     Watch {
         name: String,
     },
+    /// `ClearChannelWatch()` (`0x4ffc50`): empty `CMSG_CLEAR_CHANNEL_WATCH`.
+    ClearWatch,
     /// The channel pane's roster ask (`0x4fe530`): `CMSG_CHANNEL_DISPLAY_LIST`.
     DisplayList {
         name: String,
@@ -423,6 +425,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ("ChannelToggleAnnouncements", |name| {
             ChannelCommand::ToggleAnnouncements { name }
         }),
+        ("SetChannelWatch", |name| ChannelCommand::Watch { name }),
     ] {
         g.set(
             verb,
@@ -446,6 +449,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if let Some(name) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 push(lua, ChannelCommand::Moderate { name });
             }
+            Ok(())
+        })?,
+    )?;
+
+    // `ClearChannelWatch()` (`0x4ffc50`): empty `CMSG_CLEAR_CHANNEL_WATCH` (`0x3f3`), no args read.
+    g.set(
+        "ClearChannelWatch",
+        lua.create_function(|lua, _: MultiValue| {
+            push(lua, ChannelCommand::ClearWatch);
             Ok(())
         })?,
     )?;

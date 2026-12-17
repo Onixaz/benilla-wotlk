@@ -512,6 +512,31 @@ impl AccountData {
         }
     }
 
+    /// `UploadSettings()` (`0x6b9c60`): flushes pending saves, clears every slot's downloading
+    /// flag, and uploads every slot that changed or whose local time differs from the server's.
+    pub(crate) fn upload_all(&mut self) {
+        self.flush();
+        for slot in 0..SLOTS.len() {
+            self.slots[slot].downloading = false;
+            if self.slots[slot].changed || self.slots[slot].time != self.slots[slot].server_time {
+                self.upload(slot);
+            }
+        }
+    }
+
+    /// `DownloadSettings()` (`0x6b9ca0`): flushes pending saves and requests every slot that
+    /// changed or whose local time differs from the server's while not already downloading.
+    pub(crate) fn download_all(&mut self) {
+        self.flush();
+        for slot in 0..SLOTS.len() {
+            let s = &mut self.slots[slot];
+            if (s.changed || s.time != s.server_time) && !s.downloading {
+                s.downloading = true;
+                self.outbox.push(Wire::Request { slot: slot as u32 });
+            }
+        }
+    }
+
     pub(crate) fn has_outbox(&self) -> bool {
         !self.outbox.is_empty()
     }
@@ -754,6 +779,41 @@ mod tests {
             b"SET a \"1\"\n",
             "never refreshed"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_all_and_download_all_act_on_changed_or_mismatched_slots() {
+        let dir = tmp("updown");
+        let mut ad = AccountData::default();
+        ad.initialize(true, Some(dir.clone()));
+        let off = |_: &SlotDef| false;
+        // Account slots: 0 unchanged/equal, 2 server newer (time 0 != server_time 5), 4 saved/changed.
+        ad.on_times(&times(100, 0x15, &[(0, 0), (2, 5), (4, 0)]), &off);
+        assert!(ad.save(MACROS_ACCOUNT, b"MACRO 1 \"A\" x\nEND\n", &off, 0.0));
+        assert!(!ad.has_outbox());
+
+        // DownloadSettings (`0x6b9ca0`): requests slots 2 (mismatched) and 4 (changed).
+        ad.download_all();
+        assert_eq!(
+            ad.take_outbox(),
+            vec![Wire::Request { slot: 2 }, Wire::Request { slot: 4 }]
+        );
+        // Second call skips slots already downloading.
+        ad.download_all();
+        assert!(!ad.has_outbox());
+
+        // UploadSettings (`0x6b9c60`): clears downloading and uploads slots 2 and 4.
+        ad.upload_all();
+        let uploads: Vec<u32> = ad
+            .take_outbox()
+            .into_iter()
+            .filter_map(|w| match w {
+                Wire::Upload { slot, .. } => Some(slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(uploads, vec![2, 4]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

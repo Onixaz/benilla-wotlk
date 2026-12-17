@@ -74,4 +74,20 @@ impl WorldWriter {
             &messages::gm_survey_submit(survey, answers, comment),
         )
     }
+
+    /// `CMSG_BUG` (`0x6b22a0`): `suggestion` (`0` bug, `1` suggestion), environment `content`
+    /// with length-including-NUL, and the user's `description` with length-including-NUL.
+    pub fn report_bug(&mut self, suggestion: u32, content: &str, description: &str) -> Result<()> {
+        let content_bytes = content.as_bytes();
+        let desc_bytes = description.as_bytes();
+        let mut body = Vec::with_capacity(12 + content_bytes.len() + 1 + desc_bytes.len() + 1);
+        body.extend_from_slice(&suggestion.to_le_bytes());
+        body.extend_from_slice(&((content_bytes.len() + 1) as u32).to_le_bytes());
+        body.extend_from_slice(content_bytes);
+        body.push(0);
+        body.extend_from_slice(&((desc_bytes.len() + 1) as u32).to_le_bytes());
+        body.extend_from_slice(desc_bytes);
+        body.push(0);
+        self.send(opcode::CMSG_BUG, &body)
+    }
 }

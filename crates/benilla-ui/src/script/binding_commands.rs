@@ -133,7 +133,14 @@ impl super::UiScript {
     /// Run a macro body as `UseAction` does, under the click's button.
     pub fn run_macro_body(&self, body: &str) {
         let button = self.model_ref().click_button.clone();
-        run_macro(&self.lua, body, button);
+        run_macro(&self.lua, None, body, button);
+    }
+
+    /// Run a stored macro by 1-based index as `UseAction` does, under the click's button, so
+    /// `GetRunningMacro()` (`0x564c10`) answers its index.
+    pub fn run_macro_index(&self, index: usize, body: &str) {
+        let button = self.model_ref().click_button.clone();
+        run_macro(&self.lua, Some(index), body, button);
     }
 }
 
@@ -141,7 +148,7 @@ impl super::UiScript {
 /// `EXECUTE_CHAT_LINE`, a comment or `#` line skipped, until `StopMacro`. An outermost run starts
 /// with every macro action open; the outer macro and its button come back after, unless the
 /// caller is refused by then.
-fn run_macro(lua: &Lua, body: &str, button: Option<String>) {
+fn run_macro(lua: &Lua, index: Option<usize>, body: &str, button: Option<String>) {
     if !super::taint::secure_only(lua) {
         return;
     }
@@ -150,8 +157,15 @@ fn run_macro(lua: &Lua, body: &str, button: Option<String>) {
         if !model.macro_running {
             model.macro_actions = u32::MAX;
         }
-        let saved = (model.macro_running, model.click_button.take());
+        let saved = (
+            model.macro_running,
+            model.running_macro,
+            model.running_macro_button.take(),
+            model.click_button.take(),
+        );
         model.macro_running = true;
+        model.running_macro = index;
+        model.running_macro_button = button.clone();
         model.click_button = button;
         saved
     };
@@ -171,7 +185,9 @@ fn run_macro(lua: &Lua, body: &str, button: Option<String>) {
     if super::taint::secure_only(lua) {
         let mut model = crate::script::model_mut_of(lua);
         model.macro_running = saved.0;
-        model.click_button = saved.1;
+        model.running_macro = saved.1;
+        model.running_macro_button = saved.2;
+        model.click_button = saved.3;
     }
 }
 
@@ -255,7 +271,7 @@ pub(super) fn run_special(lua: &Lua, command: &str, down: bool) -> Option<mlua::
         }
         "MACRO" => {
             if !down {
-                let body = {
+                let found = {
                     let model = lua
                         .app_data_ref::<crate::script::ModelCell>()
                         .expect("model app_data");
@@ -266,10 +282,10 @@ pub(super) fn run_special(lua: &Lua, command: &str, down: bool) -> Option<mlua::
                     } else {
                         model.macros.index_by_name(argument)
                     };
-                    model.macros.get(index).map(|m| m.body.clone())
+                    model.macros.get(index).map(|m| (index, m.body.clone()))
                 };
-                if let Some(body) = body {
-                    run_macro(lua, &body, Some("LeftButton".to_string()));
+                if let Some((index, body)) = found {
+                    run_macro(lua, Some(index), &body, Some("LeftButton".to_string()));
                 }
             }
         }
@@ -278,7 +294,14 @@ pub(super) fn run_special(lua: &Lua, command: &str, down: bool) -> Option<mlua::
             let Some(frame) = click_frame(lua, name) else {
                 return Some(Ok(false));
             };
-            if let Err(e) = super::button::binding_click(lua, &frame, button, down) {
+            // The binding's button stands in the running macro's button cell for its click
+            // (`0x5633a9`-`0x563410`), which `GetRunningMacroButton` reads.
+            let outer = super::model_mut_of(lua)
+                .running_macro_button
+                .replace(button.to_string());
+            let clicked = super::button::binding_click(lua, &frame, button, down);
+            super::model_mut_of(lua).running_macro_button = outer;
+            if let Err(e) = clicked {
                 return Some(Err(e));
             }
         }
@@ -449,15 +472,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RunMacro",
         lua.create_function(|lua, (id, button): (Value, Value)| {
-            let body = {
+            let found = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
                 let index = super::macros::macro_index(lua, &model, &id);
-                model.macros.get(index).map(|m| m.body.clone())
+                model.macros.get(index).map(|m| (index, m.body.clone()))
             };
-            if let Some(body) = body {
-                run_macro(lua, &body, optional_string(lua, &button));
+            if let Some((index, body)) = found {
+                run_macro(lua, Some(index), &body, optional_string(lua, &button));
             }
             Ok(())
         })?,
@@ -469,7 +492,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (text, button): (Value, Value)| {
             let text = string_arg(lua, text, "Usage: RunMacroText(\"text\" [, \"button\"])")?;
             let text = super::chat_record::clipped(&text, MACRO_BODY + 1);
-            run_macro(lua, &text, optional_string(lua, &button));
+            run_macro(lua, None, &text, optional_string(lua, &button));
             Ok(())
         })?,
     )?;
@@ -482,6 +505,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if super::taint::secure_only(lua) {
                 let mut model = crate::script::model_mut_of(lua);
                 model.macro_running = false;
+                model.running_macro = None;
+                model.running_macro_button = None;
                 model.click_button = None;
             }
             Ok(())

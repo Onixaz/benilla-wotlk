@@ -38,6 +38,11 @@ pub(crate) struct Me<'a> {
 }
 
 impl PlayerStateLive<'_, '_> {
+    /// Our active mover's pitch in radians (`GetUnitPitch`, `0x613330`, `0x6e6fc0`).
+    pub(crate) fn mover_pitch(&self) -> f32 {
+        self.player.as_deref().map_or(0.0, |p| p.mover_pitch())
+    }
+
     /// `[player, pet]` (`0x513920`, `0x5d3520`).
     pub(crate) fn combo_banks(&self) -> Option<[ComboBank; 2]> {
         let c = self.combo.as_deref()?;

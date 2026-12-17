@@ -36,6 +36,14 @@ pub(crate) struct PartyLive<'w, 's> {
 }
 
 impl PartyLive<'_, '_> {
+    /// Remaining seconds on the dynamic raid difficulty cooldown (`[0xbd1984]`), `None` when clear.
+    pub(crate) fn difficulty_cooldown_remaining(&self) -> Option<u32> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.group.as_deref()?.difficulty_cooldown_remaining_at(now)
+    }
+
     /// The raid's member guids, the calendar invite list's "party" sort key; empty out of a raid.
     pub(crate) fn raid_guids(&self) -> std::collections::HashSet<u64> {
         match self.group.as_deref() {

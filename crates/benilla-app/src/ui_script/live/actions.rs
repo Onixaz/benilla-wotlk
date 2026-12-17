@@ -458,6 +458,102 @@ impl<'w, 's> LiveView<'w, 's> {
         })
     }
 
+    /// `GetMacroSpell(macro)` (`0x567450`): `(name, rank)` of macro `index`'s bound spell from
+    /// `Spell.dbc`, `Some(None)` when unbound or missing.
+    pub(super) fn bound_spell_info(&self, index: u32) -> Option<Option<(String, String)>> {
+        use crate::ui_macro::BoundSpell;
+        let bound = self.bound.as_deref()?;
+        let Some(&BoundSpell::Spell(spell)) = bound.0.get(&index) else {
+            return Some(None);
+        };
+        let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell));
+        Some(d.map(|d| (d.name.clone(), d.rank.clone().unwrap_or_default())))
+    }
+
+    /// `GetMacroItem(macro)` (`0x567200`): `(name, link)` for macro `index`'s bound item — first
+    /// matching carried instance in the player's bags (`0x754a20`), else the cached template.
+    pub(super) fn bound_item_info(&self, index: u32) -> Option<Option<(String, String)>> {
+        use crate::ui_macro::BoundSpell;
+        let bound = self.bound.as_deref()?;
+        let Some(&BoundSpell::Item(item_id)) = bound.0.get(&index) else {
+            return Some(None);
+        };
+        let containers = self.containers.as_ref()?;
+        let (objects, items, _) = containers.item_reads();
+        let Some(template) = items.template_cached(item_id) else {
+            return Some(None);
+        };
+        let props = containers.props();
+        if let Some(me) = objects.player_object() {
+            for guid in crate::ui_items::held_guids(me, objects) {
+                let Some(fields) = objects.object(guid) else {
+                    continue;
+                };
+                if fields.object_entry() != Some(item_id) {
+                    continue;
+                }
+                let wrapped = fields.item_flags().unwrap_or(0) & 0x8 != 0;
+                let roll = if wrapped {
+                    0
+                } else {
+                    fields.item_random_properties_id() as i32
+                };
+                let name = crate::items::item_display_name(&template.name, roll, props);
+                let link_fields = crate::ui_items::object_link_fields(fields, template.flags);
+                let link =
+                    crate::ui_items::item_link_full(item_id, &link_fields, &name, template.quality);
+                return Some(Some((name, link)));
+            }
+        }
+        let link = crate::ui_items::item_link(item_id, &template.name, template.quality);
+        Some(Some((template.name.clone(), link)))
+    }
+
+    /// `SetMacroItem(macro, item[, target])` (`0x5670d0`).
+    pub(super) fn set_macro_item_live(
+        &mut self,
+        index: u32,
+        item: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
+    )> {
+        let bound = self.bound.as_deref_mut()?;
+        let held = self.containers.as_ref().and_then(|c| {
+            let (objects, items, commands) = c.item_reads();
+            Some(crate::ui_macro::Held {
+                me: objects.player_object()?,
+                objects,
+                items,
+                commands,
+                props: c.props(),
+            })
+        });
+        let (changed, resolved) = bound.set_item(index, item, target, held.as_ref());
+        let vm = crate::ui_macro::vm_bindings(&bound.0);
+        Some((changed, resolved, vm))
+    }
+
+    /// `SetMacroSpell(macro, spell[, target])` (`0x567320`).
+    pub(super) fn set_macro_spell_live(
+        &mut self,
+        index: u32,
+        spell: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
+    )> {
+        let book = self.book.as_deref()?;
+        let bound = self.bound.as_deref_mut()?;
+        let (changed, resolved) = bound.set_spell(index, spell, target, &book.live.book);
+        let vm = crate::ui_macro::vm_bindings(&bound.0);
+        Some((changed, resolved, vm))
+    }
+
     /// A macro verb's table change, parsed and resolved at the call.
     pub(super) fn change_macros(
         &mut self,

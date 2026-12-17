@@ -64,8 +64,8 @@ pub(crate) fn cancel_player_spells(
     cancel.press.defer(&mut ui);
 }
 
-/// `SMSG_CHANGEPLAYER_DIFFICULTY_RESULT` by its jump table (`0x52c484`). Not kept: result 6's next
-/// allowed change time (`[0xbd1984]`), which only `CanChangePlayerDifficulty` reads, unbuilt.
+/// `SMSG_CHANGEPLAYER_DIFFICULTY_RESULT` by its jump table (`0x52c484`), including result 6's
+/// cooldown deadline (`[0xbd1984]`).
 #[allow(clippy::too_many_arguments)]
 fn on_difficulty_change(
     In(ev): In<SessionEvent>,
@@ -84,7 +84,11 @@ fn on_difficulty_change(
         DifficultyChangeResult::Stored(dynamic) => {
             group.difficulties.dynamic = dynamic;
         }
-        DifficultyChangeResult::Started(_) => {
+        DifficultyChangeResult::Started(cooldown_secs) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            group.difficulty_cooldown_until = Some(now + i64::from(cooldown_secs));
             // The game UI's map (`0x52c573`).
             let map = instance.as_deref().and_then(|i| i.ui_map());
             screen.raise_for_difficulty_change(map, time.elapsed_secs());
@@ -119,6 +123,38 @@ fn on_difficulty_change(
                 ui.line(line);
             }
         }
+    }
+}
+
+/// `ChangePlayerDifficulty` past its map and raid-leader check (`0x52d8d0`): shows the cooldown
+/// error while `[0xbd1984]` has not elapsed, else sends `CMSG_CHANGEPLAYER_DIFFICULTY` (`0x1fd`).
+pub(crate) fn change_player_difficulty(
+    world: &mut World,
+    vm: &mut benilla_ui::script::UiScript,
+    difficulty: u32,
+) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let rem = world
+        .get_resource::<crate::ui_party::GroupState>()
+        .and_then(|g| g.difficulty_cooldown_remaining_at(now));
+    if let Some(secs) = rem {
+        crate::ui_action::show_line_with_vm(
+            world,
+            vm,
+            "ui_transfer",
+            UiError::args(
+                "ERR_DIFFICULTY_CHANGE_COOLDOWN_S",
+                vec![FillArg::Duration(u64::from(secs) * 1000)],
+            ),
+        );
+        return;
+    }
+    if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+        let _ = net
+            .0
+            .send(crate::net::ClientCommand::ChangePlayerDifficulty { difficulty });
     }
 }
 
