@@ -462,10 +462,12 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_world::rig_anim::AnimParked;
     use benilla_world::scene_list::{
         GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace, RoomTie, SortLane,
         SortTie,
     };
+    use bevy::camera::CameraProjection;
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -752,33 +754,51 @@ mod tests {
         );
     }
 
-    /// A minimal app running the scene key walk over a camera facing WoW +X.
+    /// The minimal app's camera projection, a square 90° view.
+    fn test_projection() -> Projection {
+        Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        })
+    }
+
+    /// A minimal app running the scene key walk and the doodad gate over a camera facing WoW +X.
     fn key_app() -> App {
         use bevy::time::TimeUpdateStrategy;
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
+        app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
         app.init_resource::<ViewDistance>();
         app.init_resource::<AnimateList>();
+        app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
+        app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
         app.add_message::<AnimSoundEvent>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(200),
         ));
-        app.add_systems(PostUpdate, fire_scene_anim_keys);
+        app.add_systems(
+            PostUpdate,
+            fire_scene_anim_keys.before(benilla_world::doodad_anim::DoodadGateSet),
+        );
+        benilla_world::doodad_anim::add_doodad_gate(&mut app);
         let looking = Transform::from_translation(Vec3::ZERO).looking_to(
             benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
             Vec3::Y,
         );
+        let projection = test_projection();
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+        );
         app.world_mut().spawn((
             WorldCamera,
             GlobalTransform::from(looking),
-            Projection::Perspective(bevy::camera::PerspectiveProjection {
-                fov: std::f32::consts::FRAC_PI_2,
-                aspect_ratio: 1.0,
-                near: 0.1,
-                far: 1000.0,
-                ..default()
-            }),
+            frustum,
+            projection,
         ));
         app
     }
@@ -1064,16 +1084,30 @@ mod tests {
             GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at));
     }
 
-    /// Turns the world camera to look along a WoW direction from the origin.
-    fn look_along(app: &mut App, dir: [f32; 3]) {
+    /// Moves the world camera to a Bevy point looking along a WoW direction, keeping its frustum
+    /// on the same frame as the engine's camera update does.
+    fn aim_camera(app: &mut App, at: Vec3, dir: [f32; 3]) {
         let mut state = app
             .world_mut()
             .query_filtered::<Entity, With<WorldCamera>>();
         let camera = state.single(app.world()).expect("one world camera");
-        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from(
-            Transform::from_translation(Vec3::ZERO)
-                .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y),
+        let transform = Transform::from_translation(at)
+            .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y);
+        let projection = test_projection();
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view()
+                * GlobalTransform::from(transform).affine().inverse()),
         );
+        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() =
+            GlobalTransform::from(transform);
+        *app.world_mut()
+            .get_mut::<bevy::camera::primitives::Frustum>(camera)
+            .unwrap() = frustum;
+    }
+
+    /// Turns the world camera to look along a WoW direction from the origin.
+    fn look_along(app: &mut App, dir: [f32; 3]) {
+        aim_camera(app, Vec3::ZERO, dir);
     }
 
     /// A minimal app and a building with one exterior (`0x8`) group at 0-120 x 0-20 yd, whose box
@@ -1596,13 +1630,226 @@ mod tests {
 
     /// Moves the world camera to a WoW point looking along a WoW direction.
     fn place_camera(app: &mut App, at: [f32; 3], dir: [f32; 3]) {
-        let mut state = app
+        aim_camera(app, benilla_assets::coords::wow_to_bevy(at), dir);
+    }
+
+    /// A keyed doodad host of `building`'s group 0 at a WoW point, with a `box_size` yd placed
+    /// box, a running player on node 0 and an `armed_at` of 0, born parked as at spawn.
+    fn spawn_anim_doodad(
+        app: &mut App,
+        building: Entity,
+        at: [f32; 3],
+        radius: f32,
+        box_size: f32,
+    ) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat();
+        app.world_mut()
+            .spawn((
+                benilla_world::doodad_anim::DoodadAnimHost::staged(
+                    radius,
+                    center,
+                    building,
+                    &[0],
+                    Some((node, 1.0)),
+                    0.0,
+                    false,
+                )
+                .with_box_size(box_size),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(center),
+                DoodadOrder {
+                    modr: std::sync::Arc::from(vec![0]),
+                },
+            ))
+            .id()
+    }
+
+    /// A host's animation state: its ticking flag, whether it is parked, and whether its player
+    /// has a running animation.
+    fn anim_state(app: &App, host: Entity) -> (bool, bool, usize) {
+        let world = app.world();
+        let ticking = world.entity(host).get::<DoodadAnimHost>().unwrap().active;
+        let parked = world.entity(host).contains::<AnimParked>();
+        let playing = world
+            .entity(host)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .count();
+        (ticking, parked, playing)
+    }
+
+    /// A doodad the frustum rejects stays animating within 10 yd and fires its keys, while one
+    /// rejected beyond 10 yd stops and fires nothing (`0x799a79` -> `0x799aab`/`0x799a8c`,
+    /// `0x7988fc` -> `0x798926`/`0x79890f`).
+    #[test]
+    fn a_doodad_rejected_behind_the_camera_animates_within_ten_yards_and_stops_beyond() {
+        let (mut app, building) = exterior_group_app();
+        let near = spawn_anim_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
+        let far = spawn_anim_doodad(&mut app, building, [15.0, 0.5, 0.0], 0.5, 2.0);
+        // In view facing +X: both link and animate.
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
+        assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to face +Y: the group box stays in view, both spheres are rejected by the side
+        // plane, at 5 yd and at 15 yd from the camera.
+        look_along(&mut app, [0.0, 1.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "5 yd behind stays animating"
+            );
+        }
+        assert_eq!(
+            anim_state(&app, far),
+            (false, true, 0),
+            "15 yd behind stops, parks and stops its player"
+        );
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert!(
+            fired.contains(&near),
+            "the doodad within 10 yd behind keeps firing its keys: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&far),
+            "the doodad beyond 10 yd fires nothing: {fired:?}"
+        );
+    }
+
+    /// A doodad turned behind the camera within 10 yd is never stopped on the way out or back
+    /// (`0x799a79` sets it animating; the culls never stop a model within 10 yd).
+    #[test]
+    fn a_doodad_within_ten_yards_leaving_view_and_returning_is_never_stopped() {
+        let (mut app, building) = exterior_group_app();
+        let near = spawn_anim_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "in view");
+        look_along(&mut app, [0.0, 1.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "behind the camera within 10 yd: never stopped"
+            );
+        }
+        look_along(&mut app, [1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "back in view: still the same run"
+            );
+        }
+    }
+
+    /// An interior prop the room walk stops and sets again in one frame (past 10 yd, kept in
+    /// view; `0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) keeps its link at the head
+    /// without stopping or reseeking its player: the animate list only links and unlinks
+    /// (`0x823f10`).
+    #[test]
+    fn a_prop_set_again_in_the_same_frame_is_never_stopped_or_reseeked() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [40.0, 10.0, 5.0]);
+        // Closed exterior windows: the draw set rejects it, but the animate list keeps it.
+        app.insert_resource(benilla_world::wmo_portal::ExteriorWindows::Windows(
+            Vec::new(),
+        ));
+        let prop = spawn_anim_doodad(&mut app, room, [20.0, 0.0, 0.0], 0.5, 15.0);
+        app.update();
+        assert_eq!(
+            anim_state(&app, prop),
+            (true, false, 1),
+            "the in-view prop past 10 yd is set again and animates"
+        );
+        // Hold the player's seek where the test set it: a stop and resume would reseek the arm.
+        {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(prop).unwrap();
+            player
+                .animation_mut(bevy::animation::graph::AnimationNodeIndex::new(0))
+                .unwrap()
+                .seek_to(0.75);
+        }
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, prop),
+                (true, false, 1),
+                "set again each frame without a stop"
+            );
+            let player = app.world().entity(prop).get::<AnimationPlayer>().unwrap();
+            let seek = player
+                .animation(bevy::animation::graph::AnimationNodeIndex::new(0))
+                .unwrap()
+                .seek_time();
+            assert!((seek - 0.75).abs() < 1e-4, "never reseeked: {seek}");
+        }
+    }
+
+    /// A model no cull reaches keeps its state: a chunk doodad whose chunk box leaves the view is
+    /// not stopped, so it keeps animating and firing (`0x81c9c0` unlinks nothing, `0x823f10` is
+    /// called only by a cull).
+    #[test]
+    fn a_doodad_no_cull_reaches_keeps_animating_and_firing() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat();
+        let doodad = app
             .world_mut()
-            .query_filtered::<Entity, With<WorldCamera>>();
-        let camera = state.single(app.world()).expect("one world camera");
-        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from(
-            Transform::from_translation(benilla_assets::coords::wow_to_bevy(at))
-                .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y),
+            .spawn((
+                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                    .with_box_size(2.0),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(center),
+            ))
+            .id();
+        app.update();
+        assert_eq!(anim_state(&app, doodad), (true, false, 1), "in view");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to face −X: the chunk cell x 33..66 is behind the camera, so the chunk cull does
+        // not run and nothing stops the doodad.
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, doodad),
+                (true, false, 1),
+                "the unreached doodad keeps animating"
+            );
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert!(
+            fired.contains(&doodad),
+            "the unreached doodad keeps firing its keys: {fired:?}"
         );
     }
 

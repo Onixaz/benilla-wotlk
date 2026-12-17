@@ -562,9 +562,9 @@ struct DoodadGateCache {
     frustum_out: bevy::ecs::entity::EntityHashSet,
 }
 
-/// The doodads' variation re-roll and draw gate, which the scene's update stands for.
+/// The doodads' variation re-roll and animated gate.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct DoodadGateSet;
+pub struct DoodadGateSet;
 
 /// The draw gate: stop a doodad's animation while it is not drawn, and on resume seek the player
 /// to the arm's shared-clock phase. Runs before [`AnimationSystems`], so the seek lands the same
@@ -725,6 +725,18 @@ fn gate_doodad_anim(
             d.set_paused(!drawn);
         }
     }
+}
+
+/// Adds the gate alone to a dependent crate's minimal app, in `PostUpdate` inside
+/// [`DoodadGateSet`] and ahead of Bevy's animation advance.
+#[cfg(feature = "test-support")]
+pub fn add_doodad_gate(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        gate_doodad_anim
+            .in_set(DoodadGateSet)
+            .before(AnimationSystems),
+    );
 }
 
 pub struct DoodadAnimPlugin;
