@@ -992,6 +992,10 @@ fn snap_near_teleport(player: &mut Player, cam_yaw: &mut f32, t: &TeleportMessag
     player.ride_abort = true;
 }
 
+/// The create's flags the forced apply takes over the zeroed word (`0x6eb8f3`): `ON_TRANSPORT`
+/// rides the create's transport tail.
+const CREATE_FLAG_MASK: u32 = 0x77ff_fdff;
+
 /// Our body's create-block mover state, forced over a zeroed word (the create block's movement
 /// apply, `0x6f1520`, `0x77fffdff` with force set): the modes, root included, swimming, flight, the
 /// gait and the pitch, so a login mid-flight is flying from its first frame.
@@ -1002,6 +1006,9 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
     player.swimming = c.flags.intersects(move_flags::SWIMMING);
     player.flying = c.flags.intersects(move_flags::FLYING);
     player.walking = c.flags.intersects(move_flags::WALKING);
+    // The block's word zeroed (`0x6f1584`), then the create's forced in (`0x6eb730` at `0x6f161c`):
+    // a key held into a far worldport leaves no move behind it.
+    player.driven.block.flags = c.flags.bits() & CREATE_FLAG_MASK;
     // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
@@ -1323,6 +1330,24 @@ mod self_move_tests {
             },
         );
         assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
+    }
+
+    /// The create zeroes the block's word (`0x6f1584`) and forces its own in (`0x6eb8f3`): a move
+    /// held into a far worldport is gone from the block, and `ON_TRANSPORT` stays the tail's.
+    #[test]
+    fn our_create_block_replaces_the_blocks_word() {
+        let mut p = super::Player::default();
+        p.driven.block.flags = (f::FORWARD | f::LEFT).bits();
+        super::apply_self_create(
+            &mut p,
+            &crate::net::SelfCreateMover {
+                transport: None,
+                flags: f::SWIMMING | f::ON_TRANSPORT,
+                flags2: 0,
+                pitch: 0.0,
+            },
+        );
+        assert_eq!(p.driven.block.flags, f::SWIMMING.bits());
     }
 }
 
