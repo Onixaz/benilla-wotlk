@@ -49,6 +49,7 @@ use benilla_world::scene_list::{
 };
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
+use benilla_world::world_unit::ObjectHidden;
 
 use crate::creature_anim::events::{fire_unit_keys, ScannedUnit, UnitTracks};
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
@@ -97,7 +98,7 @@ pub(crate) fn fire_scene_anim_keys(
     rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
     doodad_orders: Query<&'static DoodadOrder>,
-    gos: Query<(ScannedGo, PlacedGo), KeyedGo>,
+    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
     map_orders: Query<&'static MapLinkOrder>,
     placed: crate::pass_now::PlacedNow,
@@ -139,11 +140,11 @@ pub(crate) fn fire_scene_anim_keys(
             None => _ = last.remove(&entity),
         }
     }
-    for ((entity, _, _, _, world, _), (bounds, room)) in &gos {
+    for ((entity, _, _, _, world, _), (bounds, room), hidden) in &gos {
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
-        match scene_list::object_step(&view, &cull, &at, link, room, &rooms) {
+        match scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms) {
             Some(step) => list.push((step, entity, Model::Object)),
             None => _ = last.remove(&entity),
         }
@@ -155,7 +156,8 @@ pub(crate) fn fire_scene_anim_keys(
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
-        match scene_list::object_step(&view, &cull, &at, link, room, &rooms) {
+        // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
+        match scene_list::object_step(&view, &cull, &at, link, room, false, &rooms) {
             Some(step) => list.push((step, entity, Model::Unit)),
             None => tracks.forget(entity),
         }
@@ -182,7 +184,7 @@ pub(crate) fn fire_scene_anim_keys(
                 }
             }
             Model::Object => {
-                if let Ok(((_, anims, player, _, world, pose), _)) = gos.get(entity) {
+                if let Ok(((_, anims, player, _, world, pose), _, _)) = gos.get(entity) {
                     let world = placed.global(entity).unwrap_or(*world);
                     let root = pose.and_then(|p| placed.global(p.joints_root));
                     let frame = EventFrame {
@@ -462,59 +464,17 @@ mod tests {
     /// Two objects in one bucket fire in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, set from `0x793060`, walked at `0xaeedd0`).
     #[test]
     fn two_objects_in_one_bucket_fire_in_map_entity_list_order() {
-        let first = MapLinkOrder(-1);
-        let second = MapLinkOrder(-2);
-        // The first enterer has the lower entity index, which compares larger, so an entity tie would fire it first.
-        let a = (
-            SetStep::SortTable(
-                1,
-                SortLane::Object,
-                SortTie::Object(std::cmp::Reverse(first)),
-            ),
-            e(1),
-            Model::Object,
-        );
-        let b = (
-            SetStep::SortTable(
-                1,
-                SortLane::Object,
-                SortTie::Object(std::cmp::Reverse(second)),
-            ),
-            e(2),
-            Model::Object,
-        );
-        assert_eq!(
-            walked(vec![a, b]),
-            [e(2), e(1)],
-            "the second enterer, at the map entity list's head, fires first"
-        );
+        // a is spawned first (the lower entity id) yet sits first in the map entity list: an entity tie would fire a first.
+        let (a, b, fired) = bucket_objects_fired(-1, -2);
+        assert_eq!(fired, [b, a], "the entity list's head fires first");
     }
 
     /// Two doodads of one exterior group fire later MODR first (`0x7bf740` tail-links into the bucket at `0x79995f`, walked from its head at `0x7987a0`).
     #[test]
     fn two_group_doodads_fire_in_reverse_modr_order() {
-        let tie = |modr| SortTie::Group {
-            cull_bucket: 1,
-            place: 0,
-            group: 0,
-            modr,
-        };
-        // MODR entry 0 has the lower entity index, which compares larger, so an entity tie would fire it first.
-        let earlier = (
-            SetStep::SortTable(1, SortLane::Group, tie(0)),
-            e(1),
-            Model::Doodad,
-        );
-        let later = (
-            SetStep::SortTable(1, SortLane::Group, tie(1)),
-            e(2),
-            Model::Doodad,
-        );
-        assert_eq!(
-            walked(vec![earlier, later]),
-            [e(2), e(1)],
-            "the later MODR entry fires first"
-        );
+        // a is spawned first (the lower entity id) yet sits earlier in the group's MODR list: an entity tie would fire a first.
+        let (a, b, fired) = group_doodads_fired(3, 7);
+        assert_eq!(fired, [b, a], "the later MODR entry fires first");
     }
 
     /// Two rooms fire in reverse portal-walk visit order (`0x799310` tail-links, `0x799366`).
@@ -621,9 +581,8 @@ mod tests {
         }
     }
 
-    /// Two GameObjects in one bucket fire in the map entity list's order from their [`MapLinkOrder`] components, so dropping the lookup falls back to entity order.
-    #[test]
-    fn the_scene_walk_fires_two_bucket_objects_in_map_link_order() {
+    /// Two GameObjects in one bucket spawned `a` then `b`, carrying `link_a` and `link_b`; the `$TST` keys the scene walk fires, in order.
+    fn bucket_objects_fired(link_a: i64, link_b: i64) -> (Entity, Entity, Vec<Entity>) {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
@@ -642,9 +601,8 @@ mod tests {
                 ))
                 .id()
         };
-        // The first-spawned entity has the lower index, which compares larger, so an entity tie would fire it first.
-        let a = go(&mut app, -1);
-        let b = go(&mut app, -2);
+        let a = go(&mut app, link_a);
+        let b = go(&mut app, link_b);
         let seek = |app: &mut App, e: Entity, t: f32| {
             let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
             player.animation_mut(node).unwrap().pause().seek_to(t);
@@ -664,76 +622,53 @@ mod tests {
             .filter(|ev| &ev.ident == b"$TST")
             .map(|ev| ev.entity)
             .collect();
+        (a, b, fired)
+    }
+
+    /// Two GameObjects in one bucket fire in the map entity list's order from their [`MapLinkOrder`] components, so dropping the lookup falls back to entity order.
+    #[test]
+    fn the_scene_walk_fires_two_bucket_objects_in_map_link_order() {
+        let (a, b, fired) = bucket_objects_fired(-1, -2);
         assert_eq!(fired, [b, a], "the map entity list's head fires first");
     }
 
-    /// Two exterior-group doodads of one group fire in reverse MODR order from their [`DoodadOrder`] components, so dropping the lookup falls back to entity order.
+    /// A hidden object (static flag `0x4`, `0x77f2f0`) is skipped by the map's prepare walk (`0x7b5590` at `0x7b55b9`) and the room cull (`0x793270` at `0x7932ce`): its keys do not fire.
     #[test]
-    fn the_scene_walk_fires_two_group_doodads_in_reverse_modr_order() {
-        use benilla_assets::{WmoGroupNav, WmoModel};
-        use benilla_world::doodad_anim::DoodadAnimHost;
+    fn a_hidden_objects_keys_do_not_fire() {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
-        let model = WmoModel {
-            group_nav: vec![WmoGroupNav {
-                flags: 0x8,
-                bbox_min: [60.0, -5.0, 0.0],
-                bbox_max: [70.0, 5.0, 10.0],
-                ref_start: 0,
-                ref_count: 0,
-                area_table_id: 0,
-                fog_indices: [0; 4],
-                group_liquid: benilla_formats::NO_GROUP_LIQUID,
-            }],
-            ..Default::default()
+        let go = |app: &mut App, hidden: bool| {
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            let mut entity = app.world_mut().spawn((
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
+                    40.0, 0.0, 0.0,
+                ])),
+                MapLinkOrder(-1),
+            ));
+            let id = entity.id();
+            if hidden {
+                entity.insert(ObjectHidden);
+            }
+            id
         };
-        let handle = app
-            .world_mut()
-            .resource_mut::<Assets<WmoModel>>()
-            .add(model);
-        let building = app
-            .world_mut()
-            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
-                handle,
-                world_from_local: bevy::math::Affine3A::IDENTITY,
-                name_set: 0,
-                visible: vec![true],
-                interior_fog: vec![false],
-                liquid_visited: vec![false],
-                views: Vec::new(),
-                flooded: vec![None],
-            })
-            .id();
-        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
-        let doodad = |app: &mut App, modr: u16| {
-            app.world_mut()
-                .spawn((
-                    DoodadAnimHost::staged(
-                        1.0,
-                        center,
-                        building,
-                        &[0],
-                        Some((node, 1.0)),
-                        0.0,
-                        true,
-                    ),
-                    clip_anims(0, 0.5),
-                    GlobalTransform::from_translation(center),
-                    DoodadOrder {
-                        modr: std::sync::Arc::from(vec![modr]),
-                    },
-                ))
-                .id()
+        let visible = go(&mut app, false);
+        let hidden = go(&mut app, true);
+        let seek = |app: &mut App, e: Entity, t: f32| {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+            player.animation_mut(node).unwrap().pause().seek_to(t);
         };
-        // The earlier MODR entry has the lower entity index, which compares larger, so an entity tie would fire it first.
-        let a = doodad(&mut app, 0);
-        let b = doodad(&mut app, 1);
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
-        for _ in 0..5 {
+        for t in [0.1_f32, 0.7] {
+            seek(&mut app, visible, t);
+            seek(&mut app, hidden, t);
             app.update();
         }
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();
@@ -742,6 +677,13 @@ mod tests {
             .filter(|ev| &ev.ident == b"$TST")
             .map(|ev| ev.entity)
             .collect();
+        assert_eq!(fired, [visible], "the hidden object fires nothing");
+    }
+
+    /// Two exterior-group doodads of one group fire in reverse MODR order from their [`DoodadOrder`] components, so dropping the lookup falls back to entity order.
+    #[test]
+    fn the_scene_walk_fires_two_group_doodads_in_reverse_modr_order() {
+        let (a, b, fired) = group_doodads_fired(3, 7);
         assert_eq!(fired, [b, a], "the later MODR entry fires first");
     }
 

@@ -324,7 +324,7 @@ pub fn floods(model: &WmoModel) -> bool {
 /// Recompute each resident WMO's per-group visible set from the camera; a model the
 /// flood cannot narrow ([`floods`]) stays all-visible.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn compute_wmo_pvs(
+pub(crate) fn compute_wmo_pvs(
     wmos: Res<Assets<WmoModel>>,
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     mut instances: Query<(Entity, &mut WmoPortalInstance)>,
@@ -2516,7 +2516,15 @@ mod tests {
             .run_system_once(move |rooms: SceneRooms| {
                 let view = SortView::of_camera(&camera);
                 let cull = SceneCull::new(&camera, &frustum, 1000.0);
-                object_step(&view, &cull, &at, MapLinkOrder(-1), Some(&claim), &rooms)
+                object_step(
+                    &view,
+                    &cull,
+                    &at,
+                    MapLinkOrder(-1),
+                    Some(&claim),
+                    false,
+                    &rooms,
+                )
             })
             .expect("the step system runs");
         let Some(SetStep::Room(_, rank, group, ..)) = step else {

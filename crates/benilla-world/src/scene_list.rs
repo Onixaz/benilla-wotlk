@@ -466,15 +466,20 @@ impl SceneRooms<'_, '_> {
     }
 }
 
-/// Where an object is set animating: an interior link (`0x7c2f48`/`0x7c2b9b`, kept out of buckets at `0x792ea3`) goes to the room walk's first visited linked group whose views keep it (`0x7932f2`, guard `0x7932c4`); else the bucket (`0x792e60`, `0x79310e`) or left-out pass within 33.3 yd (`0x793510`); `None` past the last bucket.
+/// Where an object is set animating: a hidden entity is skipped by the prepare walk (`0x7b55b9`) and the room cull (`0x7932ce`); an interior link (`0x7c2f48`/`0x7c2b9b`, kept out of buckets at `0x792ea3`) goes to the room walk's first visited linked group whose views keep it (`0x7932f2`, guard `0x7932c4`); else the bucket (`0x792e60`, `0x79310e`) or left-out pass within 33.3 yd (`0x793510`); `None` past the last bucket.
 pub fn object_step(
     view: &SortView,
     cull: &SceneCull,
     at: &Placed,
     link: MapLinkOrder,
     room: Option<&UnitWmoRoom>,
+    hidden: bool,
     rooms: &SceneRooms,
 ) -> Option<SetStep> {
+    // Static flag `0x4`: the entity is never added to the sort table (`0x7b55b9`) and the room cull skips it (`0x7932ce`).
+    if hidden {
+        return None;
+    }
     let near = within_reach(view.eye, Vec3::from(bevy_to_wow(at.centre)));
     if let Some(r) = room.and_then(UnitWmoRoom::room) {
         if !rooms.sorted(r.instance, r.group) {
@@ -945,6 +950,7 @@ mod tests {
                             &self::chest([53.0, 0.0, 1.0], 1.5),
                             MapLinkOrder::default(),
                             None,
+                            false,
                             &rooms,
                         )
                         .unwrap(),
@@ -962,6 +968,7 @@ mod tests {
                             &in_room,
                             MapLinkOrder::default(),
                             Some(&claim),
+                            false,
                             &rooms,
                         )
                         .unwrap(),
@@ -1142,6 +1149,7 @@ mod tests {
                         &chest(at, r),
                         MapLinkOrder::default(),
                         claim.as_ref(),
+                        false,
                         &rooms,
                     )
                 };
@@ -1243,7 +1251,7 @@ mod tests {
             .run_system_once(move |rooms: SceneRooms| {
                 let at = self::chest([40.0, 0.0, 1.0], 1.5);
                 let step = |link| {
-                    object_step(&view, &cull, &at, link, None, &rooms).expect("in the table")
+                    object_step(&view, &cull, &at, link, None, false, &rooms).expect("in the table")
                 };
                 vec![(step(first), first_entity), (step(second), second_entity)]
             })
@@ -1365,22 +1373,91 @@ mod tests {
         );
     }
 
-    /// Two rooms follow the portal walk's visit order (`0x799310`, tail-linked at `0x799366`), not group index; doodads set per group from its head (`0x799b70`).
-    #[test]
-    fn two_rooms_follow_the_portal_walks_visit_order() {
+    /// The stairwell model: interior `g0` (stairwell, floor at z=0) and interior `g1` (taproom, above at z=10) joined by a vertical portal, so a camera in the taproom seeds `g1` before its across group `g0`.
+    fn two_room_walk_model() -> WmoModel {
+        use benilla_assets::{WmoPortalInfo, WmoPortalRef};
+        let group = |flags: u32, min: [f32; 3], max: [f32; 3], ref_start: u16, ref_count: u16| {
+            benilla_assets::WmoGroupNav {
+                flags,
+                bbox_min: min,
+                bbox_max: max,
+                ref_start,
+                ref_count,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        };
+        WmoModel {
+            portal_vertices: vec![
+                [-5.0, -5.0, 10.0],
+                [5.0, -5.0, 10.0],
+                [5.0, 5.0, 10.0],
+                [-5.0, 5.0, 10.0],
+            ],
+            portal_infos: vec![WmoPortalInfo {
+                start_vertex: 0,
+                count: 4,
+                plane: [0.0, 0.0, 1.0, -10.0],
+            }],
+            portal_refs: vec![
+                WmoPortalRef {
+                    portal: 0,
+                    group: 1,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 0,
+                    group: 0,
+                    side: 1,
+                },
+            ],
+            group_nav: vec![
+                group(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 11.0], 0, 1),
+                group(0, [-20.0, -20.0, 10.0], [20.0, 20.0, 20.0], 1, 1),
+            ],
+            group_collision_tris: vec![
+                vec![
+                    [[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 5.0, 0.0]],
+                    [[-5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]],
+                ],
+                Vec::new(),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// Runs the frame's portal flood (`compute_wmo_pvs`) over the stairwell model at the origin, the camera in the taproom (`g1`) over the stairwell (`g0`) looking along WoW +X.
+    fn flooded_two_rooms() -> (World, Entity, Mat4) {
+        use bevy::camera::{CameraProjection, PerspectiveProjection};
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Assets<WmoModel>>();
-        let model = WmoModel {
-            group_nav: vec![
-                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
-                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
-            ],
-            ..Default::default()
+        world.init_resource::<Assets<benilla_assets::AdtTile>>();
+        world.init_resource::<crate::terrain_stream::TerrainStreamer>();
+        world.init_resource::<crate::wmo_portal::WmoCullProbe>();
+        world.init_resource::<crate::wmo_portal::CameraWmoFog>();
+        world.init_resource::<CameraInteriorClaim>();
+        world.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        world.init_resource::<Messages<AssetEvent<WmoModel>>>();
+        let handle = world
+            .resource_mut::<Assets<WmoModel>>()
+            .add(two_room_walk_model());
+        let camera = Transform::from_translation(wow_to_bevy([0.0, 0.0, 12.0]))
+            .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+        let projection = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
         };
-        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
-        let (camera, _, clip) = camera_at([0.0, 0.0, 0.0]);
-        let view = SortView::of_camera(&camera);
+        let clip = projection.get_clip_from_view() * camera.to_matrix().inverse();
+        world.spawn((
+            crate::view::WorldCamera,
+            GlobalTransform::from(camera),
+            Projection::Perspective(projection),
+        ));
         let building = world
             .spawn(WmoPortalInstance {
                 handle,
@@ -1389,23 +1466,44 @@ mod tests {
                 visible: vec![true, true],
                 interior_fog: vec![false, false],
                 liquid_visited: vec![false, false],
-                // Group 1 is reached first, the reverse of group index order.
-                views: vec![
-                    (1, Frustum::from_clip_from_world(&clip)),
-                    (0, Frustum::from_clip_from_world(&clip)),
-                ],
+                views: Vec::new(),
                 flooded: vec![None, None],
             })
             .id();
+        world
+            .run_system_once(crate::wmo_portal::compute_wmo_pvs)
+            .expect("the flood runs");
+        (world, building, clip)
+    }
+
+    /// Two rooms follow the portal walk's visit order (`0x799310`, tail-linked at `0x799366`), not group index; doodads set per group from its head (`0x799b70`).
+    #[test]
+    fn two_rooms_follow_the_portal_walks_visit_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, building, _) = flooded_two_rooms();
+        let visits: Vec<u16> = world
+            .get::<WmoPortalInstance>(building)
+            .expect("the placement")
+            .views
+            .iter()
+            .map(|(g, _)| *g)
+            .collect();
+        assert_eq!(
+            visits.first(),
+            Some(&1),
+            "the flood enters the taproom before the stairwell: {visits:?}"
+        );
+        assert!(visits.contains(&0), "and reaches the stairwell: {visits:?}");
         let room0 = world
-            .spawn(host([1.0, 0.0, 0.0], Some((building, &[0]))))
+            .spawn(host([2.0, 0.0, 5.0], Some((building, &[0]))))
             .id();
         let room1 = world
-            .spawn(host([2.0, 0.0, 0.0], Some((building, &[1]))))
+            .spawn(host([2.0, 0.0, 15.0], Some((building, &[1]))))
             .id();
         let order = DoodadOrder {
             modr: std::sync::Arc::from(vec![0]),
         };
+        let view = SortView::new(wow_to_bevy([0.0, 0.0, 12.0]), wow_to_bevy([1.0, 0.0, 0.0]));
         let steps = world
             .run_system_once(
                 move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
@@ -1426,7 +1524,7 @@ mod tests {
         assert_eq!(
             step_of(room0),
             Some(SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Viewer,
                 1,
                 0,
                 RoomLane::Doodad,
@@ -1436,7 +1534,7 @@ mod tests {
         assert_eq!(
             step_of(room1),
             Some(SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Viewer,
                 0,
                 1,
                 RoomLane::Doodad,
@@ -1456,85 +1554,50 @@ mod tests {
     #[test]
     fn an_object_linked_into_two_groups_is_set_by_the_first_visited_group_that_keeps_it() {
         use bevy::ecs::system::RunSystemOnce;
-        let mut world = World::new();
-        world.init_resource::<Assets<WmoModel>>();
-        let model = WmoModel {
-            group_nav: vec![
-                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
-                nav(0, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
-            ],
-            ..Default::default()
+        let (mut world, building, clip) = flooded_two_rooms();
+        let eye = wow_to_bevy([0.0, 0.0, 12.0]);
+        let camera = GlobalTransform::from(
+            Transform::from_translation(eye).looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y),
+        );
+        let frustum = Frustum::from_clip_from_world(&clip);
+        // On the stairwell's rim, in both rooms' full-screen views.
+        let at = Placed {
+            world_box: (Vec3::new(3.0, -1.0, 9.0), Vec3::new(5.0, 1.0, 11.0)),
+            centre: wow_to_bevy([4.0, 0.0, 10.0]),
+            radius: 1.0,
         };
-        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
-        let (camera, frustum, clip) = camera_at([0.0, 0.0, 0.0]);
-        let doorway = crate::exterior_cull::window_frustum([-0.2, -0.2, 0.2, 0.2], &clip);
-        let instance = |views| WmoPortalInstance {
-            handle: handle.clone(),
-            world_from_local: bevy::math::Affine3A::IDENTITY,
-            name_set: 0,
-            visible: vec![true, true],
-            interior_fog: vec![false, false],
-            liquid_visited: vec![false, false],
-            views,
-            flooded: vec![None, None],
-        };
-        let open = world.spawn(instance(vec![(1, frustum), (0, frustum)])).id();
-        let door = world.spawn(instance(vec![(1, doorway), (0, frustum)])).id();
-        let link = MapLinkOrder(-1);
-        let steps = world
+        let claim = UnitWmoRoom::claimed_with(
+            crate::wmo_portal::WmoRoom {
+                instance: building,
+                group: 0,
+            },
+            &[1],
+        );
+        let step = world
             .run_system_once(move |rooms: SceneRooms| {
                 let view = SortView::of_camera(&camera);
                 let cull = SceneCull::new(&camera, &frustum, 1000.0);
-                let claim = |instance| {
-                    UnitWmoRoom::claimed_with(
-                        crate::wmo_portal::WmoRoom { instance, group: 0 },
-                        &[1],
-                    )
-                };
-                (
-                    object_step(
-                        &view,
-                        &cull,
-                        &self::chest([40.0, 0.0, 1.0], 1.0),
-                        link,
-                        Some(&claim(open)),
-                        &rooms,
-                    )
-                    .expect("in the walk"),
-                    object_step(
-                        &view,
-                        &cull,
-                        &self::chest([40.0, 20.0, 1.0], 1.0),
-                        link,
-                        Some(&claim(door)),
-                        &rooms,
-                    )
-                    .expect("in the walk"),
+                object_step(
+                    &view,
+                    &cull,
+                    &at,
+                    MapLinkOrder(-1),
+                    Some(&claim),
+                    false,
+                    &rooms,
                 )
             })
             .expect("the step system runs");
-        let order = GroupLinkOrder(0);
         assert_eq!(
-            steps.0,
-            SetStep::Room(
-                RoomPlace::Other(0),
+            step,
+            Some(SetStep::Room(
+                RoomPlace::Viewer,
                 0,
                 1,
                 RoomLane::Object,
-                RoomTie::Object(order)
-            ),
-            "group 1 is visited first and keeps the sphere"
-        );
-        assert_eq!(
-            steps.1,
-            SetStep::Room(
-                RoomPlace::Other(0),
-                1,
-                0,
-                RoomLane::Object,
-                RoomTie::Object(order)
-            ),
-            "group 1's doorway misses it, so the later-visited group 0 sets it"
+                RoomTie::Object(GroupLinkOrder(0))
+            )),
+            "the first visited room, the taproom (g1), keeps it though the claim names g0"
         );
     }
 
@@ -1586,6 +1649,7 @@ mod tests {
                                 &self::chest([1.0, 0.0, 1.0], 1.0),
                                 MapLinkOrder::default(),
                                 Some(&claim),
+                                false,
                                 &rooms,
                             )
                             .expect("in the room"),
@@ -1658,6 +1722,7 @@ mod tests {
                         &self::chest([10.0, 0.0, 1.0], 1.0),
                         link,
                         Some(&claim),
+                        false,
                         &rooms,
                     )
                     .expect("in the walk")
@@ -1669,6 +1734,7 @@ mod tests {
                         &self::chest([-10.0, 0.0, 1.0], 1.0),
                         link,
                         None,
+                        false,
                         &rooms,
                     )
                     .expect("in the pass")
