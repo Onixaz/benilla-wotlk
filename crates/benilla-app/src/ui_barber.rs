@@ -81,14 +81,6 @@ pub(crate) struct BarberViewRestore<'w, 's> {
     capture: Option<Res<'w, crate::run_mode::CaptureMode>>,
 }
 
-impl BarberViewRestore<'_, '_> {
-    /// The world camera's own facing (`[cam+0x11c]`), for a reader beside this param, which holds
-    /// the camera mutably.
-    pub(crate) fn camera_yaw(&self) -> Option<f32> {
-        self.cam.iter().next().map(|c| c.yaw())
-    }
-}
-
 impl BarberRestore for BarberViewRestore<'_, '_> {
     fn restore(&mut self, face_yaw: f32) {
         if let Some(zoom) = self.zoom.as_mut() {
@@ -197,6 +189,13 @@ pub(crate) struct BarberLive<'w, 's> {
     /// The view restore, which the view applies before the call returns: the minimap reads the
     /// camera beside it in the same view.
     restore: Commands<'w, 's>,
+    /// The world camera, read for its facing beside the minimap.
+    cam: Query<
+        'w,
+        's,
+        &'static crate::player::camera::FlyCam,
+        With<benilla_world::view::WorldCamera>,
+    >,
 }
 
 impl BarberLive<'_, '_> {
@@ -263,9 +262,9 @@ impl BarberLive<'_, '_> {
         true
     }
 
-    /// The world camera's own facing, read through the restore's camera query.
+    /// The world camera's own facing (`[cam+0x11c]`).
     pub(crate) fn camera_yaw(&self) -> Option<f32> {
-        self.view.camera_yaw()
+        self.cam.iter().next().map(|c| c.yaw())
     }
 
     /// Our race row's hair token (`0x52e6d0`).
