@@ -145,8 +145,6 @@ struct Goal {
     /// Last frame's position.
     last_pos: Vec3,
     held: bool,
-    /// The swim pitch the sky arm owes, set in the arm's click ([`sky_arm_pitch`]).
-    pitch: Option<f32>,
     /// `0xca11d4`: frames in a row of losing ground or not moving.
     stuck: u8,
     /// The ground or melee point in the world, for the destination ring.
@@ -284,7 +282,18 @@ impl AutoMove<'_, '_> {
         self.arm(Toward::Ground(anchor), at, GROUND_STOP).is_ok()
     }
 
-    /// The right-click on the sky, along the press's ray.
+    /// The sky arm's gates (`0x72f049`-`0x72f0a2`), `None` when one refuses, then the pitch it sets
+    /// along the press's ray swimming or flying (`0x72f0ce`), ahead of the arm.
+    pub(crate) fn sky_arm_gate(&self, ray: Vec3) -> Option<Option<f32>> {
+        let dir = ray.normalize_or_zero();
+        if dir == Vec3::ZERO || !self.can_auto_interact() {
+            return None;
+        }
+        Some((self.player.swimming || self.player.flying).then(|| sky_pitch(dir.y)))
+    }
+
+    /// The right-click on the sky, along the press's ray: the walk's arm (`0x727400` at
+    /// `0x72f1dc`), after [`Self::sky_arm_gate`] and the pitch it set.
     pub(crate) fn walk_toward_sky(&mut self, ray: Vec3) -> bool {
         let dir = ray.normalize_or_zero();
         if dir == Vec3::ZERO || !self.can_auto_interact() {
@@ -292,14 +301,7 @@ impl AutoMove<'_, '_> {
         }
         let facing = follow::bearing_to(Vec3::new(dir.x, 0.0, dir.z));
         let at = self.player.pos;
-        if self.arm(Toward::Sky(facing), at, 0.0).is_err() {
-            return false;
-        }
-        // Swimming or flying the arm pitches along the ray (`0x72f0ce`).
-        if let Some(goal) = self.approach.goal.as_mut() {
-            goal.pitch = (self.player.swimming || self.player.flying).then(|| sky_pitch(dir.y));
-        }
-        true
+        self.arm(Toward::Sky(facing), at, 0.0).is_ok()
     }
 
     /// The reference's melee walk, for an attack on an enemy out of melee: to where it stands,
@@ -364,7 +366,6 @@ impl AutoMove<'_, '_> {
             aligned: false,
             last_pos: self.player.pos,
             held: false,
-            pitch: None,
             stuck: 0,
             marker: matches!(toward, Toward::Ground(_) | Toward::Melee { .. }).then_some(at),
             // The arm stores the clock it reads for the walk's first step (`0x7274aa`, `0x7274b4`).
@@ -377,17 +378,11 @@ impl AutoMove<'_, '_> {
     }
 }
 
-/// The sky arm's pitch, swimming or flying (`0x72f0ce`): a pitch set at the arm's own clock read
-/// (`0x86ae20` at `0x72f158`, `0x72ead0` at `0x72f160`), which closes the loot (`0x523640` at
-/// `0x72eb53`), inside the click that armed the walk.
-pub(crate) fn sky_arm_pitch(world: &mut World) {
+/// The sky arm's pitch, swimming or flying (`0x72f0ce`), before its arm: a pitch set at the arm's
+/// own clock read (`0x86ae20` at `0x72f158`, `0x72ead0` at `0x72f160`), which closes the loot
+/// (`0x523640` at `0x72eb53`). The caller runs it as a step of its click.
+pub(crate) fn sky_arm_pitch(world: &mut World, pitch: f32) {
     let now = crate::async_clock::now(world);
-    let Some(pitch) = world
-        .get_resource_mut::<Approach>()
-        .and_then(|mut a| a.goal.as_mut().and_then(|g| g.pitch.take()))
-    else {
-        return;
-    };
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         player.queue_pitch(pitch, now);
     }
@@ -494,7 +489,8 @@ fn elevation(delta: Vec3) -> f32 {
 }
 
 /// The walk's pitch afloat: π rad/s to the elevation, level at the surface (`0x72f1f0`), each step a
-/// pitch set at the walk's clock read `now` (`0x72ed40` at `0x731be5` -> `0x72ead0` at `0x72ed6b`).
+/// pitch set at the walk's clock read `now` (`0x72f1f0` -> `0x72ed40` at `0x72f289` and `0x72f316`,
+/// -> `0x72ead0` at `0x72ed6b`).
 pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32, now: u32) -> PitchStep {
     if !(player.swimming || player.flying) || delta.length_squared() <= STUCK * STUCK {
         return PitchStep::default();
@@ -1447,8 +1443,8 @@ mod tests {
         assert!(left <= 0.5, "{left}");
     }
 
-    /// Swimming or flying, the sky walk's arm pitches along its ray inside its click (`0x72f0ce`,
-    /// `0x72f160`); on foot it stays level.
+    /// Swimming or flying, the sky arm pitches along its ray past its gates and before its arm
+    /// (`0x72f0ce`, `0x72f160` ahead of `0x72f1dc`); on foot it sets no pitch.
     #[test]
     fn a_swimming_or_flying_sky_walk_pitches_along_the_ray() {
         for (swimming, flying, want) in [
@@ -1462,16 +1458,23 @@ mod tests {
                 player.swimming = swimming;
                 player.flying = flying;
             }
-            assert!(app
+            let ray = Vec3::new(1.0, 1.0, 0.0);
+            let gate = app
                 .world_mut()
-                .run_system_once(|mut auto: AutoMove| {
-                    auto.walk_toward_sky(Vec3::new(1.0, 1.0, 0.0))
-                })
-                .unwrap());
-            // The arm's click sets the pitch (`0x72ead0` at `0x72f160`).
-            sky_arm_pitch(app.world_mut());
+                .run_system_once(move |auto: AutoMove| auto.sky_arm_gate(ray))
+                .unwrap();
+            assert_eq!(gate.map(|p| p.is_some()), Some(swimming || flying));
+            // The pitch set first (`0x72ead0` at `0x72f160`), with no walk armed yet.
+            if let Some(Some(pitch)) = gate {
+                sky_arm_pitch(app.world_mut(), pitch);
+            }
+            assert!(!app.world().resource::<Approach>().active());
             let pitch = app.world().resource::<Player>().mover_pitch;
             assert!((pitch - want).abs() < 1e-5, "{pitch}");
+            assert!(app
+                .world_mut()
+                .run_system_once(move |mut auto: AutoMove| auto.walk_toward_sky(ray))
+                .unwrap());
         }
     }
 

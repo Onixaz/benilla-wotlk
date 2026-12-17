@@ -44,10 +44,17 @@ pub(crate) fn act_on_right_click(
         let held =
             crate::ui_script::safe_world::lend(world, |script| script.cursor_payload().is_some())
                 .unwrap_or(false);
-        if held || !super::setter_system(world, walk_toward_sky_step) {
-            crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        // The sky arm (`0x72f040`): past its gates, the pitch set along the ray, then the arm.
+        let gate = if held {
+            None
         } else {
-            crate::player::sky_arm_pitch(world);
+            crate::script_calls::step_ran(world.run_system_cached(sky_arm_gate_step)).flatten()
+        };
+        if let Some(Some(pitch)) = gate {
+            crate::script_calls::in_call_step(world, |w| crate::player::sky_arm_pitch(w, pitch));
+        }
+        if gate.is_none() || !super::setter_system(world, walk_toward_sky_step) {
+            crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
         }
     }
 }
@@ -1305,6 +1312,14 @@ fn walk_to_ground_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
 
 /// [`act_on_right_click`]'s sky leg: the walk along a non-zero ray when the player can
 /// auto-interact (`0x527929`-`0x527943`, `0x527951`); `true` when it walks.
+/// The sky arm's gates and its pitch along the press's ray ([`crate::player::AutoMove::sky_arm_gate`]).
+fn sky_arm_gate_step(press: Res<PressPick>, dispatch: Dispatch) -> Option<Option<f32>> {
+    press
+        .occlusion
+        .ray
+        .and_then(|ray| dispatch.auto.sky_arm_gate(*ray))
+}
+
 fn walk_toward_sky_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
     press
         .occlusion
