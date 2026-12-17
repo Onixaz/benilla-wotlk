@@ -858,21 +858,27 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
 /// written to `0xb499a4` at `0x4943e2` and read at `0x5fc216`; `0x6ec090`), so they go out in call
 /// order, against the axis order a key sample would send them in, each message at its own call's
 /// time on the packet clock: the update runs the executor at each event's time (`0x6f0a5e`,
-/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). A manual clock has no wall time inside the pass, so
-/// both calls read the same millisecond, as two keys of one pass practically do in 12340.
+/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). The first key's body holds the pass 20 ms on the wall
+/// clock, so the second key's time is that much past the first's and past the frame's clock read:
+/// a pass stamped once, or at the frame's clock, sends both at one time.
 #[test]
 fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
+    const HOLD_MS: u32 = 20;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     uncovered(&mut rig);
     rig.app
-        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_millis(10),
-        ));
+        .insert_resource(bevy::time::TimeUpdateStrategy::Automatic);
     lua(
         &mut rig,
-        r#"SetBinding("F6", "STRAFELEFT") SetBinding("F7", "MOVEFORWARD")"#,
+        &format!(
+            r#"SetBinding("F6", "STRAFELEFT") SetBinding("F7", "MOVEFORWARD")
+            hooksecurefunc("StrafeLeftStart", function()
+                local t = debugprofilestop()
+                while debugprofilestop() - t < {HOLD_MS} do end
+            end)"#
+        ),
     );
     rig.run(2);
     // The rig streams no ground, so its settle hold, which runs every event at the update's own
@@ -887,10 +893,10 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
         super::frame_order_characterization_tests::key_code(&mut rig, key, true);
     }
     rig.run(1);
-    let pass_ms = rig
+    let frame_ms = rig
         .app
         .world()
-        .resource::<bevy::time::Time>()
+        .resource::<bevy::time::Time<bevy::time::Real>>()
         .elapsed()
         .as_millis() as u32;
     let stored = rig
@@ -907,13 +913,19 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
         .collect();
     use crate::net::MoveKind::{StartForward, StartStrafeLeft};
     assert_eq!(
-        sent.iter().map(|s| s.0).collect::<Vec<_>>(),
+        sent.iter().take(2).map(|s| s.0).collect::<Vec<_>>(),
         [StartStrafeLeft, StartForward],
-        "in call order"
+        "in call order: {sent:?}"
     );
     let times: Vec<u32> = sent.iter().map(|s| s.1.expect("a call's time")).collect();
-    assert_eq!(times[0], times[1], "both at the pass's clock: {times:?}");
-    assert_eq!(stored, pass_ms, "the store keeps the last key's time");
+    assert!(
+        times[1].wrapping_sub(times[0]) >= HOLD_MS - 1,
+        "each at its own call's clock: {times:?}"
+    );
+    assert!(
+        stored.wrapping_sub(frame_ms) >= HOLD_MS - 1,
+        "the store keeps the last key's time, past the frame's clock: {stored} vs {frame_ms}"
+    );
 }
 
 /// `ToggleSheath()` sets the sheath inside its call (`0x6e23a0` at `0x51a6d1`), through the setter
