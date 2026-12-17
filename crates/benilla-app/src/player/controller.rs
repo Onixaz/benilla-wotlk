@@ -25,9 +25,20 @@ pub(super) fn control(world: &mut World) {
         .map(|mut s| s.take_looks())
         .unwrap_or_default();
     server_ride::drive_self_ride(world, idle_ms);
-    let Some(Some(begun)) =
+    let Some(begun) =
         crate::script_calls::raising_step_out_with(world, control_body, (idle_ms, look_moves))
     else {
+        return;
+    };
+    let Some(begun) = begun else {
+        // Free fly drives no mover: what is queued runs as an outgoing mover's queue does, the
+        // server's applied and acked, the input's let go ([`wire_in::flush_outgoing`]).
+        let queued = world
+            .get_resource::<Player>()
+            .is_some_and(|p| p.detached && !p.driven.queue.is_empty());
+        if queued {
+            wire_in::flush_outgoing(world);
+        }
         return;
     };
     let sends = match begun {
@@ -952,11 +963,6 @@ fn control_body(
         // Free fly. Park the mover first, so a detach mid-move leaves no stale flags for observers
         // to extrapolate; a no-op once stopped.
         movement_net::park_mover(&net.0 .0, &mut player);
-        // The server's events already queued keep their acks, owed at the parked status; the
-        // input's die with the drive.
-        let mut server = player.driven.queue.take_server(|_| true);
-        player.undriven_owed.append(&mut server);
-        player.driven.queue.take();
         seat.0 = None;
         camera::fly_free(dt, &keys, typing, &mut rig, &mut cam, &mut cam_t);
         None

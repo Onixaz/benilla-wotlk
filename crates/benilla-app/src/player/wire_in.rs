@@ -32,7 +32,7 @@ const LOGIN_PITCH: f32 = -0.45;
 /// (`0x6ed871` -> `0x6e9980`), whose stops send nothing (`send` 0 at `0x6e99bc`, `0x6e99f0`,
 /// `0x6e9a32`). The setter's sync, gated at `0x7291a2`, takes the held keys up for the next mover
 /// (`0x5fbbc0` at `0x729205`).
-fn flush_outgoing(world: &mut World) {
+pub(super) fn flush_outgoing(world: &mut World) {
     let decks = world
         .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
         .unwrap_or_default();
