@@ -913,17 +913,20 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
         .collect();
     use crate::net::MoveKind::{StartForward, StartStrafeLeft};
     assert_eq!(
-        sent.iter().take(2).map(|s| s.0).collect::<Vec<_>>(),
+        sent.iter().map(|s| s.0).collect::<Vec<_>>(),
         [StartStrafeLeft, StartForward],
-        "in call order: {sent:?}"
+        "exactly the two events, in call order: {sent:?}"
     );
     let times: Vec<u32> = sent.iter().map(|s| s.1.expect("a call's time")).collect();
+    // Bounded on both sides: a time that ran back wraps far past the upper bound.
+    let gap = times[1].wrapping_sub(times[0]);
     assert!(
-        times[1].wrapping_sub(times[0]) >= HOLD_MS - 1,
-        "each at its own call's clock: {times:?}"
+        (HOLD_MS - 1..10_000).contains(&gap),
+        "each at its own call's clock, never running back: {times:?}"
     );
+    let past = stored.wrapping_sub(frame_ms);
     assert!(
-        stored.wrapping_sub(frame_ms) >= HOLD_MS - 1,
+        (HOLD_MS - 1..10_000).contains(&past),
         "the store keeps the last key's time, past the frame's clock: {stored} vs {frame_ms}"
     );
 }
