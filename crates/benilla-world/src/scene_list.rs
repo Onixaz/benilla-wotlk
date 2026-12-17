@@ -379,7 +379,8 @@ pub struct SceneCull {
 
 /// The chunk-coordinate rect of the frustum corners' world bounding box (`0x79598d`-`0x795a42`,
 /// filled from the corner box at `0x79595c`): chunk X from the WoW y extent and chunk Y from the
-/// WoW x extent, each `fint_((17066.666 - v) * 0.03 - 0.5)` (`0x9e2acc`, `0xa3f7ec`, `0xadf454`).
+/// WoW x extent, each `(17066.666 - v) * 0.03 - 0.5` rounded to the nearest integer
+/// (`0x7959b9`, `0x7959e4`, `0x795a10`, `0x795a3c`; `0x9e2acc`, `0xa3f7ec`, `0xadf454`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrustumChunkRect {
     min_x: i32,
