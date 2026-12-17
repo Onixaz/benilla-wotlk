@@ -171,10 +171,18 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
 
     // Textures: type, flags (`+0x04`, the address mode: bit 0 repeats U, bit 1 V, clear clamps to
     // edge), filename. Cutout cards put UVs outside `0..1` to clamp to their transparent edge.
+    //
+    // The filename is a C string at its offset, read to its NUL whatever its count says
+    // (`0x836b60`, `0x4b9760`): the count only gates it, above 1 a file, 0 or 1 none, which the
+    // client draws as a solid white texture (`0x83ce01`, `0x4b9550`).
     let textures = records(b, h264::TEXTURES, 16, |r| {
         let flags = u32_at(b, r + 4)?;
         let (count, ofs) = arr(b, r + 8)?;
-        let raw = b.bytes_at(ofs, count).unwrap_or(&[]);
+        let raw = if count <= 1 {
+            &[][..]
+        } else {
+            b.get(ofs..).unwrap_or(&[])
+        };
         let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
         Ok(M2Texture {
             texture_type: M2TextureType::from_u32(u32_at(b, r)?),

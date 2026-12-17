@@ -626,3 +626,32 @@ fn a_sequence_lookup_probes_quadratically_from_the_last_slot() {
     let full = [0u16; 7];
     assert_eq!(find_sequence_slot(&full, &s, 10), None);
 }
+
+/// A texture's filename is read to its NUL, not to its count, which only gates it: a count above 1
+/// is a name however short of its NUL, 0 or 1 is none (`0x83ce01`).
+#[test]
+fn a_texture_name_reads_to_its_nul_whatever_its_count() {
+    let mut m = empty();
+    let names: [(&[u8], usize); 4] = [
+        (b"sky\\full.blp\0", 13),
+        (b"sky\\short.blp\0", 12),
+        (b"sky\\none.blp\0", 0),
+        (b"sky\\one.blp\0", 1),
+    ];
+    let mut recs = Vec::new();
+    for (name, count) in names {
+        let ofs = m.data(name);
+        recs.extend_from_slice(&0u32.to_le_bytes());
+        recs.extend_from_slice(&3u32.to_le_bytes());
+        recs.extend_from_slice(&(count as u32).to_le_bytes());
+        recs.extend_from_slice(&ofs.to_le_bytes());
+    }
+    m.array(h::TEXTURES, 4, &recs);
+    let model = parse(&m).unwrap();
+    let got: Vec<String> = model
+        .textures
+        .iter()
+        .map(|t| t.filename.string.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(got, ["sky\\full.blp", "sky\\short.blp", "", ""]);
+}
