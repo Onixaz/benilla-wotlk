@@ -46,7 +46,8 @@ pub(crate) struct LookMove {
 
 /// Each input event's time, read once as the pass first takes it and kept with the event (`0x868d77`,
 /// stored at `0x868da9`), so a later dispatch of the same event hands out that time (`0x868dfb`)
-/// rather than a read of its own; and each relative move the pass handled, in message order.
+/// rather than a read of its own; and each relative move the pass took with no look engaged, in
+/// message order, for the movement idle that engages the look first.
 #[derive(Resource, Default, Debug)]
 pub(crate) struct InputStamps {
     taken: Vec<(TakenEvent, u32)>,
@@ -84,13 +85,7 @@ impl InputStamps {
         self.looks.push(LookMove { delta, at, place });
     }
 
-    /// The pass's relative moves so far, in message order.
-    #[cfg(test)]
-    pub(crate) fn looks(&self) -> &[LookMove] {
-        &self.looks
-    }
-
-    /// The pass's relative moves, in message order, for the look's sets; taken once.
+    /// The pass's relative moves left for the movement idle, in message order; taken once.
     pub(crate) fn take_looks(&mut self) -> Vec<LookMove> {
         std::mem::take(&mut self.looks)
     }

@@ -77,6 +77,7 @@ pub(crate) use camera_saved::{
     restore_from_cvars as restore_camera_from_cvars, save_to_cvars as save_camera_to_cvars,
 };
 use controller::control;
+pub(crate) use controller::take_relative_move;
 
 /// The world mouse latch and the click tests' settle and arm, in the press pass.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]

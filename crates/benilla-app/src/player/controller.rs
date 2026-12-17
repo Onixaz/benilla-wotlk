@@ -18,8 +18,8 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
-    // The input pass's relative moves, each with the read its sets are queued at; a frame with
-    // none syncs nothing here.
+    // The input pass's relative moves taken with no look engaged, each with the read its sets are
+    // queued at; the look engages first, then turns by them. A frame with none syncs nothing here.
     let look_moves = world
         .get_resource_mut::<crate::async_clock::InputStamps>()
         .map(|mut s| s.take_looks())
@@ -83,6 +83,81 @@ pub(super) fn apply_look_sync(
             player.queue_pitch_at(pitch, sync.at, place + 1);
         }
     }
+}
+
+/// A relative move the input pass takes, handled as it takes it (`0x5fba60` at `0x512ce7`) when a
+/// look is engaged: the look's turn (`0x6020b0`) and its sync's sets at the move's read and places
+/// (`0x6023d0` at `0x5fbbb4`), so a binding later in the pass reads the camera this move left.
+/// Motion while the cursor is not held moves nothing. `false` with no look engaged: the move waits
+/// for the movement idle, which engages the look first.
+pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) -> bool {
+    world
+        .run_system_cached_with(relative_move, m)
+        .unwrap_or(false)
+}
+
+/// [`take_relative_move`]'s system.
+#[allow(clippy::too_many_arguments)] // one handler's inputs
+fn relative_move(
+    In(m): In<crate::async_clock::LookMove>,
+    mut player: ResMut<Player>,
+    mut rig: ResMut<CameraControl>,
+    mut cam: Query<&mut FlyCam, With<Camera>>,
+    look_cfg: Res<camera::LookConfig>,
+    options: Res<camera_dynamics::CameraOptions>,
+    binds: Res<crate::bindings::BindingsState>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    view_subject: Option<Res<view_subject::ViewSubject>>,
+    body: Query<&crate::net::ObjectStore, With<Embodied>>,
+) -> bool {
+    let Some(active) = rig.look else {
+        return false;
+    };
+    let Ok(mut cam) = cam.single_mut() else {
+        return false;
+    };
+    if !camera::look_holds_cursor(&rig, window.focused) {
+        return true;
+    }
+    let both_buttons = input::look_input(&binds, &player, &rig).both_buttons;
+    // The pivot's fork reads last frame's move word, as the reference's handler does.
+    let subject = camera_dynamics::SubjectState {
+        move_flags: player.move_flags,
+        ..Default::default()
+    };
+    let turned = camera::turn_by_move(
+        &m,
+        (active, both_buttons),
+        &mut rig,
+        &mut cam,
+        *look_cfg,
+        (&subject, &options),
+    );
+    let Some(sync) = turned else {
+        return true;
+    };
+    // The body hand-off's gate, as the movement idle reads it ([`control_body`]).
+    let (stunned, dead, stand_byte) = body
+        .single()
+        .map(|s| {
+            (
+                s.0.unit_flags() & UNIT_FLAG_STUNNED != 0,
+                s.0.unit_is_dead(),
+                s.0.unit_stand_state(),
+            )
+        })
+        .unwrap_or((false, false, 0));
+    let mover = state::MoverInput {
+        dead,
+        view_is_out: state::view_is_out(
+            player.foreign_mover.is_none(),
+            view_subject.is_some_and(|v| v.remote.is_some()),
+        ),
+    };
+    let stand_state = player.stand_pending.unwrap_or(stand_byte);
+    let turns_body = mover.mouse_may_turn_body(stunned, stand_state);
+    apply_look_sync(&mut player, &rig, &sync, turns_body);
+    true
 }
 
 /// What the movement idle's drain and update send once the frame's move is decided, each event

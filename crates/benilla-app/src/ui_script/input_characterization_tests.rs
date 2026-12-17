@@ -2150,8 +2150,6 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
     const HOLD_MS: u32 = 20;
     #[derive(Resource, Default)]
     struct Burst(bool);
-    #[derive(Resource, Default)]
-    struct Looks(Vec<crate::async_clock::LookMove>);
     fn deliver(
         mut burst: ResMut<Burst>,
         mut plane: ResMut<ButtonInput<KeyCode>>,
@@ -2181,12 +2179,6 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
         moves.write(motion);
         window.write(WindowEvent::MouseMotion(motion));
     }
-    fn snapshot(stamps: Res<crate::async_clock::InputStamps>, mut looks: ResMut<Looks>) {
-        let taken = stamps.looks().to_vec();
-        if !taken.is_empty() {
-            looks.0 = taken;
-        }
-    }
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -2194,16 +2186,9 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
     rig.app
         .insert_resource(bevy::time::TimeUpdateStrategy::Automatic)
         .init_resource::<Burst>()
-        .init_resource::<Looks>()
         .add_systems(
             PreUpdate,
             deliver.after(crate::loading_screen::input::CoverInput),
-        )
-        .add_systems(
-            Update,
-            snapshot
-                .in_set(crate::game_loop::GameLoop::Input)
-                .after(crate::bindings::BindingSet),
         );
     lua(
         &mut rig,
@@ -2229,7 +2214,6 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
     rx.try_iter().count();
     rig.app.world_mut().resource_mut::<Burst>().0 = true;
     rig.run(1);
-    let looks = rig.app.world().resource::<Looks>().0.clone();
     let sent: Vec<_> = rx
         .try_iter()
         .filter_map(|c| match c {
@@ -2237,13 +2221,6 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
             _ => None,
         })
         .collect();
-    let [first, second] = looks[..] else {
-        panic!("two relative moves: {looks:?}");
-    };
-    assert!(
-        (HOLD_MS - 1..10_000).contains(&second.at.wrapping_sub(first.at)),
-        "the second move taken after the key's whole dispatch: {looks:?}"
-    );
     use crate::net::MoveKind::{SetFacing, StartForward};
     assert_eq!(
         sent.iter().map(|s| s.0).collect::<Vec<_>>(),
@@ -2467,6 +2444,151 @@ fn both_mouse_channels_held_face_the_camera_inside_the_call() {
         events[1..].contains(&MoveEvent::Start { forward: true }),
         "then the start: {events:?}"
     );
+}
+
+/// A relative move turns the look as the pass takes it (`0x5fba60` at `0x512ce7` -> `0x6020b0`), so
+/// a binding later in the same pass reads the camera it left: a move, then a key whose binding sets
+/// the second mouse bit and syncs the body to the camera (`0x6023d0` at `0x5fa2bc`), leave the body
+/// facing the camera as the move turned it, not as it stood before the pass.
+#[test]
+fn a_binding_after_a_relative_move_reads_the_camera_the_move_turned() {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    use bevy::input::mouse::MouseMotion;
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Burst(bool);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut plane: ResMut<ButtonInput<KeyCode>>,
+        mut keys: MessageWriter<KeyboardInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if !std::mem::take(&mut burst.0) {
+            return;
+        }
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        let key = KeyboardInput {
+            key_code: KeyCode::F7,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: bevy::input::ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        plane.press(KeyCode::F7);
+        keys.write(key.clone());
+        window.write(WindowEvent::KeyboardInput(key));
+    }
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.app.init_resource::<Burst>().add_systems(
+        PreUpdate,
+        deliver.after(crate::loading_screen::input::CoverInput),
+    );
+    lua(&mut rig, r#"SetBinding("F7", "CAMERAORSELECTORMOVE")"#);
+    looking(&mut rig, &rx);
+    key_body(&mut rig, "TURNORACTION");
+    rig.run(1);
+    let facing = rig.app.world().resource::<crate::player::Player>().facing();
+    set_camera_yaw(&mut rig, crate::creature_anim::wrap_pi(facing + 0.5));
+    rig.app.world_mut().resource_mut::<Burst>().0 = true;
+    rig.run(1);
+    let cam = {
+        let world = rig.app.world_mut();
+        let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+        q.single(world).expect("the camera").yaw()
+    };
+    let now = rig.app.world().resource::<crate::player::Player>().facing();
+    let off = |a: f32, b: f32| crate::creature_anim::wrap_pi(a - b).abs();
+    assert!(off(cam, facing + 0.5) > 0.1, "the move turned the camera");
+    assert!(
+        off(now, cam) < 1e-4,
+        "the body faces the turned camera: {now} vs {cam}"
+    );
+}
+
+/// The bit set that first holds a mouse bit enables the free look (`0x5fa242`-`0x5fa264`): motion
+/// the pass took before it was the cursor's, and turns nothing; motion after it turns the look.
+#[test]
+fn motion_before_the_press_that_starts_the_look_turns_nothing() {
+    use bevy::input::mouse::{MouseButtonInput, MouseMotion};
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Burst(Option<bool>);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        let Some(after) = burst.0.take() else {
+            return;
+        };
+        let press = MouseButtonInput {
+            button: MouseButton::Right,
+            state: bevy::input::ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        };
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        if after {
+            edges.write(press);
+            window.write(WindowEvent::MouseButtonInput(press));
+        }
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        if !after {
+            edges.write(press);
+            window.write(WindowEvent::MouseButtonInput(press));
+        }
+    }
+    let mut turned = Vec::new();
+    for after in [false, true] {
+        let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        uncovered(&mut rig);
+        rig.app.init_resource::<Burst>().add_systems(First, deliver);
+        lua(&mut rig, r#"SetBinding("BUTTON2", "TURNORACTION")"#);
+        rig.run(2);
+        {
+            let world = rig.app.world_mut();
+            world.resource_mut::<crate::player::Player>().settling = false;
+            let mut q = world.query::<&mut bevy::window::Window>();
+            for mut w in q.iter_mut(world) {
+                w.focused = true;
+                let centre = Vec2::new(w.width(), w.height()) / 2.0;
+                w.set_cursor_position(Some(centre));
+            }
+        }
+        rig.run(1);
+        let yaw = |rig: &mut Rig| {
+            let world = rig.app.world_mut();
+            let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+            q.single(world).expect("the camera").yaw()
+        };
+        let before = yaw(&mut rig);
+        rig.app.world_mut().resource_mut::<Burst>().0 = Some(after);
+        rig.run(1);
+        let looking = rig
+            .app
+            .world()
+            .resource::<crate::player::CameraControl>()
+            .is_looking();
+        assert!(looking, "the press started the look");
+        turned.push(crate::creature_anim::wrap_pi(yaw(&mut rig) - before).abs() > 0.1);
+    }
+    assert_eq!(turned, [false, true]);
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,

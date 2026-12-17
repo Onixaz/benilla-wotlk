@@ -431,25 +431,30 @@ enum Taken {
 }
 
 /// This pass's keys, button edges, wheel messages and relative moves in the order the window
-/// posted them, then any the window did not post (a test's own message) in their own order. A
-/// relative move is the cursor's offset from the centre read as its message is handled
-/// (`0x86a627`-`0x86a661`), so the motion between two other events is one move: a run of device
-/// motions with no other event between them is taken as their sum. On macOS the frame's polled
-/// delta (`camera::poll_macos_mouse_delta`) is the one move, taken after the rest.
+/// posted them, each message matched to the window's post of it, then any the window did not post
+/// (a test's or a probe's own message) in their own order. A relative move is the cursor's offset
+/// from the centre read as its message is handled (`0x86a627`-`0x86a661`), so the motion between
+/// two other events is one move: a run of device motions with no other event between them is
+/// taken as their sum. On macOS the frame's polled delta (`camera::poll_macos_mouse_delta`) is the
+/// one move, taken after the rest.
 fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> Vec<Taken> {
     use bevy::window::WindowEvent;
     use std::collections::VecDeque;
+    // The first of `queue` the window's post `posted` names, taken out.
+    fn matched<T>(queue: &mut VecDeque<T>, posted: impl Fn(&T) -> bool) -> Option<T> {
+        let at = queue.iter().position(posted)?;
+        queue.remove(at)
+    }
+    // A move joins the move just taken: nothing came between them.
+    fn push_move(out: &mut Vec<Taken>, d: Vec2) {
+        match out.last_mut() {
+            Some(Taken::Look(sum)) => *sum += d,
+            _ => out.push(Taken::Look(d)),
+        }
+    }
     let mut keys = VecDeque::from(keys);
-    let mut edges: VecDeque<Taken> = p
-        .button_edges
-        .read()
-        .map(|e| Taken::Button(e.button, e.state))
-        .collect();
-    let mut wheels: VecDeque<Taken> = p
-        .wheels
-        .read()
-        .map(|w| Taken::Wheel(wheel_lines(w.unit, w.y)))
-        .collect();
+    let mut edges: VecDeque<MouseButtonInput> = p.button_edges.read().copied().collect();
+    let mut wheels: VecDeque<MouseWheel> = p.wheels.read().copied().collect();
     let read: Vec<Vec2> = p.motions.read().map(|m| m.delta).collect();
     let polled = cfg!(target_os = "macos");
     let moves: Vec<Vec2> = if polled {
@@ -461,36 +466,35 @@ fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> 
         read
     };
     let mut moves = VecDeque::from(moves);
+    let button = |e: &MouseButtonInput| Taken::Button(e.button, e.state);
+    let wheel = |w: &MouseWheel| Taken::Wheel(wheel_lines(w.unit, w.y));
     let mut out = Vec::new();
-    // A move joins the move just taken: nothing came between them.
-    fn push_move(out: &mut Vec<Taken>, d: Vec2) {
-        match out.last_mut() {
-            Some(Taken::Look(sum)) => *sum += d,
-            _ => out.push(Taken::Look(d)),
-        }
-    }
     if let Some(window) = p.window_events.as_ref() {
         for e in p.window_cursor.read(window) {
-            let next = match e {
-                WindowEvent::KeyboardInput(_) => {
-                    keys.pop_front().map(|(ev, id)| Taken::Key(ev, id))
+            match e {
+                WindowEvent::KeyboardInput(k) => {
+                    if let Some((ev, id)) = matched(&mut keys, |(ev, _)| ev == k) {
+                        out.push(Taken::Key(ev, id));
+                    }
                 }
-                WindowEvent::MouseButtonInput(_) => edges.pop_front(),
-                WindowEvent::MouseWheel(_) => wheels.pop_front(),
-                WindowEvent::MouseMotion(_) if !polled => {
-                    if let Some(d) = moves.pop_front() {
+                WindowEvent::MouseButtonInput(b) => {
+                    out.extend(matched(&mut edges, |e| e == b).as_ref().map(button));
+                }
+                WindowEvent::MouseWheel(w) => {
+                    out.extend(matched(&mut wheels, |e| e == w).as_ref().map(wheel));
+                }
+                WindowEvent::MouseMotion(m) if !polled => {
+                    if let Some(d) = matched(&mut moves, |d| *d == m.delta) {
                         push_move(&mut out, d);
                     }
-                    None
                 }
-                _ => None,
-            };
-            out.extend(next);
+                _ => {}
+            }
         }
     }
     out.extend(keys.into_iter().map(|(ev, id)| Taken::Key(ev, id)));
-    out.extend(edges);
-    out.extend(wheels);
+    out.extend(edges.iter().map(button));
+    out.extend(wheels.iter().map(wheel));
     for d in moves {
         push_move(&mut out, d);
     }
@@ -653,12 +657,22 @@ pub(crate) fn latch_and_dispatch(
             Taken::Key(ev, id) => (ev, *id),
             Taken::Look(delta) => {
                 // The relative move's handler (`0x5fba60` at `0x512ce7`) stores its time
-                // (`0x494775`) and syncs the free look's facing (`0x6023d0` at `0x5fbbb4`) at its
-                // own clock read (`0x6025aa`).
+                // (`0x494775`), turns the look and syncs the body to it (`0x6023d0` at
+                // `0x5fbbb4`) at its own clock read (`0x6025aa`), as the pass takes it.
                 let at = pass.take(&mut p, None);
                 p.event_time.0 = at;
                 let place = p.player.as_mut().map(|pl| pl.reserve_move_places(2));
-                p.stamps.push_look(*delta, at, place);
+                let m = crate::async_clock::LookMove {
+                    delta: *delta,
+                    at,
+                    place,
+                };
+                crate::ui_script::safe_world::release(p);
+                let handled = crate::player::take_relative_move(world, m);
+                p = inputs.get_mut(world);
+                if !handled {
+                    p.stamps.push_look(m.delta, m.at, m.place);
+                }
                 continue;
             }
             // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its
@@ -2213,6 +2227,47 @@ mod tests {
         world.write_message(WindowEvent::MouseButtonInput(right));
         world.write_message(j.clone());
         world.write_message(WindowEvent::KeyboardInput(j));
+        app.update();
+        assert_eq!(lua_str(&app, "ORDER"), "wbk");
+    }
+
+    /// Each message is matched to the window's post of it: a key no window posted (a probe's) does
+    /// not take the slot of the key the window did post, and runs after the window's messages.
+    #[test]
+    fn a_message_the_window_did_not_post_takes_no_posted_slot() {
+        use bevy::window::WindowEvent;
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(
+            1,
+            Some(vec![
+                ("J".to_string(), "LOGKEY".to_string()),
+                ("K".to_string(), "LOGBUTTON".to_string()),
+                ("MOUSEWHEELUP".to_string(), "LOGWHEEL".to_string()),
+            ]),
+        );
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let key = |k| KeyboardInput {
+            key_code: k,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let notch = MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        world.write_message(key(KeyCode::KeyJ));
+        world.write_message(notch);
+        world.write_message(WindowEvent::MouseWheel(notch));
+        world.write_message(key(KeyCode::KeyK));
+        world.write_message(WindowEvent::KeyboardInput(key(KeyCode::KeyK)));
         app.update();
         assert_eq!(lua_str(&app, "ORDER"), "wbk");
     }

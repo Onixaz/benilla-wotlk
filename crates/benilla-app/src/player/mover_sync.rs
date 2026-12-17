@@ -803,11 +803,15 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
         super::camera::arm_click_in_call(world, input == HeldInput::TurnOrAction);
     }
     let was_both = both_held(world);
+    let was_mouse = mouse_bits(world);
     let Some(mut binds) = world.get_resource_mut::<BindingsState>() else {
         return;
     };
     let was_set = binds.control_word() & input.bit() != 0;
     binds.apply_script_input(benilla_ui::script::BindingInput::Start(input));
+    if !was_mouse && mouse_bits(world) {
+        free_look_enabled(world);
+    }
     let now_both = !was_both && both_held(world);
     if !was_set && now_both {
         sync_both_channels(world);
@@ -826,6 +830,26 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
     }
 }
 
+/// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit.
+fn mouse_bits(world: &World) -> bool {
+    let word = world
+        .get_resource::<BindingsState>()
+        .map_or(0, BindingsState::control_word);
+    let scripted = world
+        .get_resource::<CameraControl>()
+        .is_some_and(|r| r.world_mouse.scripted());
+    word & 0x3 != 0 || scripted
+}
+
+/// The bit set's free-look enable, the word first holding a mouse bit (`0x5fa242`-`0x5fa264`):
+/// the pass's motion before it was the cursor's, not the look's, so the relative moves the pass
+/// took with no look engaged are let go.
+fn free_look_enabled(world: &mut World) {
+    if let Some(mut stamps) = world.get_resource_mut::<crate::async_clock::InputStamps>() {
+        stamps.take_looks();
+    }
+}
+
 /// The bit set's free-look sync once both mouse channels are held and were not before
 /// (`0x5fa27a`-`0x5fa2bc`).
 fn sync_both_channels(world: &mut World) {
@@ -838,7 +862,11 @@ fn sync_both_channels(world: &mut World) {
 /// `0x5fc8ba`).
 pub(crate) fn mouselook(world: &mut World, on: bool) {
     let was_both = both_held(world);
+    let was_mouse = mouse_bits(world);
     super::camera::mouselook_in_call(world, on);
+    if on && !was_mouse {
+        free_look_enabled(world);
+    }
     if on && !was_both && both_held(world) {
         sync_both_channels(world);
         if let Some(mut player) = world.get_resource_mut::<Player>() {
