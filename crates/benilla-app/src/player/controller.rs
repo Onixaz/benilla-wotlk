@@ -33,9 +33,8 @@ pub(super) fn control(world: &mut World) {
     let Some(begun) = begun else {
         // No mover driven. Free fly's queue runs as an outgoing mover's does, the server's events
         // applied and acked, the input's let go ([`wire_in::flush_outgoing`]); before the body is
-        // ours, its server events wait in the parked acks, a knockback a body not yet driven never
-        // launches among them, the walk toggle lands on the block and the rest of the input is
-        // let go.
+        // ours, its server events but the knockbacks wait in the parked acks, as an undriven
+        // frame's do, the walk toggle lands on the block and the rest of the input is let go.
         let (detached, inactive, queued) = world
             .get_resource::<Player>()
             .map_or((false, false, false), |p| {
@@ -46,7 +45,10 @@ pub(super) fn control(world: &mut World) {
         } else if queued && inactive {
             use super::move_queue::MoveEvent;
             let mut player = world.resource_mut::<Player>();
-            let mut server = player.driven.queue.take_server(|_| true);
+            let mut server = player
+                .driven
+                .queue
+                .take_server(|a| !matches!(a, movement_net::OwedAck::Knock(_)));
             player.undriven_owed.append(&mut server);
             let input = player
                 .driven

@@ -1117,11 +1117,11 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
 }
 
 /// `TurnOrActionStop`'s clear of the turn bit inside its call (`0x5fa450` at `0x5fc6a3`): one bit,
-/// whoever set it, so a `MouselookStart`'s goes with it and the pass's later motion is the
-/// cursor's.
+/// whoever set it, the button's and a `MouselookStart`'s, so the pass's later motion is the
+/// cursor's; its click test settles at the latch as a release's does.
 pub(crate) fn turn_bit_cleared_in_call(world: &mut World) {
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
-        rig.world_mouse.scripted = false;
+        rig.world_mouse.mouselook(false);
     }
 }
 

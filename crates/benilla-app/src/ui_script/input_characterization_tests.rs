@@ -2640,7 +2640,7 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
         }
     }
     let mut turned = Vec::new();
-    for (after, scripted) in [(true, false), (false, false), (true, true)] {
+    for (after, scripted) in [(true, false), (false, false), (true, true), (false, true)] {
         let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
             return;
         };
@@ -2682,7 +2682,84 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
         assert!(!looking(&rig), "the release ended the look");
         turned.push(crate::creature_anim::wrap_pi(yaw(&mut rig) - before).abs() > 0.1);
     }
-    assert_eq!(turned, [false, true, false]);
+    assert_eq!(turned, [false, true, false, true]);
+}
+
+/// `TurnOrActionStop` clears the one turn bit whoever set it (`0x5fa450` at `0x5fc6a3`): a
+/// `MouselookStart`'s with no button ends inside the call, `IsMouselooking` answering it there,
+/// and a held right button's ends its look.
+#[test]
+fn turn_or_action_stop_ends_a_scripted_look_and_a_held_buttons() {
+    use bevy::input::mouse::MouseButtonInput;
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Press(bool);
+    fn deliver(
+        mut press: ResMut<Press>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if std::mem::take(&mut press.0) {
+            let edge = MouseButtonInput {
+                button: MouseButton::Right,
+                state: bevy::input::ButtonState::Pressed,
+                window: Entity::PLACEHOLDER,
+            };
+            edges.write(edge);
+            window.write(WindowEvent::MouseButtonInput(edge));
+        }
+    }
+    let mut ended = Vec::new();
+    for button in [false, true] {
+        let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        uncovered(&mut rig);
+        rig.app.init_resource::<Press>().add_systems(First, deliver);
+        lua(&mut rig, r#"SetBinding("BUTTON2", "TURNORACTION")"#);
+        rig.run(2);
+        {
+            let world = rig.app.world_mut();
+            world.resource_mut::<crate::player::Player>().settling = false;
+            let mut q = world.query::<&mut bevy::window::Window>();
+            for mut w in q.iter_mut(world) {
+                w.focused = true;
+                let centre = Vec2::new(w.width(), w.height()) / 2.0;
+                w.set_cursor_position(Some(centre));
+            }
+        }
+        rig.run(1);
+        if button {
+            rig.app.world_mut().resource_mut::<Press>().0 = true;
+        } else {
+            key_event(&mut rig);
+            super::live::with_live_world(rig.app.world_mut(), |s| {
+                s.run_binding("MouselookStart()")
+            })
+            .expect("a VM")
+            .expect("the body runs");
+        }
+        rig.run(2);
+        let looking = |rig: &Rig| {
+            rig.app
+                .world()
+                .resource::<crate::player::CameraControl>()
+                .is_looking()
+        };
+        assert!(looking(&rig), "the look is on (button {button})");
+        key_event(&mut rig);
+        let answer = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run_binding("TurnOrActionStop()")?;
+            s.eval::<Option<i32>>("return IsMouselooking()")
+        })
+        .expect("a VM")
+        .expect("the body runs");
+        assert_eq!(answer, None, "IsMouselooking answers the clear in the call");
+        rig.run(2);
+        ended.push(!looking(&rig));
+    }
+    assert_eq!(ended, [true, true]);
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,

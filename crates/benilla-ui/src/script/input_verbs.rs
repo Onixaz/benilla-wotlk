@@ -286,6 +286,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     let sticky = input == HeldInput::CameraOrSelectOrMove
                         && bool_or_default(args.front(), false);
                     let changed = clear_bit(lua, input.bit());
+                    // One turn bit, whoever set it (`0x5fa450` at `0x5fc6a3`): `IsMouselooking`
+                    // answers the clear at once.
+                    if input == HeldInput::TurnOrAction {
+                        crate::script::model_mut_of(lua).input.turn_or_action = false;
+                    }
                     push(lua, BindingInput::Stop(input, sticky));
                     if changed {
                         push_call(lua, ScriptCall::MoverResync);
