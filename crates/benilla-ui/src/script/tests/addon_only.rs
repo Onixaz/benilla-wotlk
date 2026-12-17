@@ -312,6 +312,29 @@ fn macro_and_cursor_addon_only_verbs() {
     assert!(s
         .eval::<bool>("return GetRunningMacro() == nil and GetRunningMacroButton() == nil")
         .unwrap());
+
+    // A `CLICK` binding's button stands in the same cell for its click alone (`0x5633e9`,
+    // `0x563410`), while no macro runs.
+    s.run(
+        r#"
+        local b = CreateFrame("Button", "ClickProbe")
+        b:RegisterForClicks("AnyUp")
+        b:SetScript("OnClick", function()
+            CLICKED = tostring(GetRunningMacro()) .. ":" .. tostring(GetRunningMacroButton())
+        end)
+        "#,
+    )
+    .unwrap();
+    assert!(s
+        .execute_binding("CLICK ClickProbe:RightButton", false)
+        .unwrap());
+    assert_eq!(
+        s.eval::<String>("return CLICKED").unwrap(),
+        "nil:RightButton"
+    );
+    assert!(s
+        .eval::<bool>("return GetRunningMacroButton() == nil")
+        .unwrap());
 }
 
 #[test]

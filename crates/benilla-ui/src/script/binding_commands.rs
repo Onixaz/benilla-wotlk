@@ -294,7 +294,14 @@ pub(super) fn run_special(lua: &Lua, command: &str, down: bool) -> Option<mlua::
             let Some(frame) = click_frame(lua, name) else {
                 return Some(Ok(false));
             };
-            if let Err(e) = super::button::binding_click(lua, &frame, button, down) {
+            // The binding's button stands in the running macro's button cell for its click
+            // (`0x5633a9`-`0x563410`), which `GetRunningMacroButton` reads.
+            let outer = super::model_mut_of(lua)
+                .running_macro_button
+                .replace(button.to_string());
+            let clicked = super::button::binding_click(lua, &frame, button, down);
+            super::model_mut_of(lua).running_macro_button = outer;
+            if let Err(e) = clicked {
                 return Some(Err(e));
             }
         }
