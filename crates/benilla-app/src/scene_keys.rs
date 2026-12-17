@@ -1570,7 +1570,6 @@ mod tests {
     /// past the group's wall.
     #[test]
     fn a_building_doodad_outside_its_groups_own_box_is_culled_by_the_grown_box() {
-        use std::sync::Arc;
         use benilla_assets::{WmoGroupNav, WmoModel};
         use benilla_formats::{WmoDoodad, WmoDoodadSet};
         use benilla_movement::doodad;
@@ -1579,6 +1578,7 @@ mod tests {
         use benilla_movement::wmo;
         use benilla_world::terrain_stream::{FacetMap, FacetModels};
         use benilla_world::wmo_portal::WmoPlacementId;
+        use std::sync::Arc;
 
         struct Models {
             m2: Arc<doodad::Model>,

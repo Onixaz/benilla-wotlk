@@ -403,7 +403,10 @@ pub(super) fn spawn_loaded_placements(
                     let (radius, size, center) = m2_fade(&m.bounds, &p.transform);
                     let anim_bound = m2_anim_bound(&m.bounds);
                     // The placement's one draw-set gate; a map doodad has no instance or rooms.
-                    let fade = emitter_fade(p.transform, (radius, size, center), None, None);
+                    let mut fade = emitter_fade(p.transform, (radius, size, center), None, None);
+                    // MDDF flag `0x1` sets the def's flag `0x800` (`0x7beda0`/`0x7beda6`), which
+                    // skips the scene add's distance fade (`0x791d65`/`0x791d6a`).
+                    fade.no_fade = p.mddf_flags & 0x1 != 0;
                     // The pick identity, carried by whichever lane takes a batch.
                     let object = Arc::new(WorldObject {
                         kind: ModelKind::Doodad,
@@ -1266,6 +1269,7 @@ mod retire_tests {
             spawned: false,
             doodad_set: 0,
             name_set: 0,
+            mddf_flags: 0,
             placement_order: 0,
             doodads,
             portal_instance: None,

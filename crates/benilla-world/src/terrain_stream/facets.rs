@@ -33,6 +33,9 @@ pub use objects::{FacetObject, FacetObjects};
 pub struct FacetTile {
     /// By `row * 16 + col` within the tile.
     chunks: Vec<Option<Chunk>>,
+    /// Each chunk's box (`0x7c5220`: its grid square from the lowest to the highest height,
+    /// raised to each listed doodad's top at `0x7b4fb5`), by `row * 16 + col`.
+    boxes: Vec<Option<benilla_movement::math::Bounds>>,
     flight_bounds: Option<[[i16; 9]; 2]>,
     /// The doodads and WMOs this tile holds a reference on, by unique id.
     doodads: Vec<u32>,
@@ -163,6 +166,7 @@ impl FacetMap {
         }
         let mut tile = FacetTile {
             chunks: (0..256).map(|_| None).collect(),
+            boxes: vec![None; 256],
             flight_bounds,
             doodads: Vec::new(),
             wmos: Vec::new(),
@@ -198,7 +202,8 @@ impl FacetMap {
                 }
                 list.push(self.doodads[uid].0.clone());
             }
-            let Some(slot) = tile.chunks.get_mut((c.index_y * 16 + c.index_x) as usize) else {
+            let slot_index = (c.index_y * 16 + c.index_x) as usize;
+            let Some(slot) = tile.chunks.get_mut(slot_index) else {
                 continue;
             };
             let mut heights = [0f32; 145];
@@ -219,7 +224,9 @@ impl FacetMap {
                 .iter()
                 .map(|l| chunk_liquid(&chunk, l))
                 .collect();
+            let bounds = benilla_movement::terrain::chunk_bounds(&chunk);
             *slot = Some(chunk);
+            tile.boxes[slot_index] = Some(bounds);
         }
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
     }
@@ -291,6 +298,37 @@ impl FacetMap {
             self.def_refs.remove(&uid);
             self.defs.retain(|d| d.unique_id != uid);
         }
+    }
+
+    /// The world box of the placed WMO `unique_id`'s group `group` (`group+0x24`: the MOGI box
+    /// turned into the world and grown by each placed doodad's box, `0x7b4fa0` at `0x7b4feb`);
+    /// `None` before the placement or the group is in the map.
+    pub fn wmo_group_box(
+        &self,
+        unique_id: u32,
+        group: u16,
+    ) -> Option<benilla_movement::math::Bounds> {
+        self.defs
+            .iter()
+            .find(|d| d.unique_id == unique_id)?
+            .groups
+            .iter()
+            .find(|g| g.index == u32::from(group))
+            .map(|g| g.bounds)
+    }
+
+    /// The box of the loaded map chunk under the WoW point `at` (`chunk+0x4c`, `0x7c5220`): its
+    /// grid square from the lowest height to the highest, raised to each listed doodad's top
+    /// (`0x7b4fb5`); `None` when the tile or the chunk is not in the map.
+    pub fn chunk_box_at(&self, at: Vec3) -> Option<benilla_movement::math::Bounds> {
+        let (chunk_x, chunk_y) = benilla_formats::world_to_chunk(at.x, at.y);
+        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
+        let tile = self
+            .tiles
+            .get((tile_y * 64 + tile_x) as usize)?
+            .as_deref()?;
+        let (row, col) = (chunk_y & 0xf, chunk_x & 0xf);
+        tile.boxes.get((row * 16 + col) as usize).copied().flatten()
     }
 
     /// The query over this data, as a [`benilla_movement::world::FacetSource`].

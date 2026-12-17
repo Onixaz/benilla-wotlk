@@ -10,14 +10,17 @@
 //! animating within 10 yd of the camera and stopped beyond (`0x799a79` -> `0x799aab`/`0x799a8c`,
 //! `0x7988fc` -> `0x798926`/`0x79890f`, `0x799c18` -> `0x799c2f`); a kept doodad is set by the
 //! scene add (`0x791cb0` at `0x799a2a`/`0x7988b3`/`0x799ca8`), which returns before setting it
-//! animating (`0x791e33`) past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`); the room
-//! walk's 10 yd test runs before its view test for every doodad, so an interior doodad past 10 yd
-//! that a view keeps is stopped and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`
-//! with 1) while its fade is above zero, relinking at the head; an object left out is set by the
-//! sorted-models pass within 33.3 yd and stopped beyond (`0x793510` -> `0x793551` with 1/0). A
-//! model whose chunk or exterior-group box fails the frustum (`0x799df5`, `0x79a205`) or whose
-//! bucket or room this frame's culls do not visit is not reached and keeps its link.
-//! [`ModelStep`] is each step function's answer.
+//! animating (`0x791e33`) past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`) unless the
+//! def flag `0x800` is set (`0x791d65`/`0x791d6a`, from MDDF flag `0x1` at `0x7beda0`/`0x7beda6`)
+//! or the objectFade bit is clear (`0x791d50`/`0x791d5f`); the room walk's 10 yd test runs before
+//! its view test for every doodad, so an interior doodad past 10 yd that a view keeps is stopped
+//! and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) while its fade is above
+//! zero, relinking at the head; an object left out is set by the sorted-models pass within 33.3 yd
+//! and stopped beyond (`0x793510` -> `0x793551` with 1/0). The chunk box `[chunk+0x4c]` (`0x7c5220`,
+//! top raised to each listed doodad at `0x7b4fb5`) and exterior-group box `[group+0x24]` (grown by
+//! each placed doodad's box at `0x7b4fa0`/`0x7b4feb`) come from the facet map; a model whose box
+//! fails the frustum (`0x799df5`, `0x79a205`) or whose bucket or room this frame's culls do not
+//! visit is not reached and keeps its link. [`ModelStep`] is each step function's answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
@@ -63,7 +66,10 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::WmoModel;
 
 use crate::doodad_anim::DoodadAnimHost;
-use crate::wmo_portal::{CameraInteriorClaim, UnitWmoRoom, WmoPlacementOrder, WmoPortalInstance};
+use crate::terrain_stream::FacetMap;
+use crate::wmo_portal::{
+    CameraInteriorClaim, UnitWmoRoom, WmoPlacementId, WmoPlacementOrder, WmoPortalInstance,
+};
 
 /// The bucket scale (`0x792f1b`): one bucket per 33.3 yd.
 const BUCKET_SCALE: f32 = 0.03;
@@ -422,16 +428,26 @@ pub struct SceneRooms<'w, 's> {
         (
             &'static WmoPortalInstance,
             Option<&'static WmoPlacementOrder>,
+            Option<&'static WmoPlacementId>,
         ),
     >,
     wmos: Res<'w, Assets<WmoModel>>,
     viewer: Option<Res<'w, CameraInteriorClaim>>,
+    facets: Option<Res<'w, FacetMap>>,
 }
 
 impl SceneRooms<'_, '_> {
     /// The placement's portal-cull state; `None` after it despawns.
     fn portal(&self, instance: Entity) -> Option<&WmoPortalInstance> {
-        self.portals.get(instance).ok().map(|(p, _)| p)
+        self.portals.get(instance).ok().map(|(p, _, _)| p)
+    }
+
+    /// The placement's map unique id (`WmoPlacementId`), which finds its def in the facet map.
+    fn placement_id(&self, instance: Entity) -> Option<u32> {
+        self.portals
+            .get(instance)
+            .ok()
+            .and_then(|(_, _, id)| id.map(|i| i.0))
     }
 
     /// The placement term of a room-walk step: the camera's claiming placement is the viewer's (`0x79aa2c`, after the second placement's `0x79a99e` walk and before the `0x79aa56` cull), every other in prepare order.
@@ -453,11 +469,13 @@ impl SceneRooms<'_, '_> {
         self.portals
             .get(instance)
             .ok()
-            .and_then(|(_, order)| order.copied())
+            .and_then(|(_, order, _)| order.copied())
             .map_or(0, |o| o.0)
     }
 
-    /// A placed group's MOGP flags and world box in WoW axes; `None` before its building loads.
+    /// A placed group's MOGP flags and world box in WoW axes: once the facet map holds the
+    /// placement, its group box (`group+0x24`, grown by each placed doodad's box at `0x7b4fa0` /
+    /// `0x7b4feb`); else the model's own group box, `None` before the building loads.
     fn group(&self, instance: Entity, group: u16) -> Option<(u32, Vec3, Vec3)> {
         let portal = self.portal(instance)?;
         let nav = self
@@ -465,21 +483,53 @@ impl SceneRooms<'_, '_> {
             .get(&portal.handle)?
             .group_nav
             .get(group as usize)?;
-        let mut lo = Vec3::INFINITY;
-        let mut hi = Vec3::NEG_INFINITY;
-        for x in [nav.bbox_min[0], nav.bbox_max[0]] {
-            for y in [nav.bbox_min[1], nav.bbox_max[1]] {
-                for z in [nav.bbox_min[2], nav.bbox_max[2]] {
-                    let world = portal
-                        .world_from_local
-                        .transform_point3(wow_to_bevy([x, y, z]));
-                    let p = Vec3::from(bevy_to_wow(world));
-                    lo = lo.min(p);
-                    hi = hi.max(p);
+        let (lo, hi) = self.map_group_box(instance, group).unwrap_or_else(|| {
+            let mut lo = Vec3::INFINITY;
+            let mut hi = Vec3::NEG_INFINITY;
+            for x in [nav.bbox_min[0], nav.bbox_max[0]] {
+                for y in [nav.bbox_min[1], nav.bbox_max[1]] {
+                    for z in [nav.bbox_min[2], nav.bbox_max[2]] {
+                        let world = portal
+                            .world_from_local
+                            .transform_point3(wow_to_bevy([x, y, z]));
+                        let p = Vec3::from(bevy_to_wow(world));
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
                 }
             }
-        }
+            (lo, hi)
+        });
         Some((nav.flags, lo, hi))
+    }
+
+    /// The map placement's group box in WoW axes (`group+0x24`, grown by each placed doodad's
+    /// box at `0x7b4fa0` / `0x7b4feb`), `None` outside a facet map.
+    fn map_group_box(&self, instance: Entity, group: u16) -> Option<(Vec3, Vec3)> {
+        let map = self.facets.as_deref()?;
+        let id = self.placement_id(instance)?;
+        let b = map.wmo_group_box(id, group)?;
+        Some((
+            Vec3::new(b.min.x, b.min.y, b.min.z),
+            Vec3::new(b.max.x, b.max.y, b.max.z),
+        ))
+    }
+
+    /// The box of the map chunk that lists the doodad at the WoW point `at` (`chunk+0x4c`, its
+    /// grid square from its lowest to highest height raised to each listed doodad's top at
+    /// `0x7b4fb5`); `None` when the facet map lacks the chunk.
+    fn chunk_box(&self, at: Vec3) -> Option<(Vec3, Vec3)> {
+        let map = self.facets.as_deref()?;
+        let b = map.chunk_box_at(benilla_movement::math::Vec3::new(at.x, at.y, at.z))?;
+        Some((
+            Vec3::new(b.min.x, b.min.y, b.min.z),
+            Vec3::new(b.max.x, b.max.y, b.max.z),
+        ))
+    }
+
+    /// Whether a facet map exists: without one (a test scaffold) the chunk lane keeps its grid cell.
+    fn has_map(&self) -> bool {
+        self.facets.is_some()
     }
 
     /// Whether the room walk reaches a group: the portal walk's list holds it (`0x799310`, tail
@@ -626,10 +676,11 @@ pub fn object_step(
 /// group culled only when its box passes (`0x79a205`); interior-only from its room walk's first
 /// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
 /// is set within 10 yd and stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); a kept one is set
-/// only while the scene add's distance fade is above zero (`0x791daf`, `0x791e1f`, `0x791e28`); an
-/// interior doodad past 10 yd is stopped before its view test and set again when a view keeps it
-/// and its fade is above zero (`0x799c2f`, `0x799ca8` -> `0x791e33`); one in a chunk, bucket or
-/// room not visited is not reached.
+/// only while the scene add's distance fade is above zero (`0x791daf`, `0x791e1f`, `0x791e28`),
+/// checked only while the objectFade bit is set (`0x791d50`/`0x791d5f`) and the def flag `0x800`
+/// is clear (`0x791d65`/`0x791d6a`); an interior doodad past 10 yd is stopped before its view
+/// test and set again when a view keeps it and its fade is above zero (`0x799c2f`, `0x799ca8` ->
+/// `0x791e33`); one in a chunk, bucket or room not visited is not reached.
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
@@ -645,7 +696,10 @@ pub fn doodad_step(
     // `0x79890f` / `0x799c2f` with 0).
     let verdict = |step: SetStep, kept: bool| {
         if kept {
-            if fade.distance_alpha(cull.eye) > 0.0 {
+            // `0x791d50`/`0x791d5f` gates the fade on the objectFade bit (`0xcd774c` bit `0x4000`,
+            // on at boot; the CVar row is #585) and `0x791d65`/`0x791d6a` skips it for a def
+            // flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`); both set it animating.
+            if fade.no_fade || fade.distance_alpha(cull.eye) > 0.0 {
                 ModelStep::Set(step)
             } else {
                 ModelStep::NotReached
@@ -657,11 +711,20 @@ pub fn doodad_step(
         }
     };
     let Some(instance) = fade.instance else {
-        // The chunk lane orders by entity until the chunks' MCRF references are read (#1804);
-        // the chunk grid stands in for them.
-        let r = Vec3::new(fade.radius, fade.radius, 0.0);
-        let lo = ((centre - r) / CHUNK).floor() * CHUNK;
-        let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
+        // The chunk cull `0x799980` tests the chunk box `[chunk+0x4c]` (`0x7c5220`, raised to each
+        // listed doodad's top at `0x7b4fb5`); a scaffold without a facet map stands in its grid cell.
+        let (lo, hi) = match rooms.chunk_box(centre) {
+            Some(b) => b,
+            None if rooms.has_map() => return ModelStep::NotReached,
+            None => {
+                let r = Vec3::new(fade.radius, fade.radius, 0.0);
+                (
+                    ((centre - r) / CHUNK).floor() * CHUNK,
+                    ((centre + r) / CHUNK).ceil() * CHUNK,
+                )
+            }
+        };
+        // The chunk lane orders by entity until the chunks' MCRF references are read (#1804).
         let Some(b) = bucket(view.nearest(lo, hi)) else {
             return ModelStep::NotReached;
         };
@@ -744,7 +807,7 @@ pub fn doodad_step(
         if cull.within_doodad_reach(fade.center) {
             return ModelStep::Set(step);
         }
-        if kept_by_view && fade.distance_alpha(cull.eye) > 0.0 {
+        if kept_by_view && (fade.no_fade || fade.distance_alpha(cull.eye) > 0.0) {
             return ModelStep::SetAfterStop(step);
         }
         return ModelStep::Stop;

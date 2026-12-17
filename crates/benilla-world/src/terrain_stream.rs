@@ -199,6 +199,9 @@ struct Placement {
     doodad_set: u16,
     /// The MODF name set (WMOs only): the placement's `WMOAreaTable.NameSetID`.
     name_set: u16,
+    /// The MDDF entry's flags (M2 doodads only): flag `0x1` sets the doodad def's flag `0x800`
+    /// (`0x7beda0`/`0x7beda6`), which skips the scene add's distance fade (`0x791d65`/`0x791d6a`).
+    mddf_flags: u16,
     /// The WMO def's place in the prepare order (`0x7b6110`); zero for an M2 doodad.
     placement_order: u32,
     /// WMO doodad props, resolved when the root loads and spawned as each M2 arrives.
@@ -1017,6 +1020,7 @@ fn register_doodad<'a>(
             spawned: false,
             doodad_set: 0, // M2 doodads carry no doodad set
             name_set: 0,
+            mddf_flags: d.flags,
             placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
@@ -1051,6 +1055,7 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
             spawned: false,
             doodad_set: w.doodad_set,
             name_set: w.name_set,
+            mddf_flags: 0, // not an MDDF doodad
             placement_order,
             doodads: Vec::new(),
             portal_instance: None,
@@ -1495,6 +1500,7 @@ mod straddler_tests {
             spawned: true,
             doodad_set: 0,
             name_set: 0,
+            mddf_flags: 0,
             placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
