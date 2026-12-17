@@ -1,4 +1,4 @@
-//! The mover's aim pitch: `SetPlayerPitch` (`0x5fb3a0`) clamps a requested pitch to the
+//! The mover's aim pitch: the aim's pitch set (`0x5fb3a0`) clamps a requested pitch to the
 //! vehicle record's limits and either sets it at once (`MSG_MOVE_SET_PITCH`, `0x6ee460`) or, for
 //! a mover whose extra flags pitch at full speed (`0x10`), turns to it (`0x6ef490`); the held pitch
 //! keys turn it while down. A turn runs at the mover's pitch rate between `MSG_MOVE_START_PITCH_UP`

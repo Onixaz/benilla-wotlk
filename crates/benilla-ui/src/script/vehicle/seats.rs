@@ -52,7 +52,7 @@ pub enum VehicleRequest {
     /// else `CMSG_REQUEST_VEHICLE_PREV_SEAT` or `_NEXT_SEAT`.
     PrevSeat,
     NextSeat,
-    /// `SetPlayerPitch` on `unit` (`0x5fb3a0`), clamped by its record there.
+    /// The aim's pitch set on `unit` (`0x5fb3a0`), clamped by its record there.
     Pitch {
         unit: u64,
         pitch: f32,
