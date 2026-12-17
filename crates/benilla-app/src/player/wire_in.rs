@@ -330,8 +330,10 @@ fn hand_over_driven(player: &mut Player, self_guid: Option<u64>, new: u64) {
     let path = player.driven.path.take();
     if path.is_some() {
         player.driven.block.release_path();
-        player.server_riding = false;
     }
+    // The ride the outgoing unit was on, a seat's on the legacy walk too, is its own: the unit
+    // taken rides none of it.
+    player.server_riding = false;
     if old.is_some() && old == self_guid {
         player.body_queue = queue;
         player.body_path = path;
@@ -1699,6 +1701,35 @@ mod control_tests {
                     true
                 ),
             ]
+        );
+    }
+
+    /// A seat's path on our body, on the legacy walk, holds the flush like any path without
+    /// `0x400` (`0x7290c7`-`0x7290d8`), and it is our body's own (`[movement+0xbc]`): after the
+    /// store (`0x72910a`) the vehicle taken rides none of it and our queue waits on our body.
+    #[test]
+    fn a_seat_ride_on_our_body_stays_ours_across_the_store() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let (mut world, rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.server_riding = true;
+            p.driven.queue.enqueue(Queued {
+                time: 10,
+                event: MoveEvent::Stop,
+            });
+        }
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        let p = world.resource::<Player>();
+        assert_eq!(
+            (
+                sends(&rx),
+                p.server_riding,
+                p.driven.queue.is_empty(),
+                p.body_queue.is_empty()
+            ),
+            (vec![format!("set {VEHICLE:#x}")], false, true, false)
         );
     }
 
