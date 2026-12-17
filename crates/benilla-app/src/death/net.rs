@@ -310,6 +310,8 @@ fn on_move_mode(
             &mut death_net,
             &mut out,
         );
+        // Queued on its unit in this step (`0x6eeff0`).
+        commands.queue(crate::player::receive_server_moves);
         unit_move_mode(
             guid,
             mode,

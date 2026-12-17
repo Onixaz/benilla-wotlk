@@ -1002,7 +1002,9 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
 
 /// A hunter in melee whom the server attacks back, then one frame with `SMSG_CANCEL_COMBAT` between
 /// two time syncs, read off the tap: the teardown's stop (`0x6e1690`) goes out in the cancel's turn,
-/// between the two answers.
+/// in the poll, while each time sync is queued on our player's movement in its handler
+/// (`0x6ef370` at `0x6dc059`) and answered at the movement idle in queue order (`0x6e9bb0` at
+/// `0x6f0638`): the stop, then both answers.
 #[test]
 fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
     let Some((mut rig, rx)) = hunter() else {
@@ -1035,7 +1037,7 @@ fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
             _ => None,
         })
         .collect();
-    assert_eq!(sent, ["time sync 7", "stop", "time sync 8"]);
+    assert_eq!(sent, ["stop", "time sync 7", "time sync 8"]);
 }
 
 /// A sit in melee tears the combat mode down inside the setter's call: the setter sends

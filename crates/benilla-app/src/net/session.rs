@@ -776,6 +776,7 @@ fn teleport(
         commands.queue(move |world: &mut World| {
             crate::player::mover_sync::server_moves_mover(world, guid, "teleport");
         });
+        commands.queue(crate::player::receive_server_moves);
     }
 }
 
@@ -803,6 +804,8 @@ fn knock_back(
         commands.queue(move |world: &mut World| {
             crate::player::mover_sync::server_moves_mover(world, guid, "knockback");
         });
+        // Queued on its unit in this step (`0x6ecc80`).
+        commands.queue(crate::player::receive_server_moves);
     }
 }
 

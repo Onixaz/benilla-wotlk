@@ -164,19 +164,11 @@ fn control_body(
     ),
     mut net: (
         Res<NetCommands>,
-        MessageReader<TeleportMessage>,
         MessageReader<WorldportMessage>,
         MessageWriter<crate::creature_anim::SheathRequest>,
-        MessageReader<crate::net::SpeedChangeMessage>,
-        // Root, water walk, feather fall and hover on our mover, acked with the live pose.
-        MessageReader<crate::net::MoveModeMessage>,
-        // The mounted Space flourish plays locally at send; the net drain drops its echo.
-        MessageWriter<crate::creature_anim::MountFlourish>,
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
         MessageReader<crate::net::SelfMoveMessage>,
         MessageReader<StandStateRequest>,
-        // A knockback on our mover: latched by `wire_in`, launched and acked by the executor.
-        MessageReader<crate::net::KnockBackMessage>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
         MessageReader<super::ServerStandState>,
     ),
@@ -386,8 +378,9 @@ fn control_body(
         player.detached = !player.detached;
     }
 
-    // The server's movement edges. While we drive, their events come back to be queued and run
-    // by the executor, which applies and acks each (`0x6ef860`).
+    // The server's movement edges. Held events released to the mover taken here come back to be
+    // queued at their handlers' times and run by the executor, which applies and acks each
+    // (`0x6ef860`).
     let acks = wire_in::apply_server_moves(
         &time,
         &mut commands,
@@ -395,11 +388,7 @@ fn control_body(
         &mut cam,
         &net.0,
         &mut net.1,
-        &mut net.2,
-        &mut net.4,
-        &mut net.5,
-        &mut net.9,
-        &mut net.7,
+        &mut net.3,
         &mut speed_ui.7,
         self_guid,
         transports,
@@ -441,6 +430,17 @@ fn control_body(
                     }),
             }),
     );
+
+    // Each event released here on the mover's queue at its handler's time (`0x6ec090`).
+    for ack in acks {
+        let at = player
+            .take_received_at(ack.arrival())
+            .unwrap_or(time.elapsed().as_millis() as u32);
+        player.driven.queue.enqueue(super::move_queue::Queued {
+            time: at,
+            event: super::move_queue::MoveEvent::Server(ack),
+        });
+    }
 
     // A teleport's receipt ended the auto-move and closed the loot in its handler
     // ([`super::mover_sync::server_moves_mover`]).
@@ -526,6 +526,11 @@ fn control_body(
                 movement_net::park_mover(&net.0 .0, &mut player);
             }
             // After the park, so a fear's ack carries the stopped word.
+            // The server's events but the knockbacks, which wait for the executor.
+            let acks = player
+                .driven
+                .queue
+                .take_server(|a| !matches!(a, movement_net::OwedAck::Knock(_)));
             return Some(Begun::Sends(Sends::Undriven(acks)));
         }
         // The look turns the turn keys into strafes (`0x5fafbc`).
@@ -547,9 +552,9 @@ fn control_body(
             &mut player,
             &body,
             &net.0,
-            &mut net.3,
-            &mut net.8,
-            &mut net.10,
+            &mut net.2,
+            &mut net.4,
+            &mut net.5,
             &mut commands,
             moving,
             turned,
@@ -652,11 +657,18 @@ fn control_body(
             && surface_y.is_some_and(|s| {
                 vertical::surface_hop(ascending, s - player.pos.y, player.collision_height.0)
             });
-        // The knockbacks, events of the move queue the executor launches and acks (`0x6f027e`);
-        // their receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
+        // The last knockback queued, an event the executor launches and acks (`0x6f027e`); its
+        // receipt's movement-start teardown (`0x72d1be`-`0x72d236`) ran in its handler
         // ([`super::mover_sync::server_moves_mover`]).
-        let knockbacks = player.take_knockbacks();
-        let knockback = knockbacks.last().copied();
+        let knockback = player
+            .driven
+            .queue
+            .server()
+            .filter_map(|a| match a {
+                movement_net::OwedAck::Knock(k) => Some(k),
+                _ => None,
+            })
+            .last();
 
         let breach = hop;
         if breach {
@@ -721,14 +733,9 @@ fn control_body(
         if hop {
             queue_now(p, super::move_queue::MoveEvent::Jump);
         }
-        // The server's events, in wire order behind the input's, each queued at its handler's
-        // time (`0x86ae20` at `0x7307ab`, `0x6ec090`).
-        let mut server = acks;
-        server.extend(knockbacks.iter().copied().map(movement_net::OwedAck::Knock));
-        server.sort_by_key(movement_net::OwedAck::arrival);
-        for &ack in &server {
-            queue_now(p, super::move_queue::MoveEvent::Server(ack));
-        }
+        // The server's events, each queued in its handler's step at its time (`0x86ae20` at
+        // `0x7307ab`, `0x6ec090`), which the block keeps until the executor runs each.
+        let server: Vec<_> = p.driven.queue.server().collect();
         let pending = driven::Pending::of(&server);
         let b = &p.driven.block;
         let intent = driven::Intent {

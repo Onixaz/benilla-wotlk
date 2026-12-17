@@ -128,6 +128,35 @@ impl MoveQueue {
         due.then(|| self.events.remove(0))
     }
 
+    /// `q` back at the head, where the executor stopped on it.
+    pub(crate) fn push_front(&mut self, q: Queued) {
+        self.events.insert(0, q);
+    }
+
+    /// The server's events the `keep` test takes, in queue order, the rest left queued.
+    pub(crate) fn take_server(
+        &mut self,
+        keep: impl Fn(&super::movement_net::OwedAck) -> bool,
+    ) -> Vec<super::movement_net::OwedAck> {
+        let mut out = Vec::new();
+        self.events.retain(|q| match q.event {
+            MoveEvent::Server(a) if keep(&a) => {
+                out.push(a);
+                false
+            }
+            _ => true,
+        });
+        out
+    }
+
+    /// The server's events queued, in queue order.
+    pub(crate) fn server(&self) -> impl Iterator<Item = super::movement_net::OwedAck> + '_ {
+        self.events.iter().filter_map(|q| match q.event {
+            MoveEvent::Server(a) => Some(a),
+            _ => None,
+        })
+    }
+
     /// Every event, in queue order, the queue left empty.
     pub(crate) fn take(&mut self) -> Vec<Queued> {
         std::mem::take(&mut self.events)

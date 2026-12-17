@@ -337,11 +337,7 @@ pub(super) fn apply_server_moves(
     player: &mut Player,
     cam: &mut FlyCam,
     net_cmds: &NetCommands,
-    teleports: &mut MessageReader<TeleportMessage>,
     worldports: &mut MessageReader<WorldportMessage>,
-    speed_msgs: &mut MessageReader<SpeedChangeMessage>,
-    mode_msgs: &mut MessageReader<MoveModeMessage>,
-    knock_msgs: &mut MessageReader<KnockBackMessage>,
     self_moves: &mut MessageReader<SelfMoveMessage>,
     self_creates: &mut MessageReader<SelfCreateMover>,
     self_guid: Option<u64>,
@@ -414,52 +410,6 @@ pub(super) fn apply_server_moves(
             );
         }
     }
-    // Same-map teleport: snap and echo the ack, without which the server freezes our movement.
-    let mut teleport_acks = Vec::new();
-    for t in teleports.read() {
-        player.teleported = true;
-        // A transport's own same-map jump keeps its passengers aboard: the packet's tail names the
-        // deck we ride, and the apply re-parents to it rather than dropping us mid-air.
-        let deck = t
-            .transport
-            .filter(|&(guid, ..)| player.ride.as_ref().is_some_and(|r| r.guid == guid));
-        let boat = player
-            .ride
-            .as_ref()
-            .and_then(|r| transports.get(r.entity).ok())
-            .map(|(boat, ..)| *boat);
-        // A tail naming a transport we are not on boards it (`0x6ecfba` in `0x6ecf80`).
-        let board = t
-            .transport
-            .filter(|_| deck.is_none())
-            .and_then(|(guid, local, yaw)| {
-                transports
-                    .iter()
-                    .find(|(_, g, ..)| g.0 == guid)
-                    .map(|(boat, _, _, _, entity)| (*boat, entity, guid, local, yaw))
-            });
-        match (deck, boat, board) {
-            (Some((_, local, local_yaw)), Some(boat), _) => {
-                reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
-                info!("teleport: kept aboard at deck-local {local:?}");
-            }
-            (_, _, Some((boat, entity, guid, local, local_yaw))) => {
-                player.ride = Some(super::state::PlayerRide {
-                    entity,
-                    guid,
-                    local_pos: Vec3::ZERO,
-                    boat_yaw: 0.0,
-                });
-                reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
-                info!("teleport: boarded {guid:#x} at deck-local {local:?}");
-            }
-            _ => snap_near_teleport(player, &mut cam.yaw, t, time.elapsed_secs()),
-        }
-        // The echo goes out as the executor runs the teleport's event, in wire order with the
-        // frame's other acks.
-        teleport_acks.push(movement_net::OwedAck::Teleport(*t));
-        info!("teleport: snapped to {:?}, ack owed", t.position);
-    }
     // Our body's create forces its mover state in (`0x6f1520`), not a possessed unit's.
     for c in &creates {
         if player.foreign_mover.is_none() {
@@ -471,24 +421,6 @@ pub(super) fn apply_server_moves(
         if player.active {
             apply_self_move(m, player, cam, time, transports);
         }
-    }
-
-    // Mode grants and forced speeds wait for the take-over below: either may name the unit we were
-    // just handed, whose pose we have not adopted yet.
-    player.held_modes.extend(mode_msgs.read().copied());
-    player.held_speeds.extend(speed_msgs.read().copied());
-
-    // A knockback is only queued here; the mover launches it and acks. The reference enqueues it
-    // (`0x6ecc80`), and its frame update applies it and then acks, so the wire carries the
-    // post-launch `MovementInfo`. Two in one frame queue both: the last launch wins, as the
-    // reference replaces the velocity, and each owes its own ack.
-    for k in knock_msgs.read() {
-        player.knockback.push(super::state::PendingKnockback {
-            guid: k.guid,
-            counter: k.counter,
-            launch: k.launch,
-            arrival: k.arrival,
-        });
     }
 
     // Take control when the server first reports our position, and again on a mover change; only
@@ -598,11 +530,61 @@ pub(super) fn apply_server_moves(
         }
     }
 
+    // The events held across the hand-over, released once the driven body is their mover.
+    let mut owed = release_held(
+        player,
+        commands,
+        self_guid,
+        driven.map(|(g, ..)| g),
+        own_body.is_some(),
+    );
+    // Our body's acks go out from its own status, in wire order among its own changes, as its
+    // block drains its own queue (`0x6ed5bd`, `0x6ed605`); unstreamed, they drop (`0x732482`).
+    let mut body_owed = std::mem::take(&mut player.body_owed);
+    if let (Some(b), false) = (own_body, body_owed.is_empty()) {
+        body_owed.sort_by_key(movement_net::OwedAck::arrival);
+        let own = player.own_modes.unwrap_or_default();
+        movement_net::ack_body(
+            &net_cmds.0,
+            &body_owed,
+            own.wire_flags(),
+            own.flags2,
+            b.pos,
+            b.yaw,
+            b.tail,
+        );
+    }
+    let mut undriven = std::mem::take(&mut player.undriven_owed);
+    if !player.active || player.detached {
+        undriven.append(&mut owed);
+        undriven.sort_by_key(movement_net::OwedAck::arrival);
+        movement_net::ack_undriven(&net_cmds.0, player, &undriven);
+        return Vec::new();
+    }
+    // Held with no mover driven, they run on the one now taken.
+    owed.append(&mut undriven);
+    owed.sort_by_key(movement_net::OwedAck::arrival);
+    owed
+}
+
+/// The held server events released to their units: those naming the mover once the driven body is
+/// it (our own before login, when nothing is driven yet), into our state now, returned in wire
+/// order for the driven mover's queue; our own body's while another unit is the mover, kept for
+/// its acks at the movement idle ([`Player::body_owed`]); every teleport; and the knockbacks
+/// past the settle hold. With no mover driven they are kept for the movement idle's parked acks
+/// ([`Player::undriven_owed`]).
+fn release_held(
+    player: &mut Player,
+    commands: &mut Commands,
+    self_guid: Option<u64>,
+    driven: Option<u64>,
+    own_body: bool,
+) -> Vec<movement_net::OwedAck> {
     // The held grants are released once the driven body is the mover (our own before login, when
     // nothing is driven yet). Those naming another unit are not ours to apply or ack; that unit's
     // own word has them ([`crate::net::UnitMoveModes`]).
     let mover = player.foreign_mover.or(self_guid);
-    let seated = !player.reseat && (!player.active || driven.map(|(g, ..)| g) == mover);
+    let seated = !player.reseat && (!player.active || driven == mover);
     let (modes, speeds, heights) = if seated {
         (
             std::mem::take(&mut player.held_modes),
@@ -616,10 +598,7 @@ pub(super) fn apply_server_moves(
     // Our own body while another unit is the mover: its changes land in its own state and are
     // acked under its guid with its own status (`0x732450` takes any known unit, `0x6eeff0` queues
     // on that unit's block, `0x71eff7` writes its own status); unstreamed, they drop (`0x732482`).
-    let body = player
-        .foreign_mover
-        .and(self_guid)
-        .filter(|_| own_body.is_some());
+    let body = player.foreign_mover.and(self_guid).filter(|_| own_body);
     let mut body_owed: Vec<movement_net::OwedAck> = Vec::new();
 
     // The acked modes: into our state now; the driven block takes each as the executor runs its
@@ -729,28 +708,195 @@ pub(super) fn apply_server_moves(
             owed.push(movement_net::OwedAck::Height(h));
         }
     }
-    owed.extend(teleport_acks);
+    owed.extend(
+        std::mem::take(&mut player.held_teleports)
+            .into_iter()
+            .map(movement_net::OwedAck::Teleport),
+    );
     owed.sort_by_key(movement_net::OwedAck::arrival);
-    // Our body's acks go out from its own status, in wire order among its own changes, as its
-    // block drains its own queue (`0x6ed5bd`, `0x6ed605`).
-    if let (Some(b), false) = (own_body, body_owed.is_empty()) {
-        body_owed.sort_by_key(movement_net::OwedAck::arrival);
-        let own = player.own_modes.unwrap_or_default();
-        movement_net::ack_body(
-            &net_cmds.0,
-            &body_owed,
-            own.wire_flags(),
-            own.flags2,
-            b.pos,
-            b.yaw,
-            b.tail,
-        );
-    }
+    player.body_owed.append(&mut body_owed);
     if !player.active || player.detached {
-        movement_net::ack_undriven(&net_cmds.0, player, &owed);
-        return Vec::new();
+        player.undriven_owed.append(&mut owed);
+    } else {
+        // The knockbacks, held through the settle hold ([`Player::take_knockbacks`]).
+        owed.extend(
+            player
+                .take_knockbacks()
+                .into_iter()
+                .map(movement_net::OwedAck::Knock),
+        );
+        owed.sort_by_key(movement_net::OwedAck::arrival);
     }
+    // Only an event still held or now queued keeps its handler's time.
+    let p = &*player;
+    let kept: Vec<u64> = p
+        .held_modes
+        .iter()
+        .map(|m| m.arrival)
+        .chain(p.held_speeds.iter().map(|s| s.arrival))
+        .chain(p.held_heights.iter().map(|h| h.arrival))
+        .chain(p.knockback.iter().map(|k| k.arrival))
+        .chain(owed.iter().map(movement_net::OwedAck::arrival))
+        .collect();
+    player.received_at.retain(|(a, _)| kept.contains(a));
     owed
+}
+
+/// The server's movement events in their handlers' step, each queued at its handler's time on the
+/// unit it names (`0x86ae20` at `0x7307ab`; `0x6edb30`, `0x6eeff0`, `0x6ee760`, `0x6ecc80`,
+/// `0x6ec090`): a speed, a mode, a collision height, a knockback, a teleport. One a hand-over
+/// names before its unit is driven waits for the take-over at the movement idle.
+pub(crate) fn receive_server_moves(world: &mut World) {
+    let _ = world.run_system_cached(receive);
+}
+
+/// [`receive_server_moves`]'s step.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn receive(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut player: ResMut<Player>,
+    mut cameras: Query<&mut FlyCam, With<Camera>>,
+    (mut teleports, mut speed_msgs, mut mode_msgs, mut knock_msgs): (
+        MessageReader<TeleportMessage>,
+        MessageReader<SpeedChangeMessage>,
+        MessageReader<MoveModeMessage>,
+        MessageReader<KnockBackMessage>,
+    ),
+    transports: super::TransportQuery,
+    self_guid: Res<crate::net::SelfGuid>,
+    driven: Query<&crate::net::Guid, With<super::Embodied>>,
+    own_body: Query<
+        (),
+        (
+            With<crate::net::SelfPlayer>,
+            Without<super::Embodied>,
+            Without<Camera>,
+        ),
+    >,
+) {
+    let Ok(mut cam) = cameras.single_mut() else {
+        return;
+    };
+    receive_messages(
+        &time,
+        &mut commands,
+        &mut player,
+        &mut cam,
+        (
+            &mut teleports,
+            &mut speed_msgs,
+            &mut mode_msgs,
+            &mut knock_msgs,
+        ),
+        &transports,
+        self_guid.0,
+        driven.single().ok().map(|g| g.0),
+        own_body.single().is_ok(),
+    );
+}
+
+/// The events read, held and released at their handler's time ([`receive_server_moves`]).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn receive_messages(
+    time: &Time,
+    commands: &mut Commands,
+    player: &mut Player,
+    cam: &mut FlyCam,
+    (teleports, speed_msgs, mode_msgs, knock_msgs): (
+        &mut MessageReader<TeleportMessage>,
+        &mut MessageReader<SpeedChangeMessage>,
+        &mut MessageReader<MoveModeMessage>,
+        &mut MessageReader<KnockBackMessage>,
+    ),
+    transports: &super::TransportQuery,
+    self_guid: Option<u64>,
+    driven: Option<u64>,
+    own_body: bool,
+) {
+    let now_ms = time.elapsed().as_millis() as u32;
+    let p = player;
+    for t in teleports.read() {
+        p.received_at.push((t.arrival, now_ms));
+        apply_teleport(p, cam, t, transports, time.elapsed_secs());
+        p.held_teleports.push(*t);
+    }
+    for m in mode_msgs.read() {
+        p.received_at.push((m.arrival, now_ms));
+        p.held_modes.push(*m);
+    }
+    for s in speed_msgs.read() {
+        p.received_at.push((s.arrival, now_ms));
+        p.held_speeds.push(*s);
+    }
+    for k in knock_msgs.read() {
+        p.received_at.push((k.arrival, now_ms));
+        p.knockback.push(super::state::PendingKnockback {
+            guid: k.guid,
+            counter: k.counter,
+            launch: k.launch,
+            arrival: k.arrival,
+        });
+    }
+    let owed = release_held(p, commands, self_guid, driven, own_body);
+    for ack in owed {
+        let at = p.take_received_at(ack.arrival()).unwrap_or(now_ms);
+        p.driven.queue.enqueue(super::move_queue::Queued {
+            time: at,
+            event: super::move_queue::MoveEvent::Server(ack),
+        });
+    }
+}
+
+/// Same-map teleport at its handler's step: the snap, aboard a deck its tail names or onto the
+/// one it boards; the echo, without which the server freezes our movement, goes out as the
+/// executor runs its event, in wire order with the others.
+fn apply_teleport(
+    player: &mut Player,
+    cam: &mut FlyCam,
+    t: &TeleportMessage,
+    transports: &super::TransportQuery,
+    now: f32,
+) {
+    player.teleported = true;
+    // A transport's own same-map jump keeps its passengers aboard: the packet's tail names the
+    // deck we ride, and the apply re-parents to it rather than dropping us mid-air.
+    let deck = t
+        .transport
+        .filter(|&(guid, ..)| player.ride.as_ref().is_some_and(|r| r.guid == guid));
+    let boat = player
+        .ride
+        .as_ref()
+        .and_then(|r| transports.get(r.entity).ok())
+        .map(|(boat, ..)| *boat);
+    // A tail naming a transport we are not on boards it (`0x6ecfba` in `0x6ecf80`).
+    let board = t
+        .transport
+        .filter(|_| deck.is_none())
+        .and_then(|(guid, local, yaw)| {
+            transports
+                .iter()
+                .find(|(_, g, ..)| g.0 == guid)
+                .map(|(boat, _, _, _, entity)| (*boat, entity, guid, local, yaw))
+        });
+    match (deck, boat, board) {
+        (Some((_, local, local_yaw)), Some(boat), _) => {
+            reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
+            info!("teleport: kept aboard at deck-local {local:?}");
+        }
+        (_, _, Some((boat, entity, guid, local, local_yaw))) => {
+            player.ride = Some(super::state::PlayerRide {
+                entity,
+                guid,
+                local_pos: Vec3::ZERO,
+                boat_yaw: 0.0,
+            });
+            reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
+            info!("teleport: boarded {guid:#x} at deck-local {local:?}");
+        }
+        _ => snap_near_teleport(player, &mut cam.yaw, t, now),
+    }
+    info!("teleport: snapped to {:?}, ack owed", t.position);
 }
 
 /// A unit's collision height becomes the granted one (`0x6e9600` writes the block's `+0xcc`).
@@ -1650,17 +1796,30 @@ mod handover_tests {
     ) {
         let cam = &mut cam.0;
         let driven = body.single().ok();
-        let acks = apply_server_moves(
+        let own_body = own.iter().find(|(_, g)| g.0 == ME).map(|(t, _)| OwnBody {
+            pos: t.translation,
+            yaw: t.rotation.to_euler(EulerRot::YXZ).0,
+            tail: None,
+        });
+        // The frame's packets in their handlers' step, then the movement idle's take-over.
+        receive_messages(
+            &time,
+            &mut commands,
+            &mut player,
+            cam,
+            (&mut r.0, &mut r.2, &mut r.3, &mut r.4),
+            &transports,
+            Some(ME),
+            driven.map(|(_, g, ..)| g.0),
+            own_body.is_some(),
+        );
+        let mut acks = apply_server_moves(
             &time,
             &mut commands,
             &mut player,
             cam,
             &net,
-            &mut r.0,
             &mut r.1,
-            &mut r.2,
-            &mut r.3,
-            &mut r.4,
             &mut r.5,
             &mut r.6,
             Some(ME),
@@ -1673,12 +1832,11 @@ mod handover_tests {
                     m2.map_or(0, |m| m.0),
                 )
             }),
-            own.iter().find(|(_, g)| g.0 == ME).map(|(t, _)| OwnBody {
-                pos: t.translation,
-                yaw: t.rotation.to_euler(EulerRot::YXZ).0,
-                tail: None,
-            }),
+            own_body,
         );
+        // What the driven mover's queue holds of the server's, with what the take-over released.
+        acks.extend(player.driven.queue.take_server(|_| true));
+        acks.sort_by_key(movement_net::OwedAck::arrival);
         // The mode acks as the stream sends them, from this frame's status: here the parked one.
         let modes: Vec<_> = acks
             .iter()

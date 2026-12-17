@@ -216,6 +216,19 @@ impl PlayerUnit<'_> {
                 if matches!(ack, super::movement_net::OwedAck::Knock(_)) && held {
                     continue;
                 }
+                // A time sync under the hold first lets it go: the bit cleared, a fall tried, the
+                // unroot's unsent ack whose mover sync runs (`0x6f05d2`-`0x6f061c`, `0x74167a`), the
+                // heartbeat re-armed (`0x6f0629`); the answer goes once the sync has run.
+                if matches!(ack, super::movement_net::OwedAck::TimeSync { .. }) && held {
+                    b.flags &= !0x200;
+                    b.start_falling_unless_free();
+                    *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+                    if let Some(q) = self.events.as_deref_mut() {
+                        q.push_front(e);
+                    }
+                    self.asked.sync_at = Some(time);
+                    return;
+                }
                 if self.run_server(b, ack, time) {
                     return;
                 }
@@ -315,6 +328,18 @@ impl PlayerUnit<'_> {
     ) -> bool {
         use super::movement_net::OwedAck as A;
         use benilla_protocol::{MoveMode as M, SpeedKind as K};
+        // The answer goes straight out, not through the move sender (`0x6e9bb0` at `0x6f0638`,
+        // and in the flush, the hold bit dropped first, `0x6ed60f`-`0x6ed62b`).
+        if let A::TimeSync { .. } = ack {
+            b.flags &= !0x200;
+            let st = self.status(b, time);
+            self.asked.ran.push(super::movement_net::Outgoing {
+                kind: super::movement_net::Sent::Ack(ack),
+                status: st,
+                flags2: self.flags2,
+            });
+            return false;
+        }
         match ack {
             A::Speed(s) => {
                 let which = match s.kind {
@@ -386,6 +411,7 @@ impl PlayerUnit<'_> {
             }
             // A teleport is applied at its receipt; the executor sends its echo.
             A::Teleport(_) => {}
+            A::TimeSync { .. } => {}
         }
         let st = self.status(b, time);
         self.send
@@ -869,7 +895,7 @@ impl Pending {
                 A::Mode { msg, .. } => p.modes.push(msg.mode),
                 A::Speed(s) => p.speeds.push(s.kind),
                 A::Height(_) => p.height = true,
-                A::Knock(_) | A::Teleport(_) => {}
+                A::Knock(_) | A::Teleport(_) | A::TimeSync { .. } => {}
             }
         }
         p

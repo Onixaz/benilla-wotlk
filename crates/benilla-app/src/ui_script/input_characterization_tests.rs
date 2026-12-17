@@ -1633,6 +1633,47 @@ fn a_path_in_the_setters_poll_skips_the_hand_over() {
     }
 }
 
+/// A forced speed is queued on our mover in its handler's step (`0x86ae20` at `0x7307ab`,
+/// `0x6edb30`), so a control update later in the same poll that takes the mover away flushes it at
+/// the setter (`0x6ee920` at `0x7290dc`): the speed applied and acked (`0x6ed0f0` -> `0x6ed70a`)
+/// ahead of `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x7290fd`), and a time sync queued in its own handler
+/// (`0x6ef370` at `0x6dc059`) answered in the flush in wire order (`0x6ed62b`).
+#[test]
+fn a_speed_in_the_setters_poll_is_acked_ahead_of_the_hand_over() {
+    use benilla_protocol::messages::SpeedKind;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rx.try_iter().count();
+    rig.packets(
+        vec![
+            SessionEvent::ForceSpeedChange {
+                guid: ME,
+                kind: SpeedKind::Run,
+                counter: 3,
+                speed: 9.0,
+            },
+            SessionEvent::TimeSyncReq { counter: 4 },
+            SessionEvent::ClientControl {
+                mover: ME,
+                allow_move: false,
+            },
+        ],
+        1,
+    );
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::ForceSpeedAck { counter, .. } => Some(format!("speed ack {counter}")),
+            ClientCommand::TimeSyncResp { counter, .. } => Some(format!("time sync {counter}")),
+            ClientCommand::NotActiveMover { .. } => Some("not".into()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["speed ack 3", "time sync 4", "not"]);
+}
+
 /// The mover setter syncs the new mover ahead of its tail (`0x729010`, the sync at `0x729205`, the
 /// tail `0x747f40`): a held key's stopped move starts there, its loot close ahead of the tail's
 /// `VEHICLE_UPDATE`.

@@ -198,7 +198,7 @@ impl SendMemory<'_> {
         ack: OwedAck,
         st: WireStatus,
     ) {
-        if !matches!(ack, OwedAck::Teleport(_)) {
+        if ack.carries_status() {
             self.record(&st, flags2);
         }
         out.push(Outgoing {
@@ -501,7 +501,7 @@ fn transmit(sender: &Sender<ClientCommand>, flags2: u16, kind: MoveKind, st: Wir
             st.facing
         );
     }
-    super::move_trace::sent(kind, st.flags, flags2, st.pitch, st.facing, st.pos);
+    super::move_trace::sent(kind, st.flags, flags2, st.pitch, st.facing, st.pos, st.time);
     let _ = sender.send(ClientCommand::Move {
         kind,
         flags: st.flags,
@@ -660,7 +660,7 @@ pub(super) fn send_ran(
                     (o.status.flags, o.flags2),
                     &AckPose::of_status(&o.status),
                 );
-                if !matches!(ack, OwedAck::Teleport(_)) {
+                if ack.carries_status() {
                     player.last_pos = o.status.pos;
                 }
             }
@@ -718,6 +718,7 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
         pitch,
         facing,
         pos,
+        None,
     );
     let _ = sender.send(ClientCommand::Move {
         kind: MoveKind::Heartbeat,
@@ -794,6 +795,7 @@ pub(super) fn park_mover(sender: &Sender<ClientCommand>, player: &mut Player) {
         pitch,
         facing,
         pos,
+        None,
     );
     let _ = sender.send(ClientCommand::Move {
         kind: MoveKind::Stop,
@@ -854,6 +856,13 @@ pub(crate) enum OwedAck {
     Knock(super::state::PendingKnockback),
     /// A teleport, applied at its receipt and echoed as the executor runs its event.
     Teleport(crate::net::TeleportMessage),
+    /// A time sync request on our player's movement, answered with its counter and its handler's
+    /// time on the packet clock (`0x6ef370`; `0x6e9bb0` at `0x6f0638`, `0x6ed62b`).
+    TimeSync {
+        counter: u32,
+        client_ms: u32,
+        arrival: u64,
+    },
 }
 
 impl OwedAck {
@@ -872,7 +881,14 @@ impl OwedAck {
             Self::Mode { msg, .. } => msg.arrival,
             Self::Knock(k) => k.arrival,
             Self::Teleport(t) => t.arrival,
+            Self::TimeSync { arrival, .. } => *arrival,
         }
+    }
+
+    /// Whether its message carries the mover's status: a teleport's echo and a time sync's answer
+    /// carry none.
+    pub(super) fn carries_status(&self) -> bool {
+        !matches!(self, Self::Teleport(_) | Self::TimeSync { .. })
     }
 }
 
@@ -1025,6 +1041,12 @@ fn send_ack(
             guid: t.guid,
             counter: t.counter,
         },
+        OwedAck::TimeSync {
+            counter, client_ms, ..
+        } => {
+            super::move_trace::time_sync(counter, client_ms);
+            ClientCommand::TimeSyncResp { counter, client_ms }
+        }
         OwedAck::Knock(k) => ClientCommand::KnockBackAck {
             guid: k.guid,
             counter: k.counter,
@@ -1110,7 +1132,7 @@ pub(super) fn ack_undriven(
         .collect();
     for (ack, words) in owed.iter().zip(words) {
         send_ack(sender, ack, words, &pose);
-        if !matches!(ack, OwedAck::Teleport(_)) {
+        if ack.carries_status() {
             host.player().reported_angles.stamp(
                 pose.orientation,
                 pose.pitch,

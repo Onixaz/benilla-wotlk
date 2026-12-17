@@ -310,6 +310,17 @@ pub(crate) struct Player {
     /// Collision-height grants (`SMSG_MOVE_SET_COLLISION_HGT`), held with the rest: each is set
     /// and acked as its event runs (`0x6f075f`, `0x6ed6e0`).
     pub(super) held_heights: Vec<super::movement_net::HeightGrant>,
+    /// Same-map teleports their handler applied, each queued with the rest in wire order.
+    pub(super) held_teleports: Vec<crate::net::TeleportMessage>,
+    /// Each server event's time on the movement clock at its handler's step, by its place in the
+    /// wire order (`0x86ae20` at `0x7307ab`), which its queued event carries (`0x6ec090`).
+    pub(super) received_at: Vec<(u64, u32)>,
+    /// Our own body's events while another unit is the mover, acked from its own status at the
+    /// movement idle as its own block runs its queue (`0x6ed5bd`, `0x6ed605`).
+    pub(super) body_owed: Vec<super::movement_net::OwedAck>,
+    /// Events with no mover driven to run them (before control is taken, or detached), acked from
+    /// the parked status at the movement idle.
+    pub(super) undriven_owed: Vec<super::movement_net::OwedAck>,
     /// Feet position in Bevy coords, converted to WoW coords only for the wire.
     pub(crate) pos: Vec3,
     /// Vertical velocity (yd/s, Bevy +Y up), zeroed while grounded.
@@ -512,6 +523,12 @@ impl Player {
             move_flags: flags,
             ..Self::default()
         }
+    }
+
+    /// The handler's time of the server event at `arrival` in the wire order, taken.
+    pub(super) fn take_received_at(&mut self, arrival: u64) -> Option<u32> {
+        let i = self.received_at.iter().position(|e| e.0 == arrival)?;
+        Some(self.received_at.swap_remove(i).1)
     }
 
     /// Take the queued knockbacks, oldest first, each launched and acked by the executor

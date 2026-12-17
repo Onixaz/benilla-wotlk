@@ -1537,6 +1537,7 @@ fn on_speed(
             &sc.self_guid,
             &mut sc.speed_changes,
             arrivals.next(),
+            &mut sc.commands,
         ),
         SessionEvent::SpeedChanged { guid, kind, speed } => {
             speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds)
@@ -4456,6 +4457,7 @@ fn force_speed_change(
     self_guid: &SelfGuid,
     speed_changes: &mut MessageWriter<SpeedChangeMessage>,
     arrival: u64,
+    commands: &mut Commands,
 ) {
     let applied = set_speed(guid, kind, speed, index, speeds);
     if self_guid.0 == Some(guid) {
@@ -4477,6 +4479,8 @@ fn force_speed_change(
         speed,
         arrival,
     });
+    // Queued on its unit in this step (`0x6edb30`).
+    commands.queue(crate::player::receive_server_moves);
 }
 
 /// The SPLINE_SET and MOVE_SET families: an observed unit's speed, no ack. MOVE_SET's pose

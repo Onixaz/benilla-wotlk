@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::creature_anim::{move_flags, wrap_pi, BodyTwist, MovementState};
-use crate::net::{ClientCommand, Embodied, NetCommands, TeleportMessage, WorldportMessage};
+use crate::net::{ClientCommand, Embodied, NetCommands, WorldportMessage};
 use crate::ui_script::InspectMode;
 use benilla_assets::AssetSet;
 use benilla_world::schedule::WorldStage;
@@ -92,6 +92,7 @@ pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
 pub(crate) use posture::{change_stand_state, sit_or_stand, toggle_sheath};
 pub(crate) use server_ride::{build_ride_at_receipt, seat_ride_at_receipt};
+pub(crate) use wire_in::receive_server_moves;
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
     mover_outgoing, mover_stored, replay_deferred_control,

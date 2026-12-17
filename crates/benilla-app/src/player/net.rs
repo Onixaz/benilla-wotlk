@@ -1,7 +1,7 @@
 //! The player's packet handlers: `SMSG_STANDSTATE_UPDATE` commits its state here and hands its
 //! weapon stow to [`super::posture`] as a [`ServerStandState`], run in `control`, which holds the
 //! body query and sheath queue;
-//! `SMSG_TIME_SYNC_REQ` is answered here.
+//! `SMSG_TIME_SYNC_REQ` is queued on our player's movement here.
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
@@ -24,30 +24,52 @@ pub(super) fn register(app: &mut App) {
         );
 }
 
-/// `SMSG_TIME_SYNC_REQ` (`0x6dc010`): with our player held, the counter and the movement clock
-/// at handling (`0x6ef370`) go back as `CMSG_TIME_SYNC_RESP` (`0x6e9bb0`). The reference queues
-/// the two as a move event its next movement update sends; benilla has no move queue, and a
-/// request's event is due on arrival, so the answer goes at once with the same stamp. Not applied:
-/// the queue's arm (`0x6ef860`) first drops move flag `0x200` when set, which no live run has
-/// tied to a state benilla's mover holds.
+/// `SMSG_TIME_SYNC_REQ` (`0x6dc010`): with our player held (`0x6dc028`, `0x6dc03b`; none answers
+/// nothing, `0x6dc047`), the counter and the clock at handling are queued on our player's movement
+/// (`0x86ae20` at `0x6dc04d`, `0x6ef370` at `0x6dc059`), whose executor answers in queue order
+/// (`0x6e9bb0` at `0x6f0638`), as does the flush of a hand-over (`0x6ed62b`). Our player's own
+/// queue runs while it is the mover; while another unit is, its answer goes with our body's acks
+/// at the movement idle; before control is taken, or detached, it goes at once.
 fn on_time_sync_req(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
     index: Res<GuidIndex>,
     commands: Res<NetCommands>,
+    time: Res<Time>,
+    player: Option<ResMut<Player>>,
+    mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
 ) {
     let SessionEvent::TimeSyncReq { counter } = ev else {
         return;
     };
-    // The active player's object in the index (`0x6dc028`, `0x6dc03b`), held from its create's step, not a later frame's tag; none answers nothing (`0x6dc047`).
     if !self_guid.0.is_some_and(|g| index.0.contains_key(&g)) {
         return;
     }
     let client_ms = benilla_protocol::client_uptime_ms();
-    super::move_trace::time_sync(counter, client_ms);
-    let _ = commands
-        .0
-        .send(ClientCommand::TimeSyncResp { counter, client_ms });
+    let sync = super::movement_net::OwedAck::TimeSync {
+        counter,
+        client_ms,
+        arrival: arrivals.next(),
+    };
+    match player {
+        Some(mut p) if p.active && !p.detached => {
+            if p.foreign_mover.is_some() {
+                p.body_owed.push(sync);
+            } else {
+                let at = time.elapsed().as_millis() as u32;
+                p.driven.queue.enqueue(super::move_queue::Queued {
+                    time: at,
+                    event: super::move_queue::MoveEvent::Server(sync),
+                });
+            }
+        }
+        _ => {
+            super::move_trace::time_sync(counter, client_ms);
+            let _ = commands
+                .0
+                .send(ClientCommand::TimeSyncResp { counter, client_ms });
+        }
+    }
 }
 
 /// `SMSG_MOVE_SET_COLLISION_HGT` (`0x730be9`): queued on its unit as a move event (`0x6ee760`), which
@@ -58,6 +80,8 @@ fn on_set_collision_height(
     In(ev): In<SessionEvent>,
     player: Option<ResMut<Player>>,
     mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
+    time: Res<Time>,
+    mut commands: Commands,
 ) {
     let SessionEvent::MoveSetCollisionHeight {
         guid,
@@ -71,12 +95,17 @@ fn on_set_collision_height(
     let Some(mut player) = player else {
         return;
     };
+    let arrival = arrivals.next();
+    player
+        .received_at
+        .push((arrival, time.elapsed().as_millis() as u32));
     player.held_heights.push(super::movement_net::HeightGrant {
         guid,
         counter,
         height,
-        arrival: arrivals.next(),
+        arrival,
     });
+    commands.queue(super::wire_in::receive_server_moves);
 }
 
 /// `MSG_MOVE_SET_COLLISION_HGT`, no ack: any unit's collision height becomes the server's until its
@@ -142,7 +171,9 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(NetCommands(tx))
             .insert_resource(SelfGuid(Some(ME)))
-            .init_resource::<GuidIndex>();
+            .init_resource::<GuidIndex>()
+            .init_resource::<Time>()
+            .init_resource::<crate::net::ForcedMoveArrivals>();
         register(&mut app);
         if index_me {
             // What our create's step writes; no tag yet, since that runs a frame later.
@@ -162,7 +193,8 @@ mod tests {
     }
 
     /// `0x6dc047` tests the active player's object, held from its create's step: a request in the
-    /// same drain as our create is answered, one with no object is not.
+    /// same drain as our create is answered, here at once with no mover driven yet, one with no
+    /// object is not.
     #[test]
     fn a_time_sync_behind_our_create_is_answered_before_the_tag() {
         assert_eq!(answers(true), vec![7]);
