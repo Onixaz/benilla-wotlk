@@ -2215,6 +2215,31 @@ mod tests {
         );
     }
 
+    /// The areas' distance order measures from the area of interest (`0x780860`), the position
+    /// of the unit the camera follows (`0x74b620` -> `0x7815c0`), not the camera: with the camera
+    /// nearer tile (31, 31) and the followed body nearer tile (32, 31), tile (32, 31)'s chunk is
+    /// set first, so tile (31, 31)'s doodad fires first.
+    #[test]
+    fn the_area_order_measures_from_the_followed_body_not_the_camera() {
+        let mut app = key_app();
+        place_camera(&mut app, [300.0, 50.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(benilla_world::terrain_stream::ViewFocus::body(
+            [300.0, -50.0, 1.0],
+            true,
+        ));
+        app.insert_resource(map_facet_tiles(
+            &[(31, 31, &[(15, 2, &[1])]), (32, 31, &[(0, 2, &[2])])],
+            &[1, 2],
+        ));
+        let one = spawn_map_doodad(&mut app, 1, [450.0, 10.0, 0.5]);
+        let two = spawn_map_doodad(&mut app, 2, [450.0, -10.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [one, two],
+            "the body's nearer area (32, 31) is walked first, whatever the camera's"
+        );
+    }
+
     /// A map doodad listed by chunks in two tiles in one bucket takes the nearer area's chunk
     /// (`0x7b5950` orders the areas, `0x7b4df0` walks each area's chunks): chunks of tile (32, 31)
     /// list doodad 1 at quadtree rank 9 and doodad 2 at rank 8 while tile (31, 31) also lists

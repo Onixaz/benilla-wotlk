@@ -75,7 +75,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::WmoModel;
 
 use crate::doodad_anim::DoodadAnimHost;
-use crate::terrain_stream::{AreaOrder, FacetMap};
+use crate::terrain_stream::{AreaOrder, FacetMap, ViewFocus};
 use crate::wmo_portal::{
     CameraInteriorClaim, UnitWmoRoom, WmoPlacementId, WmoPlacementOrder, WmoPortalInstance,
 };
@@ -528,6 +528,7 @@ pub struct SceneRooms<'w, 's> {
     wmos: Res<'w, Assets<WmoModel>>,
     viewer: Option<Res<'w, CameraInteriorClaim>>,
     facets: Option<Res<'w, FacetMap>>,
+    focus: Option<Res<'w, ViewFocus>>,
 }
 
 impl SceneRooms<'_, '_> {
@@ -642,13 +643,19 @@ impl SceneRooms<'_, '_> {
         self.facets.is_some()
     }
 
-    /// The resident areas ranked nearest first from the camera eye (`0x7b5950`: bounds `[area+0x24]`
-    /// to the point at `0xcd7778`/`0xcd777c` at `0x7b5ae3`, ordered at `0x7b5b4c` by `0x7b47f0`);
-    /// empty without a facet map.
+    /// The resident areas ranked nearest first (`0x7b5950`: bounds `[area+0x24]` to the point at
+    /// `0xcd7778`/`0xcd777c` at `0x7b5ae3`, ordered at `0x7b5b4c` by `0x7b47f0`); that point is the
+    /// area of interest (`0x780860`), the camera's followed unit (`0x74b620`), so the stream focus,
+    /// else the camera; empty without a facet map.
     pub fn area_order(&self, view: &SortView) -> AreaOrder {
-        self.facets.as_deref().map_or_else(AreaOrder::empty, |map| {
-            AreaOrder::new(map, view.eye.x, view.eye.y)
-        })
+        let eye = wow_to_bevy(view.eye.into());
+        let [x, y, _] = self
+            .focus
+            .as_deref()
+            .map_or(view.eye.into(), |f| f.resolve(Some(eye)));
+        self.facets
+            .as_deref()
+            .map_or_else(AreaOrder::empty, |map| AreaOrder::new(map, x, y))
     }
 
     /// Whether the room walk reaches a group: the portal walk's list holds it (`0x799310`, tail
