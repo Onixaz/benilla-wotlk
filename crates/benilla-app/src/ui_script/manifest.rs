@@ -331,12 +331,18 @@ pub(super) fn load_ingame_ui_with(
 /// this one has no row for. `version_check` is the persisted `checkAddonVersion`, since this VM
 /// has no CVar table yet at load.
 ///
-/// A machine that runs one file a [`UiLoad::step`], so a load can stop between any two files.
+/// A machine that runs one file a [`UiLoad::step`], so the world-entry load can spread it over
+/// frames and report its progress, as the reference's TOC loader reports each file to the loading
+/// screen (`0x814340` -> `0x40af90`).
 pub(crate) struct UiLoad {
     stage: LoadStage,
     failures: Vec<String>,
     layer: Option<Addon>,
     walk: Option<super::addons::AddonWalk>,
+    /// Core and layer files run so far.
+    files_run: usize,
+    /// The files the load expects to run, for [`UiLoad::progress`].
+    files_planned: usize,
 }
 
 /// Where a [`UiLoad`] has got to.
@@ -367,11 +373,16 @@ impl UiLoad {
         };
         let layer = layer.then(Addon::layer);
         let walk = super::addons::AddonWalk::plan(identity, roster, version_check);
+        let files_planned = core.as_ref().map_or(0, |c| c.core.toc.files.len())
+            + layer.as_ref().map_or(0, |l| l.toc.files.len())
+            + walk.planned_files();
         Self {
             stage: LoadStage::Core(core),
             failures,
             layer,
             walk: Some(walk),
+            files_run: 0,
+            files_planned,
         }
     }
 
@@ -379,7 +390,10 @@ impl UiLoad {
     pub(crate) fn step(&mut self, script: &mut UiScript) -> bool {
         match &mut self.stage {
             LoadStage::Core(Some(core)) => match core.step(script) {
-                Some(failures) => self.failures.extend(failures),
+                Some(failures) => {
+                    self.failures.extend(failures);
+                    self.files_run += 1;
+                }
                 None => {
                     if let LoadStage::Core(Some(core)) =
                         std::mem::replace(&mut self.stage, LoadStage::Layer(0))
@@ -394,6 +408,7 @@ impl UiLoad {
                     let file = &layer.toc.files[*i..=*i];
                     *i += 1;
                     self.failures.extend(layer.load_files(script, file));
+                    self.files_run += 1;
                 }
                 _ => self.stage = LoadStage::Positions,
             },
@@ -413,6 +428,18 @@ impl UiLoad {
             LoadStage::Done => return false,
         }
         true
+    }
+
+    /// The share of the load's files run, 0 to 1; 1 once it is done.
+    pub(crate) fn progress(&self) -> f32 {
+        if matches!(self.stage, LoadStage::Done) {
+            return 1.0;
+        }
+        let run = self.files_run + self.walk.as_ref().map_or(0, |w| w.files_run());
+        if self.files_planned == 0 {
+            return 0.0;
+        }
+        (run as f32 / self.files_planned as f32).min(1.0)
     }
 
     /// Every load error, tagged by file or addon, in load order.

@@ -3411,3 +3411,40 @@ fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
         );
     }
 }
+
+/// A UI init in flight holds the timers and the poll as the reference's blocking one does
+/// (`0x52a980`), while the glue idle carries a world entry's load on; with none in flight
+/// everything runs.
+#[test]
+fn a_ui_init_in_flight_holds_the_timers_and_the_poll() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Ran>();
+        app.add_systems(
+            Update,
+            (
+                (|mut r: ResMut<Ran>| r.0.push("timers")).in_set(GameLoop::Timers),
+                (|mut r: ResMut<Ran>| r.0.push("net")).in_set(GameLoop::Net),
+            ),
+        );
+        app.add_systems(IdleWork(IdleHandler::Glue), |mut r: ResMut<Ran>| {
+            r.0.push("glue");
+        });
+    });
+    let mut frame = |held: bool| {
+        if held {
+            app.world_mut().insert_resource(UiInitInFlight);
+        } else {
+            app.world_mut().remove_resource::<UiInitInFlight>();
+        }
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Ran>().0)
+    };
+    assert_eq!(frame(false), ["timers", "net", "glue"]);
+    assert_eq!(
+        frame(true),
+        ["glue"],
+        "a world entry's load: the glue idle carries it on"
+    );
+}

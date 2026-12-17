@@ -354,6 +354,20 @@ pub(crate) enum UiIdleStep {
 #[derive(Resource, Default, Debug)]
 pub(crate) struct UiIdleReloaded(pub(crate) bool);
 
+/// A UI init in flight across frames. The reference's UI init (`0x52a980`) blocks its main loop
+/// until it returns, repainting only the loading screen from inside it (`0x40a920`): no timer or
+/// packet handler runs meanwhile, so whatever arrives is handled after it, in wire order, by the
+/// UI it built. Ours runs a slice a frame so the screen can repaint, and between slices the event
+/// timers and the network poll stand ([`GameLoop::Timers`], [`GameLoop::Net`]). The input is the
+/// loading screen's to cut ([`crate::loading_screen::CoverInput`]).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UiInitInFlight;
+
+/// Run condition: no UI init holds the loop ([`UiInitInFlight`]).
+pub(crate) fn loop_not_held(held: Option<Res<UiInitInFlight>>) -> bool {
+    held.is_none()
+}
+
 impl IdleHandler {
     /// Every handler benilla has a schedule for.
     pub(crate) const ALL: [IdleHandler; 9] = [
@@ -628,6 +642,14 @@ impl Plugin for GameLoopPlugin {
                 GameLoop::Paint,
             )
                 .chain(),
+        );
+        // A UI init in flight holds the timers and the poll.
+        app.configure_sets(
+            Update,
+            (
+                GameLoop::Timers.run_if(loop_not_held),
+                GameLoop::Net.run_if(loop_not_held),
+            ),
         );
         app.configure_sets(
             Update,

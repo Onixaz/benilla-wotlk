@@ -784,9 +784,10 @@ pub(super) fn load_third_party(
     walk.into_failures()
 }
 
-/// The addon load as a resumable walk, a file a [`AddonWalk::step`], so a load can stop between
-/// any two files. The order is [`AddonWalk::begin`]'s: dependencies depth first, as a recursion
-/// would take them.
+/// The addon load as a resumable walk, a file a [`AddonWalk::step`], so the in-game UI load can
+/// spread it over frames: the reference's TOC loader reports each file to the loading screen,
+/// which repaints from inside the load (`0x814340` -> `0x40af90` -> `0x40a920`). The order is
+/// [`AddonWalk::begin`]'s: dependencies depth first, as a recursion would take them.
 pub(super) struct AddonWalk {
     addons: Vec<Addon>,
     /// The registry rows, handed to the VM by [`AddonWalk::register`].
@@ -799,6 +800,8 @@ pub(super) struct AddonWalk {
     next: usize,
     /// The addons being loaded, the outermost first: what a recursion's call stack would hold.
     stack: Vec<Frame>,
+    /// Files run so far.
+    files_run: usize,
     /// How the last top-level addon's load ended.
     #[cfg(test)]
     last: Option<Result<(), ()>>,
@@ -869,9 +872,33 @@ impl AddonWalk {
             },
             next: 0,
             stack: Vec::new(),
+            files_run: 0,
             #[cfg(test)]
             last: None,
         }
+    }
+
+    /// The files the walk is expected to run: every enabled, current, non-LoadOnDemand addon's.
+    /// An estimate for the loading bar: a failed dependency runs fewer.
+    pub(super) fn planned_files(&self) -> usize {
+        self.addons
+            .iter()
+            .filter(|a| {
+                !a.toc.load_on_demand()
+                    && !self.state.disabled.contains(&a.name.to_ascii_lowercase())
+                    && benilla_ui::script::addon_gate::version_reason(
+                        a.toc.interface_version(),
+                        self.state.version_check,
+                    )
+                    .is_none()
+            })
+            .map(|a| a.toc.files.len())
+            .sum()
+    }
+
+    /// Files run so far.
+    pub(super) fn files_run(&self) -> usize {
+        self.files_run
     }
 
     /// Hand the registry and the enable state to the VM, before any addon file runs.
@@ -961,6 +988,7 @@ impl AddonWalk {
                         let failures = addon.load_file(script, *i, toc, addon_table.as_ref());
                         *i += 1;
                         self.state.failures.extend(failures);
+                        self.files_run += 1;
                         return true;
                     }
                     let toc = std::mem::take(toc);
@@ -1106,6 +1134,7 @@ impl Walk {
             state: std::mem::take(self),
             next: all.len(),
             stack: Vec::new(),
+            files_run: 0,
             last: None,
         };
         let result = match walk.begin(script, name) {
