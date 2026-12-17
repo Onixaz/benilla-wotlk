@@ -1336,7 +1336,7 @@ pub(super) fn body_facing_from_camera(rig: &mut CameraControl, cam: &mut FlyCam)
 }
 
 /// One relative move's free-look sync (`0x6023d0`): the body's facing it hands over, the aim its
-/// pitch set takes (`[cam+0x104] + [cam+0xf4]`), the clock its handler read (`0x6025aa`) and the
+/// pitch set takes (`[cam+0x130] + [cam+0x120]` at `0x602469`), the clock its handler read (`0x6025aa`) and the
 /// places its handler took in the queue's call order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LookSync {

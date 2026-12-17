@@ -70,9 +70,9 @@ const VERDICTS: &[(&str, Verdict)] = &[
     (
         "WindowEvent",
         Open(
-            "read only for the arrival order of the keys and relative moves (`bindings.rs`), which \
-             come from their own channels the cover swallows: an order entry with no message left \
-             behind it takes nothing",
+            "read only for the arrival order of the keys, button edges, wheel messages and relative \
+             moves (`bindings.rs`), which come from their own channels the cover swallows: an \
+             order entry with no message left behind it takes nothing",
         ),
     ),
     (
