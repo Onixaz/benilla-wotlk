@@ -32,21 +32,32 @@ pub(crate) enum TakenEvent {
     Wheel,
 }
 
+/// One relative move of the free look (`0x86a627`-`0x86a661`, posted through `0x868d40`): its
+/// delta, the clock its handler read (`0x5fba60` at `0x512ce7` -> `0x6023d0` at `0x5fbbb4`,
+/// `0x86ae20` at `0x6025aa`), which its facing and pitch sets are queued at, and the two places in
+/// the mover queue's call order its handler took for them (`0x6ec090`), ahead of the events the
+/// pass's later events queue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LookMove {
+    pub(crate) delta: Vec2,
+    pub(crate) at: u32,
+    pub(crate) place: Option<u64>,
+}
+
 /// Each input event's time, read once as the pass first takes it and kept with the event (`0x868d77`,
 /// stored at `0x868da9`), so a later dispatch of the same event hands out that time (`0x868dfb`)
-/// rather than a read of its own; and the relative move's read for the free look's facing and
-/// pitch sets (`0x5fba60` at `0x512ce7` -> `0x6023d0` at `0x5fbbb4`, `0x86ae20` at `0x6025aa`).
+/// rather than a read of its own; and each relative move the pass handled, in message order.
 #[derive(Resource, Default, Debug)]
 pub(crate) struct InputStamps {
     taken: Vec<(TakenEvent, u32)>,
-    look: Option<u32>,
+    looks: Vec<LookMove>,
 }
 
 impl InputStamps {
     /// A new input pass: what the last one left is gone.
     pub(crate) fn clear(&mut self) {
         self.taken.clear();
-        self.look = None;
+        self.looks.clear();
     }
 
     /// `event`'s time: the one it was stamped with, else `read` stored as its stamp.
@@ -68,14 +79,29 @@ impl InputStamps {
         }
     }
 
-    /// The relative move's clock read, made as the pass handles it.
-    pub(crate) fn set_look(&mut self, at: u32) {
-        self.look = Some(at);
+    /// A relative move the pass handled at `at`, its sets' places taken at `place`.
+    pub(crate) fn push_look(&mut self, delta: Vec2, at: u32, place: Option<u64>) {
+        self.looks.push(LookMove { delta, at, place });
     }
 
-    /// The relative move's clock read this pass, for the look's sets; taken once.
-    pub(crate) fn take_look(&mut self) -> Option<u32> {
-        self.look.take()
+    /// The pass's relative moves so far, in message order.
+    #[cfg(test)]
+    pub(crate) fn looks(&self) -> &[LookMove] {
+        &self.looks
+    }
+
+    /// The pass's relative moves, in message order, for the look's sets; taken once.
+    pub(crate) fn take_looks(&mut self) -> Vec<LookMove> {
+        std::mem::take(&mut self.looks)
+    }
+}
+
+/// The later of two reads of the clock, which only runs forward (wrapping as 12340's does).
+pub(crate) fn later(a: u32, b: u32) -> u32 {
+    if b.wrapping_sub(a) < 1 << 31 {
+        b
+    } else {
+        a
     }
 }
 
@@ -185,10 +211,11 @@ mod tests {
         assert_eq!(stamps.take(key, || 99), 10);
         assert_eq!(stamps.take(key, || 30), 30);
         assert_eq!(stamps.take(TakenEvent::Wheel, || 31), 31);
-        stamps.set_look(12);
+        stamps.push_look(Vec2::X, 12, None);
         stamps.clear();
         assert_eq!(stamps.take(left, || 40), 40);
-        assert_eq!(stamps.take_look(), None);
+        assert_eq!(stamps.take_looks(), []);
+        assert_eq!((later(5, 9), later(9, 5), later(u32::MAX, 2)), (9, 9, 2));
     }
 
     /// Under the automatic strategy a read waits on the wall clock; a manual strategy reads the

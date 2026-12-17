@@ -280,12 +280,7 @@ pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     let Some(player) = world.get_resource::<Player>() else {
         return;
     };
-    // A seat's path still on the legacy walk keeps no flags to read and holds as one without
-    // `0x400` (#1904).
-    let path_holds = match player.driven.path.as_ref() {
-        Some(p) => p.flags & super::controller::SPLINE_TIME_SKIP == 0,
-        None => player.server_riding,
-    };
+    let path_holds = player.path_holds();
     if player.foreign_mover.or(self_guid) != Some(old) || path_holds {
         return;
     }

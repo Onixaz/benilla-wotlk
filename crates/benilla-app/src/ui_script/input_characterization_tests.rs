@@ -858,9 +858,10 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
 /// `0x868dfb`, written to `0xb499a4` at `0x4943e2` and read at `0x5fc216`; `0x6ec090`), so they go
 /// out in call order, against the axis order a key sample would send them in, each message at its
 /// key's time on the packet clock: the update runs the executor at each event's time (`0x6f0a5e`,
-/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). The first key's body holds the binding dispatch 20 ms
-/// on the wall clock, which moves no stamp: the second key's time is the one the UI pass took it
-/// at, and a dispatch that read the clock again would send it 20 ms late.
+/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). The pass takes the second key only once the first's
+/// dispatch, its binding body included (`0x563150` at `0x4f6b56`), has returned (`0x869f3f`-
+/// `0x869fb6`): the first body holds that dispatch 20 ms on the wall clock, so the second key's
+/// time is that much past the first's and past the frame's clock read.
 #[test]
 fn two_starts_in_one_pass_go_out_in_call_order_at_their_keys_stamps() {
     const HOLD_MS: u32 = 20;
@@ -921,13 +922,13 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_keys_stamps() {
     // Bounded on both sides: a time that ran back wraps far past the upper bound.
     let gap = times[1].wrapping_sub(times[0]);
     assert!(
-        gap < HOLD_MS / 2,
-        "each at its key's stamp, never running back, unmoved by the first body: {times:?}"
+        (HOLD_MS - 1..10_000).contains(&gap),
+        "the second key taken after the first's whole dispatch, never running back: {times:?}"
     );
     let past = stored.wrapping_sub(frame_ms);
     assert!(
-        past < HOLD_MS / 2,
-        "the store keeps the last key's stamp, taken ahead of the hold: {stored} vs {frame_ms}"
+        (HOLD_MS - 1..10_000).contains(&past),
+        "the store keeps the last key's time, past the frame's clock: {stored} vs {frame_ms}"
     );
 }
 
@@ -1970,7 +1971,8 @@ fn each_axis_keys_start_closes_the_loot_inside_its_call() {
 /// `0x4f875a`): its facing set, then its pitch set, queued on the mover's events at the clock the
 /// world frame read (`0x86ae20` at `0x4f8752`; `0x72ea50` at `0x6dec05`, `0x72ead0` at `0x6dec5e`,
 /// each onto `0x6ec090`), the pitch set closing the loot inside the step (`0x523640` at
-/// `0x72eb53`); the next movement idle runs both (`0x6ef860` at `0x6f0b58`).
+/// `0x72eb53`); the next movement idle runs both (`0x6ef860` at `0x6f0b58`), and the camera's
+/// facing-relative yaw turns with the facing the set applies.
 #[test]
 fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_read() {
     use benilla_protocol::field::FIELD_PLAYER_BYTES_3;
@@ -1988,16 +1990,28 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
             benilla_movement::flags::FORWARD | benilla_movement::flags::SWIMMING;
         assert!(p.driven.queue.is_empty());
     }
+    let cam_yaw = |world: &mut bevy::prelude::World| {
+        let mut q = world.query::<&crate::player::FlyCam>();
+        q.single(world).expect("the camera").yaw()
+    };
+    let (cam_before, facing_before) = (
+        cam_yaw(world),
+        world.resource::<crate::player::Player>().facing(),
+    );
     let now = crate::async_clock::now(world);
     crate::script_calls::in_call_step(world, crate::player::wobble_mover);
     let p = world.resource::<crate::player::Player>();
-    let (facing, pitch) = (p.facing(), p.mover_pitch());
+    let pitch = p.mover_pitch();
+    let [(t0, MoveEvent::Facing(facing)), (t1, MoveEvent::Pitch(set))] = p.driven.queue.timed()[..]
+    else {
+        panic!("a facing then a pitch: {:?}", p.driven.queue.timed());
+    };
+    assert_eq!((t0, t1, set), (now, now, pitch));
+    assert_ne!(facing, facing_before, "the wobble veers");
     assert_eq!(
-        p.driven.queue.timed(),
-        [
-            (now, MoveEvent::Facing(facing)),
-            (now, MoveEvent::Pitch(pitch))
-        ]
+        p.facing(),
+        facing_before,
+        "the facing takes the set as it runs"
     );
     let inside = lua(&mut rig, "");
     assert_eq!(
@@ -2006,11 +2020,20 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
         "the pitch set closed the loot inside the step"
     );
     rig.run(1);
+    let veer = crate::creature_anim::wrap_pi(
+        rig.app.world().resource::<crate::player::Player>().facing() - facing_before,
+    );
     let p = rig.app.world().resource::<crate::player::Player>();
     let left: Vec<_> = p.driven.queue.timed();
     assert!(
         left.iter().all(|(t, _)| *t != now),
         "the movement idle ran both: {left:?}"
+    );
+    assert!(veer.abs() > 1e-6, "the set turned the body");
+    let carried = crate::creature_anim::wrap_pi(cam_yaw(rig.app.world_mut()) - cam_before);
+    assert!(
+        (carried - veer).abs() < 1e-4,
+        "the camera turns with the veer {veer}: {carried}"
     );
 }
 
@@ -2079,6 +2102,204 @@ fn a_look_turn_is_queued_ahead_of_a_same_frame_speed_change() {
         "the ack carries the look's facing {after}, not {before}: {}",
         acked[0]
     );
+}
+
+/// Each relative move is its own input event in the window's order (`0x86a627`-`0x86a661`, posted
+/// through `0x868d40`), handled as the pass takes it (`0x512cd0` -> `0x5fba60` at `0x512ce7`) at its
+/// own clock read (`0x6025aa`), its facing set made there (`0x5fb260` at `0x6025c5`): a move, a key
+/// whose binding holds 20 ms, then a move, in one pass, give the second move a time past the key's
+/// whole dispatch, and each move's facing set goes out at its own time around the key's start.
+#[test]
+fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    use bevy::input::mouse::MouseMotion;
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    const HOLD_MS: u32 = 20;
+    #[derive(Resource, Default)]
+    struct Burst(bool);
+    #[derive(Resource, Default)]
+    struct Looks(Vec<crate::async_clock::LookMove>);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut plane: ResMut<ButtonInput<KeyCode>>,
+        mut keys: MessageWriter<KeyboardInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if !std::mem::take(&mut burst.0) {
+            return;
+        }
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        let key = KeyboardInput {
+            key_code: KeyCode::F7,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: bevy::input::ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        plane.press(KeyCode::F7);
+        keys.write(key.clone());
+        window.write(WindowEvent::KeyboardInput(key));
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+    }
+    fn snapshot(stamps: Res<crate::async_clock::InputStamps>, mut looks: ResMut<Looks>) {
+        let taken = stamps.looks().to_vec();
+        if !taken.is_empty() {
+            looks.0 = taken;
+        }
+    }
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::Automatic)
+        .init_resource::<Burst>()
+        .init_resource::<Looks>()
+        .add_systems(
+            PreUpdate,
+            deliver.after(crate::loading_screen::input::CoverInput),
+        )
+        .add_systems(
+            Update,
+            snapshot
+                .in_set(crate::game_loop::GameLoop::Input)
+                .after(crate::bindings::BindingSet),
+        );
+    lua(
+        &mut rig,
+        &format!(
+            r#"SetBinding("F7", "MOVEFORWARD")
+            hooksecurefunc("MoveForwardStart", function()
+                local t = debugprofilestop()
+                while debugprofilestop() - t < {HOLD_MS} do end
+            end)"#
+        ),
+    );
+    rig.run(2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    lua(&mut rig, "MouselookStart()");
+    rig.run(1);
+    rx.try_iter().count();
+    rig.app.world_mut().resource_mut::<Burst>().0 = true;
+    rig.run(1);
+    let looks = rig.app.world().resource::<Looks>().0.clone();
+    let sent: Vec<_> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Move { kind, time, .. } => Some((kind, time.unwrap_or_default())),
+            _ => None,
+        })
+        .collect();
+    let [first, second] = looks[..] else {
+        panic!("two relative moves: {looks:?}");
+    };
+    assert!(
+        (HOLD_MS - 1..10_000).contains(&second.at.wrapping_sub(first.at)),
+        "the second move taken after the key's whole dispatch: {looks:?}"
+    );
+    use crate::net::MoveKind::{SetFacing, StartForward};
+    assert_eq!(
+        sent.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [SetFacing, StartForward, SetFacing],
+        "each move's facing set around the key's start: {sent:?}"
+    );
+    let (face1, start, face2) = (sent[0].1, sent[1].1, sent[2].1);
+    assert!(
+        start.wrapping_sub(face1) < HOLD_MS / 2,
+        "the first move's set at its read, ahead of the key: {sent:?}"
+    );
+    assert!(
+        (HOLD_MS - 1..10_000).contains(&face2.wrapping_sub(start)),
+        "the second move's set at its own read, past the key's dispatch: {sent:?}"
+    );
+}
+
+/// A server path without `0x400` on our mover refuses the camera's body turn (`0x5fb260` checks
+/// `0x5fa6b0` at `0x5fb266`, whose `0x5fa70a`-`0x5fa721` return false): a look turn under the path
+/// leaves the facing the path's, queues no set and never writes the block from outside.
+#[test]
+fn a_look_turn_under_a_server_path_leaves_the_body_alone() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    lua(&mut rig, "MouselookStart()");
+    rig.run(1);
+    let start = benilla_assets::coords::bevy_to_wow(pos(&rig));
+    let end = [start[0] + 30.0, start[1] + 30.0, start[2]];
+    rig.packets(
+        vec![SessionEvent::MonsterMove {
+            guid: ME,
+            transport: None,
+            seat: -1,
+            start,
+            spline_id: 7,
+            path: vec![start, end],
+            facing: benilla_protocol::MonsterMoveFacing::Angle(1.0),
+            stop: false,
+            duration_ms: 60_000,
+            flying: false,
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            animation: None,
+            cycle: None,
+            spline_flags: 0,
+            waypoints: vec![end],
+        }],
+        1,
+    );
+    let facing = |rig: &Rig| {
+        let p = rig.app.world().resource::<crate::player::Player>();
+        (p.facing(), p.driven.block.facing)
+    };
+    let before = facing(&rig);
+    assert!(rig
+        .app
+        .world()
+        .resource::<crate::player::Player>()
+        .server_riding());
+    for _ in 0..3 {
+        rig.app
+            .world_mut()
+            .write_message(bevy::input::mouse::MouseMotion {
+                delta: bevy::prelude::Vec2::new(-300.0, 0.0),
+            });
+        rig.run(1);
+        assert_eq!(facing(&rig), before, "the path keeps the facing");
+        assert!(
+            !queued(&rig)
+                .iter()
+                .any(|e| matches!(e, MoveEvent::Facing(_))),
+            "no facing set: {:?}",
+            queued(&rig)
+        );
+    }
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,

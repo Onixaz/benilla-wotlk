@@ -374,8 +374,86 @@ pub(crate) struct DispatchInputs<'w, 's> {
     event_time: ResMut<'w, crate::async_clock::InputEventTime>,
     // The UI pass's stamp of each event it took, handed to this dispatch of the same event.
     stamps: ResMut<'w, crate::async_clock::InputStamps>,
-    // The relative move this pass, whose handler reads the clock for the look's sets.
+    // The relative moves this pass, each handled at its own clock read for the look's sets; on
+    // macOS the accumulated delta, which the poll writes.
     motion: Res<'w, bevy::input::mouse::AccumulatedMouseMotion>,
+    motions: MessageReader<'w, 's, bevy::input::mouse::MouseMotion>,
+    // The window's messages in arrival order, which orders the keys against the relative moves.
+    window_events: Option<Res<'w, Messages<bevy::window::WindowEvent>>>,
+    window_cursor: Local<'s, bevy::ecs::message::MessageCursor<bevy::window::WindowEvent>>,
+    // The mover's queue, whose call order a relative move's sets take their places in.
+    player: Option<ResMut<'w, crate::player::Player>>,
+}
+
+/// The pass's clock for the events it takes: the input pass takes the next message only once the
+/// last one's dispatch, its binding body included, has returned (`0x869f3f`-`0x869fb6`, `0x86cb00`
+/// at `0x869f80`), and stamps it as it is posted (`0x868d77`), so each event after the first is no
+/// earlier than this pass's read as it reaches it.
+#[derive(Default)]
+struct PassClock {
+    took: bool,
+}
+
+impl PassClock {
+    /// The time of the event this pass takes now: its stamp, never before the last dispatch's end.
+    fn take(&mut self, p: &mut DispatchInputs, event: Option<TakenEvent>) -> u32 {
+        let now = p.clock.now();
+        let stamped = event.map_or(now, |e| p.stamps.take(e, || now));
+        let at = if self.took {
+            crate::async_clock::later(stamped, now)
+        } else {
+            stamped
+        };
+        self.took = true;
+        at
+    }
+}
+
+/// An event the binding pass takes, in arrival order.
+enum Taken {
+    Key(KeyboardInput, usize),
+    Look(Vec2),
+}
+
+/// This pass's keys and relative moves in the order the window posted them: the keys interleaved
+/// with the relative moves by the window's message order, then any the window did not post (a
+/// test's own message) in their own order. On macOS the frame's polled delta
+/// (`camera::poll_macos_mouse_delta`) is the one move, taken after the keys.
+fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> Vec<Taken> {
+    use bevy::window::WindowEvent;
+    let mut keys = std::collections::VecDeque::from(keys);
+    let read: Vec<Vec2> = p.motions.read().map(|m| m.delta).collect();
+    let polled = cfg!(target_os = "macos");
+    let moves: Vec<Vec2> = if polled {
+        (p.motion.delta != Vec2::ZERO)
+            .then_some(p.motion.delta)
+            .into_iter()
+            .collect()
+    } else {
+        read
+    };
+    let mut moves = std::collections::VecDeque::from(moves);
+    let mut out = Vec::new();
+    if let Some(window) = p.window_events.as_ref() {
+        for e in p.window_cursor.read(window) {
+            match e {
+                WindowEvent::KeyboardInput(_) => {
+                    if let Some((ev, id)) = keys.pop_front() {
+                        out.push(Taken::Key(ev, id));
+                    }
+                }
+                WindowEvent::MouseMotion(_) if !polled => {
+                    if let Some(d) = moves.pop_front() {
+                        out.push(Taken::Look(d));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.extend(keys.into_iter().map(|(ev, id)| Taken::Key(ev, id)));
+    out.extend(moves.into_iter().map(Taken::Look));
+    out
 }
 
 /// [`latch_and_dispatch`]'s memory across frames.
@@ -522,15 +600,29 @@ pub(crate) fn latch_and_dispatch(
     // ── Keyboard ── press edges run their command, gated on ownership and the capture arm;
     // release edges unlatch and run the `runOnUp` up-half.
     let typing = p.capture.typing;
-    let events: Vec<(KeyboardInput, usize)> = p
+    let keyboard: Vec<(KeyboardInput, usize)> = p
         .keyboard
         .read_with_id()
         .map(|(ev, id)| (ev.clone(), id.id))
         .collect();
-    for (ev, id) in &events {
+    let events = taken_in_order(keyboard, &mut p);
+    let mut pass = PassClock::default();
+    for taken in &events {
+        let (ev, id) = match taken {
+            Taken::Key(ev, id) => (ev, *id),
+            Taken::Look(delta) => {
+                // The relative move's handler (`0x5fba60` at `0x512ce7`) stores its time
+                // (`0x494775`) and syncs the free look's facing (`0x6023d0` at `0x5fbbb4`) at its
+                // own clock read (`0x6025aa`).
+                let at = pass.take(&mut p, None);
+                p.event_time.0 = at;
+                let place = p.player.as_mut().map(|pl| pl.reserve_move_places(2));
+                p.stamps.push_look(*delta, at, place);
+                continue;
+            }
+        };
         // The time the pass stamped the event with as it took it (`0x868da9`, `0x868dfb`).
-        let at = p.clock.now();
-        p.event_time.0 = p.stamps.take(TakenEvent::Key(*id), || at);
+        p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Key(id)));
         let key = chord::normalize_key(ev.key_code);
         match ev.state {
             ButtonState::Pressed => {
@@ -592,8 +684,7 @@ pub(crate) fn latch_and_dispatch(
         MouseButton::Back,
     ] {
         if buttons.just_pressed(b) {
-            let at = p.clock.now();
-            p.event_time.0 = p.stamps.take(TakenEvent::Button(b, true), || at);
+            p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Button(b, true)));
         }
         if buttons.just_pressed(b)
             && !sup
@@ -611,8 +702,7 @@ pub(crate) fn latch_and_dispatch(
             }
         }
         if buttons.just_released(b) {
-            let at = p.clock.now();
-            p.event_time.0 = p.stamps.take(TakenEvent::Button(b, false), || at);
+            p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Button(b, false)));
             release!(Held::Mouse(b));
         }
     }
@@ -623,10 +713,7 @@ pub(crate) fn latch_and_dispatch(
     // trackpad's fractional lines carry to whole notches.
     let wheel = wheel_lines(p.scroll.unit, p.scroll.delta.y);
     // The wheel message's one time, for each of its notches (`0x4948d0`).
-    let wheel_at = (wheel != 0.0).then(|| {
-        let at = p.clock.now();
-        p.stamps.take(TakenEvent::Wheel, || at)
-    });
+    let wheel_at = (wheel != 0.0).then(|| pass.take(&mut p, Some(TakenEvent::Wheel)));
     // Over chrome only (`PointerOverUiPanel`).
     if wheel != 0.0 && !sup && !p.over_ui.0 {
         let steps = locals.notches.feed(wheel);
@@ -649,14 +736,6 @@ pub(crate) fn latch_and_dispatch(
                 release!(Held::Wheel);
             }
         }
-    }
-
-    // ── The relative move ── its handler (`0x5fba60` at `0x512ce7`) syncs the free look's facing
-    // (`0x6023d0` at `0x5fbbb4`), which reads the clock for its facing and pitch sets (`0x6025aa`),
-    // after every event the pass stamped.
-    if p.motion.delta != Vec2::ZERO {
-        let at = p.clock.now();
-        p.stamps.set_look(at);
     }
 
     // ── The stuck-latch sweep ── a release the window never saw: a latch whose base key reads up

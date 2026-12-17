@@ -1174,9 +1174,11 @@ pub(crate) struct CameraPivot {
 /// The mouse-look session: start, stop and hand-off between the buttons, cursor grab and restore,
 /// and the look rotation. Orbit and select are independent: each primary press engages its
 /// session at once, its click test armed by its binding's call ([`arm_click_in_call`]). A session lasts while its
-/// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session.
+/// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session. Each
+/// relative move turns the view in its order (`0x5fba60`), and a session that turns the body
+/// returns each move's facing and aim with its time, for the sets its sync makes (`0x6023d0`).
 pub(super) fn run_look_session(
-    mouse_motion: &AccumulatedMouseMotion,
+    moves: &[crate::async_clock::LookMove],
     both_buttons: bool,
     rig: &mut CameraControl,
     cam: &mut FlyCam,
@@ -1190,14 +1192,15 @@ pub(super) fn run_look_session(
     dynamics: &DynamicsInput,
     // The primary window has the OS focus.
     focused: bool,
-) {
+) -> Vec<LookSync> {
     // The mouse moves the view only through a held cursor: motion while unfocused, or on the frame
     // that takes the cursor back, is the pointer travelling in another app.
-    let motion = if sync_look_focus(rig, focused, window, cursor_opts) {
-        mouse_motion.delta
+    let moves = if sync_look_focus(rig, focused, window, cursor_opts) {
+        moves
     } else {
-        Vec2::ZERO
+        &[]
     };
+    let mut syncs_out = Vec::new();
     // The click tests were armed, charged and settled in the input pass ([`ClickSettle`]).
     let (yaw_rate, pitch_rate) = (look_cfg.yaw_rate(), look_cfg.pitch_rate());
 
@@ -1234,58 +1237,78 @@ pub(super) fn run_look_session(
         }
     }
 
-    // Look rotation; a right-drag also turns the character.
+    // Look rotation, one relative move at a time; a right-drag also turns the character.
     if let Some(active) = rig.look {
-        let delta = motion;
-        let d_yaw = -delta.x * yaw_rate;
-        // The step lands wrapped into one turn (`0x6020b0` → `0x5fe5f0`): a yaw that only
-        // accumulates loses the float resolution the body's turn chase settles on.
-        cam.yaw = wrap_pi(cam.yaw + d_yaw);
-        // `mouseInvertPitch` flips only the pitch axis.
-        let dy = if look_cfg.invert_pitch {
-            -delta.y
-        } else {
-            delta.y
-        };
-        // The pivot's fork: a pinned camera looking level or up, dragged mostly vertically, spends
-        // the delta on the pitch bias; `None` means the integrator does not run.
-        let d_pitch = -dy * pitch_rate;
-        let syncs = active == LookButton::Right || both_buttons;
-        if syncs && rig.hold_pitch_for_aim {
-            // The vehicle takes the motion as its aim; the camera keeps its pitch.
-            rig.aim_pitch_delta += d_pitch;
-        } else if let Some(d_pitch) = rig.smart_pivot.route_pitch(
-            d_pitch,
-            d_yaw,
-            cam.pitch,
-            &dynamics.subject,
-            rig.clipped,
-            &dynamics.options,
-        ) {
-            cam.pitch = (cam.pitch + d_pitch).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
-        }
-        if syncs {
-            // `0x6023d0`: inside the vehicle's legal range, latch (`m_flags & 0x4`) and sync both;
-            // past a limit, clamp the camera with the body only while latched, else clamp only the
-            // body (`0x6ee3a0`) until the camera re-enters the range.
-            if let Some(limit) = rig
-                .vehicle_facing
-                .and_then(|r| crate::vehicle::facing::clamp(cam.yaw, r))
-            {
-                let clamped = cam.yaw - super::wrap_pi(cam.yaw - limit);
-                if rig.vehicle_facing_latched {
-                    cam.yaw = clamped;
-                }
-                *face_yaw = clamped;
+        for m in moves {
+            let delta = m.delta;
+            let d_yaw = -delta.x * yaw_rate;
+            // The step lands wrapped into one turn (`0x6020b0` → `0x5fe5f0`): a yaw that only
+            // accumulates loses the float resolution the body's turn chase settles on.
+            cam.yaw = wrap_pi(cam.yaw + d_yaw);
+            // `mouseInvertPitch` flips only the pitch axis.
+            let dy = if look_cfg.invert_pitch {
+                -delta.y
             } else {
-                rig.vehicle_facing_latched = true;
-                *face_yaw = cam.yaw;
+                delta.y
+            };
+            // The pivot's fork: a pinned camera looking level or up, dragged mostly vertically, spends
+            // the delta on the pitch bias; `None` means the integrator does not run.
+            let d_pitch = -dy * pitch_rate;
+            let syncs = active == LookButton::Right || both_buttons;
+            if syncs && rig.hold_pitch_for_aim {
+                // The vehicle takes the motion as its aim; the camera keeps its pitch.
+                rig.aim_pitch_delta += d_pitch;
+            } else if let Some(d_pitch) = rig.smart_pivot.route_pitch(
+                d_pitch,
+                d_yaw,
+                cam.pitch,
+                &dynamics.subject,
+                rig.clipped,
+                &dynamics.options,
+            ) {
+                cam.pitch = (cam.pitch + d_pitch).clamp(-CAM_PITCH_LIMIT, CAM_PITCH_LIMIT);
+            }
+            if syncs {
+                // `0x6023d0`: inside the vehicle's legal range, latch (`m_flags & 0x4`) and sync both;
+                // past a limit, clamp the camera with the body only while latched, else clamp only the
+                // body (`0x6ee3a0`) until the camera re-enters the range.
+                if let Some(limit) = rig
+                    .vehicle_facing
+                    .and_then(|r| crate::vehicle::facing::clamp(cam.yaw, r))
+                {
+                    let clamped = cam.yaw - super::wrap_pi(cam.yaw - limit);
+                    if rig.vehicle_facing_latched {
+                        cam.yaw = clamped;
+                    }
+                    *face_yaw = clamped;
+                } else {
+                    rig.vehicle_facing_latched = true;
+                    *face_yaw = cam.yaw;
+                }
+                syncs_out.push(LookSync {
+                    facing: *face_yaw,
+                    aim_pitch: cam.pitch + rig.smart_pivot.bias(),
+                    at: m.at,
+                    place: m.place,
+                });
             }
         }
     }
     // Freelook is right-held mouse-look or a both-button run, which steers like it; a left-drag
     // orbit is not. This test and the `face_yaw` sync above must stay alike.
     rig.freelook = rig.look == Some(LookButton::Right) || (rig.look.is_some() && both_buttons);
+    syncs_out
+}
+
+/// One relative move's free-look sync (`0x6023d0`): the body's facing it hands over, the aim its
+/// pitch set takes (`[cam+0x104] + [cam+0xf4]`), the clock its handler read (`0x6025aa`) and the
+/// places its handler took in the queue's call order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LookSync {
+    pub(super) facing: f32,
+    pub(super) aim_pitch: f32,
+    pub(super) at: u32,
+    pub(super) place: Option<u64>,
 }
 
 /// Start `button`'s look session: stash the cursor, then lock and hide it until the session ends,

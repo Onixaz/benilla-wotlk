@@ -14,8 +14,8 @@ struct Hand {
     face_yaw: f32,
 }
 
-/// `control`'s call of [`run_look_session`], with the both-button run read off the latch; the
-/// input pass's latch armed and settled the click tests.
+/// `control`'s call of [`run_look_session`] with the frame's motion as one relative move, the
+/// both-button run read off the latch; the input pass's latch armed and settled the click tests.
 fn look_frame(
     motion: Res<AccumulatedMouseMotion>,
     mut rig: ResMut<CameraControl>,
@@ -35,8 +35,13 @@ fn look_frame(
         nearclip: 0.2,
         surface_y: None,
     };
+    let moves = [crate::async_clock::LookMove {
+        delta: motion.delta,
+        at: 0,
+        place: None,
+    }];
     run_look_session(
-        &motion,
+        &moves,
         both,
         &mut rig,
         &mut cam,

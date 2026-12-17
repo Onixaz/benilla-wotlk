@@ -551,13 +551,40 @@ impl Player {
 
     /// A facing set on our mover (`0x72ea50` -> `0x6ee3a0`), queued at `time` (`0x6ec090`) on the
     /// block's own frame, the deck's aboard, for the executor to apply at that time; the facing
-    /// reads the set at once.
+    /// reads the set at once, so the control's plot carries the camera by none of it: the camera
+    /// already holds it (the look, the stand) or the walk turns the body alone.
     pub(crate) fn queue_facing(&mut self, facing: f32, time: u32) {
+        let place = self.driven.queue.reserve(1);
+        self.queue_facing_at(facing, time, place);
+    }
+
+    /// [`Self::queue_facing`] at a place in call order the caller took earlier
+    /// ([`Self::reserve_move_places`]).
+    pub(crate) fn queue_facing_at(&mut self, facing: f32, time: u32, place: u64) {
         self.face_yaw = crate::creature_anim::wrap_pi(facing);
         if let Some(w) = self.driven.wrote.as_mut() {
             w.1 = self.face_yaw;
         }
         let local = crate::creature_anim::wrap_pi(self.face_yaw - self.transport_yaw());
+        self.driven.queue.enqueue_at(
+            super::move_queue::Queued {
+                time,
+                event: super::move_queue::MoveEvent::Facing(local),
+            },
+            place,
+        );
+    }
+
+    /// `n` places on the mover's queue in call order, taken by a call whose sets are made later.
+    pub(crate) fn reserve_move_places(&mut self, n: u64) -> u64 {
+        self.driven.queue.reserve(n)
+    }
+
+    /// A facing set queued as [`Self::queue_facing`] does, which the facing takes only when the
+    /// executor applies it: the control's plot then turns the camera with it, as the camera's
+    /// facing-relative yaw follows the drunk wobble's set (`0x72ea50` at `0x6dec05`).
+    pub(crate) fn queue_facing_turn(&mut self, facing: f32, time: u32) {
+        let local = crate::creature_anim::wrap_pi(facing - self.transport_yaw());
         self.driven.queue.enqueue(super::move_queue::Queued {
             time,
             event: super::move_queue::MoveEvent::Facing(local),
@@ -567,11 +594,20 @@ impl Player {
     /// A pitch set on our mover (`0x6ee460`), queued at `time` (`0x6ec090`) for the executor to
     /// apply at that time; the pitch reads the set at once.
     pub(crate) fn queue_pitch(&mut self, pitch: f32, time: u32) {
+        let place = self.driven.queue.reserve(1);
+        self.queue_pitch_at(pitch, time, place);
+    }
+
+    /// [`Self::queue_pitch`] at a place in call order the caller took earlier.
+    pub(crate) fn queue_pitch_at(&mut self, pitch: f32, time: u32, place: u64) {
         self.mover_pitch = pitch;
-        self.driven.queue.enqueue(super::move_queue::Queued {
-            time,
-            event: super::move_queue::MoveEvent::Pitch(pitch),
-        });
+        self.driven.queue.enqueue_at(
+            super::move_queue::Queued {
+                time,
+                event: super::move_queue::MoveEvent::Pitch(pitch),
+            },
+            place,
+        );
     }
 
     /// The scripted dive (`capture::probe_pitch`): a pitch set at `time` under the pitch setter's
@@ -706,6 +742,16 @@ impl Player {
     /// `UnitOnTaxi`, which reads [`crate::player::UNIT_FLAG_TAXI_FLIGHT`].
     pub(crate) fn server_riding(&self) -> bool {
         self.server_riding
+    }
+
+    /// A server path on our mover whose flags lack `0x400`, which refuses the camera's body turn
+    /// (`0x5fa70a`-`0x5fa721`) and the mover setter's flush (`0x7290c7`-`0x7290d8`). A seat's path
+    /// still on the legacy walk keeps no flags to read and holds as one without `0x400` (#1904).
+    pub(super) fn path_holds(&self) -> bool {
+        match self.driven.path.as_ref() {
+            Some(p) => p.flags & super::controller::SPLINE_TIME_SKIP == 0,
+            None => self.server_riding,
+        }
     }
 
     /// Whether input moves the driven body now: ours to move, not rooted and no server spline on

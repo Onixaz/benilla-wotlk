@@ -178,9 +178,10 @@ fn queue_wobble(
         facing_range: rig.vehicle_facing,
     });
     // Each set is an event on the mover's queue at the clock the world frame's update read
-    // (`0x6ec090`): the facing's first (`0x72ea50`), then the pitch's (`0x72ead0`).
+    // (`0x6ec090`): the facing's first (`0x72ea50`), then the pitch's (`0x72ead0`). The camera
+    // turns with the facing as the executor applies it.
     if let Some(facing) = sets.facing {
-        player.queue_facing(facing, now_ms);
+        player.queue_facing_turn(facing, now_ms);
     }
     if let Some(pitch) = sets.pitch {
         player.queue_pitch(pitch, now_ms);
