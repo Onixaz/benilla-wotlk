@@ -176,6 +176,21 @@ impl MoveQueue {
         out
     }
 
+    /// The events the `take` test takes, in queue order, the rest left queued.
+    pub(crate) fn take_where(&mut self, take: impl Fn(&MoveEvent) -> bool) -> Vec<Queued> {
+        let mut out = Vec::new();
+        let mut kept = Vec::with_capacity(self.events.len());
+        for (q, p) in self.events.drain(..).zip(self.places.drain(..)) {
+            if take(&q.event) {
+                out.push(q);
+            } else {
+                kept.push((q, p));
+            }
+        }
+        (self.events, self.places) = kept.into_iter().unzip();
+        out
+    }
+
     /// The server's events queued, in queue order.
     pub(crate) fn server(&self) -> impl Iterator<Item = super::movement_net::OwedAck> + '_ {
         self.events.iter().filter_map(|q| match q.event {
@@ -247,5 +262,29 @@ mod tests {
         assert_eq!(q.pop_due(4), None, "nothing is due before its time");
         assert_eq!(q.pop_due(5).map(|e| e.event), Some(MoveEvent::Jump));
         assert_eq!(q.head_time(), Some(10));
+    }
+
+    /// The take leaves the rest queued in order, each still at its place among equal times.
+    #[test]
+    fn the_take_keeps_the_rest_in_order_at_their_places() {
+        let mut q = MoveQueue::default();
+        q.enqueue(at(10, MoveEvent::Start { forward: true }));
+        let place = q.reserve(1);
+        q.enqueue(at(10, MoveEvent::RunMode { run: false }));
+        q.enqueue(at(10, MoveEvent::Stop));
+        let taken = q.take_where(|e| matches!(e, MoveEvent::RunMode { .. }));
+        assert_eq!(
+            taken.iter().map(|q| q.event).collect::<Vec<_>>(),
+            [MoveEvent::RunMode { run: false }]
+        );
+        q.enqueue_at(at(10, MoveEvent::Jump), place);
+        assert_eq!(
+            q.events().collect::<Vec<_>>(),
+            [
+                MoveEvent::Start { forward: true },
+                MoveEvent::Jump,
+                MoveEvent::Stop
+            ]
+        );
     }
 }

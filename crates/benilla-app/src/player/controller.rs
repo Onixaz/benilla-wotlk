@@ -33,7 +33,8 @@ pub(super) fn control(world: &mut World) {
     let Some(begun) = begun else {
         // No mover driven. Free fly's queue runs as an outgoing mover's does, the server's events
         // applied and acked, the input's let go ([`wire_in::flush_outgoing`]); before the body is
-        // ours, its server events wait in the parked acks and the input's are let go.
+        // ours, its server events but the knockbacks wait in the parked acks, as an undriven
+        // frame's do, the walk toggle lands on the block and the rest of the input is let go.
         let (detached, inactive, queued) = world
             .get_resource::<Player>()
             .map_or((false, false, false), |p| {
@@ -42,10 +43,22 @@ pub(super) fn control(world: &mut World) {
         if queued && detached {
             wire_in::flush_outgoing(world);
         } else if queued && inactive {
+            use super::move_queue::MoveEvent;
             let mut player = world.resource_mut::<Player>();
-            let mut server = player.driven.queue.take_server(|_| true);
+            let mut server = player
+                .driven
+                .queue
+                .take_server(|a| !matches!(a, movement_net::OwedAck::Knock(_)));
             player.undriven_owed.append(&mut server);
-            player.driven.queue.take();
+            let input = player
+                .driven
+                .queue
+                .take_where(|e| !matches!(e, MoveEvent::Server(_)));
+            for q in input {
+                if let MoveEvent::RunMode { run } = q.event {
+                    player.driven.block.set_run_mode(run);
+                }
+            }
         }
         return;
     };
@@ -107,8 +120,9 @@ pub(super) fn apply_look_sync(
 /// A relative move the input pass takes, handled as it takes it (`0x5fba60` at `0x512ce7`) when a
 /// look is engaged: the look's turn (`0x6020b0`) and its sync's sets at the move's read and places
 /// (`0x6023d0` at `0x5fbbb4`), so a binding later in the pass reads the camera this move left.
-/// Motion while the cursor is not held moves nothing. `false` with no look engaged: the move waits
-/// for the movement idle, which engages the look first.
+/// Motion while the cursor is not held, or once the last mouse bit is let go, moves nothing.
+/// `false` with no look engaged: the move waits for the movement idle, which engages the look
+/// first.
 pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) -> bool {
     world
         .run_system_cached_with(relative_move, m)
@@ -129,11 +143,16 @@ fn relative_move(
     view_subject: Option<Res<view_subject::ViewSubject>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
 ) -> bool {
-    // The mouse bits as this pass's bindings leave them: the handler turns nothing with none held
-    // (`0x5fba69`), and syncs the body only under the turn bit (`0x5fa110` at `0x5fbb03`).
+    // The mouse bits as this pass's bindings leave them: the clear that lets go the last one puts
+    // the mouse back to the cursor (`0x512dc0` at `0x5fa569`), so later motion is the cursor's and
+    // reaches no handler; the handler syncs the body only under the turn bit (`0x5fa110` at
+    // `0x5fbb03`).
     let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
-    if rig.look.is_none() || word == 0 {
+    if rig.look.is_none() {
         return false;
+    }
+    if word == 0 {
+        return true;
     }
     let Ok(mut cam) = cam.single_mut() else {
         return false;
