@@ -1771,6 +1771,15 @@ mod tests {
         chunks: &[(u32, u32, &[u32])],
         placed_uids: &[u32],
     ) -> benilla_world::terrain_stream::FacetMap {
+        map_facet_tiles(&[(31, 31, chunks)], placed_uids)
+    }
+
+    /// A `FacetMap` of tiles `(tile_x, tile_y, chunks)`, each chunk `(index_x, index_y, mcrf_uids)`
+    /// listing those unique ids, with a 1 yd placement per id in `placed_uids`.
+    fn map_facet_tiles(
+        tiles: &[(u32, u32, &[(u32, u32, &[u32])])],
+        placed_uids: &[u32],
+    ) -> benilla_world::terrain_stream::FacetMap {
         use benilla_movement::doodad;
         use benilla_movement::math::{Bounds, Vec3 as MVec3};
         use benilla_world::terrain_stream::{FacetMap, FacetModels};
@@ -1789,12 +1798,6 @@ mod tests {
             bounds: Bounds::new(MVec3::new(-0.5, -0.5, -0.5), MVec3::new(0.5, 0.5, 0.5)),
             ..doodad::Model::default()
         });
-        let meshes: Vec<benilla_formats::ChunkMesh> = chunks
-            .iter()
-            .map(|&(index_x, index_y, refs)| {
-                ref_chunk(index_x, index_y, vec![0.0; 145], refs.to_vec(), Vec::new())
-            })
-            .collect();
         let placed: Vec<benilla_formats::Doodad> = placed_uids
             .iter()
             .map(|&unique_id| benilla_formats::Doodad {
@@ -1809,7 +1812,23 @@ mod tests {
             })
             .collect();
         let mut map = FacetMap::new(false, |_, _| true);
-        map.insert_tile(31, 31, &meshes, &placed, &[], None, &Hull(hull));
+        for &(tile_x, tile_y, chunks) in tiles {
+            let meshes: Vec<benilla_formats::ChunkMesh> = chunks
+                .iter()
+                .map(|&(index_x, index_y, refs)| {
+                    ref_chunk(index_x, index_y, vec![0.0; 145], refs.to_vec(), Vec::new())
+                })
+                .collect();
+            map.insert_tile(
+                tile_x,
+                tile_y,
+                &meshes,
+                &placed,
+                &[],
+                None,
+                &Hull(hull.clone()),
+            );
+        }
         map
     }
 
@@ -2120,6 +2139,84 @@ mod tests {
             list_of(&app),
             [control],
             "the doodad of the block past the frustum rect is not reached"
+        );
+    }
+
+    /// Two same-bucket chunks in two tiles follow the areas' distance order (`0x7b5950`: each
+    /// area's bounds `[area+0x24]` to the point at `0xcd7778`/`0xcd777c` at `0x7b5ae3`, sorted
+    /// nearest first at `0x7b5b4c` by `0x7b47f0`, walked at `0x7b5c41` into `0x7b4df0`), not the
+    /// tile index: chunk (index_x 15, index_y 2) of tile (31, 31) and chunk (index_x 0, index_y
+    /// 2) of tile (32, 31) share bucket 4, and moving the camera across the tiles' shared edge
+    /// makes either area the nearer one. The farther area's chunk is set later, so its doodad
+    /// fires first.
+    #[test]
+    fn two_same_bucket_chunks_in_two_tiles_follow_the_nearer_area() {
+        let fired = |cam_y: f32| {
+            let mut app = key_app();
+            place_camera(&mut app, [300.0, cam_y, 1.0], [1.0, 0.0, 0.0]);
+            app.insert_resource(map_facet_tiles(
+                &[(31, 31, &[(15, 2, &[1])]), (32, 31, &[(0, 2, &[2])])],
+                &[1, 2],
+            ));
+            let one = spawn_map_doodad(&mut app, 1, [450.0, 10.0, 0.5]);
+            let two = spawn_map_doodad(&mut app, 2, [450.0, -10.0, 0.5]);
+            keys_over(&mut app, 5)
+                .into_iter()
+                .map(|e| {
+                    if e == one {
+                        1
+                    } else {
+                        assert_eq!(e, two);
+                        2
+                    }
+                })
+                .collect::<Vec<u32>>()
+        };
+        assert_eq!(
+            fired(-50.0),
+            [1, 2],
+            "tile (32, 31) is nearer: its chunk is set first, so tile (31, 31)'s doodad fires first"
+        );
+        assert_eq!(
+            fired(50.0),
+            [2, 1],
+            "tile (31, 31) is nearer: its chunk is set first, so tile (32, 31)'s doodad fires first"
+        );
+    }
+
+    /// A map doodad listed by chunks in two tiles in one bucket takes the nearer area's chunk
+    /// (`0x7b5950` orders the areas, `0x7b4df0` walks each area's chunks): chunks of tile (32, 31)
+    /// list doodad 1 at quadtree rank 9 and doodad 2 at rank 8 while tile (31, 31) also lists
+    /// doodad 1, and the camera sits nearer tile (32, 31). Taking tile (31, 31)'s chunk would set
+    /// doodad 1 before doodad 2 and fire 2 first; the nearer area's chunk sets 1 after 2.
+    #[test]
+    fn a_two_tile_doodad_takes_the_nearer_areas_chunk() {
+        let mut app = key_app();
+        place_camera(&mut app, [300.0, -50.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_tiles(
+            &[
+                (31, 31, &[(15, 2, &[1])]),
+                (32, 31, &[(0, 2, &[2]), (1, 2, &[1])]),
+            ],
+            &[1, 2],
+        ));
+        let one = spawn_map_doodad(&mut app, 1, [450.0, -50.0, 0.5]);
+        let two = spawn_map_doodad(&mut app, 2, [450.0, -10.0, 0.5]);
+        let fired: Vec<u32> = keys_over(&mut app, 5)
+            .into_iter()
+            .map(|e| {
+                if e == one {
+                    1
+                } else {
+                    assert_eq!(e, two);
+                    2
+                }
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            [1, 2],
+            "doodad 1 takes tile (32, 31)'s rank-9 chunk, set after doodad 2's rank-8 chunk"
         );
     }
 }
