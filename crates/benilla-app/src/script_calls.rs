@@ -43,8 +43,7 @@ struct BugReportMachine {
     /// The CPUID vendor string, `None` off x86.
     vendor: Option<String>,
     /// Clocks per second: 12340 prints its async timer's rate, the TSC's on the common path
-    /// (`0x86ae70`), so the CPU clock stands for it. 0 when the OS does not tell it (Apple
-    /// silicon), which prints `0.00MHz`, as 12340's millisecond-timer path (1000 a second) does.
+    /// (`0x86ae70`), so the CPU clock stands for it; 0 when unknown.
     clocks: u64,
     memory_bytes: u64,
 }
@@ -66,7 +65,8 @@ impl BugReportMachine {
             computer: System::host_name(),
             processors: std::thread::available_parallelism().map_or(sys.cpus().len(), |n| n.get()),
             vendor: cpu.map(|c| c.vendor_id().to_string()),
-            clocks: cpu.map_or(0, |c| c.frequency() * 1_000_000),
+            clocks: apple_silicon_clock()
+                .unwrap_or_else(|| cpu.map_or(0, |c| c.frequency() * 1_000_000)),
             memory_bytes: sys.total_memory(),
         }
     }
@@ -110,6 +110,106 @@ impl BugReportMachine {
         let _ = writeln!(s, "OS:\t\t{os}");
         s
     }
+}
+
+/// Deviates: Apple silicon, which 3.3.5a predates, has no TSC for `0x86ae70` and no clock in
+/// `hw.cpufrequency`, and sysinfo's reader of it is compiled out by bevy's sandbox feature. Its
+/// top performance state, the last `(clock, voltage)` pair of the power manager's
+/// `voltage-states5-sram` table, stands for the clock: Hz through M3, kHz after, told apart by size.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn apple_silicon_clock() -> Option<u64> {
+    use std::ffi::{c_char, c_void};
+    type CfRef = *const c_void;
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> CfRef;
+        fn IOServiceGetMatchingServices(main: u32, matching: CfRef, iter: *mut u32) -> i32;
+        fn IOIteratorNext(iter: u32) -> u32;
+        fn IORegistryEntryGetName(entry: u32, name: *mut c_char) -> i32;
+        fn IORegistryEntryCreateCFProperty(
+            entry: u32,
+            key: CfRef,
+            alloc: CfRef,
+            opts: u32,
+        ) -> CfRef;
+        fn IOObjectRelease(object: u32) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(alloc: CfRef, s: *const c_char, encoding: u32) -> CfRef;
+        fn CFGetTypeID(cf: CfRef) -> usize;
+        fn CFDataGetTypeID() -> usize;
+        fn CFDataGetLength(data: CfRef) -> isize;
+        fn CFDataGetBytePtr(data: CfRef) -> *const u8;
+        fn CFRelease(cf: CfRef);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: every IOKit object taken is released once and every CF object created is released
+    // once; the data bytes are read within the length CF reports, before the release.
+    unsafe {
+        let matching = IOServiceMatching(c"AppleARMIODevice".as_ptr());
+        if matching.is_null() {
+            return None;
+        }
+        let mut iter = 0;
+        // The call consumes `matching`.
+        if IOServiceGetMatchingServices(0, matching, &mut iter) != 0 || iter == 0 {
+            return None;
+        }
+        let mut pmgr = 0;
+        loop {
+            let entry = IOIteratorNext(iter);
+            if entry == 0 {
+                break;
+            }
+            let mut name = [0 as c_char; 128];
+            if IORegistryEntryGetName(entry, name.as_mut_ptr()) == 0
+                && std::ffi::CStr::from_ptr(name.as_ptr()).to_bytes() == b"pmgr"
+            {
+                pmgr = entry;
+                break;
+            }
+            IOObjectRelease(entry);
+        }
+        IOObjectRelease(iter);
+        if pmgr == 0 {
+            return None;
+        }
+        let key =
+            CFStringCreateWithCString(std::ptr::null(), c"voltage-states5-sram".as_ptr(), UTF8);
+        let data = if key.is_null() {
+            std::ptr::null()
+        } else {
+            let data = IORegistryEntryCreateCFProperty(pmgr, key, std::ptr::null(), 0);
+            CFRelease(key);
+            data
+        };
+        IOObjectRelease(pmgr);
+        if data.is_null() {
+            return None;
+        }
+        let mut top = None;
+        if CFGetTypeID(data) == CFDataGetTypeID() {
+            let len = CFDataGetLength(data);
+            if len >= 8 {
+                let at = CFDataGetBytePtr(data).add(len as usize - 8);
+                let raw = u64::from(u32::from_le_bytes([
+                    *at,
+                    *at.add(1),
+                    *at.add(2),
+                    *at.add(3),
+                ]));
+                top = Some(if raw >= 100_000_000 { raw } else { raw * 1000 });
+            }
+        }
+        CFRelease(data);
+        top.filter(|&hz| hz > 0)
+    }
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn apple_silicon_clock() -> Option<u64> {
+    None
 }
 
 /// `CMSG_BUG`'s environment text (`0x6b22a0`): the machine lines, the version, then with an
