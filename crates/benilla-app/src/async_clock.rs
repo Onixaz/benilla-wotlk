@@ -1,13 +1,15 @@
-//! 12340's async clock (`0x86ae20`) read at the step that asks, on the movement clock, and the time
-//! of the input event being handled.
+//! 12340's async clock (`0x86ae20`) read at the step that asks, and the time of the input event
+//! being handled.
 //!
 //! 12340 reads the clock wherever a step needs the time now: the input pass as it takes each event
 //! (`0x868d77` in `0x868d40`, stored with the event at `0x868da9` and handed out at `0x868dfb`), a
 //! packet handler as it queues a movement event (`0x7307ab`, `0x6dc04d`), the movement idle as it
-//! starts (`0x6f1492`). The movement clock is the frame's clock read at the frame's start; a read
-//! later in the frame lands that much past it.
+//! starts (`0x6f1492`), the world frame's update (`0x4f8752`), the tracking walk (`0x731a17`). The
+//! clock never runs back, so every read that orders the move queue (`0x6ec090`) sits on the wall
+//! clock: `Time<Real>`'s elapsed at the frame's read plus the wall time since. The paced frame
+//! clock (`frame_pace`) can trail a read from inside the frame before and is not read here.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -54,51 +56,81 @@ pub(crate) fn now(world: &World) -> u32 {
     )
 }
 
-/// The frame's clock, plus the wall time since the frame read it; a manual time strategy steps the
-/// clock by hand and has no wall time between its steps.
+/// The wall clock's elapsed at the frame's read plus the wall time since; a manual time strategy
+/// steps the clock by hand and has no wall time between its steps. Without a wall clock (a bare
+/// test world) the frame's clock stands in.
 fn read(time: &Time, real: Option<&Time<Real>>, strategy: Option<&TimeUpdateStrategy>) -> u32 {
-    let frame_ms = time.elapsed().as_millis() as u32;
+    let Some(real) = real else {
+        return time.elapsed().as_millis() as u32;
+    };
     let automatic = strategy.is_none_or(|s| matches!(s, TimeUpdateStrategy::Automatic));
-    match real.and_then(Time::<Real>::last_update) {
-        Some(at) if automatic => on_clock(frame_ms, at, Instant::now()),
-        _ => frame_ms,
-    }
+    let since = match real.last_update() {
+        Some(at) if automatic => Instant::now().saturating_duration_since(at),
+        _ => Duration::ZERO,
+    };
+    on_clock(real, since)
 }
 
-/// `at` on the movement clock, which read `frame_ms` at `read`.
-fn on_clock(frame_ms: u32, read: Instant, at: Instant) -> u32 {
-    match read.checked_duration_since(at) {
-        Some(before) => frame_ms.wrapping_sub(before.as_millis() as u32),
-        None => frame_ms.wrapping_add(at.duration_since(read).as_millis() as u32),
-    }
+/// The wall clock `since` past its frame's read, in whole milliseconds: one floor of the sum, so a
+/// read never lands behind an earlier frame's read.
+fn on_clock(real: &Time<Real>, since: Duration) -> u32 {
+    (real.elapsed() + since).as_millis() as u32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
-    /// A read after the frame's lands that much later on the movement clock.
+    /// A wall clock whose frames read at `start` and then each of `gaps` (ms) later.
+    fn real(start: Instant, gaps: &[u64]) -> Time<Real> {
+        let mut real = Time::<Real>::new(start);
+        real.update_with_instant(start);
+        let mut at = start;
+        for &g in gaps {
+            at += Duration::from_millis(g);
+            real.update_with_instant(at);
+        }
+        real
+    }
+
+    /// A read late in one frame never lands ahead of the next frame's reads, whatever the paced
+    /// frame clock says: `0x86ae20` never runs back.
     #[test]
-    fn a_read_lands_on_the_movement_clock_by_its_distance_from_the_frames() {
-        let read = Instant::now();
-        assert_eq!(on_clock(1000, read, read + Duration::from_millis(4)), 1004);
-        let early = read.checked_sub(Duration::from_millis(7)).unwrap();
-        assert_eq!(on_clock(1000, read, early), 993);
+    fn a_late_read_in_one_frame_is_behind_every_read_of_the_next() {
+        let start = Instant::now();
+        let frame = real(start, &[100]);
+        let late = on_clock(&frame, Duration::from_millis(25));
+        let next = real(start, &[100, 26]);
+        assert_eq!(late, 125);
+        assert!(on_clock(&next, Duration::ZERO) >= late);
+        // The paced frame clock is never read: one 10 ms behind the wall clock moves nothing.
+        let mut paced = Time::<()>::default();
+        paced.advance_by(Duration::from_millis(116));
+        assert_eq!(
+            read(
+                &paced,
+                Some(&next),
+                Some(&TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            ),
+            126
+        );
     }
 
     /// Under the automatic strategy a read waits on the wall clock; a manual strategy reads the
-    /// frame's clock as is.
+    /// frame's wall read as is; a world with no wall clock reads the frame's clock.
     #[test]
     fn a_read_runs_on_the_wall_clock_under_the_automatic_strategy_alone() {
-        let mut real = Time::<Real>::default();
-        real.update_with_instant(Instant::now());
+        let start = Instant::now()
+            .checked_sub(Duration::from_millis(600))
+            .unwrap();
+        let real = real(start, &[500]);
         let mut time = Time::<()>::default();
-        time.advance_by(Duration::from_millis(500));
+        time.advance_by(Duration::from_millis(480));
         let manual = TimeUpdateStrategy::ManualDuration(Duration::from_millis(10));
         assert_eq!(read(&time, Some(&real), Some(&manual)), 500);
+        assert_eq!(read(&time, None, Some(&manual)), 480);
         std::thread::sleep(Duration::from_millis(5));
         let auto = TimeUpdateStrategy::Automatic;
-        assert!(read(&time, Some(&real), Some(&auto)) >= 505);
+        assert!(read(&time, Some(&real), Some(&auto)) >= 605);
     }
 }
