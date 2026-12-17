@@ -1778,7 +1778,7 @@ fn our_creates_mover_init_syncs_ahead_of_its_tail() {
     held_but_stopped(&mut rig);
     looting(&mut rig);
     crate::vehicle::mover_disabled(rig.app.world_mut(), ME);
-    crate::vehicle::init_active_mover(rig.app.world_mut(), ME);
+    crate::vehicle::take_own_mover(rig.app.world_mut(), ME);
     rig.run(1);
     let seen = rig.take();
     assert_eq!(

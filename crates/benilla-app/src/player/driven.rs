@@ -309,7 +309,7 @@ impl PlayerUnit<'_> {
             };
             if ran {
                 let st = self.status(b, time);
-                sent = self.send.send_event(
+                sent = self.send.send_queued_event(
                     &mut self.asked.ran,
                     self.flags2,
                     e.event,

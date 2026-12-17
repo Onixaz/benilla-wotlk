@@ -87,7 +87,7 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     if guid != 0 && held_unit(world, guid) {
         crate::player::mover_sync::sync_at_site(world, true);
     }
-    on_set_active_mover(world, guid);
+    set_mover_tail(world, guid);
 }
 
 /// `guid` names a unit in view (`0x4d4db0`).
@@ -119,17 +119,17 @@ pub(crate) fn init_unit_system(world: &mut World) {
 
 /// The active player's mover init (`0x717c50`): our guid stored and the tail run, as at every
 /// create of our own player.
-pub(crate) fn init_active_mover(world: &mut World, guid: u64) {
+pub(crate) fn take_own_mover(world: &mut World, guid: u64) {
     world.get_resource_or_init::<MoverGlobal>().0 = guid;
     debug!("vehicle: active mover {guid:#x} (our create's init)");
     // Its sync, past the mover's send, ahead of the tail (`0x717ccb`).
     crate::player::mover_sync::sync_at_site(world, true);
-    on_set_active_mover(world, guid);
+    set_mover_tail(world, guid);
 }
 
 /// The setter's tail (`0x747f40`): with the mover held, `VEHICLE_UPDATE` and its sliders, else the
 /// sliders bare.
-fn on_set_active_mover(world: &mut World, guid: u64) {
+fn set_mover_tail(world: &mut World, guid: u64) {
     // A new mover starts unaimed, its keys let go; the launch power is a global only its verb
     // writes (`0xc24958`).
     if let Some(mut aim) = world.get_resource_mut::<VehicleAim>() {

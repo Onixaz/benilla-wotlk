@@ -35,7 +35,7 @@ pub(crate) use shot::add_send_for_tests;
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
 pub(crate) use control::{
-    init_active_mover, init_unit_system, mover_disabled, set_active_mover, MoverGlobal,
+    init_unit_system, mover_disabled, set_active_mover, take_own_mover, MoverGlobal,
 };
 #[cfg(test)]
 pub(crate) use passenger::Transit;
@@ -1173,8 +1173,8 @@ mod tests {
         assert!(heard(&mut w).is_empty(), "the same guid");
         set_active_mover(&mut w, 0);
         assert_eq!(heard(&mut w), ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"]);
-        init_active_mover(&mut w, ME);
-        init_active_mover(&mut w, ME);
+        take_own_mover(&mut w, ME);
+        take_own_mover(&mut w, ME);
         assert_eq!(heard(&mut w).len(), 6, "the init runs the tail each time");
     }
 

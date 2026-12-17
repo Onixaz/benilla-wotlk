@@ -230,7 +230,7 @@ impl SendMemory<'_> {
     /// 0.1 rad (`0x71ae80` at `0x741520`), a pitch set only while swimming, flying or always
     /// pitching (`0x7414c5`); every message sent sends the deferred starts behind it (`0x721c20` at
     /// `0x741557`). Whether a message went out.
-    pub(super) fn send_event(
+    pub(super) fn send_queued_event(
         &mut self,
         out: &mut Vec<Outgoing>,
         flags2: u16,
@@ -2003,7 +2003,7 @@ mod tests {
         for (e, st) in ran {
             match e {
                 Some(e) => {
-                    m.send_event(&mut out, flags2, e, st, st.time.unwrap_or(0));
+                    m.send_queued_event(&mut out, flags2, e, st, st.time.unwrap_or(0));
                 }
                 None => {
                     m.record(&st, flags2);
@@ -2259,7 +2259,7 @@ mod tests {
         let left = move_flags::LEFT;
         let flags2 = player.move_flags2();
         let mut out = Vec::new();
-        memory(&mut player).send_event(
+        memory(&mut player).send_queued_event(
             &mut out,
             flags2,
             MoveEvent::StartTurn { left: true },

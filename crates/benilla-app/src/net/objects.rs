@@ -239,7 +239,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // its tail run (`0x717c50` -> `0x747f40`), ahead of the UI's world entry.
         if sc.self_guid.0 == Some(guid) {
             sc.ui
-                .world(move |world| crate::vehicle::init_active_mover(world, guid));
+                .world(move |world| crate::vehicle::take_own_mover(world, guid));
         }
         // The far-sight toggle on a possessed charm, ahead of the world entry (`0x6e8181`).
         if sc.self_guid.0 == Some(guid) {

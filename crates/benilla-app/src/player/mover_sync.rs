@@ -338,7 +338,7 @@ pub(super) fn queue_at(world: &mut World, event: MoveEvent, time: u32) {
 fn emit(world: &mut World, ch: Channel, h: &Head, legs: (bool, bool), step: fn(i8, &Head) -> Step) {
     let (stand, afk) = legs;
     if stand && seated(world) {
-        super::posture::change_stand_state(world, 0);
+        super::posture::set_stand(world, 0);
         if ch == Channel::Move {
             let _ = world.run_system_cached(face_camera_on_stand);
         }
@@ -856,7 +856,7 @@ pub(crate) fn jump(world: &mut World) {
         return;
     };
     if seated(world) {
-        super::posture::change_stand_state(world, 0);
+        super::posture::set_stand(world, 0);
     }
     crate::ui_chat::input::clear_afk(world, false);
     let time = input_time(world);
