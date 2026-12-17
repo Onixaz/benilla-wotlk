@@ -1206,4 +1206,186 @@ mod tests {
             "the despawned a left the list"
         );
     }
+
+    /// A building of one group with `flags` over a WoW box; no flood has narrowed its views.
+    fn one_group_building(app: &mut App, flags: u32, lo: [f32; 3], hi: [f32; 3]) -> Entity {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags,
+                bbox_min: lo,
+                bbox_max: hi,
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        app.world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id()
+    }
+
+    /// A clock-driven doodad of `building`'s group 0 with a `$TST` key, 1 yd across, at a WoW point.
+    fn prop_at(app: &mut App, building: Entity, at: [f32; 3]) -> Entity {
+        let centre = benilla_assets::coords::wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                DoodadAnimHost::staged(
+                    0.5,
+                    centre,
+                    building,
+                    &[0],
+                    Some((bevy::animation::graph::AnimationNodeIndex::new(0), 1.0)),
+                    0.0,
+                    true,
+                ),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(centre),
+                DoodadOrder {
+                    modr: std::sync::Arc::from(vec![0]),
+                },
+            ))
+            .id()
+    }
+
+    /// Runs `frames` updates and returns the entities whose `$TST` keys fired, in order.
+    fn keys_over(app: &mut App, frames: usize) -> Vec<Entity> {
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let mut fired = Vec::new();
+        for _ in 0..frames {
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            fired.extend(
+                cursor
+                    .read(messages)
+                    .filter(|ev| &ev.ident == b"$TST")
+                    .map(|ev| ev.entity),
+            );
+        }
+        fired
+    }
+
+    /// The animate list from its head.
+    fn list_of(app: &App) -> Vec<Entity> {
+        app.world().resource::<AnimateList>().walked()
+    }
+
+    /// A linked prop set again keeps its first link (`0x823f35`-`0x823f39`): a prop set later,
+    /// though in a nearer bucket the sort table sets after it, links at the head ahead of it.
+    #[test]
+    fn a_prop_set_again_keeps_its_link_and_a_prop_set_later_heads_the_walk() {
+        let mut app = key_app();
+        let building = one_group_building(&mut app, 0x8, [30.0, -10.0, 0.0], [120.0, 10.0, 10.0]);
+        let far = prop_at(&mut app, building, [100.0, 0.0, 1.0]);
+        keys_over(&mut app, 5);
+        assert_eq!(list_of(&app), [far]);
+        let near = prop_at(&mut app, building, [40.0, 0.0, 1.0]);
+        // A frame-fresh list fires the farther bucket first; the kept list fires the new link first.
+        assert_eq!(keys_over(&mut app, 5), [near, far]);
+        assert_eq!(list_of(&app), [near, far]);
+    }
+
+    /// The room walk's cull (`0x799b70`) sets an interior prop the view rejects within 10 yd and
+    /// stops one beyond (`0x799c18` -> `0x799c2f`): the far one unlinks and fires nothing, and set
+    /// again it links at the head ahead of the near one that stayed.
+    #[test]
+    fn an_interior_prop_behind_the_camera_stays_within_ten_yards_and_unlinks_beyond() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [-20.0, -20.0, -5.0], [20.0, 20.0, 5.0]);
+        let near = prop_at(&mut app, room, [-6.0, 0.0, 0.0]);
+        let far = prop_at(&mut app, room, [-12.0, 0.0, 0.0]);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        keys_over(&mut app, 2);
+        assert_eq!(list_of(&app).len(), 2, "both in view link");
+        look_along(&mut app, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [near],
+            "only the prop within 10 yd fires"
+        );
+        assert_eq!(list_of(&app), [near]);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        keys_over(&mut app, 1);
+        assert_eq!(
+            list_of(&app),
+            [far, near],
+            "set again, the far prop links at the head"
+        );
+    }
+
+    /// A prop in a group the room walk does not visit gets no call from the room cull
+    /// (`0x799b70` walks only the visited groups, `0x799310`), so it keeps its link and fires
+    /// (`0x81c9c0` unlinks nothing), even far behind the camera.
+    #[test]
+    fn a_prop_in_a_room_the_walk_skips_keeps_its_link_and_fires() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -40.0, -5.0], [40.0, 40.0, 5.0]);
+        let prop = prop_at(&mut app, room, [30.0, 0.0, 0.0]);
+        keys_over(&mut app, 2);
+        assert_eq!(list_of(&app), [prop]);
+        app.world_mut()
+            .get_mut::<benilla_world::wmo_portal::WmoPortalInstance>(room)
+            .unwrap()
+            .visible[0] = false;
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [prop],
+            "the unvisited prop keeps firing"
+        );
+        assert_eq!(list_of(&app), [prop]);
+    }
+
+    /// The sorted-models pass sets a left-out object within 33.3 yd and stops it beyond
+    /// (`0x793510` against 1111.11, `0x793551`): behind the camera at 33 yd it stays, at 34 yd it
+    /// unlinks.
+    #[test]
+    fn a_left_out_object_unlinks_past_a_third_of_a_hundred_yards() {
+        let mut app = key_app();
+        let inside = spawn_keyed_go(&mut app, [33.0, 0.0, 0.0], -1);
+        let outside = spawn_keyed_go(&mut app, [34.0, 0.0, 0.0], -2);
+        fire_frame(&mut app, &[inside, outside]);
+        assert_eq!(list_of(&app).len(), 2);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        assert_eq!(fire_frame(&mut app, &[inside, outside]), [inside]);
+        assert_eq!(list_of(&app), [inside]);
+    }
+
+    /// A model whose host is torn down leaves the list: given its model again, it links anew at
+    /// the head rather than keeping the place it held.
+    #[test]
+    fn a_torn_down_model_relinks_at_the_head() {
+        let mut app = key_app();
+        let first = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        fire_frame(&mut app, &[first]);
+        let second = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -2);
+        fire_frame(&mut app, &[first, second]);
+        assert_eq!(list_of(&app), [second, first]);
+        app.world_mut()
+            .entity_mut(first)
+            .remove::<benilla_assets::ModelAnimations>();
+        app.update();
+        assert_eq!(list_of(&app), [second], "the torn-down model unlinks");
+        app.world_mut().entity_mut(first).insert(clip_anims(0, 0.5));
+        assert_eq!(fire_frame(&mut app, &[first, second]), [first, second]);
+    }
 }
