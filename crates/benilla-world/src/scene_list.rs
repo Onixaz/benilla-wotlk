@@ -21,10 +21,11 @@
 //! top raised to each listed doodad at `0x7b4fb5`, or the chunk's terrain box while its tile waits
 //! on its models) and exterior-group box `[group+0x24]` (grown by each placed doodad's box at
 //! `0x7b4fa0`/`0x7b4feb`) come from the facet map; a map doodad is reached only through the chunks
-//! whose MCRF lists name it (`0x799d40` -> `0x799980`), each box passing the frustum (`0x799df5`),
-//! and takes the first of those chunks in the walk; a model no such chunk reaches, or whose bucket
-//! or room this frame's culls do not visit, is not reached and keeps its link. [`ModelStep`] is
-//! each step function's answer.
+//! whose MCRF lists name it (`0x799d40` -> `0x799980`), each 4×4 chunk block overlapping the
+//! frustum corners' chunk rect (`0x7d6ccc` -> `0x7d6690`) and each box passing the frustum
+//! (`0x799df5`), and takes the first of those chunks in the walk; a model no such chunk reaches,
+//! or whose bucket or room this frame's culls do not visit, is not reached and keeps its link.
+//! [`ModelStep`] is each step function's answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
@@ -65,7 +66,7 @@ use std::sync::Arc;
 use bevy::camera::primitives::Frustum;
 use bevy::camera::Projection;
 use bevy::ecs::system::SystemParam;
-use bevy::math::Vec3A;
+use bevy::math::{Mat3, Vec3A};
 use bevy::prelude::*;
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -372,16 +373,75 @@ pub struct SceneCull {
     farclip: f32,
     eye: Vec3,
     forward: Vec3,
+    /// The frustum corners' world bounding box in global chunk coordinates (`0x79598d`-`0x795a42`).
+    chunk_rect: FrustumChunkRect,
+}
+
+/// The chunk-coordinate rect of the frustum corners' world bounding box (`0x79598d`-`0x795a42`,
+/// filled from the corner box at `0x79595c`): chunk X from the WoW y extent and chunk Y from the
+/// WoW x extent, each `fint_((17066.666 - v) * 0.03 - 0.5)` (`0x9e2acc`, `0xa3f7ec`, `0xadf454`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrustumChunkRect {
+    min_x: i32,
+    min_y: i32,
+    max_x: i32,
+    max_y: i32,
+}
+
+/// The chunk rect `0x79598d`-`0x795a42` fills from the world bounding box (`0x79595c`) of the
+/// eight frustum corners: the side planes' intersections with the clip near plane and the far wall
+/// at `farclip`, the extent `0x7956d2` computes and `0x7956d7` shifts by the eye.
+fn frustum_chunk_rect(
+    frustum: &Frustum,
+    eye: Vec3,
+    forward: Vec3,
+    farclip: f32,
+) -> FrustumChunkRect {
+    let plane = |i: usize| {
+        let v = frustum.half_spaces[i].normal_d();
+        (v.truncate(), v.w)
+    };
+    let corner = |a: usize, b: usize, c: (Vec3, f32)| {
+        let (na, da) = plane(a);
+        let (nb, db) = plane(b);
+        let (nc, dc) = c;
+        let m = Mat3::from_cols(na, nb, nc).transpose();
+        m.inverse() * Vec3::new(-da, -db, -dc)
+    };
+    let near = plane(4);
+    let far = (-forward, forward.dot(eye) + farclip);
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for (a, b) in [(0, 2), (0, 3), (1, 2), (1, 3)] {
+        for plane in [near, far] {
+            let p = Vec3::from(bevy_to_wow(corner(a, b, plane)));
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    let coord = |v: f32| {
+        let t = -(v - benilla_movement::terrain::MAP_ORIGIN) * BUCKET_SCALE;
+        (t - 0.5).round_ties_even() as i32
+    };
+    FrustumChunkRect {
+        min_x: coord(hi.y),
+        max_x: coord(lo.y),
+        min_y: coord(hi.x),
+        max_y: coord(lo.x),
+    }
 }
 
 impl SceneCull {
     /// The view of the world camera at `camera`, its frustum and the `farclip` distance.
     pub fn new(camera: &GlobalTransform, frustum: &Frustum, farclip: f32) -> Self {
+        let eye = camera.translation();
+        let forward: Vec3 = camera.forward().into();
         Self {
             frustum: *frustum,
             farclip,
-            eye: camera.translation(),
-            forward: camera.forward().into(),
+            eye,
+            forward,
+            chunk_rect: frustum_chunk_rect(frustum, eye, forward, farclip),
         }
     }
 
@@ -412,6 +472,15 @@ impl SceneCull {
     /// `0x799a79`): squared distance below 100.0.
     fn within_doodad_reach(&self, centre: Vec3) -> bool {
         self.eye.distance_squared(centre) < DOODAD_NEAR_SQ
+    }
+
+    /// Whether the 4×4 chunk block holding map chunk `(chunk_x, chunk_y)` overlaps the frustum
+    /// corners' chunk rect (`0x7d6ccc` -> `0x7d6690`, reject `0x7d66c8`): the gate before
+    /// `0x7c3e70` adds a chunk at `0x7d6cda`.
+    fn block_in_frustum_rect(&self, chunk_x: u32, chunk_y: u32) -> bool {
+        let r = self.chunk_rect;
+        let (min_x, min_y) = ((chunk_x & !3) as i32, (chunk_y & !3) as i32);
+        min_x <= r.max_x && min_y <= r.max_y && min_x + 3 >= r.min_x && min_y + 3 >= r.min_y
     }
 
     /// Whether the frustum keeps a WoW-axis box, testing the support point along each plane
@@ -706,7 +775,8 @@ pub fn object_step(
 }
 
 /// What a placed doodad's step is: a map doodad from the first chunk in the walk that lists it in
-/// its MCRF and whose box passes the frustum (`0x799d40`, `0x799df5`), bucketed by the chunk's
+/// its MCRF, whose 4×4 chunk block overlaps the frustum corners' chunk rect (`0x7d6ccc` ->
+/// `0x7d6690`) and whose box passes the frustum (`0x799d40`, `0x799df5`), bucketed by the chunk's
 /// facing-near corner vertex at its terrain height (`0x7c3e70` -> `0x792d80`; the bucket plane's
 /// z is 0, so the bucket equals the box's nearest corner `0x790650`) and ordered by chunk list
 /// place then MCRF index (`0x6ded60`, `0x7c6150`); a building's from its first exterior
@@ -762,6 +832,10 @@ pub fn doodad_step(
                 let corner = view.near_corner_index();
                 for r in rooms.doodad_chunks(uid) {
                     let (cx, cy) = (r.chunk_x, r.chunk_y);
+                    // `0x7d6bf0` adds a chunk only when its 4x4 block rect overlaps the frustum corners' chunk rect (`0x7d6ccc` -> `0x7d6690`), before `0x7c3e70` at `0x7d6cda`.
+                    if !cull.block_in_frustum_rect(cx, cy) {
+                        continue;
+                    }
                     let Some((lo, hi)) = rooms.chunk_box(cx, cy) else {
                         continue;
                     };

@@ -31,7 +31,8 @@
 //! sorted-models pass walks in its culled list order (`0x793450`), interior-linked objects in map
 //! entity list order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order
 //! (`0x793205`). The chunk lane sets a map doodad from the first chunk in the walk that lists it
-//! in its MCRF (`0x799d40` -> `0x799980`), ordered by the chunk's place in its bucket list
+//! in its MCRF (`0x799d40` -> `0x799980`), whose 4×4 block rect overlaps the frustum corners'
+//! chunk rect (`0x7d6ccc` -> `0x7d6690`), ordered by the chunk's place in its bucket list
 //! (`0x792d80` tail-links, `0x6ded60`) then its MCRF index (`0x7c6150` tail-links).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
@@ -2107,10 +2108,7 @@ mod tests {
     fn a_map_doodad_in_a_chunk_block_outside_the_frustum_chunk_rect_is_not_reached() {
         let mut app = key_app();
         place_camera(&mut app, [-669.0, 928.0, 0.0], [1.0, 0.0, 0.0]);
-        app.insert_resource(map_facet_map(
-            &[(0, 12, &[1]), (12, 12, &[2])],
-            &[1, 2],
-        ));
+        app.insert_resource(map_facet_map(&[(0, 12, &[1]), (12, 12, &[2])], &[1, 2]));
         let control = spawn_map_doodad(&mut app, 1, [-600.0, 928.0, 0.0]);
         let beyond = spawn_map_doodad(&mut app, 2, [-600.0, 928.0, 10.0]);
         assert_eq!(
