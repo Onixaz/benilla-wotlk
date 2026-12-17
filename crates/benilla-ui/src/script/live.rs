@@ -2500,6 +2500,12 @@ pub trait LiveState {
         None
     }
 
+    /// `IsTradeSkillLinked()` (`0x5da310`): `Some(owner_name)` when viewing a linked list
+    /// (`[0xc235e4] != 0`), `None` when viewing our own or none.
+    fn trade_skill_linked(&self) -> Option<Option<String>> {
+        None
+    }
+
     /// The text filter (`0x5dc110`) on recipe `spell_id` at the call: the product's required level within `min`..`max` (0 open), then `name`, folded, found in the product's, the recipe's, its reagents', tools' and focus' texts.
     fn trade_skill_filter_spell(
         &self,

@@ -3856,8 +3856,10 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn trade_skill_line(&self) -> benilla_ui::script::TradeSkillLineView {
-        let line = self.trade.as_deref().map_or(0, |t| t.list.line);
-        self.trade_live.line_view(line)
+        match self.trade.as_deref() {
+            Some(t) => self.trade_live.line_view(&t.list),
+            None => benilla_ui::script::TradeSkillLineView::default(),
+        }
     }
 
     fn trade_skill_recipe(
@@ -3896,6 +3898,18 @@ impl LiveState for LiveView<'_, '_> {
         let empty = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&empty, |a| &a.spells);
         self.trade_live.list_link(list.opener, known)
+    }
+
+    fn trade_skill_linked(&self) -> Option<Option<String>> {
+        let list = &self.trade.as_deref()?.list;
+        if !list.is_linked() {
+            return None;
+        }
+        Some(
+            self.names
+                .as_deref()
+                .and_then(|n| n.peek(list.owner).map(str::to_string)),
+        )
     }
 
     fn trade_skill_filter_spell(

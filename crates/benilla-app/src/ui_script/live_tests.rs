@@ -257,8 +257,13 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "ui_action/drop_item.rs",
-        "feed_leg",
-        "reads the cursor payload off the model and raises on the handler queue, which `press_step` fires with the `World` lent",
+        "drop_unit_leg",
+        "reads the cursor payload and the unit token off the model; the equip, the trade add and the initiate run in `UiEvents::world` closures, which `press_step` fires with the `World` lent",
+    ),
+    (
+        "ui_action/drop_item.rs",
+        "world_click_unit_leg",
+        "reads the cursor payload and coins off the model; the trade add and the initiate run in `UiEvents::world` closures, which `press_step` fires with the `World` lent",
     ),
     (
         "script_calls.rs",

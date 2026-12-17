@@ -328,8 +328,10 @@ pub enum ScriptCall {
     Press(VerbPress),
     /// `RepopMe`, `RetrieveCorpse`, `AcceptResurrect`, `DeclineResurrect`, `AcceptXPLoss` and `UseSoulstone`, each sending or using its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae6d`).
     Death(super::DeathAction),
-    /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: the pet's feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: player trade/equip and pet feed inside the call (`0x51be9f`, `0x51beed`, `0x51beff`, `0x51bf26`).
     DropItemOnUnit(String),
+    /// `SetHyperlink` on a `trade:` link (`0x62ddf3` -> `0x5de300`): the payload after `"trade:"` opens the linked tradeskill book inside the call.
+    SetTradeSkillLink(String),
     /// A fixture's record of a cursor verb's write of the mode cell made where no view was lent (`0x616800`, `0x616920`).
     #[cfg(any(test, feature = "fixtures"))]
     Cursor(super::CursorWrite),

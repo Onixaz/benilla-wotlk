@@ -725,6 +725,16 @@ impl super::UiScript {
         self.model_ref().cursor.clone()
     }
 
+    /// Copper held on the cursor (`[0xbd079c]`), 0 when none.
+    pub fn cursor_money(&self) -> u32 {
+        money::cursor_money(&self.model_ref())
+    }
+
+    /// `AutoEquipCursorItem()` from Rust (`0x6dfc40`), as `DropItemOnUnit("player")` calls it (`0x51be9f`).
+    pub fn auto_equip_cursor_item(&mut self) -> bool {
+        doll::auto_equip_cursor_item(&mut self.model_mut())
+    }
+
     /// A completed left click on the world, on the press's pick ([`world_drop_click`]).
     pub fn world_drop_click(&mut self, pick: WorldPick) -> bool {
         self.model_ref().cursor.is_some() && world_drop_click(&mut self.model_mut(), pick)
