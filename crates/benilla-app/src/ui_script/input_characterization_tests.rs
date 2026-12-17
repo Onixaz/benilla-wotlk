@@ -2759,7 +2759,7 @@ fn turn_or_action_stop_ends_a_scripted_look_and_a_held_buttons() {
         assert_eq!(
             answers,
             (Some(1), None),
-            "IsMouselooking answers the clear in the call"
+            "IsMouselooking answers the look before the call and its clear in it (button {button})"
         );
         rig.run(2);
         ended.push(!looking(&rig));

@@ -919,7 +919,8 @@ impl LookButton {
 /// never dispatches: no mouse bit in `[input+0x4]`, no look session, no [`FollowState`].
 /// The world's down sets the bit and that button's up clears it, so a frame appearing under the
 /// locked cursor cannot steal it. `MouselookStart` sets the TurnOrAction bit with no button, and
-/// `MouselookStop` or `TurnOrActionStop` clears it whoever set it (`0x5fa450` at `0x5fc6a3`).
+/// `MouselookStop` or `TurnOrActionStop` clears it whoever set it (`0x5fa450` at `0x5fc8ac`,
+/// `0x5fc6a3`).
 #[derive(Default)]
 pub(super) struct WorldMouse {
     /// Held by the world right now, indexed by [`LookButton`].
