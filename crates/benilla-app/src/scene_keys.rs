@@ -772,4 +772,257 @@ mod tests {
         let (a, b, fired) = group_doodads_fired(7, 3);
         assert_eq!(fired, [a, b], "a sits later in the group's MODR list");
     }
+
+    /// Seeks each entity's paused 1 s clip across its `$TST` key (armed at 0.1 s, crossed at
+    /// 0.7 s) over two updates and returns the entities whose keys fired, in order.
+    fn fire_frame(app: &mut App, entities: &[Entity]) -> Vec<Entity> {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            for &e in entities {
+                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+                player.animation_mut(node).unwrap().pause().seek_to(t);
+            }
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect()
+    }
+
+    /// An animated GameObject at a WoW point, linked at `link` in the map entity list.
+    fn spawn_keyed_go(app: &mut App, at: [f32; 3], link: i64) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat();
+        app.world_mut()
+            .spawn((
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at)),
+                MapLinkOrder(link),
+            ))
+            .id()
+    }
+
+    /// Moves an entity's world frame to a WoW point.
+    fn place_at(app: &mut App, entity: Entity, at: [f32; 3]) {
+        *app.world_mut().get_mut::<GlobalTransform>(entity).unwrap() =
+            GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at));
+    }
+
+    /// Turns the world camera to look along a WoW direction from the origin.
+    fn look_along(app: &mut App, dir: [f32; 3]) {
+        let mut state = app.world_mut().query_filtered::<Entity, With<WorldCamera>>();
+        let camera = state.single(app.world()).expect("one world camera");
+        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from(
+            Transform::from_translation(Vec3::ZERO)
+                .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y),
+        );
+    }
+
+    /// A minimal app and a building with one exterior (`0x8`) group the sort table calls in bucket 1.
+    fn exterior_group_app() -> (App, Entity) {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        let mut app = key_app();
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [60.0, -10.0, 0.0],
+                bbox_max: [80.0, 10.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let building = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        let building = app
+            .world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle: building,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        (app, building)
+    }
+
+    /// A keyed doodad host of `building`'s exterior group 0 at a WoW point.
+    fn spawn_keyed_doodad(
+        app: &mut App,
+        building: Entity,
+        at: [f32; 3],
+        radius: f32,
+    ) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                benilla_world::doodad_anim::DoodadAnimHost::staged(
+                    radius,
+                    center,
+                    building,
+                    &[0],
+                    Some((node, 1.0)),
+                    0.0,
+                    true,
+                ),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+                DoodadOrder {
+                    modr: std::sync::Arc::from(vec![0]),
+                },
+            ))
+            .id()
+    }
+
+    /// A model set on two frames keeps its first place: a model set later links at the head
+    /// ahead of it (`0x823f10` links only when its link is empty, `0x823f35`-`0x823f39`).
+    #[test]
+    fn a_model_set_on_two_frames_keeps_its_first_place_while_a_later_model_goes_ahead() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a]), [a], "a links and fires alone");
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [b, a],
+            "b links at the head ahead of the linked a though a's bucket is farther"
+        );
+        place_at(&mut app, a, [40.0, 0.0, 0.0]);
+        place_at(&mut app, b, [100.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [b, a],
+            "both keep their first links when their buckets swap"
+        );
+    }
+
+    /// A model a cull stops unlinks (`0x823f10` with 0), losing its place: set again, it links
+    /// at the head ahead of the models that stayed linked.
+    #[test]
+    fn a_stop_unlinks_a_linked_model() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a, b]), [a, b]);
+        // b is behind the camera at 40 yd: rejected and beyond 33.3 yd, so it stops.
+        place_at(&mut app, b, [-40.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [a],
+            "the stopped b fires nothing"
+        );
+        place_at(&mut app, b, [40.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [b, a],
+            "b links at the head again, ahead of the linked a"
+        );
+    }
+
+    /// A model whose bucket this frame's sort table does not visit keeps its link and fires
+    /// (`0x81c9c0` walks the list from its head without unlinking anything).
+    #[test]
+    fn a_model_no_cull_reaches_keeps_firing() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a]), [a]);
+        // Past the last bucket: no bucket list holds it, so no cull reaches it.
+        place_at(&mut app, a, [2500.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a]),
+            [a],
+            "the unreached model keeps firing"
+        );
+    }
+
+    /// A doodad rejected by the frustum is set within 10 yd (`0x799a79`, `0x7988fc`,
+    /// `0x799c18`) and stopped beyond (`0x823f10` with 0).
+    #[test]
+    fn a_doodad_rejected_at_five_yards_stays_linked_and_at_fifteen_unlinks() {
+        let (mut app, building) = exterior_group_app();
+        let near = spawn_keyed_doodad(&mut app, building, [5.0, 0.0, 0.0], 0.5);
+        let far = spawn_keyed_doodad(&mut app, building, [15.0, 0.0, 0.0], 0.5);
+        // In view: both link on the first update.
+        app.update();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn the camera away: both are rejected, at 5 yd and at 15 yd from it.
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(
+            fired,
+            [near],
+            "only the doodad within 10 yd stays linked (far {far:?})"
+        );
+    }
+
+    /// An object left out by the sort table is set within 33.3 yd (`0x793510`) in its existing
+    /// place and stopped beyond (`0x823f10` with 0).
+    #[test]
+    fn a_left_out_object_at_twenty_yards_stays_and_at_forty_unlinks() {
+        let mut app = key_app();
+        let p = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        let a = spawn_keyed_go(&mut app, [20.0, 0.0, 0.0], -1);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[p, a, b]), [p, b, a]);
+        // Move a and b behind the camera, at 20 yd and 40 yd: a stays set left out, b stops.
+        place_at(&mut app, a, [-20.0, 0.0, 0.0]);
+        place_at(&mut app, b, [-40.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[p, a, b]),
+            [p, a],
+            "a stays linked in its existing place and b unlinks"
+        );
+    }
+
+    /// A despawned model leaves the list and fires nothing; the models still linked keep firing
+    /// (`0x81c9c0` unlinks nothing, so despawn is the list's one removal).
+    #[test]
+    fn a_despawned_model_leaves_the_list() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a, b]), [a, b]);
+        app.world_mut().despawn(a);
+        let c = spawn_keyed_go(&mut app, [20.0, 0.0, 0.0], -1);
+        place_at(&mut app, b, [2500.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[b, c]),
+            [c, b],
+            "c links at the head; the unreached b keeps its link; the despawned a fires nothing"
+        );
+    }
 }
