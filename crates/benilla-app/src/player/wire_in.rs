@@ -263,8 +263,8 @@ fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
 }
 
 /// The setter's outgoing half (`0x7290c1`-`0x7290fd`), for a held outgoing mover past its tracking
-/// clear: with no live server path on it, which a monster move builds at its receipt
-/// (`0x7290cd`-`0x7290d8`), the flush of whichever mover we drive
+/// clear: unless a server path is on it whose flags lack `0x400` (`0x7290c7`-`0x7290d8`), which a
+/// monster move builds at its receipt, the flush of whichever mover we drive
 /// ([`flush_outgoing`], `0x7290dc`), then for our player alone `CMSG_MOVE_NOT_ACTIVE_MOVER`
 /// (`0x7290ee`-`0x7290fd`).
 pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
@@ -280,7 +280,13 @@ pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     let Some(player) = world.get_resource::<Player>() else {
         return;
     };
-    if player.foreign_mover.or(self_guid) != Some(old) || player.server_riding {
+    // A seat's path still on the legacy walk keeps no flags to read and holds as one without
+    // `0x400` (#1904).
+    let path_holds = match player.driven.path.as_ref() {
+        Some(p) => p.flags & super::controller::SPLINE_TIME_SKIP == 0,
+        None => player.server_riding,
+    };
+    if player.foreign_mover.or(self_guid) != Some(old) || path_holds {
         return;
     }
     flush_outgoing(world);
@@ -1001,7 +1007,10 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
     player.swimming = c.flags.intersects(move_flags::SWIMMING);
     player.flying = c.flags.intersects(move_flags::FLYING);
     player.walking = c.flags.intersects(move_flags::WALKING);
+    // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = c.pitch;
+    player.driven.block.pitch = c.pitch;
+    player.driven.block.update_anchors(false);
     player.create_deck = c.transport;
 }
 
@@ -1053,7 +1062,10 @@ fn apply_self_move(
     player.face_yaw = wrap_pi(player.face_yaw + dyaw);
     player.model_yaw = wrap_pi(player.model_yaw + dyaw);
     cam.yaw = wrap_pi(cam.yaw + dyaw);
+    // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = m.pitch;
+    player.driven.block.pitch = m.pitch;
+    player.driven.block.update_anchors(false);
 
     // On a deck the packet moved us within the platform frame (`ON_TRANSPORT` is outside the mask):
     // re-anchor the local pose, or the next carry undoes the snap. Prefer the wire's deck-local
@@ -1580,24 +1592,45 @@ mod control_tests {
         );
     }
 
-    /// A live server path on the outgoing mover skips the flush and the hand-over
-    /// (`0x7290cd`-`0x7290d8` jump to `0x729104`): the queue waits, only the claim goes.
+    /// A server path on the outgoing mover skips the flush and the hand-over unless its flags hold
+    /// `0x400` (`0x7290c7`-`0x7290d8` jump to `0x729104` on a path without it): the queue waits and
+    /// only the claim goes; a `0x400` path still flushes (`0x7290dc`) and sends
+    /// `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x7290fd`).
     #[test]
-    fn a_live_server_path_skips_the_flush_and_the_hand_over() {
+    fn a_server_path_skips_the_flush_and_the_hand_over_unless_it_holds_0x400() {
         use super::super::move_queue::{MoveEvent, Queued};
-        let (mut world, rx) = fixture();
-        {
-            let mut p = world.resource_mut::<Player>();
-            p.server_riding = true;
-            p.driven.queue.enqueue(Queued {
-                time: 10,
-                event: MoveEvent::Stop,
-            });
+        let mut seen = Vec::new();
+        for flags in [0, super::super::controller::SPLINE_TIME_SKIP] {
+            let (mut world, rx) = fixture();
+            {
+                let mut p = world.resource_mut::<Player>();
+                p.server_riding = true;
+                p.driven.path = Some(benilla_movement::spline::Path {
+                    flags,
+                    ..Default::default()
+                });
+                p.driven.queue.enqueue(Queued {
+                    time: 10,
+                    event: MoveEvent::Stop,
+                });
+            }
+            hold(&mut world, VEHICLE, 0x9);
+            crate::vehicle::set_active_mover(&mut world, VEHICLE);
+            seen.push((
+                sends(&rx),
+                world.resource::<Player>().driven.queue.is_empty(),
+            ));
         }
-        hold(&mut world, VEHICLE, 0x9);
-        crate::vehicle::set_active_mover(&mut world, VEHICLE);
-        assert_eq!(sends(&rx), [format!("set {VEHICLE:#x}")]);
-        assert!(!world.resource::<Player>().driven.queue.is_empty());
+        assert_eq!(
+            seen,
+            [
+                (vec![format!("set {VEHICLE:#x}")], false),
+                (
+                    vec![format!("not {ME:#x}"), format!("set {VEHICLE:#x}")],
+                    true
+                ),
+            ]
+        );
     }
 
     /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another

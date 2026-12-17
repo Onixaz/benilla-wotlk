@@ -853,16 +853,16 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
     );
 }
 
-/// Two starts in one pass each queue inside their own key's dispatch, at the clock the pass read
-/// as it took that key (`0x868d77` stored at `0x868da9`, handed to the key handler at `0x868dfb`,
-/// written to `0xb499a4` at `0x4943e2` and read at `0x5fc216`; `0x6ec090`), so they go out in call
-/// order, against the axis order a key sample would send them in, each message at its own call's
-/// time on the packet clock: the update runs the executor at each event's time (`0x6f0a5e`,
-/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). The first key's body holds the pass 20 ms on the wall
-/// clock, so the second key's time is that much past the first's and past the frame's clock read:
-/// a pass stamped once, or at the frame's clock, sends both at one time.
+/// Two starts in one pass each queue inside their own key's dispatch, at the time the pass stamped
+/// that key with as it took it (`0x868d77` stored at `0x868da9`, handed to the key handler at
+/// `0x868dfb`, written to `0xb499a4` at `0x4943e2` and read at `0x5fc216`; `0x6ec090`), so they go
+/// out in call order, against the axis order a key sample would send them in, each message at its
+/// key's time on the packet clock: the update runs the executor at each event's time (`0x6f0a5e`,
+/// `0x6ef860` -> `0x7413f0` -> `0x71f0c0`). The first key's body holds the binding dispatch 20 ms
+/// on the wall clock, which moves no stamp: the second key's time is the one the UI pass took it
+/// at, and a dispatch that read the clock again would send it 20 ms late.
 #[test]
-fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
+fn two_starts_in_one_pass_go_out_in_call_order_at_their_keys_stamps() {
     const HOLD_MS: u32 = 20;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
@@ -921,13 +921,13 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
     // Bounded on both sides: a time that ran back wraps far past the upper bound.
     let gap = times[1].wrapping_sub(times[0]);
     assert!(
-        (HOLD_MS - 1..10_000).contains(&gap),
-        "each at its own call's clock, never running back: {times:?}"
+        gap < HOLD_MS / 2,
+        "each at its key's stamp, never running back, unmoved by the first body: {times:?}"
     );
     let past = stored.wrapping_sub(frame_ms);
     assert!(
-        (HOLD_MS - 1..10_000).contains(&past),
-        "the store keeps the last key's time, past the frame's clock: {stored} vs {frame_ms}"
+        past < HOLD_MS / 2,
+        "the store keeps the last key's stamp, taken ahead of the hold: {stored} vs {frame_ms}"
     );
 }
 
@@ -1966,56 +1966,119 @@ fn each_axis_keys_start_closes_the_loot_inside_its_call() {
     );
 }
 
-/// The facing our control left this frame.
-#[derive(bevy::prelude::Resource, Default)]
-struct FacingAfterControl(Vec<f32>);
-
-fn capture_facing(
-    player: bevy::prelude::Res<crate::player::Player>,
-    mut seen: bevy::prelude::ResMut<FacingAfterControl>,
-) {
-    seen.0.push(player.facing());
-}
-
-/// The drunk wobble's facing set, queued by the world frame's idle on the mover's events at the
-/// idle's time (`0x72ea50` -> `0x6ec090`), is run by the next frame's movement idle (`0x6ef860` at
-/// `0x6f0b58`): that frame's control leaves the facing the set named, and the queue empty.
+/// The drunk wobble on a moving swimmer, the world frame's display update (`0x6deb30` at
+/// `0x4f875a`): its facing set, then its pitch set, queued on the mover's events at the clock the
+/// world frame read (`0x86ae20` at `0x4f8752`; `0x72ea50` at `0x6dec05`, `0x72ead0` at `0x6dec5e`,
+/// each onto `0x6ec090`), the pitch set closing the loot inside the step (`0x523640` at
+/// `0x72eb53`); the next movement idle runs both (`0x6ef860` at `0x6f0b58`).
 #[test]
-fn the_wobbles_queued_facing_is_the_next_controls() {
-    use bevy::prelude::IntoScheduleConfigs;
+fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_read() {
+    use benilla_protocol::field::FIELD_PLAYER_BYTES_3;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
-    rig.app.init_resource::<FacingAfterControl>().add_systems(
-        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-        capture_facing.after(crate::player::PlayerControlSet),
+    uncovered(&mut rig);
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_3, 100 << 8)])], 1);
+    looting(&mut rig);
+    rig.take();
+    let world = rig.app.world_mut();
+    {
+        let mut p = world.resource_mut::<crate::player::Player>();
+        p.driven.block.flags |=
+            benilla_movement::flags::FORWARD | benilla_movement::flags::SWIMMING;
+        assert!(p.driven.queue.is_empty());
+    }
+    let now = crate::async_clock::now(world);
+    crate::script_calls::in_call_step(world, crate::player::wobble_mover);
+    let p = world.resource::<crate::player::Player>();
+    let (facing, pitch) = (p.facing(), p.mover_pitch());
+    assert_eq!(
+        p.driven.queue.timed(),
+        [
+            (now, MoveEvent::Facing(facing)),
+            (now, MoveEvent::Pitch(pitch))
+        ]
+    );
+    let inside = lua(&mut rig, "");
+    assert_eq!(
+        pin(&inside, &["LOOT_CLOSED"], &[]),
+        ["LOOT_CLOSED"],
+        "the pitch set closed the loot inside the step"
     );
     rig.run(1);
-    let facing = rig.app.world().resource::<crate::player::Player>().facing() + 0.25;
-    let at = rig
-        .app
-        .world()
-        .resource::<bevy::prelude::Time>()
-        .elapsed()
-        .as_millis() as u32;
+    let p = rig.app.world().resource::<crate::player::Player>();
+    let left: Vec<_> = p.driven.queue.timed();
+    assert!(
+        left.iter().all(|(t, _)| *t != now),
+        "the movement idle ran both: {left:?}"
+    );
+}
+
+/// The mouse look's facing set is queued at the relative move's read in the input pass (`0x5fba60`
+/// at `0x512ce7` -> `0x6023d0` at `0x5fbbb4`, `0x86ae20` at `0x6025aa`, `0x5fb260` at `0x6025c5`),
+/// ahead of a forced speed change a packet handler later in the frame queues at its own read
+/// (`0x86ae20` at `0x7307ab`): the queue runs the facing first (`0x6ec090`), so the speed's ack
+/// carries the facing the look set.
+#[test]
+fn a_look_turn_is_queued_ahead_of_a_same_frame_speed_change() {
+    use benilla_protocol::messages::SpeedKind;
+    use bevy::prelude::IntoScheduleConfigs;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    // The wall clock runs, and the input pass ends 5 ms ahead of the poll.
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::Automatic)
+        .add_systems(
+            bevy::prelude::Update,
+            (|| std::thread::sleep(std::time::Duration::from_millis(5)))
+                .in_set(crate::game_loop::GameLoop::Input)
+                .after(crate::bindings::BindingSet),
+        );
+    rig.run(2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    lua(&mut rig, "MouselookStart()");
+    rig.run(1);
+    rx.try_iter().count();
+    let before = rig.app.world().resource::<crate::player::Player>().facing();
     rig.app
         .world_mut()
-        .resource_mut::<crate::player::Player>()
-        .queue_facing(facing, at);
-    rig.run(1);
-    let owed = rig
-        .app
-        .world()
-        .resource::<crate::player::Player>()
-        .queued_events();
-    let moved = *rig
-        .app
-        .world()
-        .resource::<FacingAfterControl>()
-        .0
-        .last()
-        .unwrap();
-    assert_eq!((owed, moved), (0, facing));
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: bevy::prelude::Vec2::new(-300.0, 0.0),
+        });
+    rig.packets(
+        vec![SessionEvent::ForceSpeedChange {
+            guid: ME,
+            kind: SpeedKind::Run,
+            counter: 3,
+            speed: 9.0,
+        }],
+        1,
+    );
+    let after = rig.app.world().resource::<crate::player::Player>().facing();
+    let turned = |a: f32, b: f32| crate::creature_anim::wrap_pi(a - b).abs() > 1e-3;
+    assert!(turned(after, before), "the look turned the body");
+    let acked: Vec<f32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::ForceSpeedAck { orientation, .. } => Some(orientation),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(acked.len(), 1, "one ack: {acked:?}");
+    assert!(
+        !turned(acked[0], after),
+        "the ack carries the look's facing {after}, not {before}: {}",
+        acked[0]
+    );
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,

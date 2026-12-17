@@ -642,8 +642,10 @@ impl Synced {
 }
 
 /// The free look's facing sync on a stand (`0x6023d0` at `0x5faf21`), past its gate (`0x5fa110`): a
-/// mover that may turn, under the turn bit's look (`[ic+4] & 1`), now standing, faces the camera.
+/// mover that may turn, under the turn bit's look (`[ic+4] & 1`), now standing, faces the camera
+/// through a facing set at the sync's clock read (`0x6025aa`, `0x5fb260` at `0x6025c5`).
 fn face_camera_on_stand(
+    clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     rig: Option<Res<CameraControl>>,
     cam: Query<&super::FlyCam>,
@@ -658,8 +660,8 @@ fn face_camera_on_stand(
     };
     let may_turn = gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0);
     let standing = player.committed_stand_state(store.0.unit_stand_state()) == 0;
-    if may_turn && rig.world_mouse.turn() && standing {
-        player.face_yaw = cam.yaw;
+    if may_turn && rig.world_mouse.turn() && standing && player.face_yaw != cam.yaw {
+        player.set_facing(cam.yaw, clock.now());
     }
 }
 

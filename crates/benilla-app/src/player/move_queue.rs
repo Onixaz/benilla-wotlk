@@ -32,7 +32,8 @@ pub(crate) enum MoveEvent {
     Jump,
     /// The walk toggle's mode, `run` for a mover now walking (`0x6ecf10`).
     RunMode { run: bool },
-    /// The facing set, world radians (`0x6ee3a0`).
+    /// The facing set, radians on the block's own frame: the deck's aboard, else the world's
+    /// (`0x6ee3a0`).
     Facing(f32),
     /// The pitch set (`0x6ee460`).
     Pitch(f32),
@@ -170,6 +171,12 @@ impl MoveQueue {
     #[cfg(test)]
     pub(crate) fn events(&self) -> impl Iterator<Item = MoveEvent> + '_ {
         self.events.iter().map(|q| q.event)
+    }
+
+    /// The events with their times, in queue order.
+    #[cfg(test)]
+    pub(crate) fn timed(&self) -> Vec<(u32, MoveEvent)> {
+        self.events.iter().map(|q| (q.time, q.event)).collect()
     }
 }
 

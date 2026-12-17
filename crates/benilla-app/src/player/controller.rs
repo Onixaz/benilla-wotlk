@@ -7,8 +7,9 @@ use super::*;
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::MoveMode;
 
-/// The spline flag under which the time-skipped send still goes (`0x717da9`).
-const SPLINE_TIME_SKIP: u32 = 0x400;
+/// The spline flag under which the time-skipped send still goes (`0x717da9`), and the mover
+/// setter's hand-over still runs (`0x7290d1`).
+pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 
 /// Free-flies until the server places us, then drives the avatar and streams its movement as the
 /// mover; the dev chord with `F` toggles free fly. A server path on our mover runs first
@@ -17,9 +18,13 @@ const SPLINE_TIME_SKIP: u32 = 0x400;
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
+    // The relative move's read in the input pass, which the look's sets are queued at.
+    let look_ms = world
+        .get_resource_mut::<crate::async_clock::InputStamps>()
+        .and_then(|mut s| s.take_look());
     server_ride::drive_self_ride(world, idle_ms);
     let Some(Some(begun)) =
-        crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
+        crate::script_calls::raising_step_out_with(world, control_body, (idle_ms, look_ms))
     else {
         return;
     };
@@ -154,8 +159,9 @@ fn send_owed(world: &mut World, sends: Sends) {
 /// [`control`]'s body up to the update: what it raises fires as the step returns.
 #[allow(clippy::type_complexity)]
 fn control_body(
-    // The clock the movement idle read as it started (`0x6f1492`).
-    In(idle_ms): In<u32>,
+    // The clock the movement idle read as it started (`0x6f1492`), and the relative move's read in
+    // the input pass (`0x6025aa`), if it made one.
+    In((idle_ms, look_ms)): In<(u32, Option<u32>)>,
     // The frame's clock.
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -309,8 +315,8 @@ fn control_body(
     // A shadow copy, written back only on change: a `Mut` each frame marks `CursorOptions` changed,
     // and bevy_winit then re-applies the cursor to the OS every frame, which can stall.
     let mut opts_shadow = cursor_opts.bypass_change_detection().clone();
-    // The facing before the look session, restored below when the mouse may not turn the body.
-    let yaw_before_look = player.face_yaw;
+    // The facing the look session turns, set on the body below when the mouse may turn it.
+    let mut look_yaw = player.face_yaw;
     // Off the driven body's descriptor. Stunned is `UNIT_FIELD_FLAGS & 0x40000`, which skips the
     // turn and pitch emitters. Dead fails the shared precondition (health above zero), so a corpse
     // is stunned to the input tick; a ghost has health 1. The stand state gates the mouse alone:
@@ -348,7 +354,7 @@ fn control_body(
         both_buttons,
         &mut rig,
         &mut cam,
-        &mut player.face_yaw,
+        &mut look_yaw,
         &mut window,
         &mut opts_shadow,
         inspect.enabled,
@@ -362,12 +368,19 @@ fn control_body(
         rig.follow.sticky = binds.keep_smoothing();
     }
     // The mouse turns the view, but the body hand-off skips a body that is stunned, dead or seated
-    // or not ours to drive (`control_lost`, `reseat`), while the camera rotate still runs. The
-    // reference never writes the facing; writing and restoring is the same downstream. Standing up
-    // hands the camera's yaw back at the next motion sample, a snap, as the reference's hand-off
-    // commits the camera's facing rather than a delta.
-    if !mouse_turns_body || player.control_lost || player.reseat {
-        player.face_yaw = yaw_before_look;
+    // or not ours to drive (`control_lost`, `reseat`), while the camera rotate still runs. Standing
+    // up hands the camera's yaw back at the next motion sample, a snap, as the reference's hand-off
+    // commits the camera's facing rather than a delta. The hand-off is a facing set queued at the
+    // relative move's read (`0x6023d0` -> `0x5fb260` at `0x6025c5` -> `0x72ea50` at `0x5fb345`); a
+    // body a server path or free fly moves takes the facing as it is.
+    let look_turns =
+        mouse_turns_body && !player.control_lost && !player.reseat && look_yaw != player.face_yaw;
+    if look_turns {
+        if player.active && !player.detached && !player.server_riding {
+            player.set_facing(look_yaw, look_ms.unwrap_or(idle_ms));
+        } else {
+            player.face_yaw = look_yaw;
+        }
     }
     {
         let cur = cursor_opts.bypass_change_detection();
@@ -460,13 +473,13 @@ fn control_body(
     // ([`super::mover_sync::server_moves_mover`]).
     let teleported = std::mem::take(&mut player.teleported);
 
-    // A pose written from outside the move (the server's, a snap) goes into the block before the
-    // deck carries it; a teleport is the block's own (`0x98ba90`).
+    // A pose written from outside the move (the server's, a snap), its facing too, goes into the
+    // block as it is before the deck carries it; a teleport is the block's own (`0x98ba90`).
     let decks = driven::decks(transports);
     {
         let p = &mut *player;
         let transport = p.ride.as_ref().map_or(0, |r| r.guid);
-        if p.driven.wrote.is_none_or(|(pos, _)| pos != p.pos) {
+        if p.driven.wrote != Some((p.pos, p.face_yaw)) {
             p.driven.relocate(p.pos, p.face_yaw, transport, &decks);
             if teleported {
                 // The teleport, then a fall from rest unless free (`0x6ed038`, `0x6ed06c`); under the
@@ -698,12 +711,24 @@ fn control_body(
         let aim_pitch = cam.pitch + rig.smart_pivot.bias();
         if mouselook && aim_pitch != player.aim_pitch_seen {
             player.aim_pitch_seen = aim_pitch;
-            if rig.vehicle_pitch.is_none() {
-                player.mover_pitch = aim_pitch.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+            let pitch = aim_pitch.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+            if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
+                // The free look's pitch set at the relative move's read (`0x5fbe70` at `0x6025f4`).
+                player.set_pitch(pitch, look_ms.unwrap_or(idle_ms));
             }
         }
+        // A vehicle seat's aim set the pitch and sent it in its own step (`0x5fb3a0`); the block
+        // takes it as it is.
         if let Some(pitch) = rig.vehicle_pitch {
             player.mover_pitch = pitch;
+            let b = &mut player.driven.block;
+            if b.pitch != pitch {
+                b.pitch = pitch;
+                use benilla_movement::flags::{FLYING, SWIMMING};
+                if b.flags & (SWIMMING | FLYING) != 0 {
+                    b.update_anchors(false);
+                }
+            }
         }
         // The body on 12340's movement layer: this frame's verbs, then the update (`0x6f09f0`).
         let held = player.settling;
@@ -719,30 +744,18 @@ fn control_body(
             (r, scale, ghost, hover)
         };
         let p = &mut *player;
-        let wrote_facing = p.driven.wrote.map_or(p.face_yaw, |(_, f)| f);
         // The movement clock, raised to its last update's (`0x5fbc29`), and the packet clock less it.
         let call_ms = match p.driven.last_ms {
             Some(l) if (now_ms.wrapping_sub(l) as i32) < 0 => l,
             _ => now_ms,
         };
         let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
-        // The mouse's facing event, then its pitch event, at the clock at the call (`0x6025aa`;
-        // `0x5fb260` at `0x6025c5`, `0x5fbe70` at `0x6025f4`), and the swim decision's hop
-        // (`0x72eb80` at `0x730e7a`), each queued at its call (`0x6ec090`).
-        let queue_now = |p: &mut Player, event| {
+        // The swim decision's hop (`0x72eb80` at `0x730e7a`), queued at its call (`0x6ec090`).
+        if hop {
             p.driven.queue.enqueue(super::move_queue::Queued {
                 time: call_ms,
-                event,
+                event: super::move_queue::MoveEvent::Jump,
             });
-        };
-        if p.face_yaw != wrote_facing {
-            queue_now(p, super::move_queue::MoveEvent::Facing(p.face_yaw));
-        }
-        if p.mover_pitch != p.driven.block.pitch {
-            queue_now(p, super::move_queue::MoveEvent::Pitch(p.mover_pitch));
-        }
-        if hop {
-            queue_now(p, super::move_queue::MoveEvent::Jump);
         }
         // The server's events, each queued in its handler's step at its time (`0x86ae20` at
         // `0x7307ab`, `0x6ec090`), which the block keeps until the executor runs each.

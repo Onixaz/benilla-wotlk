@@ -100,6 +100,8 @@ pub(crate) struct UiInputParams<'w, 's> {
     // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
     clock: crate::async_clock::AsyncClock<'w>,
     event_time: ResMut<'w, crate::async_clock::InputEventTime>,
+    // Each event's stamp, kept for the binding dispatch's take of the same event (`0x868da9`).
+    stamps: ResMut<'w, crate::async_clock::InputStamps>,
     // A pointer move this frame is an input event too (`0x49461e`, `0x494775`).
     motion: Res<'w, bevy::input::mouse::AccumulatedMouseMotion>,
 }
@@ -126,6 +128,7 @@ pub(crate) fn feed_ui_input(
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
     let mut p = inputs.get_mut(world);
+    p.stamps.clear();
     let world_pick = p.pointer.world_pick();
     // The OS pointer is not ours while a probe drives a gesture through the real pointer path or a
     // capture pins it: skip the mouse half whole, else-arm included, whose `pointer_left_window`
@@ -227,7 +230,10 @@ pub(crate) fn feed_ui_input(
         }
         for (btn, name) in UI_MOUSE_BUTTONS {
             if buttons.just_pressed(btn) {
-                p.event_time.0 = p.clock.now();
+                let at = p.clock.now();
+                p.event_time.0 = p
+                    .stamps
+                    .stamp(crate::async_clock::TakenEvent::Button(btn, true), || at);
                 // A payload over terrain or the sky claims the click: those legs prompt, not select.
                 if btn == MouseButton::Left && p.pointer.hover.0.is_none() {
                     use benilla_ui::script::WorldPick;
@@ -238,7 +244,10 @@ pub(crate) fn feed_ui_input(
                 lua!(|s| s.mouse_button(x, y, name, true));
             }
             if buttons.just_released(btn) {
-                p.event_time.0 = p.clock.now();
+                let at = p.clock.now();
+                p.event_time.0 = p
+                    .stamps
+                    .stamp(crate::async_clock::TakenEvent::Button(btn, false), || at);
                 lua!(|s| s.mouse_button(x, y, name, false));
             }
         }
@@ -247,7 +256,8 @@ pub(crate) fn feed_ui_input(
             .notches
             .feed(crate::bindings::wheel_lines(scroll.0, scroll.1));
         if whole != 0 {
-            p.event_time.0 = p.clock.now();
+            let at = p.clock.now();
+            p.event_time.0 = p.stamps.stamp(crate::async_clock::TakenEvent::Wheel, || at);
         }
         lua!(|s| wheel_notches(s, whole, x, y));
     } else if !synthetic {
@@ -280,9 +290,16 @@ pub(crate) fn feed_ui_input(
         sup,
     };
     let mac = cfg!(target_os = "macos");
-    let events: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
-    for ev in &events {
-        p.event_time.0 = p.clock.now();
+    let events: Vec<(KeyboardInput, usize)> = p
+        .keyboard
+        .read_with_id()
+        .map(|(ev, id)| (ev.clone(), id.id))
+        .collect();
+    for (ev, id) in &events {
+        let at = p.clock.now();
+        p.event_time.0 = p
+            .stamps
+            .stamp(crate::async_clock::TakenEvent::Key(*id), || at);
         let named = match ev.key_code {
             KeyCode::Enter | KeyCode::NumpadEnter => Some("ENTER"),
             KeyCode::Escape => Some("ESCAPE"),

@@ -24,7 +24,7 @@ pub(super) const HEARTBEAT_MS: u32 = 500;
 /// clock of its last update, the heartbeat's deadline and the input it last turned into verbs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Driven {
-    pub(super) block: MoveBlock,
+    pub(crate) block: MoveBlock,
     pub(super) lists: FacetLists,
     /// The client time the last update ran to, ms; `None` before the first.
     pub(crate) last_ms: Option<u32>,
@@ -279,10 +279,7 @@ impl PlayerUnit<'_> {
                     true
                 }
                 E::Facing(f) => {
-                    let deck = self
-                        .deck(b.transport)
-                        .map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
-                    b.set_facing(f, deck);
+                    b.set_facing(f, 0.0);
                     true
                 }
                 // `0x6e9380`: a set that sinks a still water walker (`0x989bc0`'s return) sends

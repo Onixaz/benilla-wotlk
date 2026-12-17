@@ -121,7 +121,7 @@ const ALWAYS_ALLOW_PITCHING: u16 = 0x20;
 
 /// [`wobble_sets`] on our own mover in the world frame's idle, queued for the next movement idle;
 /// a pitch set closes the loot window there and then (`0x72ead0` -> `0x523640` at `0x72eb53`).
-pub(super) fn wobble_mover(world: &mut World) {
+pub(crate) fn wobble_mover(world: &mut World) {
     // The world frame's update reads the clock and hands it to the display update (`0x86ae20` at
     // `0x4f8752`, `0x6deb30` at `0x4f875a`).
     let now_ms = crate::async_clock::now(world);
@@ -179,19 +179,11 @@ fn queue_wobble(
     });
     // Each set is an event on the mover's queue at the clock the world frame's update read
     // (`0x6ec090`): the facing's first (`0x72ea50`), then the pitch's (`0x72ead0`).
-    let at = now_ms;
-    let queue = &mut player.driven.queue;
     if let Some(facing) = sets.facing {
-        queue.enqueue(super::move_queue::Queued {
-            time: at,
-            event: super::move_queue::MoveEvent::Facing(facing),
-        });
+        player.set_facing(facing, now_ms);
     }
     if let Some(pitch) = sets.pitch {
-        queue.enqueue(super::move_queue::Queued {
-            time: at,
-            event: super::move_queue::MoveEvent::Pitch(pitch),
-        });
+        player.set_pitch(pitch, now_ms);
     }
     sets.pitch.is_some()
 }

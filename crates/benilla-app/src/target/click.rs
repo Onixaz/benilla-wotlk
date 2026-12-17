@@ -46,6 +46,8 @@ pub(crate) fn act_on_right_click(
                 .unwrap_or(false);
         if held || !super::setter_system(world, walk_toward_sky_step) {
             crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        } else {
+            crate::player::sky_arm_pitch(world);
         }
     }
 }

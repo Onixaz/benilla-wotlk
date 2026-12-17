@@ -231,8 +231,14 @@ pub(super) fn steer_follow(
         &mut follow.turn_rate,
         dt,
         rig.as_deref().and_then(|r| r.vehicle_facing),
+        now,
     );
-    let pitch = approach::steer_pitch(&mut player, delta, dt);
+    let pitch = approach::steer_pitch(&mut player, delta, dt, now);
+    if pitch.set {
+        commands.queue(|world: &mut World| {
+            crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now)
+        });
+    }
     player.auto_turning = turning || pitch.pitching;
     player.auto_as_move = !approach.enabled;
     // Past the stop and not pitching, a mover that may fly takes flight for a steep goal.

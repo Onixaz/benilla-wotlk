@@ -60,6 +60,7 @@ pub(crate) fn from_env() -> Option<ProbeLook> {
 pub(crate) fn drive_probe_look(
     probe: Res<ProbeLook>,
     time: ProbeClock,
+    clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     self_player: Query<(), With<crate::net::SelfPlayer>>,
 ) {
@@ -75,7 +76,8 @@ pub(crate) fn drive_probe_look(
         .map(|t| t.rate)
         .sum();
     if rate != 0.0 {
-        player.turn_aim(rate * dt);
+        let facing = player.facing() + rate * dt;
+        player.set_facing(facing, clock.now());
     }
 }
 

@@ -145,7 +145,7 @@ struct Goal {
     /// Last frame's position.
     last_pos: Vec3,
     held: bool,
-    /// The swim pitch the sky arm sets, applied on the walk's first frame.
+    /// The swim pitch the sky arm owes, set in the arm's click ([`sky_arm_pitch`]).
     pitch: Option<f32>,
     /// `0xca11d4`: frames in a row of losing ground or not moving.
     stuck: u8,
@@ -377,6 +377,23 @@ impl AutoMove<'_, '_> {
     }
 }
 
+/// The sky arm's pitch, swimming or flying (`0x72f0ce`): a pitch set at the arm's own clock read
+/// (`0x86ae20` at `0x72f158`, `0x72ead0` at `0x72f160`), which closes the loot (`0x523640` at
+/// `0x72eb53`), inside the click that armed the walk.
+pub(crate) fn sky_arm_pitch(world: &mut World) {
+    let now = crate::async_clock::now(world);
+    let Some(pitch) = world
+        .get_resource_mut::<Approach>()
+        .and_then(|mut a| a.goal.as_mut().and_then(|g| g.pitch.take()))
+    else {
+        return;
+    };
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.set_pitch(pitch, now);
+    }
+    crate::ui_loot::close_on_move_start_now(world);
+}
+
 /// The swim pitch the sky walk takes from its ray.
 fn sky_pitch(y: f32) -> f32 {
     if y.abs() > SKY_PITCH_STEEP {
@@ -435,13 +452,15 @@ pub(super) fn bearing_or(face_yaw: f32, delta: Vec3) -> f32 {
 }
 
 /// One turn step, the rate latched by the first (`0x731650`): whether the facing still has to turn.
-/// A facing-limited vehicle clamps its target bearing into the legal range (`0x6ef3d0`).
+/// A facing-limited vehicle clamps its target bearing into the legal range (`0x6ef3d0`). The step
+/// is a facing set at the walk's clock read `now` (`0x731600`: `0x72ea50` at `0x73163a`).
 pub(super) fn steer_turn(
     player: &mut Player,
     bearing: f32,
     latched: &mut Option<f32>,
     dt: f32,
     facing_range: Option<(f32, f32)>,
+    now: u32,
 ) -> bool {
     let bearing = facing_range
         .and_then(|r| crate::vehicle::facing::clamp(bearing, r))
@@ -451,15 +470,18 @@ pub(super) fn steer_turn(
         return false;
     }
     let rate = *latched.get_or_insert_with(|| turn_rate(remaining));
-    player.face_yaw = follow::steer(player.face_yaw, bearing, rate, dt);
+    let facing = follow::steer(player.face_yaw, bearing, rate, dt);
+    player.set_facing(facing, now);
     true
 }
 
-/// A frame's pitch: still moving, which the not-moving test waits for, and over 22.5° off its aim.
+/// A frame's pitch: still moving, which the not-moving test waits for, and over 22.5° off its aim;
+/// and whether it made a pitch set, which closes the loot (`0x72ead0` -> `0x523640` at `0x72eb53`).
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub(super) struct PitchStep {
     pub(super) pitching: bool,
     pub(super) overshoot: bool,
+    pub(super) set: bool,
 }
 
 /// The elevation to a goal (`0x71b580`): straight up or down with no ground between.
@@ -471,8 +493,9 @@ fn elevation(delta: Vec3) -> f32 {
     dir.y.asin()
 }
 
-/// The walk's pitch afloat: π rad/s to the elevation, level at the surface (`0x72f1f0`).
-pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32) -> PitchStep {
+/// The walk's pitch afloat: π rad/s to the elevation, level at the surface (`0x72f1f0`), each step a
+/// pitch set at the walk's clock read `now` (`0x72ed40` at `0x731be5` -> `0x72ead0` at `0x72ed6b`).
+pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32, now: u32) -> PitchStep {
     if !(player.swimming || player.flying) || delta.length_squared() <= STUCK * STUCK {
         return PitchStep::default();
     }
@@ -483,8 +506,11 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32) -> PitchSte
                 < PITCH_DEADZONE
     });
     if delta.y > 0.0 && at_surface {
-        player.mover_pitch = 0.0;
-        return PitchStep::default();
+        let set = player.mover_pitch != 0.0;
+        if set {
+            player.set_pitch(0.0, now);
+        }
+        return PitchStep { set, ..default() };
     }
     let want = elevation(delta);
     let pitch = player.mover_pitch;
@@ -497,10 +523,11 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32) -> PitchSte
     } else {
         want.min(pitch + step)
     };
-    player.mover_pitch = next;
+    player.set_pitch(next, now);
     PitchStep {
         pitching: true,
         overshoot: (next - want).abs() > FRAC_PI_8,
+        set: true,
     }
 }
 
@@ -522,6 +549,7 @@ pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut 
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(
+    mut commands: Commands,
     clock: crate::async_clock::AsyncClock,
     mut approach: ResMut<Approach>,
     mut player: ResMut<Player>,
@@ -548,9 +576,6 @@ pub(super) fn steer_approach(
         return;
     };
     let toward = goal.toward;
-    if let Some(pitch) = goal.pitch.take() {
-        player.mover_pitch = pitch;
-    }
     let target = match toward {
         Toward::Object { verb, guid } => {
             let Some((tf, store, kind)) = index.0.get(&guid).and_then(|e| targets.get(*e).ok())
@@ -625,6 +650,7 @@ pub(super) fn steer_approach(
         &mut goal.turn_rate,
         dt,
         rig.as_deref().and_then(|r| r.vehicle_facing),
+        now,
     );
     if !turning {
         // The facing walk ends once lined up, never holding forward.
@@ -638,7 +664,12 @@ pub(super) fn steer_approach(
         player.auto_turning = turning;
         return;
     }
-    let pitch = delta.map_or_else(PitchStep::default, |d| steer_pitch(&mut player, d, dt));
+    let pitch = delta.map_or_else(PitchStep::default, |d| steer_pitch(&mut player, d, dt, now));
+    if pitch.set {
+        commands.queue(|world: &mut World| {
+            crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now)
+        });
+    }
     player.auto_turning = turning || pitch.pitching;
     // Holding forward on a row with the stuck flag, a frame that covers nothing counts.
     if goal.held
@@ -1416,7 +1447,8 @@ mod tests {
         assert!(left <= 0.5, "{left}");
     }
 
-    /// Swimming or flying, the sky walk pitches along its ray (`0x72f0ce`); on foot it stays level.
+    /// Swimming or flying, the sky walk's arm pitches along its ray inside its click (`0x72f0ce`,
+    /// `0x72f160`); on foot it stays level.
     #[test]
     fn a_swimming_or_flying_sky_walk_pitches_along_the_ray() {
         for (swimming, flying, want) in [
@@ -1436,7 +1468,8 @@ mod tests {
                     auto.walk_toward_sky(Vec3::new(1.0, 1.0, 0.0))
                 })
                 .unwrap());
-            frame(&mut app, false);
+            // The arm's click sets the pitch (`0x72ead0` at `0x72f160`).
+            sky_arm_pitch(app.world_mut());
             let pitch = app.world().resource::<Player>().mover_pitch;
             assert!((pitch - want).abs() < 1e-5, "{pitch}");
         }
@@ -1456,7 +1489,7 @@ mod tests {
                 flying,
                 ..Player::default()
             };
-            let step = steer_pitch(&mut player, delta, 0.1);
+            let step = steer_pitch(&mut player, delta, 0.1, 0);
             assert_eq!(step.pitching, stepped);
             let want = if stepped { PI * 0.1 } else { 0.0 };
             assert!((player.mover_pitch - want).abs() < 1e-5);
@@ -1467,9 +1500,9 @@ mod tests {
             mover_pitch: FRAC_PI_4 - 0.01,
             ..Player::default()
         };
-        assert!(steer_pitch(&mut player, delta, 0.1).pitching);
+        assert!(steer_pitch(&mut player, delta, 0.1, 0).pitching);
         assert!((player.mover_pitch - FRAC_PI_4).abs() < 1e-5);
-        assert!(!steer_pitch(&mut player, delta, 0.1).pitching);
+        assert!(!steer_pitch(&mut player, delta, 0.1, 0).pitching);
     }
 
     /// More than 22.5° off its aim forward waits; the not-moving test waits while it pitches.
@@ -1506,11 +1539,17 @@ mod tests {
             collision_height: crate::entities::CollisionHeight(h),
             ..Player::default()
         };
-        let step = steer_pitch(&mut player, Vec3::new(0.0, 8.0, -8.0), 0.1);
-        assert_eq!(step, PitchStep::default());
+        let step = steer_pitch(&mut player, Vec3::new(0.0, 8.0, -8.0), 0.1, 0);
+        assert_eq!(
+            step,
+            PitchStep {
+                set: true,
+                ..default()
+            }
+        );
         assert_eq!(player.mover_pitch, 0.0);
         // A goal below dives as anywhere else.
-        assert!(steer_pitch(&mut player, Vec3::new(0.0, -8.0, -8.0), 0.1).pitching);
+        assert!(steer_pitch(&mut player, Vec3::new(0.0, -8.0, -8.0), 0.1, 0).pitching);
     }
 
     /// A mover that may fly takes off for a goal over 45° and `sqrt 2` yd off (`0x731d91`).
@@ -1607,6 +1646,23 @@ mod tests {
         let second = app.world().resource::<Player>().face_yaw.abs() - first;
         let want = 800f32.to_radians() * 0.016;
         assert!((second - want).abs() < 1e-4, "{second} vs {want}");
+    }
+
+    /// The walk's turn is a facing set queued at the walk's own clock read (`0x731600`: `0x72ea50`
+    /// at `0x73163a`, onto `0x6ec090`; `0x86ae20` at `0x731a17`), not a facing the next control
+    /// picks up: the queue holds it first, at that read, with the facing it set.
+    #[test]
+    fn a_walks_turn_is_a_facing_set_queued_at_the_walks_read() {
+        let mut app = follow_world(Vec3::new(10.0, 0.0, 0.0));
+        frame(&mut app, false);
+        let now = crate::async_clock::now(app.world());
+        let player = app.world().resource::<Player>();
+        let local = player.face_yaw;
+        assert_ne!(local, 0.0, "the walk turned");
+        assert_eq!(
+            player.driven.queue.timed()[0],
+            (now, super::super::move_queue::MoveEvent::Facing(local))
+        );
     }
 
     /// The follow stops at a flat 3 yd at any speed, whose stop never scales.
@@ -1711,7 +1767,7 @@ mod tests {
         let mut latched = None;
         let range = Some((-0.5, 0.5));
         for _ in 0..20 {
-            steer_turn(&mut player, 2.0, &mut latched, 0.05, range);
+            steer_turn(&mut player, 2.0, &mut latched, 0.05, range, 0);
         }
         assert!(
             (player.face_yaw - 0.5).abs() < 1e-3,
@@ -1719,7 +1775,7 @@ mod tests {
             player.face_yaw
         );
         assert!(
-            !steer_turn(&mut player, 2.0, &mut latched, 0.05, range),
+            !steer_turn(&mut player, 2.0, &mut latched, 0.05, range, 0),
             "no further turn past limit"
         );
     }

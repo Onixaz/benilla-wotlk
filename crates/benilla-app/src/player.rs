@@ -38,6 +38,8 @@ mod camera_water;
 pub(crate) mod camera_view;
 mod driven;
 mod drunk;
+#[cfg(test)]
+pub(crate) use drunk::wobble_mover;
 mod embody;
 mod facet_probe;
 mod flight;
@@ -102,8 +104,8 @@ pub(crate) use wire_in::{
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
 // Click to Move: `crate::target`'s dispatchers start it and run the verb it owes on arrival.
 pub(crate) use approach::{
-    can_auto_interact, talk_stop, Approach, ApproachVerb, AutoMove, Refused, Subject,
-    RANGE_STOP_FRACTION,
+    can_auto_interact, sky_arm_pitch, talk_stop, Approach, ApproachVerb, AutoMove, Refused,
+    Subject, RANGE_STOP_FRACTION,
 };
 use state::{
     MoveSpeed, PlayerRide, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO, STATIONARY_CHASE_GAP_SECS,

@@ -542,35 +542,49 @@ impl Player {
         std::mem::take(&mut self.knockback)
     }
 
-    /// Turn the aim by `radians`, the scripted mouse turn (`capture::probe_look`): the same
-    /// `face_yaw` a real mouse turn writes and the facing stream diffs.
+    /// Turn the facing by `radians` from outside the move, as a server's pose writes it: the block
+    /// takes it as it is at the next control, with no set queued.
+    #[cfg(test)]
     pub(crate) fn turn_aim(&mut self, radians: f32) {
         self.face_yaw = crate::creature_anim::wrap_pi(self.face_yaw + radians);
     }
 
-    /// Set the mover pitch, the scripted dive (`capture::probe_pitch`), under the pitch setter's
-    /// ±89° clamp but without its 2^-20 deadband; returns the value stored.
-    pub(crate) fn aim_pitch(&mut self, radians: f32) -> f32 {
-        self.mover_pitch = radians.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
-        // Mouse-look pushes on a camera-pitch edge; parking the edge here keeps a still camera
-        // from overwriting the script next frame.
-        self.aim_pitch_seen = self.mover_pitch;
-        self.mover_pitch
-    }
-
-    /// Queue a facing set at `time`, as the drunk wobble does in the world frame's idle.
-    #[cfg(test)]
-    pub(crate) fn queue_facing(&mut self, facing: f32, time: u32) {
+    /// A facing set on our mover (`0x72ea50` -> `0x6ee3a0`), queued at `time` (`0x6ec090`) on the
+    /// block's own frame, the deck's aboard, for the executor to apply at that time; the facing
+    /// reads the set at once.
+    pub(crate) fn set_facing(&mut self, facing: f32, time: u32) {
+        self.face_yaw = crate::creature_anim::wrap_pi(facing);
+        if let Some(w) = self.driven.wrote.as_mut() {
+            w.1 = self.face_yaw;
+        }
+        let local = crate::creature_anim::wrap_pi(self.face_yaw - self.transport_yaw());
         self.driven.queue.enqueue(super::move_queue::Queued {
             time,
-            event: super::move_queue::MoveEvent::Facing(facing),
+            event: super::move_queue::MoveEvent::Facing(local),
         });
     }
 
-    /// How many events wait on the mover's queue.
-    #[cfg(test)]
-    pub(crate) fn queued_events(&self) -> usize {
-        self.driven.queue.events().count()
+    /// A pitch set on our mover (`0x6ee460`), queued at `time` (`0x6ec090`) for the executor to
+    /// apply at that time; the pitch reads the set at once.
+    pub(crate) fn set_pitch(&mut self, pitch: f32, time: u32) {
+        self.mover_pitch = pitch;
+        self.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::Pitch(pitch),
+        });
+    }
+
+    /// The scripted dive (`capture::probe_pitch`): a pitch set at `time` under the pitch setter's
+    /// ±89° clamp but without its 2^-20 deadband; returns the value set.
+    pub(crate) fn aim_pitch(&mut self, radians: f32, time: u32) -> f32 {
+        let pitch = radians.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+        if pitch != self.mover_pitch {
+            self.set_pitch(pitch, time);
+        }
+        // Mouse-look sets on a camera-pitch edge; parking the edge here keeps a still camera
+        // from overwriting the script next frame.
+        self.aim_pitch_seen = pitch;
+        pitch
     }
 
     /// The facing (Bevy yaw) sent as orientation, not the rendered `model_yaw`; the 3D-audio

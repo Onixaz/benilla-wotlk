@@ -37,6 +37,7 @@ mod layout;
 mod script_input;
 mod wtf;
 
+use crate::async_clock::TakenEvent;
 use chord::{BindKey, Chord};
 pub(crate) use layout::LayoutNames;
 pub(crate) use script_input::Input;
@@ -165,6 +166,7 @@ impl Plugin for BindingsPlugin {
             .init_resource::<BindingDispatch>()
             .init_resource::<BindingsState>()
             .init_resource::<crate::async_clock::InputEventTime>()
+            .init_resource::<crate::async_clock::InputStamps>()
             .add_systems(
                 Update,
                 (
@@ -370,6 +372,10 @@ pub(crate) struct DispatchInputs<'w, 's> {
     // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
     clock: crate::async_clock::AsyncClock<'w>,
     event_time: ResMut<'w, crate::async_clock::InputEventTime>,
+    // The UI pass's stamp of each event it took, handed to this dispatch of the same event.
+    stamps: ResMut<'w, crate::async_clock::InputStamps>,
+    // The relative move this pass, whose handler reads the clock for the look's sets.
+    motion: Res<'w, bevy::input::mouse::AccumulatedMouseMotion>,
 }
 
 /// [`latch_and_dispatch`]'s memory across frames.
@@ -516,9 +522,15 @@ pub(crate) fn latch_and_dispatch(
     // ── Keyboard ── press edges run their command, gated on ownership and the capture arm;
     // release edges unlatch and run the `runOnUp` up-half.
     let typing = p.capture.typing;
-    let events: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
-    for ev in &events {
-        p.event_time.0 = p.clock.now();
+    let events: Vec<(KeyboardInput, usize)> = p
+        .keyboard
+        .read_with_id()
+        .map(|(ev, id)| (ev.clone(), id.id))
+        .collect();
+    for (ev, id) in &events {
+        // The time the pass stamped the event with as it took it (`0x868da9`, `0x868dfb`).
+        let at = p.clock.now();
+        p.event_time.0 = p.stamps.take(TakenEvent::Key(*id), || at);
         let key = chord::normalize_key(ev.key_code);
         match ev.state {
             ButtonState::Pressed => {
@@ -580,7 +592,8 @@ pub(crate) fn latch_and_dispatch(
         MouseButton::Back,
     ] {
         if buttons.just_pressed(b) {
-            p.event_time.0 = p.clock.now();
+            let at = p.clock.now();
+            p.event_time.0 = p.stamps.take(TakenEvent::Button(b, true), || at);
         }
         if buttons.just_pressed(b)
             && !sup
@@ -598,7 +611,8 @@ pub(crate) fn latch_and_dispatch(
             }
         }
         if buttons.just_released(b) {
-            p.event_time.0 = p.clock.now();
+            let at = p.clock.now();
+            p.event_time.0 = p.stamps.take(TakenEvent::Button(b, false), || at);
             release!(Held::Mouse(b));
         }
     }
@@ -608,6 +622,11 @@ pub(crate) fn latch_and_dispatch(
     // command runs both halves; a plain one's up leg is a no-op in the command runner. A
     // trackpad's fractional lines carry to whole notches.
     let wheel = wheel_lines(p.scroll.unit, p.scroll.delta.y);
+    // The wheel message's one time, for each of its notches (`0x4948d0`).
+    let wheel_at = (wheel != 0.0).then(|| {
+        let at = p.clock.now();
+        p.stamps.take(TakenEvent::Wheel, || at)
+    });
     // Over chrome only (`PointerOverUiPanel`).
     if wheel != 0.0 && !sup && !p.over_ui.0 {
         let steps = locals.notches.feed(wheel);
@@ -625,11 +644,19 @@ pub(crate) fn latch_and_dispatch(
         if let Some(command) = resolve!(chord, false).map(str::to_owned) {
             for _ in 0..steps.unsigned_abs() {
                 // The notch's press and release at its wheel message's time (`0x4948d0`).
-                p.event_time.0 = p.clock.now();
+                p.event_time.0 = wheel_at.unwrap_or_default();
                 press!(command.clone(), Held::Wheel);
                 release!(Held::Wheel);
             }
         }
+    }
+
+    // ── The relative move ── its handler (`0x5fba60` at `0x512ce7`) syncs the free look's facing
+    // (`0x6023d0` at `0x5fbbb4`), which reads the clock for its facing and pitch sets (`0x6025aa`),
+    // after every event the pass stamped.
+    if p.motion.delta != Vec2::ZERO {
+        let at = p.clock.now();
+        p.stamps.set_look(at);
     }
 
     // ── The stuck-latch sweep ── a release the window never saw: a latch whose base key reads up
@@ -808,6 +835,7 @@ mod tests {
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
             .init_resource::<crate::async_clock::InputEventTime>()
+            .init_resource::<crate::async_clock::InputStamps>()
             .init_resource::<LayoutNames>()
             .init_resource::<FrameEdges>()
             // The frame's edges, read off the word and the one-shot verbs' calls by the tests.
