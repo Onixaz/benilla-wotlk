@@ -260,7 +260,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     m.set(
         "Clear",
-        lua.create_function(|lua, this: Table| with_smf(lua, &this, ScrollingMessageState::clear))?,
+        lua.create_function(|lua, this: Table| {
+            with_smf(lua, &this, ScrollingMessageState::clear)?;
+            super::free_line_strings(lua, frame_handle_of(lua, &this)?);
+            Ok(())
+        })?,
     )?;
     m.set(
         "ScrollUp",
@@ -336,7 +340,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetMaxLines",
         lua.create_function(|lua, (this, n): (Table, i64)| {
-            with_smf(lua, &this, |smf| smf.set_max_lines(n.max(1) as usize))
+            with_smf(lua, &this, |smf| smf.set_max_lines(n.max(1) as usize))?;
+            super::free_line_strings(lua, frame_handle_of(lua, &this)?);
+            Ok(())
         })?,
     )?;
     m.set(
