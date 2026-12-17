@@ -4,11 +4,16 @@
 //! pass (`0x495320`).
 
 use super::characterization_tests::{Rig, OBJECT_TYPE_PLAYER};
-use crate::portrait::{DressUpPreview, PaperDollBooth};
+use crate::portrait::{DressUpPreview, PaperDollBooth, TabardBooth};
 
-/// The paper doll booth's facing, which the character and tabard panes write.
+/// The paper doll booth's facing, which the character pane writes.
 fn paper_doll(rig: &Rig) -> f32 {
     rig.app.world().resource::<PaperDollBooth>().yaw
+}
+
+/// The tabard booth's facing, which the tabard pane writes.
+fn tabard(rig: &Rig) -> f32 {
+    rig.app.world().resource::<TabardBooth>().yaw
 }
 
 /// The dressing room booth's facing.
@@ -86,11 +91,7 @@ fn a_shown_tabard_pane_on_update_turn_reaches_the_booth_in_its_frame() {
     rig.run(1);
     turn_on_update(&mut rig, "TabardModel", 2.5);
     rig.run(1);
-    assert_eq!(
-        paper_doll(&rig),
-        2.5,
-        "read after the OnUpdate that turned it"
-    );
+    assert_eq!(tabard(&rig), 2.5, "read after the OnUpdate that turned it");
 }
 
 /// The booth reads the facing as the model frame renders (`0x960240`), in the UI render
@@ -121,28 +122,10 @@ fn a_hidden_character_pane_facing_does_not_reach_the_booth() {
     assert_eq!(paper_doll(&rig), before, "a hidden pane does not render");
 }
 
-/// With the character window closed only the tabard pane renders (`0x960240`), so its turn holds
-/// the booth however the two reads are ordered: the hidden character pane's own facing (set
-/// here to differ) never reaches it (`0x49187b`).
+/// Each pane writes the facing of its own frame (`0x9606e0`): with both shown, turning the tabard
+/// pane leaves the character pane still, and turning the character pane leaves the tabard pane.
 #[test]
-fn a_tabard_turn_holds_the_booth_against_a_hidden_character_pane() {
-    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
-        return;
-    };
-    call(
-        &mut rig,
-        "CharacterModelFrame:SetFacing(0.25) TabardFrame:Show()",
-    );
-    rig.run(1);
-    turn_on_update(&mut rig, "TabardModel", 2.5);
-    rig.run(2);
-    assert_eq!(paper_doll(&rig), 2.5, "only the shown pane renders");
-}
-
-/// Both panes share the paper doll booth until #1706 gives the tabard pane its own; while both
-/// show, the tabard pane's read runs last and holds it.
-#[test]
-fn with_both_panes_shown_the_tabard_pane_holds_the_shared_booth() {
+fn with_both_panes_shown_each_turns_its_own_booth() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -157,5 +140,18 @@ fn with_both_panes_shown_the_tabard_pane_holds_the_shared_booth() {
         script.frame_visible("CharacterModelFrame") && script.frame_visible("TabardModel"),
         "both panes shown"
     );
-    assert_eq!(paper_doll(&rig), 2.5);
+    assert_eq!(paper_doll(&rig), 0.25, "the character pane keeps its own");
+    assert_eq!(tabard(&rig), 2.5, "the tabard pane its own");
+    turn_on_update(&mut rig, "TabardModel", 1.0);
+    rig.run(1);
+    assert_eq!(
+        paper_doll(&rig),
+        0.25,
+        "a tabard turn leaves the character pane"
+    );
+    assert_eq!(tabard(&rig), 1.0);
+    turn_on_update(&mut rig, "CharacterModelFrame", 2.0);
+    rig.run(1);
+    assert_eq!(paper_doll(&rig), 2.0);
+    assert_eq!(tabard(&rig), 1.0, "a character turn leaves the tabard pane");
 }

@@ -87,6 +87,7 @@ mod local_state;
 mod locale_names;
 mod login;
 mod minimap;
+mod model_frame;
 mod nameplates;
 mod names;
 mod net;

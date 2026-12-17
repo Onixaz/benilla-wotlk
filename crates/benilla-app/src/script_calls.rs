@@ -363,6 +363,41 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Dismount = call {
         return with_world(crate::ui_shapeshift::dismount).is_some();
     }
+    // `SummonFriend(unit)` (`0x523260`): send selection to the friend when different (`0x5232cd`),
+    // cast the book's summon-friend spell through `0x80da40` (`0x5232e1`), then restore selection
+    // (`0x5232fb`).
+    if let ScriptCall::SummonFriend {
+        guid,
+        spell,
+        restore,
+    } = call
+    {
+        return with_world(|world| {
+            if restore.is_some() {
+                if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                    let _ = net.0.send(crate::net::ClientCommand::SetSelection { guid });
+                }
+            }
+            if spell != 0 {
+                apply_generic(
+                    world,
+                    ScriptCall::CastSpell {
+                        spell_id: spell,
+                        at: benilla_ui::script::CastAt::Guid(guid),
+                        via_book: false,
+                    },
+                );
+            }
+            if let Some(prev) = restore {
+                if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                    let _ = net
+                        .0
+                        .send(crate::net::ClientCommand::SetSelection { guid: prev });
+                }
+            }
+        })
+        .is_some();
+    }
     // The verbs that press off a queued intent: their drain, each press at its own step.
     if let ScriptCall::Press(verb) = call {
         return with_world(|world| press_verb(world, verb)).is_some();
@@ -665,6 +700,26 @@ fn answer_step(
             crate::ui_chat::input::send_addon_message(world, send);
             Some(HostAnswer::Done)
         }
+        // `InteractUnit(unitToken[, exactMatch])` (`0x527f00` -> `0x5277b0`): resolves the target
+        // object and runs the world right-click (select + interact) inside the call.
+        HostAsk::InteractUnit { unit, exact } => {
+            match crate::target::resolve_interact_unit(world, UiScript::in_call(lua), unit, exact) {
+                crate::target::InteractResolve::NoActivePlayer => Some(HostAnswer::Done),
+                crate::target::InteractResolve::Target(None) => Some(HostAnswer::Declined),
+                crate::target::InteractResolve::Target(Some(entity)) => {
+                    step_then_fire(
+                        world,
+                        |world| {
+                            crate::target::hold_setter_rest(world, |world| {
+                                crate::target::right_click_entity_in_call(world, entity);
+                            })
+                        },
+                        |world, &(_, rest)| crate::target::setter_tail(world, rest),
+                    );
+                    Some(HostAnswer::Done)
+                }
+            }
+        }
         // Answered above, outside the borrow.
         HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit => None,
     }
@@ -722,6 +777,19 @@ fn apply_one(
             }
             ScriptCall::TargetNearest { mode, reverse } => {
                 appliers.p0().target_nearest(mode, reverse, ui.0);
+            }
+            ScriptCall::TargetDirection {
+                facing,
+                cone,
+                enemy,
+            } => {
+                appliers.p0().target_direction(facing, cone, enemy, ui.0);
+            }
+            ScriptCall::TargetDirectionFinished => {
+                appliers.p0().target_direction_finished();
+            }
+            ScriptCall::TargetTotem(slot) => {
+                appliers.p0().target_totem(slot, ui.0);
             }
             ScriptCall::TargetLastTarget => appliers.p0().target_last_target(ui.0),
             ScriptCall::ClearTarget => appliers.p0().clear_target(ui.0),
@@ -781,6 +849,27 @@ fn apply_one(
             ScriptCall::CastShapeshiftForm(spell_id) => {
                 crate::ui_shapeshift::cast_form(&mut appliers.p3(), spell_id);
             }
+            ScriptCall::Stuck => {
+                let mut cast = appliers.p3();
+                let spell_id = cast
+                    .ladder
+                    .spells
+                    .as_deref()
+                    .zip(cast.ladder.actions.as_deref())
+                    .and_then(|(s, a)| {
+                        s.learned_with_effect(&a.spells, crate::ui_gm_ticket::SPELL_EFFECT_STUCK)
+                    })
+                    .unwrap_or(0);
+                if spell_id != 0 {
+                    crate::ui_spellbook::cast_spell(
+                        &mut cast,
+                        spell_id,
+                        benilla_ui::script::CastAt::Selection,
+                        false,
+                        script,
+                    );
+                }
+            }
             ScriptCall::UseAction(press) => {
                 match crate::ui_action::use_action(&mut appliers.p4(), script, ui.0, press) {
                     crate::ui_action::UseOutcome::Done => {}
@@ -812,6 +901,7 @@ fn apply_one(
             // Applied by the caller, which holds no borrow for its view write.
             ScriptCall::Press(_)
             | ScriptCall::Dismount
+            | ScriptCall::SummonFriend { .. }
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
             | ScriptCall::ItemPick(_)

@@ -15,8 +15,8 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag, optional_string};
-use super::calls::{NearestMode, ScriptCall};
+use super::binding_abi::{bool_or_default, flag, optional_string, string_arg};
+use super::calls::{HostAnswer, HostAsk, NearestMode, ScriptCall};
 use super::UiScript;
 
 /// A held movement command: one bit of the reference's `[InputControl+4]` word, set by its Start
@@ -470,11 +470,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // ── The main table ──────────────────────────────────────────────────────────────────────
-    // The six `TargetNearest*` shims are byte-identical but for the mode: argument 1, read as a
+    // The seven `TargetNearest*` shims are byte-identical but for the mode: argument 1, read as a
     // boolean with default 0, is the reverse flag, then the nearest-target call takes
-    // `(reverse, mode)`. The enemy and friend four run once per macro (`0x525ad0` to `0x525b90`);
-    // the party and raid two have no such check (`0x525bd0`).
-    let nearest: [(&str, NearestMode, bool); 6] = [
+    // `(reverse, mode)`. `TargetNearest` and the enemy/friend four run once per macro (`0x525a90`
+    // to `0x525b90`); the party and raid two have no such check (`0x525bd0`).
+    let nearest: [(&str, NearestMode, bool); 7] = [
+        ("TargetNearest", NearestMode::Any, true),
         ("TargetNearestEnemy", NearestMode::Enemy, true),
         ("TargetNearestEnemyPlayer", NearestMode::EnemyPlayer, true),
         ("TargetNearestFriend", NearestMode::Friend, true),
@@ -495,6 +496,87 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // `TargetDirectionEnemy(facing [, cone])` (`0x525c30`) and `TargetDirectionFriend(facing [,
+    // cone])` (`0x525cd0`): require a numeric facing, consume the macro once-per-run nearest bit,
+    // gate on protected-call taint (`0x5252d9`), and run the cone walk (`0x5252d0`).
+    for (name, usage, enemy) in [
+        (
+            "TargetDirectionEnemy",
+            "Usage: TargetDirectionEnemy(facing)",
+            true,
+        ),
+        (
+            "TargetDirectionFriend",
+            "Usage: TargetDirectionFriend(facing)",
+            false,
+        ),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, args: MultiValue| {
+                let Some(facing) = args
+                    .front()
+                    .and_then(|v| lua.coerce_number(v.clone()).ok().flatten())
+                else {
+                    return Err(mlua::Error::RuntimeError(usage.into()));
+                };
+                if !super::binding_commands::take_macro_target_nearest(lua) {
+                    return Ok(());
+                }
+                let cone = args
+                    .get(1)
+                    .and_then(|v| lua.coerce_number(v.clone()).ok().flatten())
+                    .unwrap_or(0.0) as f32;
+                if !super::taint::secure_only(lua) {
+                    return Ok(());
+                }
+                push_call(
+                    lua,
+                    ScriptCall::TargetDirection {
+                        facing: facing as f32,
+                        cone,
+                        enemy,
+                    },
+                );
+                Ok(())
+            })?,
+        )?;
+    }
+    // `TargetDirectionFinished()` (`0x515560`): zeroes `[0xbd07d8]`, no arguments or taint gate.
+    g.set(
+        "TargetDirectionFinished",
+        lua.create_function(|lua, _: MultiValue| {
+            push_call(lua, ScriptCall::TargetDirectionFinished);
+            Ok(())
+        })?,
+    )?;
+    // `InteractUnit(unitToken[, exactMatch])` (`0x527f00`): usage on non-string arg 1, blocked
+    // action feedback with no return values when tainted (`0x527f81`), otherwise resolves
+    // `"mouseover"` (`[0xbd07a0]`) or the closest object match (`0x520190`, typemask 0x1, mode 0)
+    // and runs the world right-click (`0x5277b0`), returning `1` on success else `nil`.
+    g.set(
+        "InteractUnit",
+        lua.create_function(|lua, args: MultiValue| {
+            let unit = string_arg(
+                lua,
+                args.front().cloned().unwrap_or(Value::Nil),
+                "Usage: InteractUnit(unitToken[, exactMatch])",
+            )?;
+            let exact = bool_or_default(args.get(1), false);
+            if !super::taint::secure_only(lua) {
+                return Ok(MultiValue::new());
+            }
+            let ok = matches!(
+                super::calls::ask_host(lua, &HostAsk::InteractUnit { unit, exact }),
+                Some(HostAnswer::Done)
+            );
+            Ok(MultiValue::from_vec(vec![if ok {
+                Value::Integer(1)
+            } else {
+                Value::Nil
+            }]))
+        })?,
+    )?;
     // `TargetLastTarget()` and `AttackTarget()` read no argument.
     g.set(
         "TargetLastTarget",
@@ -922,5 +1004,233 @@ mod tests {
                 ScriptCall::ClearTarget,
             ]
         );
+    }
+
+    /// `TargetNearest`, `TargetNearestEnemyPlayer` and `TargetNearestFriendPlayer` (`0x525a90`,
+    /// `0x525b10`, `0x525b90`): modes, reverse flag, once-per-macro gating, and the stock
+    /// `Bindings.xml` bodies (`TARGETNEARESTENEMYPLAYER`, `TARGETPREVIOUSENEMYPLAYER`,
+    /// `TARGETNEARESTFRIENDPLAYER`, `TARGETPREVIOUSFRIENDPLAYER`) and slash commands.
+    #[test]
+    fn target_nearest_and_player_variants_drive_modes_bindings_and_slash_commands() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            TargetNearest()
+            TargetNearest(1)
+            TargetNearestEnemyPlayer()
+            TargetNearestEnemyPlayer(1)
+            TargetNearestFriendPlayer()
+            TargetNearestFriendPlayer(1)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.take_script_calls(),
+            vec![
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::Any,
+                    reverse: false,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::Any,
+                    reverse: true,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::EnemyPlayer,
+                    reverse: false,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::EnemyPlayer,
+                    reverse: true,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::FriendPlayer,
+                    reverse: false,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::FriendPlayer,
+                    reverse: true,
+                },
+            ]
+        );
+
+        // Once per macro (`0x525a9c`): a second nearest call inside the same macro run is skipped.
+        s.run(
+            r#"
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("EXECUTE_CHAT_LINE")
+            f:SetScript("OnEvent", function(_, _, line)
+                if line == "/nearest1" then TargetNearest()
+                elseif line == "/nearest2" then TargetNearestEnemyPlayer()
+                end
+            end)
+            RunMacroText("/nearest1\n/nearest2")
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.take_script_calls(),
+            vec![ScriptCall::TargetNearest {
+                mode: NearestMode::Any,
+                reverse: false,
+            }]
+        );
+
+        // Stock `Bindings.xml` bodies and `SecureCmdList` slash command bodies.
+        let xml = r#"<Bindings>
+            <Binding name="TARGETNEARESTENEMYPLAYER">TargetNearestEnemyPlayer();</Binding>
+            <Binding name="TARGETPREVIOUSENEMYPLAYER">TargetNearestEnemyPlayer(1);</Binding>
+            <Binding name="TARGETNEARESTFRIENDPLAYER">TargetNearestFriendPlayer();</Binding>
+            <Binding name="TARGETPREVIOUSFRIENDPLAYER">TargetNearestFriendPlayer(1);</Binding>
+        </Bindings>"#;
+        let parsed = crate::bindings_xml::parse(xml).unwrap();
+        s.register_bindings(&parsed);
+        for cmd in [
+            "TARGETNEARESTENEMYPLAYER",
+            "TARGETPREVIOUSENEMYPLAYER",
+            "TARGETNEARESTFRIENDPLAYER",
+            "TARGETPREVIOUSFRIENDPLAYER",
+        ] {
+            s.execute_binding(cmd, true).unwrap();
+        }
+        assert_eq!(
+            s.take_script_calls(),
+            vec![
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::EnemyPlayer,
+                    reverse: false,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::EnemyPlayer,
+                    reverse: true,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::FriendPlayer,
+                    reverse: false,
+                },
+                ScriptCall::TargetNearest {
+                    mode: NearestMode::FriendPlayer,
+                    reverse: true,
+                },
+            ]
+        );
+    }
+
+    /// `TargetDirectionEnemy`, `TargetDirectionFriend` and `TargetDirectionFinished` (`0x525c30`,
+    /// `0x525cd0`, `0x515560`): usage errors, optional cone, taint gate (`0x5252d9`), and
+    /// once-per-macro gating.
+    #[test]
+    fn target_direction_verbs_validate_args_taint_and_calls() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s
+            .run("TargetDirectionEnemy()")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: TargetDirectionEnemy(facing)"));
+        assert!(s
+            .run("TargetDirectionFriend('nope')")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: TargetDirectionFriend(facing)"));
+
+        s.run(
+            r#"
+            TargetDirectionEnemy(1.5)
+            TargetDirectionFriend(0.5, 0.75)
+            TargetDirectionFinished()
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.take_script_calls(),
+            vec![
+                ScriptCall::TargetDirection {
+                    facing: 1.5,
+                    cone: 0.0,
+                    enemy: true,
+                },
+                ScriptCall::TargetDirection {
+                    facing: 0.5,
+                    cone: 0.75,
+                    enemy: false,
+                },
+                ScriptCall::TargetDirectionFinished,
+            ]
+        );
+
+        // Tainted caller (`0x5252d9`): fires `ADDON_ACTION_FORBIDDEN` and pushes no call;
+        // `TargetDirectionFinished` (`0x515560`) has no taint check.
+        s.run(
+            r#"
+            FORBIDDEN = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+            f:SetScript("OnEvent", function(_, _, addon, fnName)
+                FORBIDDEN[#FORBIDDEN + 1] = tostring(addon) .. "|" .. tostring(fnName)
+            end)
+            "#,
+        )
+        .unwrap();
+        s.with_addon_owner("DirAddon", || {
+            s.run("TargetDirectionEnemy(0) TargetDirectionFriend(0) TargetDirectionFinished()")
+        })
+        .unwrap();
+        assert_eq!(
+            s.take_script_calls(),
+            vec![ScriptCall::TargetDirectionFinished]
+        );
+        let forbidden: Vec<String> = s.eval("return FORBIDDEN").unwrap();
+        assert_eq!(
+            forbidden,
+            vec![
+                "DirAddon|TargetDirectionEnemy()",
+                "DirAddon|TargetDirectionFriend()",
+            ]
+        );
+    }
+
+    /// `InteractUnit` (`0x527f00`): usage on non-string arg 1, taint refusal with zero return
+    /// values (`0x527f81`), and `1` vs `nil` from the host's answer.
+    #[test]
+    fn interact_unit_validates_usage_taint_and_return_values() {
+        let s = UiScript::new().unwrap();
+        assert!(s
+            .run("InteractUnit()")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: InteractUnit(unitToken[, exactMatch])"));
+        assert!(s
+            .run("InteractUnit(true)")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: InteractUnit(unitToken[, exactMatch])"));
+
+        // Without a host answerer lent, untainted `InteractUnit` pushes 1 value (`nil`).
+        let (n, val): (i64, Value) = s
+            .eval(r##"return select("#", InteractUnit("target")), InteractUnit("target")"##)
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(val.is_nil());
+
+        // Tainted caller (`0x527f81`): fires `ADDON_ACTION_FORBIDDEN` and pushes 0 return values.
+        s.run(
+            r#"
+            FORBIDDEN = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+            f:SetScript("OnEvent", function(_, _, addon, fnName)
+                FORBIDDEN[#FORBIDDEN + 1] = tostring(addon) .. "|" .. tostring(fnName)
+            end)
+            "#,
+        )
+        .unwrap();
+        let tainted_n: i64 = s
+            .with_addon_owner("BadAddon", || {
+                s.eval(r##"return select("#", InteractUnit("target"))"##)
+            })
+            .unwrap();
+        assert_eq!(tainted_n, 0);
+        let forbidden: Vec<String> = s.eval("return FORBIDDEN").unwrap();
+        assert_eq!(forbidden, vec!["BadAddon|InteractUnit()"]);
     }
 }

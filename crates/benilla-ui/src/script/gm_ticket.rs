@@ -258,11 +258,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `Stuck()` (`0x510410`): the stuck spell's cast, inside the call.
+    // `Stuck()` (`0x510410`): the spell book's stuck spell cast through `0x80da40`, inside the call.
     g.set(
         "Stuck",
-        lua.create_function(|_, ()| {
-            super::live::write_live(|l| l.cast_stuck());
+        lua.create_function(|lua, ()| {
+            super::calls::make(lua, super::ScriptCall::Stuck);
             Ok(())
         })?,
     )?;

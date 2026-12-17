@@ -337,12 +337,13 @@ pub(crate) fn settle_in(world: &mut World, root: Entity) {
     let walked = settle_tree_in(world, root);
     // A rig in it takes its first pose, rows and anchor seats from the propagated root.
     benilla_world::rig_anim::repose_now(world, &walked);
+    benilla_world::rig_palette::publish_now(world);
     place_in_views(world, &walked);
 }
 
 /// Bevy's transform, visibility propagation and bounds passes over `root`'s subtree; returns the
 /// subtree's entities that a view can draw.
-fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
+pub(crate) fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
     let parent = world.get::<ChildOf>(root).map(ChildOf::parent);
     let parent_global = parent.and_then(|p| world.get::<GlobalTransform>(p).copied());
     let parent_flag = parent.and_then(|p| world.get::<InheritedVisibility>(p).copied());
@@ -373,19 +374,6 @@ fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
         bound(world, e);
     }
     walked
-}
-
-/// The render's scene views and the model trees they draw, moved after the passes: each tree
-/// settled ([`settle_tree_in`]) and its rigs re-posed, then each view refreshed
-/// ([`refresh_view_in`]).
-pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Entity]) {
-    for &tree in trees {
-        let walked = settle_tree_in(world, tree);
-        benilla_world::rig_anim::repose_now(world, &walked);
-    }
-    for &view in views {
-        refresh_view_in(world, view);
-    }
 }
 
 /// [`ViewNow::refresh`] on a `World`, for a root view whose pose, lens, target or switch moved:

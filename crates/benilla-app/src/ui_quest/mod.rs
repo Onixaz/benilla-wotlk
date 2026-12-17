@@ -552,7 +552,10 @@ pub(crate) fn take_interact_target(world: &mut World, npc: u64) {
     }
 }
 
-/// The questgiver window's close (`0x58ca70`): nothing with no giver (`0x58ca85`); a decline owed to a player in view (`0x58ca91`-`0x58cb1f`); unless `keep_open`, the giver zeroed and `QUEST_FINISHED` fired (`0x58cb6b`, `0x58cb98`). The panel's text stays, as the publisher's globals do.
+/// The questgiver window's close (`0x58ca70`): nothing with no giver (`0x58ca85`); a decline owed
+/// to a giver that resolves to a player object (`0x58ca91`-`0x58cb1f`, type mask `0x10` at
+/// `0x58caa5`); unless `keep_open`, the giver zeroed and `QUEST_FINISHED` fired (`0x58cb6b`,
+/// `0x58cb98`). The panel's text stays, as the publisher's globals do.
 pub(crate) fn giver_finished(world: &mut World, keep_open: bool, quest: u32, decline: bool) {
     let Some(giver) = world.get_non_send_resource::<QuestGiver>() else {
         return;
@@ -560,10 +563,12 @@ pub(crate) fn giver_finished(world: &mut World, keep_open: bool, quest: u32, dec
     let Some(npc) = giver.npc else {
         return;
     };
-    let in_view = world
+    let resolved_player = world
         .get_resource::<GuidIndex>()
-        .is_some_and(|i| i.0.contains_key(&npc));
-    if decline && benilla_protocol::guid::is_player(npc) && in_view {
+        .and_then(|i| i.0.get(&npc).copied())
+        .and_then(|e| world.get::<ObjectStore>(e))
+        .is_some_and(|s| s.0.type_mask() & 0x10 != 0);
+    if decline && resolved_player {
         let to = giver.quest_npc().unwrap_or(npc);
         if let Some(net) = world.get_resource::<NetCommands>() {
             let _ = net.0.send(ClientCommand::QuestPushResult {
@@ -594,9 +599,25 @@ pub(crate) fn close_interaction(world: &mut World) {
     giver_finished(world, false, 0, true);
 }
 
-/// The close's decline owed to a sharing player (`0x58cadc`-`0x58cb09`): to the inform guid when set, else the source, naming the open quest. The player test is the guid's shape; the reference's also needs the sharer in view, which the range guard ensures.
-fn close_quest(npc: u64, reply_to: u64, quest: u32, commands: &NetCommands) {
-    if benilla_protocol::guid::is_player(npc) {
+/// What `DeclineQuest` (`0x58ce2f`) and the quest close (`0x58caa5`) read off the giver's resolved
+/// object: its `OBJECT_FIELD_TYPE` mask and `UNIT_NPC_FLAGS`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GiverObject {
+    pub(crate) type_mask: u32,
+    pub(crate) npc_flags: u32,
+}
+
+/// The close's decline owed to a sharing player (`0x58caa5`-`0x58cb1f`): sent only when the giver
+/// resolves to a held player object (`type_mask & 0x10`), to the inform guid when set, else the
+/// source, naming the open quest.
+fn close_quest(
+    npc: u64,
+    reply_to: u64,
+    quest: u32,
+    giver_obj: Option<GiverObject>,
+    commands: &NetCommands,
+) {
+    if giver_obj.is_some_and(|o| o.type_mask & 0x10 != 0) {
         debug!("ui_quest: closing {npc:#x}'s shared quest {quest} — declining it");
         let _ = commands.0.send(ClientCommand::QuestPushResult {
             sharer: reply_to,
@@ -621,40 +642,41 @@ enum DeclineLeg {
     UseObject,
 }
 
-/// `DeclineQuest`'s fork; the re-open legs leave the window up, and items and players are taken by
-/// guid shape. In order:
+/// `DeclineQuest`'s fork (`0x58ce00`) over the resolved object (`0x58ce2f`, type mask `0x1`). In
+/// order:
 ///
-/// 1. the already-acted latch set, or the source unresolvable: nothing;
-/// 2. a unit with the gossip NPC flag, with our player found (`0x58ce5d`, `0x58ce64`):
-///    `CMSG_GOSSIP_HELLO`, whatever the close-on-cancel latch says; with no player it falls to 3;
-/// 3. an item, a player, or a non-zero close-on-cancel latch: the teardown;
-/// 4. a GameObject: its right-click `[vtbl+0xb0]` (`0x711140`), the use (`0x58ceb2`);
-/// 5. anything else: `CMSG_QUESTGIVER_HELLO`.
+/// 1. the already-acted latch set (`0x58ce09`), or the source not resolved to a held object
+///    (`0x58ce3b`): nothing;
+/// 2. a unit (`type_mask & 0x8`) with the gossip NPC flag (`0x1`), with our player found
+///    (`0x58ce44`-`0x58ce64`): `CMSG_GOSSIP_HELLO`, whatever the close-on-cancel latch says;
+///    with no player it falls to 3;
+/// 3. an item or player (`type_mask & 0x12`, `0x58ce88`), or a non-zero close-on-cancel latch
+///    (`0x58ce8c`): the teardown (`0x58ce9d`);
+/// 4. a GameObject (`type_mask & 0x20`, `0x58ceab`): its right-click `[vtbl+0xb0]` (`0x711140`),
+///    the use (`0x58ceb2`);
+/// 5. anything else: `CMSG_QUESTGIVER_HELLO` (`0x58cece`).
 fn decline_leg(
-    npc: u64,
     acted: bool,
     close_on_cancel: u32,
-    npc_flags: Option<u32>,
+    giver_obj: Option<GiverObject>,
     own_player: bool,
 ) -> DeclineLeg {
-    use benilla_protocol::guid;
     if acted {
         return DeclineLeg::Nothing;
     }
-    if guid::is_player(npc) || guid::is_item(npc) {
-        return DeclineLeg::Teardown;
-    }
-    let Some(flags) = npc_flags else {
+    let Some(obj) = giver_obj.filter(|o| o.type_mask & 0x1 != 0) else {
         return DeclineLeg::Nothing;
     };
-    let unit = guid::is_creature_or_pet(npc);
-    if unit && flags & crate::target::cursor_mode::npc_flags::GOSSIP != 0 && own_player {
+    if obj.type_mask & 0x8 != 0
+        && obj.npc_flags & crate::target::cursor_mode::npc_flags::GOSSIP != 0
+        && own_player
+    {
         return DeclineLeg::GossipHello;
     }
-    if close_on_cancel != 0 {
+    if obj.type_mask & 0x12 != 0 || close_on_cancel != 0 {
         return DeclineLeg::Teardown;
     }
-    if guid::is_gameobject(npc) {
+    if obj.type_mask & 0x20 != 0 {
         return DeclineLeg::UseObject;
     }
     DeclineLeg::QuestgiverHello
@@ -671,9 +693,20 @@ fn view_quest(giver: &QuestGiver) -> Option<u32> {
 }
 
 /// The close's teardown inside a button's call (`0x58ca70`): the decline owed, the giver zeroed, `QUEST_FINISHED` owed (`0x58cb6b`, `0x58cb98`).
-fn teardown(giver: &mut QuestGiver, npc: u64, commands: &NetCommands) -> QuestActOutcome {
+fn teardown(
+    giver: &mut QuestGiver,
+    npc: u64,
+    giver_obj: Option<GiverObject>,
+    commands: &NetCommands,
+) -> QuestActOutcome {
     let reply_to = giver.quest_npc().unwrap_or(npc);
-    close_quest(npc, reply_to, view_quest(giver).unwrap_or(0), commands);
+    close_quest(
+        npc,
+        reply_to,
+        view_quest(giver).unwrap_or(0),
+        giver_obj,
+        commands,
+    );
     giver.clear();
     QuestActOutcome {
         finished: true,
@@ -747,12 +780,12 @@ pub(crate) fn send(giver: &mut QuestGiver, send: QuestSend, commands: &NetComman
     giver.acted = true;
 }
 
-/// A panel button inside its call: `AcceptQuest` (`0x58cd20`), `DeclineQuest` (`0x58ce00`), `CloseQuest` (`0x58d35a` -> `0x58ca70`), `CompleteQuest` (`0x58cf40`) and `GetQuestReward` (`0x58cfa0`); `npc_flags` is the giver's live `UNIT_NPC_FLAGS`, `None` when it is not held, and `own_player` whether the active guid finds our player, which the accept, the two turn-ins and the decline's gossip leg need (`0x58cd53`, `0x58cf72`, `0x58cfd3`, `0x58ce64`).
+/// A panel button inside its call: `AcceptQuest` (`0x58cd20`), `DeclineQuest` (`0x58ce00`), `CloseQuest` (`0x58d35a` -> `0x58ca70`), `CompleteQuest` (`0x58cf40`) and `GetQuestReward` (`0x58cfa0`); `giver_obj` is the giver's resolved object (`None` when it is not held in the object table), and `own_player` whether the active guid finds our player, which the accept, the two turn-ins and the decline's gossip leg need (`0x58cd53`, `0x58cf72`, `0x58cfd3`, `0x58ce64`).
 pub(crate) fn act(
     giver: &mut QuestGiver,
     action: QuestAction,
     commands: &NetCommands,
-    npc_flags: Option<u32>,
+    giver_obj: Option<GiverObject>,
     own_player: bool,
 ) -> QuestActOutcome {
     let none = QuestActOutcome::default();
@@ -760,7 +793,7 @@ pub(crate) fn act(
     match action {
         // Nothing with no giver (`0x58ca85`).
         QuestAction::Close => match giver.npc {
-            Some(npc) => teardown(giver, npc, commands),
+            Some(npc) => teardown(giver, npc, giver_obj, commands),
             None => none,
         },
         QuestAction::Decline => {
@@ -768,18 +801,12 @@ pub(crate) fn act(
             let Some(npc) = giver.npc else {
                 return none;
             };
-            let leg = decline_leg(
-                npc,
-                giver.acted,
-                giver.close_on_cancel,
-                npc_flags,
-                own_player,
-            );
+            let leg = decline_leg(giver.acted, giver.close_on_cancel, giver_obj, own_player);
             debug!("ui_quest: decline on {npc:#x} — {leg:?}");
             match leg {
                 DeclineLeg::Nothing => none,
                 // `0x58ce9d`.
-                DeclineLeg::Teardown => teardown(giver, npc, commands),
+                DeclineLeg::Teardown => teardown(giver, npc, giver_obj, commands),
                 DeclineLeg::GossipHello => {
                     let _ = commands.0.send(ClientCommand::GossipHello { guid: npc });
                     giver.acted = true;
@@ -1239,24 +1266,35 @@ mod tests {
         view: QuestView,
         own_player: bool,
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
-        const ME: u64 = 0x2A;
+        const ME: u64 = 0x1;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.insert_resource(NetCommands(tx));
         app.init_resource::<GuidIndex>();
         if own_player {
-            let fields = benilla_protocol::ObjectFields::from_pairs(&[(2, 0x19)]);
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_OBJECT_TYPE,
+                0x19,
+            )]);
             let me = app.world_mut().spawn(ObjectStore(fields)).id();
             app.insert_resource(crate::net::SelfGuid(Some(ME)));
             app.world_mut().resource_mut::<GuidIndex>().0.insert(ME, me);
         }
         app.insert_resource(crate::tutorial::Tutorials::banked_for_test());
         if let Some(flags) = npc_flags {
-            // 147 = `UNIT_NPC_FLAGS` (the descriptor index `unit_npc_flags()` reads).
-            let fields = benilla_protocol::ObjectFields::from_pairs(&[(
-                benilla_protocol::field::FIELD_UNIT_NPC_FLAGS,
-                flags,
-            )]);
+            let type_mask = if benilla_protocol::guid::is_player(giver) {
+                0x19
+            } else if benilla_protocol::guid::is_item(giver) {
+                0x03
+            } else if benilla_protocol::guid::is_gameobject(giver) {
+                0x21
+            } else {
+                0x09
+            };
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, type_mask),
+                (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, flags),
+            ]);
             let e = app.world_mut().spawn(ObjectStore(fields)).id();
             app.world_mut()
                 .resource_mut::<GuidIndex>()
@@ -1594,11 +1632,12 @@ mod tests {
         }
     }
 
-    /// Both verbs reach the teardown: `CloseQuest` directly, `DeclineQuest` through its player leg.
+    /// Both verbs reach the teardown when the sharer resolves to a held player object:
+    /// `CloseQuest` directly (`0x58caa5`), `DeclineQuest` through its player leg (`0x58ce88`).
     #[test]
     fn every_way_out_of_a_shared_quest_answers_the_sharer() {
         for verb in ["DeclineQuest()", "CloseQuest()"] {
-            let sent = drain_after(SHARER, None, 0, verb);
+            let sent = drain_after(SHARER, Some(0), 0, verb);
             assert!(
                 matches!(
                     sent.as_slice(),
@@ -1610,6 +1649,29 @@ mod tests {
                 ),
                 "{verb} must answer the sharer, naming the open quest: {sent:?}"
             );
+        }
+    }
+
+    /// A player or item giver that has left the object table resolves to nothing: `DeclineQuest`
+    /// does nothing and keeps the window (`0x58ce3b`), and `CloseQuest` closes without sending a
+    /// decline (`0x58caa5`).
+    #[test]
+    fn an_unheld_player_or_item_giver_is_ignored_by_decline_and_sends_no_close_decline() {
+        const ITEM: u64 = 0x4000_0000_0000_0099;
+        for giver in [SHARER, ITEM] {
+            let (app, sent) = drain_world(giver, None, 0, "DeclineQuest()");
+            assert!(sent.is_empty(), "unheld {giver:#x}: {sent:?}");
+            assert!(
+                app.world().non_send_resource::<QuestGiver>().is_open(),
+                "DeclineQuest on an unheld giver leaves the window up (`0x58ce3b`)"
+            );
+
+            let (app, sent) = drain_world(giver, None, 0, "CloseQuest()");
+            assert!(
+                sent.is_empty(),
+                "CloseQuest on an unheld {giver:#x} sends no decline (`0x58caa5`): {sent:?}"
+            );
+            assert!(!app.world().non_send_resource::<QuestGiver>().is_open());
         }
     }
 
@@ -1655,7 +1717,7 @@ mod tests {
     #[test]
     fn declining_an_item_quest_closes_silently() {
         const ITEM: u64 = 0x4000_0000_0000_0099; // HIGHGUID_ITEM
-        let (app, sent) = drain_world(ITEM, None, 0, "DeclineQuest()");
+        let (app, sent) = drain_world(ITEM, Some(0), 0, "DeclineQuest()");
         assert!(sent.is_empty(), "{sent:?}");
         assert!(!app.world().non_send_resource::<QuestGiver>().is_open());
     }
@@ -1911,7 +1973,12 @@ mod tests {
         );
         giver_finished(app.world_mut(), true, 7, false);
         assert!(app.world().non_send_resource::<QuestGiver>().is_open());
-        let e = app.world_mut().spawn_empty().id();
+        let e = app
+            .world_mut()
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            ])))
+            .id();
         app.world_mut()
             .resource_mut::<GuidIndex>()
             .0

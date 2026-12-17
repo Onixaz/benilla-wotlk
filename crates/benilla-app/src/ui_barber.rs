@@ -81,6 +81,14 @@ pub(crate) struct BarberViewRestore<'w, 's> {
     capture: Option<Res<'w, crate::run_mode::CaptureMode>>,
 }
 
+impl BarberViewRestore<'_, '_> {
+    /// The world camera's own facing (`[cam+0x11c]`), for a reader beside this param, which holds
+    /// the camera mutably.
+    pub(crate) fn camera_yaw(&self) -> Option<f32> {
+        self.cam.iter().next().map(|c| c.yaw())
+    }
+}
+
 impl BarberRestore for BarberViewRestore<'_, '_> {
     fn restore(&mut self, face_yaw: f32) {
         if let Some(zoom) = self.zoom.as_mut() {
@@ -253,6 +261,11 @@ impl BarberLive<'_, '_> {
         }
         self.restore.queue(restore_barber_view);
         true
+    }
+
+    /// The world camera's own facing, read through the restore's camera query.
+    pub(crate) fn camera_yaw(&self) -> Option<f32> {
+        self.view.camera_yaw()
     }
 
     /// Our race row's hair token (`0x52e6d0`).

@@ -731,14 +731,6 @@ pub(crate) fn flush_after_render<A: bevy::asset::Asset>(app: &mut App) {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PresentFlush;
 
-/// A test app's render and present, chained, with `A` flushed at the present.
-#[cfg(test)]
-pub(crate) fn fixture_present<A: bevy::asset::Asset>(app: &mut App) {
-    app.configure_sets(PostUpdate, (PostPaint::Render, PostPaint::Present).chain())
-        .configure_sets(PostUpdate, PresentFlush.in_set(PostPaint::Present));
-    flush_after_render::<A>(app);
-}
-
 /// Bevy's and its plugins' own `Update` systems (the window close, the terminal's exit, the
 /// screenshots' trigger, the collider constructors, the render's checks) are no 12340 work and sit
 /// in no slot; they run after the loop, with `PostUpdate` as the paint's tail, so each takes what

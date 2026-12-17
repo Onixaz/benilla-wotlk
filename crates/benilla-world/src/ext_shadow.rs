@@ -290,6 +290,7 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
         )
+        .add_systems(Last, check_no_cascade_layers)
         .add_observer(drop_gone_view);
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.add_systems(
@@ -321,6 +322,30 @@ fn keep_held_maps(
 
 fn light_exists(lights: Query<(), With<ShadowLight>>) -> bool {
     !lights.is_empty()
+}
+
+/// An opted-out view must share no render layer with a shadow-casting directional light:
+/// `bevy_pbr` 0.18.1 `prepare_lights` unwraps the view's cascade for every view the light's
+/// layers intersect. Cheap, and debug-only: our crates keep debug assertions on in dev tests.
+fn check_no_cascade_layers(
+    views: Query<(Entity, Option<&RenderLayers>), With<bevy::light::NoDirectionalLightCascades>>,
+    lights: Query<(&DirectionalLight, Option<&RenderLayers>)>,
+) {
+    for (view, view_layers) in &views {
+        let view_layers = view_layers.cloned().unwrap_or_default();
+        for (light, light_layers) in &lights {
+            if !light.shadows_enabled {
+                continue;
+            }
+            let light_layers = light_layers.cloned().unwrap_or_default();
+            debug_assert!(
+                !view_layers.intersects(&light_layers),
+                "view {view} opts out of directional-light shadow cascades but shares a render \
+                 layer with a shadow-casting DirectionalLight: bevy_pbr prepare_lights unwraps \
+                 the cascade for every view the light's layers intersect"
+            );
+        }
+    }
 }
 
 /// Spawn, reshape or drop the light on a mode change; a fresh mode re-centres every band.
@@ -602,12 +627,14 @@ fn narrowed_cull(
 
 /// Drop from each band the casters the reference's gather leaves out of it (`0x7bb9d0`): every one
 /// in a held band; a map entity's part under the band's radius floor (the dynamic map's too) or,
-/// at modes 3 and 4, any; at mode 5 one wholly inside the next-inner map's box.
+/// at modes 3 and 4, any; at mode 5 one wholly inside the next-inner map's box. A skinned part
+/// carries no `Aabb` (`NoFrustumCulling`), and Bevy admits it to every cascade, so the owner test
+/// must not need one: a held band would otherwise keep the body where it stood when drawn.
 #[allow(clippy::type_complexity)]
 fn trim_band_casters(
     plan: Res<ShadowPlan>,
     mut lights: Query<(&Cascades, &mut CascadesVisibleEntities), With<ShadowLight>>,
-    parts: Query<(&Aabb, &GlobalTransform, Option<&ModelPart>)>,
+    parts: Query<(Option<&Aabb>, &GlobalTransform, Option<&ModelPart>)>,
     parents: Query<&ChildOf>,
     units: Query<(&WorldUnit, &GlobalTransform)>,
 ) {
@@ -651,7 +678,7 @@ fn trim_band_casters(
                             return false;
                         }
                     }
-                    let Some(inner) = inner else {
+                    let (Some(inner), Some(aabb)) = (inner, aabb) else {
                         return true;
                     };
                     let m = t.affine().matrix3;
@@ -758,6 +785,39 @@ fn owned_by_body(mut e: Entity, parents: &Query<&ChildOf>, units: &Query<&WorldU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An opted-out view on its own layer is clean.
+    #[test]
+    fn an_opted_out_view_on_its_own_layer_is_clean() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::NoDirectionalLightCascades;
+        let mut world = World::new();
+        world.spawn((NoDirectionalLightCascades, RenderLayers::layer(5)));
+        world.spawn(DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        });
+        world
+            .run_system_once(check_no_cascade_layers)
+            .expect("the check runs");
+    }
+
+    /// An opted-out view sharing a shadow-casting light's layer trips the check.
+    #[test]
+    #[should_panic(expected = "opts out of directional-light shadow cascades")]
+    fn an_opted_out_view_sharing_a_shadow_lights_layers_is_rejected() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::NoDirectionalLightCascades;
+        let mut world = World::new();
+        world.spawn(NoDirectionalLightCascades);
+        world.spawn(DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        });
+        world
+            .run_system_once(check_no_cascade_layers)
+            .expect("the check runs");
+    }
 
     #[test]
     fn map_sizes_follow_the_mode() {
@@ -936,6 +996,81 @@ mod tests {
         assert_eq!(frusta.frusta.get(&cam).map(Vec::len), Some(maps.len()));
         let dyn_map = &visible.entities.get(&cam).expect("the camera's casters")[0];
         assert!(dyn_map.entities.contains(&caster), "{:?}", dyn_map.entities);
+    }
+
+    /// At modes 3 and 4 a unit's skinned part, which carries no `Aabb` and which Bevy admits to
+    /// every cascade, casts into the dynamic map alone: a band it reached would hold the body
+    /// where it stood when the band drew, a second shadow trailing the moving one.
+    #[test]
+    fn a_skinned_unit_part_stays_out_of_the_held_bands() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::light::LightPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(ExtShadowQuality(4))
+        .insert_resource(crate::lighting::WowLighting {
+            sun_dir: Vec3::new(0.3, -0.8, 0.2).normalize(),
+            ..default()
+        })
+        .insert_resource(Viewer {
+            at: Some(Vec3::ZERO),
+            ..default()
+        });
+        plugin(&mut app);
+        let cam = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera3d::default(),
+                Transform::from_xyz(0.0, 2.0, 8.0),
+            ))
+            .id();
+        let unit = app
+            .world_mut()
+            .spawn((
+                WorldUnit {
+                    wades: true,
+                    character_light: true,
+                    scale: 1.0,
+                    height: 2.0,
+                    bound: Some(Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0))),
+                    link: None,
+                },
+                Transform::default(),
+                Visibility::Visible,
+            ))
+            .id();
+        let part = app
+            .world_mut()
+            .spawn((
+                Mesh3d(Handle::default()),
+                bevy::camera::visibility::NoFrustumCulling,
+                Transform::default(),
+                Visibility::Visible,
+                ChildOf(unit),
+            ))
+            .id();
+        app.update();
+        app.update();
+        // Past band 0's update distance: band 0 redraws this frame.
+        app.world_mut().resource_mut::<Viewer>().at = Some(Vec3::X * 3.0);
+        app.update();
+
+        let world = app.world_mut();
+        assert!(world.resource::<ShadowPlan>().draws(1), "band 0 draws");
+        let mut lights = world.query_filtered::<&CascadesVisibleEntities, With<ShadowLight>>();
+        let visible = lights.single(world).expect("one shadow light");
+        let maps = visible.entities.get(&cam).expect("the camera's casters");
+        assert_eq!(maps.len(), cascade_count(4));
+        assert!(maps[0].entities.contains(&part), "{:?}", maps[0].entities);
+        for band in &maps[1..] {
+            assert!(!band.entities.contains(&part), "{:?}", band.entities);
+        }
     }
 
     #[derive(Resource)]

@@ -52,6 +52,18 @@ impl BoothRig {
         }
     }
 
+    /// Relights a batch's fade twins onto this booth's buffer, as [`Self::variant`] relights its
+    /// steady material.
+    pub(super) fn relight(
+        &mut self,
+        twins: &super::BoothTwins,
+        materials: &mut Assets<WowModelMaterial>,
+    ) -> super::BoothTwins {
+        let blend = twins.blend.as_ref().map(|m| self.variant(m, materials));
+        let zfill = twins.zfill.as_ref().map(|m| self.variant(m, materials));
+        super::BoothTwins { blend, zfill }
+    }
+
     /// Take the "a twin could not be built" flag since the last call. When set, the bake site
     /// abandons this frame's bake without touching `Booth::baked`, so it retries once the
     /// material lands.

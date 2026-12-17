@@ -465,12 +465,26 @@ impl UnitTokens<'_, '_> {
         selection: &Selection,
         vm: VmUnits<'_>,
     ) -> Option<u64> {
+        self.token_guid_or_unknown(token, selection, vm)
+            .ok()
+            .flatten()
+    }
+
+    /// `0x60abf0` with its unknown-sentinel flag: `Ok(Some(guid))` when the token resolves to a
+    /// unit, `Ok(None)` when it is a valid token naming nobody (no name-scan fallback), and
+    /// `Err(())` when it is not a recognized token or group name (`0x5201ef`, `0x520203`).
+    pub(crate) fn token_guid_or_unknown(
+        &self,
+        token: &str,
+        selection: &Selection,
+        vm: VmUnits<'_>,
+    ) -> Result<Option<u64>, ()> {
         let w = WithSelection {
             tokens: self,
             selection,
         };
         match parse_unit_token(token) {
-            UnitTokenParse::Empty | UnitTokenParse::Nobody => return None,
+            UnitTokenParse::Empty | UnitTokenParse::Nobody => return Ok(None),
             UnitTokenParse::Unit { base: b, hops } => {
                 let guid = match b {
                     // The interact target (`0x60af67`).
@@ -484,13 +498,15 @@ impl UnitTokens<'_, '_> {
                 .unwrap_or(0);
                 if guid != 0 || hops.is_empty() {
                     if let Some(end) = follow(&w, guid, hops) {
-                        return Some(end).filter(|&g| g != 0);
+                        return Ok(Some(end).filter(|&g| g != 0));
                     }
                 }
             }
             UnitTokenParse::Name => {}
         }
-        let (guid, hops) = vm.unit_by_name(token, &w)?;
-        follow(&w, guid, hops).filter(|&g| g != 0)
+        let Some((guid, hops)) = vm.unit_by_name(token, &w) else {
+            return Err(());
+        };
+        Ok(follow(&w, guid, hops).filter(|&g| g != 0))
     }
 }

@@ -18,7 +18,7 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_graph::{
     NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
 };
-use bevy::render::render_phase::ViewSortedRenderPhases;
+use bevy::render::render_phase::{SortedPhaseItem, ViewSortedRenderPhases};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -1041,13 +1041,14 @@ impl ViewNode for FfxTransparent2dNode {
         &'static ViewTarget,
         &'static ViewDepthTexture,
         Option<&'static FfxBackdropView>,
+        Option<&'static crate::inline_view::InlineViews>,
     );
 
     fn run<'w>(
         &self,
         graph: &mut RenderGraphContext,
         render_context: &mut RenderContext<'w>,
-        (camera, view, target, depth, backdrop): QueryItem<'w, '_, Self::ViewQuery>,
+        (camera, view, target, depth, backdrop, inline): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let Some(transparent_phases) =
@@ -1099,37 +1100,75 @@ impl ViewNode for FfxTransparent2dNode {
             });
 
         let diagnostics = render_context.diagnostic_recorder();
-        let color_attachments = [Some(target.get_color_attachment())];
-        // Nothing reads the 2D camera's depth buffer after this pass; discarding it avoids a
-        // full-resolution depth writeback to memory on tile GPUs.
-        let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Discard));
+        // The pass breaks for each inline 3D view (`crate::inline_view`), which draws into this
+        // target between the items before and after its key, as a UI model frame does.
+        let breaks = inline.map_or(&[][..], |v| v.0.as_slice());
+        let items = &transparent_phase.items;
+        let mut next = 0;
+        for segment in 0..=breaks.len() {
+            let end = breaks
+                .get(segment)
+                .map_or(items.len(), |b| {
+                    crate::inline_view::items_before(
+                        items.iter().map(|i| i.sort_key().0),
+                        b.after_key,
+                    )
+                })
+                .max(next);
+            let ground_here = ground.is_some() && segment == 0;
+            if crate::inline_view::segment_opens_pass(next, end, segment, ground_here) {
+                let color_attachments = [Some(target.get_color_attachment())];
+                // Nothing reads the 2D camera's depth buffer after this pass; discarding it avoids a
+                // full-resolution depth writeback to memory on tile GPUs. The UI's quads neither test
+                // nor write it, so a later segment loads it as it is.
+                let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Discard));
 
-        // Record directly on the active command encoder instead of flushing a separate
-        // `MTLCommandBuffer` and hopping through `ComputeTaskPool` every frame.
-        let mut render_pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("main_transparent_pass_2d"),
-            color_attachments: &color_attachments,
-            depth_stencil_attachment,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        let pass_span = diagnostics.pass_span(&mut render_pass, "main_transparent_pass_2d");
-        if let Some(viewport) = camera.viewport.as_ref() {
-            render_pass.set_camera_viewport(viewport);
-        }
-        if let Some((combine, bind)) = ground.as_ref() {
-            // No span of its own: a `pass_span` is also a pipeline-statistics query, wgpu
-            // allows one active at a time, and Vulkan validation fails a nested one.
-            render_pass.set_render_pipeline(combine);
-            render_pass.set_bind_group(0, bind, &[]);
-            render_pass.draw(0..3, 0..1);
-        }
-        if !transparent_phase.items.is_empty() {
-            if let Err(err) = transparent_phase.render(&mut render_pass, world, view_entity) {
-                error!("Error encountered while rendering the transparent 2D phase {err:?}");
+                // Record directly on the active command encoder instead of flushing a separate
+                // `MTLCommandBuffer` and hopping through `ComputeTaskPool` every frame.
+                let mut render_pass =
+                    render_context.begin_tracked_render_pass(RenderPassDescriptor {
+                        label: Some("main_transparent_pass_2d"),
+                        color_attachments: &color_attachments,
+                        depth_stencil_attachment,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                let pass_span = diagnostics.pass_span(&mut render_pass, "main_transparent_pass_2d");
+                if let Some(viewport) = camera.viewport.as_ref() {
+                    render_pass.set_camera_viewport(viewport);
+                }
+                if let Some((combine, bind)) = ground.as_ref().filter(|_| segment == 0) {
+                    // No span of its own: a `pass_span` is also a pipeline-statistics query, wgpu
+                    // allows one active at a time, and Vulkan validation fails a nested one.
+                    render_pass.set_render_pipeline(combine);
+                    render_pass.set_bind_group(0, bind, &[]);
+                    render_pass.draw(0..3, 0..1);
+                }
+                if end > next {
+                    if let Err(err) = transparent_phase.render_range(
+                        &mut render_pass,
+                        world,
+                        view_entity,
+                        next..end,
+                    ) {
+                        error!(
+                            "Error encountered while rendering the transparent 2D phase {err:?}"
+                        );
+                    }
+                }
+                pass_span.end(&mut render_pass);
+                drop(render_pass);
+            }
+            next = end;
+            if let Some(b) = breaks.get(segment) {
+                crate::inline_view::draw_inline_view(
+                    render_context,
+                    target.get_color_attachment(),
+                    world,
+                    b.view,
+                );
             }
         }
-        pass_span.end(&mut render_pass);
         Ok(())
     }
 }
@@ -1175,6 +1214,8 @@ impl Plugin for FfxGlowPlugin {
         render_app
             .init_resource::<SpecializedRenderPipelines<FfxCombinePipeline>>()
             .init_resource::<FfxBackdropClaims>()
+            // The inline views' camera graph: their draw is the 2D pass's below.
+            .add_render_sub_graph(crate::inline_view::InlineViewGraph)
             .add_systems(RenderStartup, init_pipelines)
             .add_systems(
                 Render,
@@ -1198,6 +1239,54 @@ impl Plugin for FfxGlowPlugin {
                 Core2d,
                 Node2d::MainTransparentPass,
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        let world = render_app.world();
+        let has_pipelines = world.contains_resource::<bevy::pbr::PreprocessPipelines>();
+        let gpu_supported = world
+            .get_resource::<bevy::render::batching::gpu_preprocessing::GpuPreprocessingSupport>()
+            .is_some_and(|s| s.is_available());
+        // An inline view's meshes take their transforms from Bevy's GPU preprocess, which each
+        // camera's own graph runs for its view: the inline graph runs it too, where it is in use.
+        match inline_preprocess_plan(has_pipelines, gpu_supported) {
+            InlinePreprocessPlan::Add => {
+                render_app.add_render_graph_node::<bevy::pbr::EarlyGpuPreprocessNode>(
+                    crate::inline_view::InlineViewGraph,
+                    bevy::pbr::graph::NodePbr::EarlyGpuPreprocess,
+                );
+            }
+            InlinePreprocessPlan::Unsupported => {}
+            InlinePreprocessPlan::Missing => {
+                warn!(
+                    "inline view graph: GPU preprocessing is supported but PreprocessPipelines is \
+                     absent (plugin order): inline model frames are not preprocessed"
+                );
+            }
+        }
+    }
+}
+
+/// What [`FfxGlowPlugin::finish`] does about the inline graph's GPU preprocess node: add it when
+/// the platform's pipelines exist, skip it where the device has no GPU preprocessing, and treat
+/// its absence on a supported device as a plugin-order fault.
+#[derive(Debug, PartialEq, Eq)]
+enum InlinePreprocessPlan {
+    Add,
+    Unsupported,
+    Missing,
+}
+
+fn inline_preprocess_plan(has_pipelines: bool, gpu_supported: bool) -> InlinePreprocessPlan {
+    if has_pipelines {
+        InlinePreprocessPlan::Add
+    } else if gpu_supported {
+        InlinePreprocessPlan::Missing
+    } else {
+        InlinePreprocessPlan::Unsupported
     }
 }
 
@@ -1605,5 +1694,27 @@ mod tests {
         let alpha_byte = |glow: f32| ((glow * 255.0 + 512.0).to_bits() >> 14) & 0xff;
         assert_eq!(alpha_byte(GlueFfx::SelectGhost.glow()), 38);
         assert_eq!(alpha_byte(GlueFfx::SelectLiving.glow()), 102);
+    }
+
+    /// The inline graph's preprocess node is added whenever the pipelines exist, skipped on a
+    /// device without GPU preprocessing, and a logged fault when supported but absent.
+    #[test]
+    fn the_inline_preprocess_plan_names_the_three_cases() {
+        assert_eq!(
+            inline_preprocess_plan(true, true),
+            InlinePreprocessPlan::Add
+        );
+        assert_eq!(
+            inline_preprocess_plan(true, false),
+            InlinePreprocessPlan::Add
+        );
+        assert_eq!(
+            inline_preprocess_plan(false, false),
+            InlinePreprocessPlan::Unsupported
+        );
+        assert_eq!(
+            inline_preprocess_plan(false, true),
+            InlinePreprocessPlan::Missing
+        );
     }
 }

@@ -1621,6 +1621,39 @@ pub(crate) fn interact_now(world: &mut World, entity: Entity) {
     act_on_interact(world);
 }
 
+/// `InteractUnit`'s right-click (`0x5277b0`): selects the object first (`0x524bf0`, units/players)
+/// and then runs its right-click dispatcher (`Select::First`), inside the caller's setter step.
+pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
+    crate::script_calls::step_ran(world.run_system_cached_with(right_click_entity_step, entity));
+}
+
+fn right_click_entity_step(
+    In(entity): In<Entity>,
+    mut selection: ResMut<Selection>,
+    kinds: Query<(&Guid, &crate::net::NetEntity)>,
+    mut set: ParamSet<(cursor_mode::CursorInputs, Dispatch)>,
+) {
+    use benilla_protocol::EntityKind;
+    let Ok((guid, net)) = kinds.get(entity) else {
+        return;
+    };
+    let mut pick = PressPick::default();
+    match net.kind {
+        EntityKind::Unit | EntityKind::Player => {
+            (pick.hovered.target, pick.hovered.guid) = (Some(entity), Some(guid.0));
+        }
+        EntityKind::Corpse => {
+            (pick.hovered.corpse, pick.hovered.corpse_guid) = (Some(entity), Some(guid.0));
+        }
+        EntityKind::GameObject => {
+            (pick.object.target, pick.object.guid) = (Some(entity), Some(guid.0));
+        }
+        EntityKind::DynamicObject | EntityKind::Other => return,
+    }
+    (pick.cursor, pick.attack_fork) = cursor_mode::classify(&set.p0(), &pick.hovered, &pick.object);
+    interact(&mut set.p1(), &pick, Select::First(&mut selection));
+}
+
 /// The verb an approach owed, once it arrived (run at the stop): the dispatcher alone, with no
 /// select, no cursor and no walk but Use's. Each looks its object up by type, and the loot's asks
 /// for a unit, so a corpse object walked to is not looted.
@@ -4840,5 +4873,221 @@ mod tests {
                 .arrived
                 .is_none());
         }
+    }
+
+    /// `#1035` (`InteractUnit`, `0x527f00` -> `0x520190`, `0x5277b0`): covers token (`"target"`)
+    /// and the empty name, name (prefix & exact, including GameObjects, untrimmed), `"mouseover"`
+    /// (`MouseoverGuid`), missing object, and tainted caller.
+    #[test]
+    fn interact_unit_covers_token_name_go_mouseover_missing_and_taint() {
+        use crate::net::NetEntity;
+        use benilla_protocol::field::{
+            FIELD_GAMEOBJECT_BYTES_1, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_UNIT_NPC_FLAGS,
+        };
+        use benilla_protocol::EntityKind;
+        use benilla_ui::script::UiScript;
+
+        const VENDOR_GUID: u64 = 0xF130_0000_0001_0001;
+        const GOSSIP_GUID: u64 = 0xF130_0000_0002_0001;
+        const CHEST_GUID: u64 = 0xF110_0000_0003_0001;
+
+        let (mut world, _me) = right_click_world();
+        // Give `SelfPlayer` a transform and live store at origin so range & cursor checks pass.
+        let self_e = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(self_e).insert((
+            Transform::from_xyz(0.0, 0.0, 0.0),
+            store(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+            ]),
+        ));
+        let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<MouseoverGuid>();
+
+        let vm = UiScript::new().unwrap();
+        world.insert_non_send_resource(vm);
+
+        // Vendor NPC (UNIT_NPC_FLAG_VENDOR = 0x80) at 2 yd.
+        let vendor = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(VENDOR_GUID),
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x09),
+                    (FIELD_OBJECT_ENTRY, 1),
+                    (F_HEALTH, 100),
+                    (F_MAXHEALTH, 100),
+                    (FIELD_UNIT_NPC_FLAGS, 0x80),
+                ]),
+            ))
+            .id();
+        // Gossip NPC (UNIT_NPC_FLAG_GOSSIP = 0x1) at 2 yd.
+        let gossip = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(GOSSIP_GUID),
+                Transform::from_xyz(0.0, 0.0, -2.0),
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x09),
+                    (FIELD_OBJECT_ENTRY, 2),
+                    (F_HEALTH, 100),
+                    (F_MAXHEALTH, 100),
+                    (FIELD_UNIT_NPC_FLAGS, 0x01),
+                ]),
+            ))
+            .id();
+        // Usable chest GameObject (type 3 = CHEST in byte 1 of GAMEOBJECT_BYTES_1) at 2 yd.
+        let chest = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::GameObject,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(CHEST_GUID),
+                Transform::from_xyz(-2.0, 0.0, 0.0),
+                store(&[
+                    (FIELD_OBJECT_TYPE, 0x21),
+                    (FIELD_OBJECT_ENTRY, 3),
+                    (FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                ]),
+            ))
+            .id();
+        {
+            let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+            index.insert(VENDOR_GUID, vendor);
+            index.insert(GOSSIP_GUID, gossip);
+            index.insert(CHEST_GUID, chest);
+        }
+        {
+            let mut names = world.resource_mut::<crate::names::NameCache>();
+            names.insert_creature(
+                1,
+                Some(crate::names::CreatureRecord {
+                    name: "Brother Danil".into(),
+                    ..Default::default()
+                }),
+            );
+            names.insert_creature(
+                2,
+                Some(crate::names::CreatureRecord {
+                    name: "Marshal McBride".into(),
+                    ..Default::default()
+                }),
+            );
+        }
+        world
+            .resource_mut::<crate::go_templates::GameObjectTemplates>()
+            .insert(3, 3, 0, "Battered Chest".into(), &[0; 24]);
+
+        let eval_opt = |world: &mut World, code: &str| -> Option<i64> {
+            crate::ui_script::safe_world::lend(world, |s| s.eval(code).unwrap()).unwrap()
+        };
+
+        // 1. Token `"target"` interacts with the selected vendor and returns 1.
+        world.resource_mut::<Selection>().target = Some(vendor);
+        world.resource_mut::<Selection>().guid = Some(VENDOR_GUID);
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("target")"#),
+            Some(1)
+        );
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::ListInventory { guid } if guid == VENDOR_GUID)),
+            "target vendor opens inventory"
+        );
+        // The empty name is the target too (`0x5201d8`).
+        assert_eq!(eval_opt(&mut world, r#"return InteractUnit("")"#), Some(1));
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::ListInventory { guid } if guid == VENDOR_GUID)),
+            "the empty name opens the target's inventory"
+        );
+
+        // 2. Name (prefix vs exact) interacts with gossip NPC and returns 1.
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("Marshal", true)"#),
+            None,
+            "exact flag rejects prefix"
+        );
+        assert!(rx.try_iter().next().is_none());
+        assert_eq!(
+            eval_opt(
+                &mut world,
+                r#"return InteractUnit("Marshal McBride", true)"#
+            ),
+            Some(1)
+        );
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::GossipHello { guid } if guid == GOSSIP_GUID)),
+            "exact name opens gossip"
+        );
+
+        // 3. GameObject by name (`0x520190`, typemask 0x1) uses the chest and returns 1.
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("Battered")"#),
+            Some(1)
+        );
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::GameObjUse { guid } if guid == CHEST_GUID)),
+            "GameObject matched by name is used"
+        );
+
+        // 4. `"mouseover"` (`[0xbd07a0]`) interacts with hovered object and returns 1.
+        world.resource_mut::<MouseoverGuid>().0 = Some(CHEST_GUID);
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("MouseOver")"#),
+            Some(1)
+        );
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::GameObjUse { guid } if guid == CHEST_GUID)));
+
+        // 5. Missing object and empty `"target"` return nil and send nothing.
+        world.resource_mut::<Selection>().target = None;
+        world.resource_mut::<Selection>().guid = None;
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("target")"#),
+            None
+        );
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("NoSuchNpc")"#),
+            None
+        );
+        // The name is matched as given: a leading space matches nothing (`0x52029d`).
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit(" Marshal")"#),
+            None
+        );
+        assert!(rx.try_iter().next().is_none());
+
+        // 6. Tainted caller fires blocked feedback and sends nothing.
+        let tainted_count: i64 = crate::ui_script::safe_world::lend(&mut world, |s| {
+            s.with_addon_owner("EvilAddon", || {
+                s.eval(r##"return select("#", InteractUnit("Marshal McBride"))"##)
+            })
+            .unwrap()
+        })
+        .unwrap();
+        assert_eq!(tainted_count, 0);
+        assert!(rx.try_iter().next().is_none());
     }
 }

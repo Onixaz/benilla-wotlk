@@ -333,7 +333,7 @@ pub(super) fn apply_model_visibility(
 
 /// Whether a batch alpha puts the batch in the transparent pass: the reference's test
 /// (`0x821a20`) is `alpha < 0.99999`, so a fixed-point track sampled a hair under 1 stays opaque.
-fn is_partial_alpha(alpha: f32) -> bool {
+pub fn is_partial_alpha(alpha: f32) -> bool {
     alpha < 0.99999
 }
 

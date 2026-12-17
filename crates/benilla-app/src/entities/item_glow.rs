@@ -192,6 +192,10 @@ pub(super) fn attach_item_glows(
                                 seat: crate::portrait::PortraitSeat::Rider(seat + info.pivot),
                                 kind: info.kind,
                                 attach: Some(glow.attach),
+                                twins: crate::portrait::BoothTwins {
+                                    blend: p.fade_blend.clone(),
+                                    zfill: p.zfill.clone(),
+                                },
                             },
                         ));
                     }
@@ -205,6 +209,10 @@ pub(super) fn attach_item_glows(
                                 bone: glow.bone,
                                 offset: seat,
                                 attach: Some(glow.attach),
+                                twins: crate::portrait::BoothTwins {
+                                    blend: p.fade_blend.clone(),
+                                    zfill: p.zfill.clone(),
+                                },
                             },
                         ));
                     }

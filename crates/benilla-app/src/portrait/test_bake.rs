@@ -217,7 +217,8 @@ fn bake_test(
 }
 
 /// `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: after `secs` of app time, save the named booth's render
-/// target (e.g. `paperdoll`) to `path` as a PNG, once; inert without the env.
+/// target (a round portrait token, e.g. `player`) to `path` as a PNG, once; inert without the env.
+/// A body pane draws in place and has no target of its own: shoot the window instead.
 ///
 /// It must wake the booth first: `Screenshot::image` returns only what renders during the capture
 /// frame (`bevy_render`'s `prepare_screenshots`), and a settled booth's camera is inactive, so a
@@ -254,6 +255,12 @@ pub(super) fn dump_booth_target(
         *phase = DONE;
         return;
     };
+    let super::BoothTarget::Image(image) = &booth.target else {
+        warn!("WOW_BOOTH_DUMP: booth {token:?} draws in place in its pane; shoot the window");
+        *phase = DONE;
+        return;
+    };
+    let image = image.clone();
     // Hold the gate open across the lead and the capture frame.
     booth.wake = booth.wake.max(super::BOOTH_SETTLE_FRAMES);
     if *phase < WAKE_LEAD {
@@ -268,7 +275,7 @@ pub(super) fn dump_booth_target(
     info!("WOW_BOOTH_DUMP: shooting booth {token:?} -> {path}");
     let out = std::path::PathBuf::from(path.clone());
     commands
-        .spawn(Screenshot::image(booth.target.clone()))
+        .spawn(Screenshot::image(image))
         .observe(move |shot: On<ScreenshotCaptured>| {
             let Some(img) = encode_target_readback(&shot.image) else {
                 warn!("WOW_BOOTH_DUMP: unexpected target format, nothing saved");
