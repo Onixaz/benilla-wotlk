@@ -1844,6 +1844,42 @@ impl Model {
         }
     }
 
+    /// Writes frame `h`'s anchors when they differ, naming the move to the ledger (the targets'
+    /// edges re-pointed), so a host-side placement keeps the next resolve incremental.
+    pub(crate) fn write_frame_anchors(
+        &mut self,
+        h: FrameHandle,
+        anchors: Vec<crate::layout::Anchor>,
+    ) {
+        // An id first, so the ledger can name the node: one with none falls back to a full touch.
+        self.frame_id(h);
+        let input = self.layout_inputs.entry(h).or_default();
+        if anchors_eq(&input.anchors, &anchors) {
+            return;
+        }
+        let old: Vec<u32> = input.anchors.iter().map(|a| a.relative_to).collect();
+        let new: Vec<u32> = anchors.iter().map(|a| a.relative_to).collect();
+        input.anchors = anchors;
+        self.touch_layout_retarget_frame(h, &old, &new);
+    }
+
+    /// [`Self::write_frame_anchors`] for a region.
+    pub(crate) fn write_region_anchors(
+        &mut self,
+        rh: RegionHandle,
+        anchors: Vec<crate::layout::Anchor>,
+    ) {
+        self.region_id(rh);
+        let data = self.region_data.entry(rh).or_default();
+        if anchors_eq(&data.anchors, &anchors) {
+            return;
+        }
+        let old: Vec<u32> = data.anchors.iter().map(|a| a.relative_to).collect();
+        let new: Vec<u32> = anchors.iter().map(|a| a.relative_to).collect();
+        data.anchors = anchors;
+        self.touch_layout_retarget_region(rh, &old, &new);
+    }
+
     /// Stores a region's text and names it on the measure ledger; on the layout ledger too when
     /// the string turns empty or back, as the layout reads no measure for empty text.
     pub(crate) fn set_region_text(&mut self, rh: RegionHandle, text: Option<String>) {
@@ -2032,6 +2068,14 @@ enum Adopt {
     NotANode,
     /// Not placeable here: naming gives up and the next resolve derives in full.
     Refused,
+}
+
+/// Two anchor lists equal bit for bit, in order.
+fn anchors_eq(a: &[crate::layout::Anchor], b: &[crate::layout::Anchor]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| super::object::layout_methods::anchor_bits_eq(x, y))
 }
 
 /// `WOW_LAYOUT_DERIVE_TRACE=<secs>:<n>`: armed after `secs`, past the UI load, then `n` prints.
