@@ -1310,8 +1310,6 @@ fn walk_to_ground_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
         .is_some_and(|at| dispatch.auto.walk_to_ground(at))
 }
 
-/// [`act_on_right_click`]'s sky leg: the walk along a non-zero ray when the player can
-/// auto-interact (`0x527929`-`0x527943`, `0x527951`); `true` when it walks.
 /// The sky arm's gates and its pitch along the press's ray ([`crate::player::AutoMove::sky_arm_gate`]).
 fn sky_arm_gate_step(press: Res<PressPick>, dispatch: Dispatch) -> Option<Option<f32>> {
     press
@@ -1320,6 +1318,8 @@ fn sky_arm_gate_step(press: Res<PressPick>, dispatch: Dispatch) -> Option<Option
         .and_then(|ray| dispatch.auto.sky_arm_gate(*ray))
 }
 
+/// [`act_on_right_click`]'s sky leg: the walk along a non-zero ray when the player can
+/// auto-interact (`0x527929`-`0x527943`, `0x527951`); `true` when it walks.
 fn walk_toward_sky_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
     press
         .occlusion
