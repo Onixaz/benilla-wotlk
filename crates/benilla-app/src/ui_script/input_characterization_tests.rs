@@ -2760,6 +2760,81 @@ fn motion_after_a_press_and_its_release_in_one_pass_turns_nothing() {
     assert_eq!(turned, [false, true]);
 }
 
+/// The bit set that first holds a mouse bit enables the free look inside its call (`0x6047e0` at
+/// `0x5fa264`), so a relative move after it turns the look as the pass takes it (`0x5fba60` at
+/// `0x512ce7`): a right press, motion, then a left press in one pass leave the body facing the
+/// camera the motion turned, the left press's sync (`0x6023d0` at `0x5fa2bc`) reading it.
+#[test]
+fn a_press_then_motion_then_the_other_press_in_one_pass_face_the_turned_camera() {
+    use bevy::input::mouse::{MouseButtonInput, MouseMotion};
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Burst(bool);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if !std::mem::take(&mut burst.0) {
+            return;
+        }
+        let press = |button| MouseButtonInput {
+            button,
+            state: bevy::input::ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        };
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        edges.write(press(MouseButton::Right));
+        window.write(WindowEvent::MouseButtonInput(press(MouseButton::Right)));
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        edges.write(press(MouseButton::Left));
+        window.write(WindowEvent::MouseButtonInput(press(MouseButton::Left)));
+    }
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.app.init_resource::<Burst>().add_systems(First, deliver);
+    lua(&mut rig, r#"SetBinding("BUTTON2", "TURNORACTION")"#);
+    lua(&mut rig, r#"SetBinding("BUTTON1", "CAMERAORSELECTORMOVE")"#);
+    rig.run(2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+            let centre = Vec2::new(w.width(), w.height()) / 2.0;
+            w.set_cursor_position(Some(centre));
+        }
+    }
+    rig.run(1);
+    let yaw = |rig: &mut Rig| {
+        let world = rig.app.world_mut();
+        let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+        q.single(world).expect("the camera").yaw()
+    };
+    // The camera off the body, so the left press's sync has a facing to set either way.
+    let facing = rig.app.world().resource::<crate::player::Player>().facing();
+    set_camera_yaw(&mut rig, crate::creature_anim::wrap_pi(facing + 0.5));
+    let before = yaw(&mut rig);
+    rig.app.world_mut().resource_mut::<Burst>().0 = true;
+    rig.run(2);
+    let cam = yaw(&mut rig);
+    let now = rig.app.world().resource::<crate::player::Player>().facing();
+    let off = |a: f32, b: f32| crate::creature_anim::wrap_pi(a - b).abs();
+    assert!(off(cam, before) > 0.1, "the motion turned the camera");
+    assert!(
+        off(now, cam) < 1e-4,
+        "the body faces the turned camera: {now} vs {cam}"
+    );
+}
+
 /// `TurnOrActionStop` clears the one turn bit whoever set it (`0x5fa450` at `0x5fc6a3`): a
 /// `MouselookStart`'s with no button ends inside the call, `IsMouselooking` answering it there,
 /// and a held right button's ends its look.

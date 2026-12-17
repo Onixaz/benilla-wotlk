@@ -18,15 +18,8 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
-    // The input pass's relative moves taken with no look engaged, each with the read its sets are
-    // queued at; the look engages first, then turns by them. A frame with none syncs nothing here.
-    let look_moves = world
-        .get_resource_mut::<crate::async_clock::InputStamps>()
-        .map(|mut s| s.take_looks())
-        .unwrap_or_default();
     server_ride::drive_self_ride(world, idle_ms);
-    let Some(begun) =
-        crate::script_calls::raising_step_out_with(world, control_body, (idle_ms, look_moves))
+    let Some(begun) = crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
     else {
         return;
     };
@@ -78,10 +71,10 @@ pub(super) fn control(world: &mut World) {
 }
 
 /// One free-look sync's two sets (`0x6023d0`), at its clock read: its facing set (`0x5fb260` at
-/// `0x6025c5` -> `0x72ea50` at `0x5fb345`), then its pitch set (`0x5fbe70` at `0x6025f4`), in the
-/// places its caller took in the queue's call order, else two taken now. The body hand-off skips a
-/// body that is stunned, dead or seated (`mouse_turns_body`) or not ours to drive (`control_lost`,
-/// `reseat`), while the camera's turn stands; the hand-off commits the camera's facing, not a delta.
+/// `0x6025c5` -> `0x72ea50` at `0x5fb345`), then its pitch set (`0x5fbe70` at `0x6025f4`), queued
+/// in call order as its caller runs. The body hand-off skips a body that is stunned, dead or
+/// seated (`mouse_turns_body`) or not ours to drive (`control_lost`, `reseat`), while the camera's
+/// turn stands; the hand-off commits the camera's facing, not a delta.
 /// A server path without `0x400` refuses the turn (`0x5fb266` -> `0x5fa70a`-`0x5fa721`); a free fly
 /// or a body not yet ours takes the facing as it is. The pitch set reaches only a body we drive: the
 /// mover pitch (the movement block's `+0x20`) is set to the aim through the pitch setter, a store
@@ -100,10 +93,9 @@ pub(super) fn apply_look_sync(
         && !player.server_riding
         && !player.control_lost
         && !player.reseat;
-    let place = sync.place.unwrap_or_else(|| player.reserve_move_places(2));
     if turn_gate && sync.facing != player.face_yaw {
         if player.active && !player.detached {
-            player.queue_facing_at(sync.facing, sync.at, place);
+            player.queue_facing(sync.facing, sync.at);
         } else {
             player.face_yaw = sync.facing;
         }
@@ -114,21 +106,18 @@ pub(super) fn apply_look_sync(
             .aim_pitch
             .clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
         if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
-            player.queue_pitch_at(pitch, sync.at, place + 1);
+            player.queue_pitch(pitch, sync.at);
         }
     }
 }
 
-/// A relative move the input pass takes, handled as it takes it (`0x5fba60` at `0x512ce7`) when a
-/// look is engaged: the look's turn (`0x6020b0`) and its sync's sets at the move's read and places
-/// (`0x6023d0` at `0x5fbbb4`), so a binding later in the pass reads the camera this move left.
-/// Motion while the cursor is not held, or with no mouse bit set, moves nothing, whether or not a
-/// look is engaged yet. `false` with a bit set and no look engaged: the move waits for the
-/// movement idle, which engages the look first.
-pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) -> bool {
-    world
-        .run_system_cached_with(relative_move, m)
-        .unwrap_or(false)
+/// A relative move the input pass takes, handled as it takes it (`0x5fba60` at `0x512ce7`): the
+/// look's turn (`0x6020b0`) and its sync's sets at the move's read (`0x6023d0` at `0x5fbbb4`), so
+/// a binding later in the pass reads the camera this move left. The bit set that first holds a
+/// mouse bit engaged the look inside its call (`0x6047e0` at `0x5fa264`); motion while the cursor
+/// is not held, or with no mouse bit set, moves nothing.
+pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) {
+    let _ = world.run_system_cached_with(relative_move, m);
 }
 
 /// [`take_relative_move`]'s system.
@@ -144,24 +133,18 @@ fn relative_move(
     window: Single<&Window, With<PrimaryWindow>>,
     view_subject: Option<Res<view_subject::ViewSubject>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
-) -> bool {
+) {
     // The mouse bits as this pass's bindings leave them: the clear that lets go the last one puts
     // the mouse back to the cursor (`0x512dc0` at `0x5fa569`), so later motion is the cursor's and
     // reaches no handler; the handler syncs the body only under the turn bit (`0x5fa110` at
     // `0x5fbb03`).
     let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
-    if word == 0 {
-        return true;
-    }
-    if rig.look.is_none() {
-        return false;
+    if word == 0 || rig.look.is_none() || !camera::look_holds_cursor(&rig, window.focused) {
+        return;
     }
     let Ok(mut cam) = cam.single_mut() else {
-        return false;
+        return;
     };
-    if !camera::look_holds_cursor(&rig, window.focused) {
-        return true;
-    }
     let channel = if word & 0x1 != 0 {
         LookButton::Right
     } else {
@@ -181,7 +164,7 @@ fn relative_move(
         (&subject, &options),
     );
     let Some(sync) = turned else {
-        return true;
+        return;
     };
     // The body hand-off's gate, as the movement idle reads it ([`control_body`]).
     let (stunned, dead, stand_byte) = body
@@ -204,7 +187,6 @@ fn relative_move(
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
     let turns_body = mover.mouse_may_turn_body(stunned, stand_state);
     apply_look_sync(&mut player, &rig, &sync, turns_body);
-    true
 }
 
 /// What the movement idle's drain and update send once the frame's move is decided, each event
@@ -325,16 +307,14 @@ fn send_owed(world: &mut World, sends: Sends) {
 /// [`control`]'s body up to the update: what it raises fires as the step returns.
 #[allow(clippy::type_complexity)]
 fn control_body(
-    // The clock the movement idle read as it started (`0x6f1492`), and the input pass's relative
-    // moves, each with its handler's read (`0x6025aa`).
-    In((idle_ms, look_moves)): In<(u32, Vec<crate::async_clock::LookMove>)>,
+    // The clock the movement idle read as it started (`0x6f1492`).
+    In(idle_ms): In<u32>,
     // The frame's clock.
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     // Tupled parameters keep this system under Bevy's limit of 16.
     pointer: (
-        Res<camera::LookConfig>,
         Res<camera_zoom::ZoomLimit>,
         Res<camera::FollowConfig>,
         Res<camera_dynamics::CameraOptions>,
@@ -343,10 +323,6 @@ fn control_body(
         Res<camera_zoom::VehicleSeatZoom>,
         // The mount model's still-jump flag; absent without game data.
         Option<Res<crate::entities::Creatures>>,
-        // A driven vehicle's `Vehicle.dbc` flags, for its always-forward run (`0x74bb90`).
-        Option<Res<crate::vehicle::VehicleTables>>,
-        // The pitch keys, `PitchUpStart` and `PitchDownStart`'s `0x400` and `0x800`.
-        Option<Res<crate::vehicle::VehicleAim>>,
     ),
     mut net: (
         Res<NetCommands>,
@@ -364,8 +340,6 @@ fn control_body(
         Res<crate::ui_script::UiKeyboardCapture>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
         Res<crate::bindings::BindingsState>,
-        // The far-sight subject, resolved earlier since this system holds our `Transform` mutably.
-        Res<view_subject::ViewSubject>,
         // Tells a revoked body from a granted creature in the control handoff.
         Res<crate::net::SelfGuid>,
         Res<scoped_view::ScopedView>,
@@ -419,14 +393,12 @@ fn control_body(
         return None;
     };
     let (mut window, mut cursor_opts) = window.into_inner();
-    let look_cfg = *pointer.0;
-    let (zoom_bounds, zoom_floor) = (pointer.1.bounds(&pointer.5), pointer.1.barber_floor);
-    let vehicle_zoom = pointer.5.ask;
+    let (zoom_bounds, zoom_floor) = (pointer.0.bounds(&pointer.4), pointer.0.barber_floor);
+    let vehicle_zoom = pointer.4.ask;
     let (move_speed, inspect, ui_capture) = (&speed_ui.0, &speed_ui.1, &speed_ui.2);
     let binds = &speed_ui.3;
-    let view_subject = &speed_ui.4;
-    let self_guid = speed_ui.5 .0;
-    let scoped = &speed_ui.6;
+    let self_guid = speed_ui.4 .0;
+    let scoped = &speed_ui.5;
     let dt = super::mover::move_step(time).as_secs_f32();
     // Free fly reads no keys while an EditBox is `typing` (not the per-key `consumed`, a binding's
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
@@ -443,12 +415,12 @@ fn control_body(
     // Last frame's word, as the reference's mouse-motion handler reads it: its caller precedes the
     // mover lookup.
     let dynamics = camera_dynamics::DynamicsInput {
-        options: *pointer.3,
-        nearclip: pointer.4.nearclip,
+        options: *pointer.2,
+        nearclip: pointer.3.nearclip,
         // Last frame's cached surface, the reference's own lag.
         surface_y: player.liquid_surface,
-        smooth_style: pointer.2.style,
-        tracking_style: pointer.2.tracking_style,
+        smooth_style: pointer.1.style,
+        tracking_style: pointer.1.tracking_style,
         subject: camera_dynamics::SubjectState {
             move_flags: player.move_flags,
             // The driven body's descriptor: a possessed creature's taxi state, not ours.
@@ -479,62 +451,28 @@ fn control_body(
     // A shadow copy, written back only on change: a `Mut` each frame marks `CursorOptions` changed,
     // and bevy_winit then re-applies the cursor to the OS every frame, which can stall.
     let mut opts_shadow = cursor_opts.bypass_change_detection().clone();
-    // The facing the look session turns, set on the body below when the mouse may turn it.
-    let mut look_yaw = player.face_yaw;
-    // Off the driven body's descriptor. Stunned is `UNIT_FIELD_FLAGS & 0x40000`, which skips the
-    // turn and pitch emitters. Dead fails the shared precondition (health above zero), so a corpse
-    // is stunned to the input tick; a ghost has health 1. The stand state gates the mouse alone:
-    // the reference wants the predicted stand state at 0 (`stand_pending` is `[player+0x1d68]`).
-    let (stunned, dead, stand_byte) = body
+    // Off the driven body's descriptor: dead fails the shared precondition (health above zero), so
+    // a corpse is stunned to the input tick; a ghost has health 1.
+    let dead = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| {
-            store.map(|s| {
-                (
-                    s.0.unit_flags() & UNIT_FLAG_STUNNED != 0,
-                    s.0.unit_is_dead(),
-                    s.0.unit_stand_state(),
-                )
-            })
-        })
-        .unwrap_or((false, false, 0));
-    let stand_state = player.stand_pending.unwrap_or(stand_byte);
-    // The shared precondition, once per tick. Its far-sight conjunct, refusing an active-player
-    // mover with `[mover+0x1c70] & 1`, reads the resolved subject (the reference latches only once
-    // resolved) and spares a possessed mover, which sets the same field.
-    let mover = state::MoverInput {
-        dead,
-        view_is_out: state::view_is_out(
-            player.foreign_mover.is_none(),
-            view_subject.remote.is_some(),
-        ),
-    };
-    // `may_turn` and standing; a turn key stands a seated body up instead.
-    let mouse_turns_body = mover.mouse_may_turn_body(stunned, stand_state);
+        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
+        .unwrap_or(false);
     let focused = window.focused;
     let was_looking = rig.look.is_some();
-    let look_syncs = run_look_session(
-        &look_moves,
+    run_look_session(
         both_buttons,
+        binds.control_word(),
         &mut rig,
-        &mut cam,
-        &mut look_yaw,
         &mut window,
         &mut opts_shadow,
         inspect.enabled,
-        look_cfg,
-        &dynamics,
         focused,
     );
     // The look's end is the freelook disable with its keep flag (`0x604850`): the sticky stop keeps
     // the camera where the drag left it, any other end lets it return.
     if was_looking && rig.look.is_none() {
         rig.follow.sticky = binds.keep_smoothing();
-    }
-    // Each relative move's sync (`0x6023d0` at `0x5fbbb4`), in the pass's order at its handler's
-    // read (`0x6025aa`).
-    for sync in &look_syncs {
-        apply_look_sync(&mut player, &rig, sync, mouse_turns_body);
     }
     {
         let cur = cursor_opts.bypass_change_detection();
@@ -572,14 +510,14 @@ fn control_body(
         &net.0,
         &mut net.1,
         &mut net.3,
-        &mut speed_ui.7,
+        &mut speed_ui.6,
         self_guid,
         transports,
         body.single()
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
         // The second word: the create block's, with the swim-to-fly bit its own grants keep.
-        speed_ui.8.single().ok().map(|(g, m, m2, swim_fly, _)| {
+        speed_ui.7.single().ok().map(|(g, m, m2, swim_fly, _)| {
             let swim_fly = if swim_fly {
                 benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
             } else {
@@ -820,7 +758,7 @@ fn control_body(
         let press = vertical::jump_press(vertical::JumpInputs {
             mount_display,
             mount_jumps_when_still: pointer
-                .6
+                .5
                 .as_ref()
                 .is_some_and(|c| c.mount_jumps_when_still(mount_display)),
             can_fly: player.modes.can_fly,

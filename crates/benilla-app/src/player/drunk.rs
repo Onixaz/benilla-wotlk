@@ -140,6 +140,7 @@ fn queue_wobble(
     follow: Res<super::FollowState>,
     approach: Res<super::Approach>,
     rig: Res<super::CameraControl>,
+    binds: Option<Res<crate::bindings::BindingsState>>,
     view_subject: Res<super::view_subject::ViewSubject>,
     body: Query<&crate::net::ObjectStore, With<crate::net::Embodied>>,
 ) -> bool {
@@ -161,9 +162,11 @@ fn queue_wobble(
     let may_turn =
         mover.may_turn(stunned) && !player.server_riding && !player.control_lost && !player.reseat;
     let stand = player.committed_stand_state(s.unit_stand_state());
-    // `0x5fa6b0`: the camera in its free look with the turn bit held, on a mover that may turn
-    // and stands.
-    let camera_turns = may_turn && stand == 0 && rig.look.is_some() && rig.world_mouse.turn();
+    // `0x5fa6b0`: the camera in its free look with the turn bit held (`0x5fa76b`), on a mover
+    // that may turn and stands.
+    let word = binds.map_or(0, |b| b.control_word());
+    let turn_bit = rig.world_mouse.holds(super::LookButton::Right, word);
+    let camera_turns = may_turn && stand == 0 && rig.look.is_some() && turn_bit;
     let block = &player.driven.block;
     let sets = wobble_sets(WobbleInput {
         now_ms,

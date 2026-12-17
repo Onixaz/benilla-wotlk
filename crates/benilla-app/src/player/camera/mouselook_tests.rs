@@ -14,45 +14,51 @@ struct Hand {
     face_yaw: f32,
 }
 
-/// `control`'s call of [`run_look_session`] with the frame's motion as one relative move, the
-/// both-button run read off the latch; the input pass's latch armed and settled the click tests.
+/// The frame's motion as one relative move the input pass takes (`0x5fba60`) with the look as
+/// the bit sets left it, then `control`'s call of [`run_look_session`], the both-button run read
+/// off the latch; the input pass's latch armed and settled the click tests.
 fn look_frame(
     motion: Res<AccumulatedMouseMotion>,
     mut rig: ResMut<CameraControl>,
     cam: Single<&mut FlyCam>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut hand: ResMut<Hand>,
+    binds: Res<crate::bindings::BindingsState>,
 ) {
     let (mut window, mut opts) = window.into_inner();
     let focused = window.focused;
     let mut cam = cam.into_inner();
     let both = rig.world_mouse.both();
-    let dynamics = DynamicsInput {
-        options: CameraOptions::default(),
-        smooth_style: FollowStyle::default(),
-        tracking_style: FollowStyle::default(),
-        subject: SubjectState::default(),
-        nearclip: 0.2,
-        surface_y: None,
-    };
-    let moves = [crate::async_clock::LookMove {
-        delta: motion.delta,
-        at: 0,
-        place: None,
-    }];
-    run_look_session(
-        &moves,
-        both,
-        &mut rig,
-        &mut cam,
-        &mut hand.face_yaw,
-        &mut window,
-        &mut opts,
-        false,
-        LookConfig::default(),
-        &dynamics,
-        focused,
-    );
+    // The mouse bits as the bindings leave them, as the handler reads them (`0x5fba69`).
+    let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
+    let held = word != 0 && look_holds_cursor(&rig, focused);
+    if rig.look.is_some() && held {
+        let channel = if word & 0x1 != 0 {
+            LookButton::Right
+        } else {
+            LookButton::Left
+        };
+        let m = crate::async_clock::LookMove {
+            delta: motion.delta,
+            at: 0,
+        };
+        let subject = SubjectState::default();
+        let options = CameraOptions::default();
+        let pivot = (&subject, &options);
+        let turned = turn_by_move(
+            &m,
+            (channel, false),
+            &mut rig,
+            &mut cam,
+            LookConfig::default(),
+            pivot,
+        );
+        if let Some(sync) = turned {
+            hand.face_yaw = sync.facing;
+        }
+    }
+    let word = binds.control_word();
+    run_look_session(both, word, &mut rig, &mut window, &mut opts, false, focused);
 }
 
 /// A world with the camera, the window, a VM and nothing held; `over_ui` says where the cursor is.
@@ -655,4 +661,30 @@ fn the_other_mouse_bits_set_kills_the_pending_click() {
     frame(&mut w, 0.0);
     let clicks = w.resource::<Messages<WorldRightClick>>().len();
     assert_eq!((armed, killed, clicks), (true, true, 0));
+}
+
+/// A key bound to `TurnOrActionStart` sets the turn bit with no button down, and the free look
+/// lasts while the word holds it (`0x6047e0` at `0x5fa264`, disabled when the last mouse bit goes
+/// at `0x5fa450`): the look holds through frames, the motion turns it, and its click waits for the
+/// key's release.
+#[test]
+fn a_keys_turn_bit_holds_the_look_until_its_stop() {
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    crate::player::mover_sync::start(&mut w, HeldInput::TurnOrAction);
+    frame(&mut w, 0.0);
+    frame(&mut w, 0.0);
+    let held = w.resource::<CameraControl>().look;
+    let clicks = w.resource::<Messages<WorldRightClick>>().len();
+    frame(&mut w, 40.0);
+    let turned = yaw(&mut w) < 0.0;
+    w.resource_mut::<crate::bindings::BindingsState>()
+        .apply_script_input(BindingInput::Stop(HeldInput::TurnOrAction, false));
+    frame(&mut w, 0.0);
+    let ended = w.resource::<CameraControl>().look.is_none();
+    assert_eq!(
+        (held, clicks, turned, ended),
+        (Some(LookButton::Right), 0, true, true)
+    );
 }

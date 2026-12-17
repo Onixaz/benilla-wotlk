@@ -63,7 +63,7 @@ impl PressGesture {
     }
 }
 
-/// The two primaries' undecided presses: armed by [`run_look_session`] at the press, settled by
+/// The two primaries' undecided presses: armed by [`arm_click_in_call`] at the press, settled by
 /// [`ClickSettle`] in the input pass of the frame that brings the release.
 #[derive(Resource, Default)]
 pub(crate) struct WorldClickTests {
@@ -959,6 +959,17 @@ impl WorldMouse {
         }
     }
 
+    /// The channel `b` held by the world's buttons or by its bit of the bindings' `word`, which a
+    /// key's binding sets as a button's does (`0x5fa170`): the free look lasts while the word holds
+    /// a mouse bit (`0x5fa450`).
+    pub(super) fn holds(&self, b: LookButton, word: u32) -> bool {
+        let bit = match b {
+            LookButton::Right => 0x1,
+            LookButton::Left => 0x2,
+        };
+        self.channel(b) || word & bit != 0
+    }
+
     /// Both channels held: the both-button run (the reference nets `0x1` and `0x2` as forward).
     pub(super) fn both(&self) -> bool {
         self.turn() && self.held(LookButton::Left)
@@ -1012,6 +1023,8 @@ fn latch_world_buttons(
     window: Single<&Window, With<PrimaryWindow>>,
     cover: Option<Res<crate::loading_screen::LoadingScreen>>,
     mut settle: ClickSettle,
+    // The bindings' word, whose mouse bits hold a look's channel as the buttons do.
+    binds: Option<Res<crate::bindings::BindingsState>>,
     // The default action's charm test, on the pick the left legs read (`0x4f78ac`-`0x4f78b8`).
     press: Option<ResMut<crate::target::PressPick>>,
     me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
@@ -1037,8 +1050,10 @@ fn latch_world_buttons(
         // A loading cover cancels a gesture in flight: its release would click the world we left.
         *settle.tests = WorldClickTests::default();
     }
+    let word = binds.map_or(0, |b| b.control_word());
     let settled = settle_click_tests(
         &rig,
+        word,
         &mut settle.tests,
         settle.mouse_motion.delta,
         *settle.look_cfg,
@@ -1196,42 +1211,27 @@ pub(crate) struct CameraPivot {
     pub swim_drop_local: f32,
 }
 
-/// The mouse-look session: start, stop and hand-off between the buttons, cursor grab and restore,
-/// and the look rotation. Orbit and select are independent: each primary press engages its
-/// session at once, its click test armed by its binding's call ([`arm_click_in_call`]). A session lasts while its
-/// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session. Each
-/// relative move turns the view in its order (`0x5fba60`), and a session that turns the body
-/// returns each move's facing and aim with its time, for the sets its sync makes (`0x6023d0`).
+/// The mouse-look session at the movement idle: cursor focus, then the hand-off between the
+/// buttons and the end of a look whose channel went down. Orbit and select are independent: the
+/// bit set engages a primary's session inside its binding's call ([`engage_look_in_call`]), its
+/// click test armed there too ([`arm_click_in_call`]), and each relative move turns the view as the
+/// input pass takes it (`0x5fba60`). A session lasts while its [`WorldMouse::channel`] is held, so a
+/// `MouselookStart` runs the right button's session.
 pub(super) fn run_look_session(
-    moves: &[crate::async_clock::LookMove],
     both_buttons: bool,
+    // The bindings' word ([`WorldMouse::holds`]).
+    word: u32,
     rig: &mut CameraControl,
-    cam: &mut FlyCam,
-    face_yaw: &mut f32,
     window: &mut Window,
     cursor_opts: &mut CursorOptions,
     inspect_enabled: bool,
-    look_cfg: LookConfig,
-    // `cameraPivot`'s routing lives here because the reference's does: the mouse-motion handler
-    // sends each motion event to the pitch or the bias.
-    dynamics: &DynamicsInput,
     // The primary window has the OS focus.
     focused: bool,
-) -> Vec<LookSync> {
-    // The mouse moves the view only through a held cursor: motion while unfocused, or on the frame
-    // that takes the cursor back, is the pointer travelling in another app.
-    let moves = if sync_look_focus(rig, focused, window, cursor_opts) {
-        moves
-    } else {
-        &[]
-    };
-    let mut syncs_out = Vec::new();
+) {
+    sync_look_focus(rig, focused, window, cursor_opts);
     // The click tests were armed, charged and settled in the input pass ([`ClickSettle`]).
-
-    // Both buttons engage their session on the down edge, with no threshold; the click test rides
-    // along to the release. Looking hides and locks the cursor until the release.
     if let Some(active) = rig.look {
-        if !rig.world_mouse.channel(active) {
+        if !rig.world_mouse.holds(active, word) {
             // The channel went down, its click test settled in the input pass. Hand off to the
             // other channel if it is held, as the reference keeps turning; a button the UI holds
             // never fired its binding.
@@ -1239,44 +1239,54 @@ pub(super) fn run_look_session(
                 LookButton::Right => LookButton::Left,
                 LookButton::Left => LookButton::Right,
             };
-            if rig.world_mouse.channel(other) {
+            if rig.world_mouse.holds(other, word) {
                 rig.look = Some(other);
             } else {
                 disengage_look(rig, window, cursor_opts);
             }
         }
     } else {
-        // `WorldMouse` has already dropped a press over the UI, the dev overlay or outside the
-        // viewport. Right-drag turns.
-        if rig.world_mouse.down(LookButton::Right) {
-            engage_look(rig, LookButton::Right, focused, window, cursor_opts);
-        } else if rig.world_mouse.turn() {
-            // `MouselookStart` with no button: the channel's rise enters the same freelook, and no
-            // click is armed.
+        // A world press whose binding set no bit engaged nothing in its call; `WorldMouse` has
+        // already dropped a press over the UI, the dev overlay or outside the viewport.
+        if rig.world_mouse.down(LookButton::Right) || rig.world_mouse.turn() {
             engage_look(rig, LookButton::Right, focused, window, cursor_opts);
         } else if rig.world_mouse.down(LookButton::Left) && !inspect_enabled {
-            // Left-drag orbits, engaged on the press like right; the select settles at the release.
             // While the inspector is armed, left belongs to it.
             engage_look(rig, LookButton::Left, focused, window, cursor_opts);
         }
     }
-
-    // Look rotation, one relative move at a time; a right-drag also turns the character.
-    if let Some(active) = rig.look {
-        for m in moves {
-            let look = (active, both_buttons);
-            let pivot = (&dynamics.subject, &dynamics.options);
-            let turned = turn_by_move(m, look, rig, cam, look_cfg, pivot);
-            if let Some(sync) = turned {
-                *face_yaw = sync.facing;
-                syncs_out.push(sync);
-            }
-        }
-    }
     // Freelook is right-held mouse-look or a both-button run, which steers like it; a left-drag
-    // orbit is not. This test and the `face_yaw` sync above must stay alike.
+    // orbit is not.
     rig.freelook = rig.look == Some(LookButton::Right) || (rig.look.is_some() && both_buttons);
-    syncs_out
+}
+
+/// The bit set's free-look enable inside its call, the word first holding a mouse bit (`0x6047e0`
+/// at `0x5fa264`): the session engages on the turn channel when the word holds the turn bit, else
+/// on the left (the inspector keeps a left press), so the pass's later relative moves turn it as
+/// it takes them.
+pub(crate) fn engage_look_in_call(world: &mut World, turn: bool) {
+    let _ = world.run_system_cached_with(engage_in_call, turn);
+}
+
+/// [`engage_look_in_call`]'s system.
+fn engage_in_call(
+    In(turn): In<bool>,
+    mut rig: ResMut<CameraControl>,
+    inspect: Option<Res<crate::ui_script::InspectMode>>,
+    window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+) {
+    if rig.look.is_some() {
+        return;
+    }
+    let button = if turn {
+        LookButton::Right
+    } else if inspect.is_some_and(|i| i.enabled) {
+        return;
+    } else {
+        LookButton::Left
+    };
+    let (window, mut cursor_opts) = window.into_inner();
+    engage_look(&mut rig, button, window.focused, window, &mut cursor_opts);
 }
 
 /// One relative move's turn of the look (`0x5fba60` -> `0x6020b0`): the camera's yaw and pitch,
@@ -1323,7 +1333,6 @@ pub(super) fn turn_by_move(
         facing: body_facing_from_camera(rig, cam),
         aim_pitch: cam.pitch + rig.smart_pivot.bias(),
         at: m.at,
-        place: m.place,
     })
 }
 
@@ -1347,14 +1356,13 @@ pub(super) fn body_facing_from_camera(rig: &mut CameraControl, cam: &mut FlyCam)
 }
 
 /// One relative move's free-look sync (`0x6023d0`): the body's facing it hands over, the aim its
-/// pitch set takes (`[cam+0x130] + [cam+0x120]` at `0x602469`), the clock its handler read
-/// (`0x6025aa`) and the places its handler took in the queue's call order.
+/// pitch set takes (`[cam+0x130] + [cam+0x120]` at `0x602469`) and the clock its handler read
+/// (`0x6025aa`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LookSync {
     pub(super) facing: f32,
     pub(super) aim_pitch: f32,
     pub(super) at: u32,
-    pub(super) place: Option<u64>,
 }
 
 /// Start `button`'s look session: stash the cursor, then lock and hide it until the session ends,
@@ -1430,6 +1438,8 @@ pub(super) struct ClickSettle<'w> {
 /// [`ClickSettle`] over its inputs; `now` is seconds on the app clock.
 pub(super) fn settle_click_tests(
     rig: &CameraControl,
+    // The bindings' word ([`WorldMouse::holds`]).
+    word: u32,
     tests: &mut WorldClickTests,
     motion: Vec2,
     look_cfg: LookConfig,
@@ -1464,7 +1474,7 @@ pub(super) fn settle_click_tests(
         test.pitch_travel += dpitch;
     }
     let active = rig.look?;
-    if rig.world_mouse.channel(active) {
+    if rig.world_mouse.holds(active, word) {
         return None;
     }
     // The channel went down: settle its click test (a chord already cancelled both).

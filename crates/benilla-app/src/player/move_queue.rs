@@ -97,43 +97,22 @@ pub(crate) struct Queued {
     pub(crate) event: MoveEvent,
 }
 
-/// The mover's queue (`[movement+0x13c]`), each event with its place in call order.
+/// The mover's queue (`[movement+0x13c]`), in time order and, among equal times, call order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MoveQueue {
     events: Vec<Queued>,
-    places: Vec<u64>,
-    next: u64,
 }
 
 impl MoveQueue {
     /// Enqueues `q` before the first event with a later time, so events with equal times keep
     /// their call order (`0x6ec090`).
     pub(crate) fn enqueue(&mut self, q: Queued) {
-        let place = self.reserve(1);
-        self.enqueue_at(q, place);
-    }
-
-    /// `n` places in call order, taken now for events whose values are made later.
-    pub(crate) fn reserve(&mut self, n: u64) -> u64 {
-        let place = self.next;
-        self.next += n;
-        place
-    }
-
-    /// Enqueues `q` at a place [`Self::reserve`] took: before the first event with a later time,
-    /// or with an equal time and a later place.
-    pub(crate) fn enqueue_at(&mut self, q: Queued, place: u64) {
         let at = self
             .events
             .iter()
-            .zip(&self.places)
-            .position(|(n, &p)| {
-                let d = q.time.wrapping_sub(n.time) as i32;
-                d < 0 || (d == 0 && place < p)
-            })
+            .position(|n| (q.time.wrapping_sub(n.time) as i32) < 0)
             .unwrap_or(self.events.len());
         self.events.insert(at, q);
-        self.places.insert(at, place);
     }
 
     /// The head's time, which the update cuts its span at (`0x6f0a5e`).
@@ -147,16 +126,12 @@ impl MoveQueue {
             .events
             .first()
             .is_some_and(|q| (time.wrapping_sub(q.time) as i32) >= 0);
-        due.then(|| {
-            self.places.remove(0);
-            self.events.remove(0)
-        })
+        due.then(|| self.events.remove(0))
     }
 
     /// `q` back at the head, where the executor stopped on it.
     pub(crate) fn push_front(&mut self, q: Queued) {
         self.events.insert(0, q);
-        self.places.insert(0, 0);
     }
 
     /// The server's events the `keep` test takes, in queue order, the rest left queued.
@@ -165,29 +140,26 @@ impl MoveQueue {
         keep: impl Fn(&super::movement_net::OwedAck) -> bool,
     ) -> Vec<super::movement_net::OwedAck> {
         let mut out = Vec::new();
-        let mut kept = Vec::with_capacity(self.events.len());
-        for (q, p) in self.events.drain(..).zip(self.places.drain(..)) {
-            match q.event {
-                MoveEvent::Server(a) if keep(&a) => out.push(a),
-                _ => kept.push((q, p)),
+        self.events.retain(|q| match q.event {
+            MoveEvent::Server(a) if keep(&a) => {
+                out.push(a);
+                false
             }
-        }
-        (self.events, self.places) = kept.into_iter().unzip();
+            _ => true,
+        });
         out
     }
 
     /// The events the `take` test takes, in queue order, the rest left queued.
     pub(crate) fn take_where(&mut self, take: impl Fn(&MoveEvent) -> bool) -> Vec<Queued> {
         let mut out = Vec::new();
-        let mut kept = Vec::with_capacity(self.events.len());
-        for (q, p) in self.events.drain(..).zip(self.places.drain(..)) {
-            if take(&q.event) {
-                out.push(q);
-            } else {
-                kept.push((q, p));
+        self.events.retain(|q| {
+            let taken = take(&q.event);
+            if taken {
+                out.push(*q);
             }
-        }
-        (self.events, self.places) = kept.into_iter().unzip();
+            !taken
+        });
         out
     }
 
@@ -201,7 +173,6 @@ impl MoveQueue {
 
     /// Every event, in queue order, the queue left empty.
     pub(crate) fn take(&mut self) -> Vec<Queued> {
-        self.places.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -248,28 +219,17 @@ mod tests {
                 MoveEvent::Stop,
             ]
         );
-        // A place taken before the last three goes ahead of them at an equal time.
-        let early = MoveQueue::default().reserve(1);
-        let mut r = MoveQueue::default();
-        let place = r.reserve(1);
-        r.enqueue(at(10, MoveEvent::Stop));
-        r.enqueue_at(at(10, MoveEvent::Jump), place);
-        r.enqueue_at(at(11, MoveEvent::StopTurn), early);
-        assert_eq!(
-            r.events().collect::<Vec<_>>(),
-            [MoveEvent::Jump, MoveEvent::Stop, MoveEvent::StopTurn]
-        );
         assert_eq!(q.pop_due(4), None, "nothing is due before its time");
         assert_eq!(q.pop_due(5).map(|e| e.event), Some(MoveEvent::Jump));
         assert_eq!(q.head_time(), Some(10));
     }
 
-    /// The take leaves the rest queued in order, each still at its place among equal times.
+    /// The take leaves the rest queued in order, and a later event at an equal time goes behind
+    /// them.
     #[test]
-    fn the_take_keeps_the_rest_in_order_at_their_places() {
+    fn the_take_keeps_the_rest_in_order() {
         let mut q = MoveQueue::default();
         q.enqueue(at(10, MoveEvent::Start { forward: true }));
-        let place = q.reserve(1);
         q.enqueue(at(10, MoveEvent::RunMode { run: false }));
         q.enqueue(at(10, MoveEvent::Stop));
         let taken = q.take_where(|e| matches!(e, MoveEvent::RunMode { .. }));
@@ -277,13 +237,13 @@ mod tests {
             taken.iter().map(|q| q.event).collect::<Vec<_>>(),
             [MoveEvent::RunMode { run: false }]
         );
-        q.enqueue_at(at(10, MoveEvent::Jump), place);
+        q.enqueue(at(10, MoveEvent::Jump));
         assert_eq!(
             q.events().collect::<Vec<_>>(),
             [
                 MoveEvent::Start { forward: true },
-                MoveEvent::Jump,
-                MoveEvent::Stop
+                MoveEvent::Stop,
+                MoveEvent::Jump
             ]
         );
     }

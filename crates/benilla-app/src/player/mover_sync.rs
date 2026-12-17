@@ -672,7 +672,6 @@ fn face_body_to_camera(
         facing,
         aim_pitch: cam.pitch + rig.smart_pivot.bias(),
         at: clock.now(),
-        place: None,
     };
     super::controller::apply_look_sync(&mut player, &rig, &sync, true);
 }
@@ -843,12 +842,15 @@ fn mouse_bits(world: &World) -> bool {
 }
 
 /// The bit set's free-look enable, the word first holding a mouse bit (`0x5fa242`-`0x5fa264`):
-/// the pass's motion before it was the cursor's, not the look's, so the relative moves the pass
-/// took with no look engaged are let go.
+/// the look engages inside the call, on the turn channel when the word holds the turn bit.
 fn free_look_enabled(world: &mut World) {
-    if let Some(mut stamps) = world.get_resource_mut::<crate::async_clock::InputStamps>() {
-        stamps.take_looks();
-    }
+    let word = world
+        .get_resource::<BindingsState>()
+        .map_or(0, BindingsState::control_word);
+    let scripted = world
+        .get_resource::<CameraControl>()
+        .is_some_and(|r| r.world_mouse.scripted());
+    super::camera::engage_look_in_call(world, word & 0x1 != 0 || scripted);
 }
 
 /// The bit set's free-look sync once both mouse channels are held and were not before
@@ -865,6 +867,15 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
     let was_both = both_held(world);
     let was_mouse = mouse_bits(world);
     super::camera::mouselook_in_call(world, on);
+    if !on {
+        // The one turn bit, a binding's `TurnOrActionStart` included (`0x5fa450(1)` at `0x5fc8ac`).
+        if let Some(mut binds) = world.get_resource_mut::<BindingsState>() {
+            binds.apply_script_input(benilla_ui::script::BindingInput::Stop(
+                benilla_ui::script::HeldInput::TurnOrAction,
+                false,
+            ));
+        }
+    }
     if on && !was_mouse {
         free_look_enabled(world);
     }

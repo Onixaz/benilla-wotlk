@@ -383,8 +383,6 @@ pub(crate) struct DispatchInputs<'w, 's> {
     // The window's messages in arrival order, which orders the keys against the relative moves.
     window_events: Option<Res<'w, Messages<bevy::window::WindowEvent>>>,
     window_cursor: Local<'s, bevy::ecs::message::MessageCursor<bevy::window::WindowEvent>>,
-    // The mover's queue, whose call order a relative move's sets take their places in.
-    player: Option<ResMut<'w, crate::player::Player>>,
 }
 
 /// The mouse buttons a binding names (`BUTTON1`-`BUTTON5`).
@@ -661,18 +659,10 @@ pub(crate) fn latch_and_dispatch(
                 // `0x5fbbb4`) at its own clock read (`0x6025aa`), as the pass takes it.
                 let at = pass.take(&mut p, None);
                 p.event_time.0 = at;
-                let place = p.player.as_mut().map(|pl| pl.reserve_move_places(2));
-                let m = crate::async_clock::LookMove {
-                    delta: *delta,
-                    at,
-                    place,
-                };
+                let m = crate::async_clock::LookMove { delta: *delta, at };
                 crate::ui_script::safe_world::release(p);
-                let handled = crate::player::take_relative_move(world, m);
+                crate::player::take_relative_move(world, m);
                 p = inputs.get_mut(world);
-                if !handled {
-                    p.stamps.push_look(m.delta, m.at, m.place);
-                }
                 continue;
             }
             // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its
@@ -2277,6 +2267,7 @@ mod tests {
     /// motions, a key, then a motion, make two moves, the first their sum.
     #[test]
     fn device_motions_between_two_events_are_one_relative_move() {
+        use bevy::ecs::system::SystemState;
         use bevy::input::mouse::MouseMotion;
         use bevy::window::WindowEvent;
         let mut script = with_addon(ORDER_BINDINGS);
@@ -2284,15 +2275,7 @@ mod tests {
         script.load_binding_set(1);
         let mut app = vm_harness(script);
         app.add_message::<WindowEvent>();
-        #[derive(Resource, Default)]
-        struct Seen(Vec<Vec2>);
-        app.init_resource::<Seen>().add_systems(
-            Update,
-            (|mut stamps: ResMut<crate::async_clock::InputStamps>, mut seen: ResMut<Seen>| {
-                seen.0 = stamps.take_looks().iter().map(|l| l.delta).collect();
-            })
-            .after(latch_and_dispatch),
-        );
+        let mut inputs = SystemState::<DispatchInputs>::new(app.world_mut());
         let j = KeyboardInput {
             key_code: KeyCode::KeyJ,
             logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
@@ -2313,11 +2296,22 @@ mod tests {
         };
         world.write_message(last);
         world.write_message(WindowEvent::MouseMotion(last));
-        app.update();
+        let mut p = inputs.get_mut(world);
+        let keys = p
+            .keyboard
+            .read_with_id()
+            .map(|(ev, id)| (ev.clone(), id.id))
+            .collect();
+        let taken: Vec<Option<Vec2>> = taken_in_order(keys, &mut p)
+            .iter()
+            .map(|t| match t {
+                Taken::Look(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            app.world().resource::<Seen>().0,
-            [Vec2::new(7.0, -1.0), Vec2::new(-5.0, 0.0)]
+            taken,
+            [Some(Vec2::new(7.0, -1.0)), None, Some(Vec2::new(-5.0, 0.0))]
         );
-        assert_eq!(lua_str(&app, "ORDER"), "k");
     }
 }
