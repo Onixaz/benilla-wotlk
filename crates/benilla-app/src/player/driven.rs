@@ -777,6 +777,15 @@ impl Driven {
     ) -> bool {
         let now = run.now_ms;
         if let Stage::Start = run.stage {
+            // The idle moves nothing while the clock has not passed its last run, which it keeps
+            // (`0x6f14a2`-`0x6f14aa`).
+            let behind = self
+                .last_ms
+                .is_some_and(|last| (now.wrapping_sub(last) as i32) < 0);
+            if behind && !run.held {
+                run.stage = Stage::Done;
+                return true;
+            }
             run.stage = match self.last_ms {
                 _ if run.held => Stage::Due,
                 None => {
@@ -1072,6 +1081,47 @@ mod tests {
         let (ran, _) = super::run_queue(&mut player, 200);
         assert_eq!(ran.len(), 1);
         assert_eq!(player.driven.deadline, 200 + super::HEARTBEAT_MS);
+    }
+
+    /// A clock read behind the last update's runs nothing and keeps the last update's time, where a
+    /// wrapped span would give up four billion ms (`0x6f14a2`-`0x6f14aa`); the next read past it
+    /// moves from there.
+    #[test]
+    fn an_update_behind_the_last_runs_nothing_and_keeps_its_time() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let mut player = crate::player::Player::default();
+        player.driven.last_ms = Some(1000);
+        player.driven.queue.enqueue(Queued {
+            time: 990,
+            event: MoveEvent::Start { forward: true },
+        });
+        let run = |now_ms| super::Run {
+            now_ms,
+            held: false,
+            mover: benilla_movement::query::Mover {
+                locally_controlled: true,
+                active_mover: true,
+                ghost: false,
+            },
+            asked: Asked::default(),
+            events: true,
+            packet_offset: 0,
+            flags2: 0,
+            seat_tail: None,
+            stage: super::Stage::Start,
+        };
+        let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
+        let p = &mut player;
+        let mut behind = run(997);
+        let send = super::super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        };
+        assert!(p.driven.step(&mut behind, &[], &mut none, &|_| None, send));
+        assert_eq!(behind.asked.skipped, 0, "no time given up");
+        assert_eq!(p.driven.last_ms, Some(1000), "the last update's time kept");
+        assert_eq!(p.driven.queue.events().count(), 1, "the event waits");
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
