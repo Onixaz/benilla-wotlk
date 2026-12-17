@@ -1,9 +1,10 @@
 //! Server-authored movement edges applied to our mover, the inbound mirror of
-//! [`super::movement_net`]. [`apply_server_moves`], called by [`super::control`] before input,
-//! takes control changes, worldports, near teleports, the granted modes (root, water walk, feather
-//! fall, hover, into [`super::state::MoveModes`]), knockbacks, the take-control edge, pre-control
-//! speed acks and the bare self-addressed move ([`apply_self_move`]): a `MSG_MOVE_*` naming our
-//! own guid, which owes no ack and which the reference applies.
+//! [`super::movement_net`]. [`receive_server_moves`] runs in each forced-move packet's handler
+//! step: a speed, a mode, a collision height, a knockback and a near teleport are queued there on
+//! the mover at the handler's time. [`apply_server_moves`], called by [`super::control`] before
+//! input, takes control changes, worldports, the take-control edge with the events held across it,
+//! and the bare self-addressed move ([`apply_self_move`]): a `MSG_MOVE_*` naming our own guid,
+//! which owes no ack and which the reference applies.
 
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::MoveMode;
