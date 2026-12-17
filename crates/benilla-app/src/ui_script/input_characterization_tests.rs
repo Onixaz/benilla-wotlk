@@ -2591,6 +2591,95 @@ fn motion_before_the_press_that_starts_the_look_turns_nothing() {
     assert_eq!(turned, [false, true]);
 }
 
+/// The relative move reads the mouse bits as the pass's bindings leave them: motion after the
+/// release that clears the last one turns nothing (`0x5fba69`), motion ahead of it turns the look.
+#[test]
+fn motion_after_the_release_that_ends_the_look_turns_nothing() {
+    use bevy::input::mouse::{MouseButtonInput, MouseMotion};
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Burst(Option<(bool, bool)>);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        let Some((pressed, after)) = burst.0.take() else {
+            return;
+        };
+        let edge = MouseButtonInput {
+            button: MouseButton::Right,
+            state: if pressed {
+                bevy::input::ButtonState::Pressed
+            } else {
+                bevy::input::ButtonState::Released
+            },
+            window: Entity::PLACEHOLDER,
+        };
+        if pressed {
+            edges.write(edge);
+            window.write(WindowEvent::MouseButtonInput(edge));
+            return;
+        }
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        if after {
+            edges.write(edge);
+            window.write(WindowEvent::MouseButtonInput(edge));
+        }
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        if !after {
+            edges.write(edge);
+            window.write(WindowEvent::MouseButtonInput(edge));
+        }
+    }
+    let mut turned = Vec::new();
+    for after in [true, false] {
+        let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        uncovered(&mut rig);
+        rig.app.init_resource::<Burst>().add_systems(First, deliver);
+        lua(&mut rig, r#"SetBinding("BUTTON2", "TURNORACTION")"#);
+        rig.run(2);
+        {
+            let world = rig.app.world_mut();
+            world.resource_mut::<crate::player::Player>().settling = false;
+            let mut q = world.query::<&mut bevy::window::Window>();
+            for mut w in q.iter_mut(world) {
+                w.focused = true;
+                let centre = Vec2::new(w.width(), w.height()) / 2.0;
+                w.set_cursor_position(Some(centre));
+            }
+        }
+        rig.run(1);
+        rig.app.world_mut().resource_mut::<Burst>().0 = Some((true, after));
+        rig.run(2);
+        let looking = |rig: &Rig| {
+            rig.app
+                .world()
+                .resource::<crate::player::CameraControl>()
+                .is_looking()
+        };
+        assert!(looking(&rig), "the press started the look");
+        let yaw = |rig: &mut Rig| {
+            let world = rig.app.world_mut();
+            let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+            q.single(world).expect("the camera").yaw()
+        };
+        let before = yaw(&mut rig);
+        rig.app.world_mut().resource_mut::<Burst>().0 = Some((false, after));
+        rig.run(1);
+        assert!(!looking(&rig), "the release ended the look");
+        turned.push(crate::creature_anim::wrap_pi(yaw(&mut rig) - before).abs() > 0.1);
+    }
+    assert_eq!(turned, [false, true]);
+}
+
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,
 /// strafe and turn emitters set their started bits on the start (`0x5faf70`, `0x5fb071`,
 /// `0x5fb169`) and clear them on the stop (`0x5faede`, `0x5fb004`, `0x5fb0ff`).

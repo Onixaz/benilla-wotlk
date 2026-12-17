@@ -31,13 +31,21 @@ pub(super) fn control(world: &mut World) {
         return;
     };
     let Some(begun) = begun else {
-        // Free fly drives no mover: what is queued runs as an outgoing mover's queue does, the
-        // server's applied and acked, the input's let go ([`wire_in::flush_outgoing`]).
-        let queued = world
+        // No mover driven. Free fly's queue runs as an outgoing mover's does, the server's events
+        // applied and acked, the input's let go ([`wire_in::flush_outgoing`]); before the body is
+        // ours, its server events wait in the parked acks and the input's are let go.
+        let (detached, inactive, queued) = world
             .get_resource::<Player>()
-            .is_some_and(|p| p.detached && !p.driven.queue.is_empty());
-        if queued {
+            .map_or((false, false, false), |p| {
+                (p.detached, !p.active, !p.driven.queue.is_empty())
+            });
+        if queued && detached {
             wire_in::flush_outgoing(world);
+        } else if queued && inactive {
+            let mut player = world.resource_mut::<Player>();
+            let mut server = player.driven.queue.take_server(|_| true);
+            player.undriven_owed.append(&mut server);
+            player.driven.queue.take();
         }
         return;
     };
@@ -121,16 +129,23 @@ fn relative_move(
     view_subject: Option<Res<view_subject::ViewSubject>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
 ) -> bool {
-    let Some(active) = rig.look else {
+    // The mouse bits as this pass's bindings leave them: the handler turns nothing with none held
+    // (`0x5fba69`), and syncs the body only under the turn bit (`0x5fa110` at `0x5fbb03`).
+    let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
+    if rig.look.is_none() || word == 0 {
         return false;
-    };
+    }
     let Ok(mut cam) = cam.single_mut() else {
         return false;
     };
     if !camera::look_holds_cursor(&rig, window.focused) {
         return true;
     }
-    let both_buttons = input::look_input(&binds, &player, &rig).both_buttons;
+    let channel = if word & 0x1 != 0 {
+        LookButton::Right
+    } else {
+        LookButton::Left
+    };
     // The pivot's fork reads last frame's move word, as the reference's handler does.
     let subject = camera_dynamics::SubjectState {
         move_flags: player.move_flags,
@@ -138,7 +153,7 @@ fn relative_move(
     };
     let turned = camera::turn_by_move(
         &m,
-        (active, both_buttons),
+        (channel, false),
         &mut rig,
         &mut cam,
         *look_cfg,

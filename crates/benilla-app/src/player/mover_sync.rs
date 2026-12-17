@@ -662,7 +662,8 @@ fn face_body_to_camera(
     };
     let may_turn = gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0);
     let standing = player.committed_stand_state(store.0.unit_stand_state()) == 0;
-    let turn_bit = rig.world_mouse.turn() || binds.is_some_and(|b| b.pressed(Input::TurnOrAction));
+    let turn_bit =
+        rig.world_mouse.scripted() || binds.is_some_and(|b| b.pressed(Input::TurnOrAction));
     if !(may_turn && turn_bit && standing) {
         return;
     }
