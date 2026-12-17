@@ -2591,8 +2591,10 @@ fn motion_before_the_press_that_starts_the_look_turns_nothing() {
     assert_eq!(turned, [false, true]);
 }
 
-/// The relative move reads the mouse bits as the pass's bindings leave them: motion after the
-/// release that clears the last one turns nothing (`0x5fba69`), motion ahead of it turns the look.
+/// The relative move reads the mouse bits as the pass's bindings leave them: the clear of the last
+/// one puts the mouse back to the cursor (`0x512dc0` at `0x5fa569`), so motion after the release
+/// turns nothing, a `MouselookStart`'s bit going with the button's (`0x5fa450` at `0x5fc6a3`);
+/// motion ahead of it turns the look.
 #[test]
 fn motion_after_the_release_that_ends_the_look_turns_nothing() {
     use bevy::input::mouse::{MouseButtonInput, MouseMotion};
@@ -2638,7 +2640,7 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
         }
     }
     let mut turned = Vec::new();
-    for after in [true, false] {
+    for (after, scripted) in [(true, false), (false, false), (true, true)] {
         let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
             return;
         };
@@ -2657,6 +2659,9 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
             }
         }
         rig.run(1);
+        if scripted {
+            crate::player::camera::mouselook_in_call(rig.app.world_mut(), true);
+        }
         rig.app.world_mut().resource_mut::<Burst>().0 = Some((true, after));
         rig.run(2);
         let looking = |rig: &Rig| {
@@ -2677,7 +2682,7 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
         assert!(!looking(&rig), "the release ended the look");
         turned.push(crate::creature_anim::wrap_pi(yaw(&mut rig) - before).abs() > 0.1);
     }
-    assert_eq!(turned, [false, true]);
+    assert_eq!(turned, [false, true, false]);
 }
 
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,

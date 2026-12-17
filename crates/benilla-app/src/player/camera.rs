@@ -1116,6 +1116,15 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
     }
 }
 
+/// `TurnOrActionStop`'s clear of the turn bit inside its call (`0x5fa450` at `0x5fc6a3`): one bit,
+/// whoever set it, so a `MouselookStart`'s goes with it and the pass's later motion is the
+/// cursor's.
+pub(crate) fn turn_bit_cleared_in_call(world: &mut World) {
+    if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        rig.world_mouse.scripted = false;
+    }
+}
+
 /// The right button's down edge in the world, before the press is judged a click or a drag: the
 /// world frame's mouse-down handler runs its hook ahead of the button's binding, so ground
 /// targeting's cancel and the repair-mode reset read it before the look session.
