@@ -1914,4 +1914,184 @@ mod tests {
             "the later chunk in the bucket list fires first"
         );
     }
+
+    /// The `$TST` fire order of map doodads `(uid, WoW point)` spawned in the given order, the
+    /// camera at `eye` looking along `dir`, over a tile whose chunks list MCRF uids as given.
+    fn mcrf_fire_order(
+        chunks: &[(u32, u32, &[u32])],
+        doodads: &[(u32, [f32; 3])],
+        eye: [f32; 3],
+        dir: [f32; 3],
+    ) -> Vec<u32> {
+        let mut app = key_app();
+        place_camera(&mut app, eye, dir);
+        let uids: Vec<u32> = doodads.iter().map(|d| d.0).collect();
+        app.insert_resource(map_facet_map(chunks, &uids));
+        let spawned: Vec<(Entity, u32)> = doodads
+            .iter()
+            .map(|&(uid, at)| (spawn_map_doodad(&mut app, uid, at), uid))
+            .collect();
+        let uid_of = |e: Entity| spawned.iter().find(|s| s.0 == e).map(|s| s.1).unwrap();
+        keys_over(&mut app, 5).into_iter().map(uid_of).collect()
+    }
+
+    /// A map doodad is bucketed by the chunk whose MCRF lists it (`0x799d40` hands each chunk's
+    /// MCRF list to `0x799980` at `0x799e3f`), not the chunk under its sphere: doodad 1 stands in
+    /// a bucket-1 chunk that lists nothing and is listed by a bucket-4 chunk, doodad 2 by a
+    /// bucket-2 chunk, so 1 is set after 2 and fires first.
+    #[test]
+    fn a_map_doodad_listed_by_a_far_chunk_takes_that_chunks_bucket() {
+        let fired = mcrf_fire_order(
+            &[(14, 15, &[]), (14, 14, &[2]), (14, 12, &[1])],
+            &[(1, [20.0, 60.0, 0.5]), (2, [60.0, 60.0, 0.5])],
+            [-40.0, 50.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        assert_eq!(fired, [1, 2], "doodad 1 takes its listing chunk's bucket 4");
+    }
+
+    /// A map doodad in view that no chunk's MCRF lists is never reached (`0x799980` walks only
+    /// the MCRF lists): it never links and fires nothing, while its chunk's listed neighbour does.
+    #[test]
+    fn a_map_doodad_its_chunk_does_not_list_never_links() {
+        let mut app = key_app();
+        place_camera(&mut app, [-40.0, 50.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(14, 15, &[2])], &[1, 2]));
+        let unlisted = spawn_map_doodad(&mut app, 1, [20.0, 60.0, 0.5]);
+        let listed = spawn_map_doodad(&mut app, 2, [20.0, 55.0, 0.5]);
+        let fired = keys_over(&mut app, 5);
+        assert!(
+            fired.contains(&listed),
+            "the listed doodad fires: {fired:?}"
+        );
+        assert!(!fired.contains(&unlisted), "the unlisted one never fires");
+        assert!(!list_of(&app).contains(&unlisted), "and never links");
+    }
+
+    /// A chunk reaches its MCRF doodads only when its box passes the frustum (`0x799df5`, reject
+    /// `0x799dfc`): a doodad in view listed only by a chunk behind the camera is not reached.
+    #[test]
+    fn a_map_doodad_listed_only_by_a_chunk_behind_the_camera_is_not_reached() {
+        let mut app = key_app();
+        place_camera(&mut app, [90.0, 60.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(14, 15, &[1]), (14, 11, &[2])], &[1, 2]));
+        let behind = spawn_map_doodad(&mut app, 1, [150.0, 60.0, 0.5]);
+        let ahead = spawn_map_doodad(&mut app, 2, [150.0, 70.0, 0.5]);
+        let fired = keys_over(&mut app, 5);
+        assert!(
+            fired.contains(&ahead),
+            "the in-view chunk's doodad fires: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&behind),
+            "the culled chunk's doodad never fires"
+        );
+        assert!(!list_of(&app).contains(&behind), "and never links");
+    }
+
+    /// A map doodad two visible chunks list is culled by the first one the walk reaches, the
+    /// nearer bucket (`0x79a7f0` walks buckets ascending; the stamp at `0x7999dc`/`0x7999f5` lets
+    /// later chunks skip it): doodad 1, listed first by a bucket-4 chunk and then by a bucket-2
+    /// one, is set in bucket 2 before doodad 2's bucket 3, so 2 fires first.
+    #[test]
+    fn a_map_doodad_two_chunks_list_takes_the_nearer_chunks_bucket() {
+        let fired = mcrf_fire_order(
+            &[(14, 12, &[1]), (14, 13, &[2]), (14, 14, &[1])],
+            &[(1, [20.0, 60.0, 0.5]), (2, [60.0, 60.0, 0.5])],
+            [-40.0, 50.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        assert_eq!(fired, [2, 1], "doodad 1 is set from its bucket-2 chunk");
+    }
+
+    /// One chunk's doodads are set in its MCRF order (`0x799980` walks the list `0x7c6150`
+    /// tail-linked in file order), so the later entry fires first, whichever entity is older.
+    #[test]
+    fn one_chunks_doodads_fire_in_reverse_mcrf_order_whatever_the_spawn_order() {
+        for doodads in [
+            [(1, [20.0, 60.0, 0.5]), (2, [20.0, 40.0, 0.5])],
+            [(2, [20.0, 40.0, 0.5]), (1, [20.0, 60.0, 0.5])],
+        ] {
+            let fired = mcrf_fire_order(
+                &[(14, 15, &[2, 1])],
+                &doodads,
+                [-40.0, 50.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            assert_eq!(
+                fired,
+                [1, 2],
+                "MCRF [2, 1] sets 2 then 1 (spawned {doodads:?})"
+            );
+        }
+    }
+
+    /// Chunks in one bucket are set in the order the tile walk adds them (`0x792d80` tail-links
+    /// at `0x792de6`, `0x799d40` walks from the head): `0x7b4df0` visits the high-y half's
+    /// high-x quadrant before its low-x one, so chunk (8, 8) is set before (0, 8) and the
+    /// doodad of (0, 8) fires first.
+    #[test]
+    fn one_buckets_chunks_follow_the_tile_walks_quadrant_order() {
+        for doodads in [
+            [(1, [250.0, 510.0, 0.5]), (2, [250.0, 250.0, 0.5])],
+            [(2, [250.0, 250.0, 0.5]), (1, [250.0, 510.0, 0.5])],
+        ] {
+            let fired = mcrf_fire_order(
+                &[(0, 8, &[1]), (8, 8, &[2])],
+                &doodads,
+                [-110.0, 380.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            assert_eq!(
+                fired,
+                [1, 2],
+                "chunk (8, 8) is set first (spawned {doodads:?})"
+            );
+        }
+    }
+
+    /// Within a 4x4 block the walk runs chunk y outer and chunk x inner (`0x7d6c10`/`0x7d6d04`
+    /// outer, `0x7d6c30`/`0x7d6cf5` inner): chunks (1, 0) and (0, 1) in one bucket are set
+    /// (1, 0) first, so the doodad of (0, 1) fires first.
+    #[test]
+    fn one_buckets_chunks_in_a_block_follow_chunk_y_then_chunk_x() {
+        for doodads in [
+            [(1, [485.0, 515.0, 0.5]), (2, [515.0, 485.0, 0.5])],
+            [(2, [515.0, 485.0, 0.5]), (1, [485.0, 515.0, 0.5])],
+        ] {
+            let fired = mcrf_fire_order(
+                &[(0, 1, &[1]), (1, 0, &[2])],
+                &doodads,
+                [300.0, 300.0, 1.0],
+                [1.0, 1.0, 0.0],
+            );
+            assert_eq!(
+                fired,
+                [1, 2],
+                "chunk (1, 0) is set first (spawned {doodads:?})"
+            );
+        }
+    }
+
+    /// A tile still waiting on its models carries its chunks' MCRF lists from the tile load
+    /// (`0x7c6150` builds the lists with the chunk): its listed doodad is reached through the
+    /// pending chunk's terrain box.
+    #[test]
+    fn a_pending_tiles_mcrf_list_reaches_its_doodad() {
+        let mut app = key_app();
+        place_camera(&mut app, [-40.0, 50.0, 1.0], [1.0, 0.0, 0.0]);
+        let mut map = benilla_world::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.set_pending_boxes(
+            31,
+            31,
+            &[ref_chunk(14, 15, vec![0.0; 145], vec![1], Vec::new())],
+        );
+        app.insert_resource(map);
+        let doodad = spawn_map_doodad(&mut app, 1, [20.0, 60.0, 0.5]);
+        assert!(
+            keys_over(&mut app, 5).contains(&doodad),
+            "the pending chunk's MCRF list reaches it"
+        );
+        assert_eq!(list_of(&app), [doodad], "and it links");
+    }
 }
