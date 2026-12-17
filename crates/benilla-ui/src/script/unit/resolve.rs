@@ -106,7 +106,7 @@ const PREFIXES: [(&str, Base); 14] = [
 /// The unit a token starts from, before any hop. A numbered base carries its 0-based row,
 /// [`index_of`]'s: a table lookup that fails on the reserved `u32::MAX` of a missing or zero
 /// number names nobody.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnitBase {
     Player,
     Pet,
@@ -157,6 +157,11 @@ impl Hops<'_> {
     /// No text after the base.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The text the hops are read from, which names them: the key of a cached read.
+    pub(crate) fn text(&self) -> &[u8] {
+        self.0
     }
 }
 
@@ -550,7 +555,8 @@ impl<'a> Tokens<'a> {
             UnitTokenParse::Empty => return Some(Err(())),
             UnitTokenParse::Nobody => return Some(Ok(None)),
             UnitTokenParse::Unit { base, hops } => {
-                let end = read_live(|l| l.unit_token(base, hops, self.focus)).flatten()?;
+                let end =
+                    super::super::world_loan::read_unit_token(base, hops, self.focus).flatten()?;
                 if let Some(end) = end {
                     return Some(Ok(somebody(end)));
                 }
@@ -564,7 +570,7 @@ impl<'a> Tokens<'a> {
         let end = if hops.is_empty() {
             Some(guid)
         } else {
-            read_live(|l| l.unit_hops(guid, hops)).flatten()?
+            super::super::world_loan::read_unit_hops(guid, hops).flatten()?
         };
         Some(end.map(somebody).ok_or(()))
     }
@@ -612,7 +618,9 @@ impl<'a> Tokens<'a> {
             // asks for (`CMSG_COMMENTATOR_ENABLE`), so the list is empty.
             UnitBase::Commentator(_) => 0,
             base => match self.src {
-                Src::Live => read_live(|l| l.unit_base(base)).flatten().unwrap_or(0),
+                Src::Live => super::super::world_loan::read_unit_base(base)
+                    .flatten()
+                    .unwrap_or(0),
                 Src::Fixture(g) => g.table_base(base),
                 Src::Host(bases, _) => bases(base),
                 Src::Empty => 0,
@@ -640,7 +648,7 @@ impl<'a> Tokens<'a> {
     /// lookup; a hop to nobody goes on from nobody. The game's are read in one view.
     pub(crate) fn follow(&self, mut guid: u64, hops: Hops<'_>) -> Option<u64> {
         if matches!(self.src, Src::Live) {
-            if let Some(end) = read_live(|l| l.unit_hops(guid, hops)).flatten() {
+            if let Some(end) = super::super::world_loan::read_unit_hops(guid, hops).flatten() {
                 return end;
             }
         }
