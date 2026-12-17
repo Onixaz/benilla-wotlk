@@ -553,6 +553,13 @@ impl Plugin for UiScriptPlugin {
                         .in_set(crate::game_loop::UiIdleStep::Rest),
                 ),
             )
+            // A `/reload`'s load after its first call, in the idle it holds.
+            .add_systems(
+                Update,
+                lifecycle::continue_reload_load
+                    .in_set(crate::game_loop::IdleStep::Held)
+                    .run_if(crate::game_loop::idle_held),
+            )
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.
             .init_resource::<UiPassState>()

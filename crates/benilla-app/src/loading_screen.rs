@@ -227,7 +227,8 @@ pub(crate) struct LoadingScreen {
     ready_frames: u32,
     /// Bar fill, 0..1, monotonic within a load: the raw residency ratio dips as the view moves.
     displayed: f32,
-    /// The in-game UI load this screen covers at a world entry: its part of the bar.
+    /// The in-game UI load this screen covers, at a world entry or a `/reload`: its part of the
+    /// bar.
     entry_ui: Option<EntryUiBar>,
     /// Decoded backdrop art by BLP path.
     art_cache: HashMap<String, Handle<Image>>,
@@ -324,6 +325,13 @@ impl LoadingScreen {
     /// [`Self::release_difficulty_change`].
     pub(crate) fn raise_for_difficulty_change(&mut self, map: Option<u32>, now: f32) {
         self.raise("difficulty change", true, map, now);
+    }
+
+    /// `ReloadUI()`'s plain raise over the current map (`0x52b02a` -> `0x40ab70`), with no snap
+    /// to wait for: its UI load fills the whole bar, and the screen clears once it ends.
+    pub(crate) fn raise_for_reload(&mut self, map: Option<u32>, now: f32) {
+        self.raise("ReloadUI", false, map, now);
+        self.entry_ui = Some(EntryUiBar::new(1.0));
     }
 
     /// The map the art resolves from, for tests.
@@ -740,7 +748,9 @@ const ENTRY_UI_SHARE: f32 = 0.5;
 /// The in-game UI load under the screen: the share of its files run.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct EntryUiBar {
-    /// The bar's part the load fills: [`ENTRY_UI_SHARE`] at a world entry.
+    /// The bar's part the load fills: [`ENTRY_UI_SHARE`] at a world entry, all of it at a
+    /// `/reload`, which raises the screen with the flag clear (`0x52b027`), so the fill is the
+    /// load's value alone.
     share: f32,
     fraction: f32,
     /// The load's latch was seen: its end, the latch's going, fills this part.
@@ -795,9 +805,10 @@ pub(crate) fn drive_loading_screen(
     // The cover holds until the warm pass has compiled its pipelines.
     warm: Res<crate::pipe_warm::WarmPass>,
     // The world-entry UI load runs behind this cover; the reference's reveal always has the UI up.
-    // Its progress fills the bar's first part.
+    // Its progress fills the bar's first part, and a `/reload`'s the whole bar.
     entry_ui: (
         Option<Res<crate::ui_script::PendingEntryUiLoad>>,
+        Option<Res<crate::game_loop::UiInitInFlight>>,
         Option<Res<crate::ui_script::UiLoadProgress>>,
     ),
     edges: (
@@ -826,8 +837,8 @@ pub(crate) fn drive_loading_screen(
         mut transfer_packets,
     ) = edges;
     let (progress, focus) = (&stream.0, &stream.1);
-    let (entry_ui_pending, entry_ui_progress) = entry_ui;
-    let ui_loading = entry_ui_pending.is_some();
+    let (entry_ui_pending, ui_in_flight, entry_ui_progress) = entry_ui;
+    let ui_loading = entry_ui_pending.is_some() || ui_in_flight.is_some();
     let now = time.elapsed_secs();
     let (current_map, window, cinematic, mut begun) = context;
     // A started cinematic's fade owns the drop (`0x6e81b8`); its begin drops the screen once per

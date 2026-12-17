@@ -862,10 +862,7 @@ fn a_reload_reads_the_map_at_its_world_entry() {
         &["mapcont", "mapzone", "mappos", "mapovl", "mapland"],
     );
     let standing_info = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     let first = pin(
         &rig.take(),
         &["PLAYER_ENTERING_WORLD", "WORLD_MAP_UPDATE"],
@@ -910,10 +907,7 @@ fn a_reload_keeps_zone_state_and_fires_no_reselection() {
         12,
         "Elwynn resolved"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     let reload = rig.take();
     assert!(
         pin(&reload, &["ZONE_CHANGED_NEW_AREA"], &[]).is_empty(),
@@ -985,10 +979,7 @@ fn a_reload_keeps_the_zone_texts() {
         before,
         "Elwynn Forest|Elwynn Forest|Northshire Valley|Northshire Valley"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     assert_eq!(
         pin(&rig.take(), events, &[]),
         Vec::<String>::new(),
@@ -1037,10 +1028,7 @@ fn a_zone_event_fires_behind_the_ui_idles_signals_after_a_reload() {
         ["ZONE_CHANGED_NEW_AREA", "QUEST_LOG_UPDATE"],
         "a fresh login runs the client idle ahead of the UI idle"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     rig.take();
     rig.app
         .world_mut()
@@ -1805,10 +1793,7 @@ fn the_zone_update_writes_the_steps_wmo_group_for_the_world_map() {
         .expect("the active player");
     assert_eq!(map_player.wmo_group, 777);
     assert_eq!(map_player.zone, 12);
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     assert_eq!(
         rig.app.world().resource::<crate::area::ZoneIds>().wmo_group,
         777,
@@ -2120,10 +2105,8 @@ fn a_zone_event_leads_on_update_and_trails_the_ui_idle_only_after_a_reload() {
         ["ZONE_CHANGED_NEW_AREA", "QUEST_LOG_UPDATE", "TICK"],
         "a fresh login"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(2);
+    rig.reload();
+    rig.run(1);
     stamp(&mut rig);
     rig.run(1);
     rig.take();
@@ -2173,10 +2156,8 @@ fn a_reload_keeps_the_zone_state_and_a_logout_clears_it_with_the_sound_idles() {
             wmo_group: 0
         }
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(2);
+    rig.reload();
+    rig.run(1);
     rig.take();
     assert_eq!(
         *rig.app.world().resource::<crate::area::ZoneIds>(),

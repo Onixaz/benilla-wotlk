@@ -355,17 +355,39 @@ pub(crate) enum UiIdleStep {
 pub(crate) struct UiIdleReloaded(pub(crate) bool);
 
 /// A UI init in flight across frames. The reference's UI init (`0x52a980`) blocks its main loop
-/// until it returns, repainting only the loading screen from inside it (`0x40a920`): no timer or
-/// packet handler runs meanwhile, so whatever arrives is handled after it, in wire order, by the
-/// UI it built. Ours runs a slice a frame so the screen can repaint, and between slices the event
-/// timers and the network poll stand ([`GameLoop::Timers`], [`GameLoop::Net`]). The input is the
+/// until it returns, repainting only the loading screen from inside it (`0x40a920`): no timer,
+/// packet or idle handler runs meanwhile, so whatever arrives is handled after it, in wire order,
+/// by the UI it built. Ours runs a slice a frame so the screen can repaint, and between slices the
+/// event timers and the network poll stand ([`GameLoop::Timers`], [`GameLoop::Net`]); inside a
+/// `/reload`, a call inside the UI idle (`0x52b03e`, `0x52b043`), the idle walk stands too, and
+/// only the reload's own continuation runs in its slot ([`IdleStep::Held`]). The input is the
 /// loading screen's to cut ([`crate::loading_screen::CoverInput`]).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UiInitInFlight;
+pub(crate) struct UiInitInFlight {
+    /// The init is a `/reload`'s, which holds the idle walk too.
+    pub(crate) reload: bool,
+}
 
 /// Run condition: no UI init holds the loop ([`UiInitInFlight`]).
 pub(crate) fn loop_not_held(held: Option<Res<UiInitInFlight>>) -> bool {
     held.is_none()
+}
+
+/// Run condition: no `/reload` holds the idle walk ([`UiInitInFlight`]).
+pub(crate) fn idle_not_held(held: Option<Res<UiInitInFlight>>) -> bool {
+    !held.is_some_and(|h| h.reload)
+}
+
+/// Run condition: a `/reload` holds the idle walk, and its continuation runs instead.
+pub(crate) fn idle_held(held: Option<Res<UiInitInFlight>>) -> bool {
+    !idle_not_held(held)
+}
+
+/// The idle slot's order around [`run_idle`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum IdleStep {
+    /// A held `/reload`'s next slice, ahead of the walk, which runs on the frame it ends.
+    Held,
 }
 
 impl IdleHandler {
@@ -643,12 +665,13 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain(),
         );
-        // A UI init in flight holds the timers and the poll.
+        // A UI init in flight holds the timers and the poll, and a `/reload` the walk too.
         app.configure_sets(
             Update,
             (
                 GameLoop::Timers.run_if(loop_not_held),
                 GameLoop::Net.run_if(loop_not_held),
+                IdleStep::Held.in_set(GameLoop::Idle).before(run_idle),
             ),
         );
         app.configure_sets(
@@ -691,7 +714,7 @@ impl Plugin for GameLoopPlugin {
             Update,
             (
                 run_timers.in_set(GameLoop::Timers),
-                run_idle.in_set(GameLoop::Idle),
+                run_idle.in_set(GameLoop::Idle).run_if(idle_not_held),
             ),
         );
         map_sets(app);

@@ -750,6 +750,29 @@ impl Rig {
         std::mem::take(&mut self.seen)
     }
 
+    /// `ReloadUI()`, then the frames up to the one its load ends on. 12340's reload blocks its
+    /// loop inside the UI idle's call until the new UI is up (`0x52b043`-`0x52b052`), so the
+    /// whole reload is one frame; ours loads in slices with the loop held between them
+    /// ([`crate::game_loop::UiInitInFlight`]), and the frame the load ends on stands for that one.
+    pub fn reload(&mut self) {
+        super::live::with_live_world(self.app.world_mut(), |s| s.run("ReloadUI()"))
+            .expect("a VM")
+            .expect("the reload");
+        self.run(1);
+        for _ in 0..100 {
+            if self
+                .app
+                .world()
+                .get_resource::<crate::game_loop::UiInitInFlight>()
+                .is_none()
+            {
+                return;
+            }
+            self.run(1);
+        }
+        panic!("the reload's load never ended");
+    }
+
     /// Send `events` as one frame's packets and run `frames` frames; what the observer saw.
     pub fn packets(&mut self, events: Vec<SessionEvent>, frames: usize) -> Vec<Seen> {
         self.take();
