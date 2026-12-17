@@ -1841,8 +1841,8 @@ mod tests {
     }
 
     /// A map doodad listed by a chunk its sphere does not overlap takes that chunk's bucket
-    /// (`0x7c3e70` puts the chunk in the sort table, `0x792d80` tail-links it by its far corner
-    /// point, `0x799d40` walks each bucket's chunks into `0x799980`): `d` is listed only by the
+    /// (`0x7c3e70` puts the chunk in the sort table, `0x792d80` tail-links it by its facing-near
+    /// corner point, `0x799d40` walks each bucket's chunks into `0x799980`): `d` is listed only by the
     /// chunk at row 12 (bucket 2) while its sphere sits in the chunk at row 15 (bucket 0, listing
     /// nothing), and `r` is listed by the chunk at row 13 (bucket 1), so the farther bucket fires
     /// first only when `d` takes its listing chunk's bucket.
@@ -1896,18 +1896,21 @@ mod tests {
     }
 
     /// Two map doodads in two chunks of one bucket follow the bucket list's chunk order
-    /// (`0x792d80` tail-links chunks in the map walk, `0x6ded60`; `0x799d40` walks the list head to
-    /// tail): the chunk later in the tile's walk fires first. `early` is spawned first, whose
-    /// entity tie would fire it first.
+    /// (`0x7d6bf0` walks the 4x4 block from `0x7b4df0`'s depth-2 split in chunk-y outer, chunk-x
+    /// inner order, `0x792d80` tail-links each chunk at `0x6ded60`, and `0x799d40` walks the list
+    /// from its head): the chunk later in the tile's quadtree walk fires first. Chunks (index_x 0,
+    /// index_y 1) and (index_x 5, index_y 0) share bucket 9; the first precedes the second in the
+    /// quadtree's block order (low-x block before high-x block of the low-y half), where a
+    /// row-major y-outer, x-inner index would put the second first.
     #[test]
     fn two_map_doodads_in_one_bucket_fire_in_reverse_bucket_list_order() {
         let mut app = key_app();
-        place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        // Rows 14 and 15 of column 15 both far-corner-bucket to 0; row 14 precedes row 15 in the
-        // tile's walk.
-        app.insert_resource(map_facet_map(&[(15, 15, &[1]), (15, 14, &[2])], &[1, 2]));
-        let early = spawn_map_doodad(&mut app, 2, [50.0, 4.0, 0.5]);
-        let late = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        // Facing (5, 1) gives both chunks' facing-near corners the same bucket-9 plane distance.
+        place_camera(&mut app, [162.69, 439.20, 1.0], [5.0, 1.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(0, 1, &[1]), (5, 0, &[2])], &[1, 2]));
+        // `early` is spawned first, so an entity tie would fire it first.
+        let early = spawn_map_doodad(&mut app, 1, [483.0, 516.0, 0.5]);
+        let late = spawn_map_doodad(&mut app, 2, [516.0, 350.0, 0.5]);
         assert_eq!(
             keys_over(&mut app, 5),
             [late, early],

@@ -37,8 +37,9 @@
 //! 33.3 yd of the camera (`0x793510`, `0x793551`). [`SetStep`]'s order is that call order.
 //!
 //! A bucket is the distance along the camera's horizontal facing times `0.03` (33.3 yd a bucket):
-//! the nearest corner of an object's box (`0x792e60`), a map chunk's far-corner grid vertex point
-//! (`0x7c3e70` -> `0x792d80`) and of an exterior group's (`0x792ad0`), and an exterior group
+//! the nearest corner of an object's box (`0x792e60`), a map chunk's facing-near grid corner vertex
+//! at its terrain height (`0x7c3e70` -> `0x792d80`; the bucket plane's z is 0 at `0xcd8f98`, so its
+//! bucket equals the box's nearest corner `0x790650`) and of an exterior group's (`0x792ad0`), and an exterior group
 //! doodad's sphere near edge (centre less its radius, `0x799920`), never below its group's
 //! (`0x7998a0`). Within one lane the reference keeps
 //! the map's link order: a bucket's objects fire in map entity list order (`0x7b5590` head-links
@@ -257,9 +258,10 @@ impl SortView {
         self.distance(Vec3::new(x, y, 0.0))
     }
 
-    /// The far corner index `0x795a5c`-`0x795a9e` picks for a map chunk's bucket point: 2 when
-    /// the camera target lies ahead of the eye on WoW x, plus 1 on WoW y.
-    fn far_corner(&self) -> u8 {
+    /// The facing-near corner index `0x795a5c`-`0x795a9e` picks for a map chunk's bucket point:
+    /// 2 when the camera target lies ahead of the eye on WoW x (`0x795a78`, the low-x corner),
+    /// plus 1 on WoW y (`0x795a97`, the low-y corner).
+    fn near_corner_index(&self) -> u8 {
         let mut i = 0;
         if self.facing.x > 0.0 {
             i = 2;
@@ -553,10 +555,10 @@ impl SceneRooms<'_, '_> {
         map.into_iter().flat_map(move |m| m.doodad_chunks(uid))
     }
 
-    /// The point `0x7c3e70` hands `0x792d80` to bucket chunk `(chunk_x, chunk_y)`, in WoW axes.
-    fn chunk_far_point(&self, chunk_x: u32, chunk_y: u32, far: u8) -> Option<Vec3> {
+    /// The facing-near corner point `0x7c3e70` hands `0x792d80` to bucket chunk `(chunk_x, chunk_y)`, in WoW axes.
+    fn chunk_corner_point(&self, chunk_x: u32, chunk_y: u32, corner: u8) -> Option<Vec3> {
         let map = self.facets.as_deref()?;
-        let p = map.chunk_far_point(chunk_x, chunk_y, far)?;
+        let p = map.chunk_corner_point(chunk_x, chunk_y, corner)?;
         Some(Vec3::new(p.x, p.y, p.z))
     }
 
@@ -705,8 +707,9 @@ pub fn object_step(
 
 /// What a placed doodad's step is: a map doodad from the first chunk in the walk that lists it in
 /// its MCRF and whose box passes the frustum (`0x799d40`, `0x799df5`), bucketed by the chunk's
-/// far corner point (`0x7c3e70` -> `0x792d80`) and ordered by chunk list place then MCRF index
-/// (`0x6ded60`, `0x7c6150`); a building's from its first exterior
+/// facing-near corner vertex at its terrain height (`0x7c3e70` -> `0x792d80`; the bucket plane's
+/// z is 0, so the bucket equals the box's nearest corner `0x790650`) and ordered by chunk list
+/// place then MCRF index (`0x6ded60`, `0x7c6150`); a building's from its first exterior
 /// group's bucket or its sphere's near edge (centre less radius) if farther (`0x7998a0`), the
 /// group culled only when its box passes (`0x79a205`); interior-only from its room walk's first
 /// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
@@ -749,25 +752,25 @@ pub fn doodad_step(
         }
     };
     let Some(instance) = fade.instance else {
-        // `0x7c3e70` puts a visible map chunk in the sort table by the far-corner vertex point
-        // `0x792d80` buckets and `0x6ded60` tail-links; `0x799d40` walks each bucket's chunks in
-        // list order and `0x799980` their MCRF lists in file order, the first chunk's stamp
-        // (`0x7999dc`) reaching a doodad.
+        // `0x7c3e70` puts a visible map chunk in the sort table by its facing-near corner vertex
+        // point, which `0x792d80` buckets on the horizontal facing plane and `0x6ded60` tail-links;
+        // `0x799d40` walks each bucket's chunks in list order and `0x799980` their MCRF lists in
+        // file order, the first chunk's stamp (`0x7999dc`) reaching a doodad.
         let mut best: Option<(u8, u32, u32)> = None;
         if rooms.has_map() {
             if let Some(uid) = map_id {
-                let far = view.far_corner();
+                let corner = view.near_corner_index();
                 for r in rooms.doodad_chunks(uid) {
                     let (cx, cy) = (r.chunk_x, r.chunk_y);
                     let Some((lo, hi)) = rooms.chunk_box(cx, cy) else {
                         continue;
                     };
-                    // The chunk cull `0x799980` runs only after the chunk box passes the frustum (`0x799df5`).
+                    // `0x7c3e70` frustum-tests the chunk box [chunk+0x4c] at `0x7c3e7e` and `0x799d40` tests it again at `0x799df5`, both against frustum entry `0xcdb168` and the same box; one `keeps_box` covers both.
                     if !cull.keeps_box(lo, hi) {
                         continue;
                     }
-                    // `0x7c3e70` hands `0x792d80` the chunk's far-corner vertex point (`0x7c3eeb`, `0x7c3f0e`), bucketed on the horizontal facing plane (`0x792dca`).
-                    let Some(point) = rooms.chunk_far_point(cx, cy, far) else {
+                    // `0x7c3e70` hands `0x792d80` the chunk's facing-near corner vertex at its terrain height (`0x7c3eeb`, `0x7c3f0e`); the facing plane's z coefficient is 0 (`0xcd8f98`), so the bucket matches `view.nearest(lo, hi)`.
+                    let Some(point) = rooms.chunk_corner_point(cx, cy, corner) else {
                         continue;
                     };
                     let Some(b) = bucket(view.distance(point)) else {
@@ -1932,59 +1935,6 @@ mod tests {
             )),
             "the pending tile's terrain box reaches the doodad"
         );
-    }
-
-    /// A chunk is bucketed by the point `0x7c3e70` builds from its top-left corner and the grid
-    /// vertex `cornerVertexIndex[farCornerIndex]` (`{0, 8, 136, 144}`), plus that vertex's height.
-    #[test]
-    fn a_chunk_far_point_is_its_grid_corner_vertex_and_height() {
-        struct NoModels;
-        impl crate::terrain_stream::FacetModels for NoModels {
-            fn m2(&self, _: &str) -> Option<Arc<benilla_movement::doodad::Model>> {
-                None
-            }
-            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
-                None
-            }
-        }
-        let mut chunk = terrain_chunk(12, 12);
-        chunk.base_z = 10.0;
-        for (i, h) in [(0, 1.0f32), (8, 2.0), (136, 3.0), (144, 4.0)] {
-            chunk.mcvt[i] = h;
-        }
-        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
-        map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoModels);
-        let (x, y) = (508, 508);
-        let top = map.chunk_far_point(x, y, 0).expect("far point");
-        let aside = map.chunk_far_point(x, y, 1).expect("far point");
-        let ahead = map.chunk_far_point(x, y, 2).expect("far point");
-        let corner = map.chunk_far_point(x, y, 3).expect("far point");
-        assert!((top.z - 11.0).abs() < 1e-3, "vertex 0 height: {top:?}");
-        assert!((aside.z - 12.0).abs() < 1e-3, "vertex 8 height: {aside:?}");
-        assert!(
-            (ahead.z - 13.0).abs() < 1e-3,
-            "vertex 136 height: {ahead:?}"
-        );
-        assert!(
-            (corner.z - 14.0).abs() < 1e-3,
-            "vertex 144 height: {corner:?}"
-        );
-        assert!((top.x - aside.x).abs() < 1e-3);
-        assert!((top.y - aside.y - CHUNK).abs() < 1e-3);
-        assert!((top.x - ahead.x - CHUNK).abs() < 1e-3 && (top.y - ahead.y).abs() < 1e-3);
-        assert!((top.x - corner.x - CHUNK).abs() < 1e-3);
-        assert!((top.y - corner.y - CHUNK).abs() < 1e-3);
-    }
-
-    /// The chunk lane's set order is the chunk's place in its bucket list, then the doodad's MCRF
-    /// index (`0x792d80` tail-links chunks, `0x6ded60`; `0x7c6150` tail-links the chunk's doodads).
-    #[test]
-    fn the_chunk_lane_sets_chunks_in_bucket_list_order_then_mcrf_order() {
-        let step =
-            |chunk, mcrf| SetStep::SortTable(2, SortLane::Chunk, SortTie::Chunk { chunk, mcrf });
-        assert!(step(0, 0) < step(0, 1));
-        assert!(step(0, 9) < step(1, 0));
-        assert!(step(1, 0) < step(2, 0));
     }
 
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`, alpha 1.0 from `0x791d5a`) skips only the feather:

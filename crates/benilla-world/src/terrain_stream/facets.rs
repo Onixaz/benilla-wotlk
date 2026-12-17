@@ -139,13 +139,15 @@ impl Default for FacetMap {
 /// The unique id the map-global WMO's def is kept by.
 const GLOBAL_WMO_UID: u32 = u32::MAX;
 
-/// The grid corner vertices `0x7c3e70` picks from by the far corner index `0x795a5c` sets.
-const CORNER_VERTEX_INDEX: [usize; 4] = [0, 8, 136, 144];
+/// The grid vertices of a chunk's four corners that `0x7c3e70` selects among by the corner index
+/// `0x795a5c` sets; the grid's offsets are negative, so vertex 8 is low-y, 136 low-x and 144 both.
+const CHUNK_CORNER_VERTICES: [usize; 4] = [0, 8, 136, 144];
 
 /// A chunk's rank in the sort table's add order: its tile's grid place (standing in for `0x7b5950`'s
 /// area walk, as a unique id's MCRF chunks share its tile), then its place in `0x7d6bf0`'s walk
-/// (`0x7b4df0` splits 16×16 into 4×4 blocks in the quadrant order low-y low-x, low-y high-x,
-/// high-y high-x, high-y low-x, each row-major).
+/// (`0x7b4df0` splits 16×16 into four quadrants in the order low-y low-x, low-y high-x,
+/// high-y high-x, high-y low-x, recursing at `0x7b4e7e`/`0x7b4ea3`/`0x7b4ec7`/`0x7b4ee8` until
+/// depth 2 at `0x7b4e3d` hands a 4×4 block to `0x7d6bf0`, each block row-major).
 pub fn chunk_add_order(tile_x: u32, tile_y: u32, index_x: u32, index_y: u32) -> u32 {
     fn quad(y: u32, x: u32) -> u32 {
         match (y & 1, x & 1) {
@@ -491,11 +493,12 @@ impl FacetMap {
         self.pending.get(&(tile_x, tile_y))?.chunks.get(i)?.as_ref()
     }
 
-    /// The point `0x7c3e70` hands `0x792d80` to bucket chunk `(chunk_x, chunk_y)`: the grid
-    /// vertex `CORNER_VERTEX_INDEX[far & 3]` (`0x7c3eeb` reads the grid, `0x7c3f0e` its height).
-    pub fn chunk_far_point(&self, chunk_x: u32, chunk_y: u32, far: u8) -> Option<Vec3> {
+    /// The facing-near corner vertex point `0x7c3e70` hands `0x792d80` to bucket chunk
+    /// `(chunk_x, chunk_y)`: grid vertex `CHUNK_CORNER_VERTICES[corner & 3]` (`0x7c3eeb` reads the
+    /// grid, `0x7c3f0e` its height), at its terrain height.
+    pub fn chunk_corner_point(&self, chunk_x: u32, chunk_y: u32, corner: u8) -> Option<Vec3> {
         let chunk = self.chunk_geometry(chunk_x, chunk_y)?;
-        let vertex = CORNER_VERTEX_INDEX[usize::from(far & 3)];
+        let vertex = CHUNK_CORNER_VERTICES[usize::from(corner & 3)];
         let origin = benilla_movement::terrain::chunk_origin(chunk);
         let (dx, dy) = benilla_movement::terrain::grid(vertex);
         Some(Vec3::new(
