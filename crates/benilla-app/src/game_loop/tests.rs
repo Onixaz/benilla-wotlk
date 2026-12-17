@@ -461,8 +461,10 @@ const CENSUS: &[(&str, &str)] = &[
 const POST_CENSUS: &[(&str, &str)] = &[
     // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
     ("benilla_app::pass_now::frame_check::mark_passes", "Between"),
-    // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
-    ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
+    // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
+    // advance (`0x823f10` at `0x799aab`, `0x81c9c0` at `0x79ac08`).
+    ("benilla_world::doodad_anim::", "Post/Scene"),
+    // The world at the camera (`0x7831a0` at `0x4faadf`): the model visibility.
     ("benilla_world::model_render::", "Post/WorldUpdate"),
     // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
     // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
@@ -1759,8 +1761,8 @@ fn the_scene_runs_in_its_render_order() {
             "::creature_anim::lod::gate_rig_animation",
         ),
         (
-            "::doodad_anim::gate_doodad_anim",
             "::model_fade::publish_model_alpha",
+            "::doodad_anim::gate_doodad_anim",
         ),
         (
             "::ext_shadow::aim_shadow_light",
@@ -1779,8 +1781,8 @@ fn the_scene_runs_in_its_render_order() {
             "::doodad_anim::gate_doodad_anim",
         ),
         (
-            "::doodad_anim::gate_doodad_anim",
             "::ext_shadow::mute_world_casters",
+            "::doodad_anim::gate_doodad_anim",
         ),
         (
             "::ext_shadow::aim_shadow_light",

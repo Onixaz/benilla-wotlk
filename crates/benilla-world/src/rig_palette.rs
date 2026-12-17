@@ -1186,7 +1186,7 @@ pub(crate) fn census_rig_palettes(
     for (rig, host, is_unit, is_rider) in &rigs {
         let b = rig.bones();
         let lane = match (host, is_unit, is_rider) {
-            (Some(h), ..) if h.active => &mut doodad,
+            (Some(h), ..) if h.drawn => &mut doodad,
             (Some(_), ..) => &mut doodad_parked,
             (None, true, _) => &mut unit,
             (None, false, true) => &mut rider,

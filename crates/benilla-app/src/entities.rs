@@ -2018,7 +2018,14 @@ mod map_link_walk_tests {
             ))
             .add_observer(queue_map_link_order)
             .add_systems(Update, stamp_arrivals)
-            .add_systems(PostUpdate, crate::scene_keys::fire_scene_anim_keys);
+            .add_systems(
+                PostUpdate,
+                (
+                    crate::scene_keys::cull_scene_anim_list,
+                    crate::scene_keys::fire_scene_anim_keys,
+                )
+                    .chain(),
+            );
         app.world_mut().spawn((
             WorldCamera,
             GlobalTransform::from(

@@ -817,9 +817,10 @@ pub fn spawn_model_entities(
             // loader's var-0 seed, the reference's two-stage load.
             window_hi: f32::NEG_INFINITY,
             anim_id: h.anim_id,
-            // Born parked: the spawn frame's default `Visibility` is not yet a verdict, so the
-            // first real one decides the slot.
+            // Born unlinked and undrawn: this frame's culls and draw gate decide the state.
+            linked: false,
             active: false,
+            drawn: false,
             parked_at: now,
             fade_out: None,
         });

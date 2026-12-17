@@ -1,6 +1,6 @@
 //! The lazy palette-rig lane: a placed doodad claims its skin-palette slot at its first draw-gate
-//! wake, not at spawn, keeps it while parked, and gives it back only under table pressure. An
-//! emitter-only host has no skinned parts, gets no [`LazyRig`] and never takes a slot.
+//! wake, not at spawn, keeps it while drawn, and gives it back only under table pressure once
+//! undrawn. An emitter-only host has no skinned parts, gets no [`LazyRig`] and never takes a slot.
 
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::MeshTag;
@@ -117,8 +117,8 @@ fn demote_lazy_rig(commands: &mut Commands, root: Entity, lazy: &LazyRig, parts:
     });
 }
 
-/// Under [`REAP_LOW_WATER`] headroom, demote up to [`REAP_PER_FRAME`] parked hosts, oldest first;
-/// only hosts this lane promoted, never the eager lanes.
+/// Under [`REAP_LOW_WATER`] headroom, demote up to [`REAP_PER_FRAME`] undrawn hosts, oldest
+/// first; only hosts this lane promoted, never the eager lanes.
 pub(super) fn reap_parked_rigs(
     time: Res<Time>,
     palettes: Res<RigPalettes>,
@@ -132,7 +132,7 @@ pub(super) fn reap_parked_rigs(
     let now = time.elapsed_secs();
     let mut parked: Vec<(f32, Entity)> = hosts
         .iter()
-        .filter(|(_, host, _)| !host.active && now - host.parked_at >= REAP_MIN_PARKED_SECS)
+        .filter(|(_, host, _)| !host.drawn && now - host.parked_at >= REAP_MIN_PARKED_SECS)
         .map(|(root, host, _)| (host.parked_at, root))
         .collect();
     parked.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -209,7 +209,9 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    linked: false,
                     active: false,
+                    drawn: false,
                     parked_at: 0.0,
                     fade_out: None,
                 },

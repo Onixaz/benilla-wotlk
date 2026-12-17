@@ -44,9 +44,10 @@
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
 //! the animate list: a cull that visits the doodad sets it when its sphere is in view or within
 //! 10 yd (`0x799a79`, `0x7988fc`, `0x799c18`) and stops it beyond (`0x823f10` with 0), while the
-//! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). The
-//! list's verdict follows that 10 yd rule whatever the draw gate [`DoodadAnimHost::active`] says
-//! until #1800 aligns the gate. A doodad outside the list fires nothing and holds none of the pool's
+//! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). That
+//! list membership is the doodad gate's animate edge too: a linked host's player runs and its
+//! park marker is absent, so one rejected inside 10 yd keeps animating and firing its keys. A
+//! doodad outside the list fires nothing and holds none of the pool's
 //! entries; scanning every resident doodad would let far, inaudible ones take the pool's channels
 //! by claim order. A bind-posed model with a sound marker gets a clock-only host
 //! (`doodad_anim::spawn_anim_host`). A registration is released only by `$DSE`, a `$DSL` naming
@@ -58,16 +59,18 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped and its resume is an arm frame.
 
+use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
-use benilla_world::doodad_anim::DoodadAnimHost;
+use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet};
 use benilla_world::interact::WorldObject;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::{
     self, DoodadOrder, MapLinkOrder, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
 };
+use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
 use benilla_world::world_unit::ObjectHidden;
@@ -85,6 +88,15 @@ type ScannedDoodad = (
     &'static ModelAnimations,
     &'static GlobalTransform,
     Option<&'static RigPose>,
+    Option<&'static WorldObject>,
+);
+
+/// Per doodad host the culls judge: its sphere and the map placement id its chunks' MCRF lists
+/// name.
+type CullDoodad = (
+    Entity,
+    &'static mut DoodadAnimHost,
+    Option<&'static DoodadOrder>,
     Option<&'static WorldObject>,
 );
 
@@ -120,6 +132,11 @@ pub(crate) struct AnimateList {
     head: Option<usize>,
     /// This frame's newly linked models, ordered by [`walk_order`] before they head-link.
     pending: Vec<(SetStep, Entity, Model)>,
+    /// The doodad and GameObject key scanners' track memory, dropped when a model stops or
+    /// despawns so a waking track re-arms rather than scanning the whole gap.
+    last: TrackMemory,
+    /// The units' two track memories.
+    units: UnitTracks,
     len: usize,
     objects: usize,
 }
@@ -209,41 +226,29 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
 
-/// Fires the keys each linked unit, GameObject and placed doodad crossed this frame, in the
-/// animate list's order, after linking this frame's new models and unlinking stopped or dead ones.
+/// The culls' half of the scene render's animate list: sets, stops and links the models this
+/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. Runs
+/// after the sorted models and the room walk, ahead of the animation advance; the key walk runs
+/// over the list it leaves.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-pub(crate) fn fire_scene_anim_keys(
-    time: Res<Time>,
+pub(crate) fn cull_scene_anim_list(
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     rooms: SceneRooms,
-    doodads: Query<ScannedDoodad>,
-    doodad_orders: Query<&'static DoodadOrder>,
+    mut doodads: Query<CullDoodad>,
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
     map_orders: Query<&'static MapLinkOrder>,
     placed: crate::pass_now::PlacedNow,
-    (mut list, mut last, mut tracks): (ResMut<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
-    mut out: MessageWriter<AnimSoundEvent>,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    mut list: ResMut<AnimateList>,
 ) {
-    let catalog = anim_data.as_deref().map(|d| &d.0);
-    // No world camera, no world scene render and no animate list: a rig harness's units fire
-    // while their park lets them animate.
+    // No world camera, no world scene render and no animate list: a rig harness's units fire in
+    // the key walk while their park lets them animate.
     let Ok((camera_entity, camera, projection)) = camera.single() else {
-        last.clear();
-        for (entity, anims, player, drv, parked, world, pose, _) in &units {
-            if parked {
-                tracks.forget(entity);
-                continue;
-            }
-            let unit = (entity, anims, player, drv, world, pose);
-            fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
-        }
         return;
     };
-    // The culls and the keys read this frame's world matrices, which the sorted models set ahead
-    // of the time advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
+    // The culls read this frame's world matrices, which the sorted models set ahead of the time
+    // advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
     let camera = &placed.global(camera_entity).unwrap_or(*camera);
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
@@ -265,52 +270,52 @@ pub(crate) fn fire_scene_anim_keys(
         };
         cursor = next;
         let alive = match model {
-            Model::Doodad => doodads.get(entity).is_ok(),
+            Model::Doodad => doodads.contains(entity),
             Model::Object => gos.get(entity).is_ok(),
             Model::Unit => units.get(entity).is_ok(),
         };
         if !alive && list.unlink(entity) {
             match model {
-                Model::Unit => tracks.forget(entity),
-                _ => _ = last.remove(&entity),
+                Model::Unit => list.units.forget(entity),
+                _ => _ = list.last.remove(&entity),
             }
             unlinked += 1;
         }
     }
 
     list.pending.clear();
-    // A doodad's link follows the culls' 10 yd rule, whatever the draw gate (`host.active`) says
-    // until #1800 aligns the gate.
-    for (entity, host, .., object) in &doodads {
+    // The culls' 10 yd rule (`0x799a79`, `0x7988fc`, `0x799c18`) is the doodad gate's verdict: a
+    // linked host animates and fires, an unlinked one stops, and a model no cull reaches keeps
+    // its state.
+    for (entity, mut host, order, object) in &mut doodads {
         // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its chunks' MCRF lists name.
         let map_id = object.map(|o| o.id);
-        match scene_list::doodad_step(
-            host,
-            doodad_orders.get(entity).ok(),
-            map_id,
-            &view,
-            &cull,
-            &areas,
-            &rooms,
-        ) {
-            scene_list::ModelStep::Set(step) => {
-                if !list.is_linked(entity) {
+        let linked_now =
+            match scene_list::doodad_step(&host, order, map_id, &view, &cull, &areas, &rooms) {
+                scene_list::ModelStep::Set(step) => {
+                    if !list.is_linked(entity) {
+                        list.pending.push((step, entity, Model::Doodad));
+                    }
+                    true
+                }
+                scene_list::ModelStep::SetAfterStop(step) => {
+                    if list.unlink(entity) {
+                        unlinked += 1;
+                    }
                     list.pending.push((step, entity, Model::Doodad));
+                    true
                 }
-            }
-            scene_list::ModelStep::SetAfterStop(step) => {
-                if list.unlink(entity) {
-                    unlinked += 1;
+                scene_list::ModelStep::Stop => {
+                    if list.unlink(entity) {
+                        unlinked += 1;
+                    }
+                    _ = list.last.remove(&entity);
+                    false
                 }
-                list.pending.push((step, entity, Model::Doodad));
-            }
-            scene_list::ModelStep::Stop => {
-                if list.unlink(entity) {
-                    unlinked += 1;
-                }
-                _ = last.remove(&entity);
-            }
-            scene_list::ModelStep::NotReached => {}
+                scene_list::ModelStep::NotReached => host.linked,
+            };
+        if host.linked != linked_now {
+            host.linked = linked_now;
         }
     }
     for ((entity, _, _, _, world, _), (bounds, room), hidden) in &gos {
@@ -333,7 +338,7 @@ pub(crate) fn fire_scene_anim_keys(
                 if list.unlink(entity) {
                     unlinked += 1;
                 }
-                _ = last.remove(&entity);
+                _ = list.last.remove(&entity);
             }
             scene_list::ModelStep::NotReached => {}
         }
@@ -361,7 +366,7 @@ pub(crate) fn fire_scene_anim_keys(
                 if list.unlink(entity) {
                     unlinked += 1;
                 }
-                tracks.forget(entity);
+                list.units.forget(entity);
             }
             scene_list::ModelStep::NotReached => {}
         }
@@ -385,6 +390,38 @@ pub(crate) fn fire_scene_anim_keys(
         list.pending.first().map(|m| m.0),
         list.pending.last().map(|m| m.0),
     );
+}
+
+/// Fires the keys each linked unit, GameObject and placed doodad crossed this frame, in the
+/// animate list's order, over the list the frame's culls left.
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+pub(crate) fn fire_scene_anim_keys(
+    time: Res<Time>,
+    camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
+    doodads: Query<ScannedDoodad>,
+    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
+    units: Query<ScannedUnit>,
+    placed: crate::pass_now::PlacedNow,
+    mut list: ResMut<AnimateList>,
+    mut out: MessageWriter<AnimSoundEvent>,
+    anim_data: Option<Res<crate::creature_anim::AnimData>>,
+) {
+    let catalog = anim_data.as_deref().map(|d| &d.0);
+    let list = &mut *list;
+    // No world camera, no world scene render and no animate list: a rig harness's units fire
+    // while their park lets them animate.
+    if camera.single().is_err() {
+        list.last.clear();
+        for (entity, anims, player, drv, parked, world, pose, _) in &units {
+            if parked {
+                list.units.forget(entity);
+                continue;
+            }
+            let unit = (entity, anims, player, drv, world, pose);
+            fire_unit_keys(unit, &placed, catalog, &mut list.units, &mut out);
+        }
+        return;
+    }
     let mut cursor = list.head;
     while let Some(idx) = cursor {
         let Some(node) = list.nodes[idx].as_ref() else {
@@ -401,7 +438,7 @@ pub(crate) fn fire_scene_anim_keys(
                         world: &world,
                         rig: pose.zip(root.as_ref()),
                     };
-                    fire_doodad(host, anims, entity, &time, &frame, &mut last, &mut out);
+                    fire_doodad(host, anims, entity, &time, &frame, &mut list.last, &mut out);
                 }
             }
             Model::Object => {
@@ -413,14 +450,19 @@ pub(crate) fn fire_scene_anim_keys(
                         rig: pose.zip(root.as_ref()),
                     };
                     crate::go_anim::fire_go_keys(
-                        entity, anims, player, &frame, &mut last, &mut out,
+                        entity,
+                        anims,
+                        player,
+                        &frame,
+                        &mut list.last,
+                        &mut out,
                     );
                 }
             }
             Model::Unit => {
                 if let Ok((entity, anims, player, drv, _, world, pose, _)) = units.get(entity) {
                     let unit = (entity, anims, player, drv, world, pose);
-                    fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
+                    fire_unit_keys(unit, &placed, catalog, &mut list.units, &mut out);
                 }
             }
         }
@@ -452,10 +494,24 @@ fn fire_doodad(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
+    // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at `0x79ab2a`)
+    // set or stop the animate list ahead of the time advance (`0x81c9c0` at `0x79ac08`).
+    app.add_systems(
+        PostUpdate,
+        cull_scene_anim_list
+            .in_set(WorldWork::Scene)
+            .after(SceneModels)
+            .after(crate::creature_anim::UnitPreAnimate)
+            .before(AnimationSystems)
+            .before(crate::go_anim::AnimKeyFire)
+            .before(DoodadGateSet),
+    );
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     app.add_systems(
         PostUpdate,
-        fire_scene_anim_keys.in_set(crate::go_anim::AnimKeyFire),
+        fire_scene_anim_keys
+            .after(DoodadGateSet)
+            .in_set(crate::go_anim::AnimKeyFire),
     );
 }
 
@@ -467,7 +523,6 @@ mod tests {
         GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace, RoomTie, SortLane,
         SortTie,
     };
-    use bevy::camera::CameraProjection;
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -783,9 +838,13 @@ mod tests {
         ));
         app.add_systems(
             PostUpdate,
-            fire_scene_anim_keys.before(benilla_world::doodad_anim::DoodadGateSet),
+            cull_scene_anim_list.before(benilla_world::doodad_anim::DoodadGateSet),
         );
         benilla_world::doodad_anim::add_doodad_gate(&mut app);
+        app.add_systems(
+            PostUpdate,
+            fire_scene_anim_keys.after(benilla_world::doodad_anim::DoodadGateSet),
+        );
         let looking = Transform::from_translation(Vec3::ZERO).looking_to(
             benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
             Vec3::Y,

@@ -339,6 +339,12 @@ mod tests {
         app.init_resource::<crate::scene_keys::AnimateList>();
         app.add_systems(
             PostUpdate,
+            crate::scene_keys::cull_scene_anim_list
+                .before(bevy::app::AnimationSystems)
+                .before(crate::scene_keys::fire_scene_anim_keys),
+        );
+        app.add_systems(
+            PostUpdate,
             crate::scene_keys::fire_scene_anim_keys.after(bevy::app::AnimationSystems),
         );
         app
@@ -595,7 +601,7 @@ mod tests {
         });
         app.add_systems(
             PostUpdate,
-            walk_rooms.before(crate::scene_keys::fire_scene_anim_keys),
+            walk_rooms.before(crate::scene_keys::cull_scene_anim_list),
         );
         // The clip held still, its seek set by hand: the key sits at half the loop.
         let node = app

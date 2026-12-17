@@ -1315,7 +1315,9 @@ mod tests {
             armed_at: 0.0,
             window_hi: f32::NEG_INFINITY,
             anim_id: None,
+            linked: false,
             active: true,
+            drawn: true,
             parked_at: 0.0,
             fade_out: None,
         }
