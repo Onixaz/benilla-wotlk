@@ -336,6 +336,7 @@ mod tests {
     /// [`app`] with the scene walk's key scan (`crate::scene_keys`) in place of the harness's.
     fn scene_app() -> App {
         let mut app = bare_app();
+        app.init_resource::<crate::scene_keys::AnimateList>();
         app.add_systems(
             PostUpdate,
             crate::scene_keys::fire_scene_anim_keys.after(bevy::app::AnimationSystems),

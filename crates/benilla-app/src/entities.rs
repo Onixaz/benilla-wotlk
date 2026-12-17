@@ -2011,6 +2011,7 @@ mod map_link_walk_tests {
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_resource::<ViewDistance>()
             .init_resource::<MapLinkQueue>()
+            .init_resource::<crate::scene_keys::AnimateList>()
             .add_message::<AnimSoundEvent>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(200),

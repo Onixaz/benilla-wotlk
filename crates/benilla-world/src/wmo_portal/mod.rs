@@ -2448,7 +2448,7 @@ mod tests {
     fn the_room_walk_sets_the_first_visited_rooms_doodad_before_a_lower_group_index() {
         use crate::scene_list::{doodad_step, DoodadOrder, SceneRooms, SetStep, SortView};
         use bevy::ecs::system::RunSystemOnce;
-        let (mut world, building, _) = flooded_stairwell();
+        let (mut world, building, clip) = flooded_stairwell();
         let visits: Vec<u16> = world
             .get::<WmoPortalInstance>(building)
             .expect("the placement")
@@ -2468,11 +2468,21 @@ mod tests {
             modr: Arc::from(vec![0]),
         };
         let view = SortView::new(wow_to_bevy([0.0, 0.0, 12.0]), wow_to_bevy([1.0, 0.0, 0.0]));
+        let camera = GlobalTransform::from(
+            Transform::from_translation(wow_to_bevy([0.0, 0.0, 12.0]))
+                .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y),
+        );
+        let frustum = Frustum::from_clip_from_world(&clip);
         let (stair_step, tap_step): (SetStep, SetStep) = world
             .run_system_once(move |rooms: SceneRooms| {
+                let cull = crate::scene_list::SceneCull::new(&camera, &frustum, 1000.0);
+                let set = |step: crate::scene_list::ModelStep| match step {
+                    crate::scene_list::ModelStep::Set(s) => s,
+                    other => panic!("expected a set step, got {other:?}"),
+                };
                 (
-                    doodad_step(&stair, Some(&order), &view, &rooms).expect("in the room walk"),
-                    doodad_step(&tap, Some(&order), &view, &rooms).expect("in the room walk"),
+                    set(doodad_step(&stair, Some(&order), &view, &cull, &rooms)),
+                    set(doodad_step(&tap, Some(&order), &view, &cull, &rooms)),
                 )
             })
             .expect("the step system runs");
@@ -2527,7 +2537,7 @@ mod tests {
                 )
             })
             .expect("the step system runs");
-        let Some(SetStep::Room(_, rank, group, ..)) = step else {
+        let crate::scene_list::ModelStep::Set(SetStep::Room(_, rank, group, ..)) = step else {
             panic!("the room walk sets it: {step:?}");
         };
         assert_eq!(

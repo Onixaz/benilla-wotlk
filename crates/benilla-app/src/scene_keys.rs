@@ -1,9 +1,13 @@
 //! The frame's unit, GameObject and placed-doodad animation keys, fired in one walk of the scene's
 //! animate list ([`benilla_world::scene_list`]): the scene's time advance (`0x81c9c0` at
-//! `0x79ac08`) walks it from the head, the last model set animating first, after the world update
-//! whose room walk set this frame's views. The three write one [`AnimSoundEvent`] stream, whose
-//! order is the order the router plays the one-shots, claims the ambient emitter pool's 32 entries
-//! and draws a kit's file from the one random stream.
+//! `0x79ac08`) walks it from the head (`0x81c9f1`-`0x81c9fd`) after the world update whose room
+//! walk set this frame's views. The list persists across frames: a cull sets a model animating by
+//! head-linking it only while unlinked (`0x823f10`, `0x823f35`-`0x823f4b`), so a model set again
+//! keeps its first place and a model set later this frame links ahead of it; a cull stops a model
+//! by unlinking it (`0x823f5c`-`0x823f7c`), and a despawned model unlinks; a model no cull reaches
+//! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). The three write one
+//! [`AnimSoundEvent`] stream, whose order is the order the router plays the one-shots, claims the
+//! ambient emitter pool's 32 entries and draws a kit's file from the one random stream.
 //!
 //! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
 //! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
@@ -26,20 +30,23 @@
 //!
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
-//! the frame's animate list, which the scene's culls refill each frame: frustum, horizon occlusion,
-//! and a distance fade above zero. A doodad outside that set fires nothing and holds none of the
-//! pool's entries; scanning every resident doodad would let far, inaudible ones take the pool's
-//! channels by claim order. A bind-posed model with a sound marker gets a clock-only host
+//! the animate list: a cull that visits the doodad sets it when its sphere is in view or within
+//! 10 yd (`0x799a79`, `0x7988fc`, `0x799c18`) and stops it beyond (`0x823f10` with 0). The list's
+//! verdict follows that 10 yd rule whatever the draw gate [`DoodadAnimHost::active`] says until
+//! #1800 aligns the gate. A doodad outside the list fires nothing and holds none of the pool's
+//! entries; scanning every resident doodad would let far, inaudible ones take the pool's channels
+//! by claim order. A bind-posed model with a sound marker gets a clock-only host
 //! (`doodad_anim::spawn_anim_host`). A registration is released only by `$DSE`, a `$DSL` naming
 //! another id, or the doodad's teardown, so a campfire behind the camera keeps sounding.
 //!
 //! A doodad's clock is [`DoodadAnimHost::arm_clock`]'s, which the gate's resume seeks the player
 //! to. Its scan window is one frame wide off the absolute scene clock, which the reference advances
-//! whether or not the model is linked, with no persisted cursor: markers crossed while culled are
-//! lost, and on re-link the watchdog re-arms at offset 0. So a parked host's track memory is
-//! dropped and its resume is an arm frame.
+//! whether or not the model is linked, with no persisted cursor: markers crossed while unlinked are
+//! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
+//! memory is dropped and its resume is an arm frame.
 
 use bevy::camera::Projection;
+use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 use benilla_world::doodad_anim::DoodadAnimHost;
@@ -79,17 +86,116 @@ enum Model {
     Unit,
 }
 
-/// One frame's animate list, reused: each model's set step and entity.
-#[derive(Default)]
-pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>);
+/// One linked model in the scene's animate list (`0x823f10`): its entity and its list links.
+struct LinkedModel {
+    entity: Entity,
+    model: Model,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
 
-/// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`]; the chunk lane orders by entity until its MCRF references are read (#1804).
+/// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`): an
+/// intrusive doubly linked list kept across frames, linked at the head when unlinked (`0x823f10`
+/// at `0x823f35`-`0x823f4b`) and unlinked on an explicit stop (`0x823f5c`-`0x823f7c`) or despawn.
+#[derive(Resource, Default)]
+pub(crate) struct AnimateList {
+    nodes: Vec<Option<LinkedModel>>,
+    free: Vec<usize>,
+    index: EntityHashMap<usize>,
+    head: Option<usize>,
+    /// This frame's newly linked models, ordered by [`walk_order`] before they head-link.
+    pending: Vec<(SetStep, Entity, Model)>,
+    len: usize,
+    objects: usize,
+}
+
+impl AnimateList {
+    /// Whether `entity` is linked.
+    fn is_linked(&self, entity: Entity) -> bool {
+        self.index.contains_key(&entity)
+    }
+
+    /// Links `entity` at the head (`0x823f10` at `0x823f3b`-`0x823f4b`).
+    fn link_head(&mut self, entity: Entity, model: Model) {
+        let idx = match self.free.pop() {
+            Some(idx) => idx,
+            None => {
+                self.nodes.push(None);
+                self.nodes.len() - 1
+            }
+        };
+        let head = self.head;
+        self.nodes[idx] = Some(LinkedModel {
+            entity,
+            model,
+            prev: None,
+            next: head,
+        });
+        if let Some(h) = head {
+            if let Some(node) = self.nodes[h].as_mut() {
+                node.prev = Some(idx);
+            }
+        }
+        self.head = Some(idx);
+        self.index.insert(entity, idx);
+        self.len += 1;
+        if model == Model::Object {
+            self.objects += 1;
+        }
+    }
+
+    /// Unlinks `entity` (`0x823f10` at `0x823f5c`-`0x823f7c`); returns whether it was linked.
+    fn unlink(&mut self, entity: Entity) -> bool {
+        let Some(idx) = self.index.remove(&entity) else {
+            return false;
+        };
+        let Some(node) = self.nodes[idx].take() else {
+            return false;
+        };
+        match node.prev {
+            Some(prev) => {
+                if let Some(p) = self.nodes[prev].as_mut() {
+                    p.next = node.next;
+                }
+            }
+            None => self.head = node.next,
+        }
+        if let Some(next) = node.next {
+            if let Some(n) = self.nodes[next].as_mut() {
+                n.prev = node.prev;
+            }
+        }
+        self.free.push(idx);
+        self.len -= 1;
+        if node.model == Model::Object {
+            self.objects -= 1;
+        }
+        true
+    }
+
+    /// The entities in walk order from the head, for tests.
+    #[cfg(test)]
+    fn walked(&self) -> Vec<Entity> {
+        let mut out = Vec::with_capacity(self.len);
+        let mut cursor = self.head;
+        while let Some(idx) = cursor {
+            let Some(node) = self.nodes[idx].as_ref() else {
+                break;
+            };
+            out.push(node.entity);
+            cursor = node.next;
+        }
+        out
+    }
+}
+
+/// The walk order of this frame's newly linked models: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`] and entity; the chunk lane orders by entity until its MCRF references are read (#1804).
 fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
 
-/// Fires the keys each animating unit, GameObject and placed doodad crossed this frame, in the
-/// animate list's order.
+/// Fires the keys each linked unit, GameObject and placed doodad crossed this frame, in the
+/// animate list's order, after linking this frame's new models and unlinking stopped or dead ones.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
@@ -102,7 +208,7 @@ pub(crate) fn fire_scene_anim_keys(
     units: Query<ScannedUnit>,
     map_orders: Query<&'static MapLinkOrder>,
     placed: crate::pass_now::PlacedNow,
-    (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
+    (mut list, mut last, mut tracks): (ResMut<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
@@ -127,17 +233,51 @@ pub(crate) fn fire_scene_anim_keys(
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
     let cull = SceneCull::of_camera(camera, projection, distance.farclip);
-    let AnimateList(list) = &mut *list;
-    list.clear();
-    for (entity, host, ..) in &doodads {
-        // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, this frame's,
-        // from the world update ahead of the render.
-        if !host.active {
-            continue;
+    let list = &mut *list;
+    let mut linked = 0usize;
+    let mut unlinked = 0usize;
+
+    // A despawned model or a removed host leaves the list before this frame's culls.
+    let mut cursor = list.head;
+    while let Some(idx) = cursor {
+        let Some((entity, model, next)) = list.nodes[idx]
+            .as_ref()
+            .map(|n| (n.entity, n.model, n.next))
+        else {
+            break;
+        };
+        cursor = next;
+        let alive = match model {
+            Model::Doodad => doodads.get(entity).is_ok(),
+            Model::Object => gos.get(entity).is_ok(),
+            Model::Unit => units.get(entity).is_ok(),
+        };
+        if !alive && list.unlink(entity) {
+            match model {
+                Model::Unit => tracks.forget(entity),
+                _ => _ = last.remove(&entity),
+            }
+            unlinked += 1;
         }
-        match scene_list::doodad_step(host, doodad_orders.get(entity).ok(), &view, &rooms) {
-            Some(step) => list.push((step, entity, Model::Doodad)),
-            None => _ = last.remove(&entity),
+    }
+
+    list.pending.clear();
+    // A doodad's link follows the culls' 10 yd rule, whatever the draw gate (`host.active`) says
+    // until #1800 aligns the gate.
+    for (entity, host, ..) in &doodads {
+        match scene_list::doodad_step(host, doodad_orders.get(entity).ok(), &view, &cull, &rooms) {
+            scene_list::ModelStep::Set(step) => {
+                if !list.is_linked(entity) {
+                    list.pending.push((step, entity, Model::Doodad));
+                }
+            }
+            scene_list::ModelStep::Stop => {
+                if list.unlink(entity) {
+                    unlinked += 1;
+                }
+                _ = last.remove(&entity);
+            }
+            scene_list::ModelStep::NotReached => {}
         }
     }
     for ((entity, _, _, _, world, _), (bounds, room), hidden) in &gos {
@@ -145,32 +285,68 @@ pub(crate) fn fire_scene_anim_keys(
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         match scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms) {
-            Some(step) => list.push((step, entity, Model::Object)),
-            None => _ = last.remove(&entity),
+            scene_list::ModelStep::Set(step) => {
+                if !list.is_linked(entity) {
+                    list.pending.push((step, entity, Model::Object));
+                }
+            }
+            scene_list::ModelStep::Stop => {
+                if list.unlink(entity) {
+                    unlinked += 1;
+                }
+                _ = last.remove(&entity);
+            }
+            scene_list::ModelStep::NotReached => {}
         }
     }
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
-    // Nothing else sets it animating (`0x823f10`'s callers), so one left out fires no key.
     for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
         match scene_list::object_step(&view, &cull, &at, link, room, false, &rooms) {
-            Some(step) => list.push((step, entity, Model::Unit)),
-            None => tracks.forget(entity),
+            scene_list::ModelStep::Set(step) => {
+                if !list.is_linked(entity) {
+                    list.pending.push((step, entity, Model::Unit));
+                }
+            }
+            scene_list::ModelStep::Stop => {
+                if list.unlink(entity) {
+                    unlinked += 1;
+                }
+                tracks.forget(entity);
+            }
+            scene_list::ModelStep::NotReached => {}
         }
     }
-    walk_order(list);
+    // The culls set in set order; this frame's new models head-link in the reverse of the walk
+    // order, so the last set sits at the head (`0x823f10` links each at the head).
+    walk_order(&mut list.pending);
+    for i in (0..list.pending.len()).rev() {
+        let (_, entity, model) = list.pending[i];
+        if !list.is_linked(entity) {
+            list.link_head(entity, model);
+            linked += 1;
+        }
+    }
     trace!(
-        "scene keys: {} models walked, {} objects, first {:?}, last {:?}",
-        list.len(),
-        list.iter().filter(|m| m.2 == Model::Object).count(),
-        list.first().map(|m| m.0),
-        list.last().map(|m| m.0),
+        "scene keys: {} models walked, {} objects, {} linked, {} unlinked, first {:?}, last {:?}",
+        list.len,
+        list.objects,
+        linked,
+        unlinked,
+        list.pending.first().map(|m| m.0),
+        list.pending.last().map(|m| m.0),
     );
-    for &(_, entity, model) in list.iter() {
+    let mut cursor = list.head;
+    while let Some(idx) = cursor {
+        let Some(node) = list.nodes[idx].as_ref() else {
+            break;
+        };
+        let (entity, model, next) = (node.entity, node.model, node.next);
+        cursor = next;
         match model {
             Model::Doodad => {
                 if let Ok((_, host, anims, world, pose)) = doodads.get(entity) {
@@ -204,10 +380,6 @@ pub(crate) fn fire_scene_anim_keys(
             }
         }
     }
-    // Keep only the live, set-animating models' tracks: a resume re-arms rather than replaying
-    // what the park skipped, and placements stream in and out by the tens of thousands. The memory
-    // holds the active few, so this costs far less than a removal per parked model.
-    last.retain(|e, _| doodads.get(*e).is_ok_and(|(_, host, ..)| host.active) || gos.contains(*e));
 }
 
 /// Fires the event keys a doodad host's armed clip crossed this frame. A variation re-roll changes
@@ -234,6 +406,7 @@ fn fire_doodad(
 }
 
 pub(crate) fn plugin(app: &mut App) {
+    app.init_resource::<AnimateList>();
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     app.add_systems(
         PostUpdate,
@@ -517,6 +690,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_resource::<ViewDistance>();
+        app.init_resource::<AnimateList>();
         app.add_message::<AnimSoundEvent>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(200),
@@ -822,7 +996,9 @@ mod tests {
 
     /// Turns the world camera to look along a WoW direction from the origin.
     fn look_along(app: &mut App, dir: [f32; 3]) {
-        let mut state = app.world_mut().query_filtered::<Entity, With<WorldCamera>>();
+        let mut state = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldCamera>>();
         let camera = state.single(app.world()).expect("one world camera");
         *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from(
             Transform::from_translation(Vec3::ZERO)
@@ -868,12 +1044,7 @@ mod tests {
     }
 
     /// A keyed doodad host of `building`'s exterior group 0 at a WoW point.
-    fn spawn_keyed_doodad(
-        app: &mut App,
-        building: Entity,
-        at: [f32; 3],
-        radius: f32,
-    ) -> Entity {
+    fn spawn_keyed_doodad(app: &mut App, building: Entity, at: [f32; 3], radius: f32) -> Entity {
         use bevy::animation::graph::AnimationNodeIndex;
         let node = AnimationNodeIndex::new(0);
         let center = benilla_assets::coords::wow_to_bevy(at);
@@ -917,6 +1088,7 @@ mod tests {
             [b, a],
             "both keep their first links when their buckets swap"
         );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [b, a]);
     }
 
     /// A model a cull stops unlinks (`0x823f10` with 0), losing its place: set again, it links
@@ -934,6 +1106,7 @@ mod tests {
             [a],
             "the stopped b fires nothing"
         );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [a]);
         place_at(&mut app, b, [40.0, 0.0, 0.0]);
         assert_eq!(
             fire_frame(&mut app, &[a, b]),
@@ -956,6 +1129,7 @@ mod tests {
             [a],
             "the unreached model keeps firing"
         );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [a]);
     }
 
     /// A doodad rejected by the frustum is set within 10 yd (`0x799a79`, `0x7988fc`,
@@ -987,6 +1161,7 @@ mod tests {
             [near],
             "only the doodad within 10 yd stays linked (far {far:?})"
         );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [near]);
     }
 
     /// An object left out by the sort table is set within 33.3 yd (`0x793510`) in its existing
@@ -1006,6 +1181,7 @@ mod tests {
             [p, a],
             "a stays linked in its existing place and b unlinks"
         );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [p, a]);
     }
 
     /// A despawned model leaves the list and fires nothing; the models still linked keep firing
@@ -1023,6 +1199,11 @@ mod tests {
             fire_frame(&mut app, &[b, c]),
             [c, b],
             "c links at the head; the unreached b keeps its link; the despawned a fires nothing"
+        );
+        assert_eq!(
+            app.world().resource::<AnimateList>().walked(),
+            [c, b],
+            "the despawned a left the list"
         );
     }
 }

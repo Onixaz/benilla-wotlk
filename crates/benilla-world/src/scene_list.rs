@@ -1,9 +1,17 @@
 //! The world scene's animate list: the order the frame's model keys fire in.
 //!
 //! The scene's time advance (`0x81c9c0` at `0x79ac08`) fires every animating model's keys in one
-//! walk of the list from its head (`0x81c9f1`-`0x81c9fd`). A model joins the list when the world
-//! scene's render (`0x79a870`) sets it animating, linked at the head (`0x823f10`, `0x823f4b`), so
-//! the walk runs the models in the reverse of the order they were set this frame.
+//! walk of the list from its head (`0x81c9f1`-`0x81c9fd`), unlinking nothing. The list persists
+//! across frames: a model links at the head only while unlinked (`0x823f10`, `0x823f35`-
+//! `0x823f4b`) and unlinks on an explicit stop (`0x823f5c`-`0x823f7c`), so a model set again
+//! keeps its first place and the walk runs the reverse of the order the linked models were set.
+//!
+//! A cull stops a model only explicitly: a doodad the frustum or occlusion rejects is set
+//! animating within 10 yd of the camera and stopped beyond (`0x799a79` -> `0x799aab`/`0x799a8c`,
+//! `0x7988fc` -> `0x798926`/`0x79890f`, `0x799c18` -> `0x799c2f`); an object left out is set by
+//! the sorted-models pass within 33.3 yd and stopped beyond (`0x793510` -> `0x793551` with
+//! 1/0). A model whose chunk, bucket or room this frame's culls do not visit is not reached and
+//! keeps its link. [`ModelStep`] is each step function's three-way answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
@@ -34,8 +42,7 @@
 //! entity list order (`0x792ee1`) then rejected ones per bucket in reverse map entity list order
 //! (`0x793205`-`0x79324b`). The walk runs the set order backwards, so [`SetStep`] carries each
 //! lane's set order; the chunk lane orders by entity until the chunks' MCRF references are read
-//! (#1804). The reference keeps the list across frames, a set model staying at its first link
-//! (`0x823f39`); benilla rebuilds it each frame from that frame's culls (#1799).
+//! (#1804).
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -64,6 +71,10 @@ const SORTED_GROUP: u32 = 0x10008;
 /// The sorted-models pass's reach, squared (`0x793510`): a left-out object within 33.3 yd of the
 /// camera is still set animating.
 const NEAR_SQ: f32 = 1111.1111;
+
+/// A rejected doodad's reach, squared (`0x9e8cc8`, `0x799a79`): within 10 yd of the camera it is
+/// still set animating.
+const DOODAD_NEAR_SQ: f32 = 100.0;
 
 /// The model sphere's least radius (`0x780298`): at or below it the object update places a point.
 const MIN_SPHERE: f32 = 0.001;
@@ -169,6 +180,18 @@ pub enum SetStep {
     Room(RoomPlace, u16, u16, RoomLane, RoomTie),
     /// The sorted-models pass (`0x793450`): its list's part, the bucket a rejected object was listed from, then its order.
     LeftOut(LeftOut, u8, LeftOutTie),
+}
+
+/// What this frame's culls do to a model: set it animating (`0x823f10` with 1), stop it
+/// (`0x823f10` with 0), or reach neither call.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum ModelStep {
+    /// Set animating at this step; links at the animate list's head only while unlinked.
+    Set(SetStep),
+    /// Stop animating: unlinks from the animate list.
+    Stop,
+    /// No cull reaches it this frame: it keeps its link and keeps firing.
+    NotReached,
 }
 
 /// The camera's horizontal facing plane (`0x795400`): the camera position and the facing's
@@ -349,6 +372,12 @@ impl SceneCull {
             .all(|h| h.normal_d().dot(c) >= -radius)
             && crate::view::within_farclip(self.farclip, self.eye, self.forward, centre, radius)
     }
+
+    /// Whether a rejected doodad's sphere centre is within 10 yd of the camera (`0x9e8cc8`,
+    /// `0x799a79`): squared distance below 100.0.
+    fn within_doodad_reach(&self, centre: Vec3) -> bool {
+        self.eye.distance_squared(centre) < DOODAD_NEAR_SQ
+    }
 }
 
 /// The buildings' groups: their flags and world boxes.
@@ -420,23 +449,47 @@ impl SceneRooms<'_, '_> {
         Some((nav.flags, lo, hi))
     }
 
+    /// Whether the room walk reaches a group: the portal walk's list holds it (`0x799310`, tail
+    /// link `0x799366`); a placement no flood has narrowed takes its visible groups.
+    fn visited(&self, instance: Entity, group: u16) -> bool {
+        let Some(p) = self.portal(instance) else {
+            return true;
+        };
+        if !p.visible.get(group as usize).copied().unwrap_or(true) {
+            return false;
+        }
+        p.views.is_empty() || p.views.iter().any(|&(g, _)| g == group)
+    }
+
     /// Whether the room walk's cull keeps a sphere in a group (`0x793270`): against each portal-
     /// clipped view the walk carried into it (`0x7932f2`, the chain followed at `0x7932fb`). A
     /// group the walk skips keeps nothing; a building no flood has narrowed, or a seam that fails,
     /// is tested against the camera's frustum.
     fn walk_keeps(&self, instance: Entity, group: u16, cull: &SceneCull, at: &Placed) -> bool {
+        self.view_keeps(instance, group, cull, at.centre, at.radius)
+    }
+
+    /// [`Self::walk_keeps`] on a doodad's sphere, centred at `centre` (Bevy, radius `radius`).
+    fn view_keeps(
+        &self,
+        instance: Entity,
+        group: u16,
+        cull: &SceneCull,
+        centre: Vec3,
+        radius: f32,
+    ) -> bool {
         let Some(p) = self.portal(instance) else {
-            return cull.keeps(&cull.frustum, at.centre, at.radius);
+            return cull.keeps(&cull.frustum, centre, radius);
         };
         if !p.visible.get(group as usize).copied().unwrap_or(true) {
             return false;
         }
         if p.views.is_empty() {
-            return cull.keeps(&cull.frustum, at.centre, at.radius);
+            return cull.keeps(&cull.frustum, centre, radius);
         }
         p.views
             .iter()
-            .any(|(g, f)| *g == group && cull.keeps(f, at.centre, at.radius))
+            .any(|(g, f)| *g == group && cull.keeps(f, centre, radius))
     }
 
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
@@ -462,7 +515,12 @@ impl SceneRooms<'_, '_> {
     }
 }
 
-/// Where an object is set animating: a hidden entity is skipped by the prepare walk (`0x7b55b9`) and the room cull (`0x7932ce`); an interior link (`0x7c2f48`/`0x7c2b9b`, kept out of buckets at `0x792ea3`) goes to the room walk's first visited linked group whose views keep it (`0x7932f2`, guard `0x7932c4`); else the bucket (`0x792e60`, `0x79310e`) or left-out pass within 33.3 yd (`0x793510`); `None` past the last bucket.
+/// What an object's step is: a hidden entity is skipped by the prepare walk (`0x7b55b9`) and the
+/// room cull (`0x7932ce`), so no cull reaches it; an interior link (`0x7c2f48`/`0x7c2b9b`, kept
+/// out of buckets at `0x792ea3`) goes to the room walk's first visited linked group whose views
+/// keep it (`0x7932f2`, guard `0x7932c4`), else the left-out pass sets it within 33.3 yd and stops
+/// it beyond (`0x793510`, `0x793551`); else the bucket (`0x792e60`, `0x79310e`) or left-out pass
+/// within 33.3 yd (`0x793510`), stopped beyond, and past the last bucket not reached.
 pub fn object_step(
     view: &SortView,
     cull: &SceneCull,
@@ -471,10 +529,10 @@ pub fn object_step(
     room: Option<&UnitWmoRoom>,
     hidden: bool,
     rooms: &SceneRooms,
-) -> Option<SetStep> {
+) -> ModelStep {
     // Static flag `0x4`: the entity is never added to the sort table (`0x7b55b9`) and the room cull skips it (`0x7932ce`).
     if hidden {
-        return None;
+        return ModelStep::NotReached;
     }
     let near = within_reach(view.eye, Vec3::from(bevy_to_wow(at.centre)));
     if let Some(r) = room.and_then(UnitWmoRoom::room) {
@@ -485,7 +543,7 @@ pub fn object_step(
                 .filter(|&g| rooms.walk_keeps(r.instance, g, cull, at))
                 .min_by_key(|&g| (rooms.walk_rank(r.instance, g), g));
             if let Some(g) = kept {
-                return Some(SetStep::Room(
+                return ModelStep::Set(SetStep::Room(
                     rooms.room_place(r.instance),
                     rooms.walk_rank(r.instance, g),
                     g,
@@ -495,51 +553,78 @@ pub fn object_step(
                     ),
                 ));
             }
-            return near.then_some(SetStep::LeftOut(
-                LeftOut::Interior,
-                0,
-                LeftOutTie::Interior(link),
-            ));
+            return if near {
+                ModelStep::Set(SetStep::LeftOut(
+                    LeftOut::Interior,
+                    0,
+                    LeftOutTie::Interior(link),
+                ))
+            } else {
+                // The sorted-models pass stops a left-out object beyond 33.3 yd (`0x793551` with 0).
+                ModelStep::Stop
+            };
         }
     }
     let (min, max) = at.world_box;
-    let b = bucket(view.nearest(min, max))?;
+    let Some(b) = bucket(view.nearest(min, max)) else {
+        return ModelStep::NotReached;
+    };
     // The occlusion queries after the frustum (`0x79311c`, `0x793135`) are not modelled (#1803).
     if cull.keeps(&cull.frustum, at.centre, at.radius) {
-        Some(SetStep::SortTable(
+        ModelStep::Set(SetStep::SortTable(
             b,
             SortLane::Object,
             SortTie::Object(Reverse(link)),
         ))
-    } else {
-        near.then_some(SetStep::LeftOut(
+    } else if near {
+        ModelStep::Set(SetStep::LeftOut(
             LeftOut::Rejected,
             b,
             LeftOutTie::Rejected(Reverse(link)),
         ))
+    } else {
+        ModelStep::Stop
     }
 }
 
-/// Where a placed doodad is set animating: a map doodad from its chunk (`0x799d40`); a building's from its first exterior group's bucket or its sphere's near edge (centre less radius) if farther (`0x7998a0`); interior-only from its room walk's first visited group (`0x799b70`, `0x799310`); `None` past the last bucket.
+/// What a placed doodad's step is: a map doodad from its chunk's bucket (`0x799d40`); a building's
+/// from its first exterior group's bucket or its sphere's near edge (centre less radius) if
+/// farther (`0x7998a0`); interior-only from its room walk's first visited group (`0x799b70`,
+/// `0x799310`). A visited doodad whose frustum or occlusion rejects it is set within 10 yd and
+/// stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); one in a chunk, bucket or room not
+/// visited is not reached.
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
     view: &SortView,
+    cull: &SceneCull,
     rooms: &SceneRooms,
-) -> Option<SetStep> {
+) -> ModelStep {
     let fade = &host.fade;
     let centre = Vec3::from(bevy_to_wow(fade.center));
+    // Kept by the frustum, or rejected within 10 yd (`0x799a79` / `0x7988fc` / `0x799c18`):
+    // set; rejected beyond it: stopped (`0x799a8c` / `0x79890f` / `0x799c2f` with 0).
+    let verdict = |step: SetStep, kept: bool| {
+        if kept || cull.within_doodad_reach(fade.center) {
+            ModelStep::Set(step)
+        } else {
+            ModelStep::Stop
+        }
+    };
     let Some(instance) = fade.instance else {
         // The chunk lane orders by entity until the chunks' MCRF references are read (#1804);
         // the chunk grid stands in for them.
         let r = Vec3::new(fade.radius, fade.radius, 0.0);
         let lo = ((centre - r) / CHUNK).floor() * CHUNK;
         let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
-        return Some(SetStep::SortTable(
-            bucket(view.nearest(lo, hi))?,
-            SortLane::Chunk,
-            SortTie::Entity,
-        ));
+        let Some(b) = bucket(view.nearest(lo, hi)) else {
+            return ModelStep::NotReached;
+        };
+        let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
+        return verdict(
+            SetStep::SortTable(b, SortLane::Chunk, SortTie::Entity),
+            kept,
+        );
     };
     let groups = fade.room.as_ref().map_or(&[][..], |r| &r.groups[..]);
     let mut group_bucket = None;
@@ -562,47 +647,74 @@ pub fn doodad_step(
         }
     }
     if !any_sorted {
-        let mut first = None;
+        // The room walk visits each group the portal walk reaches (`0x799310`); a group it skips
+        // gets no call from the room cull (`0x799b70`), so its doodads keep their links.
+        let mut kept = None;
+        let mut reached = None;
         for (i, &g) in groups.iter().enumerate() {
+            if !rooms.visited(instance, g) {
+                continue;
+            }
             let rank = rooms.walk_rank(instance, g);
             let modr = order.and_then(|o| o.modr.get(i).copied()).unwrap_or(0);
-            if first.is_none_or(|(r, gg, _)| (rank, g) < (r, gg)) {
-                first = Some((rank, g, modr));
+            if reached.is_none_or(|(r, gg, _)| (rank, g) < (r, gg)) {
+                reached = Some((rank, g, modr));
+            }
+            if rooms.view_keeps(instance, g, cull, fade.center, fade.radius)
+                && kept.is_none_or(|(r, gg, _)| (rank, g) < (r, gg))
+            {
+                kept = Some((rank, g, modr));
             }
         }
-        let (rank, group, modr) = first.unwrap_or((0, 0, 0));
-        return Some(SetStep::Room(
+        let kept_by_view = kept.is_some();
+        let Some((rank, group, modr)) = kept.or(reached) else {
+            return ModelStep::NotReached;
+        };
+        let step = SetStep::Room(
             rooms.room_place(instance),
             rank,
             group,
             RoomLane::Doodad,
             RoomTie::Doodad(modr),
-        ));
+        );
+        return verdict(step, kept_by_view);
     }
     // The facing-plane distance of the sphere's near edge: the centre's distance less its radius (`0x799920`).
     let own = view.distance(centre) - fade.radius;
     let b = match (bucket(own), group_bucket) {
-        (None, _) => return None,
+        (None, _) => return ModelStep::NotReached,
         (Some(own_b), Some(g)) if own > 0.0 => own_b.max(g),
         (_, Some(g)) => g,
         (Some(own_b), None) => own_b,
     };
     let (cull_bucket, group, modr) = culled_by.unwrap_or((u8::MAX, 0, 0));
-    Some(SetStep::SortTable(
-        b,
-        SortLane::Group,
-        SortTie::Group {
-            cull_bucket,
-            place: rooms.place_order(instance),
-            group,
-            modr,
-        },
-    ))
+    let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
+    verdict(
+        SetStep::SortTable(
+            b,
+            SortLane::Group,
+            SortTie::Group {
+                cull_bucket,
+                place: rooms.place_order(instance),
+                group,
+                modr,
+            },
+        ),
+        kept,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The set step of a verdict, panicking on stop or not reached.
+    fn as_set(step: ModelStep) -> SetStep {
+        match step {
+            ModelStep::Set(s) => s,
+            other => panic!("expected a set step, got {other:?}"),
+        }
+    }
 
     /// A camera at the WoW origin looking along WoW +X.
     fn facing_north() -> SortView {
@@ -931,17 +1043,12 @@ mod tests {
                     let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     let mut steps: Vec<(SetStep, Entity)> = hosts
                         .iter()
-                        .map(|(e, h)| {
-                            (
-                                doodad_step(h, None, &view, &rooms).expect("in the table"),
-                                e,
-                            )
-                        })
+                        .map(|(e, h)| (as_set(doodad_step(h, None, &view, &cull, &rooms)), e))
                         .collect();
                     let object = Entity::from_raw_u32(900).expect("valid entity id");
                     let chest = Entity::from_raw_u32(901).expect("valid entity id");
                     steps.push((
-                        object_step(
+                        as_set(object_step(
                             &view,
                             &cull,
                             &self::chest([53.0, 0.0, 1.0], 1.5),
@@ -949,8 +1056,7 @@ mod tests {
                             None,
                             false,
                             &rooms,
-                        )
-                        .unwrap(),
+                        )),
                         object,
                     ));
                     let claim = UnitWmoRoom::claimed(crate::wmo_portal::WmoRoom {
@@ -959,7 +1065,7 @@ mod tests {
                     });
                     let in_room = self::chest([301.5, 0.0, 1.0], 1.5);
                     steps.push((
-                        object_step(
+                        as_set(object_step(
                             &view,
                             &cull,
                             &in_room,
@@ -967,8 +1073,7 @@ mod tests {
                             Some(&claim),
                             false,
                             &rooms,
-                        )
-                        .unwrap(),
+                        )),
                         chest,
                     ));
                     steps
@@ -1070,16 +1175,24 @@ mod tests {
             })
             .id();
         let view = SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]));
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
         // Its centre is 40 yd out (bucket 1), its group's nearest corner 110 yd (bucket 3).
         world.spawn(host([40.0, 0.0, 0.0], Some((building, &[0]))));
         let step = world
             .run_system_once(move |hosts: Query<&DoodadAnimHost>, rooms: SceneRooms| {
-                doodad_step(hosts.single().expect("one host"), None, &view, &rooms)
+                let cull = SceneCull::new(&camera, &frustum, 1000.0);
+                as_set(doodad_step(
+                    hosts.single().expect("one host"),
+                    None,
+                    &view,
+                    &cull,
+                    &rooms,
+                ))
             })
             .expect("the step system runs");
         assert_eq!(
             step,
-            Some(SetStep::SortTable(
+            SetStep::SortTable(
                 3,
                 SortLane::Group,
                 SortTie::Group {
@@ -1088,7 +1201,7 @@ mod tests {
                     group: 0,
                     modr: 0,
                 }
-            ))
+            )
         );
     }
 
@@ -1126,6 +1239,7 @@ mod tests {
             })
             .id();
         let view = SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]));
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
         // The group's nearest corner is 5 yd out (bucket 0); the prop's centre 80 yd out (bucket 2)
         // with a 20 yd radius, so its near edge is 60 yd out (bucket 1).
         let mut doodad = host([80.0, 0.0, 5.0], Some((building, &[0])));
@@ -1133,12 +1247,19 @@ mod tests {
         world.spawn(doodad);
         let step = world
             .run_system_once(move |hosts: Query<&DoodadAnimHost>, rooms: SceneRooms| {
-                doodad_step(hosts.single().expect("one host"), None, &view, &rooms)
+                let cull = SceneCull::new(&camera, &frustum, 1000.0);
+                as_set(doodad_step(
+                    hosts.single().expect("one host"),
+                    None,
+                    &view,
+                    &cull,
+                    &rooms,
+                ))
             })
             .expect("the step system runs");
         assert_eq!(
             step,
-            Some(SetStep::SortTable(
+            SetStep::SortTable(
                 1,
                 SortLane::Group,
                 SortTie::Group {
@@ -1147,7 +1268,7 @@ mod tests {
                     group: 0,
                     modr: 0,
                 }
-            ))
+            )
         );
     }
 
@@ -1155,7 +1276,8 @@ mod tests {
     /// sphere the camera frustum keeps, though its box be outside (`0x79310e`); the room walk one
     /// whose sphere a view the walk carried into its group keeps (`0x7932f2`), not the camera
     /// frustum alone. Either left out is still set animating within 33.3 yd of the camera
-    /// (`0x793510`), and last of all, so its keys fire first; farther, nothing sets it.
+    /// (`0x793510`), and last of all, so its keys fire first; farther, the pass stops it
+    /// (`0x793551` with 0).
     #[test]
     fn a_left_out_object_within_a_third_of_a_hundred_yards_is_set_last() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1255,23 +1377,74 @@ mod tests {
         assert_eq!(
             steps,
             [
-                Some(rejected),
-                None,
-                Some(object),
-                Some(object),
-                Some(interior),
-                None,
-                Some(roomed(open)),
-                None,
-                Some(interior),
-                Some(roomed(unwalked)),
+                ModelStep::Set(rejected),
+                ModelStep::Stop,
+                ModelStep::Set(object),
+                ModelStep::Set(object),
+                ModelStep::Set(interior),
+                ModelStep::Stop,
+                ModelStep::Set(roomed(open)),
+                ModelStep::Stop,
+                ModelStep::Set(interior),
+                ModelStep::Set(roomed(unwalked)),
             ]
         );
-        let walk_first = steps.iter().flatten().max().copied();
+        let walk_first = steps
+            .iter()
+            .filter_map(|s| match s {
+                ModelStep::Set(step) => Some(*step),
+                _ => None,
+            })
+            .max();
         assert_eq!(
             walk_first,
             Some(rejected),
             "the pass sets after every cull, so its objects fire before the buckets and rooms"
+        );
+    }
+
+    /// The culls' three answers: a rejected doodad is set within 10 yd and stopped beyond
+    /// (`0x799a79`), and a model in a bucket the sort table does not visit is not reached.
+    #[test]
+    fn the_step_functions_answer_set_stop_and_not_reached() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let results = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let near = host([-5.0, 0.0, 0.0], None);
+                let far = host([-15.0, 0.0, 0.0], None);
+                let gone = host([2500.0, 0.0, 0.0], None);
+                [
+                    doodad_step(&near, None, &view, &cull, &rooms),
+                    doodad_step(&far, None, &view, &cull, &rooms),
+                    doodad_step(&gone, None, &view, &cull, &rooms),
+                    object_step(
+                        &view,
+                        &cull,
+                        &chest([2500.0, 0.0, 1.0], 1.0),
+                        MapLinkOrder::default(),
+                        None,
+                        false,
+                        &rooms,
+                    ),
+                ]
+            })
+            .expect("the step system runs");
+        assert!(matches!(results[0], ModelStep::Set(_)), "5 yd: set");
+        assert_eq!(results[1], ModelStep::Stop, "15 yd: stopped");
+        assert_eq!(
+            results[2],
+            ModelStep::NotReached,
+            "doodad past the last bucket"
+        );
+        assert_eq!(
+            results[3],
+            ModelStep::NotReached,
+            "object past the last bucket"
         );
     }
 
@@ -1307,9 +1480,7 @@ mod tests {
         let mut walk = world
             .run_system_once(move |rooms: SceneRooms| {
                 let at = self::chest([40.0, 0.0, 1.0], 1.5);
-                let step = |link| {
-                    object_step(&view, &cull, &at, link, None, false, &rooms).expect("in the table")
-                };
+                let step = |link| as_set(object_step(&view, &cull, &at, link, None, false, &rooms));
                 vec![(step(first), first_entity), (step(second), second_entity)]
             })
             .expect("the step system runs");
@@ -1349,7 +1520,7 @@ mod tests {
             ..Default::default()
         };
         let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
-        let (camera, _, _) = camera_at([10.0, 0.0, 0.0]);
+        let (camera, frustum, _) = camera_at([10.0, 0.0, 0.0]);
         let view = SortView::of_camera(&camera);
         let building = world
             .spawn(WmoPortalInstance {
@@ -1376,6 +1547,7 @@ mod tests {
         let steps = world
             .run_system_once(
                 move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     hosts
                         .iter()
                         .map(|(entity, host)| {
@@ -1385,8 +1557,7 @@ mod tests {
                                 &orders[1]
                             };
                             (
-                                doodad_step(host, Some(order), &view, &rooms)
-                                    .expect("in the table"),
+                                as_set(doodad_step(host, Some(order), &view, &cull, &rooms)),
                                 entity,
                             )
                         })
@@ -1537,7 +1708,7 @@ mod tests {
     #[test]
     fn two_rooms_follow_the_portal_walks_visit_order() {
         use bevy::ecs::system::RunSystemOnce;
-        let (mut world, building, _) = flooded_two_rooms();
+        let (mut world, building, clip) = flooded_two_rooms();
         let visits: Vec<u16> = world
             .get::<WmoPortalInstance>(building)
             .expect("the placement")
@@ -1561,15 +1732,20 @@ mod tests {
             modr: std::sync::Arc::from(vec![0]),
         };
         let view = SortView::new(wow_to_bevy([0.0, 0.0, 12.0]), wow_to_bevy([1.0, 0.0, 0.0]));
+        let camera = GlobalTransform::from(
+            Transform::from_translation(wow_to_bevy([0.0, 0.0, 12.0]))
+                .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y),
+        );
+        let frustum = Frustum::from_clip_from_world(&clip);
         let steps = world
             .run_system_once(
                 move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     hosts
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                doodad_step(host, Some(&order), &view, &rooms)
-                                    .expect("in the room walk"),
+                                as_set(doodad_step(host, Some(&order), &view, &cull, &rooms)),
                                 entity,
                             )
                         })
@@ -1647,7 +1823,7 @@ mod tests {
             .expect("the step system runs");
         assert_eq!(
             step,
-            Some(SetStep::Room(
+            ModelStep::Set(SetStep::Room(
                 RoomPlace::Viewer,
                 0,
                 1,
@@ -1700,7 +1876,7 @@ mod tests {
                         })
                         .with_order(order);
                         (
-                            object_step(
+                            as_set(object_step(
                                 &view,
                                 &cull,
                                 &self::chest([1.0, 0.0, 1.0], 1.0),
@@ -1708,8 +1884,7 @@ mod tests {
                                 Some(&claim),
                                 false,
                                 &rooms,
-                            )
-                            .expect("in the room"),
+                            )),
                             name,
                         )
                     })
@@ -1773,7 +1948,7 @@ mod tests {
                         instance: building,
                         group: 0,
                     });
-                    object_step(
+                    as_set(object_step(
                         &view,
                         &cull,
                         &self::chest([10.0, 0.0, 1.0], 1.0),
@@ -1781,11 +1956,10 @@ mod tests {
                         Some(&claim),
                         false,
                         &rooms,
-                    )
-                    .expect("in the walk")
+                    ))
                 };
                 let rejected = |link| {
-                    object_step(
+                    as_set(object_step(
                         &view,
                         &cull,
                         &self::chest([-10.0, 0.0, 1.0], 1.0),
@@ -1793,8 +1967,7 @@ mod tests {
                         None,
                         false,
                         &rooms,
-                    )
-                    .expect("in the pass")
+                    ))
                 };
                 [
                     interior(first),
@@ -1891,17 +2064,17 @@ mod tests {
         let order = DoodadOrder {
             modr: std::sync::Arc::from(vec![0]),
         };
-        let (camera, _, _) = camera_at([10.0, 0.0, 0.0]);
+        let (camera, frustum, _) = camera_at([10.0, 0.0, 0.0]);
         let view = SortView::of_camera(&camera);
         let steps = world
             .run_system_once(
                 move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     hosts
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                doodad_step(host, Some(&order), &view, &rooms)
-                                    .expect("in the table"),
+                                as_set(doodad_step(host, Some(&order), &view, &cull, &rooms)),
                                 entity,
                             )
                         })
@@ -1999,12 +2172,12 @@ mod tests {
         let mut steps = world
             .run_system_once(
                 move |hosts: Query<(Entity, &DoodadAnimHost)>, rooms: SceneRooms| {
+                    let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     hosts
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                doodad_step(host, Some(&order), &view, &rooms)
-                                    .expect("in the room walk"),
+                                as_set(doodad_step(host, Some(&order), &view, &cull, &rooms)),
                                 entity,
                             )
                         })
