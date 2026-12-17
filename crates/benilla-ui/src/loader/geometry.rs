@@ -13,7 +13,7 @@ impl Loader<'_> {
         };
         // SecureFrameTemplate marks its frame explicitly protected before OnLoad (12340).
         if el.attr_bool("protected") {
-            self.model().protected_frames.insert(h);
+            self.model().mark_protected(h);
         }
         if el.attr_bool("hidden") {
             match crate::script::taint::gate(self.lua(), wrapper) {
