@@ -513,6 +513,8 @@ fn panel_state(
     st.flags_pvp =
         flags & quest_flags::FLAGS_PVP != 0 && !roster.as_ref().is_some_and(|r| r.realm_is_pvp());
     st.auto_accept = flags & quest_flags::AUTO_ACCEPT != 0;
+    st.is_daily = flags & quest_flags::DAILY != 0;
+    st.is_weekly = flags & quest_flags::WEEKLY != 0;
     Some(st)
 }
 

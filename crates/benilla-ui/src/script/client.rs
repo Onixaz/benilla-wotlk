@@ -157,6 +157,90 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `UploadSettings()` (`0x511f90` -> `0x6b9c60`) and `DownloadSettings()` (`0x511fa0` ->
+    // `0x6b9ca0`): flush pending account-data saves and upload or download every changed or
+    // mismatched slot; zero results.
+    g.set(
+        "UploadSettings",
+        lua.create_function(|lua, _: MultiValue| {
+            super::calls::make(lua, super::ScriptCall::UploadSettings);
+            Ok(())
+        })?,
+    )?;
+    g.set(
+        "DownloadSettings",
+        lua.create_function(|lua, _: MultiValue| {
+            super::calls::make(lua, super::ScriptCall::DownloadSettings);
+            Ok(())
+        })?,
+    )?;
+
+    // `ReportBug("description")` (`0x510930`, suggestion 0) and `ReportSuggestion("description")`
+    // (`0x510980`, suggestion 1): `CMSG_BUG` (`0x6b22a0`), skipped on an empty description.
+    for (name, usage, suggestion) in [
+        ("ReportBug", r#"Usage: ReportBug("description")"#, 0u32),
+        (
+            "ReportSuggestion",
+            r#"Usage: ReportSuggestion("description")"#,
+            1u32,
+        ),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, desc: Value| {
+                let description = super::binding_abi::string_arg(lua, desc, usage)?;
+                if !description.is_empty() {
+                    super::calls::make(
+                        lua,
+                        super::ScriptCall::ReportBug {
+                            suggestion,
+                            description,
+                        },
+                    );
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+
+    // Russian declension (`0x511dd0`, `0x511e80`): mirrors glue's `0x4dcf70`/`0x4dd020`; non-ruRU
+    // clients have no declension sets (`0x76dd40`/`0x76dd60`).
+    g.set(
+        "GetNumDeclensionSets",
+        lua.create_function(|lua, args: MultiValue| {
+            let name = args.front().cloned().unwrap_or(Value::Nil);
+            super::binding_abi::string_arg(
+                lua,
+                name,
+                r#"Usage: GetNumDeclensionSets("name", gender)"#,
+            )?;
+            Ok(0.0_f64)
+        })?,
+    )?;
+    g.set(
+        "DeclineName",
+        lua.create_function(|lua, args: MultiValue| {
+            let name = args.front().cloned().unwrap_or(Value::Nil);
+            let set = args
+                .get(2)
+                .cloned()
+                .and_then(|v| lua.coerce_number(v).ok().flatten());
+            if super::binding_abi::string_arg(
+                lua,
+                name,
+                r#"Usage: DeclineName("name", gender, declensionSet)"#,
+            )
+            .is_err()
+                || set.is_none()
+            {
+                return Err(mlua::Error::runtime(
+                    r#"Usage: DeclineName("name", gender, declensionSet)"#,
+                ));
+            }
+            Ok(MultiValue::from_vec(vec![Value::Nil; 5]))
+        })?,
+    )?;
+
     // Three setters whose state has no reader here, so each takes its argument as the reference
     // does, never raising, and stores nothing; all return zero values.
     // - `SetEuropeanNumbers(flag)`: argument 1 read as a boolean defaulting to true, which turns on

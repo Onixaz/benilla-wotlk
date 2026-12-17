@@ -312,6 +312,51 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::SummonAnswer(agree) = call {
         return with_world(|world| crate::ui_summon::answer(world, agree)).is_some();
     }
+    // `UploadSettings()` (`0x511f90` -> `0x6b9c60`) and `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`).
+    if let ScriptCall::UploadSettings = call {
+        return with_world(crate::account_data::upload_settings).is_some();
+    }
+    if let ScriptCall::DownloadSettings = call {
+        return with_world(crate::account_data::download_settings).is_some();
+    }
+    // `ReportBug` (`0x510930`) and `ReportSuggestion` (`0x510980`) -> `CMSG_BUG` (`0x6b22a0`).
+    if let ScriptCall::ReportBug {
+        suggestion,
+        description,
+    } = call
+    {
+        return with_world(|world| {
+            let content = world
+                .get_resource::<crate::player::Player>()
+                .map(|p| {
+                    let pos = benilla_assets::coords::bevy_to_wow(p.pos);
+                    format!(
+                        "Position:\t{} {} {}, {}\n",
+                        pos[0],
+                        pos[1],
+                        pos[2],
+                        p.facing()
+                    )
+                })
+                .unwrap_or_default();
+            if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                let _ = net.0.send(crate::net::ClientCommand::ReportBug {
+                    suggestion,
+                    content,
+                    description,
+                });
+            }
+        })
+        .is_some();
+    }
+    // `ChangePlayerDifficulty(difficulty)` (`0x52e420` -> `0x52d8d0`).
+    if let ScriptCall::ChangePlayerDifficulty(difficulty) = call {
+        let mut vm = UiScript::in_call(lua);
+        return with_world(|world| {
+            crate::ui_transfer::change_player_difficulty(world, &mut vm, difficulty)
+        })
+        .is_some();
+    }
     // A death verb sends, answers or uses its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
@@ -897,7 +942,11 @@ fn apply_one(
             | ScriptCall::GuildBank(_)
             | ScriptCall::SocketGems { .. }
             | ScriptCall::ItemRefund(_)
-            | ScriptCall::SummonAnswer(_) => {}
+            | ScriptCall::SummonAnswer(_)
+            | ScriptCall::UploadSettings
+            | ScriptCall::DownloadSettings
+            | ScriptCall::ReportBug { .. }
+            | ScriptCall::ChangePlayerDifficulty(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(ui.0, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {

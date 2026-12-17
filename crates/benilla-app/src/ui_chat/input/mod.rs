@@ -1008,6 +1008,7 @@ pub(crate) fn channel_arm(
         C::ToggleAnnouncements { name } => ClientCommand::ChannelAnnouncements { name },
         C::DeclineInvite { name } => ClientCommand::DeclineChannelInvite { name },
         C::Watch { name } => ClientCommand::SetChannelWatch { name },
+        C::ClearWatch => ClientCommand::ClearChannelWatch,
         C::DisplayList { name } => ClientCommand::ChannelDisplayList { name },
     };
     let _ = commands.0.send(cmd);

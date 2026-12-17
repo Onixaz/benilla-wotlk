@@ -1025,6 +1025,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // OpenTrainer() (`0x595040` -> `0x6d1f20`): sends `CMSG_TRAINER_LIST` for the active player.
+    g.set(
+        "OpenTrainer",
+        lua.create_function(|_, _: MultiValue| {
+            super::live::write_live(|l| l.trainer_open_self());
+            Ok(())
+        })?,
+    )?;
+
     Ok(())
 }
 

@@ -40,6 +40,11 @@ impl WorldWriter {
         )
     }
 
+    /// Stop watching the current channel (`CMSG_CLEAR_CHANNEL_WATCH`, `0x4ffc50`).
+    pub fn clear_channel_watch(&mut self) -> Result<()> {
+        self.send(opcode::CMSG_CLEAR_CHANNEL_WATCH, &[])
+    }
+
     /// Ask the pane's roster (`CMSG_CHANNEL_DISPLAY_LIST`, `0x4fe530`), answered by a display
     /// `SMSG_CHANNEL_LIST`.
     pub fn channel_display_list(&mut self, name: &str) -> Result<()> {

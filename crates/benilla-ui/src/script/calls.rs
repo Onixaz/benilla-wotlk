@@ -418,6 +418,19 @@ pub enum ScriptCall {
     ItemRefund(u64),
     /// `ConfirmSummon` (`true`, `0x51b0f1`) or `CancelSummon` (`0x51b17a`): `CMSG_SUMMON_RESPONSE` inside the call.
     SummonAnswer(bool),
+    /// `UploadSettings()` (`0x511f90` -> `0x6b9c60`): flush and upload changed/mismatched slots.
+    UploadSettings,
+    /// `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`): flush and download changed/mismatched slots.
+    DownloadSettings,
+    /// `ReportBug(desc)` (`0x510930`, `suggestion = 0`) and `ReportSuggestion(desc)` (`0x510980`,
+    /// `suggestion = 1`): `CMSG_BUG` (`0x6b22a0`).
+    ReportBug {
+        suggestion: u32,
+        description: String,
+    },
+    /// `ChangePlayerDifficulty(difficulty)` (`0x52e420` -> `0x52d8d0`): dynamic raid difficulty
+    /// (`0` or `1`), checked against cooldown before sending `CMSG_CHANGEPLAYER_DIFFICULTY`.
+    ChangePlayerDifficulty(u32),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

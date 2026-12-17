@@ -37,4 +37,12 @@ impl WorldWriter {
             &messages::set_difficulty(difficulty),
         )
     }
+
+    /// `CMSG_CHANGEPLAYER_DIFFICULTY` (`0x52d8d0`): dynamic raid difficulty (`0` normal, `1` heroic).
+    pub fn change_player_difficulty(&mut self, difficulty: u32) -> Result<()> {
+        self.send(
+            opcode::CMSG_CHANGEPLAYER_DIFFICULTY,
+            &messages::set_difficulty(difficulty),
+        )
+    }
 }

@@ -109,6 +109,10 @@ pub struct QuestState {
     pub flags_pvp: bool,
     /// `QuestGetAutoAccept` (`0x58c430`): the quest's `0x80000` flag.
     pub auto_accept: bool,
+    /// `QuestIsDaily` (`0x58c4d0`): the quest's `0x1000` flag.
+    pub is_daily: bool,
+    /// `QuestIsWeekly` (`0x58c510`): the quest's `0x8000` flag.
+    pub is_weekly: bool,
 }
 
 impl Default for QuestState {
@@ -132,6 +136,8 @@ impl Default for QuestState {
             suggested_group: 0,
             flags_pvp: false,
             auto_accept: false,
+            is_daily: false,
+            is_weekly: false,
         }
     }
 }
@@ -385,6 +391,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     }
     install_flag(lua, "QuestFlagsPVP", |q| q.flags_pvp)?;
     install_flag(lua, "QuestGetAutoAccept", |q| q.auto_accept)?;
+    install_flag(lua, "QuestIsDaily", |q| q.is_daily)?;
+    install_flag(lua, "QuestIsWeekly", |q| q.is_weekly)?;
     // `GetRewardTitle` (`0x58d810`): the title's text, nil for none.
     g.set(
         "GetRewardTitle",

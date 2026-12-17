@@ -2249,6 +2249,8 @@ pub(crate) enum ClientCommand {
     SetChannelWatch {
         name: String,
     },
+    /// `ClearChannelWatch()` (`0x4ffc50`): empty `CMSG_CLEAR_CHANNEL_WATCH`.
+    ClearChannelWatch,
     /// The channel pane's roster ask: `CMSG_CHANNEL_DISPLAY_LIST`.
     ChannelDisplayList {
         name: String,
@@ -2538,6 +2540,16 @@ pub(crate) enum ClientCommand {
     SetRaidDifficulty {
         difficulty: u32,
     },
+    /// `ChangePlayerDifficulty(difficulty)` (`0x52d8d0`): `CMSG_CHANGEPLAYER_DIFFICULTY` (`0` or `1`).
+    ChangePlayerDifficulty {
+        difficulty: u32,
+    },
+    /// `ReportBug` / `ReportSuggestion` (`0x6b22a0`): `CMSG_BUG`.
+    ReportBug {
+        suggestion: u32,
+        content: String,
+        description: String,
+    },
     // ── Duel ── (a challenge is a `CastSpell` of the duel spell)
     /// `CMSG_DUEL_ACCEPTED`, also the challenger's own auto-accept.
     DuelAccepted {
@@ -2612,6 +2624,10 @@ pub(crate) enum ClientCommand {
     /// `CMSG_SHOWING_CLOAK`, as [`Self::ShowingHelm`].
     ShowingCloak {
         show: bool,
+    },
+    /// `SetAllowLowLevelRaid(allow)` (`0x51d600`): `CMSG_SET_ALLOW_LOW_LEVEL_RAID1` and `2`.
+    SetAllowLowLevelRaid {
+        allow: bool,
     },
     // ── Guild ──
     // Members by name; rank 0 is the guild master. A change is answered by a fresh

@@ -940,6 +940,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `GetMaxArenaCurrency()` (`0x5d6ff0`): constant 10000.0 (`0xa1ad58`).
+    lua.globals().set(
+        "GetMaxArenaCurrency",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(10000.0_f64))?,
+    )?;
+
     // GetContainerItemID(bag, slot) (`0x5d7d00`): the entry, or no value for an empty
     // or unresolved slot.
     lua.globals().set(

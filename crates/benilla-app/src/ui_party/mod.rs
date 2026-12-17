@@ -149,6 +149,17 @@ pub struct GroupState {
     /// The last list taken per group kind, the real group's and the battleground's
     /// (`0x6d8991`, `0x6d891e`): its group, counter and arrival, which a stale list repeats.
     pub list_stamps: [Option<ListStamp>; 2],
+    /// Unix seconds until the next dynamic raid difficulty switch is allowed (`[0xbd1984]`).
+    pub difficulty_cooldown_until: Option<i64>,
+}
+
+impl GroupState {
+    /// Whole seconds left on `[0xbd1984]` against `now_unix`, `None` when clear.
+    pub(crate) fn difficulty_cooldown_remaining_at(&self, now_unix: i64) -> Option<u32> {
+        let until = self.difficulty_cooldown_until?;
+        let rem = until.saturating_sub(now_unix);
+        (rem > 0).then_some(rem as u32)
+    }
 }
 
 /// One list's identity and arrival, in [`Time<Real>`] seconds.
@@ -810,6 +821,8 @@ impl GroupState {
             list_stamps: _,
             // The board is the roster clear's (`0x572f90`), which the list runs at its step.
             raid_targets: _,
+            // `[0xbd1984]` outlives a group.
+            difficulty_cooldown_until: _,
         } = self;
         *in_group = false;
         *group_type = 0;

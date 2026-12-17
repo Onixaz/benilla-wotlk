@@ -175,6 +175,68 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `GetUnitSpeed(unit)` (`0x613290`): the held unit's current movement speed in yd/s, else 0.
+    g.set(
+        "GetUnitSpeed",
+        lua.create_function(|lua, token: Value| {
+            let token = crate::script::binding_abi::string_arg(
+                lua,
+                token,
+                r#"Usage: GetUnitSpeed("unit")"#,
+            )?;
+            let guid = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                model.token_guid(&token)
+            };
+            let live =
+                guid.and_then(|g| crate::script::live::read_live(|l| l.unit_speed(g)).flatten());
+            let speed = match live {
+                Some(s) => s,
+                None => with_unit(lua, &Some(token), 0.0f32, |u| {
+                    if u.has_object {
+                        u.speed
+                    } else {
+                        0.0
+                    }
+                })?,
+            };
+            Ok(f64::from(speed))
+        })?,
+    )?;
+
+    // `GetUnitPitch(unit)` (`0x613330`): the held unit's movement pitch in radians, else 0.
+    g.set(
+        "GetUnitPitch",
+        lua.create_function(|lua, token: Value| {
+            let token = crate::script::binding_abi::string_arg(
+                lua,
+                token,
+                r#"Usage: GetUnitPitch("unit")"#,
+            )?;
+            let guid = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                model.token_guid(&token)
+            };
+            let live =
+                guid.and_then(|g| crate::script::live::read_live(|l| l.unit_pitch(g)).flatten());
+            let pitch = match live {
+                Some(p) => p,
+                None => with_unit(lua, &Some(token), 0.0f32, |u| {
+                    if u.has_object {
+                        u.pitch
+                    } else {
+                        0.0
+                    }
+                })?,
+            };
+            Ok(f64::from(pitch))
+        })?,
+    )?;
+
     // `UnitIsTapped`/`UnitIsTappedByPlayer`: the object is present and its `UNIT_DYNAMIC_FLAGS` has
     // the mask bit, nothing more. Unlike `UnitIsVisible` they gate with `lua_isstring`: another
     // type raises `Usage:`, and a number raises `Unknown unit name`.
