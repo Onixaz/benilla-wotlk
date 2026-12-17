@@ -23,7 +23,7 @@
 //! that holds anything is the character-set state, as in the reference.
 
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
 
@@ -360,7 +360,9 @@ pub(crate) struct DispatchInputs<'w, 's> {
     layout: Res<'w, LayoutNames>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
-    scroll: Res<'w, AccumulatedMouseScroll>,
+    // Each button edge and wheel message, taken in the window's order with the keys.
+    button_edges: MessageReader<'w, 's, MouseButtonInput>,
+    wheels: MessageReader<'w, 's, MouseWheel>,
     capture: Res<'w, UiKeyboardCapture>,
     hover: Res<'w, PlayerUiHover>,
     // The chrome flag; only the wheel branch reads it.
@@ -384,6 +386,15 @@ pub(crate) struct DispatchInputs<'w, 's> {
     // The mover's queue, whose call order a relative move's sets take their places in.
     player: Option<ResMut<'w, crate::player::Player>>,
 }
+
+/// The mouse buttons a binding names (`BUTTON1`-`BUTTON5`).
+const BINDABLE_BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Forward,
+    MouseButton::Back,
+];
 
 /// The pass's clock for the events it takes: the input pass takes the next message only once the
 /// last one's dispatch, its binding body included, has returned (`0x869f3f`-`0x869fb6`, `0x86cb00`
@@ -412,16 +423,33 @@ impl PassClock {
 /// An event the binding pass takes, in arrival order.
 enum Taken {
     Key(KeyboardInput, usize),
+    /// One relative move: the motion since the last one the pass took.
     Look(Vec2),
+    Button(MouseButton, ButtonState),
+    /// The wheel's vertical travel in lines.
+    Wheel(f32),
 }
 
-/// This pass's keys and relative moves in the order the window posted them: the keys interleaved
-/// with the relative moves by the window's message order, then any the window did not post (a
-/// test's own message) in their own order. On macOS the frame's polled delta
-/// (`camera::poll_macos_mouse_delta`) is the one move, taken after the keys.
+/// This pass's keys, button edges, wheel messages and relative moves in the order the window
+/// posted them, then any the window did not post (a test's own message) in their own order. A
+/// relative move is the cursor's offset from the centre read as its message is handled
+/// (`0x86a627`-`0x86a661`), so the motion between two other events is one move: a run of device
+/// motions with no other event between them is taken as their sum. On macOS the frame's polled
+/// delta (`camera::poll_macos_mouse_delta`) is the one move, taken after the rest.
 fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> Vec<Taken> {
     use bevy::window::WindowEvent;
-    let mut keys = std::collections::VecDeque::from(keys);
+    use std::collections::VecDeque;
+    let mut keys = VecDeque::from(keys);
+    let mut edges: VecDeque<Taken> = p
+        .button_edges
+        .read()
+        .map(|e| Taken::Button(e.button, e.state))
+        .collect();
+    let mut wheels: VecDeque<Taken> = p
+        .wheels
+        .read()
+        .map(|w| Taken::Wheel(wheel_lines(w.unit, w.y)))
+        .collect();
     let read: Vec<Vec2> = p.motions.read().map(|m| m.delta).collect();
     let polled = cfg!(target_os = "macos");
     let moves: Vec<Vec2> = if polled {
@@ -432,27 +460,40 @@ fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> 
     } else {
         read
     };
-    let mut moves = std::collections::VecDeque::from(moves);
+    let mut moves = VecDeque::from(moves);
     let mut out = Vec::new();
+    // A move joins the move just taken: nothing came between them.
+    fn push_move(out: &mut Vec<Taken>, d: Vec2) {
+        match out.last_mut() {
+            Some(Taken::Look(sum)) => *sum += d,
+            _ => out.push(Taken::Look(d)),
+        }
+    }
     if let Some(window) = p.window_events.as_ref() {
         for e in p.window_cursor.read(window) {
-            match e {
+            let next = match e {
                 WindowEvent::KeyboardInput(_) => {
-                    if let Some((ev, id)) = keys.pop_front() {
-                        out.push(Taken::Key(ev, id));
-                    }
+                    keys.pop_front().map(|(ev, id)| Taken::Key(ev, id))
                 }
+                WindowEvent::MouseButtonInput(_) => edges.pop_front(),
+                WindowEvent::MouseWheel(_) => wheels.pop_front(),
                 WindowEvent::MouseMotion(_) if !polled => {
                     if let Some(d) = moves.pop_front() {
-                        out.push(Taken::Look(d));
+                        push_move(&mut out, d);
                     }
+                    None
                 }
-                _ => {}
-            }
+                _ => None,
+            };
+            out.extend(next);
         }
     }
     out.extend(keys.into_iter().map(|(ev, id)| Taken::Key(ev, id)));
-    out.extend(moves.into_iter().map(Taken::Look));
+    out.extend(edges);
+    out.extend(wheels);
+    for d in moves {
+        push_move(&mut out, d);
+    }
     out
 }
 
@@ -620,6 +661,69 @@ pub(crate) fn latch_and_dispatch(
                 p.stamps.push_look(*delta, at, place);
                 continue;
             }
+            // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its
+            // clicks), releases always; each at its own message's time (button down `0x4954ad`,
+            // button up `0x4947e0`).
+            &Taken::Button(b, state) => {
+                if !BINDABLE_BUTTONS.contains(&b) {
+                    continue;
+                }
+                let down = state == ButtonState::Pressed;
+                p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Button(b, down)));
+                if !down {
+                    release!(Held::Mouse(b));
+                } else if !sup
+                    && p.hover.0.is_none()
+                    && !p.state.latched.iter().any(|(k, _)| *k == Held::Mouse(b))
+                {
+                    let chord = Chord {
+                        alt,
+                        ctrl,
+                        shift,
+                        key: BindKey::Mouse(b),
+                    };
+                    if let Some(command) = resolve!(chord, false).map(str::to_owned) {
+                        press!(command, Held::Mouse(b));
+                    }
+                }
+                continue;
+            }
+            // ── Wheel ── each notch is a press and its release, back to back: the reference
+            // hands one chord to its binding dispatch with `isDown=1` then `isDown=0` per wheel
+            // message. A `runOnUp` command runs both halves; a plain one's up leg is a no-op in
+            // the command runner. A trackpad's fractional lines carry to whole notches.
+            &Taken::Wheel(wheel) => {
+                if wheel == 0.0 {
+                    continue;
+                }
+                // The wheel message's one time, for each of its notches (`0x4948d0`).
+                let wheel_at = pass.take(&mut p, Some(TakenEvent::Wheel));
+                p.event_time.0 = wheel_at;
+                // Over chrome only (`PointerOverUiPanel`).
+                if sup || p.over_ui.0 {
+                    continue;
+                }
+                let steps = locals.notches.feed(wheel);
+                let key = if steps > 0 {
+                    BindKey::WheelUp
+                } else {
+                    BindKey::WheelDown
+                };
+                let chord = Chord {
+                    alt,
+                    ctrl,
+                    shift,
+                    key,
+                };
+                if let Some(command) = resolve!(chord, false).map(str::to_owned) {
+                    for _ in 0..steps.unsigned_abs() {
+                        p.event_time.0 = wheel_at;
+                        press!(command.clone(), Held::Wheel);
+                        release!(Held::Wheel);
+                    }
+                }
+                continue;
+            }
         };
         // The time the pass stamped the event with as it took it (`0x868da9`, `0x868dfb`).
         p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Key(id)));
@@ -670,70 +774,6 @@ pub(crate) fn latch_and_dispatch(
             ButtonState::Released => {
                 p.state.down.retain(|&kc| kc != key);
                 release!(Held::Key(key));
-            }
-        }
-    }
-
-    // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its clicks),
-    // releases always.
-    for b in [
-        MouseButton::Left,
-        MouseButton::Right,
-        MouseButton::Middle,
-        MouseButton::Forward,
-        MouseButton::Back,
-    ] {
-        if buttons.just_pressed(b) {
-            p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Button(b, true)));
-        }
-        if buttons.just_pressed(b)
-            && !sup
-            && p.hover.0.is_none()
-            && !p.state.latched.iter().any(|(k, _)| *k == Held::Mouse(b))
-        {
-            let chord = Chord {
-                alt,
-                ctrl,
-                shift,
-                key: BindKey::Mouse(b),
-            };
-            if let Some(command) = resolve!(chord, false).map(str::to_owned) {
-                press!(command, Held::Mouse(b));
-            }
-        }
-        if buttons.just_released(b) {
-            p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Button(b, false)));
-            release!(Held::Mouse(b));
-        }
-    }
-
-    // ── Wheel ── each notch is a press and its release, back to back: the reference hands one
-    // chord to its binding dispatch with `isDown=1` then `isDown=0` per wheel message. A `runOnUp`
-    // command runs both halves; a plain one's up leg is a no-op in the command runner. A
-    // trackpad's fractional lines carry to whole notches.
-    let wheel = wheel_lines(p.scroll.unit, p.scroll.delta.y);
-    // The wheel message's one time, for each of its notches (`0x4948d0`).
-    let wheel_at = (wheel != 0.0).then(|| pass.take(&mut p, Some(TakenEvent::Wheel)));
-    // Over chrome only (`PointerOverUiPanel`).
-    if wheel != 0.0 && !sup && !p.over_ui.0 {
-        let steps = locals.notches.feed(wheel);
-        let key = if steps > 0 {
-            BindKey::WheelUp
-        } else {
-            BindKey::WheelDown
-        };
-        let chord = Chord {
-            alt,
-            ctrl,
-            shift,
-            key,
-        };
-        if let Some(command) = resolve!(chord, false).map(str::to_owned) {
-            for _ in 0..steps.unsigned_abs() {
-                // The notch's press and release at its wheel message's time (`0x4948d0`).
-                p.event_time.0 = wheel_at.unwrap_or_default();
-                press!(command.clone(), Held::Wheel);
-                release!(Held::Wheel);
             }
         }
     }
@@ -2119,5 +2159,110 @@ mod tests {
             "Q",
             "the live set is active when UPDATE_BINDINGS runs"
         );
+    }
+
+    /// Three bindings that log their runs in the order they ran.
+    const ORDER_BINDINGS: &str = r#"<Bindings>
+        <Binding name="LOGKEY" header="PROBE">ORDER = (ORDER or "") .. "k"</Binding>
+        <Binding name="LOGBUTTON">ORDER = (ORDER or "") .. "b"</Binding>
+        <Binding name="LOGWHEEL">ORDER = (ORDER or "") .. "w"</Binding>
+    </Bindings>"#;
+
+    /// The input pass takes one message per call, the next only once the last one's dispatch has
+    /// returned (`0x869e00`, pumping at `0x869f3f`-`0x869fb6`), so a button edge and a wheel message
+    /// run their bindings in the window's order with the keys: a wheel, a button, then a key, posted
+    /// in that order, run in that order.
+    #[test]
+    fn button_and_wheel_bindings_run_in_the_windows_order_with_the_keys() {
+        use bevy::window::WindowEvent;
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(
+            1,
+            Some(vec![
+                ("J".to_string(), "LOGKEY".to_string()),
+                ("BUTTON2".to_string(), "LOGBUTTON".to_string()),
+                ("MOUSEWHEELUP".to_string(), "LOGWHEEL".to_string()),
+            ]),
+        );
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let notch = MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: Entity::PLACEHOLDER,
+        };
+        let right = MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        };
+        let j = KeyboardInput {
+            key_code: KeyCode::KeyJ,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        world.write_message(notch);
+        world.write_message(WindowEvent::MouseWheel(notch));
+        world.write_message(right);
+        world.write_message(WindowEvent::MouseButtonInput(right));
+        world.write_message(j.clone());
+        world.write_message(WindowEvent::KeyboardInput(j));
+        app.update();
+        assert_eq!(lua_str(&app, "ORDER"), "wbk");
+    }
+
+    /// A relative move is the cursor's offset read as its message is handled
+    /// (`0x86a627`-`0x86a661`), so the device motions between two other events are one move: two
+    /// motions, a key, then a motion, make two moves, the first their sum.
+    #[test]
+    fn device_motions_between_two_events_are_one_relative_move() {
+        use bevy::input::mouse::MouseMotion;
+        use bevy::window::WindowEvent;
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(1, Some(vec![("J".to_string(), "LOGKEY".to_string())]));
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        #[derive(Resource, Default)]
+        struct Seen(Vec<Vec2>);
+        app.init_resource::<Seen>().add_systems(
+            Update,
+            (|mut stamps: ResMut<crate::async_clock::InputStamps>, mut seen: ResMut<Seen>| {
+                seen.0 = stamps.take_looks().iter().map(|l| l.delta).collect();
+            })
+            .after(latch_and_dispatch),
+        );
+        let j = KeyboardInput {
+            key_code: KeyCode::KeyJ,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        for delta in [Vec2::new(3.0, 1.0), Vec2::new(4.0, -2.0)] {
+            world.write_message(MouseMotion { delta });
+            world.write_message(WindowEvent::MouseMotion(MouseMotion { delta }));
+        }
+        world.write_message(j.clone());
+        world.write_message(WindowEvent::KeyboardInput(j));
+        let last = MouseMotion {
+            delta: Vec2::new(-5.0, 0.0),
+        };
+        world.write_message(last);
+        world.write_message(WindowEvent::MouseMotion(last));
+        app.update();
+        assert_eq!(
+            app.world().resource::<Seen>().0,
+            [Vec2::new(7.0, -1.0), Vec2::new(-5.0, 0.0)]
+        );
+        assert_eq!(lua_str(&app, "ORDER"), "k");
     }
 }

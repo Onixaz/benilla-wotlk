@@ -2302,6 +2302,79 @@ fn a_look_turn_under_a_server_path_leaves_the_body_alone() {
     }
 }
 
+/// A look session in a rig with the window focused and the body ours to turn, then the tap
+/// drained.
+fn looking(rig: &mut Rig, rx: &Receiver<ClientCommand>) {
+    rig.run(2);
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    lua(rig, "MouselookStart()");
+    rig.run(1);
+    rx.try_iter().count();
+}
+
+/// The move messages the tap saw, by kind, in their order.
+fn move_kinds(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Move { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A button's binding runs at its message's place among the window's messages (`0x869e00` takes
+/// one per call, pumping the next only once the last one's dispatch returned, `0x869f3f`-`0x869fb6`):
+/// a button press bound to a move posted ahead of a relative move starts the move first, and the
+/// move's facing set (`0x6023d0` at `0x5fbbb4`) goes out after it.
+#[test]
+fn a_button_press_ahead_of_a_relative_move_starts_its_move_first() {
+    use bevy::input::mouse::{MouseButtonInput, MouseMotion};
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    #[derive(Resource, Default)]
+    struct Burst(bool);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if !std::mem::take(&mut burst.0) {
+            return;
+        }
+        let press = MouseButtonInput {
+            button: MouseButton::Forward,
+            state: bevy::input::ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        };
+        let motion = MouseMotion {
+            delta: Vec2::new(-200.0, 0.0),
+        };
+        edges.write(press);
+        window.write(WindowEvent::MouseButtonInput(press));
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+    }
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.app.init_resource::<Burst>().add_systems(First, deliver);
+    lua(&mut rig, r#"SetBinding("BUTTON4", "MOVEFORWARD")"#);
+    looking(&mut rig, &rx);
+    rig.app.world_mut().resource_mut::<Burst>().0 = true;
+    rig.run(1);
+    use crate::net::MoveKind::{SetFacing, StartForward};
+    assert_eq!(move_kinds(&rx), [StartForward, SetFacing]);
+}
+
 /// Each axis's key starts its channel in its call and its Stop stops it there: the sync's move,
 /// strafe and turn emitters set their started bits on the start (`0x5faf70`, `0x5fb071`,
 /// `0x5fb169`) and clear them on the stop (`0x5faede`, `0x5fb004`, `0x5fb0ff`).
