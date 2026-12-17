@@ -123,11 +123,8 @@ pub enum SortTie {
 }
 
 /// The order of the models set in one room-walk lane, ascending = the reference's set order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum RoomTie {
-    /// No list counterpart yet: the walk orders by entity.
-    #[default]
-    Entity,
     /// The doodad lane: the doodad's MODR index in the group (`0x7bf740`).
     Doodad(u16),
     /// The object lane: the group's entity link list (`0x7c1ff0` head-links GameObjects, tail-links the rest; `0x7c2f80` refills it past `0x780240`).
@@ -153,10 +150,8 @@ pub enum LeftOut {
 }
 
 /// The sorted-models pass's order within its list, ascending = the order `0x793450` walks it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum LeftOutTie {
-    #[default]
-    Entity,
     /// Interior-linked objects, tail-linked while the map entity list is walked from its head (`0x7b5590` at `0x7b55c0`, tail link `0x792ee1`).
     Interior(MapLinkOrder),
     /// Rejected objects: each bucket list is walked from its head (`0x793060` at `0x793205`-`0x79324b`), its head link (`0x792f46`) reversing the map entity list.
