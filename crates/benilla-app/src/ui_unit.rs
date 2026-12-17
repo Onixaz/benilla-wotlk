@@ -2885,7 +2885,9 @@ mod tests {
         let stops = "MIRROR_TIMER_STOP,MIRROR_TIMER_STOP,MIRROR_TIMER_STOP";
         let (mut world, destroy) = destroyer(0);
         let follow = |world: &mut World| {
-            world.resource_mut::<crate::player::FollowState>().start(42);
+            world
+                .resource_mut::<crate::player::FollowState>()
+                .start(42, 0);
         };
         let following = |world: &World| {
             world

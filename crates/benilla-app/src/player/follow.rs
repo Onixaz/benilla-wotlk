@@ -47,15 +47,18 @@ pub(crate) struct FollowState {
     moving: bool,
     /// The first turn's latched rate.
     turn_rate: Option<f32>,
+    /// `0xca11f0`: the clock at the arm (`0x7274b4`) or the last walk (`0x731a41`).
+    walked_at: u32,
     /// `WOW_FOLLOW_TRACE` bookkeeping: the last trace line's time and position.
     traced_at: f64,
     traced_pos: Option<Vec3>,
 }
 
 impl FollowState {
-    /// Begin following `guid`, from a clean band.
-    pub(crate) fn start(&mut self, guid: u64) {
+    /// Begin following `guid`, from a clean band, at the clock the arm read (`0x7274b4`).
+    pub(crate) fn start(&mut self, guid: u64, now: u32) {
         self.guid = Some(guid);
+        self.walked_at = now;
         self.moving = false;
         self.turn_rate = None;
         self.traced_at = 0.0;
@@ -220,7 +223,7 @@ pub(super) fn steer_follow(
         crate::ui_follow::announce_end(&mut commands);
         return;
     }
-    let dt = super::mover::move_step(clock.frame()).as_secs_f32();
+    let (now, dt) = approach::walk_step(&clock, &mut follow.walked_at);
     let bearing = approach::bearing_or(player.face_yaw, delta);
     let turning = approach::steer_turn(
         &mut player,
@@ -238,7 +241,7 @@ pub(super) fn steer_follow(
         info!("follow: taking flight for a steep followee");
         // The auto-move queues the flight start at the clock it read (`0x86ae20` at `0x731a17`)
         // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
-        super::flight::queue_edge(&mut player, true, clock.now());
+        super::flight::queue_edge(&mut player, true, now);
         player.auto_forward = follow.moving;
         return;
     }

@@ -1414,7 +1414,7 @@ mod tests {
             world.insert_resource(crate::net::SelfGuid(Some(7)));
             world.insert_resource(crate::vehicle::MoverGlobal(7));
             let mut follow = crate::player::FollowState::default();
-            follow.start(42);
+            follow.start(42, 0);
             world.insert_resource(follow);
             world.spawn((
                 crate::net::SelfPlayer,
@@ -1633,7 +1633,7 @@ mod tests {
             world.init_resource::<super::super::live::UiEvents>();
             world.insert_resource(crate::net::SelfGuid(guid));
             let mut follow = crate::player::FollowState::default();
-            follow.start(42);
+            follow.start(42, 0);
             world.insert_resource(follow);
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();

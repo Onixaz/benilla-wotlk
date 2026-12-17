@@ -99,7 +99,7 @@ mod tests {
     fn a_stop_raises_end_once_with_the_world_lent() {
         let mut world = World::new();
         let mut follow = crate::player::FollowState::default();
-        follow.start(42);
+        follow.start(42, 0);
         world.insert_resource(follow);
         world.insert_resource(crate::net::SelfGuid(Some(7)));
         world.insert_resource(crate::vehicle::MoverGlobal(7));

@@ -13703,10 +13703,11 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     .expect("a VM")
     .unwrap();
     // An armed follow, which the player's destroy idles silently (`0x734c06`).
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(42);
+        .start(42, now);
     rig.packets(vec![SessionEvent::LoggedOut], 3);
     let order = rig
         .app
@@ -15420,10 +15421,11 @@ fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
     lua(&mut rig, "CombatTextSetActiveUnit('target')");
     let events = &["UNIT_COMBAT", "COMBAT_TEXT_UPDATE", "AUTOFOLLOW_END"];
     rig.packets(vec![swing_by(ME, MOB, 5)], 2);
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(MOB);
+        .start(MOB, now);
     let seen = rig.packets(vec![swing_by(ME, MOB, 6)], 2);
     assert_eq!(
         pin(&seen, events, &[]),
@@ -15454,10 +15456,11 @@ fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_en
         &mut rig,
         "CombatTextSetActiveUnit('player')          local f = CreateFrame('Frame')          for _, e in ipairs({ 'PLAYER_TARGET_CHANGED', 'COMBAT_TEXT_UPDATE', 'AUTOFOLLOW_END' }) do            f:RegisterEvent(e) end          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(UnitExists('target')) end)",
     );
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(MOB);
+        .start(MOB, now);
     // The handlers alone, no frame run.
     crate::net::handlers::dispatch(
         rig.app.world_mut(),

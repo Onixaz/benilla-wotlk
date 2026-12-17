@@ -151,6 +151,8 @@ struct Goal {
     stuck: u8,
     /// The ground or melee point in the world, for the destination ring.
     marker: Option<Vec3>,
+    /// `0xca11f0`: the clock at the arm (`0x7274b4`) or the last walk (`0x731a41`).
+    walked_at: u32,
 }
 
 impl Goal {
@@ -224,6 +226,7 @@ pub(crate) struct AutoMove<'w, 's> {
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     stand: MessageWriter<'w, super::StandStateRequest>,
     transports: Query<'w, 's, &'static Transform>,
+    clock: crate::async_clock::AsyncClock<'w>,
     /// The arm's `AUTOFOLLOW_END`, raised at the system's step.
     commands: Commands<'w, 's>,
 }
@@ -364,6 +367,8 @@ impl AutoMove<'_, '_> {
             pitch: None,
             stuck: 0,
             marker: matches!(toward, Toward::Ground(_) | Toward::Melee { .. }).then_some(at),
+            // The arm stores the clock it reads for the walk's first step (`0x7274aa`, `0x7274b4`).
+            walked_at: self.clock.now(),
         });
         if !standing {
             self.stand.write(super::StandStateRequest { state: 0 });
@@ -507,6 +512,14 @@ pub(super) fn takes_flight(player: &Player, delta: Vec3) -> bool {
         && delta.normalize_or_zero().y.abs() > FRAC_PI_4.cos()
 }
 
+/// The walk's clock read and its step, in seconds: the clock now less the last walk's or the
+/// arm's read, unsigned, uncapped, and stored back (`0x731a17`, `0x731a1e`, `0x731a3b`, `0x731a41`).
+pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut u32) -> (u32, f32) {
+    let now = clock.now();
+    let step = now.wrapping_sub(std::mem::replace(walked_at, now));
+    (now, step as f32 * 0.001)
+}
+
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(
     clock: crate::async_clock::AsyncClock,
@@ -600,7 +613,7 @@ pub(super) fn steer_approach(
             }
         }
     }
-    let dt = super::mover::move_step(clock.frame()).as_secs_f32();
+    let (now, dt) = walk_step(&clock, &mut goal.walked_at);
     let bearing = match (toward, delta) {
         (Toward::Sky(facing) | Toward::Face(facing), _) => facing,
         (_, Some(d)) => bearing_or(player.face_yaw, d),
@@ -666,7 +679,7 @@ pub(super) fn steer_approach(
         info!("approach: taking flight for a steep goal");
         // The auto-move queues the flight start at the clock it read (`0x86ae20` at `0x731a17`)
         // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
-        super::flight::queue_edge(&mut player, true, clock.now());
+        super::flight::queue_edge(&mut player, true, now);
         player.auto_forward = goal.held;
         return;
     }
@@ -790,7 +803,8 @@ mod tests {
 
     const ME: u64 = 0x1;
     const VENDOR: u64 = 0xF00D;
-    const DT: f32 = 1.0 / 60.0;
+    /// A whole-millisecond frame, as the walk's clock counts.
+    const DT: f32 = 0.016;
     /// Talk's stop at the default combat reach.
     const STOP: f32 = 2.75;
 
@@ -852,7 +866,7 @@ mod tests {
     fn frame(app: &mut App, walks: bool) {
         app.world_mut()
             .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f32(DT));
+            .advance_by(std::time::Duration::from_millis(16));
         app.update();
         let mut player = app.world_mut().resource_mut::<Player>();
         if walks && player.auto_forward {
@@ -905,7 +919,10 @@ mod tests {
     fn the_arm_ends_a_follow_and_refuses_past_80_yards() {
         let near = Vec3::new(14.0, 0.0, 0.0);
         let mut app = world(near, 0);
-        app.world_mut().resource_mut::<FollowState>().start(0xBEEF);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(0xBEEF, now);
         assert_eq!(
             start(
                 &mut app,
@@ -1334,7 +1351,10 @@ mod tests {
         end(&mut app);
         assert!(!app.world().resource::<Approach>().active());
 
-        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(VENDOR, now);
         end(&mut app);
         assert!(app.world().resource::<FollowState>().guid.is_none());
     }
@@ -1343,7 +1363,10 @@ mod tests {
     #[test]
     fn a_face_turns_to_the_enemy_ends_a_follow_and_never_walks() {
         let mut app = world(Vec3::new(14.0, 0.0, 0.0), 0);
-        app.world_mut().resource_mut::<FollowState>().start(0xBEEF);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(0xBEEF, now);
         let enemy = Vec3::new(3.0, 0.0, 0.0);
         assert!(app
             .world_mut()
@@ -1550,7 +1573,10 @@ mod tests {
             }
         );
         app.world_mut().resource_mut::<Approach>().stop();
-        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(VENDOR, now);
         app.world_mut().resource_mut::<Player>().pos = Vec3::ZERO;
         frame(&mut app, true);
         assert!(app.world().resource::<FollowState>().guid.is_some());
@@ -1558,8 +1584,29 @@ mod tests {
 
     fn follow_world(at: Vec3) -> App {
         let mut app = world(at, 0);
-        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(VENDOR, 0);
         app
+    }
+
+    /// The walk steps on the clock since the arm's read, not the frame's delta (`0x7274b4`,
+    /// `0x731a17`, `0x731a1e`, `0x731a41`): a frame of 16 ms that lands 66 ms past the arm turns
+    /// 66 ms at 800 °/s, and the next frame turns its own 16 ms.
+    #[test]
+    fn a_walk_steps_on_the_clock_since_its_last_read() {
+        let mut app = follow_world(Vec3::new(10.0, 0.0, 0.0));
+        let mut time = app.world_mut().resource_mut::<Time>();
+        time.advance_by(std::time::Duration::from_millis(50));
+        time.advance_by(std::time::Duration::from_millis(16));
+        app.update();
+        let first = app.world().resource::<Player>().face_yaw.abs();
+        let want = 800f32.to_radians() * 0.066;
+        assert!((first - want).abs() < 1e-4, "{first} vs {want}");
+        frame(&mut app, false);
+        let second = app.world().resource::<Player>().face_yaw.abs() - first;
+        let want = 800f32.to_radians() * 0.016;
+        assert!((second - want).abs() < 1e-4, "{second} vs {want}");
     }
 
     /// The follow stops at a flat 3 yd at any speed, whose stop never scales.
