@@ -2482,8 +2482,15 @@ mod tests {
                     other => panic!("expected a set step, got {other:?}"),
                 };
                 (
-                    set(doodad_step(&stair, Some(&order), &view, &cull, &rooms)),
-                    set(doodad_step(&tap, Some(&order), &view, &cull, &rooms)),
+                    set(doodad_step(
+                        &stair,
+                        Some(&order),
+                        None,
+                        &view,
+                        &cull,
+                        &rooms,
+                    )),
+                    set(doodad_step(&tap, Some(&order), None, &view, &cull, &rooms)),
                 )
             })
             .expect("the step system runs");

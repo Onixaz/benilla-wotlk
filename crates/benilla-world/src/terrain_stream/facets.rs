@@ -42,6 +42,33 @@ pub struct FacetTile {
     wmos: Vec<u32>,
 }
 
+/// A chunk's MCRF reference to a map doodad: the chunk that lists it, its place in that list and
+/// the chunk's place in the sort table's add order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoodadChunkRef {
+    /// The chunk's grid coordinates, as [`FacetMap::chunk_box`] takes them.
+    pub chunk_x: u32,
+    /// The chunk's grid coordinates, as [`FacetMap::chunk_box`] takes them.
+    pub chunk_y: u32,
+    /// The doodad's index in the chunk's MCRF list (`0x7c6150` tail-links it in file order).
+    pub mcrf: u32,
+    /// The chunk's add-order rank: its tile's place, then the tile walk's quadtree rank (`0x7d6bf0`).
+    pub chunk_order: u32,
+}
+
+/// One placed map doodad the facet map holds, with its tiles and the chunks whose MCRF lists it.
+struct HeldDoodad {
+    doodad: Arc<Doodad>,
+    tiles: u32,
+    refs: Vec<DoodadChunkRef>,
+}
+
+/// A tile waiting on its models: each chunk's terrain box (`0x7c5220`) and geometry.
+struct PendingTile {
+    boxes: Vec<Option<benilla_movement::math::Bounds>>,
+    chunks: Vec<Option<Chunk>>,
+}
+
 impl TileData for FacetTile {
     fn chunk(&self, row: u32, col: u32) -> Option<&Chunk> {
         self.chunks.get((row * 16 + col) as usize)?.as_ref()
@@ -74,9 +101,11 @@ pub struct FacetMap {
     tiles: Vec<Option<Box<FacetTile>>>,
     /// Tiles whose models are still settling: their chunks' terrain boxes (`0x7c5220`, before any
     /// listed doodad raises the top at `0x7b4fb5`), by tile `(tile_x, tile_y)`, `row * 16 + col`.
-    pending: HashMap<(u32, u32), Vec<Option<benilla_movement::math::Bounds>>>,
-    /// One doodad per unique id (`0x7becd0`), with the tiles holding it.
-    doodads: HashMap<u32, (Arc<Doodad>, u32)>,
+    pending: HashMap<(u32, u32), PendingTile>,
+    /// One doodad per unique id (`0x7becd0`), with the tiles holding it and its MCRF chunks.
+    doodads: HashMap<u32, HeldDoodad>,
+    /// The MCRF references of tiles still settling, by doodad unique id.
+    pending_refs: HashMap<u32, Vec<DoodadChunkRef>>,
     /// The placed WMOs in the order they were created, and the tiles holding each.
     defs: Vec<Arc<PlacedWmo>>,
     def_refs: HashMap<u32, u32>,
@@ -97,6 +126,7 @@ impl Default for FacetMap {
             tiles: (0..64 * 64).map(|_| None).collect(),
             pending: HashMap::new(),
             doodads: HashMap::new(),
+            pending_refs: HashMap::new(),
             defs: Vec::new(),
             def_refs: HashMap::new(),
             liquid_types: None,
@@ -108,6 +138,28 @@ impl Default for FacetMap {
 
 /// The unique id the map-global WMO's def is kept by.
 const GLOBAL_WMO_UID: u32 = u32::MAX;
+
+/// The grid corner vertices `0x7c3e70` picks from by the far corner index `0x795a5c` sets.
+const CORNER_VERTEX_INDEX: [usize; 4] = [0, 8, 136, 144];
+
+/// A chunk's rank in the sort table's add order: its tile's grid place (standing in for `0x7b5950`'s
+/// area walk, as a unique id's MCRF chunks share its tile), then its place in `0x7d6bf0`'s walk
+/// (`0x7b4df0` splits 16×16 into 4×4 blocks in the quadrant order low-y low-x, low-y high-x,
+/// high-y high-x, high-y low-x, each row-major).
+pub fn chunk_add_order(tile_x: u32, tile_y: u32, index_x: u32, index_y: u32) -> u32 {
+    fn quad(y: u32, x: u32) -> u32 {
+        match (y & 1, x & 1) {
+            (0, 0) => 0,
+            (0, 1) => 1,
+            (1, 1) => 2,
+            _ => 3,
+        }
+    }
+    let q0 = quad(index_y >> 3, index_x >> 3);
+    let q1 = quad(index_y >> 2, index_x >> 2);
+    let leaf = ((index_y & 3) << 2) | (index_x & 3);
+    ((tile_y * 64 + tile_x) << 8) | (q0 * 64 + q1 * 16 + leaf)
+}
 
 impl FacetMap {
     /// A map whose WDT `MAIN` grid reads `exists(tile_x, tile_y)`, one WMO with no terrain when
@@ -187,29 +239,41 @@ impl FacetMap {
                     tile.wmos.push(*uid);
                 }
             }
-            let mut list = Vec::with_capacity(c.doodad_refs.len());
-            for uid in &c.doodad_refs {
-                let Some(p) = placed.get(uid) else { continue };
-                if held_doodads.insert(*uid) {
-                    tile.doodads.push(*uid);
-                    let entry = self.doodads.entry(*uid).or_insert_with(|| {
-                        let place = Placement {
-                            unique_id: p.unique_id,
-                            position: p.raw_position,
-                            rotation: p.rotation,
-                            scale: p.raw_scale,
-                        };
-                        let model = models.m2(&p.model).unwrap_or_default();
-                        (Arc::new(Doodad::new(&place, 0, model)), 0)
-                    });
-                    entry.1 += 1;
-                }
-                list.push(self.doodads[uid].0.clone());
+            if c.index_x >= 16 || c.index_y >= 16 {
+                continue;
             }
             let slot_index = (c.index_y * 16 + c.index_x) as usize;
-            let Some(slot) = tile.chunks.get_mut(slot_index) else {
-                continue;
-            };
+            let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
+            let order = chunk_add_order(tile_x, tile_y, c.index_x, c.index_y);
+            let mut list = Vec::with_capacity(c.doodad_refs.len());
+            for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
+                let Some(p) = placed.get(uid) else { continue };
+                let entry = self.doodads.entry(*uid).or_insert_with(|| {
+                    let place = Placement {
+                        unique_id: p.unique_id,
+                        position: p.raw_position,
+                        rotation: p.rotation,
+                        scale: p.raw_scale,
+                    };
+                    let model = models.m2(&p.model).unwrap_or_default();
+                    HeldDoodad {
+                        doodad: Arc::new(Doodad::new(&place, 0, model)),
+                        tiles: 0,
+                        refs: Vec::new(),
+                    }
+                });
+                if held_doodads.insert(*uid) {
+                    tile.doodads.push(*uid);
+                    entry.tiles += 1;
+                }
+                entry.refs.push(DoodadChunkRef {
+                    chunk_x,
+                    chunk_y,
+                    mcrf: mcrf as u32,
+                    chunk_order: order,
+                });
+                list.push(entry.doodad.clone());
+            }
             let mut heights = [0f32; 145];
             heights.copy_from_slice(&c.mcvt[..145]);
             let mut chunk = Chunk {
@@ -229,7 +293,7 @@ impl FacetMap {
                 .map(|l| chunk_liquid(&chunk, l))
                 .collect();
             let bounds = benilla_movement::terrain::chunk_bounds(&chunk);
-            *slot = Some(chunk);
+            tile.chunks[slot_index] = Some(chunk);
             tile.boxes[slot_index] = Some(bounds);
         }
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
@@ -238,21 +302,33 @@ impl FacetMap {
     /// Lets go of tile `(tile_x, tile_y)` and of every doodad and WMO no other tile holds.
     pub fn remove_tile(&mut self, tile_x: u32, tile_y: u32) {
         self.pending.remove(&(tile_x, tile_y));
+        self.remove_pending_refs(tile_x, tile_y);
         let Some(tile) = self.tiles[(tile_y * 64 + tile_x) as usize].take() else {
             return;
         };
         self.objects.mark_stale();
         for uid in tile.doodads {
-            if let Some(e) = self.doodads.get_mut(&uid) {
-                e.1 -= 1;
-                if e.1 == 0 {
-                    self.doodads.remove(&uid);
-                }
+            let Some(e) = self.doodads.get_mut(&uid) else {
+                continue;
+            };
+            e.tiles -= 1;
+            e.refs
+                .retain(|r| (r.chunk_x >> 4, r.chunk_y >> 4) != (tile_x, tile_y));
+            if e.tiles == 0 {
+                self.doodads.remove(&uid);
             }
         }
         for uid in tile.wmos {
             self.release_wmo(uid);
         }
+    }
+
+    /// Drops the MCRF references of pending tile `(tile_x, tile_y)`.
+    fn remove_pending_refs(&mut self, tile_x: u32, tile_y: u32) {
+        self.pending_refs.retain(|_, refs| {
+            refs.retain(|r| (r.chunk_x >> 4, r.chunk_y >> 4) != (tile_x, tile_y));
+            !refs.is_empty()
+        });
     }
 
     /// Takes in a WMO-only map's one building from its WDT MODF entry (`0x7bf8b0`, centred on the
@@ -325,12 +401,14 @@ impl FacetMap {
     /// Records the terrain-only chunk boxes of tile `(tile_x, tile_y)` while its models settle;
     /// the chunk box `[chunk+0x4c]` is built with the chunk (`0x7c5220`) before its doodads load.
     pub fn set_pending_boxes(&mut self, tile_x: u32, tile_y: u32, chunks: &[ChunkMesh]) {
+        self.remove_pending_refs(tile_x, tile_y);
         let mut boxes = vec![None; 256];
+        let mut geometry: Vec<Option<Chunk>> = (0..256).map(|_| None).collect();
         for c in chunks {
-            let slot_index = (c.index_y * 16 + c.index_x) as usize;
-            let Some(slot) = boxes.get_mut(slot_index) else {
+            if c.index_x >= 16 || c.index_y >= 16 {
                 continue;
-            };
+            }
+            let slot_index = (c.index_y * 16 + c.index_x) as usize;
             let mut heights = [0f32; 145];
             heights.copy_from_slice(&c.mcvt[..145]);
             let chunk = Chunk {
@@ -344,9 +422,29 @@ impl FacetMap {
                 objects: Vec::new(),
                 liquids: Vec::new(),
             };
-            *slot = Some(benilla_movement::terrain::chunk_bounds(&chunk));
+            boxes[slot_index] = Some(benilla_movement::terrain::chunk_bounds(&chunk));
+            geometry[slot_index] = Some(chunk);
+            let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
+            let order = chunk_add_order(tile_x, tile_y, c.index_x, c.index_y);
+            for (mcrf, uid) in c.doodad_refs.iter().enumerate() {
+                self.pending_refs
+                    .entry(*uid)
+                    .or_default()
+                    .push(DoodadChunkRef {
+                        chunk_x,
+                        chunk_y,
+                        mcrf: mcrf as u32,
+                        chunk_order: order,
+                    });
+            }
         }
-        self.pending.insert((tile_x, tile_y), boxes);
+        self.pending.insert(
+            (tile_x, tile_y),
+            PendingTile {
+                boxes,
+                chunks: geometry,
+            },
+        );
     }
 
     /// The box of map chunk grid `(chunk_x, chunk_y)` (`chunk+0x4c`, `0x7c5220`): its grid square
@@ -369,9 +467,56 @@ impl FacetMap {
         }
         self.pending
             .get(&(tile_x, tile_y))?
+            .boxes
             .get(i)
             .copied()
             .flatten()
+    }
+
+    /// The loaded or pending geometry of map chunk grid `(chunk_x, chunk_y)`, as
+    /// [`Self::chunk_box`] takes it.
+    fn chunk_geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&Chunk> {
+        if chunk_x >= 1024 || chunk_y >= 1024 {
+            return None;
+        }
+        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
+        let i = ((chunk_y & 0xf) * 16 + (chunk_x & 0xf)) as usize;
+        if let Some(tile) = self
+            .tiles
+            .get((tile_y * 64 + tile_x) as usize)
+            .and_then(|t| t.as_deref())
+        {
+            return tile.chunks.get(i).and_then(|c| c.as_ref());
+        }
+        self.pending.get(&(tile_x, tile_y))?.chunks.get(i)?.as_ref()
+    }
+
+    /// The point `0x7c3e70` hands `0x792d80` to bucket chunk `(chunk_x, chunk_y)`: the grid
+    /// vertex `CORNER_VERTEX_INDEX[far & 3]` (`0x7c3eeb` reads the grid, `0x7c3f0e` its height).
+    pub fn chunk_far_point(&self, chunk_x: u32, chunk_y: u32, far: u8) -> Option<Vec3> {
+        let chunk = self.chunk_geometry(chunk_x, chunk_y)?;
+        let vertex = CORNER_VERTEX_INDEX[usize::from(far & 3)];
+        let origin = benilla_movement::terrain::chunk_origin(chunk);
+        let (dx, dy) = benilla_movement::terrain::grid(vertex);
+        Some(Vec3::new(
+            origin.x + dx,
+            origin.y + dy,
+            chunk.z + chunk.heights[vertex],
+        ))
+    }
+
+    /// The chunks whose MCRF lists map doodad `unique_id`, each with its MCRF index and its
+    /// chunk's add-order rank.
+    pub fn doodad_chunks(&self, unique_id: u32) -> impl Iterator<Item = DoodadChunkRef> + '_ {
+        let loaded = self
+            .doodads
+            .get(&unique_id)
+            .map_or(&[][..], |d| d.refs.as_slice());
+        let pending = self
+            .pending_refs
+            .get(&unique_id)
+            .map_or(&[][..], |r| r.as_slice());
+        loaded.iter().copied().chain(pending.iter().copied())
     }
 
     /// The box of the map chunk under the WoW point `at`, as [`Self::chunk_box`].
@@ -698,6 +843,15 @@ pub(super) fn feed_facet_map(
     }
     feed.waiting
         .retain(|k, _| *k == GLOBAL_KEY || streamer.tiles.contains_key(k));
+    let stale_pending: Vec<(u32, u32)> = map
+        .pending
+        .keys()
+        .copied()
+        .filter(|&(x, y)| !streamer.tiles.contains_key(&(x as i32, y as i32)))
+        .collect();
+    for (x, y) in stale_pending {
+        map.remove_pending_refs(x, y);
+    }
     map.pending
         .retain(|&(x, y), _| streamer.tiles.contains_key(&(x as i32, y as i32)));
     // Tiles read since: ask for their models.

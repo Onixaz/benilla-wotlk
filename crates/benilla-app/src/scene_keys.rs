@@ -30,8 +30,9 @@
 //! the exterior-group cull (`0x79a160` -> `0x7b3a10`), ordered here by prepare order (#1957). The
 //! sorted-models pass walks in its culled list order (`0x793450`), interior-linked objects in map
 //! entity list order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order
-//! (`0x793205`). The chunk lane orders by entity until the chunks' MCRF references are read
-//! (#1804).
+//! (`0x793205`). The chunk lane sets a map doodad from the first chunk in the walk that lists it
+//! in its MCRF (`0x799d40` -> `0x799980`), ordered by the chunk's place in its bucket list
+//! (`0x792d80` tail-links, `0x6ded60`) then its MCRF index (`0x7c6150` tail-links).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
@@ -60,6 +61,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 use benilla_world::doodad_anim::DoodadAnimHost;
+use benilla_world::interact::WorldObject;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::{
     self, DoodadOrder, MapLinkOrder, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
@@ -74,13 +76,14 @@ use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
 
-/// Per doodad host: its clock and the frame its fired keys resolve in.
+/// Per doodad host: its clock, the frame its fired keys resolve in and its placement id.
 type ScannedDoodad = (
     Entity,
     &'static DoodadAnimHost,
     &'static ModelAnimations,
     &'static GlobalTransform,
     Option<&'static RigPose>,
+    Option<&'static WorldObject>,
 );
 
 /// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
@@ -199,7 +202,7 @@ impl AnimateList {
     }
 }
 
-/// The walk order of this frame's newly linked and relinked models: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`] and entity; the chunk lane orders by entity until its MCRF references are read (#1804).
+/// The walk order of this frame's newly linked and relinked models: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`] and entity.
 fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
@@ -274,8 +277,17 @@ pub(crate) fn fire_scene_anim_keys(
     list.pending.clear();
     // A doodad's link follows the culls' 10 yd rule, whatever the draw gate (`host.active`) says
     // until #1800 aligns the gate.
-    for (entity, host, ..) in &doodads {
-        match scene_list::doodad_step(host, doodad_orders.get(entity).ok(), &view, &cull, &rooms) {
+    for (entity, host, .., object) in &doodads {
+        // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its chunks' MCRF lists name.
+        let map_id = object.map(|o| o.id);
+        match scene_list::doodad_step(
+            host,
+            doodad_orders.get(entity).ok(),
+            map_id,
+            &view,
+            &cull,
+            &rooms,
+        ) {
             scene_list::ModelStep::Set(step) => {
                 if !list.is_linked(entity) {
                     list.pending.push((step, entity, Model::Doodad));
@@ -377,7 +389,7 @@ pub(crate) fn fire_scene_anim_keys(
         cursor = next;
         match model {
             Model::Doodad => {
-                if let Ok((_, host, anims, world, pose)) = doodads.get(entity) {
+                if let Ok((_, host, anims, world, pose, _)) = doodads.get(entity) {
                     let world = placed.global(entity).unwrap_or(*world);
                     let root = pose.and_then(|p| placed.global(p.joints_root));
                     let frame = EventFrame {
@@ -474,7 +486,7 @@ mod tests {
             Model::Object,
         );
         let far = (
-            SetStep::SortTable(3, SortLane::Chunk, SortTie::Entity),
+            SetStep::SortTable(3, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
             e(2),
             Model::Doodad,
         );
@@ -487,7 +499,7 @@ mod tests {
     fn within_a_bucket_group_doodads_then_objects_then_map_doodads_fire() {
         let link = MapLinkOrder::default();
         let map = (
-            SetStep::SortTable(2, SortLane::Chunk, SortTie::Entity),
+            SetStep::SortTable(2, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
             e(1),
             Model::Doodad,
         );
@@ -569,7 +581,7 @@ mod tests {
     fn a_units_keys_fire_in_the_lists_order_among_objects_and_doodads() {
         let link = MapLinkOrder::default();
         let far = (
-            SetStep::SortTable(3, SortLane::Chunk, SortTie::Entity),
+            SetStep::SortTable(3, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
             e(1),
             Model::Doodad,
         );
@@ -1751,6 +1763,7 @@ mod tests {
             "and stays stopped (prop {prop:?})"
         );
     }
+
     /// A `FacetMap` of tile `(31, 31)` with one flat chunk per `(index_x, index_y, mcrf_uids)`
     /// listing those unique ids, and a 1 yd placement per id in `placed_uids`.
     fn map_facet_map(

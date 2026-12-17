@@ -20,10 +20,11 @@
 //! and stopped beyond (`0x793510` -> `0x793551` with 1/0). The chunk box `[chunk+0x4c]` (`0x7c5220`,
 //! top raised to each listed doodad at `0x7b4fb5`, or the chunk's terrain box while its tile waits
 //! on its models) and exterior-group box `[group+0x24]` (grown by each placed doodad's box at
-//! `0x7b4fa0`/`0x7b4feb`) come from the facet map; a map doodad is reached through any chunk box
-//! the sphere's square overlaps that passes the frustum (`0x799df5`), and a model whose boxes all
-//! fail it or whose bucket or room this frame's culls do not visit is not reached and keeps its
-//! link. [`ModelStep`] is each step function's answer.
+//! `0x7b4fa0`/`0x7b4feb`) come from the facet map; a map doodad is reached only through the chunks
+//! whose MCRF lists name it (`0x799d40` -> `0x799980`), each box passing the frustum (`0x799df5`),
+//! and takes the first of those chunks in the walk; a model no such chunk reaches, or whose bucket
+//! or room this frame's culls do not visit, is not reached and keeps its link. [`ModelStep`] is
+//! each step function's answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
@@ -36,9 +37,10 @@
 //! 33.3 yd of the camera (`0x793510`, `0x793551`). [`SetStep`]'s order is that call order.
 //!
 //! A bucket is the distance along the camera's horizontal facing times `0.03` (33.3 yd a bucket):
-//! the nearest corner of an object's box (`0x792e60`), of a map chunk's (`0x7c3e70`) and of an
-//! exterior group's (`0x792ad0`), and an exterior group doodad's sphere near edge (centre less its
-//! radius, `0x799920`), never below its group's (`0x7998a0`). Within one lane the reference keeps
+//! the nearest corner of an object's box (`0x792e60`), a map chunk's far-corner grid vertex point
+//! (`0x7c3e70` -> `0x792d80`) and of an exterior group's (`0x792ad0`), and an exterior group
+//! doodad's sphere near edge (centre less its radius, `0x799920`), never below its group's
+//! (`0x7998a0`). Within one lane the reference keeps
 //! the map's link order: a bucket's objects fire in map entity list order (`0x7b5590` head-links
 //! into the bucket at `0x792f46`, walked from its head at `0x793060`); an exterior group's doodads
 //! follow cull bucket, the map object defs'
@@ -53,8 +55,8 @@
 //! by prepare order (#1957); and the sorted-models pass walks interior-linked objects in map
 //! entity list order (`0x792ee1`) then rejected ones per bucket in reverse map entity list order
 //! (`0x793205`-`0x79324b`). The walk runs the set order backwards, so [`SetStep`] carries each
-//! lane's set order; the chunk lane orders by entity until the chunks' MCRF references are read
-//! (#1804).
+//! lane's set order; the chunk lane's is the chunk's place in its bucket list (`0x792d80`
+//! tail-links, `0x6ded60`), then the doodad's MCRF index (`0x7c6150` tail-links).
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -133,11 +135,10 @@ pub struct DoodadOrder {
 }
 
 /// The order of the models set in one sort-table lane, ascending = the reference's set order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SortTie {
-    /// No list counterpart yet: the walk orders the chunk lane by entity (#1804).
-    #[default]
-    Entity,
+    /// The chunk lane: the chunk's place in its bucket list (`0x792d80` tail-links, `0x6ded60`), then the doodad's index in the chunk's MCRF list (`0x7c6150` tail-links).
+    Chunk { chunk: u32, mcrf: u32 },
     /// The object lane: the map entity list reversed by the bucket's head link (`0x792f46`).
     Object(Reverse<MapLinkOrder>),
     /// The exterior-group lane: cull bucket, the defs' prepare order (`0x7b6110` at `0x7b6412`), group (`0x7bde50`), then MODR index (`0x79995f`).
@@ -254,6 +255,19 @@ impl SortView {
         let x = if self.facing.x >= 0.0 { min.x } else { max.x };
         let y = if self.facing.y >= 0.0 { min.y } else { max.y };
         self.distance(Vec3::new(x, y, 0.0))
+    }
+
+    /// The far corner index `0x795a5c`-`0x795a9e` picks for a map chunk's bucket point: 2 when
+    /// the camera target lies ahead of the eye on WoW x, plus 1 on WoW y.
+    fn far_corner(&self) -> u8 {
+        let mut i = 0;
+        if self.facing.x > 0.0 {
+            i = 2;
+        }
+        if self.facing.y > 0.0 {
+            i += 1;
+        }
+        i
     }
 }
 
@@ -530,6 +544,22 @@ impl SceneRooms<'_, '_> {
         ))
     }
 
+    /// The chunks whose MCRF lists map doodad `uid`, each with its MCRF index and chunk add-order rank.
+    fn doodad_chunks(
+        &self,
+        uid: u32,
+    ) -> impl Iterator<Item = crate::terrain_stream::DoodadChunkRef> + '_ {
+        let map = self.facets.as_deref();
+        map.into_iter().flat_map(move |m| m.doodad_chunks(uid))
+    }
+
+    /// The point `0x7c3e70` hands `0x792d80` to bucket chunk `(chunk_x, chunk_y)`, in WoW axes.
+    fn chunk_far_point(&self, chunk_x: u32, chunk_y: u32, far: u8) -> Option<Vec3> {
+        let map = self.facets.as_deref()?;
+        let p = map.chunk_far_point(chunk_x, chunk_y, far)?;
+        Some(Vec3::new(p.x, p.y, p.z))
+    }
+
     /// Whether a facet map exists: without one (a test scaffold) the chunk lane keeps its grid cell.
     fn has_map(&self) -> bool {
         self.facets.is_some()
@@ -673,8 +703,10 @@ pub fn object_step(
     }
 }
 
-/// What a placed doodad's step is: a map doodad from its chunk's bucket (`0x799d40`), culled only
-/// when its chunk box passes the frustum (`0x799df5`); a building's from its first exterior
+/// What a placed doodad's step is: a map doodad from the first chunk in the walk that lists it in
+/// its MCRF and whose box passes the frustum (`0x799d40`, `0x799df5`), bucketed by the chunk's
+/// far corner point (`0x7c3e70` -> `0x792d80`) and ordered by chunk list place then MCRF index
+/// (`0x6ded60`, `0x7c6150`); a building's from its first exterior
 /// group's bucket or its sphere's near edge (centre less radius) if farther (`0x7998a0`), the
 /// group culled only when its box passes (`0x79a205`); interior-only from its room walk's first
 /// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
@@ -688,6 +720,7 @@ pub fn object_step(
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
+    map_id: Option<u32>,
     view: &SortView,
     cull: &SceneCull,
     rooms: &SceneRooms,
@@ -716,28 +749,34 @@ pub fn doodad_step(
         }
     };
     let Some(instance) = fade.instance else {
-        // The chunk cull `0x799980` tests each visible chunk's box `[chunk+0x4c]` (`0x7c5220`,
-        // raised to each listed doodad's top at `0x7b4fb5`) before walking the chunk's MCRF
-        // doodads (`0x799d40`); until the MCRF references are carried (#1804), test every chunk
-        // the sphere's square overlaps: any passing box reaches it, in the nearest passing bucket.
-        let mut best: Option<u8> = None;
+        // `0x7c3e70` puts a visible map chunk in the sort table by the far-corner vertex point
+        // `0x792d80` buckets and `0x6ded60` tail-links; `0x799d40` walks each bucket's chunks in
+        // list order and `0x799980` their MCRF lists in file order, the first chunk's stamp
+        // (`0x7999dc`) reaching a doodad.
+        let mut best: Option<(u8, u32, u32)> = None;
         if rooms.has_map() {
-            let r = Vec3::new(fade.radius, fade.radius, 0.0);
-            let (ax, ay) = benilla_formats::world_to_chunk(centre.x - r.x, centre.y - r.y);
-            let (bx, by) = benilla_formats::world_to_chunk(centre.x + r.x, centre.y + r.y);
-            for cy in ay.min(by)..=ay.max(by) {
-                for cx in ax.min(bx)..=ax.max(bx) {
+            if let Some(uid) = map_id {
+                let far = view.far_corner();
+                for r in rooms.doodad_chunks(uid) {
+                    let (cx, cy) = (r.chunk_x, r.chunk_y);
                     let Some((lo, hi)) = rooms.chunk_box(cx, cy) else {
                         continue;
                     };
-                    // The chunk cull 0x799980 runs only after the chunk box passes the frustum (`0x799df5`).
+                    // The chunk cull `0x799980` runs only after the chunk box passes the frustum (`0x799df5`).
                     if !cull.keeps_box(lo, hi) {
                         continue;
                     }
-                    let Some(b) = bucket(view.nearest(lo, hi)) else {
+                    // `0x7c3e70` hands `0x792d80` the chunk's far-corner vertex point (`0x7c3eeb`, `0x7c3f0e`), bucketed on the horizontal facing plane (`0x792dca`).
+                    let Some(point) = rooms.chunk_far_point(cx, cy, far) else {
                         continue;
                     };
-                    best = Some(best.map_or(b, |m| m.min(b)));
+                    let Some(b) = bucket(view.distance(point)) else {
+                        continue;
+                    };
+                    let key = (b, r.chunk_order, r.mcrf);
+                    if best.is_none_or(|m| key < m) {
+                        best = Some(key);
+                    }
                 }
             }
         } else {
@@ -749,16 +788,15 @@ pub fn doodad_step(
                 return ModelStep::NotReached;
             }
             if let Some(b) = bucket(view.nearest(lo, hi)) {
-                best = Some(b);
+                best = Some((b, 0, 0));
             }
         }
-        // The chunk lane orders by entity until the chunks' MCRF references are read (#1804).
-        let Some(b) = best else {
+        let Some((b, chunk, mcrf)) = best else {
             return ModelStep::NotReached;
         };
         let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
         return verdict(
-            SetStep::SortTable(b, SortLane::Chunk, SortTie::Entity),
+            SetStep::SortTable(b, SortLane::Chunk, SortTie::Chunk { chunk, mcrf }),
             kept,
         );
     };
@@ -1064,7 +1102,7 @@ mod tests {
             ),
             SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link)),
             SetStep::LeftOut(LeftOut::Rejected, 0, LeftOutTie::Rejected(Reverse(link))),
-            SetStep::SortTable(1, SortLane::Chunk, SortTie::Entity),
+            SetStep::SortTable(1, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
             SetStep::SortTable(
                 0,
                 SortLane::Group,
@@ -1083,13 +1121,13 @@ mod tests {
                 RoomTie::Doodad(0),
             ),
             SetStep::SortTable(0, SortLane::Object, SortTie::Object(Reverse(link))),
-            SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity),
+            SetStep::SortTable(0, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
         ];
         steps.sort();
         assert_eq!(
             steps,
             [
-                SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity),
+                SetStep::SortTable(0, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
                 SetStep::SortTable(0, SortLane::Object, SortTie::Object(Reverse(link))),
                 SetStep::SortTable(
                     0,
@@ -1101,7 +1139,7 @@ mod tests {
                         modr: 0,
                     }
                 ),
-                SetStep::SortTable(1, SortLane::Chunk, SortTie::Entity),
+                SetStep::SortTable(1, SortLane::Chunk, SortTie::Chunk { chunk: 0, mcrf: 0 }),
                 SetStep::Room(
                     RoomPlace::Other(0),
                     3,
@@ -1205,7 +1243,7 @@ mod tests {
                     let cull = SceneCull::new(&camera, &frustum, 1000.0);
                     let mut steps: Vec<(SetStep, Entity)> = hosts
                         .iter()
-                        .map(|(e, h)| (as_set(doodad_step(h, None, &view, &cull, &rooms)), e))
+                        .map(|(e, h)| (as_set(doodad_step(h, None, None, &view, &cull, &rooms)), e))
                         .collect();
                     let object = Entity::from_raw_u32(900).expect("valid entity id");
                     let chest = Entity::from_raw_u32(901).expect("valid entity id");
@@ -1245,11 +1283,19 @@ mod tests {
         let step_of = |e| steps.iter().find(|s| s.1 == e).map(|s| s.0);
         assert_eq!(
             step_of(far_map),
-            Some(SetStep::SortTable(6, SortLane::Chunk, SortTie::Entity))
+            Some(SetStep::SortTable(
+                6,
+                SortLane::Chunk,
+                SortTie::Chunk { chunk: 0, mcrf: 0 }
+            ))
         );
         assert_eq!(
             step_of(near_map),
-            Some(SetStep::SortTable(1, SortLane::Chunk, SortTie::Entity))
+            Some(SetStep::SortTable(
+                1,
+                SortLane::Chunk,
+                SortTie::Chunk { chunk: 0, mcrf: 0 }
+            ))
         );
         assert_eq!(
             step_of(courtyard),
@@ -1346,6 +1392,7 @@ mod tests {
                 as_set(doodad_step(
                     hosts.single().expect("one host"),
                     None,
+                    None,
                     &view,
                     &cull,
                     &rooms,
@@ -1412,6 +1459,7 @@ mod tests {
                 let cull = SceneCull::new(&camera, &frustum, 1000.0);
                 as_set(doodad_step(
                     hosts.single().expect("one host"),
+                    None,
                     None,
                     &view,
                     &cull,
@@ -1583,9 +1631,9 @@ mod tests {
                 let far = host([4.0, 14.0, 0.0], None);
                 let gone = host([2500.0, 0.0, 0.0], None);
                 [
-                    doodad_step(&near, None, &view, &cull, &rooms),
-                    doodad_step(&far, None, &view, &cull, &rooms),
-                    doodad_step(&gone, None, &view, &cull, &rooms),
+                    doodad_step(&near, None, None, &view, &cull, &rooms),
+                    doodad_step(&far, None, None, &view, &cull, &rooms),
+                    doodad_step(&gone, None, None, &view, &cull, &rooms),
                     object_step(
                         &view,
                         &cull,
@@ -1650,8 +1698,8 @@ mod tests {
                 // An exterior group's doodad inside the group box behind the camera.
                 let group = host([-65.0, 0.0, 0.0], Some((building, &[0])));
                 [
-                    doodad_step(&chunk, None, &view, &cull, &rooms),
-                    doodad_step(&group, None, &view, &cull, &rooms),
+                    doodad_step(&chunk, None, None, &view, &cull, &rooms),
+                    doodad_step(&group, None, None, &view, &cull, &rooms),
                 ]
             })
             .expect("the step system runs");
@@ -1741,7 +1789,7 @@ mod tests {
         host.fade.radius = 5.0;
         let step = world
             .run_system_once(move |rooms: SceneRooms| {
-                doodad_step(&host, None, &view, &cull, &rooms)
+                doodad_step(&host, None, Some(9), &view, &cull, &rooms)
             })
             .expect("the step system runs");
         assert_eq!(
@@ -1784,12 +1832,11 @@ mod tests {
         }
     }
 
-    /// A map doodad's chunk cull tests each chunk box the sphere's square overlaps (`0x799d40`
-    /// walks the visible chunks' MCRF lists, each gated at `0x799df5`): until the MCRF lists are
-    /// carried (#1804), a doodad whose centre chunk box is out of view is reached through a
-    /// neighbouring chunk box in view.
+    /// A map doodad is reached only through a chunk whose MCRF lists it and whose box passes the
+    /// frustum (`0x799d40` -> `0x799980` at `0x799df5`): with a listing chunk behind the camera
+    /// and one in view, the in-view chunk's bucket wins.
     #[test]
-    fn a_doodad_reaches_through_any_overlapping_chunk_box_in_view() {
+    fn a_map_doodad_is_reached_through_a_listing_chunk_whose_box_is_in_view() {
         use bevy::ecs::system::RunSystemOnce;
         struct NoModels;
         impl crate::terrain_stream::FacetModels for NoModels {
@@ -1802,33 +1849,53 @@ mod tests {
         }
         let mut world = World::new();
         world.init_resource::<Assets<WmoModel>>();
-        // Tile 31, 31: chunk (index_x 10, index_y 12) is x 100..133.3, y 166.7..200 (the centre
-        // chunk, behind the 45° side plane); chunk (12, 12) is x 100..133.3, y 100..133.3 (in view).
+        // Tile 31, 31: chunk (index_x 12, index_y 15) is x 0..33.3, y 100..133.3 (behind the
+        // camera, listing uid 1); chunk (12, 12) is x 100..133.3, y 100..133.3 (in view, listing
+        // uid 1 in bucket 1).
+        let behind = {
+            let mut c = terrain_chunk(12, 15);
+            c.doodad_refs = vec![1];
+            c
+        };
+        let ahead = {
+            let mut c = terrain_chunk(12, 12);
+            c.doodad_refs = vec![1];
+            c
+        };
+        let placed = benilla_formats::Doodad {
+            model: "d.m2".into(),
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            unique_id: 1,
+            flags: 0,
+            raw_scale: 1024,
+            raw_position: [0.0; 3],
+        };
         let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
-        map.insert_tile(
-            31,
-            31,
-            &[terrain_chunk(10, 12), terrain_chunk(12, 12)],
-            &[],
-            &[],
-            None,
-            &NoModels,
-        );
+        map.insert_tile(31, 31, &[behind, ahead], &[placed], &[], None, &NoModels);
         world.insert_resource(map);
-        let (camera, frustum, _) = camera_at([105.0, 105.0, 1.0]);
+        let (camera, frustum, _) = camera_at([50.0, 90.0, 1.0]);
         let view = SortView::of_camera(&camera);
         let cull = SceneCull::new(&camera, &frustum, 1000.0);
-        let mut host = host([120.0, 172.0, 1.0], None);
+        let mut host = host([110.0, 105.0, 1.0], None);
         host.fade.radius = 60.0;
         let step = world
             .run_system_once(move |rooms: SceneRooms| {
-                doodad_step(&host, None, &view, &cull, &rooms)
+                doodad_step(&host, None, Some(1), &view, &cull, &rooms)
             })
             .expect("the step system runs");
         assert_eq!(
             step,
-            ModelStep::Set(SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity)),
-            "the overlapping in-view chunk box culls the doodad"
+            ModelStep::Set(SetStep::SortTable(
+                1,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    chunk: crate::terrain_stream::chunk_add_order(31, 31, 12, 12),
+                    mcrf: 0,
+                }
+            )),
+            "the in-view listing chunk buckets the doodad to 1"
         );
     }
 
@@ -1839,8 +1906,10 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Assets<WmoModel>>();
+        let mut chunk = terrain_chunk(12, 12);
+        chunk.doodad_refs = vec![1];
         let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
-        map.set_pending_boxes(31, 31, &[terrain_chunk(12, 12)]);
+        map.set_pending_boxes(31, 31, &[chunk]);
         world.insert_resource(map);
         let (camera, frustum, _) = camera_at([105.0, 105.0, 1.0]);
         let view = SortView::of_camera(&camera);
@@ -1848,14 +1917,74 @@ mod tests {
         let host = host([110.0, 110.0, 1.0], None);
         let step = world
             .run_system_once(move |rooms: SceneRooms| {
-                doodad_step(&host, None, &view, &cull, &rooms)
+                doodad_step(&host, None, Some(1), &view, &cull, &rooms)
             })
             .expect("the step system runs");
         assert_eq!(
             step,
-            ModelStep::Set(SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity)),
+            ModelStep::Set(SetStep::SortTable(
+                0,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    chunk: crate::terrain_stream::chunk_add_order(31, 31, 12, 12),
+                    mcrf: 0,
+                }
+            )),
             "the pending tile's terrain box reaches the doodad"
         );
+    }
+
+    /// A chunk is bucketed by the point `0x7c3e70` builds from its top-left corner and the grid
+    /// vertex `cornerVertexIndex[farCornerIndex]` (`{0, 8, 136, 144}`), plus that vertex's height.
+    #[test]
+    fn a_chunk_far_point_is_its_grid_corner_vertex_and_height() {
+        struct NoModels;
+        impl crate::terrain_stream::FacetModels for NoModels {
+            fn m2(&self, _: &str) -> Option<Arc<benilla_movement::doodad::Model>> {
+                None
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+        let mut chunk = terrain_chunk(12, 12);
+        chunk.base_z = 10.0;
+        for (i, h) in [(0, 1.0f32), (8, 2.0), (136, 3.0), (144, 4.0)] {
+            chunk.mcvt[i] = h;
+        }
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoModels);
+        let (x, y) = (508, 508);
+        let top = map.chunk_far_point(x, y, 0).expect("far point");
+        let aside = map.chunk_far_point(x, y, 1).expect("far point");
+        let ahead = map.chunk_far_point(x, y, 2).expect("far point");
+        let corner = map.chunk_far_point(x, y, 3).expect("far point");
+        assert!((top.z - 11.0).abs() < 1e-3, "vertex 0 height: {top:?}");
+        assert!((aside.z - 12.0).abs() < 1e-3, "vertex 8 height: {aside:?}");
+        assert!(
+            (ahead.z - 13.0).abs() < 1e-3,
+            "vertex 136 height: {ahead:?}"
+        );
+        assert!(
+            (corner.z - 14.0).abs() < 1e-3,
+            "vertex 144 height: {corner:?}"
+        );
+        assert!((top.x - aside.x).abs() < 1e-3);
+        assert!((top.y - aside.y - CHUNK).abs() < 1e-3);
+        assert!((top.x - ahead.x - CHUNK).abs() < 1e-3 && (top.y - ahead.y).abs() < 1e-3);
+        assert!((top.x - corner.x - CHUNK).abs() < 1e-3);
+        assert!((top.y - corner.y - CHUNK).abs() < 1e-3);
+    }
+
+    /// The chunk lane's set order is the chunk's place in its bucket list, then the doodad's MCRF
+    /// index (`0x792d80` tail-links chunks, `0x6ded60`; `0x7c6150` tail-links the chunk's doodads).
+    #[test]
+    fn the_chunk_lane_sets_chunks_in_bucket_list_order_then_mcrf_order() {
+        let step =
+            |chunk, mcrf| SetStep::SortTable(2, SortLane::Chunk, SortTie::Chunk { chunk, mcrf });
+        assert!(step(0, 0) < step(0, 1));
+        assert!(step(0, 9) < step(1, 0));
+        assert!(step(1, 0) < step(2, 0));
     }
 
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`, alpha 1.0 from `0x791d5a`) skips only the feather:
@@ -1881,8 +2010,8 @@ mod tests {
                 let near = no_feather([20.0, 0.0, 0.0]);
                 let far = no_feather([40.0, 0.0, 0.0]);
                 [
-                    doodad_step(&near, None, &view, &cull, &rooms),
-                    doodad_step(&far, None, &view, &cull, &rooms),
+                    doodad_step(&near, None, None, &view, &cull, &rooms),
+                    doodad_step(&far, None, None, &view, &cull, &rooms),
                 ]
             })
             .expect("the step system runs");
@@ -1943,9 +2072,9 @@ mod tests {
                 let group = faded([65.0, 0.0, 0.0], Some((building, &[0])));
                 let room = faded([35.0, 0.0, 0.0], Some((building, &[1])));
                 [
-                    doodad_step(&chunk, None, &view, &cull, &rooms),
-                    doodad_step(&group, None, &view, &cull, &rooms),
-                    doodad_step(&room, None, &view, &cull, &rooms),
+                    doodad_step(&chunk, None, None, &view, &cull, &rooms),
+                    doodad_step(&group, None, None, &view, &cull, &rooms),
+                    doodad_step(&room, None, None, &view, &cull, &rooms),
                 ]
             })
             .expect("the step system runs");
@@ -2069,7 +2198,7 @@ mod tests {
                                 &orders[1]
                             };
                             (
-                                as_set(doodad_step(host, Some(order), &view, &cull, &rooms)),
+                                as_set(doodad_step(host, Some(order), None, &view, &cull, &rooms)),
                                 entity,
                             )
                         })
@@ -2257,7 +2386,7 @@ mod tests {
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                as_set(doodad_step(host, Some(&order), &view, &cull, &rooms)),
+                                as_set(doodad_step(host, Some(&order), None, &view, &cull, &rooms)),
                                 entity,
                             )
                         })
@@ -2586,7 +2715,7 @@ mod tests {
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                as_set(doodad_step(host, Some(&order), &view, &cull, &rooms)),
+                                as_set(doodad_step(host, Some(&order), None, &view, &cull, &rooms)),
                                 entity,
                             )
                         })
@@ -2689,7 +2818,7 @@ mod tests {
                         .iter()
                         .map(|(entity, host)| {
                             (
-                                as_set(doodad_step(host, Some(&order), &view, &cull, &rooms)),
+                                as_set(doodad_step(host, Some(&order), None, &view, &cull, &rooms)),
                                 entity,
                             )
                         })
