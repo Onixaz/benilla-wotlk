@@ -77,7 +77,7 @@ pub(crate) fn drive_probe_look(
         .sum();
     if rate != 0.0 {
         let facing = player.facing() + rate * dt;
-        player.set_facing(facing, clock.now());
+        player.queue_facing(facing, clock.now());
     }
 }
 

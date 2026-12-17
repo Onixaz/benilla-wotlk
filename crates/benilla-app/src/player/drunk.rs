@@ -180,10 +180,10 @@ fn queue_wobble(
     // Each set is an event on the mover's queue at the clock the world frame's update read
     // (`0x6ec090`): the facing's first (`0x72ea50`), then the pitch's (`0x72ead0`).
     if let Some(facing) = sets.facing {
-        player.set_facing(facing, now_ms);
+        player.queue_facing(facing, now_ms);
     }
     if let Some(pitch) = sets.pitch {
-        player.set_pitch(pitch, now_ms);
+        player.queue_pitch(pitch, now_ms);
     }
     sets.pitch.is_some()
 }

@@ -389,7 +389,7 @@ pub(crate) fn sky_arm_pitch(world: &mut World) {
         return;
     };
     if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.set_pitch(pitch, now);
+        player.queue_pitch(pitch, now);
     }
     crate::ui_loot::close_on_move_start_now(world);
 }
@@ -471,7 +471,7 @@ pub(super) fn steer_turn(
     }
     let rate = *latched.get_or_insert_with(|| turn_rate(remaining));
     let facing = follow::steer(player.face_yaw, bearing, rate, dt);
-    player.set_facing(facing, now);
+    player.queue_facing(facing, now);
     true
 }
 
@@ -508,7 +508,7 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32, now: u32) -
     if delta.y > 0.0 && at_surface {
         let set = player.mover_pitch != 0.0;
         if set {
-            player.set_pitch(0.0, now);
+            player.queue_pitch(0.0, now);
         }
         return PitchStep { set, ..default() };
     }
@@ -523,7 +523,7 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32, now: u32) -
     } else {
         want.min(pitch + step)
     };
-    player.set_pitch(next, now);
+    player.queue_pitch(next, now);
     PitchStep {
         pitching: true,
         overshoot: (next - want).abs() > FRAC_PI_8,

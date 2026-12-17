@@ -552,7 +552,7 @@ impl Player {
     /// A facing set on our mover (`0x72ea50` -> `0x6ee3a0`), queued at `time` (`0x6ec090`) on the
     /// block's own frame, the deck's aboard, for the executor to apply at that time; the facing
     /// reads the set at once.
-    pub(crate) fn set_facing(&mut self, facing: f32, time: u32) {
+    pub(crate) fn queue_facing(&mut self, facing: f32, time: u32) {
         self.face_yaw = crate::creature_anim::wrap_pi(facing);
         if let Some(w) = self.driven.wrote.as_mut() {
             w.1 = self.face_yaw;
@@ -566,7 +566,7 @@ impl Player {
 
     /// A pitch set on our mover (`0x6ee460`), queued at `time` (`0x6ec090`) for the executor to
     /// apply at that time; the pitch reads the set at once.
-    pub(crate) fn set_pitch(&mut self, pitch: f32, time: u32) {
+    pub(crate) fn queue_pitch(&mut self, pitch: f32, time: u32) {
         self.mover_pitch = pitch;
         self.driven.queue.enqueue(super::move_queue::Queued {
             time,
@@ -579,7 +579,7 @@ impl Player {
     pub(crate) fn aim_pitch(&mut self, radians: f32, time: u32) -> f32 {
         let pitch = radians.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
         if pitch != self.mover_pitch {
-            self.set_pitch(pitch, time);
+            self.queue_pitch(pitch, time);
         }
         // Mouse-look sets on a camera-pitch edge; parking the edge here keeps a still camera
         // from overwriting the script next frame.

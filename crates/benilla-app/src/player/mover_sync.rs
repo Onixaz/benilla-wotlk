@@ -661,7 +661,7 @@ fn face_camera_on_stand(
     let may_turn = gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0);
     let standing = player.committed_stand_state(store.0.unit_stand_state()) == 0;
     if may_turn && rig.world_mouse.turn() && standing && player.face_yaw != cam.yaw {
-        player.set_facing(cam.yaw, clock.now());
+        player.queue_facing(cam.yaw, clock.now());
     }
 }
 

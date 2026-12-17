@@ -377,7 +377,7 @@ fn control_body(
         mouse_turns_body && !player.control_lost && !player.reseat && look_yaw != player.face_yaw;
     if look_turns {
         if player.active && !player.detached && !player.server_riding {
-            player.set_facing(look_yaw, look_ms.unwrap_or(idle_ms));
+            player.queue_facing(look_yaw, look_ms.unwrap_or(idle_ms));
         } else {
             player.face_yaw = look_yaw;
         }
@@ -714,7 +714,7 @@ fn control_body(
             let pitch = aim_pitch.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
             if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
                 // The free look's pitch set at the relative move's read (`0x5fbe70` at `0x6025f4`).
-                player.set_pitch(pitch, look_ms.unwrap_or(idle_ms));
+                player.queue_pitch(pitch, look_ms.unwrap_or(idle_ms));
             }
         }
         // A vehicle seat's aim set the pitch and sent it in its own step (`0x5fb3a0`); the block
