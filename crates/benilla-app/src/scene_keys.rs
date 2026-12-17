@@ -8,7 +8,9 @@
 //! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). A doodad in a chunk
 //! or exterior group whose box fails the frustum (`0x799df5`, `0x79a205`) gets no cull call, and
 //! one the culls keep is set only while the scene add's distance fade is above zero
-//! (`0x791daf`, `0x791e1f`, `0x791e28`). The room walk's 10 yd test runs for every interior
+//! (`0x791daf`, `0x791e1f`, `0x791e28`), unless the def flag `0x800` is set (`0x791d65`/`0x791d6a`,
+//! from MDDF flag `0x1` at `0x7beda0`/`0x7beda6`) or the objectFade bit is clear
+//! (`0x791d50`/`0x791d5f`). The room walk's 10 yd test runs for every interior
 //! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
 //! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
 //! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
@@ -1509,6 +1511,200 @@ mod tests {
             .map(|ev| ev.entity)
             .collect();
         assert_eq!(fired, [doodad], "the unreached group doodad keeps firing");
+        assert_eq!(list_of(&app), [doodad]);
+    }
+
+    /// A chunk mesh carrying only its tile index, terrain heights and the MDDF/MODF references
+    /// `FacetMap` links.
+    fn ref_chunk(
+        index_x: u32,
+        index_y: u32,
+        mcvt: Vec<f32>,
+        doodad_refs: Vec<u32>,
+        wmo_refs: Vec<u32>,
+    ) -> benilla_formats::ChunkMesh {
+        benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x,
+            index_y,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt,
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs,
+            wmo_refs,
+        }
+    }
+
+    /// Moves the world camera to a WoW point looking along a WoW direction.
+    fn place_camera(app: &mut App, at: [f32; 3], dir: [f32; 3]) {
+        let mut state = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldCamera>>();
+        let camera = state.single(app.world()).expect("one world camera");
+        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from(
+            Transform::from_translation(benilla_assets::coords::wow_to_bevy(at))
+                .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y),
+        );
+    }
+
+    /// A building's exterior group is culled by its grown box: `0x7b4fa0` (`0x7b4feb`) unions
+    /// each placed doodad's box into the group box `[group+0x24]` that `0x79a205` tests. A lamp at
+    /// x 85 outside its group's own 60..80 box is culled and links when the camera at x 81 looks
+    /// past the group's wall.
+    #[test]
+    fn a_building_doodad_outside_its_groups_own_box_is_culled_by_the_grown_box() {
+        use std::sync::Arc;
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        use benilla_formats::{WmoDoodad, WmoDoodadSet};
+        use benilla_movement::doodad;
+        use benilla_movement::math::{Bounds, Vec3 as MVec3};
+        use benilla_movement::terrain::MAP_ORIGIN;
+        use benilla_movement::wmo;
+        use benilla_world::terrain_stream::{FacetMap, FacetModels};
+        use benilla_world::wmo_portal::WmoPlacementId;
+
+        struct Models {
+            m2: Arc<doodad::Model>,
+            wmo: WmoModel,
+        }
+        impl FacetModels for Models {
+            fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+                Some(self.m2.clone())
+            }
+            fn wmo(&self, _: &str) -> Option<&WmoModel> {
+                Some(&self.wmo)
+            }
+        }
+
+        let mut app = key_app();
+        // The group's model box is x −80..−60 (world 60..80 under the placement's half turn);
+        // its 1 yd MODD lamp at local −85 sits at world 85, outside the group's own box.
+        let group_box = Bounds::new(MVec3::new(-80.0, -10.0, 0.0), MVec3::new(-60.0, 10.0, 10.0));
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [-80.0, -10.0, 0.0],
+                bbox_max: [-60.0, 10.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            doodads: vec![WmoDoodad {
+                model: "lamp.m2".into(),
+                position: [-85.0, 0.0, 0.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                color: [0; 4],
+            }],
+            doodad_sets: vec![WmoDoodadSet { start: 0, count: 1 }],
+            group_doodad_refs: vec![vec![0]],
+            movement: Some(Arc::new(wmo::Model {
+                bounds: group_box,
+                group_bounds: vec![group_box],
+                group_flags: vec![0x8],
+                loaded: true,
+                groups: vec![None],
+            })),
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model.clone());
+        let building = app
+            .world_mut()
+            .spawn((
+                benilla_world::wmo_portal::WmoPortalInstance {
+                    handle,
+                    world_from_local: bevy::math::Affine3A::IDENTITY,
+                    name_set: 0,
+                    visible: vec![true],
+                    interior_fog: vec![false],
+                    liquid_visited: vec![false],
+                    views: Vec::new(),
+                    flooded: vec![None],
+                },
+                WmoPlacementId(7),
+            ))
+            .id();
+        let wmo_instance = benilla_formats::WmoInstance {
+            model: "building.wmo".into(),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0; 3],
+            unique_id: 7,
+            doodad_set: 0,
+            name_set: 0,
+            flags: 0,
+            raw_position: [MAP_ORIGIN, 0.0, MAP_ORIGIN],
+        };
+        let m2 = Arc::new(doodad::Model {
+            bounds: Bounds::new(MVec3::new(-0.5, -0.5, -0.5), MVec3::new(0.5, 0.5, 0.5)),
+            ..doodad::Model::default()
+        });
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(
+            31,
+            31,
+            &[ref_chunk(0, 0, vec![0.0; 145], Vec::new(), vec![7])],
+            &[],
+            &[wmo_instance],
+            None,
+            &Models { m2, wmo: model },
+        );
+        app.insert_resource(map);
+        let doodad = spawn_keyed_doodad(&mut app, building, [85.0, 0.0, 0.0], 0.5, 2.0);
+        place_camera(&mut app, [81.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [doodad],
+            "the grown group box keeps the lamp and links it"
+        );
+        assert_eq!(list_of(&app), [doodad]);
+    }
+
+    /// A map doodad with MDDF flag `0x1` carries the def flag `0x800` (`0x7beda0`/`0x7beda6`),
+    /// which skips the scene add's distance fade (`0x791d65`/`0x791d6a`): kept past its fade
+    /// band it still links and fires.
+    #[test]
+    fn a_map_doodad_with_mddf_flag_one_past_its_fade_band_stays_linked_and_fires() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
+        let doodad = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
+                    .with_box_size(1.0)
+                    .with_no_fade(),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+            ))
+            .id();
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [doodad],
+            "the unflagged fade is skipped and the doodad links and fires"
+        );
         assert_eq!(list_of(&app), [doodad]);
     }
 

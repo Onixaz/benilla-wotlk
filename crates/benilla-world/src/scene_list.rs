@@ -1575,6 +1575,95 @@ mod tests {
         );
     }
 
+    /// A map chunk's box is its grid cell from the lowest height to the highest, raised to each
+    /// listed doodad's top (`0x7c5220`, `0x7b4fb5`), and the chunk cull tests it at `0x799df5`:
+    /// a doodad at z 33.4 over 0..2 yd terrain sits in the box 0..38.4, not a 33.3 yd band around
+    /// its sphere. A camera below the doodad sees that box and reaches the doodad; the rejected
+    /// doodad past 10 yd is stopped rather than left unreached.
+    #[test]
+    fn the_chunk_box_gate_tests_the_terrain_and_doodad_height_range() {
+        use benilla_movement::doodad::Model as Hull;
+        use benilla_movement::math::{Bounds as MBounds, Vec3 as MVec3};
+        use benilla_movement::terrain::MAP_ORIGIN;
+        use bevy::ecs::system::RunSystemOnce;
+
+        struct Models(Arc<Hull>);
+        impl crate::terrain_stream::FacetModels for Models {
+            fn m2(&self, _: &str) -> Option<Arc<Hull>> {
+                Some(self.0.clone())
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([100.0, 104.0, -1.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        // A tile whose chunk (row 508, col 508: x and y 100..133.3) has 0..2 yd terrain and lists
+        // one doodad whose model box spans z 33.4 ± 5, raising the chunk box top to 38.4.
+        let mut mcvt = vec![0.0f32; 145];
+        mcvt[0] = 2.0;
+        let chunk = benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x: 12,
+            index_y: 12,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt,
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: vec![9],
+            wmo_refs: Vec::new(),
+        };
+        let placed = benilla_formats::Doodad {
+            model: "tall.m2".into(),
+            position: [104.0, 104.0, 33.4],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            unique_id: 9,
+            flags: 0,
+            raw_scale: 1024,
+            raw_position: [MAP_ORIGIN - 104.0, 33.4, MAP_ORIGIN - 104.0],
+        };
+        let hull = Arc::new(Hull {
+            bounds: MBounds::new(MVec3::new(-0.5, -0.5, -5.0), MVec3::new(0.5, 0.5, 5.0)),
+            ..Hull::default()
+        });
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[placed], &[], None, &Models(hull));
+        world.insert_resource(map);
+        let mut host = host([104.0, 104.0, 33.4], None);
+        host.fade.radius = 5.0;
+        let step = world
+            .run_system_once(move |rooms: SceneRooms| {
+                doodad_step(&host, None, &view, &cull, &rooms)
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            step,
+            ModelStep::Stop,
+            "the 0..38.4 box is in view: the rejected doodad past 10 yd is stopped"
+        );
+    }
+
     /// The scene add (`0x791cb0`, behind every kept doodad at `0x799a2a`/`0x7988b3`/`0x799ca8`)
     /// returns before setting it animating (`0x791e33`) past its distance fade (`0x791daf`,
     /// `0x791e1f`, `0x791e28`), so a kept doodad past its fade is not reached; an interior one

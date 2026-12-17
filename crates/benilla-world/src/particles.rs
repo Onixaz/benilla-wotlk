@@ -540,6 +540,9 @@ pub struct EmitterFade {
     /// reaches, so a prop in a culled room has no emitters to tick. By value, since a `WmoGroupVis`
     /// component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
+    /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
+    /// skips the scene add's distance fade (`0x791d65`/`0x791d6a`).
+    pub(crate) no_fade: bool,
 }
 
 impl EmitterFade {
@@ -553,6 +556,7 @@ impl EmitterFade {
             center,
             instance: None,
             room: None,
+            no_fade: false,
         }
     }
 
@@ -1088,6 +1092,7 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -depth),
             instance: None,
             room: None,
+            no_fade: false,
         }
         .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, true, true, true)
     }
@@ -1138,6 +1143,7 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -60.0),
             instance: None,
             room: None,
+            no_fade: false,
         };
         assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, true));
         assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, false, true, true));
@@ -1160,6 +1166,7 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -60.0),
             instance,
             room: None,
+            no_fade: false,
         };
 
         assert!(
@@ -1205,6 +1212,7 @@ pub(crate) mod tests {
                 instance: Entity::PLACEHOLDER,
                 groups: g.into(),
             }),
+            no_fade: false,
         };
 
         // Not a building's prop: never gated.
@@ -1245,6 +1253,7 @@ pub(crate) mod tests {
                         center,
                         instance: None,
                         room: None,
+                        no_fade: false,
                     }
                     .in_draw_set(cam, fwd, farclip, true, true, true);
                     assert_eq!(

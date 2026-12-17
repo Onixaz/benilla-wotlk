@@ -230,6 +230,7 @@ mod tests {
             center: Vec3::ZERO,
             instance: None,
             room: None,
+            no_fade: false,
         }
     }
 

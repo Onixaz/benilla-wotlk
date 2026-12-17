@@ -394,6 +394,14 @@ impl DoodadAnimHost {
         self
     }
 
+    /// Sets the map doodad flag `0x800` (MDDF flag `0x1`, `0x7beda0`/`0x7beda6`), which skips
+    /// the scene add's distance fade (`0x791d65`/`0x791d6a`), for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_no_fade(mut self) -> Self {
+        self.fade.no_fade = true;
+        self
+    }
+
     /// A synthetic map doodad host with no building or room, for dependent-crate tests.
     #[cfg(feature = "test-support")]
     pub fn staged_map(
