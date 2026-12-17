@@ -858,7 +858,13 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
 pub(crate) fn jump(world: &mut World) {
     let can = world
         .run_system_cached(
-            |player: Res<Player>, mover: Query<&ObjectStore, With<Embodied>>| {
+            |player: Res<Player>,
+             global: Option<Res<crate::vehicle::MoverGlobal>>,
+             mover: Query<&ObjectStore, With<Embodied>>| {
+                // The mover the global names, or nothing to jump (`0x5fbfa6`).
+                if global.is_some_and(|g| g.0 == 0) {
+                    return None;
+                }
                 let Ok(store) = mover.single() else {
                     return None;
                 };
@@ -868,7 +874,6 @@ pub(crate) fn jump(world: &mut World) {
                     view_is_out: false,
                 };
                 let free = player.active
-                    && player.foreign_mover.is_none()
                     && !player.server_riding
                     && gate.may_translate(player.modes.rooted);
                 (!afloat && free).then_some(player.modes.can_fly)
@@ -943,7 +948,13 @@ pub(crate) fn toggle_autorun(world: &mut World) {
 /// asking to run while the mover walks.
 pub(crate) fn toggle_run(world: &mut World) {
     let Ok(Some(walking)) = world.run_system_cached(
-        |player: Res<Player>, mover: Query<&ObjectStore, With<Embodied>>| {
+        |player: Res<Player>,
+         global: Option<Res<crate::vehicle::MoverGlobal>>,
+         mover: Query<&ObjectStore, With<Embodied>>| {
+            // The mover the global names, or nothing to toggle (`0x5fab14`).
+            if global.is_some_and(|g| g.0 == 0) {
+                return None;
+            }
             let dead = mover.single().is_ok_and(|s| s.0.unit_is_dead());
             let (rooted, on_spline) = (player.modes.rooted, player.server_riding);
             let walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;

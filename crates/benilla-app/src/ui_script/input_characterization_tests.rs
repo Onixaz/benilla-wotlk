@@ -974,6 +974,38 @@ fn a_jump_closes_the_loot_inside_its_call_and_queues_its_event() {
     );
 }
 
+/// The jump and the walk toggle act on the mover the global names (`0x5fbf80`, `0x5faae0`): with
+/// none (`0x5fbfa6`, `0x5fab14`) they queue nothing, and a mover not our own body jumps as ours
+/// does.
+#[test]
+fn the_jump_and_the_walk_toggle_act_on_the_mover_the_global_names() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .settling = false;
+    let global = |rig: &mut Rig, g: u64| {
+        rig.app
+            .world_mut()
+            .insert_resource(crate::vehicle::MoverGlobal(g));
+    };
+    global(&mut rig, 0);
+    key_body(&mut rig, "JUMP");
+    key_body(&mut rig, "TOGGLERUN");
+    assert_eq!(queued(&rig), [], "no mover, nothing queued");
+    global(&mut rig, ME);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .foreign_mover = Some(0xF130_0000_0000_0BB0);
+    key_body(&mut rig, "JUMP");
+    assert_eq!(queued(&rig), [MoveEvent::Jump], "the mover jumps");
+}
+
 /// `ToggleAutoRun()` flips the autorun bit and syncs inside its call (`0x5fc190`, the sync at
 /// `0x5fc1ea`): the forward channel's start closes the loot there (`0x72e5d0` -> `0x523640` at
 /// `0x72e653`), and its move start waits on the mover's queue for the movement idle.
