@@ -2477,7 +2477,8 @@ mod tests {
             .run_system_once(move |rooms: SceneRooms| {
                 let cull = crate::scene_list::SceneCull::new(&camera, &frustum, 1000.0);
                 let set = |step: crate::scene_list::ModelStep| match step {
-                    crate::scene_list::ModelStep::Set(s) => s,
+                    crate::scene_list::ModelStep::Set(s)
+                    | crate::scene_list::ModelStep::SetAfterStop(s) => s,
                     other => panic!("expected a set step, got {other:?}"),
                 };
                 (

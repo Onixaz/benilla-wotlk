@@ -8,10 +8,13 @@
 //!
 //! A cull stops a model only explicitly: a doodad the frustum or occlusion rejects is set
 //! animating within 10 yd of the camera and stopped beyond (`0x799a79` -> `0x799aab`/`0x799a8c`,
-//! `0x7988fc` -> `0x798926`/`0x79890f`, `0x799c18` -> `0x799c2f`); an object left out is set by
-//! the sorted-models pass within 33.3 yd and stopped beyond (`0x793510` -> `0x793551` with
-//! 1/0). A model whose chunk, bucket or room this frame's culls do not visit is not reached and
-//! keeps its link. [`ModelStep`] is each step function's three-way answer.
+//! `0x7988fc` -> `0x798926`/`0x79890f`, `0x799c18` -> `0x799c2f`); the room walk's 10 yd test runs
+//! before its view test for every doodad, so an interior doodad past 10 yd that a view keeps is
+//! stopped and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1), relinking at
+//! the head; an object left out is set by the sorted-models pass within 33.3 yd and stopped
+//! beyond (`0x793510` -> `0x793551` with 1/0). A model whose chunk, bucket or room this frame's
+//! culls do not visit is not reached and keeps its link. [`ModelStep`] is each step function's
+//! answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
@@ -188,6 +191,9 @@ pub enum SetStep {
 pub enum ModelStep {
     /// Set animating at this step; links at the animate list's head only while unlinked.
     Set(SetStep),
+    /// Stopped then set animating (`0x799c2f` with 0, then `0x791e33` with 1): unlinks and
+    /// head-links anew at this step.
+    SetAfterStop(SetStep),
     /// Stop animating: unlinks from the animate list.
     Stop,
     /// No cull reaches it this frame: it keeps its link and keeps firing.
@@ -591,8 +597,9 @@ pub fn object_step(
 /// from its first exterior group's bucket or its sphere's near edge (centre less radius) if
 /// farther (`0x7998a0`); interior-only from its room walk's first visited group (`0x799b70`,
 /// `0x799310`). A visited doodad whose frustum or occlusion rejects it is set within 10 yd and
-/// stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); one in a chunk, bucket or room not
-/// visited is not reached.
+/// stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); an interior doodad past 10 yd is stopped
+/// before its view test and set again when a view keeps it (`0x799c2f`, `0x799ca8` -> `0x791e33`);
+/// one in a chunk, bucket or room not visited is not reached.
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
@@ -677,7 +684,17 @@ pub fn doodad_step(
             RoomLane::Doodad,
             RoomTie::Doodad(modr),
         );
-        return verdict(step, kept_by_view);
+        // The 10 yd test runs on the doodad's first visit this frame, before the view test and
+        // for every doodad (`0x799bd2`, `0x799bef`-`0x799c2f`): within 10 yd it is set animating,
+        // beyond it stopped; a kept view then calls the scene add (`0x799ca8` -> `0x791e33`),
+        // which sets it again, so a kept prop beyond 10 yd unlinks and relinks at the head.
+        if cull.within_doodad_reach(fade.center) {
+            return ModelStep::Set(step);
+        }
+        if kept_by_view {
+            return ModelStep::SetAfterStop(step);
+        }
+        return ModelStep::Stop;
     }
     // The facing-plane distance of the sphere's near edge: the centre's distance less its radius (`0x799920`).
     let own = view.distance(centre) - fade.radius;
@@ -711,7 +728,7 @@ mod tests {
     /// The set step of a verdict, panicking on stop or not reached.
     fn as_set(step: ModelStep) -> SetStep {
         match step {
-            ModelStep::Set(s) => s,
+            ModelStep::Set(s) | ModelStep::SetAfterStop(s) => s,
             other => panic!("expected a set step, got {other:?}"),
         }
     }

@@ -5,9 +5,12 @@
 //! head-linking it only while unlinked (`0x823f10`, `0x823f35`-`0x823f4b`), so a model set again
 //! keeps its first place and a model set later this frame links ahead of it; a cull stops a model
 //! by unlinking it (`0x823f5c`-`0x823f7c`), and a despawned model unlinks; a model no cull reaches
-//! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). The three write one
-//! [`AnimSoundEvent`] stream, whose order is the order the router plays the one-shots, claims the
-//! ambient emitter pool's 32 entries and draws a kit's file from the one random stream.
+//! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). The room walk's 10 yd
+//! test runs for every interior doodad before its view test, so one past 10 yd that a view keeps
+//! is stopped and set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) and relinks at the head
+//! each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
+//! plays the one-shots, claims the ambient emitter pool's 32 entries and draws a kit's file from
+//! the one random stream.
 //!
 //! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
 //! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
@@ -189,7 +192,7 @@ impl AnimateList {
     }
 }
 
-/// The walk order of this frame's newly linked models: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`] and entity; the chunk lane orders by entity until its MCRF references are read (#1804).
+/// The walk order of this frame's newly linked and relinked models: the reverse of set order (`0x823f10` links at the head), ties carried by [`SetStep`] and entity; the chunk lane orders by entity until its MCRF references are read (#1804).
 fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
     list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
 }
@@ -271,6 +274,12 @@ pub(crate) fn fire_scene_anim_keys(
                     list.pending.push((step, entity, Model::Doodad));
                 }
             }
+            scene_list::ModelStep::SetAfterStop(step) => {
+                if list.unlink(entity) {
+                    unlinked += 1;
+                }
+                list.pending.push((step, entity, Model::Doodad));
+            }
             scene_list::ModelStep::Stop => {
                 if list.unlink(entity) {
                     unlinked += 1;
@@ -289,6 +298,12 @@ pub(crate) fn fire_scene_anim_keys(
                 if !list.is_linked(entity) {
                     list.pending.push((step, entity, Model::Object));
                 }
+            }
+            scene_list::ModelStep::SetAfterStop(step) => {
+                if list.unlink(entity) {
+                    unlinked += 1;
+                }
+                list.pending.push((step, entity, Model::Object));
             }
             scene_list::ModelStep::Stop => {
                 if list.unlink(entity) {
@@ -311,6 +326,12 @@ pub(crate) fn fire_scene_anim_keys(
                 if !list.is_linked(entity) {
                     list.pending.push((step, entity, Model::Unit));
                 }
+            }
+            scene_list::ModelStep::SetAfterStop(step) => {
+                if list.unlink(entity) {
+                    unlinked += 1;
+                }
+                list.pending.push((step, entity, Model::Unit));
             }
             scene_list::ModelStep::Stop => {
                 if list.unlink(entity) {
