@@ -2581,4 +2581,143 @@ mod tests {
             "doodad 1 takes tile (32, 31)'s rank-9 chunk, set after doodad 2's rank-8 chunk"
         );
     }
+
+    /// A map doodad host of the scaffold's chunk grid at a WoW point, its player running node 0
+    /// held at seek 0.75, born parked as at spawn.
+    fn spawn_chunk_doodad(app: &mut App, at: [f32; 3]) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat().seek_to(0.75);
+        app.world_mut()
+            .spawn((
+                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                    .with_box_size(2.0),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(center),
+            ))
+            .id()
+    }
+
+    /// A host's gate state (animating, parked, running clips) and its player's seek.
+    fn gate_state(app: &App, host: Entity) -> ((bool, bool, usize), f32) {
+        let seek = app
+            .world()
+            .entity(host)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .animation(bevy::animation::graph::AnimationNodeIndex::new(0))
+            .map_or(-1.0, |a| a.seek_time());
+        (anim_state(app, host), seek)
+    }
+
+    /// The `$TST` keys fired since `cursor`, by host.
+    fn keys_since(
+        app: &App,
+        cursor: &mut bevy::ecs::message::MessageCursor<AnimSoundEvent>,
+    ) -> Vec<Entity> {
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect()
+    }
+
+    /// Straight behind the camera, a chunk doodad the frustum rejects within 10 yd keeps its run
+    /// and fires its keys; one beyond 10 yd stops on the same frame and fires nothing (`0x799a79`
+    /// -> `0x799aab` set / `0x799a8c` stop, before the time advance `0x81c9c0` at `0x79ac08`).
+    #[test]
+    fn a_chunk_doodad_straight_behind_the_camera_animates_within_ten_yards_only() {
+        let mut app = key_app();
+        let near = spawn_chunk_doodad(&mut app, [-6.0, 0.0, 0.0]);
+        let far = spawn_chunk_doodad(&mut app, [-16.0, 0.0, 0.0]);
+        // Facing −X from x = −1: both in view, both set.
+        place_camera(&mut app, [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
+        assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        for e in [near, far] {
+            app.world_mut()
+                .get_mut::<AnimationPlayer>(e)
+                .unwrap()
+                .animation_mut(bevy::animation::graph::AnimationNodeIndex::new(0))
+                .unwrap()
+                .seek_to(0.75);
+        }
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to +X: the chunk box still holds the eye, both spheres sit behind it, 5 and 15 yd.
+        place_camera(&mut app, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(
+            gate_state(&app, near),
+            ((true, false, 1), 0.75),
+            "5 yd behind: the same run, never stopped or reseeked"
+        );
+        assert_eq!(
+            anim_state(&app, far),
+            (false, true, 0),
+            "15 yd behind: stopped and parked on the turning frame itself"
+        );
+        let mut fired = keys_since(&app, &mut cursor);
+        for _ in 0..6 {
+            app.update();
+            assert_eq!(gate_state(&app, near), ((true, false, 1), 0.75));
+            assert_eq!(anim_state(&app, far), (false, true, 0));
+            fired.extend(keys_since(&app, &mut cursor));
+        }
+        assert!(
+            fired.contains(&near),
+            "5 yd behind fires its key: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&far),
+            "15 yd behind fires nothing: {fired:?}"
+        );
+    }
+
+    /// A model no cull reaches keeps whatever the last cull left: a linked doodad stays animating
+    /// though it is now past 10 yd, a stopped one stays stopped (`0x823f10` is called only by a
+    /// cull, `0x81c9c0` unlinks nothing).
+    #[test]
+    fn an_unreached_doodad_keeps_the_state_its_last_cull_left() {
+        let mut app = key_app();
+        let near = spawn_chunk_doodad(&mut app, [-6.0, 0.0, 0.0]);
+        let far = spawn_chunk_doodad(&mut app, [-16.0, 0.0, 0.0]);
+        place_camera(&mut app, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "set within 10 yd");
+        assert_eq!(anim_state(&app, far), (false, true, 0), "stopped beyond");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Step forward to x = 5: the chunk box (x ≤ 0) leaves the view, so no cull reaches either.
+        place_camera(&mut app, [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let mut fired = Vec::new();
+        for _ in 0..6 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "unreached at 11 yd: still linked and animating"
+            );
+            assert_eq!(
+                anim_state(&app, far),
+                (false, true, 0),
+                "unreached: still stopped"
+            );
+            fired.extend(keys_since(&app, &mut cursor));
+        }
+        assert!(fired.contains(&near), "the linked one fires: {fired:?}");
+        assert!(
+            !fired.contains(&far),
+            "the stopped one fires nothing: {fired:?}"
+        );
+    }
 }

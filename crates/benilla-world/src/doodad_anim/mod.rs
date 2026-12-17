@@ -1961,4 +1961,81 @@ mod tests {
         host.clip = None;
         assert!(host.arm_clock(12.0).is_none());
     }
+
+    /// With the camera held still under a finite far plane, as the engine's camera update builds
+    /// it, the gate's frustum-out cache skips a parked host behind the camera; the frame the culls
+    /// set it animating within 10 yd (`0x799a79` -> `0x799aab`, `0x823f10` with 1), it starts.
+    #[test]
+    fn a_cached_out_of_view_host_starts_the_frame_the_culls_link_it() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::rig_palette::RigPalettes>();
+        app.init_asset::<SkinnedMeshInverseBindposes>();
+        app.add_systems(Update, gate_doodad_anim);
+        let seat = Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::NEG_Z, Vec3::Y);
+        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
+            far: 1000.0,
+            ..default()
+        });
+        let view = GlobalTransform::from(seat);
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world_custom_far(
+            &(projection.get_clip_from_view() * view.affine().inverse()),
+            &view.translation(),
+            &Vec3::from(view.back()),
+            1000.0,
+        );
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, view, seat, frustum, projection));
+        let mesh = app.world_mut().spawn(Visibility::Inherited).id();
+        let node = AnimationNodeIndex::new(1);
+        let host = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost {
+                    meshes: vec![mesh],
+                    // 5 yd straight behind the camera.
+                    fade: crate::particles::EmitterFade::sphere(1.0, Vec3::new(0.0, 0.0, 5.0)),
+                    clip: Some((node, 2.0)),
+                    armed_at: 0.0,
+                    window_hi: f32::INFINITY,
+                    anim_id: Some(0),
+                    linked: false,
+                    active: false,
+                    drawn: false,
+                    parked_at: 0.0,
+                    fade_out: None,
+                },
+                AnimationPlayer::default(),
+            ))
+            .id();
+        // Two still frames: the first parks it, the second finds it in the frustum-out cache.
+        app.update();
+        app.update();
+        let state = |app: &App| {
+            let e = app.world().entity(host);
+            (
+                e.get::<DoodadAnimHost>().unwrap().active,
+                e.contains::<AnimParked>(),
+                e.get::<AnimationPlayer>()
+                    .unwrap()
+                    .playing_animations()
+                    .count(),
+            )
+        };
+        assert_eq!(state(&app), (false, true, 0), "unlinked behind: parked");
+        // The cull half links it; the camera has not moved.
+        app.world_mut()
+            .get_mut::<DoodadAnimHost>(host)
+            .unwrap()
+            .linked = true;
+        app.update();
+        assert_eq!(
+            state(&app),
+            (true, false, 1),
+            "linked: animating on that frame, though the camera is still and it is out of view"
+        );
+    }
 }

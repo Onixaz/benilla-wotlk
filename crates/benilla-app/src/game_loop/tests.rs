@@ -3352,3 +3352,39 @@ fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
         );
     }
 }
+
+/// The scene render (`0x79a870`) has one animate decision for a doodad: its culls set or stop it
+/// (`0x823f10` at `0x799aab`, `0x799a8c`, `0x798926`, `0x799c2f`) after the sorted models
+/// (`0x793450` at `0x79ab2f`), and the time advance (`0x81c9c0` at `0x79ac08`) and the animate
+/// (`0x821a20` at `0x79ac13`) step only the models left set; the gate applies that verdict to
+/// the player between the two, so an edge lands on its own frame.
+#[test]
+fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::cull_scene_anim_list"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let cull = "::scene_keys::cull_scene_anim_list";
+    let gate = "::doodad_anim::gate_doodad_anim";
+    let order = [
+        ("::model_fade::publish_model_alpha", cull),
+        (cull, gate),
+        (gate, "bevy_animation::advance_animations"),
+        (gate, "::scene_keys::fire_scene_anim_keys"),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&post, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the doodad animate order: {missing:#?}");
+}
