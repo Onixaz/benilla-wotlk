@@ -35,18 +35,97 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     applied
 }
 
-/// `CMSG_BUG`'s environment text (`0x6b22a0`) from the machine-free lines on: the version, then
-/// with an account the realm and the account, then with an active player its character, map, zone,
-/// position, target and auras, each line as 12340 prints it. The machine lines 12340 opens with
-/// (the OS user and computer names, the processors, the memory and the OS version) are not sent.
+/// The machine facts `CMSG_BUG`'s environment text opens with (`0x6b22a0`), read at the send.
+struct BugReportMachine {
+    user: Option<String>,
+    computer: Option<String>,
+    processors: usize,
+    /// The CPUID vendor string, `None` off x86.
+    vendor: Option<String>,
+    /// Clocks per second: 12340 prints its async timer's rate, the TSC's on the common path
+    /// (`0x86ae70`), so the CPU clock stands for it. 0 when the OS does not tell it (Apple
+    /// silicon), which prints `0.00MHz`, as 12340's millisecond-timer path (1000 a second) does.
+    clocks: u64,
+    memory_bytes: u64,
+}
+
+impl BugReportMachine {
+    fn read() -> Self {
+        use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+        let sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::nothing().with_frequency())
+                .with_memory(MemoryRefreshKind::nothing().with_ram()),
+        );
+        let cpu = sys.cpus().first();
+        let user = ["USER", "USERNAME", "LOGNAME"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+        Self {
+            user,
+            computer: System::host_name(),
+            processors: std::thread::available_parallelism().map_or(sys.cpus().len(), |n| n.get()),
+            vendor: cpu.map(|c| c.vendor_id().to_string()),
+            clocks: cpu.map_or(0, |c| c.frequency() * 1_000_000),
+            memory_bytes: sys.total_memory(),
+        }
+    }
+
+    /// The lines as 12340 prints them: the vendor through its table (`0xad93c0`), the clock in MHz
+    /// below 990 million clocks a second and in GHz from it (`0xad93b8`), the memory in MB, and the
+    /// OS as its version table names it (`0xb1d2b0`): `MacOSX`, `Linux`, and `WinNT_Other` for every
+    /// Windows NT past Vista (`0x86b2d0`'s classifier).
+    fn lines(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        if let Some(user) = &self.user {
+            let _ = writeln!(s, "Username:\t{user}");
+        }
+        if let Some(computer) = &self.computer {
+            let _ = writeln!(s, "Computer:\t{computer}");
+        }
+        let _ = writeln!(s, "Processors:\t{}", self.processors);
+        let vendor = match self.vendor.as_deref() {
+            Some("GenuineIntel") => "intel",
+            Some("AuthenticAMD") => "AMD",
+            _ => "Unknown",
+        };
+        let _ = writeln!(s, "Processor vendor:\t{vendor}");
+        let (speed, unit) = if self.clocks < 990_000_000 {
+            (self.clocks / 1000, 'M')
+        } else {
+            (self.clocks / 1_000_000, 'G')
+        };
+        let _ = writeln!(s, "Processor speed:\t{:6.2}{unit}Hz", speed as f64 * 0.001);
+        let _ = writeln!(s, "Memory:\t{}MB", self.memory_bytes >> 20);
+        let os = if cfg!(target_os = "macos") {
+            "MacOSX"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else if cfg!(windows) {
+            "WinNT_Other"
+        } else {
+            "Unknown"
+        };
+        let _ = writeln!(s, "OS:\t\t{os}");
+        s
+    }
+}
+
+/// `CMSG_BUG`'s environment text (`0x6b22a0`): the machine lines, the version, then with an
+/// account the realm and the account, then with an active player its character, map, zone,
+/// position, target and auras, each line as 12340 prints it. It goes to the world server alone,
+/// which files it (AzerothCore: the `bugreport` table).
 fn bug_report_text(
+    machine: &str,
     ui: &benilla_ui::script::BugReportUi,
     account: Option<&str>,
     map: Option<(u32, Option<String>)>,
     place: Option<([f32; 3], f32)>,
 ) -> String {
     use std::fmt::Write as _;
-    let mut s = String::from("Version:\tWoW [Release] Build 12340 (Jun 24 2010 23:54:57)\n");
+    let mut s = String::from(machine);
+    s.push_str("Version:\tWoW [Release] Build 12340 (Jun 24 2010 23:54:57)\n");
     let Some(account) = account else {
         return s;
     };
@@ -384,6 +463,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
                 .get_resource::<crate::player::Player>()
                 .map(|p| (benilla_assets::coords::bevy_to_wow(p.pos), p.facing()));
             let content = bug_report_text(
+                &BugReportMachine::read().lines(),
                 &report,
                 account.as_deref(),
                 map.map(|m| (m, directory)),
@@ -2205,9 +2285,9 @@ mod tests {
             realm: "AzerothCore".into(),
             ..Default::default()
         };
-        assert_eq!(bug_report_text(&ui, None, None, None), version);
+        assert_eq!(bug_report_text("", &ui, None, None, None), version);
         assert_eq!(
-            bug_report_text(&ui, Some("PROBE"), Some((0, None)), None),
+            bug_report_text("", &ui, Some("PROBE"), Some((0, None)), None),
             format!("{version}Realm:\tAzerothCore\nAccount:\tPROBE\n")
         );
         ui.character = Some("Macclaude (level 80 Undead Male Warrior)".into());
@@ -2217,6 +2297,7 @@ mod tests {
         ui.auras = vec![(Some("Battle Shout".into()), 47436), (None, 99999)];
         assert_eq!(
             bug_report_text(
+                "",
                 &ui,
                 Some("PROBE"),
                 Some((1, Some("Kalimdor".into()))),
@@ -2236,12 +2317,52 @@ mod tests {
         ui.zone.clear();
         ui.target = None;
         ui.auras.clear();
-        let text = bug_report_text(&ui, Some("PROBE"), Some((9999, None)), None);
+        let text = bug_report_text("", &ui, Some("PROBE"), Some((9999, None)), None);
         assert!(
             text.ends_with(
                 "Map:\t\t9999\nPosition:\t0.000000 0.000000 0.000000, 0.000000\nAuras:\n"
             ),
             "{text}"
         );
+    }
+
+    /// The machine lines' formats (`0x6b22a0`): the vendor table, the clock's MHz/GHz split at 990
+    /// million, the memory in MB.
+    #[test]
+    fn the_bug_report_machine_lines_print_12340_formats() {
+        let m = BugReportMachine {
+            user: Some("me".into()),
+            computer: Some("box".into()),
+            processors: 8,
+            vendor: Some("GenuineIntel".into()),
+            clocks: 3_204_000_000,
+            memory_bytes: 16 << 30,
+        };
+        let os = if cfg!(target_os = "macos") {
+            "MacOSX"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else if cfg!(windows) {
+            "WinNT_Other"
+        } else {
+            "Unknown"
+        };
+        assert_eq!(
+            m.lines(),
+            format!(
+                "Username:\tme\nComputer:\tbox\nProcessors:\t8\nProcessor vendor:\tintel\n\
+                 Processor speed:\t  3.20GHz\nMemory:\t16384MB\nOS:\t\t{os}\n"
+            )
+        );
+        let slow = BugReportMachine {
+            user: None,
+            computer: None,
+            vendor: Some("Apple".into()),
+            clocks: 800_000_000,
+            ..m
+        };
+        assert!(slow.lines().starts_with(
+            "Processors:\t8\nProcessor vendor:\tUnknown\nProcessor speed:\t800.00MHz\n"
+        ));
     }
 }

@@ -551,6 +551,7 @@ dependencies = [
  "sha1",
  "smithay-clipboard",
  "symphonia",
+ "sysinfo",
  "toml",
  "ttf-parser",
  "wgpu",
