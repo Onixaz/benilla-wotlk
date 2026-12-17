@@ -541,7 +541,7 @@ pub struct EmitterFade {
     /// component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
     /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
-    /// skips the scene add's distance fade (`0x791d65`/`0x791d6a`).
+    /// skips the scene add's feather (`0x791d65`/`0x791d6a`) up to its fade level's far edge.
     pub(crate) no_fade: bool,
 }
 
@@ -561,13 +561,15 @@ impl EmitterFade {
     }
 
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches;
-    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the fade,
-    /// keeping the alpha `0x791d5a` loads at 1.0.
+    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the alpha
+    /// `0x791d5a` loads at 1.0 up to its fade level's far edge, where the cull cuts it (`0x7999bc`).
     pub fn distance_alpha(&self, cam_pos: Vec3) -> f32 {
+        let dist = self.center.distance(cam_pos);
         if self.no_fade {
-            return 1.0;
+            crate::model_fade::doodad_fade_alpha_no_feather(self.size, dist)
+        } else {
+            crate::model_fade::doodad_fade_alpha(self.size, dist)
         }
-        crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos))
     }
 
     /// Whether the owner is in the frame's scene worklist, so its emitters tick and draw. The
@@ -1139,24 +1141,38 @@ pub(crate) mod tests {
         );
     }
 
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's distance fade: the owner
-    /// stays in the draw set at full alpha past its fade band (`0x791e33`).
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: the owner keeps
+    /// alpha 1.0 (`0x791d5a`) inside its band, and the cull's fade-level skip (`0x7999bc`) cuts it
+    /// past its level's far edge.
     #[test]
-    fn a_no_fade_owner_draws_at_full_alpha_past_its_band() {
-        let f = EmitterFade {
+    fn a_no_fade_owner_draws_at_full_alpha_inside_its_band_and_culls_past_its_far_edge() {
+        let mut f = EmitterFade {
             radius: 1.0,
-            size: 0.6,
-            center: Vec3::new(0.0, 0.0, -1000.0),
+            size: 0.6, // fade level 0: the 25..30 yd band
+            center: Vec3::new(0.0, 0.0, -27.0),
             instance: None,
             room: None,
             no_fade: true,
         };
-        assert_eq!(f.distance_alpha(Vec3::ZERO), 1.0);
+        assert_eq!(
+            f.distance_alpha(Vec3::ZERO),
+            1.0,
+            "no feather inside the band"
+        );
         assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
-        let mut faded = f.clone();
-        faded.no_fade = false;
-        assert_eq!(faded.distance_alpha(Vec3::ZERO), 0.0);
-        assert!(!faded.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
+        f.no_fade = false;
+        assert!(
+            (f.distance_alpha(Vec3::ZERO) - 0.6).abs() < 1e-6,
+            "feathers at 27 yd"
+        );
+        f.center = Vec3::new(0.0, 0.0, -1000.0);
+        f.no_fade = true;
+        assert_eq!(
+            f.distance_alpha(Vec3::ZERO),
+            0.0,
+            "culled past the 30 yd far edge"
+        );
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
     }
 
     #[test]

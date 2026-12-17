@@ -7,10 +7,11 @@
 //! by unlinking it (`0x823f5c`-`0x823f7c`), and a despawned model unlinks; a model no cull reaches
 //! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). A doodad in a chunk
 //! or exterior group whose box fails the frustum (`0x799df5`, `0x79a205`) gets no cull call, and
-//! one the culls keep is set only while the scene add's distance fade is above zero
-//! (`0x791daf`, `0x791e1f`, `0x791e28`), unless the def flag `0x800` is set (`0x791d65`/`0x791d6a`,
-//! from MDDF flag `0x1` at `0x7beda0`/`0x7beda6`) or the objectFade bit is clear
-//! (`0x791d50`/`0x791d5f`). The room walk's 10 yd test runs for every interior
+//! one the culls keep is set only while its distance fade is above zero (`0x791daf`, `0x791e1f`,
+//! `0x791e28`): the def flag `0x800` (`0x791d65`/`0x791d6a`, from MDDF flag `0x1` at
+//! `0x7beda0`/`0x7beda6`) skips the feather at alpha 1.0 (`0x791d5a`) up to its fade level's far
+//! edge, where the cull's fade-level skip (`0x7999bc`) cuts it, and the objectFade bit clear
+//! (`0x791d50`/`0x791d5f`, #585) skips the fade. The room walk's 10 yd test runs for every interior
 //! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
 //! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
 //! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
@@ -1682,30 +1683,34 @@ mod tests {
     }
 
     /// A map doodad with MDDF flag `0x1` carries the def flag `0x800` (`0x7beda0`/`0x7beda6`),
-    /// which skips the scene add's distance fade (`0x791d65`/`0x791d6a`): kept past its fade
-    /// band it still links and fires.
+    /// which skips the scene add's feather (`0x791d65`/`0x791d6a`, alpha 1.0 from `0x791d5a`)
+    /// inside its fade level's band; the cull's fade-level skip (`0x7999bc`) cuts it past the far
+    /// edge, so it links and fires inside the band and never beyond.
     #[test]
-    fn a_map_doodad_with_mddf_flag_one_past_its_fade_band_stays_linked_and_fires() {
+    fn a_map_doodad_with_mddf_flag_one_links_inside_its_band_and_not_past_its_far_edge() {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
-        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
-        let doodad = app
-            .world_mut()
-            .spawn((
-                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
-                    .with_box_size(1.0)
-                    .with_no_fade(),
-                clip_anims(0, 0.5),
-                GlobalTransform::from_translation(center),
-            ))
-            .id();
+        let spawn = |app: &mut App, at: f32| {
+            let center = benilla_assets::coords::wow_to_bevy([at, 0.0, 0.0]);
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
+                        .with_box_size(1.0) // fade level 0: the 25..30 yd band
+                        .with_no_fade(),
+                    clip_anims(0, 0.5),
+                    GlobalTransform::from_translation(center),
+                ))
+                .id()
+        };
+        let near = spawn(&mut app, 20.0);
+        let _far = spawn(&mut app, 65.0);
         assert_eq!(
             keys_over(&mut app, 5),
-            [doodad],
-            "the unflagged fade is skipped and the doodad links and fires"
+            [near],
+            "the near doodad links and fires; the one past its 30 yd far edge fires nothing"
         );
-        assert_eq!(list_of(&app), [doodad]);
+        assert_eq!(list_of(&app), [near]);
     }
 
     /// The scene add (`0x791cb0` at `0x799a2a`) sets a kept doodad animating only while its

@@ -195,14 +195,16 @@ pub(super) fn apply_model_visibility(
         // box's centre.
         let fade_alpha = match (fade, cam_pos) {
             (Some(f), Some(c)) => {
-                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the fade, leaving alpha 1.0.
+                let center = f
+                    .sphere
+                    .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
+                let dist = center.distance(c);
+                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather up to the level's far
+                // edge (`0x791d5a`); the cull's fade-level skip (`0x7999bc`) cuts it beyond.
                 if f.no_fade {
-                    1.0
+                    crate::model_fade::doodad_fade_alpha_no_feather(f.size, dist)
                 } else {
-                    let center = f
-                        .sphere
-                        .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
-                    doodad_fade_alpha(f.size, center.distance(c))
+                    doodad_fade_alpha(f.size, dist)
                 }
             }
             _ => 1.0,
@@ -548,10 +550,11 @@ mod tests {
         assert_eq!(vis(&app, part), Visibility::Inherited, "stepped in range");
     }
 
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's distance fade: the doodad
-    /// draws at alpha 1.0 past its fade band (`0x791e33`, `0x791e60`).
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: alpha stays 1.0
+    /// (`0x791d5a`) inside the band, and the cull's fade-level skip (`0x7999bc`) cuts the doodad
+    /// past its fade level's far edge.
     #[test]
-    fn a_no_fade_doodad_stays_drawn_past_its_fade_band() {
+    fn a_no_fade_doodad_is_opaque_through_its_band_and_hidden_past_its_far_edge() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
             .init_resource::<ViewDistance>()
@@ -566,6 +569,9 @@ mod tests {
             Projection::default(),
         ));
         let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        let alpha = |app: &App, e: Entity| {
+            crate::mesh_tag::alpha_of(app.world().entity(e).get::<MeshTag>().unwrap().0)
+        };
         let part = app
             .world_mut()
             .spawn((
@@ -573,8 +579,9 @@ mod tests {
                     kind: ModelKind::Doodad,
                     blend: ModelBlend::Opaque,
                 },
-                GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -50.0)),
+                GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -27.0)),
                 Visibility::Inherited,
+                MeshTag(0),
                 DoodadFade {
                     size: 0.5, // fade level 0: the 25..30 yd band
                     local_center: Vec3::ZERO,
@@ -589,7 +596,23 @@ mod tests {
         assert_eq!(
             vis(&app, part),
             Visibility::Inherited,
-            "flag 0x800: drawn past its fade band"
+            "flag 0x800: drawn inside its band"
+        );
+        assert_eq!(alpha(&app, part), 1.0, "no feather at 27 yd");
+        app.world_mut().get_mut::<DoodadFade>(part).unwrap().no_fade = false;
+        app.update();
+        assert!(
+            (alpha(&app, part) - 0.6).abs() < 0.01,
+            "a fading doodad feathers"
+        );
+        app.world_mut().get_mut::<DoodadFade>(part).unwrap().no_fade = true;
+        *app.world_mut().get_mut::<GlobalTransform>(part).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -50.0));
+        app.update();
+        assert_eq!(
+            vis(&app, part),
+            Visibility::Hidden,
+            "past its 30 yd far edge the doodad is cut"
         );
         app.world_mut().get_mut::<DoodadFade>(part).unwrap().no_fade = false;
         app.update();

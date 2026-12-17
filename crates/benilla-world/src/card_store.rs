@@ -84,9 +84,6 @@ impl StoredCard {
 
     /// The fade band's far edge in yards at the live `environmentDetail`; `None` never fades out.
     fn far(&self) -> Option<f32> {
-        if self.fade.no_fade {
-            return None;
-        }
         crate::model_fade::fade_band(self.fade.size).map(|(_, far)| far)
     }
 }
@@ -277,6 +274,22 @@ mod tests {
             .query_filtered::<(), With<BillboardCard>>()
             .iter(world)
             .count()
+    }
+
+    /// A card whose def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather still goes past its
+    /// fade level's far edge (`0x7999bc`): it is stored and admitted like any other card.
+    #[test]
+    fn a_no_fade_card_keeps_its_far_edge() {
+        let mut card = stored(Vec3::ZERO);
+        card.fade.no_fade = true;
+        assert_eq!(card.far(), Some(30.0), "level 0 far edge: 30 yd");
+        let (mut world, pass) = world_at(Vec3::new(100.0, 0.0, 0.0));
+        world.spawn(CardHolder::new(vec![card]));
+        world.run_system(pass).unwrap();
+        assert_eq!(live_cards(&mut world), 0, "100 yd out: not spawned");
+        move_camera(&mut world, Vec3::new(31.0, 0.0, 0.0));
+        world.run_system(pass).unwrap();
+        assert_eq!(live_cards(&mut world), 1, "inside 30 + the spawn margin");
     }
 
     /// A stored card exists only inside its fade range (with the spawn margin), carries its

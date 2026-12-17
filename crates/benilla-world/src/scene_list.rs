@@ -10,9 +10,10 @@
 //! animating within 10 yd of the camera and stopped beyond (`0x799a79` -> `0x799aab`/`0x799a8c`,
 //! `0x7988fc` -> `0x798926`/`0x79890f`, `0x799c18` -> `0x799c2f`); a kept doodad is set by the
 //! scene add (`0x791cb0` at `0x799a2a`/`0x7988b3`/`0x799ca8`), which returns before setting it
-//! animating (`0x791e33`) past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`) unless the
-//! def flag `0x800` is set (`0x791d65`/`0x791d6a`, from MDDF flag `0x1` at `0x7beda0`/`0x7beda6`)
-//! or the objectFade bit is clear (`0x791d50`/`0x791d5f`); the room walk's 10 yd test runs before
+//! animating (`0x791e33`) past its distance fade (`0x791d65`/`0x791d6a` skips the feather at alpha
+//! 1.0 from `0x791d5a` up to its fade level's far edge, where the cull's fade-level skip
+//! `0x7999bc` cuts it; objectFade clear at `0x791d50`/`0x791d5f` also skips the fade, #585); the
+//! room walk's 10 yd test runs before
 //! its view test for every doodad, so an interior doodad past 10 yd that a view keeps is stopped
 //! and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) while its fade is above
 //! zero, relinking at the head; an object left out is set by the sorted-models pass within 33.3 yd
@@ -678,9 +679,10 @@ pub fn object_step(
 /// group culled only when its box passes (`0x79a205`); interior-only from its room walk's first
 /// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
 /// is set within 10 yd and stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); a kept one is set
-/// only while the scene add's distance fade is above zero (`0x791daf`, `0x791e1f`, `0x791e28`),
-/// checked only while the objectFade bit is set (`0x791d50`/`0x791d5f`) and the def flag `0x800`
-/// is clear (`0x791d65`/`0x791d6a`); an interior doodad past 10 yd is stopped before its view
+/// only while its distance fade is above zero (`0x791daf`, `0x791e1f`, `0x791e28`), the def flag
+/// `0x800` (`0x791d65`/`0x791d6a`) skipping the feather at alpha 1.0 (`0x791d5a`) up to its fade
+/// level's far edge and the objectFade bit (`0x791d50`/`0x791d5f`, #585) skipping the fade; an
+/// interior doodad past 10 yd is stopped before its view
 /// test and set again when a view keeps it and its fade is above zero (`0x799c2f`, `0x799ca8` ->
 /// `0x791e33`); one in a chunk, bucket or room not visited is not reached.
 pub fn doodad_step(
@@ -699,9 +701,10 @@ pub fn doodad_step(
     let verdict = |step: SetStep, kept: bool| {
         if kept {
             // `0x791d50`/`0x791d5f` gates the fade on the objectFade bit (`0xcd774c` bit `0x4000`,
-            // on at boot; the CVar row is #585) and `0x791d65`/`0x791d6a` skips it for a def
-            // flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`); both set it animating.
-            if fade.no_fade || fade.distance_alpha(cull.eye) > 0.0 {
+            // on at boot; the CVar row is #585); `0x791d65`/`0x791d6a` skips the feather for a def
+            // flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`) up to its fade
+            // level's far edge, where the cull's fade-level skip (`0x7999bc`) cuts it.
+            if fade.distance_alpha(cull.eye) > 0.0 {
                 ModelStep::Set(step)
             } else {
                 ModelStep::NotReached
@@ -828,7 +831,7 @@ pub fn doodad_step(
         if cull.within_doodad_reach(fade.center) {
             return ModelStep::Set(step);
         }
-        if kept_by_view && (fade.no_fade || fade.distance_alpha(cull.eye) > 0.0) {
+        if kept_by_view && fade.distance_alpha(cull.eye) > 0.0 {
             return ModelStep::SetAfterStop(step);
         }
         return ModelStep::Stop;
@@ -1852,6 +1855,46 @@ mod tests {
             step,
             ModelStep::Set(SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity)),
             "the pending tile's terrain box reaches the doodad"
+        );
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`, alpha 1.0 from `0x791d5a`) skips only the feather:
+    /// a kept no-feather doodad is set inside its fade level's band and not reached past the far
+    /// edge the cull's fade-level skip (`0x7999bc`) cuts it at.
+    #[test]
+    fn a_no_feather_doodad_is_set_inside_its_band_and_not_reached_past_its_far_edge() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let no_feather = |at: [f32; 3]| {
+                    let mut h = host(at, None);
+                    // A 1 yd box picks fade level 0, whose fade ends at 30 yd.
+                    h.fade.size = 1.0;
+                    h.fade.no_fade = true;
+                    h
+                };
+                let near = no_feather([20.0, 0.0, 0.0]);
+                let far = no_feather([40.0, 0.0, 0.0]);
+                [
+                    doodad_step(&near, None, &view, &cull, &rooms),
+                    doodad_step(&far, None, &view, &cull, &rooms),
+                ]
+            })
+            .expect("the step system runs");
+        assert!(
+            matches!(steps[0], ModelStep::Set(_)),
+            "inside the band: set, got {:?}",
+            steps[0]
+        );
+        assert_eq!(
+            steps[1],
+            ModelStep::NotReached,
+            "past the 30 yd far edge: not reached"
         );
     }
 
