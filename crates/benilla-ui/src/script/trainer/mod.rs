@@ -591,7 +591,7 @@ fn getter(lua: &Lua, name: &str, usage: &'static str, f: Getter) -> mlua::Result
     )
 }
 
-/// Register the trainer globals: `s_ScriptFunctions` (`0xacf3e8`) less `OpenTrainer`.
+/// Register the trainer globals, the table at `0xacf3e8`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 

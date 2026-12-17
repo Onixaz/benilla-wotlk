@@ -417,6 +417,7 @@ pub(crate) fn parse_all(world: &mut World, script: &mut UiScript, macros: &Macro
     if let Some(table) = world.get_resource::<SlashCommands>() {
         bound.0.clear();
         bound.1.programs.clear();
+        bound.1.targets.clear();
         for index in 1..=MAX_MACRO_INDEX as u32 {
             if let Some(m) = macros.get(index as usize) {
                 bound.parse(table, index, &m.body);
