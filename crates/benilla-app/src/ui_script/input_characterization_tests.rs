@@ -2749,13 +2749,18 @@ fn turn_or_action_stop_ends_a_scripted_look_and_a_held_buttons() {
         };
         assert!(looking(&rig), "the look is on (button {button})");
         key_event(&mut rig);
-        let answer = super::live::with_live_world(rig.app.world_mut(), |s| {
+        let answers = super::live::with_live_world(rig.app.world_mut(), |s| {
+            let before = s.eval::<Option<i32>>("return IsMouselooking()")?;
             s.run_binding("TurnOrActionStop()")?;
-            s.eval::<Option<i32>>("return IsMouselooking()")
+            mlua::Result::Ok((before, s.eval::<Option<i32>>("return IsMouselooking()")?))
         })
         .expect("a VM")
         .expect("the body runs");
-        assert_eq!(answer, None, "IsMouselooking answers the clear in the call");
+        assert_eq!(
+            answers,
+            (Some(1), None),
+            "IsMouselooking answers the clear in the call"
+        );
         rig.run(2);
         ended.push(!looking(&rig));
     }
