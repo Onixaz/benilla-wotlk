@@ -17,10 +17,12 @@
 //! and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) while its fade is above
 //! zero, relinking at the head; an object left out is set by the sorted-models pass within 33.3 yd
 //! and stopped beyond (`0x793510` -> `0x793551` with 1/0). The chunk box `[chunk+0x4c]` (`0x7c5220`,
-//! top raised to each listed doodad at `0x7b4fb5`) and exterior-group box `[group+0x24]` (grown by
-//! each placed doodad's box at `0x7b4fa0`/`0x7b4feb`) come from the facet map; a model whose box
-//! fails the frustum (`0x799df5`, `0x79a205`) or whose bucket or room this frame's culls do not
-//! visit is not reached and keeps its link. [`ModelStep`] is each step function's answer.
+//! top raised to each listed doodad at `0x7b4fb5`, or the chunk's terrain box while its tile waits
+//! on its models) and exterior-group box `[group+0x24]` (grown by each placed doodad's box at
+//! `0x7b4fa0`/`0x7b4feb`) come from the facet map; a map doodad is reached through any chunk box
+//! the sphere's square overlaps that passes the frustum (`0x799df5`), and a model whose boxes all
+//! fail it or whose bucket or room this frame's culls do not visit is not reached and keeps its
+//! link. [`ModelStep`] is each step function's answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
@@ -515,12 +517,12 @@ impl SceneRooms<'_, '_> {
         ))
     }
 
-    /// The box of the map chunk that lists the doodad at the WoW point `at` (`chunk+0x4c`, its
-    /// grid square from its lowest to highest height raised to each listed doodad's top at
-    /// `0x7b4fb5`); `None` when the facet map lacks the chunk.
-    fn chunk_box(&self, at: Vec3) -> Option<(Vec3, Vec3)> {
+    /// The box of map chunk grid `(chunk_x, chunk_y)` in WoW axes: the chunk box `[chunk+0x4c]`
+    /// (`0x7c5220`, raised to each listed doodad's top at `0x7b4fb5`) on a loaded tile, or its
+    /// terrain box while the tile waits on its models; `None` when the chunk is in neither.
+    fn chunk_box(&self, chunk_x: u32, chunk_y: u32) -> Option<(Vec3, Vec3)> {
         let map = self.facets.as_deref()?;
-        let b = map.chunk_box_at(benilla_movement::math::Vec3::new(at.x, at.y, at.z))?;
+        let b = map.chunk_box(chunk_x, chunk_y)?;
         Some((
             Vec3::new(b.min.x, b.min.y, b.min.z),
             Vec3::new(b.max.x, b.max.y, b.max.z),
@@ -711,27 +713,46 @@ pub fn doodad_step(
         }
     };
     let Some(instance) = fade.instance else {
-        // The chunk cull `0x799980` tests the chunk box `[chunk+0x4c]` (`0x7c5220`, raised to each
-        // listed doodad's top at `0x7b4fb5`); a scaffold without a facet map stands in its grid cell.
-        let (lo, hi) = match rooms.chunk_box(centre) {
-            Some(b) => b,
-            None if rooms.has_map() => return ModelStep::NotReached,
-            None => {
-                let r = Vec3::new(fade.radius, fade.radius, 0.0);
-                (
-                    ((centre - r) / CHUNK).floor() * CHUNK,
-                    ((centre + r) / CHUNK).ceil() * CHUNK,
-                )
+        // The chunk cull `0x799980` tests each visible chunk's box `[chunk+0x4c]` (`0x7c5220`,
+        // raised to each listed doodad's top at `0x7b4fb5`) before walking the chunk's MCRF
+        // doodads (`0x799d40`); until the MCRF references are carried (#1804), test every chunk
+        // the sphere's square overlaps: any passing box reaches it, in the nearest passing bucket.
+        let mut best: Option<u8> = None;
+        if rooms.has_map() {
+            let r = Vec3::new(fade.radius, fade.radius, 0.0);
+            let (ax, ay) = benilla_formats::world_to_chunk(centre.x - r.x, centre.y - r.y);
+            let (bx, by) = benilla_formats::world_to_chunk(centre.x + r.x, centre.y + r.y);
+            for cy in ay.min(by)..=ay.max(by) {
+                for cx in ax.min(bx)..=ax.max(bx) {
+                    let Some((lo, hi)) = rooms.chunk_box(cx, cy) else {
+                        continue;
+                    };
+                    // The chunk cull 0x799980 runs only after the chunk box passes the frustum (`0x799df5`).
+                    if !cull.keeps_box(lo, hi) {
+                        continue;
+                    }
+                    let Some(b) = bucket(view.nearest(lo, hi)) else {
+                        continue;
+                    };
+                    best = Some(best.map_or(b, |m| m.min(b)));
+                }
             }
-        };
-        // The chunk lane orders by entity until the chunks' MCRF references are read (#1804).
-        let Some(b) = bucket(view.nearest(lo, hi)) else {
-            return ModelStep::NotReached;
-        };
-        // The chunk cull 0x799980 runs only after the chunk box passes the frustum (`0x799df5`).
-        if !cull.keeps_box(lo, hi) {
-            return ModelStep::NotReached;
+        } else {
+            // A scaffold without a facet map stands in the grid cells the square overlaps.
+            let r = Vec3::new(fade.radius, fade.radius, 0.0);
+            let lo = ((centre - r) / CHUNK).floor() * CHUNK;
+            let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
+            if !cull.keeps_box(lo, hi) {
+                return ModelStep::NotReached;
+            }
+            if let Some(b) = bucket(view.nearest(lo, hi)) {
+                best = Some(b);
+            }
         }
+        // The chunk lane orders by entity until the chunks' MCRF references are read (#1804).
+        let Some(b) = best else {
+            return ModelStep::NotReached;
+        };
         let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
         return verdict(
             SetStep::SortTable(b, SortLane::Chunk, SortTie::Entity),
@@ -1724,6 +1745,113 @@ mod tests {
             step,
             ModelStep::Stop,
             "the 0..38.4 box is in view: the rejected doodad past 10 yd is stopped"
+        );
+    }
+
+    /// One map chunk of tile (31, 31) with 0..2 yd terrain and no placed doodads.
+    fn terrain_chunk(index_x: u32, index_y: u32) -> benilla_formats::ChunkMesh {
+        let mut mcvt = vec![0.0f32; 145];
+        mcvt[0] = 2.0;
+        benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x,
+            index_y,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt,
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
+        }
+    }
+
+    /// A map doodad's chunk cull tests each chunk box the sphere's square overlaps (`0x799d40`
+    /// walks the visible chunks' MCRF lists, each gated at `0x799df5`): until the MCRF lists are
+    /// carried (#1804), a doodad whose centre chunk box is out of view is reached through a
+    /// neighbouring chunk box in view.
+    #[test]
+    fn a_doodad_reaches_through_any_overlapping_chunk_box_in_view() {
+        use bevy::ecs::system::RunSystemOnce;
+        struct NoModels;
+        impl crate::terrain_stream::FacetModels for NoModels {
+            fn m2(&self, _: &str) -> Option<Arc<benilla_movement::doodad::Model>> {
+                None
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        // Tile 31, 31: chunk (index_x 10, index_y 12) is x 100..133.3, y 166.7..200 (the centre
+        // chunk, behind the 45° side plane); chunk (12, 12) is x 100..133.3, y 100..133.3 (in view).
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(
+            31,
+            31,
+            &[terrain_chunk(10, 12), terrain_chunk(12, 12)],
+            &[],
+            &[],
+            None,
+            &NoModels,
+        );
+        world.insert_resource(map);
+        let (camera, frustum, _) = camera_at([105.0, 105.0, 1.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let mut host = host([120.0, 172.0, 1.0], None);
+        host.fade.radius = 60.0;
+        let step = world
+            .run_system_once(move |rooms: SceneRooms| {
+                doodad_step(&host, None, &view, &cull, &rooms)
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            step,
+            ModelStep::Set(SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity)),
+            "the overlapping in-view chunk box culls the doodad"
+        );
+    }
+
+    /// A map doodad whose tile still waits on its models is culled by the chunk's terrain box
+    /// (`0x7c5220` builds the chunk box with the chunk, before its doodads load), not skipped.
+    #[test]
+    fn a_doodad_in_a_pending_tile_uses_its_chunk_terrain_box() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.set_pending_boxes(31, 31, &[terrain_chunk(12, 12)]);
+        world.insert_resource(map);
+        let (camera, frustum, _) = camera_at([105.0, 105.0, 1.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let host = host([110.0, 110.0, 1.0], None);
+        let step = world
+            .run_system_once(move |rooms: SceneRooms| {
+                doodad_step(&host, None, &view, &cull, &rooms)
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            step,
+            ModelStep::Set(SetStep::SortTable(0, SortLane::Chunk, SortTie::Entity)),
+            "the pending tile's terrain box reaches the doodad"
         );
     }
 

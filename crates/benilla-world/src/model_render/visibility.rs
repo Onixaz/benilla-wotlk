@@ -195,10 +195,15 @@ pub(super) fn apply_model_visibility(
         // box's centre.
         let fade_alpha = match (fade, cam_pos) {
             (Some(f), Some(c)) => {
-                let center = f
-                    .sphere
-                    .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
-                doodad_fade_alpha(f.size, center.distance(c))
+                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the fade, leaving alpha 1.0.
+                if f.no_fade {
+                    1.0
+                } else {
+                    let center = f
+                        .sphere
+                        .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
+                    doodad_fade_alpha(f.size, center.distance(c))
+                }
             }
             _ => 1.0,
         };
@@ -543,6 +548,58 @@ mod tests {
         assert_eq!(vis(&app, part), Visibility::Inherited, "stepped in range");
     }
 
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's distance fade: the doodad
+    /// draws at alpha 1.0 past its fade band (`0x791e33`, `0x791e60`).
+    #[test]
+    fn a_no_fade_doodad_stays_drawn_past_its_fade_band() {
+        let mut app = App::new();
+        app.init_resource::<DebugState>()
+            .init_resource::<ViewDistance>()
+            .init_resource::<crate::view::ProjectedTextures>()
+            .init_resource::<crate::wmo_portal::ExteriorWindows>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<super::super::FarSideTwins>()
+            .add_systems(Update, apply_model_visibility);
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        let part = app
+            .world_mut()
+            .spawn((
+                ModelPart {
+                    kind: ModelKind::Doodad,
+                    blend: ModelBlend::Opaque,
+                },
+                GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -50.0)),
+                Visibility::Inherited,
+                DoodadFade {
+                    size: 0.5, // fade level 0: the 25..30 yd band
+                    local_center: Vec3::ZERO,
+                    sphere: None,
+                    no_fade: true,
+                    cutout: Handle::default(),
+                    blend: Handle::default(),
+                },
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            vis(&app, part),
+            Visibility::Inherited,
+            "flag 0x800: drawn past its fade band"
+        );
+        app.world_mut().get_mut::<DoodadFade>(part).unwrap().no_fade = false;
+        app.update();
+        assert_eq!(
+            vis(&app, part),
+            Visibility::Hidden,
+            "a fading doodad is hidden past its band"
+        );
+    }
+
     /// A parked part is re-judged when it moves under a still camera: a transport's deck doodads
     /// park while the ship is far off and must draw as it sails in.
     #[test]
@@ -640,6 +697,7 @@ mod tests {
                     size: 1.0,
                     local_center: Vec3::ZERO,
                     sphere: None,
+                    no_fade: false,
                     cutout: cutout.clone(),
                     blend: blend.clone(),
                 },

@@ -72,6 +72,9 @@ pub struct FacetMap {
     exists: Vec<bool>,
     /// The loaded tiles by `row * 64 + col`.
     tiles: Vec<Option<Box<FacetTile>>>,
+    /// Tiles whose models are still settling: their chunks' terrain boxes (`0x7c5220`, before any
+    /// listed doodad raises the top at `0x7b4fb5`), by tile `(tile_x, tile_y)`, `row * 16 + col`.
+    pending: HashMap<(u32, u32), Vec<Option<benilla_movement::math::Bounds>>>,
     /// One doodad per unique id (`0x7becd0`), with the tiles holding it.
     doodads: HashMap<u32, (Arc<Doodad>, u32)>,
     /// The placed WMOs in the order they were created, and the tiles holding each.
@@ -92,6 +95,7 @@ impl Default for FacetMap {
             building_pending: false,
             exists: vec![true; 64 * 64],
             tiles: (0..64 * 64).map(|_| None).collect(),
+            pending: HashMap::new(),
             doodads: HashMap::new(),
             defs: Vec::new(),
             def_refs: HashMap::new(),
@@ -233,6 +237,7 @@ impl FacetMap {
 
     /// Lets go of tile `(tile_x, tile_y)` and of every doodad and WMO no other tile holds.
     pub fn remove_tile(&mut self, tile_x: u32, tile_y: u32) {
+        self.pending.remove(&(tile_x, tile_y));
         let Some(tile) = self.tiles[(tile_y * 64 + tile_x) as usize].take() else {
             return;
         };
@@ -317,18 +322,62 @@ impl FacetMap {
             .map(|g| g.bounds)
     }
 
-    /// The box of the loaded map chunk under the WoW point `at` (`chunk+0x4c`, `0x7c5220`): its
-    /// grid square from the lowest height to the highest, raised to each listed doodad's top
-    /// (`0x7b4fb5`); `None` when the tile or the chunk is not in the map.
+    /// Records the terrain-only chunk boxes of tile `(tile_x, tile_y)` while its models settle;
+    /// the chunk box `[chunk+0x4c]` is built with the chunk (`0x7c5220`) before its doodads load.
+    pub fn set_pending_boxes(&mut self, tile_x: u32, tile_y: u32, chunks: &[ChunkMesh]) {
+        let mut boxes = vec![None; 256];
+        for c in chunks {
+            let slot_index = (c.index_y * 16 + c.index_x) as usize;
+            let Some(slot) = boxes.get_mut(slot_index) else {
+                continue;
+            };
+            let mut heights = [0f32; 145];
+            heights.copy_from_slice(&c.mcvt[..145]);
+            let chunk = Chunk {
+                row: (tile_y * 16 + c.index_y) as i32,
+                col: (tile_x * 16 + c.index_x) as i32,
+                z: c.base_z,
+                heights,
+                holes: c.holes,
+                impassable: c.impassable,
+                doodads: Vec::new(),
+                objects: Vec::new(),
+                liquids: Vec::new(),
+            };
+            *slot = Some(benilla_movement::terrain::chunk_bounds(&chunk));
+        }
+        self.pending.insert((tile_x, tile_y), boxes);
+    }
+
+    /// The box of map chunk grid `(chunk_x, chunk_y)` (`chunk+0x4c`, `0x7c5220`): its grid square
+    /// from the lowest height to the highest, raised to each listed doodad's top (`0x7b4fb5`);
+    /// while the tile waits on its models, the chunk's terrain box; `None` when the chunk is in
+    /// neither.
+    pub fn chunk_box(&self, chunk_x: u32, chunk_y: u32) -> Option<benilla_movement::math::Bounds> {
+        if chunk_x >= 1024 || chunk_y >= 1024 {
+            return None;
+        }
+        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
+        let (row, col) = (chunk_y & 0xf, chunk_x & 0xf);
+        let i = (row * 16 + col) as usize;
+        if let Some(tile) = self
+            .tiles
+            .get((tile_y * 64 + tile_x) as usize)
+            .and_then(|t| t.as_deref())
+        {
+            return tile.boxes.get(i).copied().flatten();
+        }
+        self.pending
+            .get(&(tile_x, tile_y))?
+            .get(i)
+            .copied()
+            .flatten()
+    }
+
+    /// The box of the map chunk under the WoW point `at`, as [`Self::chunk_box`].
     pub fn chunk_box_at(&self, at: Vec3) -> Option<benilla_movement::math::Bounds> {
         let (chunk_x, chunk_y) = benilla_formats::world_to_chunk(at.x, at.y);
-        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
-        let tile = self
-            .tiles
-            .get((tile_y * 64 + tile_x) as usize)?
-            .as_deref()?;
-        let (row, col) = (chunk_y & 0xf, chunk_x & 0xf);
-        tile.boxes.get((row * 16 + col) as usize).copied().flatten()
+        self.chunk_box(chunk_x, chunk_y)
     }
 
     /// The query over this data, as a [`benilla_movement::world::FacetSource`].
@@ -649,6 +698,8 @@ pub(super) fn feed_facet_map(
     }
     feed.waiting
         .retain(|k, _| *k == GLOBAL_KEY || streamer.tiles.contains_key(k));
+    map.pending
+        .retain(|&(x, y), _| streamer.tiles.contains_key(&(x as i32, y as i32)));
     // Tiles read since: ask for their models.
     for (&key, ts) in &streamer.tiles {
         let in_map = (0..64).contains(&key.0)
@@ -682,6 +733,20 @@ pub(super) fn feed_facet_map(
                 props: false,
             },
         );
+    }
+    // A pending tile's chunk boxes come from its ADT before its models settle (`0x7c5220`).
+    for &key in feed.waiting.keys() {
+        if key == GLOBAL_KEY || !(0..64).contains(&key.0) || !(0..64).contains(&key.1) {
+            continue;
+        }
+        let (tx, ty) = (key.0 as u32, key.1 as u32);
+        if map.has_tile(tx, ty) || map.pending.contains_key(&(tx, ty)) {
+            continue;
+        }
+        let Some(adt) = streamer.tiles.get(&key).and_then(|t| adts.get(&t.handle)) else {
+            continue;
+        };
+        map.set_pending_boxes(tx, ty, &adt.chunks);
     }
     if let Some(objects) = objects {
         for o in &objects.0 {

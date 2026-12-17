@@ -34,15 +34,18 @@ pub(super) fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("WOW_DORMANT").as_deref() != Ok("0"))
 }
 
-/// Whether `eye` is within `margin` of the owner's fade band; a band-less owner is always near.
+/// Whether `eye` is within `margin` of the owner's fade band; a band-less owner, or one with def
+/// flag `0x800` (`0x791d65`/`0x791d6a`), is always near.
 pub(super) fn near(eye: Vec3, fade: &EmitterFade, margin: f32) -> bool {
-    crate::model_fade::fade_band(fade.size)
-        .is_none_or(|(_, far)| fade.center.distance(eye) <= far + margin)
+    fade.no_fade
+        || crate::model_fade::fade_band(fade.size)
+            .is_none_or(|(_, far)| fade.center.distance(eye) <= far + margin)
 }
 
-/// Whether a placement with this gate can sleep: one with a fade band, under the switch.
+/// Whether a placement with this gate can sleep: one with a fade band, under the switch, never
+/// one whose def flag `0x800` skips the fade (`0x791d65`/`0x791d6a`).
 pub(super) fn sleepy(fade: &EmitterFade) -> bool {
-    enabled() && crate::model_fade::fade_band(fade.size).is_some()
+    enabled() && !fade.no_fade && crate::model_fade::fade_band(fade.size).is_some()
 }
 
 /// Whether a model has an entity phase to put to sleep: an entity batch, an emitter or a ribbon.
@@ -84,6 +87,9 @@ pub(crate) struct DormantRow {
 impl DormantRow {
     fn new(id: u32, prop: Option<u32>, s: &Sleeper) -> Self {
         let edge = |margin: f32| {
+            if s.fade.no_fade {
+                return f32::INFINITY;
+            }
             crate::model_fade::fade_band(s.fade.size)
                 .map_or(f32::INFINITY, |(_, far)| (far + margin) * (far + margin))
         };
@@ -232,6 +238,18 @@ mod tests {
             room: None,
             no_fade: false,
         }
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's distance fade, so the
+    /// placement never sleeps at any distance.
+    #[test]
+    fn a_no_fade_placement_never_sleeps() {
+        let mut f = gate(0.5);
+        f.no_fade = true;
+        let eye = Vec3::new(100_000.0, 0.0, 0.0);
+        assert!(near(eye, &f, WAKE_MARGIN));
+        assert!(near(eye, &f, SLEEP_MARGIN));
+        assert!(!sleepy(&f));
     }
 
     /// The flat judge flips a row exactly where [`near`] does, with the sleep edge's hysteresis.

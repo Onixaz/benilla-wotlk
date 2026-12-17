@@ -24,6 +24,8 @@ pub struct DoodadFade {
     /// once for all its parts (the sphere cull, `0x791120`); `None` on a part that moves, which
     /// takes its own box.
     pub(crate) sphere: Option<(Vec3, f32)>,
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the distance fade: the alpha stays 1.0.
+    pub(crate) no_fade: bool,
     /// The steady material, in the submesh's authored blend mode.
     pub(crate) cutout: Handle<WowModelMaterial>,
     /// Its `AlphaMode::Blend` twin, drawn only while feathering.

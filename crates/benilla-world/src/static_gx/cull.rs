@@ -128,6 +128,7 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
                 size: f.size,
                 local_center: f.local_center,
                 sphere: Some((f.center, f.radius)),
+                no_fade: false,
                 cutout: b.cutout.clone(),
                 blend: b.blend.clone(),
             },

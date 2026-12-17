@@ -84,6 +84,9 @@ impl StoredCard {
 
     /// The fade band's far edge in yards at the live `environmentDetail`; `None` never fades out.
     fn far(&self) -> Option<f32> {
+        if self.fade.no_fade {
+            return None;
+        }
         crate::model_fade::fade_band(self.fade.size).map(|(_, far)| far)
     }
 }
@@ -243,6 +246,7 @@ mod tests {
                 size: 0.5,
                 local_center: Vec3::ZERO,
                 sphere: None,
+                no_fade: false,
                 cutout: Handle::default(),
                 blend: Handle::default(),
             },

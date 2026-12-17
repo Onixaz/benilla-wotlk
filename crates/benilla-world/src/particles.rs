@@ -561,8 +561,12 @@ impl EmitterFade {
     }
 
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches;
-    /// the draw set ends at its zero.
+    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the fade,
+    /// keeping the alpha `0x791d5a` loads at 1.0.
     pub fn distance_alpha(&self, cam_pos: Vec3) -> f32 {
+        if self.no_fade {
+            return 1.0;
+        }
         crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos))
     }
 
@@ -584,7 +588,7 @@ impl EmitterFade {
         exterior_admitted: bool,
         room_admitted: bool,
     ) -> bool {
-        crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos)) > 0.0
+        self.distance_alpha(cam_pos) > 0.0
             && crate::view::within_farclip(farclip, cam_pos, cam_fwd, self.center, self.radius)
             && lateral_in_frustum
             && exterior_admitted
@@ -1133,6 +1137,26 @@ pub(crate) mod tests {
             !gate(0.6, 31.0, 777.0),
             "past level 0's 30-yd end, nowhere near the wall"
         );
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's distance fade: the owner
+    /// stays in the draw set at full alpha past its fade band (`0x791e33`).
+    #[test]
+    fn a_no_fade_owner_draws_at_full_alpha_past_its_band() {
+        let f = EmitterFade {
+            radius: 1.0,
+            size: 0.6,
+            center: Vec3::new(0.0, 0.0, -1000.0),
+            instance: None,
+            room: None,
+            no_fade: true,
+        };
+        assert_eq!(f.distance_alpha(Vec3::ZERO), 1.0);
+        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
+        let mut faded = f.clone();
+        faded.no_fade = false;
+        assert_eq!(faded.distance_alpha(Vec3::ZERO), 0.0);
+        assert!(!faded.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
     }
 
     #[test]

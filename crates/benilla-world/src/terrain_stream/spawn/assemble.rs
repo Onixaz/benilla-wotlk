@@ -291,7 +291,9 @@ pub fn spawn_model_entities(
             interior_prop: interior_probe,
             order_free: matches!(sub.blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
                 && !sub.additive,
-            never_fade: !fade.size.is_finite(),
+            // An infinite size is WMO group geometry; def flag `0x800` (`0x791d65`/`0x791d6a`)
+            // skips the fade as well, keeping the alpha 1.0 at any distance.
+            never_fade: !fade.size.is_finite() || fade.no_fade,
         };
         // A merged fader stays in the reference's fading state, the blend twin with per-vertex
         // alpha, which at fade 1.0 matches the cutout pixel for pixel. A steady interior prop
@@ -301,7 +303,7 @@ pub fn spawn_model_entities(
         } else {
             &blend
         };
-        let merge_sphere = if steady_interior_prop {
+        let merge_sphere = if steady_interior_prop || fade.no_fade {
             Vec4::new(0.0, 0.0, 0.0, f32::INFINITY)
         } else {
             Vec4::from((fade.center, fade.radius))
@@ -613,6 +615,7 @@ pub fn spawn_model_entities(
                 && card.follows().is_none()
                 && !entity_hosted
                 && sub.alpha_anim.is_none()
+                && !fade.no_fade
                 && crate::model_fade::fade_band(fade.size).is_some();
             if storable {
                 stored.push(crate::card_store::StoredCard {
@@ -637,6 +640,7 @@ pub fn spawn_model_entities(
                         size: fade.size,
                         local_center: Vec3::ZERO,
                         sphere: Some((fade.center, fade.radius)),
+                        no_fade: fade.no_fade,
                         cutout,
                         blend,
                     },
@@ -765,6 +769,7 @@ pub fn spawn_model_entities(
                 size: fade.size,
                 local_center: fade_center,
                 sphere: (!entity_hosted).then_some((fade.center, fade.radius)),
+                no_fade: fade.no_fade,
                 cutout,
                 blend,
             });
