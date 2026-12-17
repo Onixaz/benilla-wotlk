@@ -844,23 +844,59 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
     );
 }
 
-/// Two starts in one pass go out in their call order (`0x6ec090`), each message carrying the time
-/// the executor ran it at on the packet clock (`0x6ef860` -> `0x7413f0` -> `0x71f0c0`): the next
-/// update's, after both calls.
+/// Two starts in one pass each queue at their own key's OS time (`0xb499a4` written at `0x4943e2`,
+/// read at `0x5fc216`; `0x6ec090`), so they go out in call order, against the axis order a key
+/// sample would send them in, and each message carries its own call's time on the packet clock:
+/// the update runs the executor at each event's time (`0x6f0a5e`, `0x6ef860` -> `0x7413f0` ->
+/// `0x71f0c0`).
 #[test]
-fn two_starts_in_one_pass_go_out_in_call_order_at_the_executors_time() {
+fn two_starts_in_one_pass_go_out_in_call_order_at_their_call_times() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    uncovered(&mut rig);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(10),
+        ));
+    lua(
+        &mut rig,
+        r#"SetBinding("F6", "STRAFELEFT") SetBinding("F7", "MOVEFORWARD")"#,
+    );
     rig.run(2);
+    // The rig streams no ground, so its settle hold, which runs every event at the update's own
+    // time, is let go.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .settling = false;
     rx.try_iter().count();
-    let before = benilla_protocol::client_uptime_ms();
-    super::live::with_live_world(rig.app.world_mut(), |s| {
-        assert!(s.execute_binding("MOVEFORWARD", true)?);
-        s.execute_binding("STRAFELEFT", true)
-    })
-    .expect("a VM")
-    .expect("the bodies run");
+    // The next frame reads the clock 10 ms on; the strafe key went down 7 ms before that read and
+    // the forward key 3 ms before it.
+    let read = rig
+        .app
+        .world()
+        .resource::<bevy::time::Time<bevy::time::Real>>()
+        .last_update()
+        .expect("a clock read")
+        + std::time::Duration::from_millis(10);
+    let feed = rig
+        .app
+        .world_mut()
+        .resource_mut::<crate::input_stamp::InputStamps>()
+        .test_feed();
+    use crate::input_stamp::{RawStamp, Source};
+    use bevy::prelude::KeyCode;
+    for (key, before) in [(KeyCode::F6, 7), (KeyCode::F7, 3)] {
+        let at = read - std::time::Duration::from_millis(before);
+        feed.send(RawStamp {
+            source: Source::Key(key),
+            down: true,
+            at,
+        })
+        .unwrap();
+        super::frame_order_characterization_tests::key_code(&mut rig, key, true);
+    }
     rig.run(1);
     let sent: Vec<_> = rx
         .try_iter()
@@ -872,12 +908,14 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_the_executors_time() {
     use crate::net::MoveKind::{StartForward, StartStrafeLeft};
     assert_eq!(
         sent.iter().map(|s| s.0).collect::<Vec<_>>(),
-        [StartForward, StartStrafeLeft]
+        [StartStrafeLeft, StartForward],
+        "in call order"
     );
     let times: Vec<u32> = sent.iter().map(|s| s.1.expect("a call's time")).collect();
-    assert!(
-        times[0] == times[1] && times[0] >= before,
-        "stamped at the executor's run: {times:?} from {before}"
+    assert_eq!(
+        times[1].wrapping_sub(times[0]),
+        4,
+        "each at its own key's time: {times:?}"
     );
 }
 

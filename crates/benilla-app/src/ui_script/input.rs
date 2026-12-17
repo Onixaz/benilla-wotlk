@@ -97,6 +97,9 @@ pub(crate) struct UiInputParams<'w, 's> {
     clipboard: NonSendMut<'w, HostClipboard>,
     // The characters the active layout makes, which name a key for a keyboard frame.
     layout: Res<'w, crate::bindings::LayoutNames>,
+    // Each event's OS time, lent to its dispatch (`0xb499a4`).
+    stamps: Res<'w, crate::input_stamp::InputStamps>,
+    event_time: ResMut<'w, crate::input_stamp::InputEventTime>,
 }
 
 /// Feeds cursor, buttons, wheel and keys into the UI engine, publishing [`PlayerUiHover`] (the
@@ -120,6 +123,12 @@ pub(crate) fn feed_ui_input(
     let script = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
+    // The OS's events since the last frame, each with its time.
+    let handle = {
+        let p = inputs.get_mut(world);
+        p.window.single().ok().and_then(|(_, h)| h.cloned())
+    };
+    crate::input_stamp::drain(world, handle.as_ref());
     let mut p = inputs.get_mut(world);
     let world_pick = p.pointer.world_pick();
     // The OS pointer is not ours while a probe drives a gesture through the real pointer path or a
@@ -216,8 +225,10 @@ pub(crate) fn feed_ui_input(
                 );
             }
         }
+        use crate::input_stamp::Source;
         for (btn, name) in UI_MOUSE_BUTTONS {
             if buttons.just_pressed(btn) {
+                p.event_time.0 = p.stamps.time_of(Source::Button(btn), true, 0);
                 // A payload over terrain or the sky claims the click: those legs prompt, not select.
                 if btn == MouseButton::Left && p.pointer.hover.0.is_none() {
                     use benilla_ui::script::WorldPick;
@@ -228,6 +239,7 @@ pub(crate) fn feed_ui_input(
                 lua!(|s| s.mouse_button(x, y, name, true));
             }
             if buttons.just_released(btn) {
+                p.event_time.0 = p.stamps.time_of(Source::Button(btn), false, 0);
                 lua!(|s| s.mouse_button(x, y, name, false));
             }
         }
@@ -267,7 +279,9 @@ pub(crate) fn feed_ui_input(
     };
     let mac = cfg!(target_os = "macos");
     let events: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
+    let mut seen = crate::input_stamp::Seen::default();
     for ev in &events {
+        p.event_time.0 = seen.time(&p.stamps, ev.key_code, ev.state == ButtonState::Pressed);
         let named = match ev.key_code {
             KeyCode::Enter | KeyCode::NumpadEnter => Some("ENTER"),
             KeyCode::Escape => Some("ESCAPE"),
@@ -372,6 +386,9 @@ pub(crate) fn feed_ui_input(
             }
         }
     }
+
+    // The store holds the pass's last message's time once its events are handled.
+    p.event_time.0 = p.stamps.last();
 
     // The payload-held mirror, written last so a same-frame pickup or ESC clear shows: the
     // Send-side view the world-click deselect gates on.

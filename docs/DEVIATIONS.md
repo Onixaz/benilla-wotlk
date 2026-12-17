@@ -230,6 +230,18 @@ every platform. The addresses in this table are the Mac build's.
 | `MovieRecording_IsCodecSupported` | `0x508b20` | `false` for every codec | no QuickTime |
 | `MusicPlayer_PlayPause`, `MusicPlayer_VolumeUp`, `MusicPlayer_VolumeDown`, `MusicPlayer_BackTrack`, `MusicPlayer_NextTrack` | `0x51c100`, `0x51c150`, `0x51c1a0`, `0x51c1f0`, `0x51c240` | nothing | no music player remote |
 
+## Input
+
+12340 stamps each key, mouse button and wheel event with the OS time of its message, and a move
+verb's event is queued at that time (`0xb499a4`, read at `0x5fc216`). benilla takes the same time
+from the platform (`crates/benilla-app/src/input_stamp.rs`). Where no OS time exists, the event is
+handled at the movement clock's time of the frame instead, its order kept.
+
+| Where | What benilla stamps | Why |
+|---|---|---|
+| A platform whose window layer hands over no event time (the browser, Android, iOS) | the frame's time | no OS time to read |
+| An event the window layer makes up (a key released on focus loss) | the frame's time | it has no OS message |
+
 ## Bugs in 12340
 
 Where 12340's code does something other than what it is written to do, benilla does what the code

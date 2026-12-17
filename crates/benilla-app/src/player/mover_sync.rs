@@ -305,12 +305,14 @@ fn clock_now(world: &World) -> u32 {
         .map_or(0, |t| t.elapsed().as_millis() as u32)
 }
 
-/// The time a verb's call carries, where 12340 hands its sync the OS time of the input event being
-/// handled, stored per key and mouse event (`0xb499a4`, at `0x4943e2`, `0x4944ae`, `0x4954ad`;
-/// read at `0x5fc216`). The window layer gives our input events no OS time, so this is the clock
-/// at the dispatch.
+/// The time a verb's call carries: the OS time of the input event being handled, or of the last one
+/// handled for a call outside an input event (`0xb499a4` read at `0x5fc216`,
+/// [`crate::input_stamp::InputEventTime`]); with no OS time for it, the movement clock.
 pub(crate) fn input_time(world: &World) -> u32 {
-    clock_now(world)
+    world
+        .get_resource::<crate::input_stamp::InputEventTime>()
+        .and_then(|t| t.0)
+        .unwrap_or_else(|| clock_now(world))
 }
 
 /// A call's time `t` raised to the movement's last update (`0x5fbc29`-`0x5fbc3f`).

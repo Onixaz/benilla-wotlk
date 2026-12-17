@@ -80,6 +80,7 @@ mod go_difficulty;
 mod go_templates;
 #[cfg(feature = "dev")]
 mod hover_log;
+mod input_stamp;
 mod items;
 mod loading_screen;
 mod local_state;
