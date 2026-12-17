@@ -511,12 +511,28 @@ fn unit_movement_quest_channel_and_client_addon_only_verbs() {
         vec![true, false, false]
     );
 
-    // OpenTrainer (0x595040)
-    let mut trainer_view = TestView::default();
+    // OpenTrainer (0x595040 -> 0x6d1f20 -> 0x5940e0(0)): closes an open trainer inside the call
+    // before sending `CMSG_TRAINER_LIST`.
+    s.run(
+        r#"
+        TRAINER_CLOSED_COUNT = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("TRAINER_CLOSED")
+        f:SetScript("OnEvent", function() TRAINER_CLOSED_COUNT = TRAINER_CLOSED_COUNT + 1 end)
+        "#,
+    )
+    .unwrap();
+    let mut trainer_view = TestView {
+        player: Some(10),
+        trainer_is_open: Some(true),
+        ..Default::default()
+    };
     s.with_live(&mut trainer_view, |s| {
         assert_eq!(s.arity("OpenTrainer()").unwrap(), 0);
     });
     assert_eq!(trainer_view.trainer_self_opens, 1);
+    assert_eq!(trainer_view.trainer_zeroes, 1);
+    assert_eq!(s.eval::<i64>("return TRAINER_CLOSED_COUNT").unwrap(), 1);
 
     // GetMaxArenaCurrency (0x5d6ff0)
     assert_eq!(s.arity("GetMaxArenaCurrency()").unwrap(), 1);

@@ -1025,10 +1025,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // OpenTrainer() (`0x595040` -> `0x6d1f20`): sends `CMSG_TRAINER_LIST` for the active player.
+    // OpenTrainer() (`0x595040` -> `0x6d1f20`): while our active player is held, runs
+    // `0x5940e0(0)` (`TRAINER_CLOSED`, interact-target release, and zeroing if a trainer is open)
+    // and sends `CMSG_TRAINER_LIST` (`0x1b0`) for the active player inside the call.
     g.set(
         "OpenTrainer",
-        lua.create_function(|_, _: MultiValue| {
+        lua.create_function(|lua, _: MultiValue| {
+            let held_player = super::live::read_live(|l| l.active_player_held()).unwrap_or(false);
+            if held_player {
+                if let Some(open) = super::live::read_live(|l| l.trainer_open()).flatten() {
+                    set_none(lua, open);
+                }
+            }
             super::live::write_live(|l| l.trainer_open_self());
             Ok(())
         })?,
