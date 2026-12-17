@@ -1751,4 +1751,154 @@ mod tests {
             "and stays stopped (prop {prop:?})"
         );
     }
+    /// A `FacetMap` of tile `(31, 31)` with one flat chunk per `(index_x, index_y, mcrf_uids)`
+    /// listing those unique ids, and a 1 yd placement per id in `placed_uids`.
+    fn map_facet_map(
+        chunks: &[(u32, u32, &[u32])],
+        placed_uids: &[u32],
+    ) -> benilla_world::terrain_stream::FacetMap {
+        use benilla_movement::doodad;
+        use benilla_movement::math::{Bounds, Vec3 as MVec3};
+        use benilla_world::terrain_stream::{FacetMap, FacetModels};
+        use std::sync::Arc;
+
+        struct Hull(Arc<doodad::Model>);
+        impl FacetModels for Hull {
+            fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+                Some(self.0.clone())
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+        let hull = Arc::new(doodad::Model {
+            bounds: Bounds::new(MVec3::new(-0.5, -0.5, -0.5), MVec3::new(0.5, 0.5, 0.5)),
+            ..doodad::Model::default()
+        });
+        let meshes: Vec<benilla_formats::ChunkMesh> = chunks
+            .iter()
+            .map(|&(index_x, index_y, refs)| {
+                ref_chunk(index_x, index_y, vec![0.0; 145], refs.to_vec(), Vec::new())
+            })
+            .collect();
+        let placed: Vec<benilla_formats::Doodad> = placed_uids
+            .iter()
+            .map(|&unique_id| benilla_formats::Doodad {
+                model: format!("d{unique_id}.m2"),
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+                scale: 1.0,
+                unique_id,
+                flags: 0,
+                raw_scale: 1024,
+                raw_position: [0.0; 3],
+            })
+            .collect();
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &meshes, &placed, &[], None, &Hull(hull));
+        map
+    }
+
+    /// A keyed map doodad host at a WoW point carrying the placement id `uid`, a `$TST` key at
+    /// 0.5 s on a 1 s clip and a 20 yd placed box (fade level 4, far edge 1250 yd).
+    fn spawn_map_doodad(app: &mut App, uid: u32, at: [f32; 3]) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                benilla_world::doodad_anim::DoodadAnimHost::staged_map(
+                    0.5,
+                    center,
+                    Some((node, 1.0)),
+                    0.0,
+                    true,
+                )
+                .with_box_size(20.0),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+                benilla_world::interact::WorldObject {
+                    kind: benilla_world::model_render::ModelKind::Doodad,
+                    label: String::new(),
+                    id: uid,
+                    detail: String::new(),
+                },
+            ))
+            .id()
+    }
+
+    /// A map doodad listed by a chunk its sphere does not overlap takes that chunk's bucket
+    /// (`0x7c3e70` puts the chunk in the sort table, `0x792d80` tail-links it by its far corner
+    /// point, `0x799d40` walks each bucket's chunks into `0x799980`): `d` is listed only by the
+    /// chunk at row 12 (bucket 2) while its sphere sits in the chunk at row 15 (bucket 0, listing
+    /// nothing), and `r` is listed by the chunk at row 13 (bucket 1), so the farther bucket fires
+    /// first only when `d` takes its listing chunk's bucket.
+    #[test]
+    fn a_map_doodad_takes_the_bucket_of_a_chunk_listing_it_not_its_overlapping_chunk() {
+        let mut app = key_app();
+        place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(
+            &[(15, 15, &[]), (15, 13, &[2]), (15, 12, &[1])],
+            &[1, 2],
+        ));
+        let d = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        let r = spawn_map_doodad(&mut app, 2, [70.0, 4.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [d, r],
+            "d's listing chunk buckets to 2, r's to 1, and the farther bucket fires first"
+        );
+    }
+
+    /// A map doodad no visible chunk's MCRF lists is not reached (`0x799d40` walks only the
+    /// chunks' MCRF lists into `0x799980`): it never links and fires no key.
+    #[test]
+    fn a_map_doodad_no_visible_chunk_lists_is_not_reached() {
+        let mut app = key_app();
+        place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(15, 15, &[])], &[]));
+        let _d = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        assert!(
+            keys_over(&mut app, 5).is_empty(),
+            "no visible chunk lists it, so its keys never fire"
+        );
+        assert!(list_of(&app).is_empty(), "and it never links");
+    }
+
+    /// Two map doodads in one chunk follow the chunk's MCRF list (`0x7c6150` tail-links them in
+    /// file order, `0x799980` walks the list head to tail and `0x823f10` head-links each set
+    /// model, so the later MCRF entry fires first). `first` is spawned first, whose entity tie
+    /// would fire it first.
+    #[test]
+    fn two_map_doodads_in_one_chunk_fire_in_mcrf_order() {
+        let mut app = key_app();
+        app.insert_resource(map_facet_map(&[(15, 15, &[1, 2])], &[1, 2]));
+        let first = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        let second = spawn_map_doodad(&mut app, 2, [15.0, 8.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [second, first],
+            "the later MCRF entry fires first"
+        );
+    }
+
+    /// Two map doodads in two chunks of one bucket follow the bucket list's chunk order
+    /// (`0x792d80` tail-links chunks in the map walk, `0x6ded60`; `0x799d40` walks the list head to
+    /// tail): the chunk later in the tile's walk fires first. `early` is spawned first, whose
+    /// entity tie would fire it first.
+    #[test]
+    fn two_map_doodads_in_one_bucket_fire_in_reverse_bucket_list_order() {
+        let mut app = key_app();
+        place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        // Rows 14 and 15 of column 15 both far-corner-bucket to 0; row 14 precedes row 15 in the
+        // tile's walk.
+        app.insert_resource(map_facet_map(&[(15, 15, &[1]), (15, 14, &[2])], &[1, 2]));
+        let early = spawn_map_doodad(&mut app, 2, [50.0, 4.0, 0.5]);
+        let late = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [late, early],
+            "the later chunk in the bucket list fires first"
+        );
+    }
 }
