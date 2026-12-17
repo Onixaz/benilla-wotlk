@@ -317,6 +317,10 @@ pub struct M2Model {
     /// The texture-unit lookup (header `0x88`), by `texture_coord_combo_index`: a UV channel or a
     /// generated environment coordinate (see [`Self::stage_is_env_mapped`]).
     pub texture_unit_lookup: Vec<u16>,
+    /// The file's word just past [`Self::texture_unit_lookup`], `None` at the file's end or for an
+    /// empty table: what the client reads for an index one past the table (see
+    /// [`Self::texture_unit`]).
+    pub texture_unit_past: Option<u16>,
     /// The texture transforms, reached through [`Self::texture_transform_lookup`].
     pub texture_transforms: Vec<M2TextureTransform>,
     /// The texture-animation lookup (header `0x98`, u16): `texture_transform_combo_index` to
@@ -363,12 +367,25 @@ pub struct M2Model {
 }
 
 impl M2Model {
+    /// The texture-unit lookup's entry `idx`, as the client reads it from the loaded file with no
+    /// bounds check: one past the table is the file's next word ([`Self::texture_unit_past`]).
+    /// A two-stage batch on the table's last entry reads it for stage 1 (`0x836a5e`, `0x836648`,
+    /// `0x837820`): a one-entry table followed by a zero gives the first UV set. Further out, past
+    /// the file's end or past an empty table, is `None`.
+    pub fn texture_unit(&self, idx: usize) -> Option<u16> {
+        match self.texture_unit_lookup.get(idx) {
+            Some(&v) => Some(v),
+            None if idx == self.texture_unit_lookup.len() => self.texture_unit_past,
+            None => None,
+        }
+    }
+
     /// Whether `batch`'s stage `stage` takes generated environment coordinates: a
-    /// [`Self::texture_unit_lookup`] entry above 2 (art: `0xffff`), and an out-of-range index, is
-    /// the sphere map of the view-space reflection, which no texture transform drives.
+    /// [`Self::texture_unit`] entry above 2 (art: `0xffff`), and an index it cannot read, is the
+    /// sphere map of the view-space reflection, which no texture transform drives.
     pub fn stage_is_env_mapped(&self, batch: &crate::SkinBatch, stage: u16) -> bool {
         let idx = batch.texture_coord_combo_index as usize + stage as usize;
-        self.texture_unit_lookup.get(idx).is_none_or(|&v| v > 2)
+        self.texture_unit(idx).is_none_or(|v| v > 2)
     }
 
     /// Whether the model authors `AnimationData.dbc` id `anim_id` (`0x825e00`).

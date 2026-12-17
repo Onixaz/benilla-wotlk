@@ -42,7 +42,6 @@ struct Work {
 pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<BatchEffect> {
     let lookup = |table: &[u16], i: usize| table.get(i).copied().unwrap_or(0xffff);
     let textures = &model.raw_data.texture_lookup_table;
-    let coords = &model.texture_unit_lookup;
     let mut work: Vec<Work> = batches
         .iter()
         .map(|b| {
@@ -60,9 +59,14 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     lookup(textures, t),
                     if two { lookup(textures, t + 1) } else { 0xffff },
                 ],
+                // Read as the client reads the table, one past it included.
                 coord: [
-                    lookup(coords, c),
-                    if two { lookup(coords, c + 1) } else { 0xffff },
+                    model.texture_unit(c).unwrap_or(0xffff),
+                    if two {
+                        model.texture_unit(c + 1).unwrap_or(0xffff)
+                    } else {
+                        0xffff
+                    },
                 ],
                 weight: lookup(&model.transparency_lookup, b.weight_combo_index as usize),
             }
