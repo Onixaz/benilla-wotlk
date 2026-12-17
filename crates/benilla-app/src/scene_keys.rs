@@ -1355,6 +1355,22 @@ mod tests {
         assert_eq!(list_of(&app), [prop]);
     }
 
+    /// The room walk stops an interior prop beyond 10 yd (`0x799c2f`) before its view keeps it and
+    /// sets it (`0x799ca8` -> `0x791e33`), so each frame it relinks at the head after the sort
+    /// table's sets, ahead of a prop the table newly linked.
+    #[test]
+    fn an_interior_prop_in_view_past_ten_yards_relinks_after_the_sort_table_each_frame() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [40.0, 10.0, 5.0]);
+        let inside = prop_at(&mut app, room, [20.0, 0.0, 0.0]);
+        keys_over(&mut app, 2);
+        assert_eq!(list_of(&app), [inside]);
+        let outdoors = one_group_building(&mut app, 0x8, [30.0, 20.0, 0.0], [120.0, 40.0, 10.0]);
+        let table = prop_at(&mut app, outdoors, [60.0, 30.0, 1.0]);
+        keys_over(&mut app, 1);
+        assert_eq!(list_of(&app), [inside, table]);
+    }
+
     /// The sorted-models pass sets a left-out object within 33.3 yd and stops it beyond
     /// (`0x793510` against 1111.11, `0x793551`): behind the camera at 33 yd it stays, at 34 yd it
     /// unlinks.
