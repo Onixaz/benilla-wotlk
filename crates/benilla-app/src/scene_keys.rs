@@ -464,7 +464,7 @@ mod tests {
     /// Two objects in one bucket fire in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, set from `0x793060`, walked at `0xaeedd0`).
     #[test]
     fn two_objects_in_one_bucket_fire_in_map_entity_list_order() {
-        // a is spawned first (the lower entity id) yet sits first in the map entity list: an entity tie would fire a first.
+        // a is spawned first, so its entity index compares larger and an entity tie would fire a first; the map entity list's head is b.
         let (a, b, fired) = bucket_objects_fired(-1, -2);
         assert_eq!(fired, [b, a], "the entity list's head fires first");
     }
@@ -472,7 +472,7 @@ mod tests {
     /// Two doodads of one exterior group fire later MODR first (`0x7bf740` tail-links into the bucket at `0x79995f`, walked from its head at `0x7987a0`).
     #[test]
     fn two_group_doodads_fire_in_reverse_modr_order() {
-        // a is spawned first (the lower entity id) yet sits earlier in the group's MODR list: an entity tie would fire a first.
+        // a is spawned first, so its entity index compares larger and an entity tie would fire a first; a sits earlier in the group's MODR list.
         let (a, b, fired) = group_doodads_fired(3, 7);
         assert_eq!(fired, [b, a], "the later MODR entry fires first");
     }
