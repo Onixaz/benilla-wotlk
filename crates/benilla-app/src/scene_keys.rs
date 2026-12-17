@@ -5,10 +5,13 @@
 //! head-linking it only while unlinked (`0x823f10`, `0x823f35`-`0x823f4b`), so a model set again
 //! keeps its first place and a model set later this frame links ahead of it; a cull stops a model
 //! by unlinking it (`0x823f5c`-`0x823f7c`), and a despawned model unlinks; a model no cull reaches
-//! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). The room walk's 10 yd
-//! test runs for every interior doodad before its view test, so one past 10 yd that a view keeps
-//! is stopped and set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) and relinks at the head
-//! each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
+//! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). A doodad in a chunk
+//! or exterior group whose box fails the frustum (`0x799df5`, `0x79a205`) gets no cull call, and
+//! one the culls keep is set only while the scene add's distance fade is above zero
+//! (`0x791daf`, `0x791e1f`, `0x791e28`). The room walk's 10 yd test runs for every interior
+//! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
+//! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
+//! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
 //! plays the one-shots, claims the ambient emitter pool's 32 entries and draws a kit's file from
 //! the one random stream.
 //!
@@ -34,9 +37,10 @@
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
 //! the animate list: a cull that visits the doodad sets it when its sphere is in view or within
-//! 10 yd (`0x799a79`, `0x7988fc`, `0x799c18`) and stops it beyond (`0x823f10` with 0). The list's
-//! verdict follows that 10 yd rule whatever the draw gate [`DoodadAnimHost::active`] says until
-//! #1800 aligns the gate. A doodad outside the list fires nothing and holds none of the pool's
+//! 10 yd (`0x799a79`, `0x7988fc`, `0x799c18`) and stops it beyond (`0x823f10` with 0), while the
+//! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). The
+//! list's verdict follows that 10 yd rule whatever the draw gate [`DoodadAnimHost::active`] says
+//! until #1800 aligns the gate. A doodad outside the list fires nothing and holds none of the pool's
 //! entries; scanning every resident doodad would let far, inaudible ones take the pool's channels
 //! by claim order. A bind-posed model with a sound marker gets a clock-only host
 //! (`doodad_anim::spawn_anim_host`). A registration is released only by `$DSE`, a `$DSL` naming
