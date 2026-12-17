@@ -1089,6 +1089,66 @@ mod tests {
             ))
         );
     }
+
+    /// A group doodad's own bucket is measured from its sphere's near edge, the centre's distance
+    /// less its radius (`0x799920`), so a large prop near a bucket edge lands one bucket nearer.
+    #[test]
+    fn a_group_doodads_bucket_measures_from_its_spheres_near_edge() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [5.0, -5.0, 0.0],
+                bbox_max: [100.0, 5.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let view = SortView::new(Vec3::ZERO, wow_to_bevy([1.0, 0.0, 0.0]));
+        // The group's nearest corner is 5 yd out (bucket 0); the prop's centre 80 yd out (bucket 2)
+        // with a 20 yd radius, so its near edge is 60 yd out (bucket 1).
+        let mut doodad = host([80.0, 0.0, 5.0], Some((building, &[0])));
+        doodad.fade.radius = 20.0;
+        world.spawn(doodad);
+        let step = world
+            .run_system_once(move |hosts: Query<&DoodadAnimHost>, rooms: SceneRooms| {
+                doodad_step(hosts.single().expect("one host"), None, &view, &rooms)
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            step,
+            Some(SetStep::SortTable(
+                1,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 0,
+                    place: 0,
+                    group: 0,
+                    modr: 0,
+                }
+            ))
+        );
+    }
+
     /// The culls and the sorted-models pass (`0x793450`). The sort table keeps an object whose
     /// sphere the camera frustum keeps, though its box be outside (`0x79310e`); the room walk one
     /// whose sphere a view the walk carried into its group keeps (`0x7932f2`), not the camera
