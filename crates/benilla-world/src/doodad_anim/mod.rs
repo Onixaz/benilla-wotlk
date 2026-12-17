@@ -386,6 +386,36 @@ impl DoodadAnimHost {
         }
     }
 
+    /// Sets the placed box's largest side (yd), which picks the fade level
+    /// ([`crate::model_fade::fade_level`]), for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_box_size(mut self, size: f32) -> Self {
+        self.fade.size = size;
+        self
+    }
+
+    /// A synthetic map doodad host with no building or room, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn staged_map(
+        radius: f32,
+        center: Vec3,
+        clip: Option<(AnimationNodeIndex, f32)>,
+        armed_at: f32,
+        active: bool,
+    ) -> Self {
+        Self {
+            meshes: Vec::new(),
+            fade: crate::particles::EmitterFade::sphere(radius, center),
+            clip,
+            armed_at,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            active,
+            parked_at: 0.0,
+            fade_out: None,
+        }
+    }
+
     /// The animation id the host plays and the end of its current play-window on the shared
     /// clock; `None` on the gseq-only tier. The window is `NEG_INFINITY` until the next re-roll
     /// arms the requested id.

@@ -932,7 +932,8 @@ mod tests {
                         Some((node, 1.0)),
                         0.0,
                         true,
-                    ),
+                    )
+                    .with_box_size(2.0),
                     clip_anims(0, 0.5),
                     GlobalTransform::from_translation(center),
                     DoodadOrder {
@@ -1027,15 +1028,16 @@ mod tests {
         );
     }
 
-    /// A minimal app and a building with one exterior (`0x8`) group the sort table calls in bucket 1.
+    /// A minimal app and a building with one exterior (`0x8`) group at 0-120 x 0-20 yd, whose box
+    /// stays in view looking along WoW +X or +Y.
     fn exterior_group_app() -> (App, Entity) {
         use benilla_assets::{WmoGroupNav, WmoModel};
         let mut app = key_app();
         let model = WmoModel {
             group_nav: vec![WmoGroupNav {
                 flags: 0x8,
-                bbox_min: [60.0, -10.0, 0.0],
-                bbox_max: [80.0, 10.0, 10.0],
+                bbox_min: [0.0, 0.0, 0.0],
+                bbox_max: [120.0, 20.0, 10.0],
                 ref_start: 0,
                 ref_count: 0,
                 area_table_id: 0,
@@ -1064,8 +1066,15 @@ mod tests {
         (app, building)
     }
 
-    /// A keyed doodad host of `building`'s exterior group 0 at a WoW point.
-    fn spawn_keyed_doodad(app: &mut App, building: Entity, at: [f32; 3], radius: f32) -> Entity {
+    /// A keyed doodad host of `building`'s exterior group 0 at a WoW point, with a `box_size` yd
+    /// placed box that picks its fade level.
+    fn spawn_keyed_doodad(
+        app: &mut App,
+        building: Entity,
+        at: [f32; 3],
+        radius: f32,
+        box_size: f32,
+    ) -> Entity {
         use bevy::animation::graph::AnimationNodeIndex;
         let node = AnimationNodeIndex::new(0);
         let center = benilla_assets::coords::wow_to_bevy(at);
@@ -1079,7 +1088,8 @@ mod tests {
                     Some((node, 1.0)),
                     0.0,
                     true,
-                ),
+                )
+                .with_box_size(box_size),
                 clip_anims(0, 0.5),
                 GlobalTransform::from_translation(center),
                 DoodadOrder {
@@ -1154,20 +1164,22 @@ mod tests {
     }
 
     /// A doodad rejected by the frustum is set within 10 yd (`0x799a79`, `0x7988fc`,
-    /// `0x799c18`) and stopped beyond (`0x823f10` with 0).
+    /// `0x799c18`) and stopped beyond (`0x823f10` with 0). Both sit inside the building's
+    /// exterior group box, which stays in view after the turn (`0x79a205`).
     #[test]
     fn a_doodad_rejected_at_five_yards_stays_linked_and_at_fifteen_unlinks() {
         let (mut app, building) = exterior_group_app();
-        let near = spawn_keyed_doodad(&mut app, building, [5.0, 0.0, 0.0], 0.5);
-        let far = spawn_keyed_doodad(&mut app, building, [15.0, 0.0, 0.0], 0.5);
-        // In view: both link on the first update.
+        let near = spawn_keyed_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
+        let far = spawn_keyed_doodad(&mut app, building, [15.0, 0.5, 0.0], 0.5, 2.0);
+        // In view facing +X: both link on the first update.
         app.update();
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
-        // Turn the camera away: both are rejected, at 5 yd and at 15 yd from it.
-        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        // Turn to face +Y: the group box stays in view, both spheres are rejected by the side
+        // plane, at 5 yd and at 15 yd from the camera.
+        look_along(&mut app, [0.0, 1.0, 0.0]);
         for _ in 0..3 {
             app.update();
         }
@@ -1263,6 +1275,7 @@ mod tests {
     }
 
     /// A clock-driven doodad of `building`'s group 0 with a `$TST` key, 1 yd across, at a WoW point.
+    /// Its 15 yd placed box picks fade level 2, whose fade ends at 200 yd, past the tests' distances.
     fn prop_at(app: &mut App, building: Entity, at: [f32; 3]) -> Entity {
         let centre = benilla_assets::coords::wow_to_bevy(at);
         app.world_mut()
@@ -1275,7 +1288,8 @@ mod tests {
                     Some((bevy::animation::graph::AnimationNodeIndex::new(0), 1.0)),
                     0.0,
                     true,
-                ),
+                )
+                .with_box_size(15.0),
                 clip_anims(0, 0.5),
                 GlobalTransform::from_translation(centre),
                 DoodadOrder {
@@ -1424,5 +1438,112 @@ mod tests {
         assert_eq!(list_of(&app), [second], "the torn-down model unlinks");
         app.world_mut().entity_mut(first).insert(clip_anims(0, 0.5));
         assert_eq!(fire_frame(&mut app, &[first, second]), [first, second]);
+    }
+
+    /// A chunk's doodads are culled only after its box passes the frustum (`0x799df5` ->
+    /// `0x799980` at `0x799e3f`): a map doodad whose chunk cell leaves the view keeps its link
+    /// and keeps firing (`0x81c9c0` unlinks nothing).
+    #[test]
+    fn a_doodad_whose_chunk_box_leaves_the_view_keeps_firing() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
+        let doodad = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
+                    .with_box_size(2.0),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+            ))
+            .id();
+        app.update();
+        assert_eq!(list_of(&app), [doodad], "the in-view chunk links it");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to face −X: the chunk cell x 33..66 is behind the camera, so the chunk cull does
+        // not run and the doodad keeps its link and fires.
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(fired, [doodad], "the unreached chunk doodad keeps firing");
+        assert_eq!(list_of(&app), [doodad]);
+    }
+
+    /// An exterior group's doodads enter the buckets only after its box passes the frustum
+    /// (`0x79a205` -> `0x7998a0` at `0x79a242`): turning the camera so the whole group box is
+    /// behind it leaves the doodad linked and firing.
+    #[test]
+    fn a_doodad_whose_group_box_leaves_the_view_keeps_firing() {
+        let mut app = key_app();
+        let building = one_group_building(&mut app, 0x8, [60.0, -10.0, 0.0], [80.0, 10.0, 10.0]);
+        let doodad = spawn_keyed_doodad(&mut app, building, [65.0, 0.0, 1.0], 0.5, 2.0);
+        app.update();
+        assert_eq!(list_of(&app), [doodad], "the in-view group links it");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(fired, [doodad], "the unreached group doodad keeps firing");
+        assert_eq!(list_of(&app), [doodad]);
+    }
+
+    /// The scene add (`0x791cb0` at `0x799a2a`) sets a kept doodad animating only while its
+    /// distance fade is above zero (`0x791daf`): one whose box is past its fade band is not
+    /// reached, so it never links and fires nothing.
+    #[test]
+    fn a_doodad_kept_past_its_fade_band_stays_unlinked_and_fires_nothing() {
+        let (mut app, building) = exterior_group_app();
+        // A 1 yd box picks fade level 0, whose fade ends at 30 yd.
+        let doodad = spawn_keyed_doodad(&mut app, building, [65.0, 5.0, 1.0], 0.5, 1.0);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            Vec::<Entity>::new(),
+            "the faded doodad fires nothing"
+        );
+        assert!(
+            list_of(&app).is_empty(),
+            "and never links (doodad {doodad:?})"
+        );
+    }
+
+    /// The room walk's 10 yd test stops an interior prop past 10 yd (`0x799c2f`) and the scene
+    /// add (`0x799ca8` -> `0x791e33`) sets it again only while its distance fade is above zero
+    /// (`0x791daf`): kept in view but past its fade, it stays stopped.
+    #[test]
+    fn an_interior_prop_kept_past_its_fade_band_stays_stopped() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [300.0, 10.0, 5.0]);
+        // `prop_at`'s 15 yd box picks fade level 2, whose fade ends at 200 yd.
+        let prop = prop_at(&mut app, room, [205.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            Vec::<Entity>::new(),
+            "the faded interior prop fires nothing"
+        );
+        assert!(
+            list_of(&app).is_empty(),
+            "and stays stopped (prop {prop:?})"
+        );
     }
 }

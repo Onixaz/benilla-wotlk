@@ -980,9 +980,11 @@ mod tests {
         );
     }
 
-    /// A doodad host at a WoW point: a map doodad, or a building's of `groups`.
+    /// A doodad host at a WoW point: a map doodad, or a building's of `groups`. Its placed box is
+    /// 20 yd, past the 15 yd bound of fade level 3 (far 750 yd), so only the fade tests see a fade.
     fn host(at: [f32; 3], building: Option<(Entity, &[u16])>) -> DoodadAnimHost {
         let mut fade = crate::particles::EmitterFade::sphere(1.0, wow_to_bevy(at));
+        fade.size = 20.0;
         if let Some((instance, groups)) = building {
             fade.instance = Some(instance);
             fade.room = Some(crate::wmo_portal::WmoGroupVis {
@@ -1420,8 +1422,9 @@ mod tests {
         );
     }
 
-    /// The culls' three answers: a rejected doodad is set within 10 yd and stopped beyond
-    /// (`0x799a79`), and a model in a bucket the sort table does not visit is not reached.
+    /// The culls' three answers: a doodad the frustum rejects is set within 10 yd and stopped
+    /// beyond (`0x799a79`), and a model in a bucket the sort table does not visit is not reached.
+    /// The rejected doodads sit in a chunk cell that is in view, behind the 45° side plane.
     #[test]
     fn the_step_functions_answer_set_stop_and_not_reached() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1432,8 +1435,9 @@ mod tests {
         let cull = SceneCull::new(&camera, &frustum, 1000.0);
         let results = world
             .run_system_once(move |rooms: SceneRooms| {
-                let near = host([-5.0, 0.0, 0.0], None);
-                let far = host([-15.0, 0.0, 0.0], None);
+                // Chunk cell x and y 0..33.3: in view, though each sphere is outside y ≤ x.
+                let near = host([4.0, 8.0, 0.0], None);
+                let far = host([4.0, 14.0, 0.0], None);
                 let gone = host([2500.0, 0.0, 0.0], None);
                 [
                     doodad_step(&near, None, &view, &cull, &rooms),
@@ -1451,8 +1455,11 @@ mod tests {
                 ]
             })
             .expect("the step system runs");
-        assert!(matches!(results[0], ModelStep::Set(_)), "5 yd: set");
-        assert_eq!(results[1], ModelStep::Stop, "15 yd: stopped");
+        assert!(
+            matches!(results[0], ModelStep::Set(_)),
+            "8.9 yd: set within 10 yd"
+        );
+        assert_eq!(results[1], ModelStep::Stop, "14.6 yd: stopped");
         assert_eq!(
             results[2],
             ModelStep::NotReached,
@@ -1462,6 +1469,115 @@ mod tests {
             results[3],
             ModelStep::NotReached,
             "object past the last bucket"
+        );
+    }
+
+    /// A chunk's doodads are culled only after the chunk box passes the frustum (`0x799df5` ->
+    /// `0x799980` at `0x799e3f`), and an exterior group's only after its box passes (`0x79a205` ->
+    /// `0x7998a0` at `0x79a242`): a doodad in a chunk or group box out of view keeps its link.
+    #[test]
+    fn a_doodad_whose_chunk_or_group_box_is_out_of_view_is_not_reached() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![nav(0x8, [-70.0, -5.0, 0.0], [-60.0, 5.0, 10.0])],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                // A chunk doodad 15 yd behind the camera: its chunk cell x -33.3..0 is behind too.
+                let chunk = host([-15.0, 0.0, 0.0], None);
+                // An exterior group's doodad inside the group box behind the camera.
+                let group = host([-65.0, 0.0, 0.0], Some((building, &[0])));
+                [
+                    doodad_step(&chunk, None, &view, &cull, &rooms),
+                    doodad_step(&group, None, &view, &cull, &rooms),
+                ]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            steps,
+            [ModelStep::NotReached, ModelStep::NotReached],
+            "an out-of-view chunk or exterior group gets no cull call"
+        );
+    }
+
+    /// The scene add (`0x791cb0`, behind every kept doodad at `0x799a2a`/`0x7988b3`/`0x799ca8`)
+    /// returns before setting it animating (`0x791e33`) past its distance fade (`0x791daf`,
+    /// `0x791e1f`, `0x791e28`), so a kept doodad past its fade is not reached; an interior one
+    /// past 10 yd is stopped by the room cull (`0x799c2f`) and not set again.
+    #[test]
+    fn a_kept_doodad_past_its_fade_band_is_not_reached() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![
+                nav(0x8, [60.0, -5.0, 0.0], [70.0, 5.0, 10.0]),
+                nav(0, [10.0, -10.0, -5.0], [50.0, 10.0, 5.0]),
+            ],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true, true],
+                interior_fog: vec![false, false],
+                liquid_visited: vec![false, false],
+                views: Vec::new(),
+                flooded: vec![None, None],
+            })
+            .id();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let faded = |at: [f32; 3], building: Option<(Entity, &[u16])>| {
+                    let mut h = host(at, building);
+                    // A 1 yd box picks fade level 0, whose fade ends at 30 yd.
+                    h.fade.size = 1.0;
+                    h
+                };
+                // Kept chunk and exterior-group doodads at 40 and 65 yd, past the 30 yd fade.
+                let chunk = faded([40.0, 0.0, 0.0], None);
+                let group = faded([65.0, 0.0, 0.0], Some((building, &[0])));
+                let room = faded([35.0, 0.0, 0.0], Some((building, &[1])));
+                [
+                    doodad_step(&chunk, None, &view, &cull, &rooms),
+                    doodad_step(&group, None, &view, &cull, &rooms),
+                    doodad_step(&room, None, &view, &cull, &rooms),
+                ]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            steps,
+            [
+                ModelStep::NotReached,
+                ModelStep::NotReached,
+                ModelStep::Stop
+            ],
+            "a kept doodad past its fade is not set, and an interior one past 10 yd stays stopped"
         );
     }
 
