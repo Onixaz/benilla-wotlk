@@ -509,7 +509,7 @@ pub(super) fn takes_flight(player: &Player, delta: Vec3) -> bool {
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut approach: ResMut<Approach>,
     mut player: ResMut<Player>,
     mover: Query<&UnitSpeeds, With<Embodied>>,
@@ -600,7 +600,7 @@ pub(super) fn steer_approach(
             }
         }
     }
-    let dt = super::mover::move_step(&time).as_secs_f32();
+    let dt = super::mover::move_step(clock.frame()).as_secs_f32();
     let bearing = match (toward, delta) {
         (Toward::Sky(facing) | Toward::Face(facing), _) => facing,
         (_, Some(d)) => bearing_or(player.face_yaw, d),
@@ -664,9 +664,9 @@ pub(super) fn steer_approach(
     if let Some(delta) = delta.filter(|d| !pitch.pitching && takes_flight(&player, *d)) {
         super::move_trace::auto_move("take-off", player.pos, player.pos + delta);
         info!("approach: taking flight for a steep goal");
-        // The auto-move queues the flight start at its time and stamps it (`0x6ef230` at
-        // `0x731e0f`, `0x731e15`).
-        super::flight::queue_edge(&mut player, true, time.elapsed().as_millis() as u32);
+        // The auto-move queues the flight start at the clock it read (`0x86ae20` at `0x731a17`)
+        // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
+        super::flight::queue_edge(&mut player, true, clock.now());
         player.auto_forward = goal.held;
         return;
     }

@@ -27,7 +27,7 @@ pub(crate) struct Driven {
     pub(super) block: MoveBlock,
     pub(super) lists: FacetLists,
     /// The client time the last update ran to, ms; `None` before the first.
-    pub(super) last_ms: Option<u32>,
+    pub(crate) last_ms: Option<u32>,
     /// When the next heartbeat is due, ms (`[globals+0x13c]`).
     pub(super) deadline: u32,
     /// The position and facing the block last wrote to `Player`, to tell a write from elsewhere.

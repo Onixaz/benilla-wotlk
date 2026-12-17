@@ -169,7 +169,7 @@ impl FollowInput<'_, '_> {
 /// `0x6deb8c` -> `0x7317a0`).
 pub(super) fn steer_follow(
     mut commands: Commands,
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut follow: ResMut<FollowState>,
     mut player: ResMut<Player>,
     approach: Res<Approach>,
@@ -220,7 +220,7 @@ pub(super) fn steer_follow(
         crate::ui_follow::announce_end(&mut commands);
         return;
     }
-    let dt = super::mover::move_step(&time).as_secs_f32();
+    let dt = super::mover::move_step(clock.frame()).as_secs_f32();
     let bearing = approach::bearing_or(player.face_yaw, delta);
     let turning = approach::steer_turn(
         &mut player,
@@ -236,9 +236,9 @@ pub(super) fn steer_follow(
     if d2.sqrt() > STOP_DISTANCE && !pitch.pitching && approach::takes_flight(&player, delta) {
         super::move_trace::auto_move("take-off", player.pos, target.translation);
         info!("follow: taking flight for a steep followee");
-        // The auto-move queues the flight start at its time and stamps it (`0x6ef230` at
-        // `0x731e0f`, `0x731e15`).
-        super::flight::queue_edge(&mut player, true, time.elapsed().as_millis() as u32);
+        // The auto-move queues the flight start at the clock it read (`0x86ae20` at `0x731a17`)
+        // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
+        super::flight::queue_edge(&mut player, true, clock.now());
         player.auto_forward = follow.moving;
         return;
     }
@@ -272,7 +272,7 @@ pub(super) fn steer_follow(
     }
     // `WOW_FOLLOW_TRACE=1`: once a second, the distance left and the ground covered.
     if follow_trace_on() {
-        let now = time.elapsed_secs_f64();
+        let now = clock.frame().elapsed_secs_f64();
         if now - follow.traced_at >= 1.0 {
             // Silent until a first tick seeds the start point.
             if let Some(from) = follow.traced_pos {

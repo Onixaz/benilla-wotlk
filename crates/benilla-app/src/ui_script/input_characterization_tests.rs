@@ -1563,6 +1563,65 @@ fn a_server_path_stops_a_held_key_and_its_done_starts_it_again() {
     );
 }
 
+/// A server path on our mover runs in the movement idle at the clock the idle read as it started
+/// (`0x86ae20` at `0x6f1492`), the same read the body's update runs at (`0x6f13e0` -> `0x6f09f0` at
+/// `0x6f147f`), never the frame's clock: with the frame held 20 ms on the wall clock between its
+/// clock read and the idle, the path's update lands that much past the frame's clock.
+#[test]
+fn a_server_path_runs_at_the_idles_clock_read() {
+    const HOLD_MS: u32 = 20;
+    fn hold() {
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(HOLD_MS)));
+    }
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    uncovered(&mut rig);
+    rig.run(1);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::Automatic)
+        .add_systems(bevy::prelude::PreUpdate, hold);
+    rig.run(1);
+    let start = benilla_assets::coords::bevy_to_wow(pos(&rig));
+    let end = [start[0] + 20.0, start[1], start[2]];
+    rig.packets(
+        vec![SessionEvent::MonsterMove {
+            guid: ME,
+            transport: None,
+            seat: -1,
+            start,
+            spline_id: 7,
+            path: vec![start, end],
+            facing: benilla_protocol::MonsterMoveFacing::None,
+            stop: false,
+            duration_ms: 5000,
+            flying: false,
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            animation: None,
+            cycle: None,
+            spline_flags: 0,
+            waypoints: vec![end],
+        }],
+        1,
+    );
+    rig.run(1);
+    let world = rig.app.world();
+    let player = world.resource::<crate::player::Player>();
+    assert!(player.driven.path.is_some(), "the path is under way");
+    let frame_ms = world
+        .resource::<bevy::time::Time<bevy::time::Real>>()
+        .elapsed()
+        .as_millis() as u32;
+    let ran = player.driven.last_ms.expect("the path ran");
+    assert!(
+        ran.wrapping_sub(frame_ms) >= HOLD_MS - 1 && ran.wrapping_sub(frame_ms) < 10_000,
+        "the path ran at the idle's read: {ran} vs the frame's {frame_ms}"
+    );
+}
+
 /// A monster move on our player is on its block from its receipt (`0x73c8e0` from `0x73f64e`),
 /// so a far sight engaged later in the same poll finds its live path at the mover setter's gate
 /// (`0x7290c1`-`0x7290d8`) and skips the flush and `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x7290fd`):

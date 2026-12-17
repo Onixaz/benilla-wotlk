@@ -53,14 +53,17 @@ impl RideWorld<'_, '_> {
 /// acked. Runs at the head of `control`, which yields to the ride (`Player::server_riding`). Each
 /// step that sends or builds runs whole with the `World` lent, its mover syncs (`0x73d18b`,
 /// `0x71f28a`) run, their raises fired, before the next.
-pub(super) fn drive_self_ride(world: &mut World) {
-    if !build_held(world) {
+pub(super) fn drive_self_ride(world: &mut World, idle_ms: u32) {
+    if !build_held(world, idle_ms) {
         return;
     }
-    let Ok(step) = world.run_system_cached(ride_step) else {
+    let Ok(step) = world.run_system_cached_with(ride_step, idle_ms) else {
         return;
     };
-    sync_each(world, step.syncs);
+    // A done syncs at its own time, the update's (`0x5fbbc0` at `0x71f28a`, its time `0x71f21b`).
+    for _ in 0..step.syncs {
+        super::mover_sync::sync_at(world, true, idle_ms);
+    }
     if step.rode {
         let _ = world.run_system_cached(mirror_body);
     }
@@ -70,13 +73,15 @@ pub(super) fn drive_self_ride(world: &mut World) {
 /// (`0x73c8e0` from `0x73f64e`): its path is on the block from then on (`0x6eb680`), which the
 /// mover setter's gate reads (`0x7290c1`-`0x7290d8`), and its sync runs (`0x73d18b`).
 pub(crate) fn build_ride_at_receipt(world: &mut World) {
-    build_held(world);
+    let now_ms = crate::async_clock::now(world);
+    build_held(world, now_ms);
 }
 
 /// The paths named on the unit we drive and not yet built, each built as of its arrival in the
-/// order read, creates ahead of moves; false while no body is driven, the paths then held.
-fn build_held(world: &mut World) -> bool {
-    let Ok(Some(held)) = world.run_system_cached(ride_head) else {
+/// order read, creates ahead of moves, at the clock its step read (`now_ms`); false while no body
+/// is driven, the paths then held.
+fn build_held(world: &mut World, now_ms: u32) -> bool {
+    let Ok(Some(held)) = world.run_system_cached_with(ride_head, now_ms) else {
         return false;
     };
     for (at, ride) in held {
@@ -88,7 +93,8 @@ fn build_held(world: &mut World) -> bool {
     true
 }
 
-/// The syncs a step's sends owe, each with the `World` lent.
+/// The syncs a path's build owes, each with the `World` lent at the clock now (`0x86ae20` at
+/// `0x73d17e`, `0x5fbbc0` at `0x73d18b`).
 fn sync_each(world: &mut World, syncs: u8) {
     for _ in 0..syncs {
         super::mover_sync::sync_at_site(world, true);
@@ -114,14 +120,13 @@ type RideBody<'w, 's> = Query<
 /// The ride's head: a detach or a body not yet driven holds or drops the paths, a teleport since
 /// last frame voids the one under way; `Some` with the held paths to build.
 fn ride_head(
-    time: Res<Time>,
+    In(now_ms): In<u32>,
     mut commands: Commands,
     mut player: ResMut<Player>,
     mut moves: MessageReader<DrivenMove>,
     mut created: MessageReader<DrivenCreate>,
     q: RideBody,
 ) -> Option<Vec<(u32, HeldRide)>> {
-    let now_ms = time.elapsed().as_millis() as u32;
     // A free-fly detach abandons the ride (the server still ends it).
     if player.detached {
         moves.clear();
@@ -187,16 +192,16 @@ struct RideStep {
     syncs: u8,
 }
 
-/// The path's frame: the block's own path, or a vehicle seat's on the rider's legacy walk.
+/// The path's frame at the idle's clock (`0x6f1492`), the one the body's update runs at: the block's
+/// own path, or a vehicle seat's on the rider's legacy walk.
 fn ride_step(
-    time: Res<Time>,
+    In(now_ms): In<u32>,
     net: Res<NetCommands>,
     mut commands: Commands,
     mut player: ResMut<Player>,
     world: RideWorld,
     q: RideBody,
 ) -> RideStep {
-    let now_ms = time.elapsed().as_millis() as u32;
     let Ok((entity, transform, spline, stopped, _, _, store)) = q.single() else {
         return RideStep::default();
     };

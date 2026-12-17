@@ -15,8 +15,12 @@ const SPLINE_TIME_SKIP: u32 = 0x400;
 /// ([`server_ride::drive_self_ride`]), then the body up to its update, the update with the `World`
 /// lent between its pieces ([`drive_update`]), the body after it, then the stream it owes.
 pub(super) fn control(world: &mut World) {
-    server_ride::drive_self_ride(world);
-    let Some(Some(begun)) = crate::script_calls::raising_step_out(world, control_body) else {
+    // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
+    let idle_ms = crate::async_clock::now(world);
+    server_ride::drive_self_ride(world, idle_ms);
+    let Some(Some(begun)) =
+        crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
+    else {
         return;
     };
     let sends = match begun {
@@ -142,8 +146,10 @@ fn send_owed(world: &mut World, sends: Sends) {
 /// [`control`]'s body up to the update: what it raises fires as the step returns.
 #[allow(clippy::type_complexity)]
 fn control_body(
-    // The frame's clock, and the clock the movement idle reads as it starts (`0x6f1492`).
-    clock: crate::async_clock::AsyncClock,
+    // The clock the movement idle read as it started (`0x6f1492`).
+    In(idle_ms): In<u32>,
+    // The frame's clock.
+    time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     // Tupled parameters keep this system under Bevy's limit of 16.
@@ -229,8 +235,7 @@ fn control_body(
     ),
 ) -> Option<Begun> {
     let (world, transports) = (&world_q.0, &world_q.1);
-    let idle_ms = clock.now();
-    let time = clock.frame();
+    let time = &*time;
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
         return None;
     };
@@ -577,17 +582,17 @@ fn control_body(
         // The flight status check at the last update's end, beside the swim decision and ahead of
         // it (`0x73a890` from `0x73ab20`): its edge queues the flight start or end at that update's
         // time (`0x6ef230`), the start stamping the flight status time.
+        let at = player.driven.last_ms.unwrap_or(idle_ms);
         let edge = flight::status(
             player.modes.can_fly,
             player.flying,
             player.airborne_since.is_some(),
             player.airborne_since.is_some() && player.vel_y > 0.0,
             player.flight_since,
-            now,
+            at as f32 / 1000.0,
             || flight::height_above_ground(&collide, feet),
         );
         if let Some(edge) = edge {
-            let at = player.driven.last_ms.unwrap_or(idle_ms);
             let on = edge == flight::Edge::TakeOff;
             flight::queue_edge(&mut player, on, at);
             move_trace::flight(on, feet);
