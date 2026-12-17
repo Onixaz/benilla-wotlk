@@ -565,8 +565,13 @@ fn set_hyperlink(
             .map_or(-1, |c| reference_atoi(&rest[c + 1..]));
         return super::talent::set_talent_link(lua, this, id as u32, rank as i32);
     }
-    // Not built: a `trade:` link opening the linked book.
-    if link.contains("trade:") {
+    // `trade:` (`0x62dddd`-`0x62de03`): everything after `"trade:"` goes straight to the
+    // tradeskill link setter (`0x5de300`); no tooltip is built.
+    if let Some(at) = link.find("trade:") {
+        crate::script::calls::make(
+            lua,
+            crate::script::ScriptCall::SetTradeSkillLink(link[at + 6..].to_string()),
+        );
         return Ok(());
     }
     if super::achievement::set_achievement_link(lua, this, link)? {

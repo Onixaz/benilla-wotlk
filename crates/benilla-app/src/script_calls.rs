@@ -327,10 +327,18 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             return true;
         }
     }
-    // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    // `DropItemOnUnit` inside the call (`0x51bdd0`: player equip/trade and pet feed).
     if let ScriptCall::DropItemOnUnit(token) = call {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
             .is_some();
+    }
+    // `SetHyperlink` on `trade:` (`0x62ddf3` -> `0x5de300`): opens the linked recipe book inside
+    // the call.
+    if let ScriptCall::SetTradeSkillLink(raw) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_tradeskill::set_link(w, &raw))
+        })
+        .is_some();
     }
     // `Dismount()`'s send and the copy's drop or hold inside the call (`0x51d170` -> `0x7412e0`).
     if let ScriptCall::Dismount = call {
@@ -850,6 +858,7 @@ fn apply_one(
             | ScriptCall::SummonFriend { .. }
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
+            | ScriptCall::SetTradeSkillLink(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
             | ScriptCall::Mouselook(_)

@@ -85,6 +85,11 @@ impl TradeSession {
         self.pending.is_some()
     }
 
+    /// The open window's partner guid (`0xbfa658`), `None` with no trade window open.
+    pub(crate) fn partner(&self) -> Option<u64> {
+        self.partner
+    }
+
     /// An incoming `BEGIN_TRADE` under our own initiate's latch is answered busy and its initiator not stored (`0x7044ef`, `0x7044f7`); the window's leg then returns (`0x5873fe`).
     pub(crate) fn answers_busy(&self) -> bool {
         self.initiated
@@ -798,18 +803,41 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
             None
         }
     };
-    let now = frame_ms(world);
-    // A trade already pending or open shows its line (`0x703cf3`, `0x703d08`).
-    let refusal = refusal.or_else(|| {
-        world
-            .get_resource_or_init::<TradeSession>()
-            .target_set()
-            .then_some("ERR_ALREADY_TRADING")
-    });
     if let Some(key) = refusal {
         info!(target: "trade", "initiate at {target:#x} refused: {key}");
         let mut ui = world.get_resource_or_init::<crate::ui_script::live::UiEvents>();
         show_in_turn(&mut ui, "ui_trade", UiError::key(key));
+        return;
+    }
+    send_initiate_trade_with_net(world, target, false, net);
+}
+
+/// The trade initiate (`0x703cf0`): refuses with `ERR_ALREADY_TRADING` (`0xd3`) while a request
+/// is pending (`0x703cf3`, `0x703d03`), rate-limits to one a second (`0x703d14`-`0x703d3d`),
+/// latches `use_cursor` (`0x703d90`) and sends `CMSG_INITIATE_TRADE` (`0x703d78`).
+pub(crate) fn send_initiate_trade(world: &mut World, target: u64, use_cursor: bool) {
+    let Some(net) = world
+        .get_resource::<NetCommands>()
+        .map(|n| NetCommands(n.0.clone()))
+    else {
+        return;
+    };
+    send_initiate_trade_with_net(world, target, use_cursor, &net);
+}
+
+fn send_initiate_trade_with_net(
+    world: &mut World,
+    target: u64,
+    use_cursor: bool,
+    net: &NetCommands,
+) {
+    use crate::ui_action::{show_in_turn, UiError};
+    let now = frame_ms(world);
+    // A trade already pending or open shows its line (`0x703cf3`, `0x703d08`).
+    if world.get_resource_or_init::<TradeSession>().target_set() {
+        info!(target: "trade", "initiate at {target:#x} refused: ERR_ALREADY_TRADING");
+        let mut ui = world.get_resource_or_init::<crate::ui_script::live::UiEvents>();
+        show_in_turn(&mut ui, "ui_trade", UiError::key("ERR_ALREADY_TRADING"));
         return;
     }
     {
@@ -818,8 +846,7 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
         if !trade.request_gate(now) {
             return;
         }
-        // `InitiateTrade` asks for no cursor (`0x5226e1`); the drop on a player does (#1382).
-        trade.initiate(target, false);
+        trade.initiate(target, use_cursor);
     }
     info!(target: "trade", "initiate: {target:#x}; sending CMSG_INITIATE_TRADE");
     let _ = net.0.send(ClientCommand::InitiateTrade { target });
