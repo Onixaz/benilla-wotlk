@@ -62,6 +62,24 @@ pub(crate) fn lost(model: &super::Model, what: &str) {
     }
 }
 
+/// The part of `CMSG_BUG`'s environment text (`0x6b22a0`) the UI holds, read at the call; the host
+/// adds the account, the map and the position.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BugReportUi {
+    /// `Realm:`, the realm the session connected to.
+    pub realm: String,
+    /// `Character:`'s `name (level N race sex class)`, `None` without an active
+    /// player object.
+    pub character: Option<String>,
+    /// `Zone:` and its ` - subzone`, the `GetZoneText` and `GetSubZoneText` caches.
+    pub zone: String,
+    pub subzone: String,
+    /// `Target:`, the target's name while its object is held.
+    pub target: Option<String>,
+    /// `Auras:`, each held aura's spell name, `None` off the catalog, and id.
+    pub auras: Vec<(Option<String>, u32)>,
+}
+
 /// A verb's step the host decides over its lent state, inside the call that reached it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostAsk {
@@ -423,10 +441,11 @@ pub enum ScriptCall {
     /// `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`): flush and download changed/mismatched slots.
     DownloadSettings,
     /// `ReportBug(desc)` (`0x510930`, `suggestion = 0`) and `ReportSuggestion(desc)` (`0x510980`,
-    /// `suggestion = 1`): `CMSG_BUG` (`0x6b22a0`).
+    /// `suggestion = 1`): `CMSG_BUG` (`0x6b22a0`), its environment text's UI part read at the call.
     ReportBug {
         suggestion: u32,
         description: String,
+        report: BugReportUi,
     },
     /// `ChangePlayerDifficulty(difficulty)` (`0x52e420` -> `0x52d8d0`): dynamic raid difficulty
     /// (`0` or `1`), checked against cooldown before sending `CMSG_CHANGEPLAYER_DIFFICULTY`.

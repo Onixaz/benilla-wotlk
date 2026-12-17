@@ -176,7 +176,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `ReportBug("description")` (`0x510930`, suggestion 0) and `ReportSuggestion("description")`
-    // (`0x510980`, suggestion 1): `CMSG_BUG` (`0x6b22a0`), skipped on an empty description.
+    // (`0x510980`, suggestion 1): `CMSG_BUG` (`0x6b22a0`), skipped on an empty description, sent
+    // inside the call with the environment text built there.
     for (name, usage, suggestion) in [
         ("ReportBug", r#"Usage: ReportBug("description")"#, 0u32),
         (
@@ -190,11 +191,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(move |lua, desc: Value| {
                 let description = super::binding_abi::string_arg(lua, desc, usage)?;
                 if !description.is_empty() {
+                    let report = bug_report_ui(lua);
                     super::calls::make(
                         lua,
                         super::ScriptCall::ReportBug {
                             suggestion,
                             description,
+                            report,
                         },
                     );
                 }
@@ -203,8 +206,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
 
-    // Russian declension (`0x511dd0`, `0x511e80`): mirrors glue's `0x4dcf70`/`0x4dd020`; non-ruRU
-    // clients have no declension sets (`0x76dd40`/`0x76dd60`).
+    // Name declension (`0x511dd0`, `0x511e80`): outside ruRU the client has no declension sets
+    // (`0x76dd40`, `0x76dd60`), so the count is 0 and `DeclineName` answers five nils. A ruRU
+    // client declines by the Russian rule set behind them, which is unbuilt: it answers the same.
     g.set(
         "GetNumDeclensionSets",
         lua.create_function(|lua, args: MultiValue| {
@@ -492,6 +496,48 @@ impl super::UiScript {
             // `GetRealmName()`; the engine write queues the change, so it is saved.
             super::cvars::set_from_engine(&mut model, "realmName", realm.to_string());
         }
+    }
+}
+
+/// The UI's part of `CMSG_BUG`'s environment text (`0x6b22a0`), read at the call: the realm, the
+/// active player's `Character:` line off its descriptor, the zone caches, the held target's name
+/// and the player's auras in slot order, each named off `Spell.dbc` or `UNKNOWN`.
+fn bug_report_ui(lua: &Lua) -> super::BugReportUi {
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
+    let character = model.unit("player").filter(|u| u.has_object).map(|u| {
+        // The sex names table (`0xad6628`) by `UNIT_FIELD_BYTES_0` byte 2, here on `UnitSex`'s scale.
+        let sex = match u.sex {
+            2 => "Male",
+            3 => "Female",
+            _ => "NOSEX",
+        };
+        format!(
+            "{} (level {} {} {} {})",
+            u.name.as_deref().unwrap_or_default(),
+            u.level,
+            u.race.as_deref().unwrap_or("Unknown"),
+            sex,
+            u.class.as_deref().unwrap_or("Unknown"),
+        )
+    });
+    let target = model
+        .unit("target")
+        .filter(|u| u.has_object)
+        .map(|u| u.name.clone().unwrap_or_default());
+    let auras = if character.is_some() {
+        super::aura::held_auras(&model, model.player_guid())
+    } else {
+        Vec::new()
+    };
+    super::BugReportUi {
+        realm: model.realm_name.clone(),
+        character,
+        zone: model.zone.zone.clone(),
+        subzone: model.zone.subzone.clone(),
+        target,
+        auras,
     }
 }
 

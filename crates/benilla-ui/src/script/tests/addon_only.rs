@@ -557,11 +557,13 @@ fn unit_movement_quest_channel_and_client_addon_only_verbs() {
             ScriptCall::DownloadSettings,
             ScriptCall::ReportBug {
                 suggestion: 0,
-                description: "bad".into()
+                description: "bad".into(),
+                report: Default::default(),
             },
             ScriptCall::ReportBug {
                 suggestion: 1,
-                description: "idea".into()
+                description: "idea".into(),
+                report: Default::default(),
             },
         ]
     );

@@ -35,6 +35,50 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     applied
 }
 
+/// `CMSG_BUG`'s environment text (`0x6b22a0`) from the machine-free lines on: the version, then
+/// with an account the realm and the account, then with an active player its character, map, zone,
+/// position, target and auras, each line as 12340 prints it. The machine lines 12340 opens with
+/// (the OS user and computer names, the processors, the memory and the OS version) are not sent.
+fn bug_report_text(
+    ui: &benilla_ui::script::BugReportUi,
+    account: Option<&str>,
+    map: Option<(u32, Option<String>)>,
+    place: Option<([f32; 3], f32)>,
+) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("Version:\tWoW [Release] Build 12340 (Jun 24 2010 23:54:57)\n");
+    let Some(account) = account else {
+        return s;
+    };
+    let _ = write!(s, "Realm:\t{}\nAccount:\t{account}\n", ui.realm);
+    let Some(character) = &ui.character else {
+        return s;
+    };
+    let _ = writeln!(s, "Character:\t{character}");
+    let (map, directory) = map.unwrap_or((0, None));
+    let _ = match directory {
+        Some(d) => writeln!(s, "Map:\t\t{map} ({d})"),
+        None => writeln!(s, "Map:\t\t{map}"),
+    };
+    if !ui.zone.is_empty() {
+        let _ = write!(s, "Zone:\t\t{}", ui.zone);
+        if !ui.subzone.is_empty() {
+            let _ = write!(s, " - {}", ui.subzone);
+        }
+        s.push('\n');
+    }
+    let ([x, y, z], facing) = place.unwrap_or_default();
+    let _ = writeln!(s, "Position:\t{x:.6} {y:.6} {z:.6}, {facing:.6}");
+    if let Some(target) = &ui.target {
+        let _ = writeln!(s, "Target:\t{target}");
+    }
+    s.push_str("Auras:\n");
+    for (name, id) in &ui.auras {
+        let _ = writeln!(s, "\t{}({id})", name.as_deref().unwrap_or("UNKNOWN"));
+    }
+    s
+}
+
 /// [`apply_in_call`]'s step, each call through its owner's applier.
 fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     use crate::ui_script::safe_world::with_world;
@@ -323,22 +367,28 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::ReportBug {
         suggestion,
         description,
+        report,
     } = call
     {
         return with_world(|world| {
-            let content = world
+            let account = crate::local_state::account().filter(|a| !a.is_empty());
+            let map = world
+                .get_resource::<benilla_world::world_map::CurrentMap>()
+                .map(|m| m.0);
+            let directory = map.and_then(|m| {
+                world
+                    .get_resource::<benilla_assets::MapCatalogRes>()
+                    .and_then(|c| c.0.directory(m).map(str::to_string))
+            });
+            let place = world
                 .get_resource::<crate::player::Player>()
-                .map(|p| {
-                    let pos = benilla_assets::coords::bevy_to_wow(p.pos);
-                    format!(
-                        "Position:\t{} {} {}, {}\n",
-                        pos[0],
-                        pos[1],
-                        pos[2],
-                        p.facing()
-                    )
-                })
-                .unwrap_or_default();
+                .map(|p| (benilla_assets::coords::bevy_to_wow(p.pos), p.facing()));
+            let content = bug_report_text(
+                &report,
+                account.as_deref(),
+                map.map(|m| (m, directory)),
+                place,
+            );
             if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
                 let _ = net.0.send(crate::net::ClientCommand::ReportBug {
                     suggestion,
@@ -2143,6 +2193,55 @@ mod tests {
                 .next_count(),
             next.wrapping_add(1).max(1),
             "one count taken"
+        );
+    }
+
+    /// `0x6b22a0`'s lines past the machine block: the version alone without an account, the realm
+    /// and account without a player, then the character's lines in 12340's order and formats.
+    #[test]
+    fn the_bug_report_text_prints_12340_lines() {
+        let version = "Version:\tWoW [Release] Build 12340 (Jun 24 2010 23:54:57)\n";
+        let mut ui = benilla_ui::script::BugReportUi {
+            realm: "AzerothCore".into(),
+            ..Default::default()
+        };
+        assert_eq!(bug_report_text(&ui, None, None, None), version);
+        assert_eq!(
+            bug_report_text(&ui, Some("PROBE"), Some((0, None)), None),
+            format!("{version}Realm:\tAzerothCore\nAccount:\tPROBE\n")
+        );
+        ui.character = Some("Macclaude (level 80 Undead Male Warrior)".into());
+        ui.zone = "Durotar".into();
+        ui.subzone = "Razor Hill".into();
+        ui.target = Some("Training Dummy".into());
+        ui.auras = vec![(Some("Battle Shout".into()), 47436), (None, 99999)];
+        assert_eq!(
+            bug_report_text(
+                &ui,
+                Some("PROBE"),
+                Some((1, Some("Kalimdor".into()))),
+                Some(([1.5, -2.25, 3.0], 0.5)),
+            ),
+            format!(
+                "{version}Realm:\tAzerothCore\nAccount:\tPROBE\n\
+                 Character:\tMacclaude (level 80 Undead Male Warrior)\n\
+                 Map:\t\t1 (Kalimdor)\n\
+                 Zone:\t\tDurotar - Razor Hill\n\
+                 Position:\t1.500000 -2.250000 3.000000, 0.500000\n\
+                 Target:\tTraining Dummy\n\
+                 Auras:\n\tBattle Shout(47436)\n\tUNKNOWN(99999)\n"
+            )
+        );
+        // No zone text leaves the line out; an unknown map prints its id alone.
+        ui.zone.clear();
+        ui.target = None;
+        ui.auras.clear();
+        let text = bug_report_text(&ui, Some("PROBE"), Some((9999, None)), None);
+        assert!(
+            text.ends_with(
+                "Map:\t\t9999\nPosition:\t0.000000 0.000000 0.000000, 0.000000\nAuras:\n"
+            ),
+            "{text}"
         );
     }
 }
