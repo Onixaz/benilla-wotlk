@@ -141,8 +141,9 @@ fn ride_head(
     }
     // Until we drive a body, a path is held, not lost: the server resumes a taxi in the packet
     // after the world verify, while we still load.
+    // A re-seat owed still drives the last body: the store's new mover takes its paths from it.
     let body = q.single();
-    if !player.active || body.is_err() {
+    if !player.active || body.is_err() || player.reseat {
         hold(&mut player, &mut created, &mut moves, now_ms);
         return None;
     }
@@ -584,27 +585,44 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
 /// its receipt as on any unit (`0x73c8e0` from `0x73f64e`); `seat` names a vehicle seat's path.
 pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: bool) {
     // The setter already stored our guid (`0x72910a`) ahead of the re-seat: the move is the
-    // mover's, held for our body until it is driven again.
-    if !seat
-        && world
-            .get_resource::<Player>()
-            .is_some_and(|p| p.foreign_mover.is_none())
+    // mover's, held for our body until it is driven again ([`ride_head`]); a seat's is re-read
+    // off our body's own spline at the ride's step.
+    if world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.foreign_mover.is_none())
     {
-        world.write_message(m);
-        build_ride_at_receipt(world);
+        if !seat {
+            world.write_message(m);
+            build_ride_at_receipt(world);
+        }
         return;
     }
     let now_ms = crate::async_clock::now(world);
-    let _ = world.run_system_cached_with(our_body_move, (now_ms, m, seat));
+    let stop = m.stop;
+    let built = world
+        .run_system_cached_with(our_body_move, (now_ms, m, seat))
+        .unwrap_or(false);
+    // A path our body's root refused (`0x6eb6a1`) does not move it on the legacy walk either.
+    let rooted = world
+        .get_resource::<Player>()
+        .and_then(|p| p.own_modes)
+        .is_some_and(|m| m.rooted || m.pending_root);
+    if !seat && !stop && !built && rooted {
+        let mut me = world.query_filtered::<Entity, With<crate::net::SelfPlayer>>();
+        if let Ok(e) = me.single(world) {
+            world.entity_mut(e).remove::<Spline>();
+        }
+    }
 }
 
-/// Our body's block is its last path's, else seeded where its body stands with its own speeds.
+/// Our body's block is its last path's, else seeded where its body stands with its own speeds;
+/// whether a path now runs on it.
 fn our_body_move(
     In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
     mut player: ResMut<Player>,
     world: RideWorld,
     me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
-) {
+) -> bool {
     let seed = me.single().map_or_else(
         |_| Default::default(),
         |(t, speeds)| {
@@ -651,6 +669,7 @@ fn our_body_move(
         );
     });
     super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
+    player.body_path.is_some()
 }
 
 /// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),

@@ -141,7 +141,7 @@ fn queue_wobble(
     approach: Res<super::Approach>,
     rig: Res<super::CameraControl>,
     binds: Option<Res<crate::bindings::BindingsState>>,
-    view_subject: Res<super::view_subject::ViewSubject>,
+    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<crate::net::Embodied>>,
 ) -> bool {
     // The display update takes the active player (`0x4f8731`-`0x4f874e`): our own body.
@@ -154,7 +154,11 @@ fn queue_wobble(
     let s = &store.0;
     let mover = super::state::MoverInput {
         dead: s.unit_is_dead(),
-        view_is_out: super::state::view_is_out(true, view_subject.remote.is_some()),
+        // The active player's far-sight bit (`0x5fa0ad`).
+        view_is_out: super::state::view_is_out(
+            true,
+            mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
+        ),
     };
     let stunned = s.unit_flags() & super::UNIT_FLAG_STUNNED != 0;
     // `0x5fa0d0`: the input control's precondition, a path without `0x400` (`0x5fa08e`) or a lost

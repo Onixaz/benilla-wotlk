@@ -214,9 +214,8 @@ pub(crate) struct MoverInput {
     /// ghost has health 1 from the server, so it passes and keeps every input.
     pub(crate) dead: bool,
     /// The far-sight term, held true while our view is out on a far-sight object and we drive our
-    /// own body: `[mover+0x1c70] & 1`, read only when the mover is the active player. The latch
-    /// sets only once the subject resolves, so this follows the resolved
-    /// [`super::view_subject::ViewSubject`], not the raw `PLAYER_FARSIGHT` field.
+    /// own body: the active player's far-sight bit (`0x5fa0ad`), read only when the mover is the
+    /// active player.
     pub(crate) view_is_out: bool,
 }
 

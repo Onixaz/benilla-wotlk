@@ -445,10 +445,14 @@ pub(super) fn our_body_moved(
     {
         block.halt();
     }
-    if player.own_modes.is_some_and(|m| m.rooted) {
-        block.flags |= benilla_movement::flags::ROOT;
-    } else {
-        block.flags &= !benilla_movement::flags::ROOT;
+    use benilla_movement::flags::{PENDING_ROOT, ROOT};
+    let own = player.own_modes.unwrap_or_default();
+    block.flags &= !(ROOT | PENDING_ROOT);
+    if own.rooted {
+        block.flags |= ROOT;
+    }
+    if own.pending_root {
+        block.flags |= PENDING_ROOT;
     }
     let Some(build) = build else {
         return;
