@@ -772,14 +772,44 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// `GetMovieResolution()` (`0x4dd610`, bound in the glue and in game): `gxResolution`'s width.
+///
+/// Deviation: benilla's `gxResolution` defaults to `""` (unpicked) instead of `"1024x768"`; when
+/// it carries no positive width, fall back to the active display/window physical width (as
+/// [`super::cvars::display_modes`] does) so `MovieFrame` picks the 1024px cinematics on displays
+/// at least 1024px wide rather than falling back to 800px.
 pub(super) fn movie_resolution(lua: &Lua) -> f64 {
+    let picked = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        model
+            .cvars
+            .get("gxresolution")
+            .and_then(|s| {
+                s.value
+                    .split(['x', 'X'])
+                    .next()
+                    .map(super::glue_core::leading_int)
+            })
+            .filter(|&w| w > 0)
+    };
+    if let Some(width) = picked {
+        return width as f64;
+    }
+    if let Some(width) = super::live::read_live(|l| l.screen_modes())
+        .flatten()
+        .and_then(|(_, in_use)| in_use)
+        .map(|r| r.width)
+        .filter(|&w| w > 0)
+    {
+        return f64::from(width);
+    }
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
-    let width = model
-        .cvars
-        .get("gxresolution")
-        .and_then(|s| s.value.split('x').next().map(super::glue_core::leading_int))
-        .unwrap_or(0);
-    width as f64
+    model
+        .current_resolution
+        .and_then(|i| model.screen_modes.get(i))
+        .map(|m| f64::from(m.size.width))
+        .unwrap_or(0.0)
 }
