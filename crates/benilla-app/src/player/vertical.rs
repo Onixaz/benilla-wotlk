@@ -26,7 +26,9 @@ pub(super) enum JumpPress {
 /// The core's inputs.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct JumpInputs {
-    /// The rider's mount display, 0 for none or for a mount kept only for its passengers.
+    /// The rider's mount display, 0 for none or for a mount kept only for its passengers. The
+    /// field reads 0 through a dismount's exit animation, where the reference keeps the old display
+    /// under its dismount bit (`0x740487`) and jumps on that bit alike (`0x72ec3a`).
     pub mount_display: u32,
     /// The mount model's flag `0x400` (`0x72ec25`).
     pub mount_jumps_when_still: bool,
