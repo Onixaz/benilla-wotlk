@@ -475,3 +475,88 @@ fn a_just_shown_child_root_is_visible_before_visibility_propagates() {
         "the gate's live Hidden write hides the child before propagation"
     );
 }
+
+/// The attachment record's byte samples the record bone's own sequence (`0x82e5a1`-`0x82e5ab`
+/// indexes the bone state array by the record's bone; `0x82b270` reads that state's sequence at
+/// `0x82b280`), so an upper-body overlay's node on bone 1 wins over a heavier base on bone 0.
+#[test]
+fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
+    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let base = AnimationNodeIndex::new(0);
+    let upper = AnimationNodeIndex::new(1);
+    let mut pose = benilla_assets::PoseSource::default();
+    // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
+    pose.bone_masks = vec![1 << 2, 0];
+    pose.set_node(base, 0, 0);
+    pose.set_node(upper, 1, 1 << 2);
+    pose.set_node_seq(base, 0);
+    let clip = |node, seq_index| benilla_assets::AnimClip {
+        anim_id: 0,
+        seq_index,
+        node,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(base, 0), clip(upper, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(base).set_weight(8.0);
+    player.play(upper).set_weight(1.0);
+    let track = |base_shown: bool, overlay_shown: bool| {
+        let constant = |v: bool| benilla_formats::KeyAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, f32::from(u8::from(v)))],
+        };
+        let loops = benilla_formats::SeqLoops::new(vec![
+            Some(constant(base_shown)),
+            Some(constant(overlay_shown)),
+        ])
+        .expect("a loop");
+        crate::scene_list::AttachmentVisibility(std::sync::Arc::new(
+            benilla_formats::AttachmentVisibility::with_bones(vec![Some((1, loops))]),
+        ))
+    };
+    let mut world = World::new();
+    let parent = world.spawn((track(true, false), player, anims)).id();
+    let child = world
+        .spawn((
+            InheritedVisibility::VISIBLE,
+            crate::model_fade::ParentModel(parent),
+            crate::scene_list::AttachedSlot(0),
+        ))
+        .id();
+    let shown = world
+        .run_system_once(move |links: crate::scene_list::ModelLinks| links.shown(child, 0.0))
+        .expect("the links system runs");
+    assert!(!shown, "the record bone's overlay sequence hides the slot");
+    world.entity_mut(parent).insert(track(false, true));
+    let shown = world
+        .run_system_once(move |links: crate::scene_list::ModelLinks| links.shown(child, 0.0))
+        .expect("the links system runs");
+    assert!(shown, "the record bone's overlay sequence shows the slot");
+}

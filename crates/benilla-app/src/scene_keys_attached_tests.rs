@@ -360,3 +360,140 @@ fn a_seat_hidden_root_stays_hidden_under_a_linked_shown_parent() {
     app.update();
     assert!(!hidden(&app, ammo), "off the seat, the root draws");
 }
+
+/// A clip record for graph node `node` and file sequence slot `seq_index`.
+fn plain_clip(
+    node: bevy::animation::graph::AnimationNodeIndex,
+    seq_index: usize,
+) -> benilla_assets::AnimClip {
+    benilla_assets::AnimClip {
+        anim_id: 0,
+        seq_index,
+        node,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    }
+}
+
+/// Attachment id 0 on record bone 1: set 0 holds `base_shown`, set 1 samples the keyed overlay
+/// track at the clip time (0.4 s period, step).
+fn overlay_slot_track(base_shown: bool, overlay_keys: Vec<(f32, f32)>) -> AttachmentVisibility {
+    let constant = |v: f32| benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, v)],
+    };
+    let overlay = benilla_formats::KeyAnim {
+        period: 0.4,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: overlay_keys,
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![
+        Some(constant(f32::from(u8::from(base_shown)))),
+        Some(overlay),
+    ])
+    .expect("a loop");
+    AttachmentVisibility(std::sync::Arc::new(
+        benilla_formats::AttachmentVisibility::with_bones(vec![Some((1, loops))]),
+    ))
+}
+
+/// The attachment record's byte is sampled at its own bone's sequence (`0x82e5a1`-`0x82e5ab`
+/// indexes the bone state array by the record's bone; `0x82b270` reads that state's sequence at
+/// `0x82b280` and time), so an upper-body overlay's node on bone 1 wins over a heavier base on
+/// bone 0, with the overlay clip's time.
+#[test]
+fn the_attachment_byte_samples_the_record_bones_overlay_node() {
+    use bevy::animation::graph::AnimationGraph;
+
+    let mut app = chain_app();
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let clip = bevy::animation::AnimationClip::default();
+    let clip_handle = app
+        .world_mut()
+        .resource_mut::<Assets<bevy::animation::AnimationClip>>()
+        .add(clip);
+    let base = graph.add_clip(clip_handle.clone(), 1.0, root);
+    let upper = graph.add_clip_with_mask(clip_handle, 1 << 2, 1.0, root);
+    let mut pose = benilla_assets::PoseSource::default();
+    // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
+    pose.bone_masks = vec![1 << 2, 0];
+    pose.set_node(base, 0, 0);
+    pose.set_node(upper, 1, 1 << 2);
+    pose.set_node_seq(base, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![plain_clip(base, 0), plain_clip(upper, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(base).set_weight(8.0);
+    player.animation_mut(base).unwrap().seek_to(0.1);
+    player.play(upper).set_weight(1.0);
+    player.animation_mut(upper).unwrap().seek_to(0.3);
+    let parent = app
+        .world_mut()
+        .spawn((
+            SceneAnimLinked(true),
+            overlay_slot_track(true, vec![(0.0, 1.0), (0.2, 0.0)]),
+            player,
+            anims.clone(),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            ParentModel(parent),
+            AttachedSlot(0),
+            AnimationPlayer::default(),
+        ))
+        .id();
+    app.update();
+    // The base sequence (slot 0) shows; the overlay sequence (slot 1) hides at 0.3 s.
+    assert!(
+        parked(&app, child) && hidden(&app, child),
+        "the record bone's overlay sequence hides the slot"
+    );
+    // The overlay shows at 0.1 s while the base sequence (slot 0) hides.
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(overlay_slot_track(false, vec![(0.0, 1.0), (0.2, 0.0)]));
+    app.world_mut()
+        .get_mut::<AnimationPlayer>(parent)
+        .unwrap()
+        .animation_mut(upper)
+        .unwrap()
+        .seek_to(0.1);
+    app.update();
+    assert!(
+        !parked(&app, child) && !hidden(&app, child),
+        "the record bone's overlay sequence at 0.1 s shows the slot"
+    );
+}

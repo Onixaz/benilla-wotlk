@@ -86,23 +86,55 @@ pub fn parse_m2_attachments(model: &M2Model) -> Vec<M2Attachment> {
         .collect()
 }
 
+/// One attachment record's hiding track and the bone whose state indexes it (`0x82e5a1`-`0x82e5ab`
+/// reads the record's bone at `+0x4`).
+#[derive(Clone, Debug, PartialEq)]
+struct AttachmentSlot {
+    bone: u16,
+    loops: SeqLoops<f32>,
+}
+
 /// A model's attachment visibility tracks, indexed by attachment id: the byte the model's
 /// attachment animate writes per record (`0x82e550` at `0x82e5b8`, read by the child walk at
 /// `0x828f50`), nonzero while the slot shows. `None` for an id whose track never hides it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AttachmentVisibility {
-    per_id: Vec<Option<SeqLoops<f32>>>,
+    per_id: Vec<Option<AttachmentSlot>>,
 }
 
 impl AttachmentVisibility {
-    /// From one baked entry per attachment id.
+    /// From one baked entry per attachment id, with no record bone recorded (bone 0).
     pub fn new(per_id: Vec<Option<SeqLoops<f32>>>) -> Self {
-        Self { per_id }
+        Self {
+            per_id: per_id
+                .into_iter()
+                .map(|loops| loops.map(|loops| AttachmentSlot { bone: 0, loops }))
+                .collect(),
+        }
+    }
+
+    /// From one baked entry per attachment id with its record's bone (`0x82e5a1`-`0x82e5ab`).
+    pub fn with_bones(per_id: Vec<Option<(u16, SeqLoops<f32>)>>) -> Self {
+        Self {
+            per_id: per_id
+                .into_iter()
+                .map(|s| s.map(|(bone, loops)| AttachmentSlot { bone, loops }))
+                .collect(),
+        }
     }
 
     /// Whether no attachment id has a hiding track.
     pub fn is_empty(&self) -> bool {
         self.per_id.iter().all(Option::is_none)
+    }
+
+    /// The bone of attachment `id`'s record (`0x82e5a1`-`0x82e5ab` indexes the bone state array by
+    /// it), 0 when the id has no hiding track or is past the lookup.
+    pub fn bone(&self, id: u16) -> u16 {
+        self.per_id
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .map_or(0, |slot| slot.bone)
     }
 
     /// Whether attachment `id` shows at playing file slot `seq` and clip time `elapsed` seconds,
@@ -112,10 +144,10 @@ impl AttachmentVisibility {
     /// when `1.0` equals `+0x198` at `0x828f6d`); a one-key track is constant, so sampling it
     /// here leaves the same byte.
     pub fn shown(&self, id: u16, seq: Option<usize>, elapsed: f32, shared_now: f64) -> bool {
-        let Some(loops) = self.per_id.get(id as usize).and_then(Option::as_ref) else {
+        let Some(slot) = self.per_id.get(id as usize).and_then(Option::as_ref) else {
             return true;
         };
-        let Some(anim) = loops.seq(seq) else {
+        let Some(anim) = slot.loops.seq(seq) else {
             return true;
         };
         anim.sample(anim.clock(elapsed, shared_now)) > 0.0
@@ -146,17 +178,18 @@ pub fn parse_m2_attachment_visibility(model: &M2Model) -> AttachmentVisibility {
             }
             let mut step = track.clone();
             step.interp = 0;
-            SeqLoops::new(
+            let loops = SeqLoops::new(
                 slots
                     .iter()
                     .map(|&slot| {
                         bake_track(&step, gseq, Some(slot), |v| v, |v| v > 0.0, |v| v > 0.0)
                     })
                     .collect(),
-            )
+            )?;
+            Some((record.bone, loops))
         })
         .collect();
-    AttachmentVisibility { per_id }
+    AttachmentVisibility::with_bones(per_id)
 }
 
 /// An event record's position half, looked up by 4CC, first match: the cast-release points
