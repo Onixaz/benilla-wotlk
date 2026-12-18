@@ -956,8 +956,23 @@ fn on_member_stats(
         ResMut<crate::ui_script::live::UiEvents>,
         Option<Res<crate::vehicle::VehicleTables>>,
     ),
+    index: Res<GuidIndex>,
+    stores: Query<&ObjectStore>,
 ) {
     if let SessionEvent::PartyMemberStats { guid, full, info } = ev {
+        // `0x6cf9fa`: the arena byte adds the opponent (and its pet, `0x6cfc45`) before the
+        // record is read (`0x6cfa1d`), stored (`0x6cfdfe`) and dispatched.
+        let opponent_added = info.arena_opponent
+            && arena.as_deref_mut().is_some_and(|arena| {
+                crate::ui_arena::add_from_stats(
+                    arena,
+                    guid,
+                    info.pet_guid,
+                    &crate::ui_arena::pet_of(&index, &stores),
+                    &mut ui,
+                );
+                true
+            });
         // `0x6cfda4`-`0x6cfdd2`: a newly streamed arena opponent forces a full change mask once.
         let forced = arena
             .as_deref_mut()
@@ -977,8 +992,17 @@ fn on_member_stats(
         };
         let seat_before = seat_of(&group);
         let old = group.stats.get(&guid).cloned().unwrap_or_default();
-        // An opponent's own record (`0x5497c0`), which no roster write drops.
-        if let Some(arena) = arena.as_deref_mut() {
+        // An opponent's own record (`0x5497c0`), which no roster write drops. After an add it is
+        // a later step, so the add's `"seen"` listeners read the record as it stood.
+        if opponent_added {
+            let info = info.clone();
+            ui.world(move |world| {
+                if let Some(mut arena) = world.get_resource_mut::<crate::ui_arena::ArenaOpponents>()
+                {
+                    arena.merge_stats(guid, full, &info);
+                }
+            });
+        } else if let Some(arena) = arena.as_deref_mut() {
             arena.merge_stats(guid, full, &info);
         }
         group.apply_stats(guid, full, *info);

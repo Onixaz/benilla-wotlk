@@ -109,7 +109,7 @@ pub(crate) fn leave_mode(
             flags.0 &= !MODE_BITS;
         }
         crate::game_loop::unregister_idle(world, IdleHandler::AutoCombat);
-        crate::bindings::update_combat_binding_mode(world);
+        crate::bindings::refresh_combat_binding_layer(world);
     });
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn at_destroy(world: &mut World) {
     if let Some(mut flags) = world.get_resource_mut::<CombatModeFlags>() {
         flags.0 &= !MODE_BITS;
     }
-    crate::bindings::update_combat_binding_mode(world);
+    crate::bindings::refresh_combat_binding_layer(world);
 }
 
 /// The auto-ranged spell's clear (`0x7fe140` with 0), in a world that may have no spell state.
@@ -340,7 +340,7 @@ pub(crate) fn enter(world: &mut World, target: u64, queue_ranged: bool) {
         bits |= MODE_RANGED;
     }
     world.get_resource_or_init::<CombatModeFlags>().0 |= bits;
-    crate::bindings::update_combat_binding_mode(world);
+    crate::bindings::refresh_combat_binding_layer(world);
 }
 
 /// `ERR_CLIENT_LOCKED_OUT` (`0x6e4af8`).
@@ -383,7 +383,7 @@ fn exit(
     flags.0 &= !MODE_BITS;
     ecs.queue(|world: &mut World| {
         crate::game_loop::unregister_idle(world, IdleHandler::AutoCombat);
-        crate::bindings::update_combat_binding_mode(world);
+        crate::bindings::refresh_combat_binding_layer(world);
     });
 }
 

@@ -78,8 +78,12 @@ pub(crate) fn decode(text: &str, defaults: &ModeBindings) -> (ModeBindings, Vec<
             };
             let list = &mut set[mode];
             list.retain(|(k, _)| k != key);
+            // Mode 0's `NONE` is the default key unbound; a higher mode keeps it, as the bind
+            // stores it there to shadow the lower modes (`0x562ed0`).
             if !command.eq_ignore_ascii_case(NONE) {
                 list.push((key.to_string(), command.to_string()));
+            } else if mode > 0 {
+                list.push((key.to_string(), NONE.to_string()));
             }
         } else if let Some(rest) = strip_ci(line, "modifiedclick ") {
             if let Some((binding, action)) = split_token(rest) {
@@ -188,5 +192,21 @@ mod tests {
             set[0].contains(&("SPACE".into(), "JUMP".into())),
             "the defaults stand"
         );
+    }
+
+    /// A higher mode's unbind is a stored `NONE` (`0x562ed0`), written under its mode and read
+    /// back as one, where mode 0's `NONE` is a default key dropped.
+    #[test]
+    fn a_higher_modes_none_round_trips() {
+        let d = mode0(&[("Z", "TOGGLESHEATH")]);
+        let set = [
+            kb(&[("Z", "TOGGLESHEATH")]),
+            kb(&[("Z", "NONE")]),
+            Vec::new(),
+            Vec::new(),
+        ];
+        let text = encode(&set, &d, &[]);
+        assert_eq!(text, "BINDINGMODE 1\r\nbind Z NONE\r\n");
+        assert_eq!(decode(&text, &d).0, set);
     }
 }

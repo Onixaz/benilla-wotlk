@@ -63,7 +63,7 @@ pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
         return Some(());
     }
     crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
-    crate::bindings::update_combat_binding_mode(world);
+    crate::bindings::refresh_combat_binding_layer(world);
     Some(())
 }
 
@@ -984,7 +984,7 @@ pub(crate) fn world_entry(world: &mut World) {
     // then combat binding mode 1 (`0x52835d`), ahead of the corpse step (`0x528362`).
     if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {
         crate::ui_script::safe_world::lend(world, |s| s.set_regen_enabled(false));
-        crate::bindings::update_combat_binding_mode(world);
+        crate::bindings::refresh_combat_binding_layer(world);
     }
     crate::death::world_entry_part(world);
     // The UI init clears the reload byte once its world entry returns (`0x52ae91`).

@@ -181,15 +181,30 @@ fn the_ramp_eases_over_one_second_both_ways() {
     assert!((m.from - mid).abs() < 1e-6);
 }
 
+/// `0x744030`: a target equal to the live alpha settles there with no ramp.
 #[test]
-fn a_retarget_to_the_same_value_does_not_restart_the_ease() {
+fn a_retarget_to_the_live_value_settles_with_no_ramp() {
     let mut n = AuraNodes::new(1.0);
     install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 0.0);
     n.tick(AURA_ALPHA_FADE_SECS);
-    let started = n.started;
     install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 10.0);
-    assert_eq!(n.started, started, "same product → the ramp is untouched");
+    assert!(!n.fading(10.0), "same as the live alpha → no ramp");
     assert!((n.tick(10.0) - 0.3).abs() < 1e-6, "and stays arrived");
+}
+
+/// `0x744030` compares with the live alpha, not the ramp's end: the same target mid-ramp restarts
+/// the ramp from where it is, over the full duration.
+#[test]
+fn a_retarget_mid_ramp_restarts_from_the_live_value() {
+    let mut n = AuraNodes::new(1.0);
+    install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 0.0);
+    let half = AURA_ALPHA_FADE_SECS / 2.0;
+    let mid = n.tick(half);
+    install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], half);
+    assert_eq!(n.started, half);
+    assert!((n.from - mid).abs() < 1e-6);
+    assert!(n.fading(half + AURA_ALPHA_FADE_SECS * 0.9));
+    assert!((n.tick(half + AURA_ALPHA_FADE_SECS) - 0.3).abs() < 1e-6);
 }
 
 /// Proc 1's nodes link at the head of `unit+0xce0`, so the newest aura's tint applies.

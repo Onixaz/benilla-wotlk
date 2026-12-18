@@ -256,9 +256,11 @@ pub(super) struct FadeGate<'w, 's> {
         (
             Option<&'static crate::vehicle::Vehicle>,
             Has<benilla_world::model_fade::UnitAppearFade>,
+            Option<&'static crate::aura_visual::AuraNodes>,
         ),
     >,
     tables: Option<Res<'w, crate::vehicle::VehicleTables>>,
+    time: Res<'w, Time>,
 }
 
 impl FadeGate<'_, '_> {
@@ -273,8 +275,14 @@ impl FadeGate<'_, '_> {
                 let Some(&ve) = self.guids.as_deref().and_then(|g| g.0.get(&vehicle_guid)) else {
                     return false;
                 };
-                let Ok((veh, vehicle_fading)) = self.vehicles.get(ve) else {
+                let Ok((veh, appear, nodes)) = self.vehicles.get(ve) else {
                     return false;
+                };
+                // The vehicle's fade duration (`+0xc4`): its single ramp once a node set has
+                // absorbed the appear, else the appear itself.
+                let vehicle_fading = match nodes {
+                    Some(n) => n.fading(self.time.elapsed_secs()),
+                    None => appear,
                 };
                 if let Some(rec) =
                     veh.and_then(|v| self.tables.as_deref()?.seat(v.id, usize::from(seat)))

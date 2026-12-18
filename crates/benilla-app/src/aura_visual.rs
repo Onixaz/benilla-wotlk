@@ -123,8 +123,7 @@ impl AuraNodes {
         (self.base * head).clamp(0.0, 1.0)
     }
 
-    /// Aim the ramp at the target from where it is now (`0x71abe0` -> `0x744030`); an unmoved
-    /// target leaves it alone, so an aura refresh does not restart the ramp.
+    /// Aim the ramp at the target from where it is now (`0x71abe0` -> `0x744030`).
     fn retarget(&mut self, now: f32) {
         self.fade_to(self.target(), self.ramp_secs(), now);
     }
@@ -191,15 +190,29 @@ impl AuraNodes {
         self.to = target;
     }
 
-    /// Ramp from the live value to `target` over `ramp` seconds; an unmoved target leaves it.
+    /// The fade start (`0x744030`): a target equal to the live alpha, in the reference's 1/255
+    /// steps, settles there with no ramp; any other restarts the ramp from the live alpha over
+    /// `ramp` seconds, even mid-ramp toward the same end, and a zero `ramp` lands at once.
     fn fade_to(&mut self, target: f32, ramp: f32, now: f32) {
-        if (target - self.to).abs() <= f32::EPSILON {
+        let step = |a: f32| (a * 255.0).round();
+        if step(target) == step(self.current) || ramp <= 0.0 {
+            self.current = target;
+            self.from = target;
+            self.to = target;
+            self.started = now;
+            self.ramp = 0.0;
             return;
         }
         self.from = self.current;
         self.to = target;
         self.started = now;
         self.ramp = ramp;
+    }
+
+    /// Whether the fade is still running (`+0xc4` non-zero: set by `0x744030`, cleared when the
+    /// ramp ends), or held behind a loading cover before it starts.
+    pub(crate) fn fading(&self, now: f32) -> bool {
+        self.waiting_appear || (self.ramp > 0.0 && now - self.started < self.ramp)
     }
 
     fn tick(&mut self, now: f32) -> f32 {

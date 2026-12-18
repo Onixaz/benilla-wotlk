@@ -1,6 +1,6 @@
 //! Floating combat text, the reference's WORLDTEXTSTRING engine.
 //!
-//! A combat-log handler picks a category 0-9 and submits a string over the recipient. The text is
+//! A handler picks a category 0-10 and submits a string over the recipient. The text is
 //! world-anchored: the unit's overhead anchor is snapshotted at spawn (slot 18, else
 //! `feet + scale × bbox_z × 1.25`), moved `z − 1/3`, and re-projected every frame, rising and
 //! fading per its row. Numbers are bare `"%d"`, misses localized words; at most 4 texts per unit, a
@@ -120,6 +120,18 @@ fn free_slot(texts: &[WorldText], anchor: Entity) -> Option<u8> {
     (0..MAX_PER_UNIT as u8).find(|s| !texts.iter().any(|t| t.anchor == anchor && t.slot == *s))
 }
 
+/// The text's buffer: 64 bytes with the terminator (`0x7e6dc0` copies with length `0x40`), cut
+/// back to a whole character.
+const TEXT_MAX: usize = 63;
+
+fn capped(text: &str) -> &str {
+    let mut end = text.len().min(TEXT_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The per-frame engine: admit spawns, expire the dead and project the living into quads appended
 /// to [`UiQuads`]. The [`UiQuadAppend`] set keeps the mesh rebuild from landing between the
 /// script's replace and this append.
@@ -214,7 +226,7 @@ pub(crate) fn float_combat_text(
             anchor: spawn.anchor,
             pos,
             born: now,
-            text: spawn.text.clone(),
+            text: capped(&spawn.text).to_owned(),
             category: spawn.category,
             color: spawn
                 .color
@@ -461,6 +473,16 @@ impl Plugin for CombatTextPlugin {
 
 #[cfg(test)]
 mod tests {
+    /// A text keeps its first 63 bytes (`0x7e6dc0`), never half a character.
+    #[test]
+    fn a_text_is_cut_to_its_buffer() {
+        let long = "a".repeat(70);
+        assert_eq!(super::capped(&long).len(), 63);
+        let wide = format!("{}é", "a".repeat(62));
+        assert_eq!(super::capped(&wide), "a".repeat(62));
+        assert_eq!(super::capped("HK: Knight"), "HK: Knight");
+    }
+
     use super::law::COLOR_SPELL_GOLD;
     use super::*;
 

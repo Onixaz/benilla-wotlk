@@ -370,7 +370,7 @@ pub(crate) fn save_to_account_data(world: &mut World) {
 /// `0x5206e0`: enable combat binding mode 1 (`0x55e550`) when our active player is in combat
 /// (`UNIT_FIELD_FLAGS & 0x80000`), in auto-ranged combat mode (`[+0x1858] & 0x2`), or attacking
 /// in melee (`0x71af90`). No-op without an active player object.
-pub(crate) fn update_combat_binding_mode(world: &mut World) {
+pub(crate) fn refresh_combat_binding_layer(world: &mut World) {
     let mut me = world.query_filtered::<(
         &crate::net::ObjectStore,
         Has<crate::creature_anim::Engaged>,
@@ -1988,7 +1988,7 @@ mod tests {
     /// `UNIT_FLAG_IN_COMBAT`, `MODE_AUTO`, or melee `Engaged`/`AttackSent`, firing
     /// `UPDATE_BINDINGS` on transitions only.
     #[test]
-    fn update_combat_binding_mode_tracks_combat_auto_ranged_and_melee() {
+    fn refresh_combat_binding_layer_tracks_combat_auto_ranged_and_melee() {
         use crate::auto_combat::{CombatModeFlags, MODE_AUTO};
         use crate::creature_anim::{AttackSent, Engaged};
         use crate::net::{ObjectStore, SelfPlayer};
@@ -2026,7 +2026,7 @@ mod tests {
         };
 
         // Idle: mode 1 stays off, no event.
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(!mode1(&world));
         assert_eq!(updates(&world), 0);
 
@@ -2037,13 +2037,13 @@ mod tests {
                 field::FIELD_UNIT_FLAGS,
                 0x0008_0000,
             )])));
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(mode1(&world));
         assert_eq!(updates(&world), 1);
 
         // 2. Adding MODE_AUTO while already active does not re-fire.
         world.resource_mut::<CombatModeFlags>().0 = MODE_AUTO;
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(mode1(&world));
         assert_eq!(updates(&world), 1);
 
@@ -2051,26 +2051,26 @@ mod tests {
         world
             .entity_mut(me)
             .insert(ObjectStore(ObjectFields::from_pairs(&[])));
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(mode1(&world));
         assert_eq!(updates(&world), 1);
 
         // 3. Dropping MODE_AUTO while Engaged/AttackSent is set keeps mode 1 active.
         world.entity_mut(me).insert(Engaged(0x42));
         world.resource_mut::<CombatModeFlags>().0 = 0;
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(mode1(&world));
         assert_eq!(updates(&world), 1);
 
         world.entity_mut(me).remove::<Engaged>();
         world.entity_mut(me).insert(AttackSent);
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(mode1(&world));
         assert_eq!(updates(&world), 1);
 
         // 4. All three off: mode 1 disables and fires UPDATE_BINDINGS once.
         world.entity_mut(me).remove::<AttackSent>();
-        update_combat_binding_mode(&mut world);
+        refresh_combat_binding_layer(&mut world);
         assert!(!mode1(&world));
         assert_eq!(updates(&world), 2);
     }

@@ -343,7 +343,7 @@ fn attack_start(
         .remove::<RangedHold>();
     if self_guid.0 == Some(attacker) {
         ui.fire("PLAYER_ENTER_COMBAT", Vec::new());
-        ui.world(crate::bindings::update_combat_binding_mode);
+        ui.world(crate::bindings::refresh_combat_binding_layer);
     }
 }
 
@@ -398,7 +398,7 @@ fn attack_stop(
     }
     if self_guid.0 == Some(attacker) {
         ui.fire("PLAYER_LEAVE_COMBAT", Vec::new());
-        ui.world(crate::bindings::update_combat_binding_mode);
+        ui.world(crate::bindings::refresh_combat_binding_layer);
     }
 }
 

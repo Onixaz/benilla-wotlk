@@ -1796,7 +1796,12 @@ fn attempt_tail(
                         debug!("ui_action: cast {spell_id} initiates auto-attack at {guid:#x}");
                         if !mode_auto && modal.is_some() {
                             ecs.queue(move |world: &mut World| {
-                                crate::auto_combat::enter(world, guid, false);
+                                // `0x72c2b0` hands the enter whether the target differs from the
+                                // locked one (`0x72c2f0`-`0x72c2fa`), the exit bit's condition.
+                                let differs = world
+                                    .get_resource::<crate::target::Selection>()
+                                    .is_none_or(|s| s.guid != Some(guid));
+                                crate::auto_combat::enter(world, guid, differs);
                             });
                         }
                         let read = crate::creature_anim::MeleeRead {

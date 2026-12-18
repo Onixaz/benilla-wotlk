@@ -180,6 +180,14 @@ pub(crate) fn request_score(world: &mut World) {
     }
 }
 
+/// The battlefield's game init (`0x52b550` -> `0x54e720`), at each login and never on a
+/// `/reload`: the whole board, its sort criteria included, back to its start.
+pub(crate) fn initialize_game(world: &mut World) {
+    if let Some(mut board) = world.get_resource_mut::<BattlefieldScoreboard>() {
+        *board = BattlefieldScoreboard::default();
+    }
+}
+
 /// The world entry's board part (`0x54ca50`): clock, finished flag, pending names, and rows/columns
 /// (`0x54cad9`, `0x54cb03`); sort criteria persist across world entries.
 pub(crate) fn enter_world(world: &mut World) {

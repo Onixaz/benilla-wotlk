@@ -140,9 +140,9 @@ pub(crate) struct KeybindState {
     /// Stored sets: `[0]` account (set 1), `[1]` character (set 2, if any).
     stored: [Option<ModeBindings>; 2],
     /// Enabled binding modes bitmask (`+0x134`, `0x55e550`), bit `1 << mode`.
-    mode_mask: u32,
-    /// Toggled binding modes bitmask (`+0x138`, `0x55e550`), XORed with `mode_mask` on lookup.
-    mode_toggles: u32,
+    enabled_modes: u32,
+    /// Toggled binding modes bitmask (`+0x138`, `0x55e550`), XORed with `enabled_modes` on lookup.
+    flipped_modes: u32,
     /// The set the live table edits (`GetCurrentBindingSet`): 1 account, 2 character.
     current_set: u32,
     /// Bumped by every change to the live table, modes, or commands: the app's signal to
@@ -157,7 +157,12 @@ pub(crate) struct KeybindState {
 
 /// Normalize every mode of a 4-mode set through [`key_list`].
 fn mode_key_lists(modes: ModeBindings) -> ModeBindings {
-    modes.map(key_list)
+    let mut mode = 0;
+    modes.map(|keys| {
+        let list = key_list_in(keys, mode);
+        mode += 1;
+        list
+    })
 }
 
 /// Wrap a mode-0 key list into a 4-mode table (modes 1..3 empty).
@@ -165,12 +170,28 @@ fn mode0_only(keys: Vec<KeyBinding>) -> ModeBindings {
     [key_list(keys), Vec::new(), Vec::new(), Vec::new()]
 }
 
-/// `SetBinding(set, key, command)` on one key list: unbind `key` everywhere, then bind it to the
-/// command unless that is empty (where an empty action is the unbind). The key is one
+/// The literal a bind stores for an empty command (`0x562ed0`).
+pub const UNBOUND: &str = "NONE";
+
+/// `SetBinding(set, key, command)` on one mode's key list (`0x562ed0`): the same command leaves the
+/// key where it is, so its key index holds; any other moves it to the end of the new command's
+/// keys (`0x55f430` closes the gap it leaves, `0x55e7e0` numbers it last). In mode 0 an empty
+/// command unbinds the key; in modes 1..=3 it binds the literal `NONE`, which the active walk
+/// (`0x55e470`) takes as a hit, so the key no longer reaches a lower mode's command. The key is one
 /// [`normalize_binding_key`] accepted.
-fn bind_key(list: &mut Vec<KeyBinding>, key: String, command: Option<&str>) {
+fn bind_key(list: &mut Vec<KeyBinding>, key: String, command: Option<&str>, mode: usize) {
+    let command = match command.filter(|c| !c.is_empty()) {
+        Some(c) => Some(c),
+        None if mode > 0 => Some(UNBOUND),
+        None => None,
+    };
+    if let Some(c) = command {
+        if list.iter().any(|(k, held)| k == &key && held == c) {
+            return;
+        }
+    }
     list.retain(|(k, _)| k != &key);
-    if let Some(command) = command.filter(|c| !c.is_empty()) {
+    if let Some(command) = command {
         list.push((key, command.to_owned()));
     }
 }
@@ -178,10 +199,15 @@ fn bind_key(list: &mut Vec<KeyBinding>, key: String, command: Option<&str>) {
 /// A list of `(key, command)` pairs applied in order through [`bind_key`], a key the validator
 /// refuses dropped: how the `.wtf` loader fills a set, line by line.
 fn key_list(pairs: impl IntoIterator<Item = KeyBinding>) -> Vec<KeyBinding> {
+    key_list_in(pairs, 0)
+}
+
+/// [`key_list`] for one mode's list.
+fn key_list_in(pairs: impl IntoIterator<Item = KeyBinding>, mode: usize) -> Vec<KeyBinding> {
     let mut list = Vec::new();
     for (key, command) in pairs {
         if let Some(key) = normalize_binding_key(&key) {
-            bind_key(&mut list, key, Some(&command));
+            bind_key(&mut list, key, Some(&command), mode);
         }
     }
     list
@@ -215,9 +241,9 @@ impl KeybindState {
     }
 
     /// Whether binding mode `mode` (`0..=3`) is currently active (`0x55e470`): mode 0 is always
-    /// active; modes 1..=3 are active when `((mode_toggles ^ mode_mask) & (1 << mode)) != 0`.
+    /// active; modes 1..=3 are active when `((flipped_modes ^ enabled_modes) & (1 << mode)) != 0`.
     fn mode_active(&self, mode: usize) -> bool {
-        mode == 0 || ((self.mode_toggles ^ self.mode_mask) & (1u32 << mode)) != 0
+        mode == 0 || ((self.flipped_modes ^ self.enabled_modes) & (1u32 << mode)) != 0
     }
 
     /// Look up `key` (already upper-cased) in a specific mode `0..=3` or, when `mode` is `None`,
@@ -243,21 +269,21 @@ impl KeybindState {
     }
 
     /// `0x55e550`: enable or disable binding mode `mode` (`1..=3`; mode 0 is ignored). Updates
-    /// `mode_mask` (`+0x134`) and clears `mode_toggles` (`+0x138`) for that bit. Returns `true`
+    /// `enabled_modes` (`+0x134`) and clears `flipped_modes` (`+0x138`) for that bit. Returns `true`
     /// when the effective active bit changed, bumping `generation`.
-    fn enable_mode(&mut self, mode: u32, enable: bool) -> bool {
+    fn switch_mode(&mut self, mode: u32, enable: bool) -> bool {
         if mode == 0 || (mode as usize) >= BINDING_MODES {
             return false;
         }
         let bit = 1u32 << mode;
-        let before = (self.mode_toggles ^ self.mode_mask) & bit;
+        let before = (self.flipped_modes ^ self.enabled_modes) & bit;
         if enable {
-            self.mode_mask |= bit;
+            self.enabled_modes |= bit;
         } else {
-            self.mode_mask &= !bit;
+            self.enabled_modes &= !bit;
         }
-        self.mode_toggles &= !bit;
-        let after = (self.mode_toggles ^ self.mode_mask) & bit;
+        self.flipped_modes &= !bit;
+        let after = (self.flipped_modes ^ self.enabled_modes) & bit;
         if before == after {
             return false;
         }
@@ -273,33 +299,49 @@ impl KeybindState {
             .map(|(k, _)| k)
     }
 
-    /// The keys whose command in `mode` is `command` (`0x55e750`): a set mode reads that mode's
-    /// slot; `None` is the active walk (`0x55e470`), so a key whose active mode binds it elsewhere
-    /// does not answer. Mode 0's keys first, then the others', each in bind order.
+    /// A key's command and key index in `mode` (`0x55e4e0`): a set mode reads its own slot; `None`
+    /// is the active walk (`0x55e470`), the topmost active mode that holds the key. The index is
+    /// the key's place among that mode's keys for the same command, in bind order.
+    fn command_and_index(&self, key: &str, mode: Option<usize>) -> Option<(&str, usize)> {
+        let m = match mode {
+            Some(m) => m,
+            None => (0..BINDING_MODES)
+                .rev()
+                .find(|&m| self.mode_active(m) && self.live[m].iter().any(|(k, _)| k == key))?,
+        };
+        let list = self.live.get(m)?;
+        let command = list.iter().find(|(k, _)| k == key)?.1.as_str();
+        let index = list
+            .iter()
+            .take_while(|(k, _)| k != key)
+            .filter(|(_, c)| c.eq_ignore_ascii_case(command))
+            .count();
+        Some((command, index))
+    }
+
+    /// The keys `GetBindingKey` answers (`0x55e9b0`): for index 0, 1, ... the first key whose
+    /// command in `mode` is `command` at that index (`0x55e750`), stopping at the first index with
+    /// none. In the active walk a key shadowed by a higher mode leaves its index empty, which ends
+    /// the answer there.
     fn keys_in_mode(&self, command: &str, mode: Option<usize>) -> Vec<String> {
-        if let Some(m) = mode {
-            return self
-                .live
-                .get(m)
-                .into_iter()
-                .flatten()
-                .filter(|(_, c)| c.eq_ignore_ascii_case(command))
-                .map(|(k, _)| k.clone())
-                .collect();
-        }
-        let mut out: Vec<String> = Vec::new();
+        let mut keys: Vec<&str> = Vec::new();
         for list in &self.live {
             for (k, _) in list {
-                if out.contains(k) {
-                    continue;
-                }
-                if self
-                    .lookup_command(k, None)
-                    .is_some_and(|c| c.eq_ignore_ascii_case(command))
-                {
-                    out.push(k.clone());
+                if !keys.contains(&k.as_str()) {
+                    keys.push(k);
                 }
             }
+        }
+        let held: Vec<(&str, usize)> = keys
+            .into_iter()
+            .filter_map(|k| {
+                let (c, i) = self.command_and_index(k, mode)?;
+                c.eq_ignore_ascii_case(command).then_some((k, i))
+            })
+            .collect();
+        let mut out = Vec::new();
+        while let Some(&(k, _)) = held.iter().find(|&&(_, i)| i == out.len()) {
+            out.push(k.to_owned());
         }
         out
     }
@@ -325,7 +367,7 @@ impl KeybindState {
             return false;
         };
         let slot = mode.min(BINDING_MODES - 1);
-        bind_key(&mut self.live[slot], key, command);
+        bind_key(&mut self.live[slot], key, command, slot);
         self.generation += 1;
         true
     }
@@ -484,7 +526,7 @@ impl super::UiScript {
     /// `0x55e550`: enable or disable binding mode `mode` (`1..=3`), firing `UPDATE_BINDINGS`
     /// when the effective mode bit changed.
     pub fn set_binding_mode(&mut self, mode: u32, enable: bool) -> bool {
-        let changed = self.model_mut().keybinds.enable_mode(mode, enable);
+        let changed = self.model_mut().keybinds.switch_mode(mode, enable);
         if changed {
             self.fire_event("UPDATE_BINDINGS", Vec::new());
         }
@@ -1626,13 +1668,55 @@ mod addon_persistence_tests {
         );
         assert!(keys(&s, "return GetBindingKey('PROBE_TWO')").is_empty());
         assert_eq!(keys(&s, "return GetBindingKey('PROBE_TWO', 2)"), ["Z"]);
-        // Mode 1 on: Z answers its mode-1 command in the active walk.
+        // Mode 1 on: Z answers its mode-1 command in the active walk, and PROBE_ONE's index 0
+        // (Z's in mode 0) is empty there, so the walk stops before X and V (`0x55e9b0`).
         assert!(s.set_binding_mode(1, true));
-        assert_eq!(keys(&s, "return GetBindingKey('PROBE_ONE')"), ["X", "V"]);
+        assert!(keys(&s, "return GetBindingKey('PROBE_ONE')").is_empty());
         assert_eq!(keys(&s, "return GetBindingKey('PROBE_TWO')"), ["Z"]);
         assert_eq!(
             keys(&s, "return GetBindingKey('PROBE_ONE', 1)"),
             ["Z", "X", "V"]
         );
+    }
+
+    /// An unbind in a higher mode binds `NONE` there (`0x562ed0`), which the active walk takes as
+    /// a hit (`0x55e470`): the key stops reaching mode 0's command while the mode is on.
+    #[test]
+    fn an_unbind_in_a_higher_mode_shadows_the_lower_modes() {
+        let mut s = crate::script::UiScript::new().unwrap();
+        s.run(r#"SetBinding("Z", "PROBE_ONE") SetBinding("Z", nil, 2)"#)
+            .unwrap();
+        let action =
+            |s: &crate::script::UiScript| s.eval::<String>("return GetBindingAction('Z')").unwrap();
+        assert_eq!(action(&s), "PROBE_ONE");
+        assert!(s.set_binding_mode(1, true));
+        assert_eq!(action(&s), "NONE");
+        assert_eq!(
+            s.eval::<String>("return GetBindingAction('Z', false, 1)")
+                .unwrap(),
+            "PROBE_ONE"
+        );
+    }
+
+    /// Binding a key to the command it holds leaves its key index (`0x562ed0` skips an equal
+    /// command), so `GetBindingKey` keeps its order.
+    #[test]
+    fn a_rebind_to_the_same_command_keeps_the_keys_place() {
+        let s = crate::script::UiScript::new().unwrap();
+        s.run(
+            r#"
+            SetBinding("Z", "PROBE_ONE")
+            SetBinding("X", "PROBE_ONE")
+            SetBinding("Z", "PROBE_ONE")
+            "#,
+        )
+        .unwrap();
+        let keys: Vec<String> = s
+            .eval::<mlua::MultiValue>("return GetBindingKey('PROBE_ONE')")
+            .unwrap()
+            .into_iter()
+            .filter_map(|v| v.as_string().map(|s| s.to_string_lossy()))
+            .collect();
+        assert_eq!(keys, ["Z", "X"]);
     }
 }

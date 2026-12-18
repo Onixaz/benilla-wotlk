@@ -268,7 +268,8 @@ impl UnitLive<'_, '_> {
                 .as_deref()
                 .is_some_and(|a| a.has_opponent(guid))
             {
-                return Some(names.peek(guid).map(str::to_string));
+                // `0x60e920`: the cache read asks on a miss (the ask flag pushed at `0x60e923`).
+                return Some(names.resolve(guid, commands).map(str::to_string));
             }
             return Some(None);
         };

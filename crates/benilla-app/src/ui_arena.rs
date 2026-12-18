@@ -321,24 +321,20 @@ impl ArenaInstance<'_> {
     }
 }
 
-/// `SMSG_PARTY_MEMBER_STATS_FULL`'s arena byte (`0x6cf9fa`): the opponent, signalled, then its pet (`0x6cfc45`).
-fn on_party_stats(
-    In(ev): In<SessionEvent>,
-    mut arena: ResMut<ArenaOpponents>,
-    index: Res<GuidIndex>,
-    stores: Query<&ObjectStore>,
-    mut ui: ResMut<UiEvents>,
+/// `SMSG_PARTY_MEMBER_STATS_FULL`'s arena byte (`0x6cf9fa`), at the head of the stats handler:
+/// the opponent, signalled, then its pet (`0x6cfc45`), both before the record's store
+/// (`0x6cfdfe`) and the dispatch.
+pub(crate) fn add_from_stats(
+    arena: &mut ArenaOpponents,
+    guid: u64,
+    pet_guid: Option<u64>,
+    pet_of: &dyn Fn(u64) -> Option<u64>,
+    ui: &mut UiEvents,
 ) {
-    let SessionEvent::PartyMemberStats { guid, info, .. } = ev else {
-        return;
-    };
-    if !info.arena_opponent {
-        return;
-    }
-    arena.add(guid, &pet_of(&index, &stores));
-    arena.flush(&mut ui);
+    arena.add(guid, pet_of);
+    arena.flush(ui);
     // The pet lands once the opponent's signals have run (`0x54b8ea`, `0x54b90c`, then `0x6cfc45`).
-    if let Some(pet) = info.pet_guid.filter(|&p| p != 0) {
+    if let Some(pet) = pet_guid.filter(|&p| p != 0) {
         ui.world(move |world| {
             if let Err(e) = world.run_system_cached_with(land_pet, (pet, guid)) {
                 warn!("ui_arena: the opponent's pet did not land: {e}");
@@ -400,7 +396,6 @@ pub(crate) struct UiArenaPlugin;
 impl Plugin for UiArenaPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ArenaOpponents>()
-            .net_handler(SessionEventKind::PartyMemberStats, on_party_stats)
             .net_handler(SessionEventKind::ArenaUnitDestroyed, on_unit_destroyed);
     }
 }
