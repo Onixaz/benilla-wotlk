@@ -429,10 +429,8 @@ pub(super) fn our_body_moved(
     seed: benilla_movement::block::MoveBlock,
     now_ms: u32,
     build: Option<impl FnOnce(&mut crate::net::UnitBody)>,
-) {
-    if player.foreign_mover.is_none() {
-        return;
-    }
+) -> Option<benilla_movement::block::MoveBlock> {
+    player.foreign_mover?;
     let mut ran = player.body_queue.take_server(|_| true);
     player.body_owed.append(&mut ran);
     let (path, mut block) = match player.body_path.take() {
@@ -454,9 +452,7 @@ pub(super) fn our_body_moved(
     if own.pending_root {
         block.flags |= PENDING_ROOT;
     }
-    let Some(build) = build else {
-        return;
-    };
+    let build = build?;
     let mut body = crate::net::UnitBody {
         block,
         path,
@@ -469,6 +465,7 @@ pub(super) fn our_body_moved(
         .path
         .filter(benilla_movement::spline::Path::live)
         .map(|p| (p, block));
+    Some(block)
 }
 
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
@@ -2036,7 +2033,7 @@ mod control_tests {
 
     /// Our body's own root refuses a monster move's path on it while a vehicle is the mover, as
     /// the path wrapper refuses one on any rooted unit (`0x6eb6a1`): nothing comes back with the
-    /// reins.
+    /// reins, and the body stands at the path's end.
     #[test]
     fn our_bodys_root_refuses_a_path_off_the_mover() {
         fn bare(
@@ -2072,10 +2069,14 @@ mod control_tests {
                     &mut bare,
                 );
             };
-            our_body_moved(&mut p, Default::default(), 1000, Some(build));
-            seen.push(p.body_path.as_ref().map(|(p, _)| p.id));
+            let end = our_body_moved(&mut p, Default::default(), 1000, Some(build));
+            seen.push((
+                p.body_path.as_ref().map(|(p, _)| p.id),
+                end.map(|b| b.position.x),
+            ));
         }
-        assert_eq!(seen, [Some(8), None]);
+        // Refused, the body is put at the path's end (`0x73d199`, `0x6f11b0` at `0x73d233`).
+        assert_eq!(seen, [(Some(8), Some(0.0)), (None, Some(10.0))]);
     }
 
     /// A monster move on our body while a vehicle is the mover is its own unit's (`0x73c8e0`): it

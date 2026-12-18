@@ -126,6 +126,8 @@ fn ride_head(
     mut moves: MessageReader<DrivenMove>,
     mut created: MessageReader<DrivenCreate>,
     q: RideBody,
+    driven_guid: Query<&crate::net::Guid, With<Embodied>>,
+    self_guid: Res<crate::net::SelfGuid>,
 ) -> Option<Vec<(u32, HeldRide)>> {
     // A free-fly detach abandons the ride (the server still ends it).
     if player.detached {
@@ -141,9 +143,12 @@ fn ride_head(
     }
     // Until we drive a body, a path is held, not lost: the server resumes a taxi in the packet
     // after the world verify, while we still load.
-    // A re-seat owed still drives the last body: the store's new mover takes its paths from it.
+    // A re-seat owed to another unit still drives the last body: the store's new mover
+    // (`0x72910a`) takes its paths once it is driven.
+    let stored = player.foreign_mover.or(self_guid.0);
+    let stale = player.reseat && driven_guid.single().ok().map(|g| g.0) != stored;
     let body = q.single();
-    if !player.active || body.is_err() || player.reseat {
+    if !player.active || body.is_err() || stale {
         hold(&mut player, &mut created, &mut moves, now_ms);
         return None;
     }
@@ -152,6 +157,8 @@ fn ride_head(
     // its teleport is pending, and mirroring the stale path would undo the snap.
     if std::mem::take(&mut player.ride_abort) {
         let p = &mut *player;
+        // The paths held from before the teleport go with it.
+        p.held_rides.clear();
         if p.driven.path.take().is_some() {
             p.driven.block.release_path();
         }
@@ -599,30 +606,40 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     }
     let now_ms = crate::async_clock::now(world);
     let stop = m.stop;
-    let built = world
-        .run_system_cached_with(our_body_move, (now_ms, m, seat))
-        .unwrap_or(false);
-    // A path our body's root refused (`0x6eb6a1`) does not move it on the legacy walk either.
+    let Ok(end) = world.run_system_cached_with(our_body_move, (now_ms, m, seat)) else {
+        return;
+    };
+    // A path our body's root refused (`0x6eb6a1`) faces it and puts it at the path's end
+    // (`0x73d199`, `0x6f11b0` at `0x73d233`), on the legacy walk too.
     let rooted = world
         .get_resource::<Player>()
         .and_then(|p| p.own_modes)
         .is_some_and(|m| m.rooted || m.pending_root);
-    if !seat && !stop && !built && rooted {
-        let mut me = world.query_filtered::<Entity, With<crate::net::SelfPlayer>>();
-        if let Ok(e) = me.single(world) {
-            world.entity_mut(e).remove::<Spline>();
+    let Some(block) = end.filter(|_| !seat && !stop && rooted) else {
+        return;
+    };
+    let me = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0)
+        .and_then(|g| world.get_resource::<GuidIndex>()?.0.get(&g).copied());
+    if let Some(mut e) = me.and_then(|e| world.get_entity_mut(e).ok()) {
+        e.remove::<Spline>();
+        if let Some(mut t) = e.get_mut::<Transform>() {
+            let p = block.position;
+            t.translation = benilla_assets::coords::wow_to_bevy([p.x, p.y, p.z]);
+            t.rotation = Quat::from_rotation_y(block.facing);
         }
     }
 }
 
 /// Our body's block is its last path's, else seeded where its body stands with its own speeds;
-/// whether a path now runs on it.
+/// the block a refused path left, `None` while a path runs on it.
 fn our_body_move(
     In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
     mut player: ResMut<Player>,
     world: RideWorld,
     me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
-) -> bool {
+) -> Option<benilla_movement::block::MoveBlock> {
     let seed = me.single().map_or_else(
         |_| Default::default(),
         |(t, speeds)| {
@@ -668,8 +685,8 @@ fn our_body_move(
             &mut source,
         );
     });
-    super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
-    player.body_path.is_some()
+    let block = super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
+    block.filter(|_| player.body_path.is_none())
 }
 
 /// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),
