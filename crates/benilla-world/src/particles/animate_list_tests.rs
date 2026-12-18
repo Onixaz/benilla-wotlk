@@ -562,3 +562,100 @@ fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
         .expect("the links system runs");
     assert!(shown, "the record bone's overlay sequence shows the slot");
 }
+
+/// An emitter's clock samples its own bone's sequence and clip time (`0x82d377`/`0x82d37d`
+/// indexes the bone-state array by the emitter's bone; `0x82b280` reads that state's sequence),
+/// so an upper-body overlay's node on bone 1 wins over a heavier base on bone 0.
+#[test]
+fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    let base = AnimationNodeIndex::new(0);
+    let upper = AnimationNodeIndex::new(1);
+    // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![1 << 2, 0],
+        ..Default::default()
+    };
+    pose.set_node(base, 0, 0);
+    pose.set_node(upper, 1, 1 << 2);
+    pose.set_node_seq(base, 0);
+    pose.set_node_seq(upper, 1);
+    let clip = |node, seq_index| benilla_assets::AnimClip {
+        anim_id: seq_index as u16,
+        seq_index,
+        node,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(base, 0), clip(upper, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(base).set_weight(8.0);
+    player.play(upper).set_weight(1.0);
+
+    let mut app = sim_app();
+    let host = app.world_mut().spawn((player, anims)).id();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut def = crate::testing::plain_particle_def();
+    def.bone = 1;
+    let emitter = ModelEmitter {
+        def,
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &emitter,
+                Transform::from_translation(center),
+                EmitterFrames::default(),
+                EmitClock::Host(host),
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(
+        cloud(&app, e).seq,
+        Some(1),
+        "the emitter's bone 1 reads the overlay's slot, not the heavier base on bone 0"
+    );
+}

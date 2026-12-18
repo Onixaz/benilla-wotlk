@@ -103,6 +103,12 @@ pub struct RibbonVisibility {
 }
 
 impl RibbonVisibility {
+    /// From one baked entry per animation id: step keys in band-local seconds, the first being
+    /// the value the band opens on.
+    pub fn new(by_anim: std::collections::HashMap<u16, Vec<(f32, bool)>>) -> Self {
+        Self { by_anim }
+    }
+
     /// Whether the trail emits `t` seconds into `anim`, stepped. An unauthored sequence takes
     /// Stand's answer, and without one the load default, on.
     pub fn at(&self, anim: u16, t: f32) -> bool {
