@@ -35,6 +35,229 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     applied
 }
 
+/// The machine facts `CMSG_BUG`'s environment text opens with (`0x6b22a0`), read at the send.
+struct BugReportMachine {
+    user: Option<String>,
+    computer: Option<String>,
+    processors: usize,
+    /// The CPUID vendor string, `None` off x86.
+    vendor: Option<String>,
+    /// Clocks per second: 12340 prints its async timer's rate, the TSC's on the common path
+    /// (`0x86ae70`), so the CPU clock stands for it; 0 when unknown.
+    clocks: u64,
+    memory_bytes: u64,
+}
+
+impl BugReportMachine {
+    fn read() -> Self {
+        use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+        let sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::nothing().with_frequency())
+                .with_memory(MemoryRefreshKind::nothing().with_ram()),
+        );
+        let cpu = sys.cpus().first();
+        let user = ["USER", "USERNAME", "LOGNAME"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+        Self {
+            user,
+            computer: System::host_name(),
+            processors: std::thread::available_parallelism().map_or(sys.cpus().len(), |n| n.get()),
+            vendor: cpu.map(|c| c.vendor_id().to_string()),
+            clocks: apple_silicon_clock()
+                .unwrap_or_else(|| cpu.map_or(0, |c| c.frequency() * 1_000_000)),
+            memory_bytes: sys.total_memory(),
+        }
+    }
+
+    /// The lines as 12340 prints them: the vendor through its table (`0xad93c0`), the clock in MHz
+    /// below 990 million clocks a second and in GHz from it (`0xad93b8`), the memory in MB, and the
+    /// OS as its version table names it (`0xb1d2b0`): `MacOSX`, `Linux`, and `WinNT_Other` for every
+    /// Windows NT past Vista (`0x86b2d0`'s classifier).
+    fn lines(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        if let Some(user) = &self.user {
+            let _ = writeln!(s, "Username:\t{user}");
+        }
+        if let Some(computer) = &self.computer {
+            let _ = writeln!(s, "Computer:\t{computer}");
+        }
+        let _ = writeln!(s, "Processors:\t{}", self.processors);
+        let vendor = match self.vendor.as_deref() {
+            Some("GenuineIntel") => "intel",
+            Some("AuthenticAMD") => "AMD",
+            _ => "Unknown",
+        };
+        let _ = writeln!(s, "Processor vendor:\t{vendor}");
+        let (speed, unit) = if self.clocks < 990_000_000 {
+            (self.clocks / 1000, 'M')
+        } else {
+            (self.clocks / 1_000_000, 'G')
+        };
+        let _ = writeln!(s, "Processor speed:\t{:6.2}{unit}Hz", speed as f64 * 0.001);
+        let _ = writeln!(s, "Memory:\t{}MB", self.memory_bytes >> 20);
+        let os = if cfg!(target_os = "macos") {
+            "MacOSX"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else if cfg!(windows) {
+            "WinNT_Other"
+        } else {
+            "Unknown"
+        };
+        let _ = writeln!(s, "OS:\t\t{os}");
+        s
+    }
+}
+
+/// Deviates: Apple silicon, which 3.3.5a predates, has no TSC for `0x86ae70` and no clock in
+/// `hw.cpufrequency`, and sysinfo's reader of it is compiled out by bevy's sandbox feature. Its
+/// top performance state, the last `(clock, voltage)` pair of the power manager's
+/// `voltage-states5-sram` table, stands for the clock: Hz through M3, kHz after, told apart by size.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn apple_silicon_clock() -> Option<u64> {
+    use std::ffi::{c_char, c_void};
+    type CfRef = *const c_void;
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> CfRef;
+        fn IOServiceGetMatchingServices(main: u32, matching: CfRef, iter: *mut u32) -> i32;
+        fn IOIteratorNext(iter: u32) -> u32;
+        fn IORegistryEntryGetName(entry: u32, name: *mut c_char) -> i32;
+        fn IORegistryEntryCreateCFProperty(
+            entry: u32,
+            key: CfRef,
+            alloc: CfRef,
+            opts: u32,
+        ) -> CfRef;
+        fn IOObjectRelease(object: u32) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(alloc: CfRef, s: *const c_char, encoding: u32) -> CfRef;
+        fn CFGetTypeID(cf: CfRef) -> usize;
+        fn CFDataGetTypeID() -> usize;
+        fn CFDataGetLength(data: CfRef) -> isize;
+        fn CFDataGetBytePtr(data: CfRef) -> *const u8;
+        fn CFRelease(cf: CfRef);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: every IOKit object taken is released once and every CF object created is released
+    // once; the data bytes are read within the length CF reports, before the release.
+    unsafe {
+        let matching = IOServiceMatching(c"AppleARMIODevice".as_ptr());
+        if matching.is_null() {
+            return None;
+        }
+        let mut iter = 0;
+        // The call consumes `matching`.
+        if IOServiceGetMatchingServices(0, matching, &mut iter) != 0 || iter == 0 {
+            return None;
+        }
+        let mut pmgr = 0;
+        loop {
+            let entry = IOIteratorNext(iter);
+            if entry == 0 {
+                break;
+            }
+            let mut name = [0 as c_char; 128];
+            if IORegistryEntryGetName(entry, name.as_mut_ptr()) == 0
+                && std::ffi::CStr::from_ptr(name.as_ptr()).to_bytes() == b"pmgr"
+            {
+                pmgr = entry;
+                break;
+            }
+            IOObjectRelease(entry);
+        }
+        IOObjectRelease(iter);
+        if pmgr == 0 {
+            return None;
+        }
+        let key =
+            CFStringCreateWithCString(std::ptr::null(), c"voltage-states5-sram".as_ptr(), UTF8);
+        let data = if key.is_null() {
+            std::ptr::null()
+        } else {
+            let data = IORegistryEntryCreateCFProperty(pmgr, key, std::ptr::null(), 0);
+            CFRelease(key);
+            data
+        };
+        IOObjectRelease(pmgr);
+        if data.is_null() {
+            return None;
+        }
+        let mut top = None;
+        if CFGetTypeID(data) == CFDataGetTypeID() {
+            let len = CFDataGetLength(data);
+            if len >= 8 {
+                let at = CFDataGetBytePtr(data).add(len as usize - 8);
+                let raw = u64::from(u32::from_le_bytes([
+                    *at,
+                    *at.add(1),
+                    *at.add(2),
+                    *at.add(3),
+                ]));
+                top = Some(if raw >= 100_000_000 { raw } else { raw * 1000 });
+            }
+        }
+        CFRelease(data);
+        top.filter(|&hz| hz > 0)
+    }
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn apple_silicon_clock() -> Option<u64> {
+    None
+}
+
+/// `CMSG_BUG`'s environment text (`0x6b22a0`): the machine lines, the version, then with an
+/// account the realm and the account, then with an active player its character, map, zone,
+/// position, target and auras, each line as 12340 prints it. It goes to the world server alone,
+/// which files it (AzerothCore: the `bugreport` table).
+fn bug_report_text(
+    machine: &str,
+    ui: &benilla_ui::script::BugReportUi,
+    account: Option<&str>,
+    map: Option<(u32, Option<String>)>,
+    place: Option<([f32; 3], f32)>,
+) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from(machine);
+    s.push_str("Version:\tWoW [Release] Build 12340 (Jun 24 2010 23:54:57)\n");
+    let Some(account) = account else {
+        return s;
+    };
+    let _ = write!(s, "Realm:\t{}\nAccount:\t{account}\n", ui.realm);
+    let Some(character) = &ui.character else {
+        return s;
+    };
+    let _ = writeln!(s, "Character:\t{character}");
+    let (map, directory) = map.unwrap_or((0, None));
+    let _ = match directory {
+        Some(d) => writeln!(s, "Map:\t\t{map} ({d})"),
+        None => writeln!(s, "Map:\t\t{map}"),
+    };
+    if !ui.zone.is_empty() {
+        let _ = write!(s, "Zone:\t\t{}", ui.zone);
+        if !ui.subzone.is_empty() {
+            let _ = write!(s, " - {}", ui.subzone);
+        }
+        s.push('\n');
+    }
+    let ([x, y, z], facing) = place.unwrap_or_default();
+    let _ = writeln!(s, "Position:\t{x:.6} {y:.6} {z:.6}, {facing:.6}");
+    if let Some(target) = &ui.target {
+        let _ = writeln!(s, "Target:\t{target}");
+    }
+    s.push_str("Auras:\n");
+    for (name, id) in &ui.auras {
+        let _ = writeln!(s, "\t{}({id})", name.as_deref().unwrap_or("UNKNOWN"));
+    }
+    s
+}
+
 /// [`apply_in_call`]'s step, each call through its owner's applier.
 fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     use crate::ui_script::safe_world::with_world;
@@ -344,6 +567,58 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::SummonAnswer(agree) = call {
         return with_world(|world| crate::ui_summon::answer(world, agree)).is_some();
     }
+    // `UploadSettings()` (`0x511f90` -> `0x6b9c60`) and `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`).
+    if let ScriptCall::UploadSettings = call {
+        return with_world(crate::account_data::upload_settings).is_some();
+    }
+    if let ScriptCall::DownloadSettings = call {
+        return with_world(crate::account_data::download_settings).is_some();
+    }
+    // `ReportBug` (`0x510930`) and `ReportSuggestion` (`0x510980`) -> `CMSG_BUG` (`0x6b22a0`).
+    if let ScriptCall::ReportBug {
+        suggestion,
+        description,
+        report,
+    } = call
+    {
+        return with_world(|world| {
+            let account = crate::local_state::account().filter(|a| !a.is_empty());
+            let map = world
+                .get_resource::<benilla_world::world_map::CurrentMap>()
+                .map(|m| m.0);
+            let directory = map.and_then(|m| {
+                world
+                    .get_resource::<benilla_assets::MapCatalogRes>()
+                    .and_then(|c| c.0.directory(m).map(str::to_string))
+            });
+            let place = world
+                .get_resource::<crate::player::Player>()
+                .map(|p| (benilla_assets::coords::bevy_to_wow(p.pos), p.facing()));
+            let content = bug_report_text(
+                &BugReportMachine::read().lines(),
+                &report,
+                account.as_deref(),
+                map.map(|m| (m, directory)),
+                place,
+            );
+            if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                let _ = net.0.send(crate::net::ClientCommand::ReportBug {
+                    suggestion,
+                    content,
+                    description,
+                });
+            }
+        })
+        .is_some();
+    }
+    // `ChangePlayerDifficulty(difficulty)` (`0x52e420` -> `0x52d8d0`).
+    if let ScriptCall::ChangePlayerDifficulty(difficulty) = call {
+        let mut vm = UiScript::in_call(lua);
+        return with_world(|world| {
+            crate::ui_transfer::change_player_difficulty(world, &mut vm, difficulty)
+        })
+        .is_some();
+    }
     // A death verb sends, answers or uses its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae30`, `0x51ae6d`).
     if let ScriptCall::Death(action) = call {
         return with_world(|world| crate::death::run_verb(world, action)).is_some();
@@ -359,10 +634,18 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             return true;
         }
     }
-    // `DropItemOnUnit`'s feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    // `DropItemOnUnit` inside the call (`0x51bdd0`: player equip/trade and pet feed).
     if let ScriptCall::DropItemOnUnit(token) = call {
         return with_world(|world| crate::ui_action::drop_item::drop_on_unit(world, token))
             .is_some();
+    }
+    // `SetHyperlink` on `trade:` (`0x62ddf3` -> `0x5de300`): opens the linked recipe book inside
+    // the call.
+    if let ScriptCall::SetTradeSkillLink(raw) = call {
+        return with_world(|world| {
+            in_call_step(world, |w| crate::ui_tradeskill::set_link(w, &raw))
+        })
+        .is_some();
     }
     // `Dismount()`'s send and the copy's drop or hold inside the call (`0x51d170` -> `0x7412e0`).
     if let ScriptCall::Dismount = call {
@@ -920,6 +1203,7 @@ fn apply_one(
             | ScriptCall::SummonFriend { .. }
             | ScriptCall::Death(_)
             | ScriptCall::DropItemOnUnit(_)
+            | ScriptCall::SetTradeSkillLink(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
             | ScriptCall::MoverResync
@@ -959,7 +1243,11 @@ fn apply_one(
             | ScriptCall::GuildBank(_)
             | ScriptCall::SocketGems { .. }
             | ScriptCall::ItemRefund(_)
-            | ScriptCall::SummonAnswer(_) => {}
+            | ScriptCall::SummonAnswer(_)
+            | ScriptCall::UploadSettings
+            | ScriptCall::DownloadSettings
+            | ScriptCall::ReportBug { .. }
+            | ScriptCall::ChangePlayerDifficulty(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(ui.0, bag, slot),
             ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
             ScriptCall::UseContainerItem { bag, slot } => {
@@ -2157,5 +2445,95 @@ mod tests {
             next.wrapping_add(1).max(1),
             "one count taken"
         );
+    }
+
+    /// `0x6b22a0`'s lines past the machine block: the version alone without an account, the realm
+    /// and account without a player, then the character's lines in 12340's order and formats.
+    #[test]
+    fn the_bug_report_text_prints_12340_lines() {
+        let version = "Version:\tWoW [Release] Build 12340 (Jun 24 2010 23:54:57)\n";
+        let mut ui = benilla_ui::script::BugReportUi {
+            realm: "AzerothCore".into(),
+            ..Default::default()
+        };
+        assert_eq!(bug_report_text("", &ui, None, None, None), version);
+        assert_eq!(
+            bug_report_text("", &ui, Some("PROBE"), Some((0, None)), None),
+            format!("{version}Realm:\tAzerothCore\nAccount:\tPROBE\n")
+        );
+        ui.character = Some("Macclaude (level 80 Undead Male Warrior)".into());
+        ui.zone = "Durotar".into();
+        ui.subzone = "Razor Hill".into();
+        ui.target = Some("Training Dummy".into());
+        ui.auras = vec![(Some("Battle Shout".into()), 47436), (None, 99999)];
+        assert_eq!(
+            bug_report_text(
+                "",
+                &ui,
+                Some("PROBE"),
+                Some((1, Some("Kalimdor".into()))),
+                Some(([1.5, -2.25, 3.0], 0.5)),
+            ),
+            format!(
+                "{version}Realm:\tAzerothCore\nAccount:\tPROBE\n\
+                 Character:\tMacclaude (level 80 Undead Male Warrior)\n\
+                 Map:\t\t1 (Kalimdor)\n\
+                 Zone:\t\tDurotar - Razor Hill\n\
+                 Position:\t1.500000 -2.250000 3.000000, 0.500000\n\
+                 Target:\tTraining Dummy\n\
+                 Auras:\n\tBattle Shout(47436)\n\tUNKNOWN(99999)\n"
+            )
+        );
+        // No zone text leaves the line out; an unknown map prints its id alone.
+        ui.zone.clear();
+        ui.target = None;
+        ui.auras.clear();
+        let text = bug_report_text("", &ui, Some("PROBE"), Some((9999, None)), None);
+        assert!(
+            text.ends_with(
+                "Map:\t\t9999\nPosition:\t0.000000 0.000000 0.000000, 0.000000\nAuras:\n"
+            ),
+            "{text}"
+        );
+    }
+
+    /// The machine lines' formats (`0x6b22a0`): the vendor table, the clock's MHz/GHz split at 990
+    /// million, the memory in MB.
+    #[test]
+    fn the_bug_report_machine_lines_print_12340_formats() {
+        let m = BugReportMachine {
+            user: Some("me".into()),
+            computer: Some("box".into()),
+            processors: 8,
+            vendor: Some("GenuineIntel".into()),
+            clocks: 3_204_000_000,
+            memory_bytes: 16 << 30,
+        };
+        let os = if cfg!(target_os = "macos") {
+            "MacOSX"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else if cfg!(windows) {
+            "WinNT_Other"
+        } else {
+            "Unknown"
+        };
+        assert_eq!(
+            m.lines(),
+            format!(
+                "Username:\tme\nComputer:\tbox\nProcessors:\t8\nProcessor vendor:\tintel\n\
+                 Processor speed:\t  3.20GHz\nMemory:\t16384MB\nOS:\t\t{os}\n"
+            )
+        );
+        let slow = BugReportMachine {
+            user: None,
+            computer: None,
+            vendor: Some("Apple".into()),
+            clocks: 800_000_000,
+            ..m
+        };
+        assert!(slow.lines().starts_with(
+            "Processors:\t8\nProcessor vendor:\tUnknown\nProcessor speed:\t800.00MHz\n"
+        ));
     }
 }

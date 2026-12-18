@@ -62,6 +62,24 @@ pub(crate) fn lost(model: &super::Model, what: &str) {
     }
 }
 
+/// The part of `CMSG_BUG`'s environment text (`0x6b22a0`) the UI holds, read at the call; the host
+/// adds the account, the map and the position.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BugReportUi {
+    /// `Realm:`, the realm the session connected to.
+    pub realm: String,
+    /// `Character:`'s `name (level N race sex class)`, `None` without an active
+    /// player object.
+    pub character: Option<String>,
+    /// `Zone:` and its ` - subzone`, the `GetZoneText` and `GetSubZoneText` caches.
+    pub zone: String,
+    pub subzone: String,
+    /// `Target:`, the target's name while its object is held.
+    pub target: Option<String>,
+    /// `Auras:`, each held aura's spell name, `None` off the catalog, and id.
+    pub auras: Vec<(Option<String>, u32)>,
+}
+
 /// A verb's step the host decides over its lent state, inside the call that reached it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostAsk {
@@ -331,8 +349,10 @@ pub enum ScriptCall {
     Press(VerbPress),
     /// `RepopMe`, `RetrieveCorpse`, `AcceptResurrect`, `DeclineResurrect`, `AcceptXPLoss` and `UseSoulstone`, each sending or using its item inside the call (`0x51aab3`, `0x51b873`, `0x6d1d30`, `0x51ae6d`).
     Death(super::DeathAction),
-    /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: the pet's feed inside the call (`0x51bf26` -> `0x80dcf0`).
+    /// `DropItemOnUnit(unit)` (`0x51bdd0`) with its unit token: player trade/equip and pet feed inside the call (`0x51be9f`, `0x51beed`, `0x51beff`, `0x51bf26`).
     DropItemOnUnit(String),
+    /// `SetHyperlink` on a `trade:` link (`0x62ddf3` -> `0x5de300`): the payload after `"trade:"` opens the linked tradeskill book inside the call.
+    SetTradeSkillLink(String),
     /// A fixture's record of a cursor verb's write of the mode cell made where no view was lent (`0x616800`, `0x616920`).
     #[cfg(any(test, feature = "fixtures"))]
     Cursor(super::CursorWrite),
@@ -423,6 +443,20 @@ pub enum ScriptCall {
     ItemRefund(u64),
     /// `ConfirmSummon` (`true`, `0x51b0f1`) or `CancelSummon` (`0x51b17a`): `CMSG_SUMMON_RESPONSE` inside the call.
     SummonAnswer(bool),
+    /// `UploadSettings()` (`0x511f90` -> `0x6b9c60`): flush and upload changed/mismatched slots.
+    UploadSettings,
+    /// `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`): flush and download changed/mismatched slots.
+    DownloadSettings,
+    /// `ReportBug(desc)` (`0x510930`, `suggestion = 0`) and `ReportSuggestion(desc)` (`0x510980`,
+    /// `suggestion = 1`): `CMSG_BUG` (`0x6b22a0`), its environment text's UI part read at the call.
+    ReportBug {
+        suggestion: u32,
+        description: String,
+        report: BugReportUi,
+    },
+    /// `ChangePlayerDifficulty(difficulty)` (`0x52e420` -> `0x52d8d0`): dynamic raid difficulty
+    /// (`0` or `1`), checked against cooldown before sending `CMSG_CHANGEPLAYER_DIFFICULTY`.
+    ChangePlayerDifficulty(u32),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

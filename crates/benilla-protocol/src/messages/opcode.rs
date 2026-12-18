@@ -456,6 +456,10 @@ pub const SMSG_USERLIST_ADD: u16 = 0x03F0; // 1008
 pub const SMSG_USERLIST_REMOVE: u16 = 0x03F1; // 1009
 /// A member's flags changed in the watched channel (`0x500380`).
 pub const SMSG_USERLIST_UPDATE: u16 = 0x03F2; // 1010
+/// 3.3.5a only: stop watching a channel (`0x4ffc50`), empty body.
+pub const CMSG_CLEAR_CHANNEL_WATCH: u16 = 0x03F3; // 1011
+/// `ReportBug` (`0x510930`) / `ReportSuggestion` (`0x510980`): `u32 suggestion, u32 content_len, content+NUL, u32 desc_len, desc+NUL` (`0x6b22a0`).
+pub const CMSG_BUG: u16 = 0x01CA; // 458
 
 /// The ignore notice ("Name is now ignoring you"): a raw `u64` guid (`Misc.cpp:127-130`).
 pub const CMSG_CHAT_IGNORED: u16 = 0x0225; // 549
@@ -1343,6 +1347,11 @@ pub const SMSG_DUEL_COUNTDOWN: u16 = 0x02B7; // 695
 // Instance difficulty, both `u32 difficulty, u32 set the player's, u32 set the group's` (`0x526b04`).
 pub const MSG_SET_DUNGEON_DIFFICULTY: u16 = 0x0329; // 809
 pub const MSG_SET_RAID_DIFFICULTY: u16 = 0x04EB; // 1259
+/// Dynamic raid difficulty switch (`ChangePlayerDifficulty`, `0x52d8d0`): `u32 difficulty` (`0` or `1`).
+pub const CMSG_CHANGEPLAYER_DIFFICULTY: u16 = 0x01FD; // 509
+/// `SetAllowLowLevelRaid` (`0x51d600`): `u8 allow`, sent as both `0x508` and `0x509`.
+pub const CMSG_SET_ALLOW_LOW_LEVEL_RAID1: u16 = 0x0508; // 1288
+pub const CMSG_SET_ALLOW_LOW_LEVEL_RAID2: u16 = 0x0509; // 1289
 /// A packed guid the client stops targeting and focusing (`0x526586`).
 pub const SMSG_BREAK_TARGET: u16 = 0x0152; // 338
 

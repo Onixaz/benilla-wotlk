@@ -30,7 +30,9 @@ pub(crate) enum ScreenLayer {
     /// under the device cursor.
     CreateTest,
     /// Not one of 12340's layers: the device draws the software cursor (`0x687a90`) over every
-    /// presented frame, so its quad sorts above every layer's.
+    /// presented frame, so its quad sorts above every layer's. macOS shows the system cursor and
+    /// never builds this quad.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Cursor,
 }
 

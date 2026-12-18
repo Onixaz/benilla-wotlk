@@ -54,7 +54,8 @@ pub(crate) struct CoveredPointer {
 
 impl CoveredPointer {
     /// The pointer's logical position while the cover has blanked the window's: the stash, unless
-    /// the pointer left the window.
+    /// the pointer left the window. The software cursor reads it, which macOS never draws.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn position(&self, window: &Window) -> Option<Vec2> {
         if !self.blanked || self.left {
             return None;

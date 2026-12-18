@@ -309,6 +309,36 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+    // `MoveAndSteerStart()` (`0x5fc780`) and `MoveAndSteerStop()` (`0x5fc830`): behind the same
+    // hardware-event gate (tag 0), set or clear bit `0x2` (`CameraOrSelectOrMove`) then bit `0x1`
+    // (`TurnOrAction`), cancelling casts when a set leaves both bits held.
+    g.set(
+        "MoveAndSteerStart",
+        lua.create_function(|lua, _: MultiValue| {
+            if in_binding(lua) {
+                for input in [HeldInput::CameraOrSelectOrMove, HeldInput::TurnOrAction] {
+                    let changed = set_bit(lua, input.bit());
+                    push(lua, BindingInput::Start(input));
+                    if changed && start_cancels(lua, input.bit()) {
+                        cancel_by_movement(lua, false);
+                    }
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    g.set(
+        "MoveAndSteerStop",
+        lua.create_function(|lua, _: MultiValue| {
+            if in_binding(lua) {
+                for input in [HeldInput::CameraOrSelectOrMove, HeldInput::TurnOrAction] {
+                    clear_bit(lua, input.bit());
+                    push(lua, BindingInput::Stop(input, false));
+                }
+            }
+            Ok(())
+        })?,
+    )?;
     // `ToggleRun` and `ToggleAutoRun` open on the same gate; their further refusals (a dead or
     // rooted player) are the engine's, as for the key.
     for (name, autorun) in [("ToggleRun", false), ("ToggleAutoRun", true)] {

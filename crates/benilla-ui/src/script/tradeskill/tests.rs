@@ -819,3 +819,46 @@ fn the_cooldown_left_is_read_against_the_clock_at_the_call() {
         "left {left} at {now} misses the end"
     );
 }
+
+/// `SetTradeSkillItemNameFilter` (`0x5dcf60`) compares the new text against the current one with
+/// `0x76ea40` (a case-only change is a no-op) and folds both the stored filter and the recipe
+/// texts with `0x7e11d0`, so an accented frFR name matches its unaccented filter.
+#[test]
+fn name_filter_folds_accents_and_skips_case_only_changes() {
+    crate::locale::with_test_locale(2, || {
+        let mut st = enchanting();
+        st.recipes[0].name = "Épée en cuivre".into();
+        st.recipes[0].search_text = vec!["Épée en cuivre".into()];
+        let mut s = UiScript::new().unwrap();
+        s.set_trade_skill(Some(st));
+        s.run(
+            "COUNT = 0 local f = CreateFrame('Frame') \
+             f:RegisterEvent('TRADE_SKILL_FILTER_UPDATE') \
+             f:SetScript('OnEvent', function() COUNT = COUNT + 1 end)",
+        )
+        .unwrap();
+        s.run("SetTradeSkillItemNameFilter('epee')").unwrap();
+        assert_eq!(
+            s.eval::<Option<String>>("return GetTradeSkillItemNameFilter()")
+                .unwrap(),
+            Some("epee".into())
+        );
+        assert_eq!(s.eval::<i64>("return COUNT").unwrap(), 1);
+        assert_eq!(
+            s.eval::<(i64, String)>("return GetNumTradeSkills(), select(1, GetTradeSkillInfo(2))")
+                .unwrap(),
+            (2, "Épée en cuivre".into())
+        );
+        // Same filter differing only in case: `0x76ea40` returns 0 -> no-op.
+        s.run("SetTradeSkillItemNameFilter('EPEE')").unwrap();
+        assert_eq!(s.eval::<i64>("return COUNT").unwrap(), 1);
+        // Accented filter folds to "epee" and still finds the accented recipe.
+        s.run("SetTradeSkillItemNameFilter('ÉPÉE')").unwrap();
+        assert_eq!(
+            s.eval::<Option<String>>("return GetTradeSkillItemNameFilter()")
+                .unwrap(),
+            Some("epee".into())
+        );
+        assert_eq!(s.eval::<i64>("return GetNumTradeSkills()").unwrap(), 2);
+    });
+}

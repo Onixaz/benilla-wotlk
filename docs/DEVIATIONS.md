@@ -230,6 +230,10 @@ every platform. The addresses in this table are the Mac build's.
 | `MovieRecording_IsCodecSupported` | `0x508b20` | `false` for every codec | no QuickTime |
 | `MusicPlayer_PlayPause`, `MusicPlayer_VolumeUp`, `MusicPlayer_VolumeDown`, `MusicPlayer_BackTrack`, `MusicPlayer_NextTrack` | `0x51c100`, `0x51c150`, `0x51c1a0`, `0x51c1f0`, `0x51c240` | nothing | no music player remote |
 
+**`ReportBug`'s machine lines.** The bug report's processor, memory and host lines are read with
+the `sysinfo` crate, and on Apple silicon, which 3.3.5a predates, the processor speed comes from
+macOS's IOKit power manager table instead, as `sysinfo` reports none there.
+
 ## Model widgets
 
 - **12340:** A `<Model>` widget draws its model in the UI pass at its pane's rect, with no cap on

@@ -267,6 +267,10 @@ pub struct UnitState {
     /// `UNIT_FIELD_FLAGS` bit `0x00080000`, for every token including `"player"`; the reference
     /// has no separate player combat flag. `UnitAffectingCombat` reads the live word instead.
     pub in_combat: bool,
+    /// Current movement speed in yd/s (`GetUnitSpeed`, `0x613290`), read with no live view lent.
+    pub speed: f32,
+    /// Current movement pitch in radians (`GetUnitPitch`, `0x613330`), read with no live view lent.
+    pub pitch: f32,
 }
 
 /// The name of a unit whose name is not yet known, as the reference's `UnitName` and unit tooltip

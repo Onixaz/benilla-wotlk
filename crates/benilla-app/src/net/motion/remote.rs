@@ -69,6 +69,24 @@ impl RemoteMotion {
             last_apply_pos: mv.position,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(speed: f32, pitch: f32) -> Self {
+        Self {
+            wow_pos: [0.0; 3],
+            orientation: 0.0,
+            flags: MoveFlags::empty(),
+            pitch,
+            speed,
+            vertical_velocity: 0.0,
+            jump_xy_vel: [0.0; 2],
+            fall_start_z: None,
+            pending: VecDeque::new(),
+            relay: RelayChain::default(),
+            last_apply_ms: 0.0,
+            last_apply_pos: [0.0; 3],
+        }
+    }
 }
 
 /// Another player's movement block, the facet lists its gathers cache, the clock of its last

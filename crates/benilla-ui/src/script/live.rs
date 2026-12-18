@@ -28,6 +28,9 @@ pub enum VerbSend {
     RandomRoll { min: u32, max: u32 },
     /// `OpeningCinematic` (`0x5166f0`): the empty `CMSG_OPENING_CINEMATIC` (`0x516727`).
     OpeningCinematic,
+    /// `SetAllowLowLevelRaid(allow)` (`0x51d600`): `CMSG_SET_ALLOW_LOW_LEVEL_RAID1` (`0x508`) and
+    /// `CMSG_SET_ALLOW_LOW_LEVEL_RAID2` (`0x509`), both carrying the same byte.
+    AllowLowLevelRaid(bool),
 }
 
 /// Result of the held-player leg of `UnitIsInMyGuild` (`0x60c550` -> `0x520190`).
@@ -56,6 +59,18 @@ pub trait LiveState {
     /// A held player's `PLAYER_FLAGS`, whose ghost bit `0x10` `UnitIsGhost` tests after the type
     /// mask's player bit (`0x60f5f8`-`0x60f612`); `None` for a guid that is no held player.
     fn player_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    /// A held unit's current movement speed in yd/s (`GetUnitSpeed`, `0x613290`); `None` for a
+    /// guid that is no held unit.
+    fn unit_speed(&self, _guid: u64) -> Option<f32> {
+        None
+    }
+
+    /// A held unit's movement pitch in radians (`GetUnitPitch`, `0x613330`, `0x6e6fc0`); `None`
+    /// for a guid that is no held unit.
+    fn unit_pitch(&self, _guid: u64) -> Option<f32> {
         None
     }
 
@@ -1442,6 +1457,49 @@ pub trait LiveState {
         None
     }
 
+    /// `GetMacroSpell(macro)` (`0x567450`): `(name, subtext)` of macro `index`'s bound spell, the
+    /// inner `None` when unbound or missing from `Spell.dbc`; `None` without a view.
+    fn macro_spell(&self, _index: u32) -> Option<Option<(String, String)>> {
+        None
+    }
+
+    /// `GetMacroItem(macro)` (`0x567200`): `(name, link)` of macro `index`'s bound item (carried
+    /// instance first, else template), the inner `None` when unbound or uncached; `None` without a
+    /// view.
+    fn macro_item(&self, _index: u32) -> Option<Option<(String, String)>> {
+        None
+    }
+
+    /// `SetMacroItem(macro, item[, target])` (`0x5670d0`): resolves `item` by name, updates the
+    /// macro's bound item and target, clears dynamic, and returns `(changed, resolved, bindings)`.
+    fn set_macro_item(
+        &mut self,
+        _index: u32,
+        _item: &str,
+        _target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, super::MacroBinding>,
+    )> {
+        None
+    }
+
+    /// `SetMacroSpell(macro, spell[, target])` (`0x567320`): resolves `spell` by name, updates the
+    /// macro's bound spell and target, clears dynamic, and returns `(changed, resolved, bindings)`.
+    fn set_macro_spell(
+        &mut self,
+        _index: u32,
+        _spell: &str,
+        _target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, super::MacroBinding>,
+    )> {
+        None
+    }
+
     /// `IsUsableItem`'s pair for `item_id` (`0x51c450`); `None` without a view.
     fn item_usable(&self, _item_id: u32) -> Option<(bool, bool)> {
         None
@@ -2446,6 +2504,16 @@ pub trait LiveState {
     /// The setter's zero (`0x59411b`): the trainer and its records.
     fn trainer_zero(&mut self) {}
 
+    /// `OpenTrainer()` (`0x595040` -> `0x6d1f20`): zeroes the open trainer and sends
+    /// `CMSG_TRAINER_LIST` naming the active player's own guid when held.
+    fn trainer_open_self(&mut self) {}
+
+    /// Whether the dynamic raid difficulty switch (`0x52cbc0`) is currently on cooldown (`[0xbd1984]`):
+    /// remaining whole seconds while active, `None` when ready.
+    fn difficulty_change_cooldown_secs(&self) -> Option<u32> {
+        None
+    }
+
     /// The client's tradeskill window at the call (`0xc235a0`-`0xc23604`); `None` where no view lends it.
     fn trade_skill(&self) -> Option<&super::TradeSkillList> {
         None
@@ -2497,6 +2565,12 @@ pub trait LiveState {
 
     /// The open line's `|Htrade:` link built at the call (`0x5dc0b0` -> `0x5db060`), `None` when it cannot link.
     fn trade_skill_list_link(&self) -> Option<String> {
+        None
+    }
+
+    /// `IsTradeSkillLinked()` (`0x5da310`): `Some(owner_name)` when viewing a linked list
+    /// (`[0xc235e4] != 0`), `None` when viewing our own or none.
+    fn trade_skill_linked(&self) -> Option<Option<String>> {
         None
     }
 
@@ -2934,6 +3008,19 @@ pub(crate) struct TestView {
     pub trainer_is_open: Option<bool>,
     /// The trainer zero legs run.
     pub trainer_zeroes: u32,
+    /// `OpenTrainer()` calls recorded.
+    pub trainer_self_opens: u32,
+    /// Held units' movement speeds and pitches, by guid.
+    pub unit_speeds: std::collections::HashMap<u64, f32>,
+    pub unit_pitches: std::collections::HashMap<u64, f32>,
+    /// Macro spells `(name, subtext)` and items `(name, link)` by 1-based macro index.
+    pub macro_spells: std::collections::HashMap<u32, (String, String)>,
+    pub macro_items: std::collections::HashMap<u32, (String, String)>,
+    /// `SetMacroItem` / `SetMacroSpell` records: `(index, name, target)` and whether they resolve.
+    pub macro_item_sets: Vec<(u32, String, u64)>,
+    pub macro_spell_sets: Vec<(u32, String, u64)>,
+    pub macro_item_resolves: std::collections::HashMap<String, (String, String)>,
+    pub macro_spell_resolves: std::collections::HashMap<String, (String, String)>,
     /// The chat lines the display added inside its calls, with their wire chat type.
     pub chat_lines: Vec<(u8, String)>,
     /// The logs the logging verbs opened, `(chat, combat)`, and whether an open fails.
@@ -3117,6 +3204,7 @@ pub(crate) struct InstanceTestView {
     pub resets_sent: u32,
     pub lock_responses: Vec<bool>,
     pub mirror: [Option<super::MirrorTimer>; 3],
+    pub difficulty_cooldown_secs: Option<u32>,
 }
 
 #[cfg(test)]
@@ -3608,6 +3696,89 @@ impl LiveState for TestView {
     fn trainer_zero(&mut self) {
         self.trainer_zeroes += 1;
         self.trainer_is_open = self.trainer_is_open.map(|_| false);
+    }
+
+    fn trainer_open_self(&mut self) {
+        self.trainer_self_opens += 1;
+    }
+
+    fn difficulty_change_cooldown_secs(&self) -> Option<u32> {
+        self.instance.difficulty_cooldown_secs
+    }
+
+    fn unit_speed(&self, guid: u64) -> Option<f32> {
+        self.unit_speeds.get(&guid).copied()
+    }
+
+    fn unit_pitch(&self, guid: u64) -> Option<f32> {
+        self.unit_pitches.get(&guid).copied()
+    }
+
+    fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
+        Some(self.macro_spells.get(&index).cloned())
+    }
+
+    fn macro_item(&self, index: u32) -> Option<Option<(String, String)>> {
+        Some(self.macro_items.get(&index).cloned())
+    }
+
+    fn set_macro_item(
+        &mut self,
+        index: u32,
+        item: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, super::MacroBinding>,
+    )> {
+        self.macro_item_sets.push((index, item.to_string(), target));
+        let resolved = self.macro_item_resolves.get(item).cloned();
+        let changed = match &resolved {
+            Some(pair) => {
+                self.macro_spells.remove(&index);
+                self.macro_items.insert(index, pair.clone()).as_ref() != Some(pair)
+            }
+            None => {
+                self.macro_spells.remove(&index).is_some()
+                    || self.macro_items.remove(&index).is_some()
+            }
+        };
+        Some((
+            changed,
+            resolved.is_some(),
+            std::collections::HashMap::new(),
+        ))
+    }
+
+    fn set_macro_spell(
+        &mut self,
+        index: u32,
+        spell: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, super::MacroBinding>,
+    )> {
+        self.macro_spell_sets
+            .push((index, spell.to_string(), target));
+        let resolved = self.macro_spell_resolves.get(spell).cloned();
+        let changed = match &resolved {
+            Some(pair) => {
+                self.macro_items.remove(&index);
+                self.macro_spells.insert(index, pair.clone()).as_ref() != Some(pair)
+            }
+            None => {
+                self.macro_items.remove(&index).is_some()
+                    || self.macro_spells.remove(&index).is_some()
+            }
+        };
+        Some((
+            changed,
+            resolved.is_some(),
+            std::collections::HashMap::new(),
+        ))
     }
 
     fn guild_bank_open(&self) -> bool {

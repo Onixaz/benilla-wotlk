@@ -245,6 +245,9 @@ pub(crate) struct LiveView<'w, 's> {
     threat: crate::ui_threat::ThreatLive<'w, 's>,
     /// The player-side reads: the combo banks, the languages, the player tests and the asks.
     player_state: crate::ui_unit::player::PlayerStateLive<'w, 's>,
+    /// Live directional speeds (`GetUnitSpeed`, `0x613290`) and remote movement pitch (`GetUnitPitch`, `0x613330`).
+    movement_states: Query<'w, 's, &'static crate::creature_anim::MovementState>,
+    remote_motion: Query<'w, 's, &'static crate::net::RemoteMotion>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -500,6 +503,36 @@ impl LiveState for LiveView<'_, '_> {
         self.unit(guid)
             .filter(|f| f.object_type() == Some(benilla_protocol::messages::ObjectType::Player))
             .map(|f| f.player_flags())
+    }
+
+    fn unit_speed(&self, guid: u64) -> Option<f32> {
+        let &entity = self.index.as_ref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if store.0.type_mask() & 0x8 == 0 {
+            return None;
+        }
+        if let Ok(m) = self.movement_states.get(entity) {
+            return Some(m.speed);
+        }
+        if let Ok(r) = self.remote_motion.get(entity) {
+            return Some(r.speed);
+        }
+        Some(0.0)
+    }
+
+    fn unit_pitch(&self, guid: u64) -> Option<f32> {
+        let &entity = self.index.as_ref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if store.0.type_mask() & 0x8 == 0 {
+            return None;
+        }
+        if self.self_guid.as_deref().and_then(|g| g.0) == Some(guid) {
+            return Some(self.player_state.mover_pitch());
+        }
+        if let Ok(r) = self.remote_motion.get(entity) {
+            return Some(r.pitch);
+        }
+        Some(0.0)
     }
 
     fn active_player(&self) -> Option<u64> {
@@ -829,6 +862,7 @@ impl LiveState for LiveView<'_, '_> {
                 // `MSG_RANDOM_ROLL` (`0x5166bb`) and the empty `CMSG_OPENING_CINEMATIC` (`0x516727`).
                 V::RandomRoll { min, max } => C::RandomRoll { min, max },
                 V::OpeningCinematic => C::OpeningCinematic,
+                V::AllowLowLevelRaid(allow) => C::SetAllowLowLevelRaid { allow },
             });
         }
         true
@@ -2379,6 +2413,40 @@ impl LiveState for LiveView<'_, '_> {
         self.bound_icon(index)
     }
 
+    fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
+        self.bound_spell_info(index)
+    }
+
+    fn macro_item(&self, index: u32) -> Option<Option<(String, String)>> {
+        self.bound_item_info(index)
+    }
+
+    fn set_macro_item(
+        &mut self,
+        index: u32,
+        item: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
+    )> {
+        self.set_macro_item_live(index, item, target)
+    }
+
+    fn set_macro_spell(
+        &mut self,
+        index: u32,
+        spell: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
+    )> {
+        self.set_macro_spell_live(index, spell, target)
+    }
+
     fn bar_usable_update(&mut self, sets_usable: bool) -> Option<bool> {
         self.bar_update(sets_usable)
     }
@@ -3847,6 +3915,16 @@ impl LiveState for LiveView<'_, '_> {
         }
     }
 
+    fn trainer_open_self(&mut self) {
+        if let Some(t) = self.trainer.as_mut() {
+            t.open_self();
+        }
+    }
+
+    fn difficulty_change_cooldown_secs(&self) -> Option<u32> {
+        self.party.difficulty_cooldown_remaining()
+    }
+
     fn trade_skill(&self) -> Option<&benilla_ui::script::TradeSkillList> {
         self.trade.as_deref().map(|t| &t.list)
     }
@@ -3856,8 +3934,10 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn trade_skill_line(&self) -> benilla_ui::script::TradeSkillLineView {
-        let line = self.trade.as_deref().map_or(0, |t| t.list.line);
-        self.trade_live.line_view(line)
+        match self.trade.as_deref() {
+            Some(t) => self.trade_live.line_view(&t.list),
+            None => benilla_ui::script::TradeSkillLineView::default(),
+        }
     }
 
     fn trade_skill_recipe(
@@ -3896,6 +3976,18 @@ impl LiveState for LiveView<'_, '_> {
         let empty = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&empty, |a| &a.spells);
         self.trade_live.list_link(list.opener, known)
+    }
+
+    fn trade_skill_linked(&self) -> Option<Option<String>> {
+        let list = &self.trade.as_deref()?.list;
+        if !list.is_linked() {
+            return None;
+        }
+        Some(
+            self.names
+                .as_deref()
+                .and_then(|n| n.peek(list.owner).map(str::to_string)),
+        )
     }
 
     fn trade_skill_filter_spell(

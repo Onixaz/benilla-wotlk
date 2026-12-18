@@ -183,6 +183,8 @@ fn base_mode(repair: bool, cast: bool) -> crate::target::WorldCursor {
 pub(crate) struct CursorLive<'w, 's> {
     displayed: Option<ResMut<'w, DisplayedCursor>>,
     restore: Option<ResMut<'w, CursorRestore>>,
+    /// The art refresh's queue; macOS rebuilds the cursor in its own drive instead.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     commands: Commands<'w, 's>,
 }
 

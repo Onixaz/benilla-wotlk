@@ -725,6 +725,16 @@ impl super::UiScript {
         self.model_ref().cursor.clone()
     }
 
+    /// Copper held on the cursor (`[0xbd079c]`), 0 when none.
+    pub fn cursor_money(&self) -> u32 {
+        money::cursor_money(&self.model_ref())
+    }
+
+    /// `AutoEquipCursorItem()` from Rust (`0x6dfc40`), as `DropItemOnUnit("player")` calls it (`0x51be9f`).
+    pub fn auto_equip_cursor_item(&mut self) -> bool {
+        doll::auto_equip_cursor_item(&mut self.model_mut())
+    }
+
     /// A completed left click on the world, on the press's pick ([`world_drop_click`]).
     pub fn world_drop_click(&mut self, pick: WorldPick) -> bool {
         self.model_ref().cursor.is_some() && world_drop_click(&mut self.model_mut(), pick)
@@ -936,6 +946,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // The mode alone (`0x515143`): a spell off the book or off a bar slot, and the mode standing through the clear's grid hide.
             let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
             Ok(super::binding_abi::flag(mode == 3))
+        })?,
+    )?;
+    g.set(
+        "CursorHasMacro",
+        lua.create_function(|lua, ()| {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            // Mode 8 (`0x515180`).
+            let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
+            Ok(super::binding_abi::flag(mode == 8))
         })?,
     )?;
     g.set(

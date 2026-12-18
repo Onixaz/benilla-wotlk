@@ -380,6 +380,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `QuestPOIGetQuestIDByIndex(index)` (`0x5dfa80`): 1-based into the 25-slot POI array
+    // (`[0xc23b00]`), answering the slot's quest id, 0 for a slot never filled (the array starts
+    // zeroed and `0x5e7020` fills it in order), or zero values out of bounds.
+    g.set(
+        "QuestPOIGetQuestIDByIndex",
+        lua.create_function(|lua, index: Value| {
+            let index = number_arg(lua, index, "Usage: QuestPOIGetQuestIDByIndex(index)")?;
+            let Some(slot) = usize::try_from(index - 1).ok().filter(|&i| i < 25) else {
+                return Ok(MultiValue::new());
+            };
+            let quest_id = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .quest_watch
+                .pois
+                .get(slot)
+                .map_or(0, |p| p.quest_id);
+            Ok(MultiValue::from_vec(vec![Value::Number(f64::from(
+                quest_id,
+            ))]))
+        })?,
+    )?;
+
     // `GetQuestWorldMapAreaID(questID)` (`0x5e56c0`): `areaID, floor`, after moving the map to
     // the player's zone, whose setter fires `WORLD_MAP_UPDATE` before the verb returns.
     g.set(

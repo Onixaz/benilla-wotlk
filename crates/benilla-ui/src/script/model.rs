@@ -372,6 +372,11 @@ pub(crate) struct Model {
     pub(crate) override_bindings: super::binding_commands::OverrideBindings,
     /// A macro is running (`[0xbeaf4c]`); `StopMacro` clears it.
     pub(crate) macro_running: bool,
+    /// The 1-based index of the running stored macro (`[0xbeaf4c]->id`, `0x564c10`), `None` for
+    /// `RunMacroText` or when no macro is running.
+    pub(crate) running_macro: Option<usize>,
+    /// The button string passed to the running macro (`[0xbeaf48]`, `0x564c70`).
+    pub(crate) running_macro_button: Option<String>,
     /// The actions the running macro may still take (`[0xbeaf44]`), each a bit, all set as an
     /// outermost run starts: a nearest-target cycle clears
     /// [`MACRO_TARGET_NEAREST`](super::binding_commands::MACRO_TARGET_NEAREST).
@@ -1444,6 +1449,8 @@ impl Model {
             guild_recruitment_mode: 1,
             override_bindings: Default::default(),
             macro_running: false,
+            running_macro: None,
+            running_macro_button: None,
             macro_actions: u32::MAX,
             addon_owners: Vec::new(),
             addon_owner: 0,
