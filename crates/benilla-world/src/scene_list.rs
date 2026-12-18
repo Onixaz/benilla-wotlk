@@ -311,6 +311,22 @@ pub struct AttachmentPose<'a> {
     pub rig: Option<&'a crate::rig_anim::RigPose>,
 }
 
+/// A host model's live clip state for [`AttachmentPose::bone_play`], as a query item: its player
+/// and models plus the transition, secondary, key-bone and rig state the bone-state sample reads.
+pub type BoneHostQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static bevy::animation::AnimationPlayer,
+        &'static benilla_assets::ModelAnimations,
+        Option<&'static DoodadAnimHost>,
+        Option<&'static bevy::animation::transition::AnimationTransitions>,
+        Option<&'static crate::rig_anim::SecondaryAnimNodes>,
+        Option<&'static crate::rig_anim::KeyBoneAnims>,
+        Option<&'static crate::rig_anim::RigPose>,
+    ),
+>;
+
 /// The file sequence slot a graph node plays, through its baked pose clip or its clip record.
 fn node_sequence(
     anims: &benilla_assets::ModelAnimations,
@@ -431,7 +447,31 @@ fn bone_player_play(
     base.map(|b| (Some(b.2), b.3))
 }
 
-impl AttachmentPose<'_> {
+impl<'a> AttachmentPose<'a> {
+    /// The pose sampler for one host queried as [`BoneHostQuery`].
+    #[allow(clippy::type_complexity)] // the host's queried clip components
+    pub fn from_host(
+        (player, animations, host, transitions, secondary, key_bones, rig): (
+            &'a bevy::animation::AnimationPlayer,
+            &'a benilla_assets::ModelAnimations,
+            Option<&'a DoodadAnimHost>,
+            Option<&'a bevy::animation::transition::AnimationTransitions>,
+            Option<&'a crate::rig_anim::SecondaryAnimNodes>,
+            Option<&'a crate::rig_anim::KeyBoneAnims>,
+            Option<&'a crate::rig_anim::RigPose>,
+        ),
+    ) -> Self {
+        Self {
+            player: Some(player),
+            animations: Some(animations),
+            host,
+            transitions,
+            secondary,
+            key_bones,
+            rig,
+        }
+    }
+
     /// The sequence slot and clip time posing `bone`: a placed doodad's armed clip, else the
     /// player's node for the bone, else the loader idle at t = 0. 12340 reads the bone state's
     /// primary sequence word (`0x82b280`) and time, falling back to set 0 past the track's set

@@ -493,8 +493,8 @@ pub(super) fn simulate_particles(
             Without<ChildDraw>,
         ),
     >,
-    // A hosted emitter's sequence: its host's live `AnimationPlayer` slot and clip time.
-    hosts: Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    // A hosted emitter's clock: its host's live bone state at the emitter's own bone.
+    hosts: crate::scene_list::BoneHostQuery,
     mut dumps: super::dumps::Dumps,
     mut scratch: Local<WalkScratch>,
 ) {
@@ -749,17 +749,21 @@ pub(super) fn simulate_particles(
                 let water_gt = (*anchor).and_then(|e| owners.transforms.get(e).ok().copied());
                 let water_bound = *water_bound;
                 *age += dt;
+                // The tracks sample the emitter's own bone state (array at model+0x94, stride 0xac, indexed at `0x82d377`/`0x82d37d`).
                 let (clock_seq, elapsed_s) = match *host {
-                    Some(h) => match hosts
-                        .get(h)
-                        .ok()
-                        .and_then(|(p, a)| crate::doodad_anim::playing_seq(p, a))
-                    {
-                        Some((s, t)) => {
-                            *seq = Some(s);
-                            (Some(s), t)
+                    Some(h) => match hosts.get(h) {
+                        Ok(host) => {
+                            let (s, t) = crate::scene_list::AttachmentPose::from_host(host)
+                                .bone_play(def.bone, shared_now);
+                            match s {
+                                Some(s) => {
+                                    *seq = Some(s);
+                                    (Some(s), t)
+                                }
+                                None => (*seq, 0.0),
+                            }
                         }
-                        None => (*seq, 0.0),
+                        Err(_) => (*seq, 0.0),
                     },
                     None => (*seq, *age),
                 };

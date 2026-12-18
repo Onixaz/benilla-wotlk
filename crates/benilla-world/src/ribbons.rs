@@ -226,8 +226,8 @@ pub(crate) fn simulate_ribbons(
     mut commands: Commands,
     // Owners only, disjoint from the trail query's `&mut GlobalTransform`.
     transforms: Query<&GlobalTransform, crate::particles::NoEffect>,
-    // The enable gate's clock for a `RibbonSeq::Host`.
-    hosts: Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    // The enable gate's clock for a `RibbonSeq::Host`, at the ribbon's own bone.
+    hosts: crate::scene_list::BoneHostQuery,
     images: Res<Assets<Image>>,
     mut quads: ResMut<EffectQuads>,
     model_alphas: crate::model_fade::ModelAlphas,
@@ -390,13 +390,14 @@ pub(crate) fn simulate_ribbons(
         let lit = def.visible.as_ref().is_none_or(|vis| match *seq {
             RibbonSeq::Fixed(a) => vis.at(a, 0.0),
             RibbonSeq::Host(h) => match hosts.get(h) {
-                // The playing sequence; a slot with no clip row reads as `Stand` (0).
-                Ok((player, anims)) => {
-                    let (anim, t) = crate::doodad_anim::playing_seq(player, anims)
-                        .and_then(|(slot, t)| {
-                            Some((anims.clips.iter().find(|c| c.seq_index == slot)?.anim_id, t))
-                        })
-                        .unwrap_or((0, 0.0));
+                // The ribbon bone state's sequence and time (`0x830785`-`0x8307a0`); a slot with no clip row reads as `Stand` (0).
+                Ok(host) => {
+                    let anims = host.1;
+                    let (slot, t) = crate::scene_list::AttachmentPose::from_host(host)
+                        .bone_play(def.bone, shared_now);
+                    let anim = slot
+                        .and_then(|slot| anims.clips.iter().find(|c| c.seq_index == slot))
+                        .map_or(0, |c| c.anim_id);
                     vis.at(anim, t)
                 }
                 // No clock yet: the host is still being built. The reference arms a sequence as the
