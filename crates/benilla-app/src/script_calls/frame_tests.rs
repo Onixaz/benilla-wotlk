@@ -145,10 +145,9 @@ macro_rules! graph_or_skip {
 /// One real system a rig's frame runs, named by its path's tail in the real graph.
 #[derive(bevy::ecs::schedule::SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Step {
-    /// The pointer and key feed into the UI: a button's `OnClick`.
-    UiInput,
-    /// The key dispatch, deriving the binding table as it probes: a binding's body.
-    BindingDispatch,
+    /// The input pass: each message's UI handlers (a button's `OnClick`), then its binding's body,
+    /// the binding table derived as it probes.
+    InputPass,
     /// The world click's select.
     WorldSelect,
     /// The spellbook's feed: `GetSpellCooldown`.
@@ -160,8 +159,7 @@ enum Step {
 impl Step {
     fn suffix(self) -> &'static str {
         match self {
-            Step::UiInput => "::input::feed_ui_input",
-            Step::BindingDispatch => "::bindings::latch_and_dispatch",
+            Step::InputPass => "::bindings::run_input_pass",
             Step::WorldSelect => "::click::select_on_click",
             Step::Tick => "::extract::tick_script",
         }
@@ -169,10 +167,7 @@ impl Step {
 
     fn add(self, schedule: &mut Schedule) {
         match self {
-            Step::UiInput => schedule.add_systems(crate::ui_script::feed_ui_input.in_set(self)),
-            Step::BindingDispatch => {
-                schedule.add_systems(crate::bindings::latch_and_dispatch.in_set(self))
-            }
+            Step::InputPass => schedule.add_systems(crate::bindings::run_input_pass.in_set(self)),
             Step::WorldSelect => {
                 schedule.add_systems(crate::target::click::select_on_click.in_set(self))
             }
@@ -426,6 +421,8 @@ impl Rig {
         script.run(INSTRUMENT).expect("the instrument loads");
         world.insert_non_send_resource(script);
         world.insert_resource(crate::ui_script::UiClock { ui_now: NOW });
+        // In the world, where the input pass's world half runs.
+        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
         let mut frame = Schedule::default();
         frame.set_executor_kind(ExecutorKind::SingleThreaded);
         for &step in &order {
@@ -488,6 +485,26 @@ impl Rig {
             },
             text: None,
             repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    /// The left button, down or up, as the OS delivers it: the button plane and the message.
+    fn left_button(&mut self, down: bool) {
+        let world = self.app.world_mut();
+        let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
+        if down {
+            buttons.press(MouseButton::Left);
+        } else {
+            buttons.release(MouseButton::Left);
+        }
+        world.write_message(bevy::input::mouse::MouseButtonInput {
+            button: MouseButton::Left,
+            state: if down {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
             window: Entity::PLACEHOLDER,
         });
     }
@@ -645,14 +662,6 @@ fn in_frame(log: &[String], frame: u32) -> Vec<String> {
 
 // ── A: what a press already does, which no reorder of the frame may change ──────────────────────
 
-/// A focused box's key never reaches its binding: the UI's key feed fills the capture gate the
-/// dispatch reads, so it runs first.
-#[test]
-fn a_key_a_focused_box_ate_never_reaches_its_binding() {
-    let g = graph_or_skip!();
-    assert!(g.before(Step::UiInput.suffix(), Step::BindingDispatch.suffix()));
-}
-
 /// What reads a press's work follows the presses, which apply their calls inside them: the two
 /// item legs and the target chain.
 #[test]
@@ -666,12 +675,10 @@ fn what_follows_the_presses_still_follows_them() {
         "::drive_flash",
         "::update_ring",
     ] {
-        for press in [Step::UiInput, Step::BindingDispatch] {
-            assert!(
-                g.before(press.suffix(), after),
-                "{after} runs after {press:?}"
-            );
-        }
+        assert!(
+            g.before(Step::InputPass.suffix(), after),
+            "{after} runs after the input pass"
+        );
     }
 }
 
@@ -767,13 +774,12 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
     );
 }
 
-/// The pointer arbiter reads the UI's hover after the input feed wrote it, and player control
-/// reads the arbiter's answer: a press over the UI never also turns the camera or clicks the world.
+/// The pointer arbiter answers at the input pass's head, and player control reads its answer: a
+/// press over the UI never also turns the camera or clicks the world.
 #[test]
 fn the_pointer_arbiter_sits_between_the_ui_input_and_player_control() {
     let g = graph_or_skip!();
-    let arbiter = "::arbitrate_pointer_over_ui";
-    assert!(g.before(Step::UiInput.suffix(), arbiter));
+    let arbiter = Step::InputPass.suffix();
     // Player control runs in the movement idle (`0x6f1490`), which the idle walk runs after the
     // input pass (`0x47eff0`: `0x480410` before `0x47dbc0`).
     assert!(g.before(arbiter, "::run_idle"));
@@ -785,8 +791,7 @@ fn the_pointer_arbiter_sits_between_the_ui_input_and_player_control() {
 #[test]
 fn raw_input_is_stamped_before_the_ui_input_feed() {
     let g = graph_or_skip!();
-    assert!(g.before("::stamp_input", Step::UiInput.suffix()));
-    assert!(g.before("::stamp_input", Step::BindingDispatch.suffix()));
+    assert!(g.before("::stamp_input", Step::InputPass.suffix()));
 }
 
 /// The world clicks resolve against the press's pick: the click tests settle in the press pass,
@@ -817,7 +822,7 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
     }
     assert!(g.before(latch, Step::Tick.suffix()));
     assert!(g.before(Step::WorldSelect.suffix(), Step::Tick.suffix()));
-    assert!(g.before(Step::BindingDispatch.suffix(), Step::WorldSelect.suffix()));
+    assert!(g.before(Step::InputPass.suffix(), Step::WorldSelect.suffix()));
     // The hover pick runs in the tick's walk, the world frame's slot (`0x4fa13a`).
     assert!(g.in_movement_idle("::controller::control"));
     assert!(g.before("::run_idle", Step::Tick.suffix()));
@@ -854,7 +859,7 @@ fn the_world_clicks_resolve_against_this_frames_pick() {
 /// second press after the first one settled sends again.
 #[test]
 fn a_bound_key_sends_one_cast_per_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.press();
@@ -870,7 +875,7 @@ fn a_bound_key_sends_one_cast_per_press() {
 /// pointer feed.
 #[test]
 fn a_button_click_sends_one_cast_per_press() {
-    let mut rig = rig_or_skip!(&[Step::UiInput, Step::Tick]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick]);
     rig.lua(
         r#"local b = CreateFrame("Button", "ProbeButton")
         b:SetWidth(40) b:SetHeight(40)
@@ -889,15 +894,9 @@ fn a_button_click_sends_one_cast_per_press() {
     }
     rig.frame();
     rig.frame();
-    rig.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
+    rig.left_button(true);
     rig.frame();
-    rig.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
+    rig.left_button(false);
     rig.frame();
     rig.frame();
     assert_eq!(rig.casts(), [(BOLT, Some(OLD))], "one cast for one click");
@@ -929,7 +928,7 @@ fn live_lines(rig: &mut Rig) -> Vec<String> {
 /// reads the client's state, as 12340's verbs read the live object when called (`0x60f396`).
 #[test]
 fn a_click_handler_reads_the_world_through_the_input_pass() {
-    let mut rig = rig_or_skip!(&[Step::UiInput, Step::Tick]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick]);
     ride_and_install_live_taxi(&mut rig);
     rig.lua(
         r#"local b = CreateFrame("Button", "ProbeLiveButton")
@@ -949,15 +948,9 @@ fn a_click_handler_reads_the_world_through_the_input_pass() {
     }
     rig.frame();
     rig.frame();
-    rig.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
+    rig.left_button(true);
     rig.frame();
-    rig.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
+    rig.left_button(false);
     rig.frame();
     assert_eq!(
         live_lines(&mut rig),
@@ -970,7 +963,7 @@ fn a_click_handler_reads_the_world_through_the_input_pass() {
 /// it calls reads the client's state both times.
 #[test]
 fn a_binding_reads_the_world_on_its_press_and_its_release() {
-    let mut rig = rig_or_skip!(&[Step::UiInput, Step::BindingDispatch]);
+    let mut rig = rig_or_skip!(&[Step::InputPass]);
     ride_and_install_live_taxi(&mut rig);
     rig.vm().register_addon_bindings(
         "ProbeAddon",
@@ -1009,7 +1002,7 @@ fn a_world_click_selects_before_a_cast_a_script_makes_after_it() {
 /// A bound key pressed the frame after a world click casts at the unit the click selected.
 #[test]
 fn a_key_pressed_after_a_world_click_casts_at_the_clicked_unit() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::WorldSelect,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::WorldSelect,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.world_click();
@@ -1024,7 +1017,7 @@ fn a_key_pressed_after_a_world_click_casts_at_the_clicked_unit() {
 /// target, once.
 #[test]
 fn a_macros_target_then_cast_casts_at_the_new_target() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch]);
+    let mut rig = rig_or_skip!(&[Step::InputPass]);
     // `ChatFrame1`'s `EXECUTE_CHAT_LINE` handler (`ChatFrame.lua:1343`) sends each line through the
     // edit box; this one runs it as Lua, which is all the order needs.
     rig.lua(
@@ -1058,7 +1051,7 @@ fn a_macros_target_then_cast_casts_at_the_new_target() {
 /// sweeping it by the frame after the press's at the latest.
 #[test]
 fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.lua("function PROBE_PRESS() CastPetAction(1) end");
     rig.frame();
     rig.key(true);
@@ -1091,7 +1084,7 @@ fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
 /// reaches the action bar by the frame after the press at the latest.
 #[test]
 fn a_bag_item_use_is_sent_once_and_its_gcd_reaches_the_bar() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.water_in_the_backpack();
     rig.lua("function PROBE_PRESS() UseContainerItem(0, 1) end");
     rig.frame();
@@ -1135,22 +1128,17 @@ fn the_presses_outside_the_feeds_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
     let recast = "::ui_tradeskill::drain_trade_skill";
     assert!(
-        g.before(recast, Step::UiInput.suffix()),
+        g.before(recast, Step::InputPass.suffix()),
         "the recast precedes the frame's keys"
     );
-    assert!(g.before(recast, Step::BindingDispatch.suffix()));
     assert!(g.before(recast, Step::Tick.suffix()));
     for press in [
         "::commit_ground_cast_on_click",
         "::commit_object_cast_on_click",
     ] {
         assert!(
-            g.before(Step::UiInput.suffix(), press),
-            "{press} follows the clicks"
-        );
-        assert!(
-            g.before(Step::BindingDispatch.suffix(), press),
-            "{press} follows the key dispatch"
+            g.before(Step::InputPass.suffix(), press),
+            "{press} follows the clicks and the keys"
         );
         assert!(
             g.before(press, Step::Tick.suffix()),
@@ -1164,7 +1152,7 @@ fn the_presses_outside_the_feeds_cast_before_the_feed_and_tick() {
 /// `GetActionCooldown`.
 #[test]
 fn a_pressed_cast_shows_its_gcd_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1187,7 +1175,7 @@ fn a_pressed_cast_shows_its_gcd_in_the_frame_of_the_press() {
 /// from the history at the call in the frame's `OnUpdate` (`0x809000`).
 #[test]
 fn a_pressed_cast_shows_its_gcd_on_the_spellbook_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1209,7 +1197,7 @@ fn a_pressed_cast_shows_its_gcd_on_the_spellbook_in_the_frame_of_the_press() {
 /// `OnUpdate`, which reads the sweep from `GetPetActionCooldown`.
 #[test]
 fn a_pet_bar_press_shows_the_pets_gcd_in_the_frame_of_the_press() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.lua("function PROBE_PRESS() CastPetAction(1) end");
     rig.frame();
     rig.log();
@@ -1233,7 +1221,7 @@ fn a_pet_bar_press_shows_the_pets_gcd_in_the_frame_of_the_press() {
 /// elapsed time and never fully dark.
 #[test]
 fn a_running_cooldown_set_again_in_the_press_frame_draws_at_its_elapsed_time() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::Tick,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::Tick,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.log();
@@ -1288,7 +1276,7 @@ fn a_running_cooldown_set_again_in_the_press_frame_draws_at_its_elapsed_time() {
 /// after it. 12340 takes the two in the order the OS queued them (`0x480410`).
 #[test]
 fn a_key_and_a_world_click_in_one_frame_cast_before_the_click_selects() {
-    let mut rig = rig_or_skip!(&[Step::BindingDispatch, Step::WorldSelect,]);
+    let mut rig = rig_or_skip!(&[Step::InputPass, Step::WorldSelect,]);
     rig.lua("function PROBE_PRESS() UseAction(1) end");
     rig.frame();
     rig.key(true);

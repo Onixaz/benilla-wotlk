@@ -322,7 +322,7 @@ impl Plugin for UiTradeSkillPlugin {
                 // the frame's keys and tick.
                 drain_trade_skill
                     .in_set(crate::ui_script::UiPress)
-                    .before(crate::ui_script::feed_ui_input),
+                    .before(crate::bindings::BindingSet),
             );
     }
 }

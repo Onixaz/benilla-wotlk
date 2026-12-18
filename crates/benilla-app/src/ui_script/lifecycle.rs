@@ -975,7 +975,7 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     world.insert_resource(AddOnIdentity(None));
 
     // Host values taken from the dying frame tree go with it (a `VmMemo` resets on its own): the
-    // hovered frame, the keyboard capture (`feed_ui_input` stops outside `InWorld`), the cursor
+    // hovered frame, the keyboard capture, the cursor
     // payload and the minimap's hole. Not [`UiClock`]: `GetTime` is the reference's OS clock, and
     // [`seed_vm_clock`] re-anchors it for the next VM.
     if let Some(mut hover) = world.get_resource_mut::<PlayerUiHover>() {

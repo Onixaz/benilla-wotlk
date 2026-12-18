@@ -24,14 +24,6 @@ use bevy::time::{Real, TimeUpdateStrategy};
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct InputEventTime(pub(crate) u32);
 
-/// An input event the input pass takes: a key message by its id, a mouse button's edge, the wheel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TakenEvent {
-    Key(usize),
-    Button(MouseButton, bool),
-    Wheel,
-}
-
 /// One relative move of the free look (`0x86a627`-`0x86a661`, posted through `0x868d40`): its
 /// delta, and the clock its handler read (`0x5fba60` at `0x512ce7` -> `0x6023d0` at `0x5fbbb4`,
 /// `0x86ae20` at `0x6025aa`), which its facing and pitch sets are queued at.
@@ -39,49 +31,6 @@ pub(crate) enum TakenEvent {
 pub(crate) struct LookMove {
     pub(crate) delta: Vec2,
     pub(crate) at: u32,
-}
-
-/// Each input event's time, read once as the pass first takes it and kept with the event (`0x868d77`,
-/// stored at `0x868da9`), so a later dispatch of the same event hands out that time (`0x868dfb`)
-/// rather than a read of its own.
-#[derive(Resource, Default, Debug)]
-pub(crate) struct InputStamps {
-    taken: Vec<(TakenEvent, u32)>,
-}
-
-impl InputStamps {
-    /// A new input pass: what the last one left is gone.
-    pub(crate) fn clear(&mut self) {
-        self.taken.clear();
-    }
-
-    /// `event`'s time: the one it was stamped with, else `read` stored as its stamp.
-    pub(crate) fn stamp(&mut self, event: TakenEvent, read: impl FnOnce() -> u32) -> u32 {
-        if let Some(&(_, at)) = self.taken.iter().find(|(e, _)| *e == event) {
-            return at;
-        }
-        let at = read();
-        self.taken.push((event, at));
-        at
-    }
-
-    /// `event`'s time for its last taker, which drops the stamp: the one it was stamped with, else
-    /// `read`.
-    pub(crate) fn take(&mut self, event: TakenEvent, read: impl FnOnce() -> u32) -> u32 {
-        match self.taken.iter().position(|(e, _)| *e == event) {
-            Some(i) => self.taken.swap_remove(i).1,
-            None => read(),
-        }
-    }
-}
-
-/// The later of two reads of the clock, which only runs forward (wrapping as 12340's does).
-pub(crate) fn later(a: u32, b: u32) -> u32 {
-    if b.wrapping_sub(a) < 1 << 31 {
-        b
-    } else {
-        a
-    }
 }
 
 /// The clock's inputs, for a system that reads it.
@@ -174,25 +123,6 @@ mod tests {
             ),
             126
         );
-    }
-
-    /// An event keeps the time it was first stamped with: a later stamp or the last taker's take of
-    /// the same event hands it out (`0x868da9`, `0x868dfb`) and reads nothing; the take drops it,
-    /// and an event never stamped reads the clock at its take.
-    #[test]
-    fn an_event_keeps_its_first_stamp_until_its_last_take() {
-        let mut stamps = InputStamps::default();
-        let key = TakenEvent::Key(7);
-        let left = TakenEvent::Button(MouseButton::Left, true);
-        assert_eq!(stamps.stamp(key, || 10), 10);
-        assert_eq!(stamps.stamp(left, || 11), 11);
-        assert_eq!(stamps.stamp(key, || 99), 10);
-        assert_eq!(stamps.take(key, || 99), 10);
-        assert_eq!(stamps.take(key, || 30), 30);
-        assert_eq!(stamps.take(TakenEvent::Wheel, || 31), 31);
-        stamps.clear();
-        assert_eq!(stamps.take(left, || 40), 40);
-        assert_eq!((later(5, 9), later(9, 5), later(u32::MAX, 2)), (9, 9, 2));
     }
 
     /// Under the automatic strategy a read waits on the wall clock; a manual strategy reads the

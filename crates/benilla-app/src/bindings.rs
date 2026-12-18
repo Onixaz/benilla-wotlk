@@ -4,8 +4,9 @@
 //! Bindings window write. This module derives an exact-match dispatch map from the keys whenever
 //! the table's generation moves, and runs a pressed chord's command.
 //!
-//! Dispatch ([`latch_and_dispatch`], in [`crate::ui_script::UiPress`] after the UI key feed), as
-//! the reference's binding dispatch and command runner do:
+//! Dispatch ([`run_input_pass`], in [`crate::ui_script::UiPress`]: each message's UI handlers,
+//! then its binding, before the next message), as the reference's binding dispatch and command
+//! runner do:
 //! - a press probes its exact chord, then each subset of its modifiers ([`Chord::reductions`]);
 //! - the resolved command's body runs with `keystate = "down"`, and the base key's release runs a
 //!   `runOnUp` body again with `"up"`. UI focus suppresses presses and releases nothing already
@@ -29,7 +30,6 @@ use bevy::prelude::*;
 
 use benilla_ui::script::UiScript;
 
-use crate::char_select::InWorldGated;
 use crate::ui_script::{PlayerUiHover, PointerOverUiPanel, UiKeyboardCapture};
 
 pub(crate) mod chord;
@@ -37,7 +37,6 @@ mod layout;
 mod script_input;
 mod wtf;
 
-use crate::async_clock::TakenEvent;
 use chord::{BindKey, Chord};
 pub(crate) use layout::LayoutNames;
 pub(crate) use script_input::Input;
@@ -153,8 +152,9 @@ impl BindingsState {
     }
 }
 
-/// This module's systems inside [`crate::ui_script::UiPress`]. The UI key feed runs before it, so
-/// a key a focused box consumed is already in the capture gate when dispatch runs.
+/// The input pass ([`run_input_pass`]) inside [`crate::ui_script::UiPress`]: each message's UI
+/// handlers and then its binding, so a key a focused box took is in the capture gate when its
+/// binding would run.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BindingSet;
 
@@ -166,18 +166,16 @@ impl Plugin for BindingsPlugin {
             .init_resource::<BindingDispatch>()
             .init_resource::<BindingsState>()
             .init_resource::<crate::async_clock::InputEventTime>()
-            .init_resource::<crate::async_clock::InputStamps>()
             .add_systems(
                 Update,
-                (
-                    // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm`
-                    // runs in `load_ingame_ui_on_world_entry`, before FrameXML and every addon;
-                    // the commands come with the load.
-                    latch_and_dispatch
-                        .in_set(crate::ui_script::UiPress)
-                        .in_set(BindingSet)
-                        .in_set(InWorldGated),
-                ),
+                // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm` runs
+                // in `load_ingame_ui_on_world_entry`, before FrameXML and every addon; the commands
+                // come with the load. The pass runs at the glue screens too, its world half only
+                // in the world.
+                run_input_pass
+                    .in_set(crate::ui_script::UiPress)
+                    .in_set(crate::ui_script::PointerArbiter)
+                    .in_set(BindingSet),
             );
     }
 }
@@ -352,7 +350,7 @@ impl WheelNotches {
     }
 }
 
-/// What [`latch_and_dispatch`] reads and writes between its calls into Lua.
+/// What [`run_input_pass`]'s world half reads and writes between its calls into Lua.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct DispatchInputs<'w, 's> {
     keyboard: MessageReader<'w, 's, KeyboardInput>,
@@ -374,8 +372,6 @@ pub(crate) struct DispatchInputs<'w, 's> {
     // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
     clock: crate::async_clock::AsyncClock<'w>,
     event_time: ResMut<'w, crate::async_clock::InputEventTime>,
-    // The UI pass's stamp of each event it took, handed to this dispatch of the same event.
-    stamps: ResMut<'w, crate::async_clock::InputStamps>,
     // The relative moves this pass, each handled at its own clock read for the look's sets; on
     // macOS the accumulated delta, which the poll writes.
     motion: Res<'w, bevy::input::mouse::AccumulatedMouseMotion>,
@@ -394,33 +390,9 @@ const BINDABLE_BUTTONS: [MouseButton; 5] = [
     MouseButton::Back,
 ];
 
-/// The pass's clock for the events it takes: the input pass takes the next message only once the
-/// last one's dispatch, its binding body included, has returned (`0x869f3f`-`0x869fb6`, `0x86cb00`
-/// at `0x869f80`), and stamps it as it is posted (`0x868d77`), so each event after the first is no
-/// earlier than this pass's read as it reaches it.
-#[derive(Default)]
-struct PassClock {
-    took: bool,
-}
-
-impl PassClock {
-    /// The time of the event this pass takes now: its stamp, never before the last dispatch's end.
-    fn take(&mut self, p: &mut DispatchInputs, event: Option<TakenEvent>) -> u32 {
-        let now = p.clock.now();
-        let stamped = event.map_or(now, |e| p.stamps.take(e, || now));
-        let at = if self.took {
-            crate::async_clock::later(stamped, now)
-        } else {
-            stamped
-        };
-        self.took = true;
-        at
-    }
-}
-
-/// An event the binding pass takes, in arrival order.
-enum Taken {
-    Key(KeyboardInput, usize),
+/// An input message the pass takes, in arrival order (`0x869e00`).
+pub(crate) enum Taken {
+    Key(KeyboardInput),
     /// One relative move: the motion since the last one the pass took.
     Look(Vec2),
     Button(MouseButton, ButtonState),
@@ -435,7 +407,7 @@ enum Taken {
 /// two other events is one move: a run of device motions with no other event between them is
 /// taken as their sum. On macOS the frame's polled delta (`camera::poll_macos_mouse_delta`) is the
 /// one move, taken after the rest.
-fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> Vec<Taken> {
+fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken> {
     use bevy::window::WindowEvent;
     use std::collections::VecDeque;
     // The first of `queue` the window's post `posted` names, taken out.
@@ -471,8 +443,8 @@ fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> 
         for e in p.window_cursor.read(window) {
             match e {
                 WindowEvent::KeyboardInput(k) => {
-                    if let Some((ev, id)) = matched(&mut keys, |(ev, _)| ev == k) {
-                        out.push(Taken::Key(ev, id));
+                    if let Some(ev) = matched(&mut keys, |ev| ev == k) {
+                        out.push(Taken::Key(ev));
                     }
                 }
                 WindowEvent::MouseButtonInput(b) => {
@@ -490,7 +462,7 @@ fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> 
             }
         }
     }
-    out.extend(keys.into_iter().map(|(ev, id)| Taken::Key(ev, id)));
+    out.extend(keys.into_iter().map(Taken::Key));
     out.extend(edges.iter().map(button));
     out.extend(wheels.iter().map(wheel));
     for d in moves {
@@ -499,23 +471,33 @@ fn taken_in_order(keys: Vec<(KeyboardInput, usize)>, p: &mut DispatchInputs) -> 
     out
 }
 
-/// [`latch_and_dispatch`]'s memory across frames.
+/// [`run_input_pass`]'s memory across frames.
 #[derive(Default)]
 pub(crate) struct DispatchLocals {
     same_vm: crate::ui_script::VmMemo<bool>,
     notches: WheelNotches,
 }
 
-/// The dispatch pass (see the module doc). Runs after the UI key feed and before the script calls
-/// apply, so a bound key acts this frame, once, ahead of the frame's feed and tick.
+/// The input pass (`0x480410` at `0x47f12d`): it takes the frame's input messages one at a time in
+/// the window's order (`0x869e00` at `0x480455`, `0x480491`), each stamped with the clock read as
+/// it is taken (`0x868d77`), and dispatches each whole (`0x480130` at `0x480478`) before taking the
+/// next: the UI's handlers ([`UiWalk`]), then, for what reaches the world frame, its binding
+/// (`0x563150`) or the world's look (see the module doc). The world half runs in the world alone.
 ///
-/// Exclusive: a binding's body runs with the `World` lent, so the script calls it makes apply
-/// inside it, and no parameter is held across it.
-pub(crate) fn latch_and_dispatch(
+/// Exclusive: every handler and binding body runs with the `World` lent, so the script calls it
+/// makes apply inside it, and no parameter is held across it.
+pub(crate) fn run_input_pass(
     world: &mut World,
     inputs: &mut bevy::ecs::system::SystemState<DispatchInputs>,
+    ui_inputs: &mut bevy::ecs::system::SystemState<crate::ui_script::UiInputParams>,
     mut locals: Local<DispatchLocals>,
+    mut ui_locals: Local<crate::ui_script::UiLocals>,
 ) {
+    use crate::ui_script::UiWalk;
+    let mut ui = UiWalk::begin(world, ui_inputs, &mut ui_locals);
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
     let mut script = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
@@ -569,55 +551,60 @@ pub(crate) fn latch_and_dispatch(
             }
         }};
     }
-    // Deviation: latches die with the VM that made them, because a latch names a command of that
-    // VM's table and releasing it against a new one would run another load's up-half. The
-    // reference keeps a held key running through `ReloadUI`; here it re-latches on its next press.
-    // The held bits die with it, as the key's Stop would have cleared them.
-    let mut resync = false;
-    if let Some(script) = script.as_ref() {
-        if locals.same_vm.claim(script) {
-            p.state.latched.clear();
-            resync = !p.state.held.is_empty();
-            p.state.held.clear();
-        }
-    }
-    // The reference's two bulk clears: the window deactivate (`and [esi+4],0xfffff00f` at
-    // `0x5fc970`, bits `0x10`-`0x800` only, so the mouse pair, autorun, ascend and descend
-    // survive), which syncs the mover (`0x5fbbc0` at `0x5fc981`), and the world enter behind the
-    // loading cover, which clears every bit, the started ones too, and sends nothing (`0x5fac60`).
-    // A key's latch meets them in the stuck-latch sweep too, whose up-half runs the Stop.
-    let covered = p.cover.as_ref().is_some_and(|c| c.covering());
-    let mut deactivated = false;
-    if covered {
-        p.state.held.clear();
-    } else if p.focus_lost.read().count() > 0 {
-        p.state.held.retain(|&i| {
-            matches!(
-                i,
-                Input::TurnOrAction | Input::CameraOrSelectOrMove | Input::Ascend | Input::Descend
-            )
-        });
-        deactivated = true;
-    }
-    if covered || resync || deactivated {
-        crate::ui_script::safe_world::release(p);
-        if covered {
-            if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
-                player.synced.reset();
+    if in_world {
+        // Deviation: latches die with the VM that made them, because a latch names a command of
+        // that VM's table and releasing it against a new one would run another load's up-half. The
+        // reference keeps a held key running through `ReloadUI`; here it re-latches on its next
+        // press. The held bits die with it, as the key's Stop would have cleared them.
+        let mut resync = false;
+        if let Some(script) = script.as_ref() {
+            if locals.same_vm.claim(script) {
+                p.state.latched.clear();
+                resync = !p.state.held.is_empty();
+                p.state.held.clear();
             }
-        } else if deactivated {
-            crate::player::mover_sync::deactivate_sync(world);
-        } else {
-            // The reload's clear syncs at the last input event's time, as the key's Stop would.
-            crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
         }
-        p = inputs.get_mut(world);
+        // The reference's two bulk clears: the window deactivate (`and [esi+4],0xfffff00f` at
+        // `0x5fc970`, bits `0x10`-`0x800` only, so the mouse pair, autorun, ascend and descend
+        // survive), which syncs the mover (`0x5fbbc0` at `0x5fc981`), and the world enter behind
+        // the loading cover, which clears every bit, the started ones too, and sends nothing
+        // (`0x5fac60`). A key's latch meets them in the stuck-latch sweep too, whose up-half runs
+        // the Stop.
+        let covered = p.cover.as_ref().is_some_and(|c| c.covering());
+        let mut deactivated = false;
+        if covered {
+            p.state.held.clear();
+        } else if p.focus_lost.read().count() > 0 {
+            p.state.held.retain(|&i| {
+                matches!(
+                    i,
+                    Input::TurnOrAction
+                        | Input::CameraOrSelectOrMove
+                        | Input::Ascend
+                        | Input::Descend
+                )
+            });
+            deactivated = true;
+        }
+        if covered || resync || deactivated {
+            crate::ui_script::safe_world::release(p);
+            if covered {
+                if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
+                    player.synced.reset();
+                }
+            } else if deactivated {
+                crate::player::mover_sync::deactivate_sync(world);
+            } else {
+                // The reload's clear syncs at the last input event's time, as the key's Stop would.
+                crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
+            }
+            p = inputs.get_mut(world);
+        }
+        if let Some(s) = script.as_mut() {
+            // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
+            s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
+        }
     }
-    if let Some(s) = script.as_mut() {
-        // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
-        s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
-    }
-
     let keys = p.keys.clone();
     let buttons = p.buttons.clone();
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -640,29 +627,35 @@ pub(crate) fn latch_and_dispatch(
     // ── The pressed-key reconcile ── against bevy's button planes, before this frame's messages: a
     // release the window never saw drops off the list, and a window deactivate empties it, the
     // reference's wipe, so a key held across an alt-tab re-latches on its next repeat.
-    p.state
-        .down
-        .retain(|&kc| physically_down(Held::Key(kc), &keys, &buttons));
+    if in_world {
+        p.state
+            .down
+            .retain(|&kc| physically_down(Held::Key(kc), &keys, &buttons));
+    }
 
     // ── Keyboard ── press edges run their command, gated on ownership and the capture arm;
     // release edges unlatch and run the `runOnUp` up-half.
-    let typing = p.capture.typing;
-    let keyboard: Vec<(KeyboardInput, usize)> = p
-        .keyboard
-        .read_with_id()
-        .map(|(ev, id)| (ev.clone(), id.id))
-        .collect();
+    let keyboard: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
     let events = taken_in_order(keyboard, &mut p);
-    let mut pass = PassClock::default();
     for taken in &events {
-        let (ev, id) = match taken {
-            Taken::Key(ev, id) => (ev, *id),
+        // The message's time, the clock read as the pass takes it (`0x868d77`), which each of its
+        // handlers stores (`0xb499a4`).
+        let at = p.clock.now();
+        p.event_time.0 = at;
+        if let Some(ui) = ui.as_mut() {
+            crate::ui_script::safe_world::release(p);
+            ui.take(world, ui_inputs, taken);
+            p = inputs.get_mut(world);
+        }
+        if !in_world {
+            continue;
+        }
+        let ev = match taken {
+            Taken::Key(ev) => ev,
             Taken::Look(delta) => {
                 // The relative move's handler (`0x5fba60` at `0x512ce7`) stores its time
                 // (`0x494775`), turns the look and syncs the body to it (`0x6023d0` at
                 // `0x5fbbb4`) at its own clock read (`0x6025aa`), as the pass takes it.
-                let at = pass.take(&mut p, None);
-                p.event_time.0 = at;
                 let m = crate::async_clock::LookMove { delta: *delta, at };
                 crate::ui_script::safe_world::release(p);
                 crate::player::take_relative_move(world, m);
@@ -677,7 +670,6 @@ pub(crate) fn latch_and_dispatch(
                     continue;
                 }
                 let down = state == ButtonState::Pressed;
-                p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Button(b, down)));
                 if !down {
                     release!(Held::Mouse(b));
                 } else if !sup
@@ -705,8 +697,7 @@ pub(crate) fn latch_and_dispatch(
                     continue;
                 }
                 // The wheel message's one time, for each of its notches (`0x4948d0`).
-                let wheel_at = pass.take(&mut p, Some(TakenEvent::Wheel));
-                p.event_time.0 = wheel_at;
+                let wheel_at = at;
                 // Over chrome only (`PointerOverUiPanel`).
                 if sup || p.over_ui.0 {
                     continue;
@@ -733,8 +724,7 @@ pub(crate) fn latch_and_dispatch(
                 continue;
             }
         };
-        // The time the pass stamped the event with as it took it (`0x868da9`, `0x868dfb`).
-        p.event_time.0 = pass.take(&mut p, Some(TakenEvent::Key(id)));
+        let typing = p.capture.typing;
         let key = chord::normalize_key(ev.key_code);
         match ev.state {
             ButtonState::Pressed => {
@@ -792,7 +782,7 @@ pub(crate) fn latch_and_dispatch(
     // here.
     let mut stuck: Vec<Held> = Vec::new();
     for (k, _) in &p.state.latched {
-        if !physically_down(*k, &keys, &buttons) && !stuck.contains(k) {
+        if in_world && !physically_down(*k, &keys, &buttons) && !stuck.contains(k) {
             stuck.push(*k);
         }
     }
@@ -800,6 +790,10 @@ pub(crate) fn latch_and_dispatch(
     // writes (`0xb499a4`).
     for k in stuck {
         release!(k);
+    }
+    if let Some(ui) = ui {
+        crate::ui_script::safe_world::release(p);
+        ui.finish(world, ui_inputs, &mut ui_locals);
     }
 }
 
@@ -929,8 +923,8 @@ mod tests {
         });
     }
 
-    /// What a keyboard frame ate this frame. Set, not pushed: `feed_ui_input` rewrites the list
-    /// every pass.
+    /// What a keyboard frame ate this frame. Set, not pushed: the UI half rewrites the list every
+    /// pass it runs.
     fn frame_ate(app: &mut App, keys: &[KeyCode]) {
         app.world_mut().resource_mut::<UiKeyboardCapture>().consumed = keys.to_vec();
     }
@@ -951,25 +945,23 @@ mod tests {
         </Binding>
     </Bindings>"#;
 
-    /// The with-VM harness: a real engine table under the real [`latch_and_dispatch`], whose
-    /// probes derive the map, so the derivation is under test too.
+    /// The with-VM harness: a real engine table under the real [`run_input_pass`], in the world
+    /// and with no window, so its world half runs alone; its probes derive the map, so the
+    /// derivation is under test too.
     fn vm_harness(script: UiScript) -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
-            .init_resource::<UiKeyboardCapture>()
-            .init_resource::<PlayerUiHover>()
-            .init_resource::<PointerOverUiPanel>()
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
+        crate::ui_script::init_ui_half(&mut app);
+        app.insert_resource(State::new(crate::char_select::ClientState::InWorld))
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
             .init_resource::<crate::async_clock::InputEventTime>()
-            .init_resource::<crate::async_clock::InputStamps>()
-            .init_resource::<LayoutNames>()
             .init_resource::<FrameEdges>()
             // The frame's edges, read off the word and the one-shot verbs' calls by the tests.
             .add_systems(
                 Update,
                 (
-                    latch_and_dispatch,
+                    run_input_pass,
                     apply_waiting_binding_calls,
                     observe_frame_edges,
                 )
@@ -2301,11 +2293,7 @@ mod tests {
         world.write_message(last);
         world.write_message(WindowEvent::MouseMotion(last));
         let mut p = inputs.get_mut(world);
-        let keys = p
-            .keyboard
-            .read_with_id()
-            .map(|(ev, id)| (ev.clone(), id.id))
-            .collect();
+        let keys = p.keyboard.read().cloned().collect();
         let taken: Vec<Option<Vec2>> = taken_in_order(keys, &mut p)
             .iter()
             .map(|t| match t {

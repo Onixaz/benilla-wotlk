@@ -2394,6 +2394,103 @@ fn a_button_press_ahead_of_a_relative_move_starts_its_move_first() {
     assert_eq!(move_kinds(&rx), [StartForward, SetFacing]);
 }
 
+/// Each input message is handled whole before the next is taken: the input pass takes one message
+/// (`0x869e00` at `0x480455`, `0x480491`) and dispatches it (`0x480130` at `0x480478`) to the UI's
+/// handlers and, through the world frame, its binding (`0x563150`), before taking the next. A key
+/// press then a click over a frame runs the key's binding ahead of the frame's `OnMouseDown`; the
+/// reverse order runs the `OnMouseDown` first.
+#[test]
+fn a_key_and_a_click_over_a_frame_are_handled_whole_in_their_order() {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    use bevy::input::mouse::MouseButtonInput;
+    use bevy::prelude::*;
+    use bevy::window::WindowEvent;
+    /// The burst's order: `true` for the key first.
+    #[derive(Resource, Default)]
+    struct Burst(Option<bool>);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut keys: MessageWriter<KeyboardInput>,
+        mut edges: MessageWriter<MouseButtonInput>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        let Some(key_first) = burst.0.take() else {
+            return;
+        };
+        let key = KeyboardInput {
+            key_code: KeyCode::F7,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: bevy::input::ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let click = MouseButtonInput {
+            button: MouseButton::Left,
+            state: bevy::input::ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        };
+        if key_first {
+            keys.write(key.clone());
+            window.write(WindowEvent::KeyboardInput(key.clone()));
+        }
+        edges.write(click);
+        window.write(WindowEvent::MouseButtonInput(click));
+        if !key_first {
+            keys.write(key.clone());
+            window.write(WindowEvent::KeyboardInput(key));
+        }
+    }
+    let mut orders = Vec::new();
+    for key_first in [true, false] {
+        let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        uncovered(&mut rig);
+        rig.app.init_resource::<Burst>().add_systems(First, deliver);
+        lua(
+            &mut rig,
+            r#"SetBinding("F7", "MOVEFORWARD")
+            CHARZ_ORDER = {}
+            hooksecurefunc("MoveForwardStart", function()
+                CHARZ_ORDER[#CHARZ_ORDER + 1] = "BINDING"
+            end)
+            local f = CreateFrame("Frame", "CharzClicks", UIParent)
+            f:SetAllPoints(UIParent)
+            f:EnableMouse(true)
+            f:SetScript("OnMouseDown", function()
+                CHARZ_ORDER[#CHARZ_ORDER + 1] = "OnMouseDown"
+            end)
+            f:Show()"#,
+        );
+        rig.run(2);
+        {
+            let world = rig.app.world_mut();
+            world.resource_mut::<crate::player::Player>().settling = false;
+            let mut q = world.query::<&mut bevy::window::Window>();
+            for mut w in q.iter_mut(world) {
+                w.focused = true;
+                let centre = Vec2::new(w.width(), w.height()) / 2.0;
+                w.set_cursor_position(Some(centre));
+            }
+        }
+        rig.run(1);
+        rig.app.world_mut().resource_mut::<Burst>().0 = Some(key_first);
+        rig.run(1);
+        let order = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<Vec<String>>("return CHARZ_ORDER")
+        })
+        .expect("a VM")
+        .expect("the log reads");
+        orders.push(order);
+    }
+    assert_eq!(
+        orders,
+        [["BINDING", "OnMouseDown"], ["OnMouseDown", "BINDING"]],
+        "each message's handlers and binding before the next message"
+    );
+}
+
 /// A held look with a still mouse syncs nothing: 12340 syncs the free look's facing only per
 /// relative move (`0x5fbbb4`), on the bit set that holds both channels (`0x5fa2bc`), on a stand
 /// (`0x5faf21`) and in the input control's step under `[ic+4] & 0x6000000` (`0x5fabaf`, `0x5fac29`),
