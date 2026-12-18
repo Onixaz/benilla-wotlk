@@ -305,7 +305,8 @@ fn spawn_slot(
     let &(bone, offset) = bones.points.get(&hs.attach)?;
     let joint = pose?.anchor_for(commands, entity, bone)?;
     // The ammo's model off the body until the latch attaches it ([`super::show_nocked_ammo`]).
-    let seat = if slot_idx == super::AMMO_SLOT && !ctx.nocked {
+    let seat_hidden = slot_idx == super::AMMO_SLOT && !ctx.nocked;
+    let seat = if seat_hidden {
         Visibility::Hidden
     } else {
         Visibility::default()
@@ -322,6 +323,9 @@ fn spawn_slot(
         ))
         .vis_chain_only()
         .id();
+    if seat_hidden {
+        commands.entity(root).insert(super::SeatHidden);
+    }
     commands.entity(joint).add_child(root);
     // The glow hangs off the item's own attachment points, so it lives and dies with this root.
     if hs.visual != NO_GLOW {
@@ -487,9 +491,10 @@ fn spawn_slot(
     // A model with an attachment visibility track advances its own clock (`0x82e550` reads the
     // bone state's sequence at `0x82e5a1`-`0x82e5ab` and samples the track at `0x82e5b8`). The
     // top walk skips a model whose `+0x48` parent is set (`0x821b75`/`0x821b79`), so the parent's
-    // attachment pass (`0x82e550` -> `0x82e608` -> `0x82e680`) drives the child only while the
-    // parent is linked; the child clock gate holds its player when the wearer is unlinked. An
-    // item at rest loops its loader-idle clip.
+    // attachment pass (`0x82e550` -> `0x82e608` -> `0x82e680`) reaches the child only while its
+    // parent is linked; its sequence time is the scene clock minus its start (`0x82f467`,
+    // `0x82f47c`-`0x82f4ab`), so the child gate holds only its pose, keys and draw. An item at
+    // rest loops its loader-idle clip.
     if !dm.attachment_visibility.is_empty() {
         commands
             .entity(root)

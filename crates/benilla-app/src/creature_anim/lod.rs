@@ -25,8 +25,9 @@ use crate::target::SelectionRadius;
 use benilla_world::view::WorldCamera;
 use benilla_world::wmo_portal::{room_pvs_visible, UnitWmoRoom, WmoPortalInstance};
 
+use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::{AnimParked, RigPose};
-use benilla_world::scene_list::{self, Placed, SceneBounds};
+use benilla_world::scene_list::{self, DetachedModel, Placed, SceneBounds};
 
 use crate::portrait::StageRig;
 
@@ -66,6 +67,9 @@ pub(super) fn gate_rig_animation(
             With<RigPose>,
             Without<benilla_world::doodad_anim::DoodadAnimHost>,
             Without<StageRig>,
+            // Attached children are the scene gate's: its park follows the parent's animate
+            // membership and attachment record byte, so two writers never fight.
+            Or<(Without<ParentModel>, With<DetachedModel>)>,
         ),
     >,
     self_hosts: Query<Has<Embodied>>,

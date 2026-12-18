@@ -163,6 +163,9 @@ pub struct AttachedSlot(pub u16);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DetachedModel;
 
+/// Guard on the Bevy parent chain walked for a live visibility verdict.
+const MAX_VIS_CHAIN: usize = 32;
+
 /// A parent model's attachment visibility tracks and its sequence clock for sampling them.
 type AttachmentClock = (
     &'static AttachmentVisibility,
@@ -185,6 +188,17 @@ pub(crate) struct ModelLinks<'w, 's> {
     detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
+    // Disjoint from the particle sim's child-draw and the liquid dev override's surface writes.
+    own_vis: Query<
+        'w,
+        's,
+        &'static Visibility,
+        (
+            Without<crate::particles::ChildDraw>,
+            Without<crate::liquid::LiquidSurface>,
+        ),
+    >,
+    hierarchy: Query<'w, 's, &'static ChildOf>,
 }
 
 impl ModelLinks<'_, '_> {
@@ -210,13 +224,42 @@ impl ModelLinks<'_, '_> {
         true
     }
 
+    /// Whether `model` is visible this frame: the propagated flag is the common path, while a
+    /// root the scene gate just hid or showed is judged by the live `Visibility` writes up its
+    /// ancestors, so a just-shown child does not wait a frame for `InheritedVisibility`.
+    fn live_visible(&self, model: Entity) -> bool {
+        match self.own_vis.get(model) {
+            Ok(Visibility::Hidden) => return false,
+            Ok(Visibility::Visible) => return true,
+            Ok(Visibility::Inherited) => {}
+            // A root without the component is judged by the propagated flag alone, as before.
+            Err(_) => return self.visibility.get(model).is_ok_and(|v| v.get()),
+        }
+        if self.visibility.get(model).is_ok_and(|v| v.get()) {
+            return true;
+        }
+        let mut at = model;
+        for _ in 0..MAX_VIS_CHAIN {
+            match self.own_vis.get(at) {
+                Ok(Visibility::Hidden) => return false,
+                Ok(Visibility::Visible) => return true,
+                Ok(Visibility::Inherited) => match self.hierarchy.get(at) {
+                    Ok(parent) => at = parent.parent(),
+                    Err(_) => return true,
+                },
+                Err(_) => return self.visibility.get(at).is_ok_and(|v| v.get()),
+            }
+        }
+        true
+    }
+
     /// Whether an attached child model `model` is shown: each [`AttachedSlot`] up its parent chain
     /// samples the parent's attachment visibility track (`0x828f50`/`0x828f57` read the byte
-    /// `0x82e550` writes at `0x82e5b8`), and the child root's inherited visibility hides it too
-    /// (benilla's own hide, not the slot byte: a nocked ammo root, an off-map prop).
-    /// `shared_now` is the scene clock in seconds.
+    /// `0x82e550` writes at `0x82e5b8`), and the child root's visibility hides it too (benilla's
+    /// own hide, not the slot byte: a nocked ammo root, an off-map prop). `shared_now` is the
+    /// scene clock in seconds.
     pub(crate) fn shown(&self, model: Entity, shared_now: f64) -> bool {
-        if self.visibility.get(model).is_ok_and(|v| !v.get()) {
+        if !self.live_visible(model) {
             return false;
         }
         let mut at = model;

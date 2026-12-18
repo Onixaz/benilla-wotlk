@@ -60,7 +60,6 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped and its resume is an arm frame.
 
-use bevy::animation::graph::AnimationNodeIndex;
 use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
@@ -68,10 +67,10 @@ use bevy::prelude::*;
 use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet};
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::ParentModel;
-use benilla_world::rig_anim::RigPose;
+use benilla_world::rig_anim::{AnimParked, RigPose};
 use benilla_world::scene_list::{
-    self, DetachedModel, DoodadOrder, MapLinkOrder, Placed, SceneAnimLinked, SceneBounds,
-    SceneCull, SceneRooms, SetStep, SortView,
+    self, AttachedSlot, AttachmentVisibility, DetachedModel, DoodadOrder, MapLinkOrder, Placed,
+    SceneAnimLinked, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
 };
 use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
@@ -414,81 +413,160 @@ fn fire_doodad(
     }
 }
 
-/// The clip nodes [`gate_attached_clocks`] paused on an attached child model while its parent read
-/// outside the scene animate list.
-#[derive(Component, Default)]
-struct AttachedClockHeld(Vec<AnimationNodeIndex>);
+/// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
+/// attachment record byte by [`gate_attached_children`].
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+pub(crate) struct SeatHidden;
 
-/// Holds an attached child model's clock while its parent reads outside the scene animate list: the
-/// top walk skips a child whose `+0x48` parent is set (`0x821b75`/`0x821b79`), and only the
-/// parent's attachment pass (`0x82e550` -> `0x82e608` -> `0x82e680`) advances the child's bone
-/// state. Pausing each running clip before the animation advance holds its time; re-linking resumes
-/// the clips it paused, at the held phase.
+/// Holds an attached child model's pose, keys and draw while its parent reads outside the scene
+/// animate list or the parent's attachment record byte is zero: the top walk skips a child whose
+/// `+0x48` parent is set (`0x821b75`/`0x821b79`), only the parent's attachment pass advances it
+/// (`0x82e550` -> `0x82e5f4` -> `0x82e608` -> `0x82e680`), and its sequence time is the scene clock
+/// minus the start (`0x82f467`, `0x82f47c`-`0x82f4ab`), so the clip clock keeps running while
+/// `AnimParked` holds the pose and keys. On re-link the pose samples the current phase; a hidden
+/// record byte also keeps the child out of the draw pass (`0x828f50` -> `0x828f5e` -> `0x828a00`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn gate_attached_clocks(
+fn gate_attached_children(
     mut commands: Commands,
+    time: Res<Time>,
     mut children: Query<
-        (Entity, &mut AnimationPlayer, Option<&mut AttachedClockHeld>),
-        (With<ParentModel>, Without<DetachedModel>),
+        (
+            Entity,
+            Option<&mut Visibility>,
+            Option<&AnimationPlayer>,
+            Has<AnimParked>,
+            Option<&SeatHidden>,
+        ),
+        (
+            With<ParentModel>,
+            Without<DetachedModel>,
+            Or<(With<Visibility>, With<AnimationPlayer>)>,
+        ),
     >,
     links: Query<&SceneAnimLinked>,
     hosts: Query<&DoodadAnimHost>,
     parents: Query<&ParentModel>,
+    slots: Query<&AttachedSlot>,
     detached: Query<&DetachedModel>,
+    tracks: Query<(
+        &AttachmentVisibility,
+        Option<&AnimationPlayer>,
+        Option<&ModelAnimations>,
+        Option<&DoodadAnimHost>,
+    )>,
 ) {
-    for (entity, mut player, held) in &mut children {
-        // The child's animate-list membership is its own verdict or its parent's, up the chain.
-        let linked = {
-            let mut at = entity;
-            let mut verdict = true;
-            for _ in 0..benilla_world::model_fade::MAX_MODEL_CHAIN {
-                if let Ok(host) = hosts.get(at) {
-                    verdict = host.linked;
-                    break;
-                }
-                if let Ok(link) = links.get(at) {
-                    verdict = link.0;
-                    break;
-                }
-                if detached.get(at).is_ok() {
-                    verdict = true;
-                    break;
-                }
-                let Ok(parent) = parents.get(at) else {
-                    break;
-                };
-                at = parent.0;
+    let now = time.elapsed_secs_f64();
+    for (entity, vis, player, parked, seat) in &mut children {
+        // Membership is the first verdict up the parent chain; every edge's slot byte must read
+        // nonzero (0x82e608) for the parent's attachment pass to reach the child.
+        let mut at = entity;
+        let mut linked = true;
+        let mut shown = true;
+        for _ in 0..benilla_world::model_fade::MAX_MODEL_CHAIN {
+            if let Ok(host) = hosts.get(at) {
+                linked = host.linked;
+                break;
             }
-            verdict
-        };
-        if linked {
-            if let Some(mut held) = held.filter(|h| !h.0.is_empty()) {
-                for node in held.0.drain(..) {
-                    if let Some(anim) = player.animation_mut(node) {
-                        anim.resume();
-                    }
-                }
+            if let Ok(link) = links.get(at) {
+                linked = link.0;
+                break;
             }
-        } else if let Some(mut held) = held {
-            for (node, anim) in player.playing_animations_mut() {
-                if !anim.is_paused() {
-                    anim.pause();
-                    held.0.push(*node);
-                }
+            if detached.get(at).is_ok() {
+                linked = true;
+                break;
             }
-        } else {
-            let mut paused = Vec::new();
-            for (node, anim) in player.playing_animations_mut() {
-                if !anim.is_paused() {
-                    anim.pause();
-                    paused.push(*node);
-                }
+            let Ok(parent) = parents.get(at) else {
+                break;
+            };
+            let edge = if shown {
+                slots.get(at).ok().zip(tracks.get(parent.0).ok())
+            } else {
+                None
+            };
+            if let Some((slot, (track, p_player, p_anims, p_host))) = edge {
+                shown = slot_shown(&track.0, p_player, p_anims, p_host, slot.0, now);
             }
-            if !paused.is_empty() {
-                commands.entity(entity).insert(AttachedClockHeld(paused));
+            at = parent.0;
+        }
+        let live = linked && shown;
+        if let Some(mut vis) = vis {
+            let want = if live && seat.is_none() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != want {
+                *vis = want;
+            }
+        }
+        if player.is_some() {
+            match (live, parked) {
+                (true, true) => {
+                    commands.entity(entity).remove::<AnimParked>();
+                }
+                (false, false) => {
+                    commands.entity(entity).insert(AnimParked);
+                }
+                _ => {}
             }
         }
     }
+}
+
+/// Whether a parent's attachment record byte for `slot` reads nonzero at the playing sequence and
+/// clip time (`0x82e550` samples the track at `0x82e5b8`; the child walk reads the byte at
+/// `0x82e608`).
+fn slot_shown(
+    tracks: &benilla_formats::AttachmentVisibility,
+    player: Option<&AnimationPlayer>,
+    anims: Option<&ModelAnimations>,
+    host: Option<&DoodadAnimHost>,
+    slot: u16,
+    shared_now: f64,
+) -> bool {
+    if tracks.is_empty() {
+        return true;
+    }
+    let armed = host
+        .and_then(|h| h.arm_clock(shared_now as f32))
+        .and_then(|(node, t)| {
+            let a = anims?;
+            a.pose
+                .seq_for_node(node)
+                .or_else(|| a.clips.iter().find(|c| c.node == node).map(|c| c.seq_index))
+                .map(|seq| (seq, t))
+        });
+    let played = armed
+        .or_else(|| match (player, anims) {
+            (Some(p), Some(a)) => playing_seq(p, a),
+            _ => None,
+        })
+        .or_else(|| anims.and_then(|a| a.idle_seq().map(|seq| (seq, 0.0))));
+    let (seq, elapsed) = match played {
+        Some((seq, t)) => (Some(seq), t),
+        None => (None, 0.0),
+    };
+    tracks.shown(slot, seq, elapsed, shared_now)
+}
+
+/// The sequence slot and clip time a host plays: its heaviest base clip, else its loader idle at
+/// t = 0.
+fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<(usize, f32)> {
+    let has_index = !anims.pose.node_seq.is_empty();
+    player
+        .playing_animations()
+        .filter_map(|(node, active)| {
+            let seq = if has_index {
+                anims.pose.seq_for_node(*node)?
+            } else {
+                anims.clips.iter().find(|c| c.node == *node)?.seq_index
+            };
+            Some((seq, active.seek_time(), active.weight()))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(seq, t, _)| (seq, t))
+        .or_else(|| anims.idle_seq().map(|seq| (seq, 0.0)))
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -505,11 +583,11 @@ pub(crate) fn plugin(app: &mut App) {
             .before(crate::go_anim::AnimKeyFire)
             .before(DoodadGateSet),
     );
-    // The attached children's clocks follow that list ahead of the time advance, so a child of a
-    // model the culls stopped holds its bone-state time on the same frame.
+    // The attached children's pose, keys and draw follow that list and the parent's attachment
+    // record byte ahead of the time advance, so a child of a stopped model holds on the same frame.
     app.add_systems(
         PostUpdate,
-        gate_attached_clocks
+        gate_attached_children
             .in_set(WorldWork::Scene)
             .after(DoodadGateSet)
             .before(AnimationSystems),

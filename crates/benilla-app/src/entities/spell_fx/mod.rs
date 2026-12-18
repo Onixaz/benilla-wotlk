@@ -1341,6 +1341,9 @@ pub(super) fn attach_spell_fx(
 pub(super) fn fire_fx_anim_events(
     units: Query<(Entity, &FxAttached)>,
     players: Query<&AnimationPlayer>,
+    // An attached child skipped by the parent's attachment pass (its parent outside the animate
+    // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
+    parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
     // The instance root's world frame and rig, the frame its event records are authored in.
     globals: Query<&GlobalTransform>,
     poses: Query<&benilla_world::rig_anim::RigPose>,
@@ -1371,6 +1374,11 @@ pub(super) fn fire_fx_anim_events(
             };
             let cur = active.seek_time();
             seen.push(root);
+            if parked.get(root).is_ok() {
+                // Held: keep the scanner at the current phase so the next animate scans one frame.
+                last.insert(root, cur);
+                continue;
+            }
             let prev = last.insert(root, cur).unwrap_or(-1.0);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
