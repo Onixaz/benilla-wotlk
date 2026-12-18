@@ -982,3 +982,352 @@ fn a_parked_looping_birth_waits_for_a_loop_end_after_it_returns() {
         "Hold starts at the handover, not advanced by the hidden interval: {hold_at}"
     );
 }
+
+/// A zero-length `State` birth never hands over to `Hold`: 12340's callback test skips a bone
+/// state whose speed-scaled sequence duration truncates to zero (`0x8322f0`-`0x832343`, jump
+/// `0x832343` to `0x8323e8`), so the birth stays armed even though its clock runs out.
+#[test]
+fn a_zero_length_state_birth_stays_on_its_birth_and_never_arms_hold() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+    use bevy::animation::RepeatAnimation;
+
+    let mut app = key_gate_app();
+    let clip_handle = |app: &mut App, secs: f32| {
+        let mut c = AnimationClip::default();
+        c.set_duration(secs);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    // `build_animation_clip` floors a zero authored duration at 1 ms, so the Bevy clock still
+    // runs out; the authored `AnimClip` duration is 0 ms.
+    let birth_clip = clip_handle(&mut app, 1e-3);
+    let hold_clip = clip_handle(&mut app, 1.0);
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let birth_node = graph.add_clip(birth_clip, 1.0, root);
+    let hold_node = graph.add_clip(hold_clip, 1.0, root);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let fx_clip = |anim_id: u16, node, looping: bool, duration: f32| benilla_assets::AnimClip {
+        anim_id,
+        seq_index: 0,
+        node,
+        looping,
+        duration,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![
+            fx_clip(0, birth_node, false, 0.0),
+            fx_clip(super::lifecycle::ANIM_HOLD, hold_node, true, 1.0),
+        ],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(birth_node).set_repeat(RepeatAnimation::Never);
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+            FxAnimLife::Birth(birth_node),
+        ))
+        .id();
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(
+        matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Birth(_))
+        ),
+        "a zero-length birth never hands over to Hold"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .is_some_and(|p| p.animation(hold_node).is_none()),
+        "Hold is never armed"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .and_then(|p| p.animation(birth_node))
+            .is_some_and(|a| a.completions() >= 1),
+        "the birth clock ran out, so without the zero-duration skip it would have handed over"
+    );
+}
+
+/// A looping birth whose authored duration truncates to zero after the inverse playback speed
+/// scaling (`0x8322f0`-`0x83233e`) also never hands over: 1 ms at speed 2 is 0 ms.
+#[test]
+fn a_speed_scaled_zero_duration_birth_stays_on_its_birth() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    let mut app = key_gate_app();
+    let clip_handle = |app: &mut App, secs: f32| {
+        let mut c = AnimationClip::default();
+        c.set_duration(secs);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    let birth_clip = clip_handle(&mut app, 1e-3);
+    let hold_clip = clip_handle(&mut app, 1.0);
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let birth_node = graph.add_clip(birth_clip, 1.0, root);
+    let hold_node = graph.add_clip(hold_clip, 1.0, root);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let fx_clip = |anim_id: u16, node, looping: bool, duration: f32| benilla_assets::AnimClip {
+        anim_id,
+        seq_index: 0,
+        node,
+        looping,
+        duration,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![
+            fx_clip(0, birth_node, true, 0.001),
+            fx_clip(super::lifecycle::ANIM_HOLD, hold_node, true, 1.0),
+        ],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(birth_node).set_speed(2.0).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+            FxAnimLife::Birth(birth_node),
+        ))
+        .id();
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(
+        matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Birth(_))
+        ),
+        "a birth whose scaled duration truncates to 0 ms never hands over"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .and_then(|p| p.animation(hold_node))
+            .is_none(),
+        "Hold is never armed"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .and_then(|p| p.animation(birth_node))
+            .is_some_and(|a| a.completions() >= 1),
+        "the looping birth wrapped, so without the zero-duration skip it would have handed over"
+    );
+}
+
+/// A zero-length birth fires none of its event keys: the skips around the callback test cover
+/// the event pass too (`0x8323bf` is inside the `duration` guard at `0x832341`-`0x832343`).
+#[test]
+fn a_zero_length_birth_fires_no_event_keys() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    const PATH: &str = "Spells\\ZeroKey.mdx";
+    let mut app = key_gate_app();
+    let mut clip = AnimationClip::default();
+    clip.set_duration(1e-3);
+    let clip = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationClip>>()
+        .add(clip);
+    let (graph, node) = AnimationGraph::from_clip(clip);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut pose = benilla_assets::PoseSource::default();
+    pose.set_node_seq(node, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node,
+            looping: true,
+            duration: 0.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![benilla_assets::ClipEvent {
+                time: 0.0,
+                ident: *b"$TST",
+                data: 0,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        }],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut dm = crate::entities::display::empty_shell();
+    dm.parts = Some(Vec::new());
+    dm.animations = Some(anims.clone());
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(PATH.to_string(), dm)]),
+    });
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(node).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+        ))
+        .id();
+    app.world_mut().entity_mut(unit).insert(FxAttached {
+        instances: vec![FxInstance {
+            spell_id: 1,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: FxStage::State,
+            tag: 0,
+            effect: 1,
+            path: PATH.to_string(),
+            scale: 1.0,
+            attach: None,
+            own_alpha: false,
+            kit_anim: None,
+            root: Some(root),
+            expires: None,
+            decaying: false,
+            precast: None,
+        }],
+    });
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fired = 0usize;
+    for _ in 0..10 {
+        app.update();
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        fired += cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .count();
+    }
+    assert_eq!(fired, 0, "a zero-length birth fires no event keys");
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .and_then(|p| p.animation(node))
+            .is_some_and(|a| a.completions() >= 1),
+        "the zero-length clip wrapped, so without the skip it would have fired its key"
+    );
+}
