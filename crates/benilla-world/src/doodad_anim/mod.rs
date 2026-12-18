@@ -284,8 +284,9 @@ pub struct DoodadAnimHost {
     pub(crate) window_hi: f32,
     /// The animation id to re-roll over; `None` on the gseq-only tier, which has no window.
     pub(crate) anim_id: Option<u16>,
-    /// Whether the frame's culls leave this host linked in the animate list (`0x823f10` with 1):
-    /// the cull half writes the end verdict, and a model no cull reaches keeps it.
+    /// Whether this frame's culls set this host in the animate list (`0x823f10` with 1), written
+    /// each frame: the animate drains the list at the frame's end (`0x821c09`-`0x821c28`), so a
+    /// host no cull sets is unlinked.
     pub linked: bool,
     /// Whether the host's animation is ticking: the animate list's verdict, or the draw set for a
     /// prop riding a mover. The gate applies [`Self::linked`] as an edge to it.

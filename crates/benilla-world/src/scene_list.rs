@@ -1,10 +1,11 @@
 //! The world scene's animate list: the order the frame's model keys fire in.
 //!
 //! The scene's time advance (`0x81c9c0` at `0x79ac08`) fires every animating model's keys in one
-//! walk of the list from its head (`0x81c9f1`-`0x81c9fd`), unlinking nothing. The list persists
-//! across frames: a model links at the head only while unlinked (`0x823f10`, `0x823f35`-
-//! `0x823f4b`) and unlinks on an explicit stop (`0x823f5c`-`0x823f7c`), so a model set again
-//! keeps its first place and the walk runs the reverse of the order the linked models were set.
+//! walk of the list from its head (`0x81c9f1`-`0x81c9fd`), unlinking nothing; the animate
+//! (`0x821a20` at `0x79ac13`) drains the list at the frame's end (`0x821c09`-`0x821c28`), so each
+//! frame's culls rebuild it. A model links at the head only while unlinked (`0x823f10`, `0x823f35`-
+//! `0x823f4b`) and unlinks on an explicit stop (`0x823f5c`-`0x823f7c`), so the walk runs the
+//! reverse of the order this frame's culls set the linked models.
 //!
 //! A cull stops a model only explicitly: a doodad the frustum or occlusion rejects is set
 //! animating within 10 yd of the camera and stopped beyond (`0x799a79` -> `0x799aab`/`0x799a8c`,
@@ -24,7 +25,7 @@
 //! whose MCRF lists name it (`0x799d40` -> `0x799980`), each 4×4 chunk block overlapping the
 //! frustum corners' chunk rect (`0x7d6ccc` -> `0x7d6690`) and each box passing the frustum
 //! (`0x799df5`), and takes the first of those chunks in the walk; a model no such chunk reaches,
-//! or whose bucket or room this frame's culls do not visit, is not reached and keeps its link.
+//! or whose bucket or room this frame's culls do not visit, is not reached and stays unlinked.
 //! [`ModelStep`] is each step function's answer.
 //!
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
@@ -216,8 +217,8 @@ pub enum ModelStep {
     SetAfterStop(SetStep),
     /// Stop animating: unlinks from the animate list.
     Stop,
-    /// Neither set nor stopped this frame: no cull reaches it or the scene add skips it past its
-    /// fade (`0x791e8b`/`0x791e98`/`0x791e9c`), so it keeps its link and keeps firing.
+    /// Neither set nor stopped this frame: no cull reaches it or the scene add returns past its
+    /// fade (`0x791e8b`/`0x791e98`/`0x791e9c`), so it is not linked and does not animate or fire.
     NotReached,
 }
 
@@ -1850,7 +1851,7 @@ mod tests {
 
     /// A chunk's doodads are culled only after the chunk box passes the frustum (`0x799df5` ->
     /// `0x799980` at `0x799e3f`), and an exterior group's only after its box passes (`0x79a205` ->
-    /// `0x7998a0` at `0x79a242`): a doodad in a chunk or group box out of view keeps its link.
+    /// `0x7998a0` at `0x79a242`): a doodad in a chunk or group box out of view is not reached.
     #[test]
     fn a_doodad_whose_chunk_or_group_box_is_out_of_view_is_not_reached() {
         use bevy::ecs::system::RunSystemOnce;

@@ -3353,11 +3353,12 @@ fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
     }
 }
 
-/// The scene render (`0x79a870`) has one animate decision for a doodad: its culls set or stop it
-/// (`0x823f10` at `0x799aab`, `0x799a8c`, `0x798926`, `0x799c2f`) after the sorted models
+/// The scene render (`0x79a870`) has one animate decision for a doodad: the sort-table cull
+/// (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`) set or stop it
+/// (`0x823f10` at `0x799aab`, `0x799a8c`, `0x798926`, `0x799c2f`) ahead of the sorted models
 /// (`0x793450` at `0x79ab2f`), and the time advance (`0x81c9c0` at `0x79ac08`) and the animate
 /// (`0x821a20` at `0x79ac13`) step only the models left set; the gate applies that verdict to
-/// the player between the two, so an edge lands on its own frame.
+/// the player after the culls and before the advance, so an edge lands on its own frame.
 #[test]
 fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};

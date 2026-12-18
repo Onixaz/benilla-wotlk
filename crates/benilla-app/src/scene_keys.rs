@@ -1,11 +1,12 @@
 //! The frame's unit, GameObject and placed-doodad animation keys, fired in one walk of the scene's
 //! animate list ([`benilla_world::scene_list`]): the scene's time advance (`0x81c9c0` at
 //! `0x79ac08`) walks it from the head (`0x81c9f1`-`0x81c9fd`) after the world update whose room
-//! walk set this frame's views. The list persists across frames: a cull sets a model animating by
-//! head-linking it only while unlinked (`0x823f10`, `0x823f35`-`0x823f4b`), so a model set again
-//! keeps its first place and a model set later this frame links ahead of it; a cull stops a model
-//! by unlinking it (`0x823f5c`-`0x823f7c`), and a despawned model unlinks; a model no cull reaches
-//! this frame keeps its link and keeps firing (`0x81c9c0` unlinks nothing). A doodad in a chunk
+//! walk set this frame's views, and the animate (`0x821a20` at `0x79ac13`) drains it at the
+//! frame's end (`0x821c09`-`0x821c28`), so each frame's culls rebuild it. A cull sets a model
+//! animating by head-linking it only while unlinked (`0x823f10`, `0x823f35`-`0x823f4b`), so the
+//! walk runs the reverse of this frame's set order; a cull stops a model by unlinking it
+//! (`0x823f5c`-`0x823f7c`), and a despawned model unlinks. A model no cull reaches is not set,
+//! so it is unlinked and fires nothing this frame. A doodad in a chunk
 //! or exterior group whose box fails the frustum (`0x799df5`, `0x79a205`) gets no cull call, and
 //! one the culls keep is set only while its distance fade is above zero (`0x791daf`, `0x791e1f`,
 //! `0x791e28`): the def flag `0x800` (`0x791d65`/`0x791d6a`, from MDDF flag `0x1` at
@@ -122,8 +123,9 @@ struct LinkedModel {
 }
 
 /// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`): an
-/// intrusive doubly linked list kept across frames, linked at the head when unlinked (`0x823f10`
-/// at `0x823f35`-`0x823f4b`) and unlinked on an explicit stop (`0x823f5c`-`0x823f7c`) or despawn.
+/// intrusive doubly linked list rebuilt each frame, linked at the head when unlinked (`0x823f10`
+/// at `0x823f35`-`0x823f4b`), unlinked on an explicit stop (`0x823f5c`-`0x823f7c`) or despawn, and
+/// drained at the frame's end (`0x821c09`-`0x821c28`).
 #[derive(Resource, Default)]
 pub(crate) struct AnimateList {
     nodes: Vec<Option<LinkedModel>>,
@@ -229,9 +231,11 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
 }
 
 /// The culls' half of the scene render's animate list: sets, stops and links the models this
-/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. Runs
-/// after the sorted models and the room walk, ahead of the animation advance; the key walk runs
-/// over the list it leaves.
+/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. In 12340
+/// the sort-table cull (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`)
+/// run before the sorted models (`0x793450` at `0x79ab2f`); this half runs after benilla's
+/// `SceneModels` and orders every set by [`SetStep`], ahead of the animation advance, and the
+/// key walk runs over the list it leaves.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn cull_scene_anim_list(
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
@@ -261,34 +265,36 @@ pub(crate) fn cull_scene_anim_list(
     let mut linked = 0usize;
     let mut unlinked = 0usize;
 
-    // A despawned model or a removed host leaves the list before this frame's culls.
+    // `0x821a20` drains the list after the frame's advance (`0x821c09`-`0x821c28`), so this
+    // frame's culls start from an empty list and link every model they set anew. A model gone
+    // from its query drops its track memory here; a live one keeps it until the cull below
+    // judges whether it stays linked.
     let mut cursor = list.head;
     while let Some(idx) = cursor {
-        let Some((entity, model, next)) = list.nodes[idx]
-            .as_ref()
-            .map(|n| (n.entity, n.model, n.next))
-        else {
+        let Some(node) = list.nodes[idx].as_ref() else {
             break;
         };
+        let (entity, model, next) = (node.entity, node.model, node.next);
         cursor = next;
+        if list.unlink(entity) {
+            unlinked += 1;
+        }
         let alive = match model {
             Model::Doodad => doodads.contains(entity),
             Model::Object => gos.get(entity).is_ok(),
             Model::Unit => units.get(entity).is_ok(),
         };
-        if !alive && list.unlink(entity) {
+        if !alive {
             match model {
                 Model::Unit => list.units.forget(entity),
                 _ => _ = list.last.remove(&entity),
             }
-            unlinked += 1;
         }
     }
 
     list.pending.clear();
     // The culls' 10 yd rule (`0x799a79`, `0x7988fc`, `0x799c18`) is the doodad gate's verdict: a
-    // linked host animates and fires, an unlinked one stops, and a model no cull reaches keeps
-    // its state.
+    // linked host animates and fires, an unlinked one stops, and one no cull reaches is unlinked.
     for (entity, mut host, order, object) in &mut doodads {
         // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its chunks' MCRF lists name.
         let map_id = object.map(|o| o.id);
@@ -307,14 +313,13 @@ pub(crate) fn cull_scene_anim_list(
                     list.pending.push((step, entity, Model::Doodad));
                     true
                 }
-                scene_list::ModelStep::Stop => {
+                scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
                     if list.unlink(entity) {
                         unlinked += 1;
                     }
                     _ = list.last.remove(&entity);
                     false
                 }
-                scene_list::ModelStep::NotReached => host.linked,
             };
         if host.linked != linked_now {
             host.linked = linked_now;
@@ -336,13 +341,12 @@ pub(crate) fn cull_scene_anim_list(
                 }
                 list.pending.push((step, entity, Model::Object));
             }
-            scene_list::ModelStep::Stop => {
+            scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
                 if list.unlink(entity) {
                     unlinked += 1;
                 }
                 _ = list.last.remove(&entity);
             }
-            scene_list::ModelStep::NotReached => {}
         }
     }
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
@@ -364,13 +368,12 @@ pub(crate) fn cull_scene_anim_list(
                 }
                 list.pending.push((step, entity, Model::Unit));
             }
-            scene_list::ModelStep::Stop => {
+            scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
                 if list.unlink(entity) {
                     unlinked += 1;
                 }
                 list.units.forget(entity);
             }
-            scene_list::ModelStep::NotReached => {}
         }
     }
     // The culls set in set order; this frame's new models head-link in the reverse of the walk
@@ -1242,31 +1245,32 @@ mod tests {
             .id()
     }
 
-    /// A model set on two frames keeps its first place: a model set later links at the head
-    /// ahead of it (`0x823f10` links only when its link is empty, `0x823f35`-`0x823f39`).
+    /// The list is drained each frame (`0x821a20` at `0x79ac13`; `0x821c09`-`0x821c28`), so the
+    /// culls rebuild it: a model set each frame links at the head in this frame's set order, so
+    /// the farther bucket, set later, fires first (`0x823f10` at `0x823f3b`-`0x823f4b`).
     #[test]
-    fn a_model_set_on_two_frames_keeps_its_first_place_while_a_later_model_goes_ahead() {
+    fn a_model_set_each_frame_follows_this_frames_bucket_order() {
         let mut app = key_app();
         let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
         assert_eq!(fire_frame(&mut app, &[a]), [a], "a links and fires alone");
         let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
         assert_eq!(
             fire_frame(&mut app, &[a, b]),
-            [b, a],
-            "b links at the head ahead of the linked a though a's bucket is farther"
+            [a, b],
+            "the nearer b is set first, so the farther a links at the head ahead of it"
         );
         place_at(&mut app, a, [40.0, 0.0, 0.0]);
         place_at(&mut app, b, [100.0, 0.0, 0.0]);
         assert_eq!(
             fire_frame(&mut app, &[a, b]),
             [b, a],
-            "both keep their first links when their buckets swap"
+            "the swapped buckets put b's farther bucket at the head"
         );
         assert_eq!(app.world().resource::<AnimateList>().walked(), [b, a]);
     }
 
     /// A model a cull stops unlinks (`0x823f10` with 0), losing its place: set again, it links
-    /// at the head ahead of the models that stayed linked.
+    /// anew at its bucket's place in the fresh frame list (`0x821c09`-`0x821c28`).
     #[test]
     fn a_stop_unlinks_a_linked_model() {
         let mut app = key_app();
@@ -1284,15 +1288,15 @@ mod tests {
         place_at(&mut app, b, [40.0, 0.0, 0.0]);
         assert_eq!(
             fire_frame(&mut app, &[a, b]),
-            [b, a],
-            "b links at the head again, ahead of the linked a"
+            [a, b],
+            "b links anew in bucket order: a's farther bucket links at the head"
         );
     }
 
-    /// A model whose bucket this frame's sort table does not visit keeps its link and fires
-    /// (`0x81c9c0` walks the list from its head without unlinking anything).
+    /// A model past the last bucket gets no cull call and no sorted-models set, so with the
+    /// animate draining the list (`0x821c09`-`0x821c28`) it stays unlinked and fires nothing.
     #[test]
-    fn a_model_no_cull_reaches_keeps_firing() {
+    fn a_model_no_cull_reaches_unlinks_and_fires_nothing() {
         let mut app = key_app();
         let a = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
         assert_eq!(fire_frame(&mut app, &[a]), [a]);
@@ -1300,10 +1304,10 @@ mod tests {
         place_at(&mut app, a, [2500.0, 0.0, 0.0]);
         assert_eq!(
             fire_frame(&mut app, &[a]),
-            [a],
-            "the unreached model keeps firing"
+            Vec::<Entity>::new(),
+            "the unreached model fires nothing"
         );
-        assert_eq!(app.world().resource::<AnimateList>().walked(), [a]);
+        assert!(app.world().resource::<AnimateList>().walked().is_empty());
     }
 
     /// A doodad rejected by the frustum is set within 10 yd (`0x799a79`, `0x7988fc`,
@@ -1340,8 +1344,9 @@ mod tests {
         assert_eq!(app.world().resource::<AnimateList>().walked(), [near]);
     }
 
-    /// An object left out by the sort table is set within 33.3 yd (`0x793510`) in its existing
-    /// place and stopped beyond (`0x823f10` with 0).
+    /// An object left out by the sort table is set within 33.3 yd (`0x793510`) by the
+    /// sorted-models pass (`0x793450` at `0x79ab2f`, after the bucket cull) and stopped beyond
+    /// (`0x823f10` with 0).
     #[test]
     fn a_left_out_object_at_twenty_yards_stays_and_at_forty_unlinks() {
         let mut app = key_app();
@@ -1354,14 +1359,14 @@ mod tests {
         place_at(&mut app, b, [-40.0, 0.0, 0.0]);
         assert_eq!(
             fire_frame(&mut app, &[p, a, b]),
-            [p, a],
-            "a stays linked in its existing place and b unlinks"
+            [a, p],
+            "the sorted-models pass sets a after the bucket cull, so a links at the head"
         );
-        assert_eq!(app.world().resource::<AnimateList>().walked(), [p, a]);
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [a, p]);
     }
 
-    /// A despawned model leaves the list and fires nothing; the models still linked keep firing
-    /// (`0x81c9c0` unlinks nothing, so despawn is the list's one removal).
+    /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked
+    /// too, since the animate drains the list every frame (`0x821c09`-`0x821c28`).
     #[test]
     fn a_despawned_model_leaves_the_list() {
         let mut app = key_app();
@@ -1373,13 +1378,13 @@ mod tests {
         place_at(&mut app, b, [2500.0, 0.0, 0.0]);
         assert_eq!(
             fire_frame(&mut app, &[b, c]),
-            [c, b],
-            "c links at the head; the unreached b keeps its link; the despawned a fires nothing"
+            [c],
+            "c links; the unreached b and the despawned a fire nothing"
         );
         assert_eq!(
             app.world().resource::<AnimateList>().walked(),
-            [c, b],
-            "the despawned a left the list"
+            [c],
+            "the despawned a and the unreached b left the list"
         );
     }
 
@@ -1467,24 +1472,25 @@ mod tests {
         app.world().resource::<AnimateList>().walked()
     }
 
-    /// A linked prop set again keeps its first link (`0x823f35`-`0x823f39`): a prop set later,
-    /// though in a nearer bucket the sort table sets after it, links at the head ahead of it.
+    /// The list is drained each frame (`0x821a20` at `0x79ac13`; `0x821c09`-`0x821c28`), so a
+    /// prop set again links anew: the sort-table cull sets the nearer bucket first, so the
+    /// farther prop links at the head ahead of it (`0x823f10` at `0x823f3b`-`0x823f4b`).
     #[test]
-    fn a_prop_set_again_keeps_its_link_and_a_prop_set_later_heads_the_walk() {
+    fn a_prop_set_again_each_frame_follows_its_buckets_order() {
         let mut app = key_app();
         let building = one_group_building(&mut app, 0x8, [30.0, -10.0, 0.0], [120.0, 10.0, 10.0]);
         let far = prop_at(&mut app, building, [100.0, 0.0, 1.0]);
         keys_over(&mut app, 5);
         assert_eq!(list_of(&app), [far]);
         let near = prop_at(&mut app, building, [40.0, 0.0, 1.0]);
-        // A frame-fresh list fires the farther bucket first; the kept list fires the new link first.
-        assert_eq!(keys_over(&mut app, 5), [near, far]);
-        assert_eq!(list_of(&app), [near, far]);
+        assert_eq!(keys_over(&mut app, 5), [far, near]);
+        assert_eq!(list_of(&app), [far, near]);
     }
 
     /// The room walk's cull (`0x799b70`) sets an interior prop the view rejects within 10 yd and
-    /// stops one beyond (`0x799c18` -> `0x799c2f`): the far one unlinks and fires nothing, and set
-    /// again it links at the head ahead of the near one that stayed.
+    /// stops one beyond (`0x799c18` -> `0x799c2f`): the far one unlinks and fires nothing; turned
+    /// back into view both link anew, the far one stopped then set again in the same frame
+    /// (`0x799c2f` with 0, `0x791e33` with 1).
     #[test]
     fn an_interior_prop_behind_the_camera_stays_within_ten_yards_and_unlinks_beyond() {
         let mut app = key_app();
@@ -1505,16 +1511,16 @@ mod tests {
         keys_over(&mut app, 1);
         assert_eq!(
             list_of(&app),
-            [far, near],
-            "set again, the far prop links at the head"
+            [near, far],
+            "both link anew; the far prop stops and sets again at its room-walk place"
         );
     }
 
     /// A prop in a group the room walk does not visit gets no call from the room cull
-    /// (`0x799b70` walks only the visited groups, `0x799310`), so it keeps its link and fires
-    /// (`0x81c9c0` unlinks nothing), even far behind the camera.
+    /// (`0x799b70` walks only the visited groups, `0x799310`), so it is not set and, the animate
+    /// draining the list (`0x821c09`-`0x821c28`), unlinks and fires nothing.
     #[test]
-    fn a_prop_in_a_room_the_walk_skips_keeps_its_link_and_fires() {
+    fn a_prop_in_a_room_the_walk_skips_unlinks_and_fires_nothing() {
         let mut app = key_app();
         let room = one_group_building(&mut app, 0, [10.0, -40.0, -5.0], [40.0, 40.0, 5.0]);
         let prop = prop_at(&mut app, room, [30.0, 0.0, 0.0]);
@@ -1527,10 +1533,10 @@ mod tests {
         look_along(&mut app, [-1.0, 0.0, 0.0]);
         assert_eq!(
             keys_over(&mut app, 5),
-            [prop],
-            "the unvisited prop keeps firing"
+            Vec::<Entity>::new(),
+            "the unvisited prop fires nothing"
         );
-        assert_eq!(list_of(&app), [prop]);
+        assert!(list_of(&app).is_empty(), "and is unlinked");
     }
 
     /// The room walk stops an interior prop beyond 10 yd (`0x799c2f`) before its view keeps it and
@@ -1564,10 +1570,10 @@ mod tests {
         assert_eq!(list_of(&app), [inside]);
     }
 
-    /// A model whose host is torn down leaves the list: given its model again, it links anew at
-    /// the head rather than keeping the place it held.
+    /// A model whose host is torn down leaves the list; given its model again, it links anew in
+    /// the frame's set order, keeping no place from before (`0x821c09`-`0x821c28`).
     #[test]
-    fn a_torn_down_model_relinks_at_the_head() {
+    fn a_torn_down_model_leaves_and_relinks_anew() {
         let mut app = key_app();
         let first = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
         fire_frame(&mut app, &[first]);
@@ -1580,14 +1586,14 @@ mod tests {
         app.update();
         assert_eq!(list_of(&app), [second], "the torn-down model unlinks");
         app.world_mut().entity_mut(first).insert(clip_anims(0, 0.5));
-        assert_eq!(fire_frame(&mut app, &[first, second]), [first, second]);
+        assert_eq!(fire_frame(&mut app, &[first, second]), [second, first]);
     }
 
     /// A chunk's doodads are culled only after its box passes the frustum (`0x799df5` ->
-    /// `0x799980` at `0x799e3f`): a map doodad whose chunk cell leaves the view keeps its link
-    /// and keeps firing (`0x81c9c0` unlinks nothing).
+    /// `0x799980` at `0x799e3f`): a map doodad whose chunk cell leaves the view is not set and,
+    /// the animate draining the list (`0x821c09`-`0x821c28`), unlinks and fires nothing.
     #[test]
-    fn a_doodad_whose_chunk_box_leaves_the_view_keeps_firing() {
+    fn a_doodad_whose_chunk_box_leaves_the_view_unlinks_and_fires_nothing() {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
@@ -1608,7 +1614,7 @@ mod tests {
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
         // Turn to face −X: the chunk cell x 33..66 is behind the camera, so the chunk cull does
-        // not run and the doodad keeps its link and fires.
+        // not run and the doodad is not set.
         look_along(&mut app, [-1.0, 0.0, 0.0]);
         for _ in 0..3 {
             app.update();
@@ -1619,15 +1625,19 @@ mod tests {
             .filter(|ev| &ev.ident == b"$TST")
             .map(|ev| ev.entity)
             .collect();
-        assert_eq!(fired, [doodad], "the unreached chunk doodad keeps firing");
-        assert_eq!(list_of(&app), [doodad]);
+        assert!(
+            fired.is_empty(),
+            "the unreached chunk doodad fires nothing: {fired:?}"
+        );
+        assert!(list_of(&app).is_empty(), "and unlinks");
     }
 
     /// An exterior group's doodads enter the buckets only after its box passes the frustum
     /// (`0x79a205` -> `0x7998a0` at `0x79a242`): turning the camera so the whole group box is
-    /// behind it leaves the doodad linked and firing.
+    /// behind it leaves the doodad unset and, the animate draining the list (`0x821c09`-
+    /// `0x821c28`), unlinked and firing nothing.
     #[test]
-    fn a_doodad_whose_group_box_leaves_the_view_keeps_firing() {
+    fn a_doodad_whose_group_box_leaves_the_view_unlinks_and_fires_nothing() {
         let mut app = key_app();
         let building = one_group_building(&mut app, 0x8, [60.0, -10.0, 0.0], [80.0, 10.0, 10.0]);
         let doodad = spawn_keyed_doodad(&mut app, building, [65.0, 0.0, 1.0], 0.5, 2.0);
@@ -1647,8 +1657,11 @@ mod tests {
             .filter(|ev| &ev.ident == b"$TST")
             .map(|ev| ev.entity)
             .collect();
-        assert_eq!(fired, [doodad], "the unreached group doodad keeps firing");
-        assert_eq!(list_of(&app), [doodad]);
+        assert!(
+            fired.is_empty(),
+            "the unreached group doodad fires nothing: {fired:?}"
+        );
+        assert!(list_of(&app).is_empty(), "and unlinks");
     }
 
     /// A chunk mesh carrying only its tile index, terrain heights and the MDDF/MODF references
@@ -1822,7 +1835,7 @@ mod tests {
     }
 
     /// An interior prop the room walk stops and sets again in one frame (past 10 yd, kept in
-    /// view; `0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) keeps its link at the head
+    /// view; `0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) relinks at the head each frame
     /// without stopping or reseeking its player: the animate list only links and unlinks
     /// (`0x823f10`).
     #[test]
@@ -1864,11 +1877,11 @@ mod tests {
         }
     }
 
-    /// A model no cull reaches keeps its state: a chunk doodad whose chunk box leaves the view is
-    /// not stopped, so it keeps animating and firing, and one the last cull stopped stays stopped
-    /// and fires nothing (`0x81c9c0` unlinks nothing, `0x823f10` is called only by a cull).
+    /// A model no cull reaches is not set this frame and, the animate draining the list
+    /// (`0x821c09`-`0x821c28`), unlinks: a chunk doodad whose chunk box leaves the view stops
+    /// animating and fires nothing, and one the last cull stopped stays stopped and fires nothing.
     #[test]
-    fn a_doodad_no_cull_reaches_keeps_animating_and_firing() {
+    fn a_doodad_no_cull_reaches_stops_and_fires_nothing() {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
@@ -1910,15 +1923,15 @@ mod tests {
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
         // The camera at x = 70 facing +X: both chunk cells (x ≤ 66.7) are behind it, so the chunk
-        // cull runs for neither and nothing changes either host's state.
+        // cull runs for neither and neither is set this frame.
         place_camera(&mut app, [70.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         let mut fired = Vec::new();
         for _ in 0..6 {
             app.update();
             assert_eq!(
                 anim_state(&app, doodad),
-                (true, false, 1),
-                "the unreached doodad keeps animating"
+                (false, true, 0),
+                "the unreached doodad unlinks, stops and parks"
             );
             assert_eq!(
                 anim_state(&app, stopped),
@@ -1928,12 +1941,8 @@ mod tests {
             fired.extend(keys_since(&app, &mut cursor));
         }
         assert!(
-            fired.contains(&doodad),
-            "the unreached doodad keeps firing its keys: {fired:?}"
-        );
-        assert!(
-            !fired.contains(&stopped),
-            "the unreached stopped doodad fires nothing: {fired:?}"
+            fired.is_empty(),
+            "no unreached doodad fires its keys: {fired:?}"
         );
     }
 
@@ -2706,11 +2715,11 @@ mod tests {
         );
     }
 
-    /// A model no cull reaches keeps whatever the last cull left: a linked doodad stays animating
-    /// though it is now past 10 yd, a stopped one stays stopped (`0x823f10` is called only by a
-    /// cull, `0x81c9c0` unlinks nothing).
+    /// A model no cull reaches is not set this frame: the animate drains the list every frame
+    /// (`0x821c09`-`0x821c28`), so a linked doodad unlinks and stops, and a stopped one stays
+    /// stopped and fires nothing.
     #[test]
-    fn an_unreached_doodad_keeps_the_state_its_last_cull_left() {
+    fn an_unreached_doodad_leaves_the_list_and_stops() {
         let mut app = key_app();
         let near = spawn_chunk_doodad(&mut app, [-6.0, 0.0, 0.0]);
         let far = spawn_chunk_doodad(&mut app, [-16.0, 0.0, 0.0]);
@@ -2729,8 +2738,8 @@ mod tests {
             app.update();
             assert_eq!(
                 anim_state(&app, near),
-                (true, false, 1),
-                "unreached at 11 yd: still linked and animating"
+                (false, true, 0),
+                "unreached at 11 yd: unlinked, stopped and parked"
             );
             assert_eq!(
                 anim_state(&app, far),
@@ -2739,10 +2748,6 @@ mod tests {
             );
             fired.extend(keys_since(&app, &mut cursor));
         }
-        assert!(fired.contains(&near), "the linked one fires: {fired:?}");
-        assert!(
-            !fired.contains(&far),
-            "the stopped one fires nothing: {fired:?}"
-        );
+        assert!(fired.is_empty(), "no unreached doodad fires: {fired:?}");
     }
 }
