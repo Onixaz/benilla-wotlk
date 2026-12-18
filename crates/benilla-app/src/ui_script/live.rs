@@ -3277,14 +3277,14 @@ impl LiveState for LiveView<'_, '_> {
             self.items.as_deref()?,
             self.commands.as_deref()?,
         );
-        let can_dual_wield =
+        let dual_wields =
             crate::ui_items::can_dual_wield(self.actions.as_deref(), self.spells.as_deref());
         Some(sheet.combat_stats(
             store,
             items,
             commands,
             self.classes.as_deref().map(|t| &t.0),
-            can_dual_wield,
+            dual_wields,
         ))
     }
 

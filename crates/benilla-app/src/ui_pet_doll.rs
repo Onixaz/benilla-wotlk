@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(s.stats, [0; 5]);
         assert_eq!(s.resistances, [0; 7]);
         assert_eq!(s.damage_percent, 1.0);
-        // Zero swing time passes through as zero (`0x610b60`, `0x610c30`); no 2000 ms default.
+        // Zero swing time passes through as zero (`0x610a00`, `0x610550`); no 2000 ms default.
         assert_eq!(s.main_attack_time_ms, 0);
     }
 

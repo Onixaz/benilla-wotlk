@@ -1117,13 +1117,14 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
         guids.retain(|&g| sc.self_guid.0 != Some(g));
         for &guid in &guids {
-            // `0x4d72ce` -> `0x54abf0`: arena out-of-range `"unseen"` before object deactivation.
-            if sc.arena.active() {
+            // `0x4d72ce` -> `0x54abf0`: arena out-of-range `"unseen"` before object deactivation,
+            // for an object the manager holds (`0x4d72b1`).
+            if sc.arena.active() && sc.index.0.contains_key(&guid) {
                 let (index, stores) = (&sc.index, &sc.stores);
                 let pet_of =
                     |g: u64| crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?);
                 sc.arena_slots
-                    .out_of_range(guid, &sc.arena, &pet_of, &mut sc.ui);
+                    .mark_left_view(guid, &sc.arena, &pet_of, &mut sc.ui);
             }
             item_disable_watch(&mut sc, guid);
             sc.ui

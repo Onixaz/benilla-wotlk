@@ -302,15 +302,15 @@ fn unit_bytes_2_reads_sheath_flags_and_form() {
 /// `0x71c260`: predicted health decrement clamps to 1, skips negative deltas when
 /// `UNIT_FIELD_FLAGS_2 & 0x100` is set, and caps positive deltas at `UNIT_FIELD_MAXHEALTH`.
 #[test]
-fn modify_predicted_health_clamps_and_honours_flags2_gate() {
+fn nudge_predicted_health_clamps_and_honours_flags2_gate() {
     let mut f = ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 100), (FIELD_UNIT_MAXHEALTH, 120)]);
-    assert!(f.modify_predicted_health(-35));
+    assert!(f.nudge_predicted_health(-35));
     assert_eq!(f.unit_predicted_health(), Some(65));
     // Overshoot clamps to 1 rather than 0.
-    assert!(f.modify_predicted_health(-200));
+    assert!(f.nudge_predicted_health(-200));
     assert_eq!(f.unit_predicted_health(), Some(1));
     // Positive delta caps at max health.
-    assert!(f.modify_predicted_health(500));
+    assert!(f.nudge_predicted_health(500));
     assert_eq!(f.unit_predicted_health(), Some(120));
     // `UNIT_FIELD_FLAGS_2 & 0x100` skips negative deltas only.
     let mut guarded = ObjectFields::from_pairs(&[
@@ -318,9 +318,9 @@ fn modify_predicted_health_clamps_and_honours_flags2_gate() {
         (FIELD_UNIT_MAXHEALTH, 100),
         (FIELD_UNIT_FLAGS_2, 0x100),
     ]);
-    assert!(!guarded.modify_predicted_health(-25));
+    assert!(!guarded.nudge_predicted_health(-25));
     assert_eq!(guarded.unit_predicted_health(), Some(80));
-    assert!(guarded.modify_predicted_health(10));
+    assert!(guarded.nudge_predicted_health(10));
     assert_eq!(guarded.unit_predicted_health(), Some(90));
 }
 

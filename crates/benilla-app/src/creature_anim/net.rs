@@ -815,11 +815,16 @@ mod tests {
             world.resource::<crate::ui_script::live::UiEvents>().names(),
             [
                 "PLAYER_ENTER_COMBAT",
+                "<world>",
                 "PLAYER_ENTER_COMBAT",
+                "<world>",
                 "PLAYER_LEAVE_COMBAT",
-                "PLAYER_ENTER_COMBAT"
+                "<world>",
+                "PLAYER_ENTER_COMBAT",
+                "<world>",
             ],
-            "ENTER per start, a new victim's too, LEAVE per stop; another unit's fire nothing"
+            "ENTER per start, a new victim's too, LEAVE per stop, each followed by the binding \
+             mode's update (`0x756b93`); another unit's fire nothing"
         );
         assert!(world.entity(mob).contains::<crate::net::FacingHold>());
         assert!(
@@ -882,7 +887,9 @@ mod tests {
             [
                 "UNIT_COMBAT@0x42 WOUND  7 1",
                 "PLAYER_LEAVE_COMBAT",
-                "PLAYER_LEAVE_COMBAT"
+                "<world>",
+                "PLAYER_LEAVE_COMBAT",
+                "<world>",
             ]
         );
     }

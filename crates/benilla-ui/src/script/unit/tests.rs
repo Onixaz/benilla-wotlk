@@ -414,6 +414,18 @@ fn unit_level_reads_minus_one_when_the_level_cant_be_told() {
         }),
     );
     assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), 0);
+    // The boss leg runs before the level test (`0x60fab4`-`0x60face`): a boss at level 0 is -1.
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            level: 0,
+            reaction: 4,
+            is_boss: true,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), -1);
 }
 
 #[test]

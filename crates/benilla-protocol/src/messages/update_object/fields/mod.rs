@@ -465,7 +465,7 @@ impl ObjectFields {
     /// damage): skips a negative delta when `UNIT_FIELD_FLAGS_2 & 0x100` is set (`0x71c266`-`0x71c27b`),
     /// otherwise adds `delta` to the live predicted health, clamping a result below 1 to 1
     /// (`0x71c285`-`0x71c28f`) and otherwise capping at `UNIT_FIELD_MAXHEALTH` (`0x71c299`-`0x71c2a8`).
-    pub fn modify_predicted_health(&mut self, delta: i32) -> bool {
+    pub fn nudge_predicted_health(&mut self, delta: i32) -> bool {
         if delta < 0 && self.unit_flags2() & 0x100 != 0 {
             return false;
         }

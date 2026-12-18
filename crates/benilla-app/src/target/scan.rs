@@ -257,10 +257,17 @@ impl TargetScan<'_, '_> {
             {
                 false
             }
-            // Mode 1 (`0x518e6a`-`0x518ea7`): attack check, not dead or a ghost (vtable `+0x128`),
-            // no dynamic flag `0x20`, stand state not 7.
+            // Mode 1 (`0x518e6a`-`0x518ea7`): attack check, not dead or a ghost (vtable `+0x128`:
+            // signed `UNIT_FIELD_HEALTH <= 0`, or a player's ghost flag, `0x716490` / `0x6dac10`,
+            // no max-health leg), no dynamic flag `0x20`, stand state not 7.
             ScanSide::Enemy | ScanSide::EnemyPlayer => {
-                if store.is_some_and(|s| s.0.unit_reads_dead() || s.0.player_is_ghost()) {
+                if store.is_some_and(|s| {
+                    let f = &s.0;
+                    (f.unit_health().unwrap_or(0) as i32) <= 0
+                        || f.player_is_ghost()
+                        || f.unit_dynamic_flags() & benilla_protocol::field::UNIT_DYNFLAG_DEAD != 0
+                        || f.unit_stand_state() == 7
+                }) {
                     return false;
                 }
                 can_attack(
@@ -2151,7 +2158,20 @@ mod tests {
         // #1948 (`0x518e6a`-`0x518ed3`): enemy scan skips ghosts (`PLAYER_FLAGS_GHOST` with
         // health 1), and friend scan requires raw `UNIT_FIELD_HEALTH > 0` even with no max health.
         const ENEMY_GHOST: u64 = 0x6057;
+        const ENEMY_ZERO_NO_MAX: u64 = 0x6058;
         const ALLY_ZERO_NO_MAX: u64 = 0xD00D;
+        // The dead test is signed health alone (`0x716490`, `0x6dac10`): no max-health leg.
+        world.spawn(unit(
+            ENEMY_ZERO_NO_MAX,
+            3.5,
+            &[
+                (F_TYPE, TYPE_PLAYER),
+                (F_FLAGS, CONTROLLED),
+                (F_HEALTH, 0),
+                (F_DUEL_ARBITER, ARBITER),
+                (F_DUEL_TEAM, 2),
+            ],
+        ));
         world.spawn(unit(
             ENEMY_GHOST,
             3.0,

@@ -701,47 +701,59 @@ impl GroupState {
     /// the stored record), `_FULL` patches an emptied one (`0x6cfa5f`). An aura block is patched
     /// slot by slot ([`patch_auras`]).
     pub fn apply_stats(&mut self, guid: u64, full: bool, info: PartyMemberStatsInfo) {
-        if full {
-            self.stats.insert(guid, PartyMemberStatsInfo::default());
-        }
-        let entry = self.stats.entry(guid).or_default();
-        macro_rules! merge {
-            ($($field:ident),* $(,)?) => {
-                $(if info.$field.is_some() { entry.$field = info.$field; })*
-            };
-        }
-        merge!(
-            status,
-            cur_hp,
-            max_hp,
-            power_type,
-            cur_power,
-            max_power,
-            level,
-            zone,
-            position,
-            pet_guid,
-            pet_model_id,
-            pet_cur_hp,
-            pet_max_hp,
-            pet_power_type,
-            pet_cur_power,
-            pet_max_power,
-            vehicle_seat,
-        );
-        if info.pet_name.is_some() {
-            entry.pet_name = info.pet_name;
-        }
-        for (record, patch) in [
-            (&mut entry.auras, info.auras),
-            (&mut entry.pet_auras, info.pet_auras),
-        ] {
-            if let Some(patch) = patch {
-                patch_auras(record, &patch);
-            }
+        merge_stats(self.stats.entry(guid).or_default(), full, info);
+    }
+}
+
+/// One stats record patched by an `SMSG_PARTY_MEMBER_STATS`: a delta field by field
+/// (`0x6cfa6e`), `_FULL` over an emptied record (`0x6cfa5f`), an aura block slot by slot
+/// ([`patch_auras`]). The party's records and the arena opponents' (`0x5497c0`) share it.
+pub(crate) fn merge_stats(
+    entry: &mut PartyMemberStatsInfo,
+    full: bool,
+    info: PartyMemberStatsInfo,
+) {
+    if full {
+        *entry = PartyMemberStatsInfo::default();
+    }
+    macro_rules! merge {
+        ($($field:ident),* $(,)?) => {
+            $(if info.$field.is_some() { entry.$field = info.$field; })*
+        };
+    }
+    merge!(
+        status,
+        cur_hp,
+        max_hp,
+        power_type,
+        cur_power,
+        max_power,
+        level,
+        zone,
+        position,
+        pet_guid,
+        pet_model_id,
+        pet_cur_hp,
+        pet_max_hp,
+        pet_power_type,
+        pet_cur_power,
+        pet_max_power,
+        vehicle_seat,
+    );
+    if info.pet_name.is_some() {
+        entry.pet_name = info.pet_name;
+    }
+    for (record, patch) in [
+        (&mut entry.auras, info.auras),
+        (&mut entry.pet_auras, info.pet_auras),
+    ] {
+        if let Some(patch) = patch {
+            patch_auras(record, &patch);
         }
     }
+}
 
+impl GroupState {
     /// `MSG_RAID_TARGET_UPDATE` mode 0: each named icon below 8 (`0x574485`), cleared by guid 0.
     pub fn apply_raid_targets(&mut self, marks: &[(u8, u64)]) {
         for (icon, guid) in marks {

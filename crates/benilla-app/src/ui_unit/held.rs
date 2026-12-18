@@ -362,15 +362,13 @@ impl UnitLive<'_, '_> {
                 ));
             }
             if let Some(arena_slots) = self.arena.1.as_deref() {
-                if arena_slots.has_opponent(guid) {
+                if let Some(stats) = arena_slots.opponent_stats(guid) {
                     return Some(Some(crate::ui_party::unheld_arena_opponent_state(
-                        group, names, guid,
+                        stats, names, guid,
                     )));
                 }
-                if let Some(owner) = arena_slots.pet_owner(guid) {
-                    return Some(Some(crate::ui_party::unheld_arena_pet_state(
-                        group, guid, owner,
-                    )));
+                if let Some((_, stats)) = arena_slots.pet_record(guid) {
+                    return Some(Some(crate::ui_party::unheld_arena_pet_state(stats, guid)));
                 }
             }
             return Some(crate::ui_party::unheld_pet_state(group, guid, |owner| {

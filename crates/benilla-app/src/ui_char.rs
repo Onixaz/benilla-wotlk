@@ -547,24 +547,27 @@ pub(crate) fn combat_stats(
     commands: &NetCommands,
     tables: Option<&SheetTables>,
     classes: Option<&benilla_formats::ChrClasses>,
-    can_dual_wield: bool,
+    dual_wields: bool,
 ) -> UnitCombatStats {
     let f = &store.0;
     let class = (f.unit_bytes_0().unwrap_or(0) >> 8) & 0xff;
     // `UnitAttackSpeed` (`0x610ac9`-`0x610ae5`): off-hand weapon (class 2) and, for our active
     // player, the dual-wield check (`0x6ceb00`).
-    let has_offhand = can_dual_wield
+    let has_offhand = dual_wields
         && slot_entry(store, objects, SLOT_OFF_HAND)
             .and_then(|e| items.template(e, 0, commands))
             .is_some_and(|t| t.class == ITEM_CLASS_WEAPON);
-    let ranged_tpl = slot_entry(store, objects, SLOT_RANGED)
-        .or_else(|| f.player_visible_item_entry(SLOT_RANGED).filter(|&e| e != 0))
-        .and_then(|e| items.template(e, 0, commands));
-    let has_wand =
-        ranged_tpl.is_some_and(|t| t.class == ITEM_CLASS_WEAPON && t.subclass == SUBCLASS_WAND);
-    // `UnitRangedDamage` (`0x610611`-`0x61073c`): first of the ranged item's two damage entries
-    // with `min > 0` picks the school (default 0) for the active player's damage-done mods.
-    let ranged_school = ranged_tpl
+    // `HasWandEquipped` reads the inventory slot's item alone.
+    let has_wand = slot_entry(store, objects, SLOT_RANGED)
+        .and_then(|e| items.template(e, 0, commands))
+        .is_some_and(|t| t.class == ITEM_CLASS_WEAPON && t.subclass == SUBCLASS_WAND);
+    // `UnitRangedDamage` (`0x610611`-`0x61073c`): the visible ranged item (`0x6de330` with 17);
+    // the first of its two damage entries with `min > 0` picks the school (default 0) for the
+    // active player's damage-done mods.
+    let ranged_school = f
+        .player_visible_item_entry(SLOT_RANGED)
+        .filter(|&e| e != 0)
+        .and_then(|e| items.template(e, 0, commands))
         .and_then(|t| {
             t.damages
                 .iter()
@@ -972,7 +975,7 @@ impl CharLive<'_, '_> {
         items: &Items,
         commands: &NetCommands,
         classes: Option<&benilla_formats::ChrClasses>,
-        can_dual_wield: bool,
+        dual_wields: bool,
     ) -> UnitCombatStats {
         combat_stats(
             store,
@@ -981,7 +984,7 @@ impl CharLive<'_, '_> {
             commands,
             self.tables.as_deref(),
             classes,
-            can_dual_wield,
+            dual_wields,
         )
     }
 
@@ -1464,7 +1467,11 @@ mod tests {
         assert_eq!(s.ranged_bonus_pos, 42);
         assert_eq!(s.ranged_bonus_neg, 3);
         assert!((s.ranged_damage_percent - 1.25).abs() < 1e-6);
-        assert!(s.has_wand);
+        // The school reads the visible item (`0x6de330`); the wand test reads the slot alone.
+        assert!(
+            !s.has_wand,
+            "a visible wand with no slot object is not equipped"
+        );
         assert!(!s.has_offhand, "off-hand requires dual-wield capability");
         assert_eq!(s.main_attack_time_ms, 0, "missing swing stays 0");
         assert_eq!(s.offhand_attack_time_ms, 1800);

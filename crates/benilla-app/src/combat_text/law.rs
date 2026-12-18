@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-/// One `WORLDTEXTTYPE` row (`0xaf4748`, stride 0x1c, colours set by `0x9d04d0`): rise in world
+/// One `WORLDTEXTTYPE` row (`0xaf4748`, stride 0x1c, colours set by `0x9d04f0`): rise in world
 /// units over the whole life, fade-in end, fade-out start and duration in ms, the scale pair (equal
 /// except the keyframed rows, which ramp `valueHi`) and the ARGB default colour.
 pub(super) struct Category {
@@ -21,7 +21,7 @@ const VALUE_NORMAL: f32 = f32::from_bits(0x3c96_2fc9);
 const VALUE_CRIT: f32 = f32::from_bits(0x3ce1_47ad);
 
 /// Rows: 0 number, 1 ABSORB word, 2 crit number, 3 miss/dodge/parry word, 4 XP, 5 honor, 6 heal,
-/// 7 crit heal, 8 and 9 the large white and green rows, 10 threat update (`0xaf4860`, `0x9d04d0`).
+/// 7 crit heal, 8 and 9 the large white and green rows, 10 threat update (`0xaf4860`, colour at `0x9d05e0`).
 /// Row 1's `fade_out(90) < fade_in(150)` is real, a quick flicker.
 pub(super) const CATEGORIES: [Category; 11] = [
     Category {

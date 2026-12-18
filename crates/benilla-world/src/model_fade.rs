@@ -501,6 +501,12 @@ pub(crate) fn publish_model_alpha(
             // feather, so the self body does not take the aura twice.
             declared.map_or(1.0, |d| d.0),
         );
+        // One `mal` line per change of a unit's published alpha: the frame clock beside the value.
+        if benilla_assets::trace::enabled_for("mal")
+            && current.as_ref().map_or(1.0, |c| c.0) != alpha
+        {
+            benilla_assets::trace::line("mal", &format!("{entity:?} {now:.3} {alpha:.4}"));
+        }
         match current {
             Some(mut c) => {
                 if c.0 != alpha {

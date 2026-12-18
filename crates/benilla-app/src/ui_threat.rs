@@ -331,19 +331,13 @@ impl Steps for AtStep<'_> {
         else {
             return;
         };
-        // `0x719226`-`0x719291`: gated on `0xbd08c0` (`threat_warning_enabled`) and
-        // `threatWorldText` CVar (`0xbd0a10`), then GlobalString lookup (`0x819d40`).
+        // `0x719226`-`0x719291`: gated on `0xbd08c0` and the `threatWorldText` CVar (`0xbd0a10`),
+        // then the global string lookup (`0x819d40`), where a missing key reads empty.
         let text = self
             .world
             .get_non_send_resource::<UiScript>()
             .and_then(|s| {
-                if !s.threat_warning_enabled() {
-                    return None;
-                }
-                let on = s
-                    .cvar("threatWorldText")
-                    .is_none_or(|v| v.trim().parse::<i64>().unwrap_or(0) != 0);
-                if !on {
+                if !s.threat_world_text_on() {
                     return None;
                 }
                 s.lua()
@@ -798,8 +792,11 @@ mod tests {
         script
             .run(
                 r#"
-                COMBAT_THREAT_INCREASE_2 = "High Threat"
-                COMBAT_THREAT_DECREASE_3 = "Losing Aggro"
+                COMBAT_THREAT_DECREASE_0 = "dec0"
+                COMBAT_THREAT_DECREASE_1 = "dec1"
+                COMBAT_THREAT_DECREASE_2 = "dec2"
+                COMBAT_THREAT_INCREASE_1 = "inc1"
+                COMBAT_THREAT_INCREASE_3 = "inc3"
                 "#,
             )
             .unwrap();
@@ -811,15 +808,28 @@ mod tests {
         };
         // Initial pull joins ME at 1 (player_new = true -> cleared on first update_entry).
         update(&mut at, MOB, Some(TANK), &[(TANK, 100), (ME, 50)]);
-        // Crossing to 2 emits COMBAT_THREAT_INCREASE_2 over MOB.
+        // Crossing to 2 asks for COMBAT_THREAT_INCREASE_2, which the stock strings do not ship:
+        // the empty text shows nothing (`0x71928e`).
         update(&mut at, MOB, None, &[(ME, 100)]);
+        assert!(app
+            .world_mut()
+            .resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()
+            .drain()
+            .next()
+            .is_none());
+        // 2 -> 3, the insecure aggro, is a shipped key: category 10 over MOB.
+        let mut at = AtStep {
+            world: app.world_mut(),
+            me: ME,
+        };
+        at.world_text(MOB, 2, 3);
         let spawned: Vec<_> = app
             .world_mut()
             .resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()
             .drain()
             .map(|m| (m.anchor, m.text, m.category))
             .collect();
-        assert_eq!(spawned, vec![(mob_e, "High Threat".to_string(), 10)]);
+        assert_eq!(spawned, vec![(mob_e, "inc3".to_string(), 10)]);
 
         // Dropping back to 1 is suppressed (`2 -> 1`).
         let mut at = AtStep {
@@ -834,7 +844,7 @@ mod tests {
             .next()
             .is_none());
 
-        // With threatWorldText = 0, rising to 2 emits nothing.
+        // With threatWorldText = 0, a shipped edge emits nothing.
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
             .set_cvar_host("threatWorldText", "0");
@@ -842,7 +852,7 @@ mod tests {
             world: app.world_mut(),
             me: ME,
         };
-        update(&mut at, MOB, None, &[(ME, 100)]);
+        at.world_text(MOB, 2, 3);
         assert!(app
             .world_mut()
             .resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()

@@ -228,7 +228,7 @@ struct RigBuild {
 /// `UNIT_FIELD_FLAGS_2 & 0x20`, `UNIT_FIELD_FLAGS & 0x2`, `UNIT_FIELD_BYTES_1` byte 2 `& 0x2`, or
 /// a vehicle passenger whose seat has an attachment (`attachment_id >= 0`) while the vehicle is
 /// still fading (`vehicle+0xc4 != 0`).
-pub(crate) fn unit_should_fade_in(
+pub(crate) fn appear_ramps(
     store: Option<&ObjectStore>,
     passenger: Option<&crate::vehicle::Passenger>,
     vehicle_allows_fade: impl Fn(u64, u8) -> bool,
@@ -245,7 +245,7 @@ pub(crate) fn unit_should_fade_in(
     true
 }
 
-/// Vehicle fade-in reads for [`unit_should_fade_in`] (`0x71668b`-`0x7166fc`).
+/// Vehicle fade-in reads for [`appear_ramps`] (`0x71668b`-`0x7166fc`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct FadeGate<'w, 's> {
     passengers: Query<'w, 's, &'static crate::vehicle::Passenger>,
@@ -266,7 +266,7 @@ impl FadeGate<'_, '_> {
         if !matches!(kind, EntityKind::Unit | EntityKind::Player) {
             return true;
         }
-        unit_should_fade_in(
+        appear_ramps(
             store,
             self.passengers.get(entity).ok(),
             |vehicle_guid, seat| {
@@ -810,7 +810,7 @@ pub(super) fn attach_entity_visuals(
                     .collect(),
                 None => std::collections::HashMap::new(),
             };
-            let should_fade_in = fade_gate.allows(entity, net.kind, stores.get(entity).ok());
+            let ramps = fade_gate.allows(entity, net.kind, stores.get(entity).ok());
             let dress = PartDress {
                 unit: entity,
                 kind,
@@ -824,7 +824,7 @@ pub(super) fn attach_entity_visuals(
                 now,
                 // A fresh visual fades in when `0x716650` holds; a rebuild (`Reattached`: a mount
                 // transition, a display swap) or a unit failing `0x716650` spawns steady.
-                fade: if reattached || !should_fade_in {
+                fade: if reattached || !ramps {
                     JoinedFade::Steady
                 } else {
                     JoinedFade::Pending {

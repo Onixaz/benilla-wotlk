@@ -25,8 +25,10 @@ use crate::world_state_ui::WorldStateUiRes;
 /// `RequestBattlefieldScoreData`'s throttle (`0x54ce30`).
 const REQUEST_THROTTLE: Duration = Duration::from_millis(5000);
 
-/// The ECS-owned scoreboard (`0xbea580`..`0xbea5ac`), surviving UI reloads and pre-UI-load
-/// packets (`#1303`), plus the pending name set (`0xbea590`) and finished flag (`0xbea588`).
+/// The client's scoreboard (`0xbea580`..`0xbea5ac`), held apart from the UI so a packet that lands
+/// before the in-game VM exists is read by it (`#1303`), plus the pending name set (`0xbea590`) and
+/// finished flag (`0xbea588`). The world entry zeroes it, a reload's included (`0x528010` ->
+/// `0x54ca50`); the sort criteria stay (`0xbea2c0`).
 #[derive(Resource, Default)]
 pub(crate) struct BattlefieldScoreboard {
     /// The guids whose answer the rebuild waits on: one callback each (`0x54d460`).
@@ -606,8 +608,8 @@ mod tests {
         );
     }
 
-    /// `#1303`: a `MSG_PVP_LOG_DATA` that arrives before a UI VM exists (or survives a VM swap)
-    /// lives in ECS `BattlefieldScoreboard` and is immediately visible to a freshly created VM.
+    /// `#1303`: a `MSG_PVP_LOG_DATA` that arrives before the UI VM exists lives in
+    /// `BattlefieldScoreboard` and is visible to the VM created after it.
     #[test]
     fn ecs_scoreboard_survives_vm_replacement() {
         let (mut app, _rx) = app();
@@ -625,7 +627,7 @@ mod tests {
         );
         crate::ui_script::live::UiEvents::run_steps(app.world_mut());
 
-        // Mount a brand-new VM (as after `/reloadui` or late UI boot) and query it live.
+        // Mount a brand-new VM (a late UI boot) and query it live.
         let script = UiScript::new().unwrap();
         app.world_mut().insert_non_send_resource(script);
         let (count, winner, name) = crate::ui_script::live::with_live_world(app.world_mut(), |s| {

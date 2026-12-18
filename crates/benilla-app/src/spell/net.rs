@@ -744,7 +744,7 @@ fn finish_ours(
 }
 
 /// The finish's chain test (`0x80551e`-`0x805536`): our record still held names a spell whose
-/// column 38 is non-zero; compares against `0x6d71e0` (`ModalNextSpell`).
+/// column 38 is non-zero; compares against the modal spell `0x6d71e0` answers.
 fn modal_chain(
     In((spell_id, cast_count)): In<(u32, u8)>,
     pending: Res<PendingCast>,
@@ -1719,24 +1719,23 @@ fn superceded_spell(
 }
 
 /// `0x80838c`-`0x8083ea`: whether a `SMSG_CAST_FAILED` for the running auto-repeat spell cancels
-/// it (`0x807560`). `0x17` (`DONT_REPORT`) exits before reaching here; `0x1b` (`LINE_OF_SIGHT`)
-/// skips the cancel (`0x808396`); and when the spell is also the auto-ranged spell (`0xd397cc`),
-/// only the fatal reasons in the `0x808bf8` table cancel it (`0x8083aa`-`0x8083b9`).
+/// it (`0x807560`), on the raw 12340 wire reason the handler passes (`0x809af0` -> `0x808200`).
+/// Wire `0x1b` (`DONT_REPORT`) never cancels (`0x808396`); when the spell is also the auto-ranged
+/// spell (`0xd397cc`), only the reasons the `0x808bf8` table sends to the cancel do
+/// (`0x8083aa`-`0x8083b9`): `BAD_IMPLICIT_TARGETS`, `BAD_TARGETS`, `CASTER_DEAD`, the four
+/// `EQUIPPED_ITEM*`, `NEED_AMMO`, `OUT_OF_RANGE`, `TOO_CLOSE` and `UNIT_NOT_INFRONT`.
 fn should_cancel_repeat_on_failure(
     auto_repeat: &AutoRepeatActive,
     spell_id: u32,
-    reason: Option<u8>,
+    wire_reason: u8,
 ) -> bool {
-    if matches!(reason, Some(0x17 | 0x1b)) {
-        return false;
-    }
     if auto_repeat.ranged() == Some(spell_id) {
         return matches!(
-            reason,
-            Some(0x0b | 0x0c | 0x17 | 0x1c | 0x1d | 0x1e | 0x1f | 0x34 | 0x61 | 0x80 | 0x86)
+            wire_reason,
+            0x0b | 0x0c | 0x17 | 0x1c..=0x1f | 0x34 | 0x61 | 0x80 | 0x86
         );
     }
-    true
+    wire_reason != 0x1b
 }
 
 /// The verdict on our cast: a refusal (`SMSG_CAST_FAILED`, benilla's `SMSG_CAST_RESULT`); the finish, with its `modalNextSpell` chain, is [`finish_ours`].
@@ -1786,12 +1785,11 @@ fn cast_result(
             cooldowns.clear_spell(spell_id);
         }
         let self_e = self_guid.0.and_then(|g| index.0.get(&g)).copied();
-        // `0x80838c`-`0x8083ea`: cancel auto-repeat on failure of the repeating spell, skipping
-        // `0x17` (`DONT_REPORT`, already exited) and `0x1b` (`LINE_OF_SIGHT`, `0x808396`). When
-        // the spell is also the auto-ranged spell (`0xd397cc`), only the fatal reasons in the
-        // `0x808bf8` table cancel it (`0x8083aa`-`0x8083b9`).
+        // `0x80838c`-`0x8083ea`: cancel auto-repeat on failure of the repeating spell, read on
+        // the wire reason: never on `DONT_REPORT`, and for the auto-ranged spell only on the
+        // fatal reasons of the `0x808bf8` table.
         if auto_repeat.0 == Some(spell_id)
-            && should_cancel_repeat_on_failure(auto_repeat, spell_id, reason)
+            && should_cancel_repeat_on_failure(auto_repeat, spell_id, wire_reason)
         {
             crate::creature_anim::cancel_auto_repeat_local(
                 self_e,
@@ -4519,7 +4517,8 @@ mod tests {
         app.world_mut().resource_mut::<AutoRepeatActive>().0 = Some(75);
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let fire_fail = |app: &mut App, reason: u8| {
+        // A failure as the handler reads it: the shared reason beside the wire byte.
+        let fire_fail = |app: &mut App, reason: u8, wire: u8| {
             let tx = tx.clone();
             app.world_mut()
                 .run_system_once(
@@ -4534,7 +4533,7 @@ mod tests {
                           mut auto_repeat: ResMut<AutoRepeatActive>| {
                         let net = crate::net::NetCommands(tx.clone());
                         cast_result(
-                            (75, 0, 0),
+                            (75, 0, wire),
                             false,
                             Some(reason),
                             &mut commands,
@@ -4557,8 +4556,8 @@ mod tests {
                 .unwrap();
         };
 
-        // Reason 0x17 is the one skip: armed stays armed.
-        fire_fail(&mut app, 0x17);
+        // DONT_REPORT (wire 0x1b) is the one skip: armed stays armed.
+        fire_fail(&mut app, 0x17, 0x1b);
         assert_eq!(app.world().resource::<AutoRepeatActive>().0, Some(75));
         assert!(app
             .world()
@@ -4566,8 +4565,8 @@ mod tests {
             .get::<AutoRepeatArmed>()
             .is_some());
 
-        // SPELL_FAILED_INTERRUPTED, the deselect's wire form, runs the full cancel.
-        fire_fail(&mut app, 0x1e);
+        // SPELL_FAILED_INTERRUPTED (wire 0x28), the deselect's wire form, runs the full cancel.
+        fire_fail(&mut app, 0x23, 0x28);
         assert_eq!(
             app.world().resource::<AutoRepeatActive>().0,
             None,
@@ -5406,7 +5405,7 @@ mod tests {
         assert!(fail(&mut app, 0x99, 0x2f).is_empty());
     }
 
-    /// `#1867` (`0x809eb7`-`0x809f10`): a hostile unit starting a `TARGET_FLAG_UNIT` cast at our
+    /// `#1867` (`0x806a6c`-`0x806abb`): a hostile unit starting a `TARGET_FLAG_UNIT` cast at our
     /// active player auto-targets the caster when we hold no target, even on a hidden cast; ignored
     /// when a target is held, caster is friendly, target is not us, or `TARGET_FLAG_UNIT` is unset.
     #[test]
@@ -5582,32 +5581,35 @@ mod tests {
         assert_eq!(app.world().resource::<Selection>().guid, Some(FRIENDLY));
     }
 
-    /// `#671` (`0x808394`-`0x8083ea`): auto-ranged cast failures only cancel auto-repeat on the
-    /// fatal reasons from `0x808bf8`; non-fatal reasons (e.g. out of range, moving, facing, LOS)
-    /// leave Auto Shot running.
+    /// `#671` (`0x808394`-`0x8083ea`): on the wire reason, an auto-ranged failure cancels the
+    /// repeat only on the `0x808bf8` table's fatal reasons (out of range, facing, ammo, targets);
+    /// any other repeating spell cancels on every reason but `DONT_REPORT` (wire `0x1b`).
     #[test]
     fn auto_ranged_failure_filter_only_cancels_on_fatal_reasons() {
         const AUTO_SHOT: u32 = 75;
         const SHOOT: u32 = 5019;
         let ranged = AutoRepeatActive(Some(AUTO_SHOT), Some(AUTO_SHOT));
-        // Non-fatal reasons while auto-ranged keep Auto Shot armed.
-        for non_fatal in [0x09, 0x1b, 0x2f, 0x39, 0x4b, 0x57, 0x73] {
+        // Wire 0x1b (DONT_REPORT) and every reason outside the table keep it armed.
+        for non_fatal in [0x0d, 0x1b, 0x28, 0x2e, 0x39, 0x57, 0x73, 0x85] {
             assert!(
-                !should_cancel_repeat_on_failure(&ranged, AUTO_SHOT, Some(non_fatal)),
-                "reason {non_fatal:#x} must not cancel auto-ranged repeat"
+                !should_cancel_repeat_on_failure(&ranged, AUTO_SHOT, non_fatal),
+                "wire reason {non_fatal:#x} must not cancel auto-ranged repeat"
             );
         }
-        // Fatal reasons in `0x808bf8` cancel Auto Shot.
-        for fatal in [0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x1f, 0x34, 0x61, 0x80, 0x86] {
+        // Wire: 0x0b BAD_IMPLICIT_TARGETS, 0x0c BAD_TARGETS, 0x17 CASTER_DEAD, 0x1c-0x1f
+        // EQUIPPED_ITEM*, 0x34 NEED_AMMO, 0x61 OUT_OF_RANGE, 0x80 TOO_CLOSE, 0x86 UNIT_NOT_INFRONT.
+        for fatal in [
+            0x0b, 0x0c, 0x17, 0x1c, 0x1d, 0x1e, 0x1f, 0x34, 0x61, 0x80, 0x86,
+        ] {
             assert!(
-                should_cancel_repeat_on_failure(&ranged, AUTO_SHOT, Some(fatal)),
-                "reason {fatal:#x} must cancel auto-ranged repeat"
+                should_cancel_repeat_on_failure(&ranged, AUTO_SHOT, fatal),
+                "wire reason {fatal:#x} must cancel auto-ranged repeat"
             );
         }
-        // Non-ranged repeat (wand Shoot) cancels on general failures, but still skips 0x1b LOS.
+        // A repeating spell that is not the auto-ranged one: every reason but DONT_REPORT.
         let wand = AutoRepeatActive(Some(SHOOT), None);
-        assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, Some(0x1b)));
-        assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, Some(0x17)));
-        assert!(should_cancel_repeat_on_failure(&wand, SHOOT, Some(0x57)));
+        assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, 0x1b));
+        assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x61));
+        assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x57));
     }
 }

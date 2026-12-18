@@ -40,6 +40,10 @@ pub(crate) struct ArenaOpponents {
     /// Forced full-stats dispatch per opponent slot (`0xbe9ee0`), armed on arena player init
     /// (`0x6e8356`) and re-enable (`0x6e1de7`), consumed on the next stats packet (`0x6cfda4`).
     force_refresh: [bool; ARENA_SLOTS],
+    /// Each opponent slot's own stats record (`0xbe8f90 + slot * 0x310`, read by `0x5497c0`),
+    /// apart from the party's: patched by every stats packet for the slot's guid and emptied
+    /// only when another guid takes the slot (`0x54b840`).
+    stats: [benilla_protocol::messages::PartyMemberStatsInfo; ARENA_SLOTS],
     owed: Vec<(&'static str, &'static str)>,
 }
 
@@ -96,7 +100,7 @@ impl ArenaOpponents {
 
     /// `0x4d72ce` -> `0x54abf0`: an arena opponent, a held opponent's live pet, or a stored arena
     /// pet leaving view announces `"unseen"` without clearing its slot.
-    pub(crate) fn out_of_range(
+    pub(crate) fn mark_left_view(
         &mut self,
         guid: u64,
         arena: &ArenaInstance,
@@ -135,16 +139,47 @@ impl ArenaOpponents {
         guid != 0 && self.opponents.contains(&guid)
     }
 
-    /// The owner of an arena pet stored in `pets` (`0x549860`).
-    pub(crate) fn pet_owner(&self, pet_guid: u64) -> Option<u64> {
+    /// Patch `guid`'s slot record, when it holds a slot, as the stats handler patches the arena
+    /// record (`0x6cf9b0` -> `0x5497c0`).
+    pub(crate) fn merge_stats(
+        &mut self,
+        guid: u64,
+        full: bool,
+        info: &benilla_protocol::messages::PartyMemberStatsInfo,
+    ) {
+        if let Some(slot) = self.slot_of(guid) {
+            crate::ui_party::merge_stats(&mut self.stats[slot], full, info.clone());
+        }
+    }
+
+    /// The slot holding `guid` as an opponent.
+    fn slot_of(&self, guid: u64) -> Option<usize> {
+        (guid != 0)
+            .then(|| self.opponents.iter().position(|&g| g == guid))
+            .flatten()
+    }
+
+    /// An opponent's own stats record (`0x5497c0`).
+    pub(crate) fn opponent_stats(
+        &self,
+        guid: u64,
+    ) -> Option<&benilla_protocol::messages::PartyMemberStatsInfo> {
+        self.slot_of(guid).map(|slot| &self.stats[slot])
+    }
+
+    /// The record whose pet is `pet_guid` (`0x549810`, `0x549860`): a slot holding an opponent
+    /// whose stats record names that pet, with the owner's guid.
+    pub(crate) fn pet_record(
+        &self,
+        pet_guid: u64,
+    ) -> Option<(u64, &benilla_protocol::messages::PartyMemberStatsInfo)> {
         (pet_guid != 0)
             .then(|| {
-                self.pets
-                    .iter()
-                    .find(|&&(pet, _)| pet == pet_guid)
-                    .map(|&(_, owner)| owner)
+                (0..ARENA_SLOTS)
+                    .find(|&i| self.opponents[i] != 0 && self.stats[i].pet_guid == Some(pet_guid))
             })
             .flatten()
+            .map(|i| (self.opponents[i], &self.stats[i]))
     }
 
     /// `0x54d100`: the slot whose pet entry names the guid as owner, else the first slot with no
@@ -164,6 +199,9 @@ impl ArenaOpponents {
 
     /// `0x54b840`: fills the slot, then `"seen"`, and `"unseen"` too when the unit is not held.
     fn add_to_slot(&mut self, guid: u64, slot: usize, pet_of: PetOf) {
+        if self.opponents[slot] != guid {
+            self.stats[slot] = Default::default();
+        }
         self.opponents[slot] = guid;
         self.owed.push((ARENA_TOKENS[slot], "seen"));
         if pet_of(guid).is_none() {
@@ -211,7 +249,6 @@ impl ArenaOpponents {
     fn clear(&mut self) {
         self.opponents = [0; ARENA_SLOTS];
         self.pets = [(0, 0); ARENA_SLOTS];
-        self.force_refresh = [false; ARENA_SLOTS];
         for (arena, pet) in ARENA_TOKENS.into_iter().zip(ARENA_PET_TOKENS) {
             self.owed.push((arena, "cleared"));
             self.owed.push((pet, "cleared"));
@@ -479,7 +516,7 @@ mod tests {
     /// `#1301` (`0x54abf0`): an arena opponent, a held opponent's live pet, or a stored arena pet
     /// going out of range raises `"unseen"` without clearing any slot.
     #[test]
-    fn out_of_range_marks_opponent_and_pet_unseen_keeping_slots() {
+    fn left_view_marks_opponent_and_pet_unseen_keeping_slots() {
         let mut arena = ArenaOpponents::default();
         let pet_of = held(&[(A, PET)]);
         arena.add(A, &pet_of);

@@ -182,6 +182,15 @@ impl AuraNodes {
         }
     }
 
+    /// Drop a held appear whose fade was taken away before it went live: steady at the target.
+    fn settle_appear(&mut self) {
+        let target = self.target();
+        self.waiting_appear = false;
+        self.current = target;
+        self.from = target;
+        self.to = target;
+    }
+
     /// Ramp from the live value to `target` over `ramp` seconds; an unmoved target leaves it.
     fn fade_to(&mut self, target: f32, ramp: f32, now: f32) {
         if (target - self.to).abs() <= f32::EPSILON {
@@ -786,12 +795,22 @@ pub(crate) fn apply_aura_alpha(
     // unit's walk overwrites an anchor two units share, as successive card passes did.
     let mut card_alpha = bevy::ecs::entity::EntityHashMap::<f32>::default();
     for (root, mut n, declared, mount, appear) in &mut roots {
-        if let Some(&appear) = appear {
-            if n.absorb_appear(appear, now) {
-                commands.entity(root).try_remove::<UnitAppearFade>();
+        match appear {
+            Some(&appear) => {
+                if n.absorb_appear(appear, now) {
+                    commands.entity(root).try_remove::<UnitAppearFade>();
+                }
             }
+            // The fade went before it went live (a `Reattached` rebuild spawns steady): the held
+            // zero lifts to the settled alpha.
+            None if n.waiting_appear => n.settle_appear(),
+            None => {}
         }
         let alpha = if n.waiting_appear { 0.0 } else { n.tick(now) };
+        // One `afd` line per change of a unit's composed alpha: the frame clock beside the value.
+        if benilla_assets::trace::enabled_for("afd") && declared.is_none_or(|d| d.0 != alpha) {
+            benilla_assets::trace::line("afd", &format!("{root:?} {now:.3} {alpha:.4}"));
+        }
         // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
         // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
         if !hosted.contains(&root) && declared.is_none_or(|d| d.0 != alpha) {

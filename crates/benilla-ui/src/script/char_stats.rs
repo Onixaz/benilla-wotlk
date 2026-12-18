@@ -527,9 +527,11 @@ fn with_unit_stats<T>(
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
-    // An unresolved token reads zeros throughout, the damage percent too (`0x610860`, `0x610550`).
+    // An unresolved token reads zeros throughout, both damage percents too (`0x610860`;
+    // `0x61075e`-`0x6107b7` for `UnitRangedDamage`).
     let absent = UnitCombatStats {
         damage_percent: 0.0,
+        ranged_damage_percent: 0.0,
         ..UnitCombatStats::default()
     };
     let stats = token.as_deref().and_then(|tok| {
@@ -1609,6 +1611,12 @@ mod tests {
             s.eval::<(f64, f64, f64, i64, i64, f64)>(r#"return UnitRangedDamage("player")"#)
                 .unwrap(),
             (2.8, 31.0, 47.0, 25, -3, f64::from(1.1f32))
+        );
+        // A token naming no unit: six zeros, the percent too (`0x61075e`-`0x6107b7`).
+        assert_eq!(
+            s.eval::<(f64, f64, f64, i64, i64, f64)>(r#"return UnitRangedDamage("target")"#)
+                .unwrap(),
+            (0.0, 0.0, 0.0, 0, 0, 0.0)
         );
         assert_eq!(
             s.eval::<(i64, i64, i64)>(r#"return UnitAttackPower("target")"#)

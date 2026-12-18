@@ -162,6 +162,18 @@ pub(crate) fn float_combat_text(
         let Some(slot) = free_slot(&texts.0, spawn.anchor) else {
             continue; // the 4-slot hard drop
         };
+        if benilla_assets::trace::enabled_for("wtx") {
+            let line = format!(
+                "{:?} cat={} color={:#010x} {:?}",
+                spawn.anchor,
+                spawn.category,
+                spawn.color.unwrap_or_else(|| CATEGORIES
+                    .get(usize::from(spawn.category))
+                    .map_or(0, |c| c.color)),
+                spawn.text
+            );
+            benilla_assets::trace::line("wtx", &line);
+        }
         let Ok(tf) = transforms.get(spawn.anchor) else {
             continue; // anchor despawned before the spawn landed
         };

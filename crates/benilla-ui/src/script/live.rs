@@ -734,7 +734,7 @@ pub trait LiveState {
         false
     }
 
-    /// The ECS-owned scoreboard (`0xbea580`..`0xbea5ac`), surviving UI reloads (`#1303`); `None`
+    /// The client's scoreboard (`0xbea580`..`0xbea5ac`), held outside the VM (`#1303`); `None`
     /// in VM-only harnesses that keep the board on [`Model`].
     fn battlefield_board(&self) -> Option<&super::ScoreBoard> {
         None

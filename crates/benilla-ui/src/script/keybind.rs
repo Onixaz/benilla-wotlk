@@ -273,6 +273,37 @@ impl KeybindState {
             .map(|(k, _)| k)
     }
 
+    /// The keys whose command in `mode` is `command` (`0x55e750`): a set mode reads that mode's
+    /// slot; `None` is the active walk (`0x55e470`), so a key whose active mode binds it elsewhere
+    /// does not answer. Mode 0's keys first, then the others', each in bind order.
+    fn keys_in_mode(&self, command: &str, mode: Option<usize>) -> Vec<String> {
+        if let Some(m) = mode {
+            return self
+                .live
+                .get(m)
+                .into_iter()
+                .flatten()
+                .filter(|(_, c)| c.eq_ignore_ascii_case(command))
+                .map(|(k, _)| k.clone())
+                .collect();
+        }
+        let mut out: Vec<String> = Vec::new();
+        for list in &self.live {
+            for (k, _) in list {
+                if out.contains(k) {
+                    continue;
+                }
+                if self
+                    .lookup_command(k, None)
+                    .is_some_and(|c| c.eq_ignore_ascii_case(command))
+                {
+                    out.push(k.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// Open a section: a `HEADER_<header>` row, unless one of that name exists, which the reference
     /// refuses and loads the binding under the section already open.
     fn open_header(&mut self, header: &str) {
@@ -652,20 +683,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set(
         "GetBinding",
-        lua.create_function(|lua, i: usize| {
+        lua.create_function(|lua, (i, mode): (usize, Option<Value>)| {
             let model = crate::script::model_mut_of(lua);
             let kb = &model.keybinds;
             let Some(row) = i.checked_sub(1).and_then(|i| kb.visible().nth(i)) else {
                 return Ok(MultiValue::new());
             };
+            // `0x55e8d0`: mode 0 unless argument 2 names one (`1..=4`).
+            let mode = lua_binding_mode(mode.as_ref()).unwrap_or(0);
             let mut out = Vec::new();
             match row {
                 Row::Header(h) => out.push(Value::String(lua.create_string(h)?)),
                 Row::Command(c) => {
                     let name = &kb.entries[*c].name;
                     out.push(Value::String(lua.create_string(name)?));
-                    for k in kb.keys_of(name) {
-                        out.push(Value::String(lua.create_string(k)?));
+                    for k in kb.keys_in_mode(name, Some(mode)) {
+                        out.push(Value::String(lua.create_string(&k)?));
                     }
                 }
             }
@@ -763,12 +796,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set(
         "GetBindingKey",
-        lua.create_function(|lua, command: String| {
+        lua.create_function(|lua, (command, mode): (String, Option<Value>)| {
             let model = crate::script::model_mut_of(lua);
             let kb = &model.keybinds;
+            // `0x55e9b0`: the active walk unless argument 2 names a mode, every matching key.
+            let mode = lua_binding_mode(mode.as_ref());
             let mut out = Vec::new();
-            for k in kb.keys_of(&command).take(2) {
-                out.push(Value::String(lua.create_string(k)?));
+            for k in kb.keys_in_mode(&command, mode) {
+                out.push(Value::String(lua.create_string(&k)?));
             }
             Ok(MultiValue::from_iter(out))
         })?,
@@ -1560,6 +1595,44 @@ mod addon_persistence_tests {
         assert_eq!(
             s.eval::<String>("return GetBindingAction('F')").unwrap(),
             "JUMP"
+        );
+    }
+
+    /// `GetBindingKey` (`0x55e9b0`) reads the active walk by default and every key, an explicit
+    /// mode that mode's slot; `GetBinding` (`0x55e8d0`) reads mode 0 unless told otherwise.
+    #[test]
+    fn binding_key_lookups_follow_the_mode() {
+        let mut s = crate::script::UiScript::new().unwrap();
+        s.run(
+            r#"
+            SetBinding("Z", "PROBE_ONE")
+            SetBinding("X", "PROBE_ONE")
+            SetBinding("V", "PROBE_ONE")
+            SetBinding("Z", "PROBE_TWO", 2)
+            "#,
+        )
+        .unwrap();
+        let keys = |s: &crate::script::UiScript, chunk: &str| -> Vec<String> {
+            s.eval::<mlua::MultiValue>(chunk)
+                .unwrap()
+                .into_iter()
+                .filter_map(|v| v.as_string().map(|s| s.to_string_lossy()))
+                .collect()
+        };
+        // Mode 1 off: all three keys, past the old two-key cap.
+        assert_eq!(
+            keys(&s, "return GetBindingKey('PROBE_ONE')"),
+            ["Z", "X", "V"]
+        );
+        assert!(keys(&s, "return GetBindingKey('PROBE_TWO')").is_empty());
+        assert_eq!(keys(&s, "return GetBindingKey('PROBE_TWO', 2)"), ["Z"]);
+        // Mode 1 on: Z answers its mode-1 command in the active walk.
+        assert!(s.set_binding_mode(1, true));
+        assert_eq!(keys(&s, "return GetBindingKey('PROBE_ONE')"), ["X", "V"]);
+        assert_eq!(keys(&s, "return GetBindingKey('PROBE_TWO')"), ["Z"]);
+        assert_eq!(
+            keys(&s, "return GetBindingKey('PROBE_ONE', 1)"),
+            ["Z", "X", "V"]
         );
     }
 }

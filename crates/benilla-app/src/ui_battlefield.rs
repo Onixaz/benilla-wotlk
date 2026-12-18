@@ -1012,9 +1012,17 @@ mod net {
                 .zip(catalog.as_deref())
                 .map(|(map, cat)| crate::ui_battlefield_score::score_columns(cat, map))
                 .unwrap_or_default();
-            if let Some(sb) = score.as_deref_mut() {
-                sb.board.activate(columns);
-                ui.world(crate::ui_battlefield_score::rebuild_in_world);
+            // At its step, as every write after a raise in this handler: the columns, then the
+            // rebuild (`0x54b026`-`0x54b0d6`), ahead of `UPDATE_BATTLEFIELD_STATUS` (`0x54b1a9`).
+            if score.is_some() {
+                ui.world(move |world| {
+                    if let Some(mut sb) = world
+                        .get_resource_mut::<crate::ui_battlefield_score::BattlefieldScoreboard>()
+                    {
+                        sb.board.activate(columns);
+                    }
+                    crate::ui_battlefield_score::rebuild_in_world(world);
+                });
             } else {
                 ui.write(move |s| s.activate_battlefield_scores(columns));
             }

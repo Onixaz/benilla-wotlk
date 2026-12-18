@@ -385,14 +385,14 @@ pub(crate) fn unheld_pet_state(
     Some(pets::record_state(group, guid, owner, exists))
 }
 
-/// An unheld arena opponent's state off its remote stats record (`0x5497c0` -> `0x513c30`) and
-/// cached player name/traits (`NameCache`).
+/// An unheld arena opponent's state off its slot's own stats record (`0x5497c0` -> `0x513c30`)
+/// and the cached player name and traits.
 pub(crate) fn unheld_arena_opponent_state(
-    group: &GroupState,
+    stats: &PartyMemberStatsInfo,
     names: &crate::names::NameCache,
     guid: u64,
 ) -> UnitState {
-    let stats = group.stats.get(&guid);
+    let stats = Some(stats);
     let (race, class, gender) = names.player_traits(guid).unwrap_or((0, 0, 0));
     let (class_name, class_file) = crate::ui_unit::class_names(class)
         .map(|(n, f)| (Some(n.to_string()), Some(f.to_string())))
@@ -404,9 +404,11 @@ pub(crate) fn unheld_arena_opponent_state(
         // `0x60c2a0` (`UnitExists`) returns nil when an arena opponent is not in the object
         // manager and not a party/raid member (`0x512a30`), while `UnitName`/`UnitHealth` etc.
         // still read the remote stats record (`0x5497c0`) and name cache (`0x60e920`).
+        // `UnitIsPlayer` (`0x60c4b0`) and the reaction verbs (`0x60d280`, `0x60d330`) need a held
+        // object, so they answer nil here.
         exists: false,
         guid,
-        is_player: true,
+        is_player: false,
         name: names.peek(guid).map(str::to_string),
         health: stats.and_then(|s| s.cur_hp).unwrap_or(0),
         max_health: stats.and_then(|s| s.max_hp).unwrap_or(0),
@@ -431,14 +433,18 @@ pub(crate) fn unheld_arena_opponent_state(
         } else {
             0
         },
-        reaction: 2,
+        reaction: 0,
+        // No object: the record's PvP bit (`0x521ffe`).
+        selection_color: crate::target::selection_color_unheld(
+            stats.is_some_and(|r| r.has_status(member_status::PVP)),
+        ),
         ..Default::default()
     }
 }
 
-/// An unheld arena pet's state off its owner's remote stats record (`0x549810`, `0x549860`).
-pub(crate) fn unheld_arena_pet_state(group: &GroupState, pet_guid: u64, owner: u64) -> UnitState {
-    pets::record_state(group, pet_guid, owner, false)
+/// An unheld arena pet's state off its owner's slot record (`0x549810`, `0x549860`).
+pub(crate) fn unheld_arena_pet_state(record: &PartyMemberStatsInfo, pet_guid: u64) -> UnitState {
+    pets::stats_state(Some(record), pet_guid, 0, false)
 }
 
 /// `"party1".."party4"` → the roster entry it names.

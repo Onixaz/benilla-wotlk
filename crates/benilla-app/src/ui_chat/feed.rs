@@ -1087,7 +1087,7 @@ enum Step {
         record: benilla_ui::script::ChatRecord,
         text: String,
     },
-    /// A WORLDTEXTSTRING line anchored over a unit (`0x7155d0` -> `0x7e6030`).
+    /// A floating world text line anchored over a unit (`0x7155d0` -> `0x7e6030`).
     WorldText {
         anchor: Entity,
         text: String,

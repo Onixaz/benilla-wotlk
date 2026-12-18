@@ -977,6 +977,10 @@ fn on_member_stats(
         };
         let seat_before = seat_of(&group);
         let old = group.stats.get(&guid).cloned().unwrap_or_default();
+        // An opponent's own record (`0x5497c0`), which no roster write drops.
+        if let Some(arena) = arena.as_deref_mut() {
+            arena.merge_stats(guid, full, &info);
+        }
         group.apply_stats(guid, full, *info);
         let seat_after = seat_of(&group);
         // The dispatch after the record's store (`0x6cfe4d` -> `0x6cf740`): the member's and its

@@ -208,7 +208,7 @@ fn on_environmental_predicted_health(
     if store
         .bypass_change_detection()
         .0
-        .modify_predicted_health(delta)
+        .nudge_predicted_health(delta)
     {
         store.set_changed();
     }

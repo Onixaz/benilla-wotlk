@@ -316,7 +316,7 @@ pub fn is_civilian_kill(u: &UnitState, player_level: u32) -> bool {
 }
 
 /// The tooltip's `"??"` and `UnitLevel`'s `-1` gate (`0x60fa83`-`0x60facd`, `0x62173a`-`0x621778`):
-/// level 0 (tooltip only; `UnitLevel` returns 0 as is), boss type flag (`0x715d70`), or a hostile
+/// level 0 (tooltip only; `UnitLevel` returns 0 unless a boss), boss type flag (`0x715d70`), or a hostile
 /// unit (`UnitReaction <= 2`, players included) at least 10 levels above the player.
 pub fn level_reads_unknown(u: &UnitState, player_level: u32) -> bool {
     let much_higher_hostile =
