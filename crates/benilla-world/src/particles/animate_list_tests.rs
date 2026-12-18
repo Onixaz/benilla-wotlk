@@ -430,3 +430,48 @@ fn an_attachment_visibility_track_freezes_the_childs_emitter_until_shown() {
     app.update();
     assert!(pool(&app, e).0 > live, "an id with no hiding track shows");
 }
+
+/// The scene gate hides and shows a child root in PostUpdate before `VisibilityPropagate`: the
+/// emitters' visibility check reads this frame's `Visibility` writes, not the previous frame's
+/// propagated flag, so a just-shown child emits on that frame.
+#[test]
+fn a_just_shown_child_root_is_visible_before_visibility_propagates() {
+    use bevy::camera::visibility::Visibility;
+
+    let mut app = App::new();
+    app.add_plugins(bevy::MinimalPlugins);
+    let parent = app
+        .world_mut()
+        .spawn((Visibility::Inherited, InheritedVisibility::VISIBLE))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            Visibility::Inherited,
+            // The previous frame's verdict, when the gate hid the root.
+            InheritedVisibility::HIDDEN,
+            crate::model_fade::ParentModel(parent),
+            crate::scene_list::AttachedSlot(0),
+            ChildOf(parent),
+        ))
+        .id();
+    let seen = app
+        .world_mut()
+        .run_system_once(move |links: crate::scene_list::ModelLinks| links.shown(child, 0.0))
+        .expect("the links system runs");
+    assert!(
+        seen,
+        "the gate's live Inherited write shows the child before propagation"
+    );
+    app.world_mut()
+        .entity_mut(child)
+        .insert((Visibility::Hidden, InheritedVisibility::VISIBLE));
+    let seen = app
+        .world_mut()
+        .run_system_once(move |links: crate::scene_list::ModelLinks| links.shown(child, 0.0))
+        .expect("the links system runs");
+    assert!(
+        !seen,
+        "the gate's live Hidden write hides the child before propagation"
+    );
+}
