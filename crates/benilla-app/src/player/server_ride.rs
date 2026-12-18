@@ -595,7 +595,6 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
         return;
     }
     let now_ms = crate::async_clock::now(world);
-    let deck = m.transport.filter(|_| !seat);
     let Ok(Some((local, pos, yaw))) =
         world.run_system_cached_with(our_body_move, (now_ms, m, seat))
     else {
@@ -609,8 +608,9 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     let Ok((e, mut t, rider)) = q.single_mut(world) else {
         return;
     };
-    match (deck, rider) {
-        (Some(_), Some(mut r)) => {
+    // On a streamed deck the block holds the deck's frame, which the rider's pose is in.
+    match (local.transport != 0, rider) {
+        (true, Some(mut r)) => {
             r.local_pos = [local.position.x, local.position.y, local.position.z];
             r.local_orientation = local.facing;
         }
