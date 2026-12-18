@@ -483,7 +483,9 @@ pub fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         evaluate_rig_poses
-            // The scene render's animate (`0x821a20` at `0x79ac13`): each model's bones.
+            // The scene render's animate (`0x821a20` at `0x79ac13`): each model's bones; its
+            // later effect pass (`0x821bee`-`0x821c07` -> `0x828a00`: lights, cameras, ribbons,
+            // particles, attached children) is the particle, ribbon and render systems.
             .in_set(crate::schedule::WorldWork::Scene)
             .in_set(AnimationSystems)
             // The scene's time advance (`0x81c9c0` at `0x79ac08`) ahead of the animate that samples

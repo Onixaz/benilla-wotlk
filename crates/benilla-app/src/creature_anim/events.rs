@@ -126,6 +126,12 @@ impl UnitTracks {
         self.base.remove(&entity);
         self.overlay.remove(&entity);
     }
+
+    /// Keeps only units `keep` admits, pruning a despawned unit's memories in place.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(Entity) -> bool) {
+        self.base.retain(|entity, _| keep(*entity));
+        self.overlay.retain(|entity, _| keep(*entity));
+    }
 }
 
 /// Fires the event keys one unit's base and overlay clips crossed since last frame. A `t = 0` key

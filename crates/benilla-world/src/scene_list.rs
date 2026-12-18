@@ -937,7 +937,7 @@ pub fn doodad_step(
     }
     if !any_sorted {
         // The room walk visits each group the portal walk reaches (`0x799310`); a group it skips
-        // gets no call from the room cull (`0x799b70`), so its doodads keep their links.
+        // gets no call from the room cull (`0x799b70`), so its doodads are not set (`0x823f10`).
         let mut kept = None;
         let mut reached = None;
         for (i, &g) in groups.iter().enumerate() {
