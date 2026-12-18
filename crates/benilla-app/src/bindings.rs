@@ -2466,6 +2466,38 @@ mod tests {
         assert_eq!(lua_str(&app, "ORDER"), "wbk");
     }
 
+    /// The pass resolves each key through the live table's active binding modes as its message is
+    /// dispatched (`0x5622e0`), the higher mode first (`0x55e470`): with combat mode 1 on
+    /// (`0x5206e0` -> `0x55e550`), a key bound in modes 0 and 1 runs its mode-1 command, and with
+    /// it off its mode-0 one.
+    #[test]
+    fn a_key_takes_its_mode_one_binding_in_the_pass_while_mode_one_is_on() {
+        const BINDINGS: &str = r#"<Bindings>
+            <Binding name="LOGKEY" header="PROBE">ORDER = (ORDER or "") .. "k"</Binding>
+            <Binding name="LOGCOMBAT">ORDER = (ORDER or "") .. "c"</Binding>
+        </Bindings>"#;
+        let run = |combat: bool| {
+            let mut script = with_addon(BINDINGS);
+            script.seed_binding_set_modes(
+                1,
+                Some([
+                    vec![("K".to_string(), "LOGKEY".to_string())],
+                    vec![("K".to_string(), "LOGCOMBAT".to_string())],
+                    Vec::new(),
+                    Vec::new(),
+                ]),
+            );
+            script.load_binding_set(1);
+            script.set_binding_mode(1, combat);
+            let mut app = vm_harness(script);
+            press_key(&mut app, KeyCode::KeyK);
+            app.update();
+            lua_str(&app, "ORDER")
+        };
+        assert_eq!(run(true), "c", "mode 1 on: its binding");
+        assert_eq!(run(false), "k", "mode 1 off: the mode-0 binding");
+    }
+
     /// A pointer move is a message of the pass like any other (`0x47fea0`), its UI handler moving
     /// the hover (`0x4945a0`) before the next message: a press after a move onto a frame goes to
     /// the frame, not to the button's binding, though the frame began with the pointer elsewhere.
