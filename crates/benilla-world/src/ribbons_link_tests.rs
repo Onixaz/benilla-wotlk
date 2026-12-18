@@ -1,0 +1,214 @@
+//! A placed model's ribbons update on its scene animate list membership (`0x821bfd` ->
+//! `0x828a00` -> `0x980090` at `0x828e8a`) and draw by the draw set.
+
+use super::*;
+use crate::doodad_anim::DoodadAnimHost;
+use bevy::ecs::system::RunSystemOnce;
+use bevy::time::TimeUpdateStrategy;
+
+/// The real ribbon sim over a camera at the origin facing WoW +X, 100 ms a frame.
+fn sim_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    app.insert_resource(Assets::<Image>::default());
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(100),
+    ));
+    app.init_resource::<EffectQuads>()
+        .init_resource::<crate::view::ViewDistance>()
+        .init_resource::<crate::wmo_portal::ExteriorWindows>()
+        .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+        .init_resource::<crate::liquid::Underwater>()
+        .init_resource::<crate::liquid::WaterIndex>()
+        .init_resource::<RibbonVerdict>()
+        .add_systems(PostUpdate, simulate_ribbons);
+    let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+        benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+        Vec3::Y,
+    );
+    let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
+        fov: std::f32::consts::FRAC_PI_2,
+        aspect_ratio: 1.0,
+        near: 0.1,
+        far: 1000.0,
+        ..default()
+    });
+    let frustum = Frustum::from_clip_from_world(
+        &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+    );
+    app.world_mut().spawn((
+        WorldCamera,
+        GlobalTransform::from(looking),
+        frustum,
+        projection,
+    ));
+    app
+}
+
+/// A trail that commits ten edges a second, each living half a second.
+fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
+    let track = |v: f32| benilla_formats::ValueTrack {
+        keys: vec![(0, v)],
+        interp: 0,
+    };
+    ModelRibbon {
+        def: benilla_formats::RibbonEmitterDef {
+            bone: 0,
+            position: [0.0; 3],
+            texture: None,
+            blend: ParticleBlend::Add,
+            blend_mode: None,
+            color: benilla_formats::ValueTrack {
+                keys: vec![(0, [1.0, 1.0, 1.0])],
+                interp: 0,
+            },
+            alpha: track(1.0),
+            height_above: track(1.0),
+            height_below: track(1.0),
+            edges_per_second: 10.0,
+            edge_lifetime: 0.5,
+            gravity: 0.0,
+            tile_rows: 1,
+            tile_cols: 1,
+            tex_slot: 0,
+            visible: None,
+        },
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+    }
+}
+
+/// A placed doodad at a WoW point: its host (the root the culls judge) and the model entity the
+/// trail rides, which carries a linked membership of its own so only the host can stop it.
+/// Returns `(host, model, trail)`.
+fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
+    let center = benilla_assets::coords::wow_to_bevy(at);
+    let fade = crate::particles::EmitterFade::sphere(1.0, center);
+    let host = app
+        .world_mut()
+        .spawn((
+            DoodadAnimHost {
+                meshes: Vec::new(),
+                fade: fade.clone(),
+                clip: None,
+                armed_at: 0.0,
+                window_hi: f32::NEG_INFINITY,
+                anim_id: None,
+                linked: true,
+                active: false,
+                drawn: false,
+                parked_at: 0.0,
+                fade_out: None,
+            },
+            GlobalTransform::from_translation(center),
+        ))
+        .id();
+    let model = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            crate::scene_list::SceneAnimLinked(true),
+        ))
+        .id();
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let ribbon = ribbon_def(texture);
+    let trail = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_ribbon_linked(
+                &mut commands,
+                &ribbon,
+                model,
+                false,
+                1.0,
+                RibbonSeq::Fixed(0),
+                None,
+                Some(fade.clone()),
+                Some(host),
+            )
+        })
+        .unwrap()
+        .expect("the trail spawns");
+    app.world_mut()
+        .entity_mut(trail)
+        .insert(GlobalTransform::IDENTITY);
+    (host, model, trail)
+}
+
+fn set_linked(app: &mut App, host: Entity, linked: bool) {
+    app.world_mut()
+        .get_mut::<DoodadAnimHost>(host)
+        .unwrap()
+        .linked = linked;
+}
+
+fn edges(app: &App, trail: Entity) -> usize {
+    app.world().get::<RibbonTrail>(trail).unwrap().edges.len()
+}
+
+/// A trail whose doodad host is out of the animate list holds its edges and their ages for longer
+/// than an edge lives, though its own model reads linked; linked again, the held edges resume
+/// where they stood rather than all expiring at once.
+#[test]
+fn an_unlinked_doodads_trail_holds_its_edges_and_their_ages() {
+    let mut app = sim_app();
+    let (host, _, trail) = spawn_placed_trail(&mut app, [10.0, 0.0, 0.0]);
+    for _ in 0..3 {
+        app.update();
+    }
+    let held = edges(&app, trail);
+    assert!(held >= 2, "linked in view it commits edges ({held})");
+    set_linked(&mut app, host, false);
+    // A second, twice an edge's life.
+    for _ in 0..10 {
+        app.update();
+        assert_eq!(
+            edges(&app, trail),
+            held,
+            "unlinked, no edge commits or expires"
+        );
+        assert_eq!(app.world().resource::<RibbonVerdict>().drawn, 0);
+    }
+    set_linked(&mut app, host, true);
+    app.update();
+    assert!(
+        edges(&app, trail) >= held,
+        "linked again, the held edges are as young as they were ({held} -> {})",
+        edges(&app, trail)
+    );
+}
+
+/// A linked trail outside the draw set (behind the camera, as a doodad the culls link within
+/// 10 yd, `0x799a79` -> `0x799aab`) commits edges but writes no strip; one in view writes its strip.
+#[test]
+fn a_linked_trail_outside_the_draw_set_commits_edges_but_draws_no_strip() {
+    let mut app = sim_app();
+    let (_, _, behind) = spawn_placed_trail(&mut app, [-5.0, 0.0, 0.0]);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(
+        edges(&app, behind) >= 2,
+        "linked behind the camera, it still commits"
+    );
+    assert_eq!(
+        app.world().resource::<RibbonVerdict>().drawn,
+        0,
+        "out of the draw set, no strip"
+    );
+    let (_, _, ahead) = spawn_placed_trail(&mut app, [10.0, 0.0, 0.0]);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(edges(&app, ahead) >= 2);
+    assert_eq!(
+        app.world().resource::<RibbonVerdict>().drawn,
+        1,
+        "only the trail in the draw set writes its strip"
+    );
+}

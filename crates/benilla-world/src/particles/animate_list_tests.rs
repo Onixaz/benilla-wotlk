@@ -1,0 +1,204 @@
+//! A placed model's emitters tick on its scene animate list membership, not on the draw set: the
+//! effect pass walks the list (`0x821bee`-`0x821c07`) and updates each linked model's emitters
+//! (`0x828a00` at `0x821bfd`, `0x8309c0` at `0x828eca`, `0x97eb10` at `0x830d31`).
+
+use super::*;
+use crate::doodad_anim::DoodadAnimHost;
+use bevy::camera::primitives::Frustum;
+use bevy::camera::{Camera, PerspectiveProjection, Projection};
+use bevy::ecs::system::RunSystemOnce;
+use bevy::time::TimeUpdateStrategy;
+
+/// The real particle sim over a camera at the origin facing WoW +X, 100 ms a frame.
+fn sim_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(bevy::MinimalPlugins);
+    app.insert_resource(Assets::<Image>::default());
+    app.init_resource::<ParticleTuning>()
+        .init_resource::<buffer::EffectQuads>()
+        .init_resource::<crate::view::ViewDistance>()
+        .init_resource::<crate::wmo_portal::ExteriorWindows>()
+        .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+        .init_resource::<crate::liquid::Underwater>()
+        .init_resource::<crate::liquid::WaterIndex>()
+        .init_resource::<avian3d::collider_tree::ColliderTrees>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ))
+        .add_systems(PostUpdate, sim::simulate_particles);
+    let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+        benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+        Vec3::Y,
+    );
+    let projection = Projection::Perspective(PerspectiveProjection {
+        fov: std::f32::consts::FRAC_PI_2,
+        aspect_ratio: 1.0,
+        near: 0.1,
+        far: 1000.0,
+        ..default()
+    });
+    let frustum = Frustum::from_clip_from_world(
+        &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+    );
+    app.world_mut().spawn((
+        crate::view::WorldCamera,
+        looking,
+        GlobalTransform::from(looking),
+        frustum,
+        Camera::default(),
+        projection,
+    ));
+    app
+}
+
+/// A placed doodad's host at a WoW point, as the map doodad culls judge it.
+fn spawn_host(app: &mut App, at: [f32; 3], linked: bool) -> Entity {
+    let center = benilla_assets::coords::wow_to_bevy(at);
+    let host = DoodadAnimHost {
+        meshes: Vec::new(),
+        fade: EmitterFade::sphere(1.0, center),
+        clip: None,
+        armed_at: 0.0,
+        window_hi: f32::NEG_INFINITY,
+        anim_id: None,
+        linked,
+        active: false,
+        drawn: false,
+        parked_at: 0.0,
+        fade_out: None,
+    };
+    app.world_mut()
+        .spawn((host, GlobalTransform::from_translation(center)))
+        .id()
+}
+
+/// Spawns a plain looping emitter through the real spawn path on `host`, with the placement's
+/// draw-set gate at the host's centre and its texture resident.
+fn spawn_on_host(app: &mut App, host: Entity) -> Entity {
+    let center = app.world().get::<DoodadAnimHost>(host).unwrap().fade.center;
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let emitter = ModelEmitter {
+        def: crate::testing::plain_particle_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &emitter,
+                Transform::from_translation(center),
+                EmitterFrames {
+                    anchor: Some(host),
+                    link_root: Some(host),
+                    ..default()
+                },
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut().entity_mut(e).insert((
+        GlobalTransform::from_translation(center),
+        EmitterFade::sphere(1.0, center),
+    ));
+    e
+}
+
+fn set_linked(app: &mut App, host: Entity, linked: bool) {
+    app.world_mut()
+        .get_mut::<DoodadAnimHost>(host)
+        .unwrap()
+        .linked = linked;
+}
+
+fn cloud(app: &App, e: Entity) -> &ParticleEmitter {
+    app.world().get::<ParticleEmitter>(e).unwrap()
+}
+
+/// The pool's live count and the oldest live particle's age.
+fn pool(app: &App, e: Entity) -> (usize, f32) {
+    let c = cloud(app, e);
+    let oldest = c.particles.iter().map(|p| p.age).fold(0.0, f32::max);
+    (c.live(), oldest)
+}
+
+/// Quads pushed so far into the frame's effect stream.
+fn pushed(app: &App) -> usize {
+    let q = app.world().resource::<buffer::EffectQuads>();
+    q.verts.len() + q.particles.len()
+}
+
+/// An emitter whose doodad is not in the animate list holds pool and age even inside the draw set,
+/// and resumes once the culls link it (`0x821bf5`-`0x821c07` reaches only linked models).
+#[test]
+fn an_unlinked_doodads_emitter_freezes_in_view_and_resumes_when_linked() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, age) = pool(&app, e);
+    assert!(
+        live > 0 && age > 0.0,
+        "linked in view it emits ({live}, {age})"
+    );
+    assert!(cloud(&app, e).drawn());
+    set_linked(&mut app, host, false);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(pool(&app, e), (live, age), "unlinked, pool and age hold");
+    assert!(!cloud(&app, e).drawn(), "a frozen cloud pushes no quads");
+    set_linked(&mut app, host, true);
+    app.update();
+    let (_, resumed) = pool(&app, e);
+    assert!(
+        resumed > age,
+        "linked again, the ages advance ({age} -> {resumed})"
+    );
+}
+
+/// A linked doodad outside the draw set (the culls link a rejected doodad within 10 yd,
+/// `0x799a79` -> `0x799aab`) ticks its emitters but pushes no quads: the draw follows the draw set.
+#[test]
+fn a_linked_doodad_outside_the_draw_set_ticks_its_emitter_but_pushes_no_quads() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [-5.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, age) = pool(&app, e);
+    assert!(
+        live > 0 && age > 0.0,
+        "linked behind the camera it still emits ({live}, {age})"
+    );
+    assert!(
+        !cloud(&app, e).drawn(),
+        "behind the camera it is out of the draw set"
+    );
+    assert_eq!(pushed(&app), 0, "and nothing out of the draw set is drawn");
+    // The same cloud in front of the camera draws, so the zero above is the gate's.
+    let ahead = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let seen = spawn_on_host(&mut app, ahead);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(cloud(&app, seen).drawn());
+    assert!(
+        pushed(&app) > 0,
+        "a linked cloud in the draw set pushes its quads"
+    );
+}

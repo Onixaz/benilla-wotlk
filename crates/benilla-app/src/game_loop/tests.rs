@@ -1871,6 +1871,35 @@ fn the_scene_runs_in_its_render_order() {
     assert!(missing.is_empty(), "the scene's order: {missing:#?}");
 }
 
+/// The culls set or stop the animate list (`0x79a790` at `0x79aa56`) ahead of the animate's effect
+/// pass that walks it (`0x821bee`-`0x821c07`, inside `0x821a20` at `0x79ac13`), so the emitters and
+/// ribbons tick on this frame's verdict.
+#[test]
+fn the_effects_tick_on_this_frames_animate_list_verdict() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::cull_scene_anim_list"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let culls = "::scene_keys::cull_scene_anim_list";
+    for effects in [
+        "::particles::sim::simulate_particles",
+        "::ribbons::simulate_ribbons",
+    ] {
+        assert!(
+            declared_before(&post, culls, effects),
+            "{culls} before {effects}"
+        );
+    }
+}
+
 /// The scene render (`0x79a870`) walks the keys before it poses and draws: the sorted models
 /// (`0x793450` at `0x79ab2f`) with the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
 /// advance (`0x81c9c0` at `0x79ac08`), which steps the clocks and fires the keys into their

@@ -9,6 +9,8 @@ use benilla_assets::ModelEmitter;
 use benilla_formats::ParticleEmitterDef;
 use bevy::prelude::*;
 
+#[cfg(test)]
+mod animate_list_tests;
 pub mod buffer;
 mod depthdump;
 mod dumps;
