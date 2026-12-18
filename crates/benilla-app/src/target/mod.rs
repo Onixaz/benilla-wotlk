@@ -173,6 +173,12 @@ pub(crate) struct FocusFrameUnit(pub(crate) Option<Option<u64>>);
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct WorldFrameRelative(pub(crate) bool);
 
+/// The world frame dies with the world (`0x4fa3b3`), and the next one's create starts its relative
+/// bit clear (`0x4facd1`).
+fn clear_world_frame_relative(mut relative: ResMut<WorldFrameRelative>) {
+    relative.0 = false;
+}
+
 /// Whether the world frame holds the mouse focus this layer update (`0x4fa091`, `0x4fa094`), read
 /// from the focus cell at the pass; a nameplate under the pointer is the world's (`0x98ffb9`).
 /// Only then does the update hit-test the world and reach the terrain track (`0x4fa13a`,
@@ -435,6 +441,10 @@ impl Plugin for TargetPlugin {
             .init_resource::<FocusFrameUnit>()
             .init_resource::<WorldFrameFocus>()
             .init_resource::<WorldFrameRelative>()
+            .add_systems(
+                OnExit(crate::char_select::ClientState::InWorld),
+                clear_world_frame_relative,
+            )
             .init_resource::<ReticleCell>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
