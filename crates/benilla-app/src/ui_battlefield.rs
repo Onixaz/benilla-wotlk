@@ -938,7 +938,7 @@ mod net {
 
     use super::{
         player_line, reward, verdict_line, Battlefield, BattlefieldListPush, BattlefieldQueue,
-        BattlemasterTable, UiScript, WorldPvp,
+        BattlemasterTable, WorldPvp,
     };
     use crate::names::NameCache;
     use crate::net::{NetCommands, NetHandlerApp, SelfPlayer};
@@ -978,6 +978,7 @@ mod net {
         In(ev): In<SessionEvent>,
         mut queue: ResMut<BattlefieldQueue>,
         mut positions: ResMut<crate::ui_battlefield_positions::BattlefieldPositions>,
+        mut score: Option<ResMut<crate::ui_battlefield_score::BattlefieldScoreboard>>,
         mut ui: ResMut<UiEvents>,
         catalog: Option<Res<crate::world_state_ui::WorldStateUiRes>>,
         maps: Option<Res<benilla_assets::MapCatalogRes>>,
@@ -998,7 +999,9 @@ mod net {
         // The active slot's queue-0 arm zeroes the positions and score columns (`0x54b165`, `0x54b174`).
         if queue.apply(status, instance_type) {
             positions.clear_players();
-            ui.write(UiScript::clear_battlefield_score_columns);
+            if let Some(sb) = score.as_deref_mut() {
+                sb.board.clear_columns();
+            }
         }
         if held && state == 2 {
             crate::tutorial::queue_trigger(&mut ui, crate::tutorial::id::PORT_TO_BATTLEGROUND);
@@ -1009,7 +1012,12 @@ mod net {
                 .zip(catalog.as_deref())
                 .map(|(map, cat)| crate::ui_battlefield_score::score_columns(cat, map))
                 .unwrap_or_default();
-            ui.write(move |s| s.activate_battlefield_scores(columns));
+            if let Some(sb) = score.as_deref_mut() {
+                sb.board.activate(columns);
+                ui.world(crate::ui_battlefield_score::rebuild_in_world);
+            } else {
+                ui.write(move |s| s.activate_battlefield_scores(columns));
+            }
         }
         if held && state == 1 {
             crate::tutorial::queue_trigger(&mut ui, crate::tutorial::id::BATTLEGROUND_QUEUE);

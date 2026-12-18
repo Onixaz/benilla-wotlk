@@ -711,7 +711,16 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
     }
 }
 
-/// Our cast's finish (`0x8054f0`), each call a step: the `modalNextSpell` chain (`0x80559a`), then the record's release (`0x8055a2`), then the selection update when `select` (`0x8055b5`).
+/// What [`next_of`] (`0x80551e`-`0x80559f`) does when a finished cast has a non-zero
+/// `modalNextSpell`: equals `0x6d71e0` -> press the attack icon if idle and
+/// uncharmed (`0x805536`-`0x805585`), else cast the chained spell (`0x805587`-`0x80559a`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChainAction {
+    AttackIcon,
+    Cast(u32),
+}
+
+/// Our cast's finish (`0x8054f0`), each call a step: the `modalNextSpell` chain (`0x80551e`-`0x80559f`), then the record's release (`0x8055a2`), then the selection update when `select` (`0x8055b5`).
 fn finish_ours(
     ui: &mut crate::ui_script::live::UiEvents,
     spell_id: u32,
@@ -720,8 +729,12 @@ fn finish_ours(
 ) {
     use crate::net::handlers::step;
     ui.world(move |world| {
-        if let Some(next) = step(world, modal_chain, (spell_id, cast_count)).flatten() {
-            step(world, send_chained, next);
+        match step(world, modal_chain, (spell_id, cast_count)).flatten() {
+            Some(ChainAction::AttackIcon) => chain_attack_icon(world),
+            Some(ChainAction::Cast(next)) => {
+                step(world, send_chained, next);
+            }
+            None => {}
         }
         step(world, release_ours, (spell_id, cast_count));
         if select {
@@ -730,45 +743,86 @@ fn finish_ours(
     });
 }
 
-/// The finish's chain test (`0x80551e`-`0x805536`): our record still held names a spell whose column 38 is non-zero and not the running repeat (equal re-arms, never re-casts).
+/// The finish's chain test (`0x80551e`-`0x805536`): our record still held names a spell whose
+/// column 38 is non-zero; compares against `0x6d71e0` (`ModalNextSpell`).
 fn modal_chain(
     In((spell_id, cast_count)): In<(u32, u8)>,
     pending: Res<PendingCast>,
     spells: Option<Res<Spells>>,
-    auto_repeat: Res<AutoRepeatActive>,
-) -> Option<u32> {
+    modal: crate::auto_combat::ModalNextSpell,
+) -> Option<ChainAction> {
     chain_of(
         &pending,
         spells.as_deref(),
-        &auto_repeat,
+        modal.get(),
         spell_id,
         cast_count,
     )
 }
 
-/// [`modal_chain`]'s read: the chained spell of `spell_id`'s held record, if any.
+/// [`modal_chain`]'s read: the chained action of `spell_id`'s held record, if any.
 fn chain_of(
     pending: &PendingCast,
     spells: Option<&Spells>,
-    auto_repeat: &AutoRepeatActive,
+    modal: Option<u32>,
     spell_id: u32,
     cast_count: u8,
-) -> Option<u32> {
+) -> Option<ChainAction> {
     pending.find(spell_id, cast_count)?;
-    next_of(spells, auto_repeat, spell_id)
+    next_of(spells, modal, spell_id)
 }
 
-/// The chain test on a held record of `spell_id` (`0x80551e`-`0x805536`): its column 38, unless zero or the running repeat.
-fn next_of(spells: Option<&Spells>, auto_repeat: &AutoRepeatActive, spell_id: u32) -> Option<u32> {
+/// The chain test on a held record of `spell_id` (`0x80551e`-`0x805536`): its column 38, compared
+/// against `0x6d71e0`.
+fn next_of(spells: Option<&Spells>, modal: Option<u32>, spell_id: u32) -> Option<ChainAction> {
     let next = spells?.catalog.get(spell_id)?.modal_next_spell;
-    (next != 0 && Some(next) != auto_repeat.0).then_some(next)
+    if next == 0 {
+        return None;
+    }
+    if Some(next) == modal {
+        Some(ChainAction::AttackIcon)
+    } else {
+        Some(ChainAction::Cast(next))
+    }
 }
 
-/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559a`) on the cursor's record, held to the stop, then the selection update (`0x8055b5`).
+/// `0x805538`-`0x805585`: when the chained spell equals `0x6d71e0`, press the attack icon on the
+/// selection if the active player exists, is not in auto-ranged mode (`[+0x1858] & 2 == 0`), is
+/// not attacking (`0x71af90`), and is not charmed (`UNIT_FIELD_CHARMEDBY == 0`).
+fn chain_attack_icon(world: &mut World) {
+    type ChainSelf<'a> = (
+        &'a crate::net::ObjectStore,
+        Has<crate::creature_anim::Engaged>,
+        Has<crate::creature_anim::AttackSent>,
+    );
+    let ok = world
+        .run_system_cached(
+            |me: Query<ChainSelf, With<SelfPlayer>>,
+             mode: Option<Res<crate::auto_combat::CombatModeFlags>>| {
+                let Ok((store, engaged, sent)) = me.single() else {
+                    return false;
+                };
+                let auto = mode.as_deref().is_some_and(|m| m.auto());
+                let attacking = engaged || sent;
+                let charmed = store.0.unit_charmed_by().unwrap_or(0) != 0;
+                !auto && !attacking && !charmed
+            },
+        )
+        .unwrap_or(false);
+    if ok {
+        crate::ui_action::attack_icon_in_world(world, None);
+    }
+}
+
+/// A stopped targeting cursor's finish (`0x806366` -> `0x8054f0`), each call a step: the chain (`0x80551e`-`0x80559f`) on the cursor's record, held to the stop, then the selection update (`0x8055b5`).
 pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
     use crate::net::handlers::step;
-    if let Some(next) = step(world, cursor_chain, spell_id).flatten() {
-        step(world, send_chained, next);
+    match step(world, cursor_chain, spell_id).flatten() {
+        Some(ChainAction::AttackIcon) => chain_attack_icon(world),
+        Some(ChainAction::Cast(next)) => {
+            step(world, send_chained, next);
+        }
+        None => {}
     }
     step(world, select_now, ());
 }
@@ -776,14 +830,9 @@ pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
 fn cursor_chain(
     In(spell_id): In<u32>,
     spells: Option<Res<Spells>>,
-    auto_repeat: Option<Res<AutoRepeatActive>>,
-) -> Option<u32> {
-    let none = AutoRepeatActive::default();
-    next_of(
-        spells.as_deref(),
-        auto_repeat.as_deref().unwrap_or(&none),
-        spell_id,
-    )
+    modal: crate::auto_combat::ModalNextSpell,
+) -> Option<ChainAction> {
+    next_of(spells.as_deref(), modal.get(), spell_id)
 }
 
 /// The finish's selection update (`0x8055b5`).
@@ -811,6 +860,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
         cast_flags,
         cast_time_ms,
         target,
+        target_mask,
         ammo_display_id,
         immunities,
     } = ev
@@ -822,6 +872,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
             cast_flags,
             cast_time_ms,
             target,
+            target_mask,
             ammo_display_id,
             immunities,
             &mut sc.commands,
@@ -1667,6 +1718,27 @@ fn superceded_spell(
     tab_flash.0.push(new_spell_id);
 }
 
+/// `0x80838c`-`0x8083ea`: whether a `SMSG_CAST_FAILED` for the running auto-repeat spell cancels
+/// it (`0x807560`). `0x17` (`DONT_REPORT`) exits before reaching here; `0x1b` (`LINE_OF_SIGHT`)
+/// skips the cancel (`0x808396`); and when the spell is also the auto-ranged spell (`0xd397cc`),
+/// only the fatal reasons in the `0x808bf8` table cancel it (`0x8083aa`-`0x8083b9`).
+fn should_cancel_repeat_on_failure(
+    auto_repeat: &AutoRepeatActive,
+    spell_id: u32,
+    reason: Option<u8>,
+) -> bool {
+    if matches!(reason, Some(0x17 | 0x1b)) {
+        return false;
+    }
+    if auto_repeat.ranged() == Some(spell_id) {
+        return matches!(
+            reason,
+            Some(0x0b | 0x0c | 0x17 | 0x1c | 0x1d | 0x1e | 0x1f | 0x34 | 0x61 | 0x80 | 0x86)
+        );
+    }
+    true
+}
+
 /// The verdict on our cast: a refusal (`SMSG_CAST_FAILED`, benilla's `SMSG_CAST_RESULT`); the finish, with its `modalNextSpell` chain, is [`finish_ours`].
 fn cast_result(
     (spell_id, cast_count, wire_reason): (u32, u8, u8),
@@ -1714,7 +1786,13 @@ fn cast_result(
             cooldowns.clear_spell(spell_id);
         }
         let self_e = self_guid.0.and_then(|g| index.0.get(&g)).copied();
-        if auto_repeat.0 == Some(spell_id) && reason != Some(0x17) {
+        // `0x80838c`-`0x8083ea`: cancel auto-repeat on failure of the repeating spell, skipping
+        // `0x17` (`DONT_REPORT`, already exited) and `0x1b` (`LINE_OF_SIGHT`, `0x808396`). When
+        // the spell is also the auto-ranged spell (`0xd397cc`), only the fatal reasons in the
+        // `0x808bf8` table cancel it (`0x8083aa`-`0x8083b9`).
+        if auto_repeat.0 == Some(spell_id)
+            && should_cancel_repeat_on_failure(auto_repeat, spell_id, reason)
+        {
             crate::creature_anim::cancel_auto_repeat_local(
                 self_e,
                 auto_repeat,
@@ -1760,6 +1838,7 @@ fn cast_result(
 }
 
 /// `SMSG_SPELL_START`: a unit began a non-triggered cast, instants included (`cast_time_ms == 0`).
+#[allow(clippy::too_many_arguments)]
 fn spell_start(
     caster: u64,
     cast_count: u8,
@@ -1767,6 +1846,7 @@ fn spell_start(
     cast_flags: u32,
     cast_time_ms: u32,
     target: Option<u64>,
+    target_mask: u32,
     ammo_display_id: Option<u32>,
     immunities: Option<(u32, u32)>,
     commands: &mut Commands,
@@ -1903,6 +1983,65 @@ fn spell_start(
             cast_count,
             seq,
         });
+    }
+    // `0x806a6c`-`0x806abb`: another unit starting a cast targeting us with `TARGET_FLAG_UNIT`
+    // (`0x2`), hidden or not, selects the caster via `0x755020` when it cannot assist us
+    // (`0x7293d0`, caster toward player) and we hold no target.
+    const TARGET_FLAG_UNIT: u32 = 0x2;
+    let has_spell_row = spells.is_none_or(|s| s.catalog.get(spell_id).is_some());
+    if has_spell_row
+        && target_mask & TARGET_FLAG_UNIT != 0
+        && self_guid
+            .0
+            .is_some_and(|me| me != 0 && caster != me && target == Some(me))
+    {
+        ui.world(move |world| select_hostile_cast_starter(world, caster));
+    }
+}
+
+/// The `SMSG_SPELL_START` self-defence select (`0x806a8d`-`0x806abb`): when both the active player
+/// and the casting unit exist and the caster cannot assist our player (`0x7293d0`, caster toward
+/// player), select the caster through `0x755020` when no target is held.
+fn select_hostile_cast_starter(world: &mut World, caster: u64) {
+    let should_select = world
+        .run_system_cached_with(
+            |In(caster): In<u64>,
+             index: Res<GuidIndex>,
+             self_guid: Res<SelfGuid>,
+             stores: Query<&ObjectStore>,
+             factions: Option<Res<crate::target::ring::Factions>>,
+             reputations: Res<crate::net::Reputations>,
+             group: Option<Res<crate::ui_party::GroupState>>,
+             names: Option<Res<crate::names::NameCache>>| {
+                let Some(me_guid) = self_guid.0.filter(|&g| g != 0 && g != caster) else {
+                    return false;
+                };
+                let Some(me_store) = index.0.get(&me_guid).and_then(|&e| stores.get(e).ok()) else {
+                    return false;
+                };
+                let Some(caster_store) = index
+                    .0
+                    .get(&caster)
+                    .and_then(|&e| stores.get(e).ok())
+                    .filter(|s| s.0.is_unit())
+                else {
+                    return false;
+                };
+                !crate::target::can_assist_dir(
+                    crate::target::Assist::UnitToPlayer,
+                    Some(caster_store),
+                    factions.as_deref(),
+                    &reputations,
+                    crate::target::party_of(group.as_deref()),
+                    Some(me_store),
+                    names.as_deref(),
+                )
+            },
+            caster,
+        )
+        .unwrap_or(false);
+    if should_select {
+        crate::target::select_round_attacker(world, caster);
     }
 }
 
@@ -3641,6 +3780,7 @@ mod tests {
                             flags,
                             cast_ms,
                             None,
+                            0,
                             None,
                             None,
                             &mut commands,
@@ -3735,6 +3875,7 @@ mod tests {
                             0,
                             0,
                             None,
+                            0,
                             None,
                             None,
                             &mut commands,
@@ -3828,6 +3969,7 @@ mod tests {
                             0,
                             cast_ms,
                             None,
+                            0,
                             None,
                             None,
                             &mut commands,
@@ -4784,35 +4926,29 @@ mod tests {
             radii: Default::default(),
         };
 
-        // The finish's test for `spell_id`'s record, with `in_flight` held and `running` the live repeat: what it chains.
-        let fire = |spell_id: u32, in_flight: Option<u32>, running: Option<u32>| {
+        // The finish's test for `spell_id`'s record, with `in_flight` held and `modal` from `0x6d71e0`.
+        let fire = |spell_id: u32, in_flight: Option<u32>, modal: Option<u32>| {
             let mut pending = PendingCast::default();
             if let Some(id) = in_flight {
                 // The answer names the record's spell and count 0.
                 pending.arm(id, 0);
             }
-            let chained = chain_of(
-                &pending,
-                Some(&spells()),
-                &AutoRepeatActive(running, None),
-                spell_id,
-                0,
-            );
+            let chained = chain_of(&pending, Some(&spells()), modal, spell_id, 0);
             // The chain reads the record still held: its release follows (`0x80559a`, `0x8055a2`).
             (chained, pending.in_flight())
         };
 
-        // The ordinary case: the sting lands, and Auto Shot follows by itself.
+        // Without auto-ranged modal active, Serpent Sting casts Auto Shot directly (`0x805587`).
         assert_eq!(
             fire(SERPENT_STING, Some(SERPENT_STING), None),
-            (Some(AUTO_SHOT), true),
+            (Some(ChainAction::Cast(AUTO_SHOT)), true),
             "a sting chains Auto Shot while its record is still held"
         );
-        // Already shooting: re-arm, never re-cast.
+        // Matching `0x6d71e0`: press the attack icon instead of casting (`0x805536`-`0x805585`).
         assert_eq!(
             fire(SERPENT_STING, Some(SERPENT_STING), Some(AUTO_SHOT)).0,
-            None,
-            "Auto Shot already running: the equal branch sends nothing"
+            Some(ChainAction::AttackIcon),
+            "Auto Shot equals modal: routes to the attack icon"
         );
         // Auto Shot's own replies terminate the chain.
         assert_eq!(
@@ -5268,5 +5404,210 @@ mod tests {
             .any(|c| matches!(c, crate::net::ClientCommand::CancelAutoRepeat)));
         // An unstreamed caster: nothing.
         assert!(fail(&mut app, 0x99, 0x2f).is_empty());
+    }
+
+    /// `#1867` (`0x809eb7`-`0x809f10`): a hostile unit starting a `TARGET_FLAG_UNIT` cast at our
+    /// active player auto-targets the caster when we hold no target, even on a hidden cast; ignored
+    /// when a target is held, caster is friendly, target is not us, or `TARGET_FLAG_UNIT` is unset.
+    #[test]
+    fn hostile_spell_start_at_us_auto_targets_caster_when_idle() {
+        use crate::net::{Guid, NetCommands, ObjectStore};
+        use crate::target::Selection;
+        use benilla_protocol::{field, ObjectFields};
+        use bevy::ecs::system::RunSystemOnce;
+
+        const SPELL_ID: u32 = 133;
+        const ME: u64 = 10;
+        const HOSTILE: u64 = 0x50;
+        const FRIENDLY: u64 = 0x60;
+
+        let mut app = App::new();
+        app.add_message::<CastEvent>()
+            .add_message::<crate::creature_anim::SheathRequest>()
+            .init_resource::<GuidIndex>()
+            .init_resource::<SelfGuid>()
+            .init_resource::<Selection>()
+            .init_resource::<crate::target::AssistAttack>()
+            .init_resource::<crate::ui_loot::LootState>()
+            .init_resource::<crate::ui_loot::LootLatch>()
+            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::net::Reputations>()
+            .init_resource::<crate::ui_party::GroupState>()
+            .init_resource::<crate::target::SetterRestHold>()
+            .init_resource::<crate::creature_anim::SwingFlags>()
+            .init_resource::<crate::auto_combat::CombatModeFlags>()
+            .init_resource::<AutoRepeatActive>()
+            .init_resource::<crate::spell::QueuedMeleeSpell>()
+            .init_resource::<crate::spell::PendingCast>()
+            .init_resource::<crate::spell::SpellTargeting>()
+            .init_resource::<crate::creature_anim::PlaySeq>()
+            .insert_resource(Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        SPELL_ID,
+                        benilla_formats::SpellDisplay {
+                            id: SPELL_ID,
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                forms: Default::default(),
+                ranges: Default::default(),
+                cast_times: Default::default(),
+                durations: Default::default(),
+                radii: Default::default(),
+                difficulties: Default::default(),
+                instance_difficulty: Default::default(),
+                power_displays: Default::default(),
+            });
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx));
+
+        let me_e = app
+            .world_mut()
+            .spawn((
+                Guid(ME),
+                SelfPlayer,
+                ObjectStore(ObjectFields::from_pairs(&[
+                    (field::FIELD_OBJECT_TYPE, 0x19),
+                    (field::FIELD_UNIT_HEALTH, 100),
+                    (field::FIELD_UNIT_MAXHEALTH, 100),
+                    (field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+                    (field::FIELD_UNIT_FLAGS, 1 << 3),
+                    (field::FIELD_PLAYER_DUEL_ARBITER, 7),
+                    (field::FIELD_PLAYER_DUEL_TEAM, 1),
+                ])),
+            ))
+            .id();
+        let hostile_e = app
+            .world_mut()
+            .spawn((
+                Guid(HOSTILE),
+                ObjectStore(ObjectFields::from_pairs(&[
+                    (field::FIELD_OBJECT_TYPE, 0x19),
+                    (field::FIELD_UNIT_HEALTH, 100),
+                    (field::FIELD_UNIT_MAXHEALTH, 100),
+                    (field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+                    (field::FIELD_UNIT_FLAGS, 1 << 3),
+                    (field::FIELD_PLAYER_DUEL_ARBITER, 7),
+                    (field::FIELD_PLAYER_DUEL_TEAM, 2),
+                ])),
+            ))
+            .id();
+        let friendly_e = app
+            .world_mut()
+            .spawn((
+                Guid(FRIENDLY),
+                ObjectStore(ObjectFields::from_pairs(&[
+                    (field::FIELD_OBJECT_TYPE, 0x19),
+                    (field::FIELD_UNIT_HEALTH, 100),
+                    (field::FIELD_UNIT_MAXHEALTH, 100),
+                    (field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+                    (field::FIELD_UNIT_FLAGS, 1 << 3),
+                    (field::FIELD_PLAYER_DUEL_ARBITER, 7),
+                    (field::FIELD_PLAYER_DUEL_TEAM, 1),
+                ])),
+            ))
+            .id();
+        {
+            let mut idx = app.world_mut().resource_mut::<GuidIndex>();
+            idx.0.insert(ME, me_e);
+            idx.0.insert(HOSTILE, hostile_e);
+            idx.0.insert(FRIENDLY, friendly_e);
+        }
+        app.world_mut().resource_mut::<SelfGuid>().0 = Some(ME);
+
+        let fire_start =
+            |app: &mut App, caster: u64, target: Option<u64>, mask: u32, hidden: bool| {
+                app.world_mut()
+                    .run_system_once(
+                        move |mut commands: Commands,
+                              index: Res<GuidIndex>,
+                              casting: Query<&Casting>,
+                              self_guid: Res<SelfGuid>,
+                              spells: Res<Spells>,
+                              mut cast_events: MessageWriter<CastEvent>,
+                              mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                            spell_start(
+                                caster,
+                                0,
+                                SPELL_ID,
+                                if hidden { 0x1 } else { 0 },
+                                1500,
+                                target,
+                                mask,
+                                None,
+                                None,
+                                &mut commands,
+                                &index,
+                                &casting,
+                                &mut cast_events,
+                                &self_guid,
+                                &mut ui,
+                                Some(&spells),
+                                None,
+                                0,
+                            );
+                        },
+                    )
+                    .unwrap();
+                crate::ui_script::live::UiEvents::run_steps(app.world_mut());
+            };
+
+        // Missing TARGET_FLAG_UNIT (0x2): ignored.
+        fire_start(&mut app, HOSTILE, Some(ME), 0, false);
+        assert_eq!(app.world().resource::<Selection>().guid, None);
+
+        // Friendly caster: ignored.
+        fire_start(&mut app, FRIENDLY, Some(ME), 0x2, false);
+        assert_eq!(app.world().resource::<Selection>().guid, None);
+
+        // Hostile caster targeting someone else: ignored.
+        fire_start(&mut app, HOSTILE, Some(FRIENDLY), 0x2, false);
+        assert_eq!(app.world().resource::<Selection>().guid, None);
+
+        // Own cast: ignored.
+        fire_start(&mut app, ME, Some(ME), 0x2, false);
+        assert_eq!(app.world().resource::<Selection>().guid, None);
+
+        // Hidden hostile start targeting us with TARGET_FLAG_UNIT: auto-targets caster.
+        fire_start(&mut app, HOSTILE, Some(ME), 0x2, true);
+        assert_eq!(app.world().resource::<Selection>().guid, Some(HOSTILE));
+
+        // When a target is already held, another hostile caster does not replace it.
+        app.world_mut().resource_mut::<Selection>().guid = Some(FRIENDLY);
+        fire_start(&mut app, HOSTILE, Some(ME), 0x2, false);
+        assert_eq!(app.world().resource::<Selection>().guid, Some(FRIENDLY));
+    }
+
+    /// `#671` (`0x808394`-`0x8083ea`): auto-ranged cast failures only cancel auto-repeat on the
+    /// fatal reasons from `0x808bf8`; non-fatal reasons (e.g. out of range, moving, facing, LOS)
+    /// leave Auto Shot running.
+    #[test]
+    fn auto_ranged_failure_filter_only_cancels_on_fatal_reasons() {
+        const AUTO_SHOT: u32 = 75;
+        const SHOOT: u32 = 5019;
+        let ranged = AutoRepeatActive(Some(AUTO_SHOT), Some(AUTO_SHOT));
+        // Non-fatal reasons while auto-ranged keep Auto Shot armed.
+        for non_fatal in [0x09, 0x1b, 0x2f, 0x39, 0x4b, 0x57, 0x73] {
+            assert!(
+                !should_cancel_repeat_on_failure(&ranged, AUTO_SHOT, Some(non_fatal)),
+                "reason {non_fatal:#x} must not cancel auto-ranged repeat"
+            );
+        }
+        // Fatal reasons in `0x808bf8` cancel Auto Shot.
+        for fatal in [0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x1f, 0x34, 0x61, 0x80, 0x86] {
+            assert!(
+                should_cancel_repeat_on_failure(&ranged, AUTO_SHOT, Some(fatal)),
+                "reason {fatal:#x} must cancel auto-ranged repeat"
+            );
+        }
+        // Non-ranged repeat (wand Shoot) cancels on general failures, but still skips 0x1b LOS.
+        let wand = AutoRepeatActive(Some(SHOOT), None);
+        assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, Some(0x1b)));
+        assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, Some(0x17)));
+        assert!(should_cancel_repeat_on_failure(&wand, SHOOT, Some(0x57)));
     }
 }

@@ -20,7 +20,9 @@ mod drain;
 pub(crate) use drain::cast_go_opener;
 pub(crate) mod equipment_sets;
 // A `UseAction` press, applied in call order by `crate::script_calls`.
-pub(crate) use drain::{attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome};
+pub(crate) use drain::{
+    attack_icon_in_world, attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome,
+};
 #[cfg(test)]
 mod drain_tests;
 pub(crate) mod drop_item;

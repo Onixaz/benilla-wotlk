@@ -57,12 +57,13 @@ fn self_unit_flags(world: &mut World) -> Option<u32> {
         .map(|store| store.0.unit_flags())
 }
 
-/// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, regen enabled again (`0x524600`); `None` with no object.
+/// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, regen enabled again (`0x524600`, `0x529015`); `None` with no object.
 pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
     if self_unit_flags(world)? & UNIT_FLAG_IN_COMBAT == 0 {
         return Some(());
     }
     crate::ui_script::safe_world::lend(world, |script| script.set_regen_enabled(true));
+    crate::bindings::update_combat_binding_mode(world);
     Some(())
 }
 
@@ -697,8 +698,10 @@ pub(crate) fn enrich_unit(
     let rec = names.creature_record(entry);
     if let Some(rec) = rec {
         state.subtitle = rec.subname.clone();
-        // The client's one rank getter, never `rec.rank`: an enslaved elite reads rank 0.
+        // The client's one rank getter (`0x718a00`), never `rec.rank`: an enslaved elite reads 0.
         state.rank = crate::names::gated_rank(Some(rec), Some(store));
+        // The boss type flag (`0x715d70`): creature record `+0xc` bit `0x4`, with no pet-number gate.
+        state.is_boss = rec.type_flags & crate::names::type_flags::BOSS != 0;
         state.civilian = rec.civilian;
         state.racial_leader = rec.racial_leader;
         if state.skinnable.is_some() {
@@ -977,9 +980,11 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::ui_gm_ticket::enter_world(world);
     crate::ui_instance::encounter_enter_world(world);
     crate::ui_script::live::fire_handler_events(world);
-    // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`), ahead of the corpse step (`0x528362`).
+    // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`),
+    // then combat binding mode 1 (`0x52835d`), ahead of the corpse step (`0x528362`).
     if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {
         crate::ui_script::safe_world::lend(world, |s| s.set_regen_enabled(false));
+        crate::bindings::update_combat_binding_mode(world);
     }
     crate::death::world_entry_part(world);
     // The UI init clears the reload byte once its world entry returns (`0x52ae91`).

@@ -734,6 +734,24 @@ pub trait LiveState {
         false
     }
 
+    /// The ECS-owned scoreboard (`0xbea580`..`0xbea5ac`), surviving UI reloads (`#1303`); `None`
+    /// in VM-only harnesses that keep the board on [`Model`].
+    fn battlefield_board(&self) -> Option<&super::ScoreBoard> {
+        None
+    }
+
+    /// `SetBattlefieldScoreFaction` (`0x54c120`) on the ECS-owned scoreboard; `Some(ran)` when
+    /// handled by ECS, `None` to fall back to the VM model.
+    fn set_battlefield_score_faction(&mut self, _filter: i32) -> Option<bool> {
+        None
+    }
+
+    /// `SortBattlefieldScoreData` (`0x54de00`) on the ECS-owned scoreboard; `Some(ran)` when
+    /// handled by ECS, `None` to fall back to the VM model.
+    fn sort_battlefield_score_data(&mut self, _column: u32) -> Option<bool> {
+        None
+    }
+
     /// The leading arena slots holding an opponent or a pet (`0x549630`), 0 without slots.
     fn arena_opponent_count(&self) -> usize {
         0

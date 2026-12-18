@@ -66,7 +66,7 @@ use benilla_world::view::WorldCamera;
 pub(crate) struct CombatTextSpawn {
     pub(crate) anchor: Entity,
     pub(crate) text: String,
-    /// Config category 0-9 ([`CATEGORIES`]).
+    /// Config category 0-10 ([`CATEGORIES`]).
     pub(crate) category: u8,
     /// The emitter override ([`damage_color`]); `None` is the row's default.
     pub(crate) color: Option<u32>,
@@ -152,6 +152,13 @@ pub(crate) fn float_combat_text(
         .map(|(c, pose)| (c, GlobalTransform::from(*pose)));
     let viewport = cam.as_ref().and_then(|(c, _)| c.logical_viewport_size());
     for spawn in spawns.read() {
+        // Category 10 (threat update, `0x71929c` -> `0x7e5100` -> `0x7e50a0`) deletes any prior
+        // category-10 text on the same unit before allocating its slot.
+        if spawn.category == 10 {
+            texts
+                .0
+                .retain(|t| !(t.anchor == spawn.anchor && t.category == 10));
+        }
         let Some(slot) = free_slot(&texts.0, spawn.anchor) else {
             continue; // the 4-slot hard drop
         };
@@ -518,5 +525,50 @@ mod tests {
         assert!(set("fctAllSpellMechanics", "1").all_mechanics);
         assert!(!set("fctAllSpellMechanics", "-1").all_mechanics);
         assert!(set("fctSpellMechanics", "-1").mechanics);
+    }
+
+    /// `#690` (`0x71929c` -> `0x7e5100` -> `0x7e50a0`): category 10 uses row colour `0xFFFF_9900`
+    /// and replaces any prior category 10 text on the same unit even when all 4 slots are occupied.
+    #[test]
+    fn category_ten_replaces_prior_threat_text_in_place() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<CombatTextSpawn>()
+            .init_resource::<WorldTexts>()
+            .init_resource::<UiQuads>()
+            .add_systems(Update, float_combat_text);
+        let unit = app.world_mut().spawn(Transform::default()).id();
+        // Fill all 4 slots: 3 damage lines + 1 category-10 threat line.
+        for i in 0..3 {
+            app.world_mut().write_message(CombatTextSpawn {
+                anchor: unit,
+                text: format!("{i}"),
+                category: 0,
+                color: None,
+            });
+        }
+        app.world_mut().write_message(CombatTextSpawn {
+            anchor: unit,
+            text: "High Threat".into(),
+            category: 10,
+            color: None,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<WorldTexts>().0.len(), MAX_PER_UNIT);
+
+        // A second category-10 threat line replaces the prior category-10 line rather than dropping.
+        app.world_mut().write_message(CombatTextSpawn {
+            anchor: unit,
+            text: "Pulling Aggro!".into(),
+            category: 10,
+            color: None,
+        });
+        app.update();
+        let texts = &app.world().resource::<WorldTexts>().0;
+        assert_eq!(texts.len(), MAX_PER_UNIT);
+        let cat10: Vec<_> = texts.iter().filter(|t| t.category == 10).collect();
+        assert_eq!(cat10.len(), 1);
+        assert_eq!(cat10[0].text, "Pulling Aggro!");
+        assert_eq!(cat10[0].color, 0xFFFF_9900);
     }
 }

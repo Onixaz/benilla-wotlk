@@ -124,11 +124,16 @@ fn interact_watch_step(
                     })
             } else {
                 let refused = if benilla_protocol::guid::is_player(guid) {
+                    // `0x51feba` -> `0x729b30`: the full cooperation test on the interact target.
+                    let empty = crate::net::Reputations::default();
                     Some(me_entity) != object
-                        && !crate::target::ring::can_cooperate_with_player(
+                        && !crate::target::ring::cooperates_with_player(
                             factions.as_deref(),
+                            reputations.as_deref().unwrap_or(&empty),
+                            crate::target::party_of(party.as_deref()),
                             store,
                             me_store,
+                            true,
                         )
                 } else if store.is_some_and(|s| s.0.is_unit()) {
                     let empty = crate::net::Reputations::default();

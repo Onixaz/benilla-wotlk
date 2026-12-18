@@ -107,6 +107,7 @@ pub(crate) use ring::{
 
 pub use click::Interact;
 pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
+pub(crate) use script::clear_target_in_world;
 
 /// Our target, set the instant we click, as the 1.12 client does without waiting for the server,
 /// and cleared on deselect or when it streams out. `CMSG_SET_SELECTION` carries the guid, which the

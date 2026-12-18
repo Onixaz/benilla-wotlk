@@ -2250,6 +2250,7 @@ fn sync_body_booth(
             .map(|fx| BoothEffects {
                 bone: fx.bone,
                 offset: fx.offset,
+                scale: 1.0,
                 emitters: fx.emitters.clone(),
             })
             .collect();

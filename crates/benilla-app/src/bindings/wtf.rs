@@ -14,10 +14,8 @@
 //! - Read (`0x5641c0`): the defaults first, then line by line, `BINDINGMODE n` (n <= 3) switching
 //!   the mode, `bind` taking a key token of at most 31 bytes and the rest of the line as its
 //!   command, `modifiedclick` the same; any other line is ignored.
-//!
-//! benilla binds mode 0 alone, the one the stock UI uses; a key in another mode is read past.
 
-use benilla_ui::script::keybind::KeyBinding;
+use benilla_ui::script::keybind::{ModeBindings, BINDING_MODES};
 
 /// A key bound to nothing (the bind at `0x562ed0` stores the literal).
 const NONE: &str = "NONE";
@@ -25,30 +23,34 @@ const NONE: &str = "NONE";
 /// The reader's key buffer, 32 bytes with the terminator (`0x5641c0`).
 const KEY_MAX: usize = 31;
 
-/// The set as its file: the keys off the defaults, in the set's order, then the defaults' keys the
-/// set unbinds; then the modified clicks off theirs, `(action, binding)`.
+/// The set as its file: for each mode `0..=3`, the keys off the defaults in the set's order then
+/// the defaults' keys the set unbinds; then the modified clicks off theirs, `(action, binding)`.
 pub(crate) fn encode(
-    set: &[KeyBinding],
-    defaults: &[KeyBinding],
+    set: &ModeBindings,
+    defaults: &ModeBindings,
     clicks: &[(String, String)],
 ) -> String {
-    let default_of = |key: &str| defaults.iter().find(|(k, _)| k == key).map(|(_, c)| c);
-    let mut binds: Vec<(&str, &str)> = set
-        .iter()
-        .filter(|(k, c)| default_of(k).is_none_or(|d| !d.eq_ignore_ascii_case(c)))
-        .map(|(k, c)| (k.as_str(), c.as_str()))
-        .collect();
-    binds.extend(
-        defaults
-            .iter()
-            .filter(|(k, _)| !set.iter().any(|(s, _)| s == k))
-            .map(|(k, _)| (k.as_str(), NONE)),
-    );
     let mut out = String::new();
-    if !binds.is_empty() {
-        out.push_str("BINDINGMODE 0\r\n");
-        for (key, command) in binds {
-            out.push_str(&format!("bind {key} {command}\r\n"));
+    for mode in 0..BINDING_MODES {
+        let mode_set = &set[mode];
+        let mode_defaults = &defaults[mode];
+        let default_of = |key: &str| mode_defaults.iter().find(|(k, _)| k == key).map(|(_, c)| c);
+        let mut binds: Vec<(&str, &str)> = mode_set
+            .iter()
+            .filter(|(k, c)| default_of(k).is_none_or(|d| !d.eq_ignore_ascii_case(c)))
+            .map(|(k, c)| (k.as_str(), c.as_str()))
+            .collect();
+        binds.extend(
+            mode_defaults
+                .iter()
+                .filter(|(k, _)| !mode_set.iter().any(|(s, _)| s == k))
+                .map(|(k, _)| (k.as_str(), NONE)),
+        );
+        if !binds.is_empty() {
+            out.push_str(&format!("BINDINGMODE {mode}\r\n"));
+            for (key, command) in binds {
+                out.push_str(&format!("bind {key} {command}\r\n"));
+            }
         }
     }
     for (action, binding) in clicks {
@@ -57,19 +59,16 @@ pub(crate) fn encode(
     out
 }
 
-/// A file back into its set over the defaults, and its modified clicks as `(action, binding)`.
-pub(crate) fn decode(
-    text: &str,
-    defaults: &[KeyBinding],
-) -> (Vec<KeyBinding>, Vec<(String, String)>) {
-    let mut set = defaults.to_vec();
+/// A file back into its 4-mode set over the defaults, and its modified clicks as `(action, binding)`.
+pub(crate) fn decode(text: &str, defaults: &ModeBindings) -> (ModeBindings, Vec<(String, String)>) {
+    let mut set = defaults.clone();
     let mut clicks = Vec::new();
-    let mut mode = 0u32;
+    let mut mode = 0usize;
     for line in text.split(['\r', '\n']) {
         let line = line.trim_start_matches([' ', '\t']);
         if let Some(n) = strip_ci(line, "BINDINGMODE ") {
-            if let Ok(n) = n.trim().parse::<u32>() {
-                if n <= 3 {
+            if let Ok(n) = n.trim().parse::<usize>() {
+                if n < BINDING_MODES {
                     mode = n;
                 }
             }
@@ -77,12 +76,10 @@ pub(crate) fn decode(
             let Some((key, command)) = split_token(rest) else {
                 continue;
             };
-            if mode != 0 {
-                continue;
-            }
-            set.retain(|(k, _)| k != key);
+            let list = &mut set[mode];
+            list.retain(|(k, _)| k != key);
             if !command.eq_ignore_ascii_case(NONE) {
-                set.push((key.to_string(), command.to_string()));
+                list.push((key.to_string(), command.to_string()));
             }
         } else if let Some(rest) = strip_ci(line, "modifiedclick ") {
             if let Some((binding, action)) = split_token(rest) {
@@ -109,6 +106,7 @@ fn split_token(rest: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_ui::script::keybind::KeyBinding;
 
     fn kb(pairs: &[(&str, &str)]) -> Vec<KeyBinding> {
         pairs
@@ -117,59 +115,77 @@ mod tests {
             .collect()
     }
 
+    fn mode0(pairs: &[(&str, &str)]) -> ModeBindings {
+        [kb(pairs), Vec::new(), Vec::new(), Vec::new()]
+    }
+
     #[test]
     fn the_defaults_write_nothing() {
-        let d = kb(&[("W", "MOVEFORWARD"), ("SPACE", "JUMP")]);
+        let d = mode0(&[("W", "MOVEFORWARD"), ("SPACE", "JUMP")]);
         assert_eq!(encode(&d, &d, &[]), "");
     }
 
     #[test]
     fn a_rebind_and_an_unbind_round_trip_in_the_references_lines() {
-        let d = kb(&[
+        let d = mode0(&[
             ("W", "MOVEFORWARD"),
             ("SPACE", "JUMP"),
             ("Z", "TOGGLESHEATH"),
         ]);
-        let set = kb(&[
-            ("W", "MOVEFORWARD"),
-            ("F", "JUMP"),
-            ("SPACE", "TOGGLEAUTORUN"),
-        ]);
+        let set = [
+            kb(&[
+                ("W", "MOVEFORWARD"),
+                ("F", "JUMP"),
+                ("SPACE", "TOGGLEAUTORUN"),
+            ]),
+            kb(&[("G", "MOVEBACKWARD")]),
+            Vec::new(),
+            Vec::new(),
+        ];
         let clicks = vec![("SELFCAST".to_string(), "CTRL".to_string())];
         let text = encode(&set, &d, &clicks);
         assert_eq!(
             text,
             "BINDINGMODE 0\r\nbind F JUMP\r\nbind SPACE TOGGLEAUTORUN\r\nbind Z NONE\r\n\
+             BINDINGMODE 1\r\nbind G MOVEBACKWARD\r\n\
              modifiedclick CTRL SELFCAST\r\n"
         );
-        let (back, back_clicks) = decode(&text, &d);
-        let mut back = back;
-        back.sort();
+        let (mut back, back_clicks) = decode(&text, &d);
         let mut want = set;
-        want.sort();
+        for m in 0..BINDING_MODES {
+            back[m].sort();
+            want[m].sort();
+        }
         assert_eq!(back, want);
         assert_eq!(back_clicks, clicks);
     }
 
     #[test]
     fn the_reader_takes_what_the_reference_takes() {
-        let d = kb(&[("SPACE", "JUMP")]);
+        let d = mode0(&[("SPACE", "JUMP")]);
         let text =
             "  bind F JUMP\r\nBINDINGMODE 9\r\njunk\r\nbind TOOLONGKEYNAMEXXXXXXXXXXXXXXXXXX X\r\n\
                     BINDINGMODE 1\r\nbind G MOVEBACKWARD\r\nbindingmode 0\r\nBIND H SITORSTAND\r\n";
         let (set, _) = decode(text, &d);
-        assert!(set.contains(&("F".into(), "JUMP".into())));
+        assert!(set[0].contains(&("F".into(), "JUMP".into())));
         assert!(
-            set.contains(&("H".into(), "SITORSTAND".into())),
+            set[0].contains(&("H".into(), "SITORSTAND".into())),
             "case-blind keywords"
         );
-        assert!(!set.iter().any(|(k, _)| k == "G"), "mode 1 is not ours");
         assert!(
-            !set.iter().any(|(_, c)| c == "X"),
+            !set[0].iter().any(|(k, _)| k == "G"),
+            "mode 1 binds into mode 1, not mode 0"
+        );
+        assert!(
+            set[1].contains(&("G".into(), "MOVEBACKWARD".into())),
+            "mode 1 binding preserved"
+        );
+        assert!(
+            !set[0].iter().any(|(_, c)| c == "X"),
             "a key past 31 bytes is refused"
         );
         assert!(
-            set.contains(&("SPACE".into(), "JUMP".into())),
+            set[0].contains(&("SPACE".into(), "JUMP".into())),
             "the defaults stand"
         );
     }

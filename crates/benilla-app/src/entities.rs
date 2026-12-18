@@ -26,6 +26,8 @@ use display::{
 
 /// Attaching a visual to each net entity: skeleton, animation, character geosets and skin, fade.
 mod attach;
+#[cfg(test)]
+pub(crate) use attach::unit_should_fade_in;
 use attach::{attach_entity_visuals, build_dressup_preview, build_glue_pet, build_glue_preview};
 
 /// Composited body skins by look, built off the main thread.

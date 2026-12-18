@@ -4,10 +4,10 @@
 //!
 //! An opponent comes from `SMSG_PARTY_MEMBER_STATS_FULL`'s arena byte (`0x6cf9fa`), its pet guid
 //! with it (`0x6cfc45`), or from a player of the other arena side streaming in while the active
-//! battlefield is an arena (`0x6e8300`). A slot keeps its guid until a world entry clears them all
-//! (`0x54cb69`); `SMSG_ARENA_UNIT_DESTROYED` only announces the loss (`0x54ad10`). Each signal
-//! fires from the handler that raised it. The out-of-range `"unseen"`, the kept stats and the
-//! forced refresh are #1301.
+//! battlefield is an arena (`0x6e8300`, `0x6e1dbd`). A slot keeps its guid until a world entry
+//! clears them all (`0x54cb69`); `SMSG_ARENA_UNIT_DESTROYED` announces `"destroyed"` (`0x54ad10`),
+//! and out-of-range object removal announces `"unseen"` (`0x4d72ce` -> `0x54abf0`). Each signal
+//! fires from the handler that raised it.
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::ScriptValue;
@@ -37,6 +37,9 @@ pub(crate) struct ArenaOpponents {
     opponents: [u64; ARENA_SLOTS],
     /// `(pet, owner)`: a pet whose owner holds no opponent slot.
     pets: [(u64, u64); ARENA_SLOTS],
+    /// Forced full-stats dispatch per opponent slot (`0xbe9ee0`), armed on arena player init
+    /// (`0x6e8356`) and re-enable (`0x6e1de7`), consumed on the next stats packet (`0x6cfda4`).
+    force_refresh: [bool; ARENA_SLOTS],
     owed: Vec<(&'static str, &'static str)>,
 }
 
@@ -61,7 +64,8 @@ impl ArenaOpponents {
         }
     }
 
-    /// A player's init inside an arena (`0x6e8300`): one of the other side takes a slot.
+    /// A player's init or re-enable inside an arena (`0x6e8300`, `0x6e1dbd`): one of the other
+    /// side takes a slot and arms its forced stats refresh (`0x6e8356`, `0x6e1de7`).
     pub(crate) fn streamed_player(
         &mut self,
         side: u8,
@@ -72,8 +76,75 @@ impl ArenaOpponents {
     ) {
         if arena.active() && side != arena.arena_faction() {
             self.add(guid, pet_of);
+            if let Some(slot) = self.opponents.iter().position(|&g| g == guid) {
+                self.force_refresh[slot] = true;
+            }
             self.flush(ui);
         }
+    }
+
+    /// Consume the forced full-stats flag for `guid` (`0x6cfda4`-`0x6cfdd2`).
+    pub(crate) fn take_force_refresh(&mut self, guid: u64) -> bool {
+        let Some(slot) = (guid != 0)
+            .then(|| self.opponents.iter().position(|&g| g == guid))
+            .flatten()
+        else {
+            return false;
+        };
+        std::mem::take(&mut self.force_refresh[slot])
+    }
+
+    /// `0x4d72ce` -> `0x54abf0`: an arena opponent, a held opponent's live pet, or a stored arena
+    /// pet leaving view announces `"unseen"` without clearing its slot.
+    pub(crate) fn out_of_range(
+        &mut self,
+        guid: u64,
+        arena: &ArenaInstance,
+        pet_of: PetOf,
+        ui: &mut UiEvents,
+    ) {
+        if !arena.active() {
+            return;
+        }
+        self.mark_unseen(guid, pet_of);
+        self.flush(ui);
+    }
+
+    /// `0x54abf0`'s two passes: opponent slots (+ live pet via `CHARM`/`SUMMON`), then pet table.
+    fn mark_unseen(&mut self, guid: u64, pet_of: PetOf) {
+        if guid == 0 {
+            return;
+        }
+        for (i, &opponent) in self.opponents.iter().enumerate() {
+            if opponent == guid {
+                self.owed.push((ARENA_TOKENS[i], "unseen"));
+                return;
+            }
+            if opponent != 0 && pet_of(opponent) == Some(guid) {
+                self.owed.push((ARENA_PET_TOKENS[i], "unseen"));
+                return;
+            }
+        }
+        if let Some(i) = self.pets.iter().position(|&(pet, _)| pet == guid) {
+            self.owed.push((ARENA_PET_TOKENS[i], "unseen"));
+        }
+    }
+
+    /// Whether `guid` occupies an arena opponent slot (`0x5497c0`).
+    pub(crate) fn has_opponent(&self, guid: u64) -> bool {
+        guid != 0 && self.opponents.contains(&guid)
+    }
+
+    /// The owner of an arena pet stored in `pets` (`0x549860`).
+    pub(crate) fn pet_owner(&self, pet_guid: u64) -> Option<u64> {
+        (pet_guid != 0)
+            .then(|| {
+                self.pets
+                    .iter()
+                    .find(|&&(pet, _)| pet == pet_guid)
+                    .map(|&(_, owner)| owner)
+            })
+            .flatten()
     }
 
     /// `0x54d100`: the slot whose pet entry names the guid as owner, else the first slot with no
@@ -140,6 +211,7 @@ impl ArenaOpponents {
     fn clear(&mut self) {
         self.opponents = [0; ARENA_SLOTS];
         self.pets = [(0, 0); ARENA_SLOTS];
+        self.force_refresh = [false; ARENA_SLOTS];
         for (arena, pet) in ARENA_TOKENS.into_iter().zip(ARENA_PET_TOKENS) {
             self.owed.push((arena, "cleared"));
             self.owed.push((pet, "cleared"));
@@ -401,6 +473,47 @@ mod tests {
                 ("arenapet1", "cleared"),
                 ("arena2", "cleared")
             ]
+        );
+    }
+
+    /// `#1301` (`0x54abf0`): an arena opponent, a held opponent's live pet, or a stored arena pet
+    /// going out of range raises `"unseen"` without clearing any slot.
+    #[test]
+    fn out_of_range_marks_opponent_and_pet_unseen_keeping_slots() {
+        let mut arena = ArenaOpponents::default();
+        let pet_of = held(&[(A, PET)]);
+        arena.add(A, &pet_of);
+        arena.add_pet(0x77, B, &pet_of);
+        arena.owed.clear();
+
+        arena.mark_unseen(A, &pet_of);
+        arena.mark_unseen(PET, &pet_of);
+        arena.mark_unseen(0x77, &pet_of);
+        arena.mark_unseen(0x1234, &pet_of);
+
+        assert_eq!(
+            arena.owed,
+            [
+                ("arena1", "unseen"),
+                ("arenapet1", "unseen"),
+                ("arenapet2", "unseen"),
+            ]
+        );
+        assert_eq!(arena.opponents(), [A, 0, 0, 0, 0]);
+        assert_eq!(arena.count(), 2, "pet slot is retained across out-of-range");
+    }
+
+    /// `#1616` (`0xbe9ee0`): forced refresh arms per opponent slot and clears on first read.
+    #[test]
+    fn force_refresh_arms_and_consumes_once() {
+        let mut arena = ArenaOpponents::default();
+        arena.add(A, &held(&[(A, 0)]));
+        assert!(!arena.take_force_refresh(A));
+        arena.force_refresh[0] = true;
+        assert!(arena.take_force_refresh(A));
+        assert!(
+            !arena.take_force_refresh(A),
+            "consumed after first stats packet"
         );
     }
 }

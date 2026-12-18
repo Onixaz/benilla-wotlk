@@ -354,7 +354,19 @@ fn unit_level_reads_minus_one_when_the_level_cant_be_told() {
         }),
     );
     assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), 13);
-    // A world boss (rank 3) at any gap: -1.
+    // A creature with the boss type flag (`0x715d70`) at any gap: -1, regardless of rank.
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            level: 5,
+            reaction: 4,
+            is_boss: true,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), -1);
+    // Rank 3 without the boss type flag reads its own level (`0x60f9e0`, `0x715d70`).
     s.set_unit(
         "target",
         Some(UnitState {
@@ -362,16 +374,30 @@ fn unit_level_reads_minus_one_when_the_level_cant_be_told() {
             level: 5,
             reaction: 4,
             rank: 3,
+            is_boss: false,
             ..Default::default()
         }),
     );
-    assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), -1);
+    assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), 5);
+    // A hostile player 10+ levels above also answers -1 (`0x60fa83`-`0x60fabf`, no player skip).
     s.set_unit(
         "target",
         Some(UnitState {
             exists: true,
             level: 60,
             reaction: 2,
+            is_player: true,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(s.eval::<i64>(r#"return UnitLevel("target")"#).unwrap(), -1);
+    // A friendly player 10+ levels above answers their level.
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            level: 60,
+            reaction: 5,
             is_player: true,
             ..Default::default()
         }),

@@ -3382,8 +3382,8 @@ fn an_arena_event_reads_its_token_at_the_event() {
         ),
         vec![
             "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=Other a2name=nil",
-            "ARENA_OPPONENT_UPDATE arena2 seen | opps=2 a1name=Other a2name=nil",
-            "ARENA_OPPONENT_UPDATE arena2 unseen | opps=2 a1name=Other a2name=nil",
+            "ARENA_OPPONENT_UPDATE arena2 seen | opps=2 a1name=Other a2name=Rival",
+            "ARENA_OPPONENT_UPDATE arena2 unseen | opps=2 a1name=Other a2name=Rival",
         ]
     );
 }
@@ -3398,8 +3398,8 @@ fn an_arena_opponent_seen_before_it_streams_in_reads_its_unit_at_the_create() {
     assert_eq!(
         pin(&seen, &["ARENA_OPPONENT_UPDATE"], &["opps", "a1name"]),
         vec![
-            "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=nil",
-            "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 a1name=nil",
+            "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=Other",
+            "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 a1name=Other",
             "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=Other",
         ]
     );
@@ -6191,6 +6191,7 @@ fn cast_bar_events_fire_from_the_spell_handlers_in_wire_order() {
         cast_flags: 0,
         cast_time_ms: 1500,
         target: None,
+        target_mask: 0,
         ammo_display_id: None,
         immunities: None,
     };
@@ -6254,6 +6255,7 @@ fn a_casts_log_entries_fire_behind_its_unit_events() {
         cast_flags: 0,
         cast_time_ms: 1500,
         target: None,
+        target_mask: 0,
         ammo_display_id: None,
         immunities: None,
     };
@@ -8622,6 +8624,7 @@ fn own_start(spell_id: u32, cast_count: u8, ms: u32) -> SessionEvent {
         cast_flags: 0,
         cast_time_ms: ms,
         target: None,
+        target_mask: 0,
         ammo_display_id: None,
         immunities: None,
     }

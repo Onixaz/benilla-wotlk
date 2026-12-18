@@ -457,7 +457,7 @@ fn level_line_variants() {
             level: 63,
             reaction: 2,
             creature_type_name: Some("Demon".into()),
-            rank: 3,
+            is_boss: true,
             ..Default::default()
         }),
     );
@@ -466,6 +466,28 @@ fn level_line_variants() {
         TT:SetOwner(UF2, "ANCHOR_RIGHT")
         TT:SetUnit("target")
         assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE ?? Demon [BOSS]]", "got " .. TTTextLeft2:GetText())
+    "#,
+    )
+    .unwrap();
+    // Rank 3 without the boss type flag (`0x715d70`) shows its level and no BOSS word (`0xad2e6c`).
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            name: Some("RankThree".into()),
+            level: 63,
+            reaction: 4,
+            creature_type_name: Some("Demon".into()),
+            rank: 3,
+            is_boss: false,
+            ..Default::default()
+        }),
+    );
+    s.run(
+        r#"
+        TT:SetOwner(UF2, "ANCHOR_RIGHT")
+        TT:SetUnit("target")
+        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS 63 Demon]", "got " .. TTTextLeft2:GetText())
     "#,
     )
     .unwrap();
@@ -498,12 +520,21 @@ fn level_line_variants() {
     "#,
     )
     .unwrap();
-    // Players never read "??".
+    // A hostile player 10+ levels above also reads "??" (`0x62173a`-`0x621766`, no player skip).
     s.set_unit("target", Some(ten_up(2, true)));
     s.run(
         r#"
         TT:SetOwner(UF2, "ANCHOR_RIGHT"); TT:SetUnit("target")
-        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE 70 Orc Shaman [PLAYER]]", "hostile player, got " .. TTTextLeft2:GetText())
+        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE ?? Orc Shaman [PLAYER]]", "hostile player, got " .. TTTextLeft2:GetText())
+    "#,
+    )
+    .unwrap();
+    // A friendly player 10+ levels above keeps their level.
+    s.set_unit("target", Some(ten_up(5, true)));
+    s.run(
+        r#"
+        TT:SetOwner(UF2, "ANCHOR_RIGHT"); TT:SetUnit("target")
+        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE 70 Orc Shaman [PLAYER]]", "friendly player, got " .. TTTextLeft2:GetText())
     "#,
     )
     .unwrap();

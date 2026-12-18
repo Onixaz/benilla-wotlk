@@ -82,6 +82,12 @@ pub struct UnitCombatStats {
     pub physical_bonus_neg: i32,
     /// The physical damage multiplier (`PLAYER_FIELD_MOD_DAMAGE_DONE_PCT[0]`), 1.0 until streamed.
     pub damage_percent: f32,
+    /// Ranged damage-done bonuses and multiplier for `UnitRangedDamage` (`0x610550`): taken from
+    /// the ranged weapon's first positive damage entry's school for the active player, `(0, 0, 0.0)`
+    /// for another player (`0x61067d`-`0x610721`), and `(0, 0, 1.0)` for a non-player (`0x61073e`).
+    pub ranged_bonus_pos: i32,
+    pub ranged_bonus_neg: i32,
+    pub ranged_damage_percent: f32,
     /// Attack speeds in ms (`UNIT_FIELD_BASEATTACKTIME[0..2]`).
     pub main_attack_time_ms: u32,
     pub offhand_attack_time_ms: u32,
@@ -186,6 +192,9 @@ impl Default for UnitCombatStats {
             physical_bonus_pos: 0,
             physical_bonus_neg: 0,
             damage_percent: 1.0,
+            ranged_bonus_pos: 0,
+            ranged_bonus_neg: 0,
+            ranged_damage_percent: 1.0,
             main_attack_time_ms: 0,
             offhand_attack_time_ms: 0,
             has_offhand: false,
@@ -1064,8 +1073,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
 
-    // UnitRangedDamage(unit) → (speed, minDamage, maxDamage, physicalBonusPos, physicalBonusNeg,
-    // percent), with `UnitDamage`'s school-0 mods.
+    // UnitRangedDamage(unit) (`0x610550`) → (speed, minDamage, maxDamage, bonusPos, bonusNeg,
+    // percent), taking the ranged weapon's school mods for the active player, `0, 0, 0` for
+    // another player, and `0, 0, 1` for a non-player.
     g.set(
         "UnitRangedDamage",
         lua.create_function(|lua, token: Option<String>| {
@@ -1074,9 +1084,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     f64::from(s.ranged_attack_time_ms) / 1000.0,
                     f64::from(s.ranged_min_damage),
                     f64::from(s.ranged_max_damage),
-                    i64::from(s.physical_bonus_pos),
-                    i64::from(s.physical_bonus_neg),
-                    f64::from(s.damage_percent),
+                    i64::from(s.ranged_bonus_pos),
+                    i64::from(s.ranged_bonus_neg),
+                    f64::from(s.ranged_damage_percent),
                 )
             }))
         })?,
@@ -1304,6 +1314,9 @@ mod tests {
             physical_bonus_pos: 25,
             physical_bonus_neg: -3,
             damage_percent: 1.1,
+            ranged_bonus_pos: 25,
+            ranged_bonus_neg: -3,
+            ranged_damage_percent: 1.1,
             main_attack_time_ms: 2900,
             offhand_attack_time_ms: 1500,
             has_offhand: false,

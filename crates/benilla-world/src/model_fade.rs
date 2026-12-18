@@ -140,15 +140,16 @@ pub fn placed_box_size(min: Vec3, max: Vec3, transform: &Transform) -> f32 {
 }
 
 /// A render-alpha ramp on one part's `MeshTag`, drawn on the blend twin while `α < 1`
-/// ([`apply_render_fade`]). The appear ramp is the object's alpha fade, cubic over 2 s from first
-/// visibility; the teardown is the model fadeout pump on the model an object left behind
-/// ([`DespawnFade`]). The interior classifier keeps the light law through either.
+/// ([`apply_render_fade`]). The appear ramp is 12340's object alpha fade (`0x744a50`, `0x743e10`),
+/// linear over 1000 ms (`0x3e8`); the teardown is the model fadeout pump on the model an object
+/// left behind ([`DespawnFade`]), smoothstep over 2000 ms (`0x7d0`). The interior classifier keeps
+/// the light law through either.
 #[derive(Component, Clone)]
 pub struct RenderFade {
     /// `Time::elapsed_secs` the ramp runs from: its arming, or an appear ramp's arrival.
     pub started: f32,
-    /// Seconds; both reference ramps are 2000 ms (the alpha fade's `0x7d0`, the pump's
-    /// `age > 0x7d0`).
+    /// Seconds: [`APPEAR_FADE_SECS`] (1.0 s) for appear (`0x744a6b`), [`TEARDOWN_FADE_SECS`]
+    /// (2.0 s) for the fadeout pump.
     pub duration: f32,
     /// Appear `0 → 1`; teardown `live α → 0`, `from` being the pump's `startAlpha`.
     pub from: f32,
@@ -157,12 +158,12 @@ pub struct RenderFade {
     pub curve: FadeCurve,
 }
 
-/// The reference's two render-alpha ramps, two functions and not one curve: the game object's
-/// appear ease (`t³`) and the fadeout scheduler's teardown (`smoothstep(1 − t)`).
+/// The reference's two render-alpha ramps, two functions and not one curve: the object's linear
+/// alpha ramp (`0x743e10`) and the fadeout scheduler's teardown (`smoothstep(1 − t)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FadeCurve {
     #[default]
-    Cubic,
+    Linear,
     Smoothstep,
 }
 
@@ -170,33 +171,37 @@ impl RenderFade {
     /// This fade's alpha at fractional age `t`, by its own curve.
     pub fn alpha_at(&self, t: f32) -> f32 {
         match self.curve {
-            FadeCurve::Cubic => fade_alpha(self.from, self.to, t),
+            FadeCurve::Linear => fade_alpha(self.from, self.to, t),
             FadeCurve::Smoothstep => teardown_fade_alpha(self.from, t),
         }
     }
 }
 
-/// The appear fade's length, a fade to 1.0 over 2000 ms on the wall clock (the OS millisecond
-/// clock).
-pub const APPEAR_FADE_SECS: f32 = 2.0;
+/// The appear fade's length (`0x744a67`-`0x744a6b`, `and eax, 0x3e8`), 1000 ms on the object's
+/// linear alpha ramp (`0x743e10`).
+pub const APPEAR_FADE_SECS: f32 = 1.0;
+
+/// The fadeout pump's teardown length (2000 ms, `age > 0x7d0`), kept apart from
+/// [`APPEAR_FADE_SECS`].
+pub const TEARDOWN_FADE_SECS: f32 = 2.0;
 
 impl RenderFade {
-    /// A spawn appear-fade armed at `now`: `α = t³` from 0 → 1 over [`APPEAR_FADE_SECS`].
+    /// A spawn appear-fade armed at `now`: linear `0 → 1` over [`APPEAR_FADE_SECS`] (`0x744a50`).
     pub fn appear(now: f32) -> Self {
         Self {
             started: now,
             duration: APPEAR_FADE_SECS,
             from: 0.0,
             to: 1.0,
-            curve: FadeCurve::Cubic,
+            curve: FadeCurve::Linear,
         }
     }
 }
 
-/// The appear ramp, `lerp(from, to, clamp(t, 0, 1)³)` at fractional age `t`.
+/// The object alpha ramp (`0x743e10`), `lerp(from, to, clamp(t, 0, 1))` at fractional age `t`.
 pub fn fade_alpha(from: f32, to: f32, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    from + (to - from) * t * t * t
+    from + (to - from) * t
 }
 
 /// The teardown ramp, the model fadeout pump: `α = (3 − 2t) · t²` with
@@ -298,7 +303,7 @@ pub fn model_render_alpha(
     };
     // The mesh channel's teardown smoothstep, so effects thin out with their geometry.
     let despawn = despawn_started.map_or(1.0, |started| {
-        teardown_fade_alpha(1.0, (now - started) / APPEAR_FADE_SECS)
+        teardown_fade_alpha(1.0, (now - started) / TEARDOWN_FADE_SECS)
     });
     (appear * despawn * self_fade * declared).clamp(0.0, 1.0)
 }
@@ -371,11 +376,11 @@ mod unit_render_alpha_tests {
             "pending: not shown yet, so nothing that rides this number may show either"
         );
         assert_eq!(
-            unit_at(11.0, |u| {
+            unit_at(10.5, |u| {
                 u.insert(UnitAppearFade::Live { started: 10.0 });
             }),
             fade_alpha(0.0, 1.0, 0.5),
-            "live: the same cubic the body's parts run"
+            "live: the same linear ramp the body's parts run (0.5 at 500 ms)"
         );
         assert_eq!(
             unit_at(10.0, |_| {}),
@@ -408,9 +413,11 @@ mod unit_render_alpha_tests {
     fn the_teardown_curve_is_not_the_appear_curve_reversed() {
         assert_eq!(teardown_fade_alpha(1.0, 0.0), 1.0, "opaque at the hand-off");
         assert_eq!(teardown_fade_alpha(1.0, 1.0), 0.0, "gone at the window end");
-        // Mid-window: 0.5, against the reversed cubic's 1 − 0.5³ = 0.875.
+        // Mid-window: smoothstep(0.5) = 0.5, while the linear ramp also crosses 0.5 at t = 0.5
+        // but differs at quarter-window (smoothstep(0.75) = 0.84375 vs linear 0.75).
         assert!((teardown_fade_alpha(1.0, 0.5) - 0.5).abs() < 1e-6);
-        assert!((fade_alpha(1.0, 0.0, 0.5) - 0.875).abs() < 1e-6);
+        assert!((teardown_fade_alpha(1.0, 0.25) - 0.84375).abs() < 1e-6);
+        assert!((fade_alpha(1.0, 0.0, 0.25) - 0.75).abs() < 1e-6);
         let mut prev = f32::INFINITY;
         for i in 0..=20 {
             let a = teardown_fade_alpha(1.0, i as f32 / 20.0);
@@ -669,8 +676,8 @@ pub(crate) fn arm_appear_fade(
         *shown_at = None;
     }
     // The ramp runs from the unit's arrival, whatever its model and composite waited on: the create
-    // block's appear handler stamps it (`obj+0xec`) and the per-frame ramp is `t³` of the wall time
-    // since (called whether or not the body draws). Never from behind a cover: an arrival under the
+    // block's appear handler stamps `obj+0xc0` (`0x744a50` -> `0x744030`) and `0x743e10` advances
+    // it linearly over 1000 ms (`obj+0xc4`). Never from behind a cover: an arrival under the
     // loading screen starts when it lifts, and a backstop arm, which counts from the attach, starts
     // now.
     let origin = |arrived: f32| shown_at.map_or(now, |lifted| arrived.max(lifted));
@@ -836,7 +843,7 @@ impl PartFade {
                     duration: APPEAR_FADE_SECS,
                     from: 0.0,
                     to: 1.0,
-                    curve: FadeCurve::Cubic,
+                    curve: FadeCurve::Linear,
                 });
                 true
             }
@@ -870,7 +877,7 @@ impl DespawnFade {
 
 /// Arm a teardown [`RenderFade`] on every fadeable part in the tree (held items hang under joints,
 /// [`crate::entities::BoneAttach`]) and on the billboard cards following it, then despawn after
-/// [`APPEAR_FADE_SECS`]; with nothing fadeable, despawn at once.
+/// [`TEARDOWN_FADE_SECS`]; with nothing fadeable, despawn at once.
 pub(crate) fn apply_despawn_fade(
     time: Res<Time>,
     mut commands: Commands,
@@ -910,7 +917,7 @@ pub(crate) fn apply_despawn_fade(
             } else {
                 commands.entity(parent).try_despawn();
             }
-        } else if now - df.started >= APPEAR_FADE_SECS {
+        } else if now - df.started >= TEARDOWN_FADE_SECS {
             trace_fade(parent, "end", now - df.started);
             commands.entity(parent).try_despawn();
         }
@@ -931,7 +938,7 @@ fn arm_fade_out(entity: Entity, now: f32, start_alpha: f32, commands: &mut Comma
         .entity(entity)
         .try_insert(RenderFade {
             started: now,
-            duration: APPEAR_FADE_SECS,
+            duration: TEARDOWN_FADE_SECS,
             from: start_alpha,
             to: 0.0,
             curve: FadeCurve::Smoothstep,
@@ -1343,19 +1350,19 @@ mod tests {
     }
 
     #[test]
-    fn appear_fade_is_cubic_0_to_1() {
+    fn appear_fade_is_linear_0_to_1() {
         assert_eq!(fade_alpha(0.0, 1.0, 0.0), 0.0);
-        assert!((fade_alpha(0.0, 1.0, 0.5) - 0.125).abs() < 1e-6); // t³
+        assert!((fade_alpha(0.0, 1.0, 0.5) - 0.5).abs() < 1e-6);
         assert_eq!(fade_alpha(0.0, 1.0, 1.0), 1.0);
         assert_eq!(fade_alpha(0.0, 1.0, -1.0), 0.0);
         assert_eq!(fade_alpha(0.0, 1.0, 2.0), 1.0);
     }
 
     #[test]
-    fn despawn_fade_eases_to_0() {
-        // The cubic run downward, `1 − t³`; the despawn itself runs `teardown_fade_alpha`.
+    fn object_fade_ramps_linearly_down_to_0() {
+        // Linear ramp downward (`0x743e10`); the despawn pump itself runs `teardown_fade_alpha`.
         assert_eq!(fade_alpha(1.0, 0.0, 0.0), 1.0);
-        assert!((fade_alpha(1.0, 0.0, 0.5) - 0.875).abs() < 1e-6);
+        assert!((fade_alpha(1.0, 0.0, 0.5) - 0.5).abs() < 1e-6);
         assert_eq!(fade_alpha(1.0, 0.0, 1.0), 0.0);
     }
 
@@ -1431,7 +1438,7 @@ mod tests {
     }
 
     #[test]
-    fn a_units_render_alpha_is_zero_until_it_is_shown_then_rides_the_same_cubic() {
+    fn a_units_render_alpha_is_zero_until_it_is_shown_then_rides_the_same_linear_ramp() {
         assert_eq!(
             model_render_alpha(
                 10.0,
@@ -1457,10 +1464,10 @@ mod tests {
         };
         assert_eq!(live(10.0), 0.0, "the ramp starts at nothing");
         assert!(
-            (live(11.0) - fade_alpha(0.0, 1.0, 0.5)).abs() < 1e-6,
-            "mid-ramp is the mesh parts' own cubic, not a second curve"
+            (live(10.5) - 0.5).abs() < 1e-6,
+            "mid-ramp (500 ms) is 0.5 on the linear ramp"
         );
-        assert_eq!(live(12.0), 1.0, "…and latches opaque at the duration");
+        assert_eq!(live(11.0), 1.0, "…and latches opaque at 1000 ms");
         assert_eq!(
             model_render_alpha(10.0, None, None, 1.0, 1.0),
             1.0,
@@ -1477,7 +1484,7 @@ mod tests {
         assert_eq!(model_render_alpha(10.0, None, Some(10.0), 1.0, 1.0), 1.0);
         assert_eq!(model_render_alpha(12.0, None, Some(10.0), 1.0, 1.0), 0.0);
         let both = model_render_alpha(
-            11.0,
+            10.5,
             Some(UnitAppearFade::Live { started: 10.0 }),
             Some(10.0),
             0.5,

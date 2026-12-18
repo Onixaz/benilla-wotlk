@@ -232,6 +232,13 @@ pub(crate) struct TargetScan<'w, 's> {
     visibility: Query<'w, 's, &'static Visibility>,
     /// The current map's arena test, for the directional walk's commentator skip.
     arena: crate::ui_items::ArenaMap<'w>,
+    /// The modal auto-ranged spell and its range inputs, for `0x6e49e3`'s mounted reach check.
+    modal_range: (
+        crate::auto_combat::ModalNextSpell<'w>,
+        Option<Res<'w, crate::ui_action::Spells>>,
+        Option<Res<'w, crate::spell::SpellModifiers>>,
+        crate::spell::RangeUnits<'w, 's>,
+    ),
 }
 
 impl TargetScan<'_, '_> {
@@ -250,9 +257,10 @@ impl TargetScan<'_, '_> {
             {
                 false
             }
-            // Mode 1: the reads-dead triple, then the attack check.
+            // Mode 1 (`0x518e6a`-`0x518ea7`): attack check, not dead or a ghost (vtable `+0x128`),
+            // no dynamic flag `0x20`, stand state not 7.
             ScanSide::Enemy | ScanSide::EnemyPlayer => {
-                if store.is_some_and(|s| s.0.unit_reads_dead()) {
+                if store.is_some_and(|s| s.0.unit_reads_dead() || s.0.player_is_ghost()) {
                     return false;
                 }
                 can_attack(
@@ -263,7 +271,8 @@ impl TargetScan<'_, '_> {
                     self_store,
                 )
             }
-            // Mode 2: the assist check (`0x7293d0`), then raw health (no reads-dead triple).
+            // Mode 3 (`0x518ec0`-`0x518ed3`): the assist check (`0x7293d0`), then raw
+            // `UNIT_FIELD_HEALTH > 0` (signed, no reads-dead triple).
             ScanSide::Friend | ScanSide::FriendPlayer => {
                 can_assist(
                     store,
@@ -272,7 +281,7 @@ impl TargetScan<'_, '_> {
                     super::party_of(self.group.as_deref()),
                     self_store,
                     Some(&self.names),
-                ) && !store.is_some_and(|s| s.0.unit_is_dead())
+                ) && store.is_some_and(|s| (s.0.unit_health().unwrap_or(0) as i32) > 0)
             }
             // Modes 3 and 4 open on `cmp esi,ecx`, the candidate is not us, which our own body's
             // absence from [`Self::units`] already gives.
@@ -305,23 +314,38 @@ impl TargetScan<'_, '_> {
             .map(|g| g.0)
     }
 
-    /// A mounted player past melee reach of `guid`: `reach² < d²`, centre to centre (`0x72bdb0`).
-    /// The range of an auto-ranged spell waits on its combat mode (#671).
+    /// A mounted player past attack reach of `guid`: the modal auto-ranged spell's max range
+    /// (`0x6e49e3` -> `0x802c30`) when active, else melee reach (`0x72bdb0`), centre to centre.
     fn mounted_out_of_reach(&self, guid: u64, target: &ObjectStore) -> bool {
         let Ok((_, me_at, Some(me), _)) = self.self_q.single() else {
             return false;
         };
-        let at = self
-            .index
-            .as_ref()
-            .and_then(|i| i.0.get(&guid))
-            .and_then(|&e| self.units.get(e).ok());
-        let Some((_, _, _, at, _)) = at else {
+        if me.0.unit_mount_display_id() == 0 {
+            return false;
+        }
+        let Some(&entity) = self.index.as_ref().and_then(|i| i.0.get(&guid)) else {
             return false;
         };
-        let reach = super::cursor_mode::melee_reach(target, me);
-        me.0.unit_mount_display_id() > 0
-            && reach * reach < me_at.translation.distance_squared(at.translation)
+        let Ok((_, _, _, at, _)) = self.units.get(entity) else {
+            return false;
+        };
+        let (modal, spells, spell_mods, range_units) = &self.modal_range;
+        let reach = modal
+            .get()
+            .and_then(|spell| {
+                super::cursor_mode::spell_range(
+                    spells.as_deref(),
+                    spell_mods.as_deref(),
+                    range_units,
+                    spell,
+                    range_units.unit(entity),
+                )
+            })
+            .map_or_else(
+                || super::cursor_mode::melee_reach(target, me),
+                |(_, max)| max,
+            );
+        reach * reach < me_at.translation.distance_squared(at.translation)
     }
 
     fn store_at(&self, entity: Entity) -> Option<&ObjectStore> {
@@ -2123,6 +2147,45 @@ mod tests {
         assert_eq!(pool(&mut world, ScanSide::Enemy), [MOB]);
         // Mode 2: with no camera the order is pure distance.
         assert_eq!(pool(&mut world, ScanSide::Friend), [ALLY, ALLY_FEIGN]);
+
+        // #1948 (`0x518e6a`-`0x518ed3`): enemy scan skips ghosts (`PLAYER_FLAGS_GHOST` with
+        // health 1), and friend scan requires raw `UNIT_FIELD_HEALTH > 0` even with no max health.
+        const ENEMY_GHOST: u64 = 0x6057;
+        const ALLY_ZERO_NO_MAX: u64 = 0xD00D;
+        world.spawn(unit(
+            ENEMY_GHOST,
+            3.0,
+            &[
+                (F_TYPE, TYPE_PLAYER),
+                (F_FLAGS, CONTROLLED),
+                (F_HEALTH, 1),
+                (F_MAXHEALTH, 100),
+                (F_PLAYER_FLAGS, 0x10),
+                (F_DUEL_ARBITER, ARBITER),
+                (F_DUEL_TEAM, 2),
+            ],
+        ));
+        world.spawn(unit(
+            ALLY_ZERO_NO_MAX,
+            4.0,
+            &[
+                (F_TYPE, TYPE_PLAYER),
+                (F_FLAGS, CONTROLLED),
+                (F_HEALTH, 0),
+                (F_DUEL_ARBITER, ARBITER),
+                (F_DUEL_TEAM, 1),
+            ],
+        ));
+        assert_eq!(
+            pool(&mut world, ScanSide::Enemy),
+            [MOB],
+            "ghost enemy must not enter TAB enemy pool"
+        );
+        assert_eq!(
+            pool(&mut world, ScanSide::Friend),
+            [ALLY, ALLY_FEIGN],
+            "zero-health ally without max health must not enter TAB friend pool"
+        );
     }
 
     /// Modes 3 and 4: the party slots, then party or raid roster, with no health or reaction leg,

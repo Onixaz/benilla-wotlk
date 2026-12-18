@@ -235,7 +235,10 @@ pub(crate) struct UnitLive<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     tables: super::SnapshotTables<'w>,
     guild: Option<Res<'w, crate::ui_guild::GuildCache>>,
-    arena: crate::ui_arena::ArenaInstance<'w>,
+    arena: (
+        crate::ui_arena::ArenaInstance<'w>,
+        Option<Res<'w, crate::ui_arena::ArenaOpponents>>,
+    ),
     go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     items: Option<Res<'w, crate::items::Items>>,
     /// The active player's guid (`0x4d3790`).
@@ -259,6 +262,14 @@ impl UnitLive<'_, '_> {
         self.index.as_ref()?;
         let (names, commands) = (self.names.as_deref()?, self.commands.as_deref()?);
         let Some(store) = (guid != 0).then(|| self.store(guid)).flatten() else {
+            if self
+                .arena
+                .1
+                .as_deref()
+                .is_some_and(|a| a.has_opponent(guid))
+            {
+                return Some(names.peek(guid).map(str::to_string));
+            }
             return Some(None);
         };
         if store.0.is_unit() {
@@ -334,12 +345,13 @@ impl UnitLive<'_, '_> {
             classes: self.tables.classes(),
             types: self.tables.types(names),
             loot_lists: self.tables.loot_lists(),
-            arena: self.arena.active(),
+            arena: self.arena.0.active(),
             ask: false,
         };
         let own_group = self_store.and_then(|s| faction_group(s, held.factions));
         let Some(store) = (guid != 0).then(|| self.store(guid)).flatten() else {
-            // No object: the group record, else nothing (`0x60c2a0`).
+            // No object: the group record, else arena opponent/pet remote stats (`0x5497c0`,
+            // `0x549810`, `0x549860`), else nothing (`0x60c2a0`).
             if group.members.iter().any(|m| m.guid == guid) {
                 return Some(crate::ui_party::unheld_group_state(
                     group,
@@ -348,6 +360,18 @@ impl UnitLive<'_, '_> {
                     held.classes,
                     held.types,
                 ));
+            }
+            if let Some(arena_slots) = self.arena.1.as_deref() {
+                if arena_slots.has_opponent(guid) {
+                    return Some(Some(crate::ui_party::unheld_arena_opponent_state(
+                        group, names, guid,
+                    )));
+                }
+                if let Some(owner) = arena_slots.pet_owner(guid) {
+                    return Some(Some(crate::ui_party::unheld_arena_pet_state(
+                        group, guid, owner,
+                    )));
+                }
             }
             return Some(crate::ui_party::unheld_pet_state(group, guid, |owner| {
                 self.store(owner).is_some()

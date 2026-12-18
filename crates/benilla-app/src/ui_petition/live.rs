@@ -146,6 +146,8 @@ pub(crate) struct PetitionLive<'w, 's> {
     commands: Res<'w, NetCommands>,
     arena_teams: Res<'w, crate::ui_arena_team::ArenaTeams>,
     factions: Option<Res<'w, crate::target::Factions>>,
+    reputations: Option<Res<'w, crate::net::Reputations>>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
 /// What an act reads beside the charter windows: the current target, the designer and the interact target.
@@ -487,10 +489,15 @@ impl PetitionLive<'_, '_> {
         if target == self.me_guid() {
             return vec![step(lines::self_offer_line())];
         }
-        if !crate::target::ring::can_cooperate_with_player(
+        // `0x5cf2ef` -> `0x729b30`: the full cooperation check including the attack leg.
+        let empty = crate::net::Reputations::default();
+        if !crate::target::ring::cooperates_with_player(
             self.factions.as_deref(),
+            self.reputations.as_deref().unwrap_or(&empty),
+            crate::target::party_of(self.group.as_deref()),
             Some(unit),
             Some(me),
+            true,
         ) {
             return vec![step(UiError::key("ERR_GUILD_NOT_ALLIED"))];
         }

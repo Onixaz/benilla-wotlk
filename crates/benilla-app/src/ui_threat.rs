@@ -3,10 +3,8 @@
 //! disable at `0x734fd0`), which the threat verbs read live at the call ([`ThreatLive`]). Each
 //! update runs what 12340 runs at its step: `UNIT_THREAT_SITUATION_UPDATE` and
 //! `UNIT_THREAT_LIST_UPDATE` queued with the frame's unique signals (`0x6143f0`, sent at
-//! `0x614760`), the aggro sounds, the threat tutorial and the unit tooltip's rebuild (`0x512ab0`).
-//!
-//! Not built: the overhead `COMBAT_THREAT_*` text (`0x719220`), which needs the name plate's
-//! world-text lines (#690).
+//! `0x614760`), the aggro sounds, the overhead `COMBAT_THREAT_*` world text (`0x719220`), the
+//! threat tutorial and the unit tooltip's rebuild (`0x512ab0`).
 
 use std::collections::HashMap;
 
@@ -65,12 +63,14 @@ impl Threat {
 }
 
 /// What an update runs at its step besides its writes: the sound (`threatPlaySounds` read at the
-/// call), the unique signal, the tooltip's rebuild, and the tutorial when the player joins a list.
+/// call), the overhead threat world text (`0x719220`), the unique signal, the tooltip's rebuild,
+/// and the tutorial when the player joins a list.
 trait Steps {
     fn threat(&mut self) -> &mut Threat;
     /// The active player (`0x4d3790`).
     fn me(&self) -> u64;
     fn sound(&mut self, id: u32);
+    fn world_text(&mut self, unit: u64, old: u8, new: u8);
     fn signal(&mut self, guid: u64, signal: Signal);
     fn tooltip(&mut self, unit: u64);
     /// The threat map's add for the player (`0x52b370`): the tutorial behind its gates.
@@ -128,9 +128,15 @@ fn update_entry(o: &mut impl Steps, unit: u64, i: usize, highest: i32) -> bool {
     let active = guid == me;
     let mut changed = false;
     if status != old {
+        let was_new = held.player_new;
         e.status = status;
-        if active && status == 2 && old == 1 {
-            o.sound(SOUND_AT_HIGHEST);
+        if active {
+            if status == 2 && old == 1 {
+                o.sound(SOUND_AT_HIGHEST);
+            }
+            if !was_new {
+                o.world_text(unit, old, status);
+            }
         }
         o.signal(guid, Signal::Situation);
         changed = true;
@@ -162,9 +168,11 @@ fn update_status(o: &mut impl Steps, unit: u64) {
         .any(|e| e.guid != highest && e.status == 2);
     let status = if insecure { 3 } else { 4 };
     if status != held.list.entries[top].status {
-        let sound = highest == me && !held.player_new;
+        let old = held.list.entries[top].status;
+        let notify = highest == me && !held.player_new;
         held.list.entries[top].status = status;
-        if sound {
+        if notify {
+            o.world_text(unit, old, status);
             o.sound(SOUND_TANK_STATUS);
         }
         o.signal(highest, Signal::Situation);
@@ -312,6 +320,53 @@ impl Steps for AtStep<'_> {
         }
     }
 
+    fn world_text(&mut self, unit: u64, old: u8, new: u8) {
+        let Some(key) = threat_world_text_key(old, new) else {
+            return;
+        };
+        let Some(anchor) = self
+            .world
+            .get_resource::<GuidIndex>()
+            .and_then(|i| i.0.get(&unit).copied())
+        else {
+            return;
+        };
+        // `0x719226`-`0x719291`: gated on `0xbd08c0` (`threat_warning_enabled`) and
+        // `threatWorldText` CVar (`0xbd0a10`), then GlobalString lookup (`0x819d40`).
+        let text = self
+            .world
+            .get_non_send_resource::<UiScript>()
+            .and_then(|s| {
+                if !s.threat_warning_enabled() {
+                    return None;
+                }
+                let on = s
+                    .cvar("threatWorldText")
+                    .is_none_or(|v| v.trim().parse::<i64>().unwrap_or(0) != 0);
+                if !on {
+                    return None;
+                }
+                s.lua()
+                    .globals()
+                    .get::<Option<String>>(key.as_str())
+                    .ok()
+                    .flatten()
+                    .filter(|t| !t.is_empty())
+            });
+        if let (Some(text), Some(mut spawns)) = (
+            text,
+            self.world
+                .get_resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>(),
+        ) {
+            spawns.write(crate::combat_text::CombatTextSpawn {
+                anchor,
+                text,
+                category: 10,
+                color: None,
+            });
+        }
+    }
+
     fn signal(&mut self, guid: u64, signal: Signal) {
         crate::ui_script::live::queue_unit_signal(self.world, guid, signal.event());
     }
@@ -335,6 +390,16 @@ impl Steps for AtStep<'_> {
             }
         });
     }
+}
+
+/// `0x719241`-`0x719277`: the GlobalString key for a threat status edge (`old` -> `new`), or
+/// `None` for the two suppressed transitions (`2 -> 1` and `3 -> 4`).
+fn threat_world_text_key(old: u8, new: u8) -> Option<String> {
+    if matches!((old, new), (2, 1) | (3, 4)) {
+        return None;
+    }
+    let dir = if new > old { "INCREASE" } else { "DECREASE" };
+    Some(format!("COMBAT_THREAT_{dir}_{new}"))
 }
 
 pub(crate) struct UiThreatPlugin;
@@ -538,6 +603,7 @@ mod tests {
         threat: Threat,
         signals: Vec<(u64, Signal)>,
         sounds: Vec<u32>,
+        texts: Vec<(u64, u8, u8)>,
         tooltips: Vec<u64>,
         joins: usize,
     }
@@ -551,6 +617,9 @@ mod tests {
         }
         fn sound(&mut self, id: u32) {
             self.sounds.push(id);
+        }
+        fn world_text(&mut self, unit: u64, old: u8, new: u8) {
+            self.texts.push((unit, old, new));
         }
         fn signal(&mut self, guid: u64, signal: Signal) {
             if !self.signals.contains(&(guid, signal)) {
@@ -690,5 +759,95 @@ mod tests {
         assert_eq!(status(&t, ME), (1, 0));
         t.update(MOB, None, &[(ME, 1_000)], ME);
         assert_eq!(status(&t, ME), (2, 250));
+    }
+
+    /// `#690` (`0x719220`): `2 -> 1` and `3 -> 4` are suppressed, other edges format
+    /// `COMBAT_THREAT_{INCREASE|DECREASE}_{new}`, gated on `threat_warning_enabled()` and
+    /// `threatWorldText`, and emit category 10 over the mob.
+    #[test]
+    fn threat_world_text_keys_and_cvar_gates() {
+        assert_eq!(threat_world_text_key(2, 1), None);
+        assert_eq!(threat_world_text_key(3, 4), None);
+        assert_eq!(
+            threat_world_text_key(1, 2).as_deref(),
+            Some("COMBAT_THREAT_INCREASE_2")
+        );
+        assert_eq!(
+            threat_world_text_key(4, 3).as_deref(),
+            Some("COMBAT_THREAT_DECREASE_3")
+        );
+        assert_eq!(
+            threat_world_text_key(2, 4).as_deref(),
+            Some("COMBAT_THREAT_INCREASE_4")
+        );
+
+        let mut app = App::new();
+        app.add_message::<crate::combat_text::CombatTextSpawn>()
+            .init_resource::<Threat>()
+            .init_resource::<GuidIndex>()
+            .init_resource::<SelfGuid>();
+        let mob_e = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(MOB, mob_e);
+        app.world_mut().resource_mut::<SelfGuid>().0 = Some(ME);
+
+        let script = UiScript::new().unwrap();
+        script.register_cvars([("threatWarning", "3"), ("threatWorldText", "1")]);
+        script
+            .run(
+                r#"
+                COMBAT_THREAT_INCREASE_2 = "High Threat"
+                COMBAT_THREAT_DECREASE_3 = "Losing Aggro"
+                "#,
+            )
+            .unwrap();
+        app.insert_non_send_resource(script);
+
+        let mut at = AtStep {
+            world: app.world_mut(),
+            me: ME,
+        };
+        // Initial pull joins ME at 1 (player_new = true -> cleared on first update_entry).
+        update(&mut at, MOB, Some(TANK), &[(TANK, 100), (ME, 50)]);
+        // Crossing to 2 emits COMBAT_THREAT_INCREASE_2 over MOB.
+        update(&mut at, MOB, None, &[(ME, 100)]);
+        let spawned: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()
+            .drain()
+            .map(|m| (m.anchor, m.text, m.category))
+            .collect();
+        assert_eq!(spawned, vec![(mob_e, "High Threat".to_string(), 10)]);
+
+        // Dropping back to 1 is suppressed (`2 -> 1`).
+        let mut at = AtStep {
+            world: app.world_mut(),
+            me: ME,
+        };
+        update(&mut at, MOB, None, &[(ME, 10)]);
+        assert!(app
+            .world_mut()
+            .resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()
+            .drain()
+            .next()
+            .is_none());
+
+        // With threatWorldText = 0, rising to 2 emits nothing.
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .set_cvar_host("threatWorldText", "0");
+        let mut at = AtStep {
+            world: app.world_mut(),
+            me: ME,
+        };
+        update(&mut at, MOB, None, &[(ME, 100)]);
+        assert!(app
+            .world_mut()
+            .resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()
+            .drain()
+            .next()
+            .is_none());
     }
 }

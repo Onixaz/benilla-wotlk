@@ -385,6 +385,62 @@ pub(crate) fn unheld_pet_state(
     Some(pets::record_state(group, guid, owner, exists))
 }
 
+/// An unheld arena opponent's state off its remote stats record (`0x5497c0` -> `0x513c30`) and
+/// cached player name/traits (`NameCache`).
+pub(crate) fn unheld_arena_opponent_state(
+    group: &GroupState,
+    names: &crate::names::NameCache,
+    guid: u64,
+) -> UnitState {
+    let stats = group.stats.get(&guid);
+    let (race, class, gender) = names.player_traits(guid).unwrap_or((0, 0, 0));
+    let (class_name, class_file) = crate::ui_unit::class_names(class)
+        .map(|(n, f)| (Some(n.to_string()), Some(f.to_string())))
+        .unwrap_or((None, None));
+    let (race_name, race_file) = crate::ui_unit::race_names(race)
+        .map(|(n, f)| (Some(n.to_string()), Some(f.to_string())))
+        .unwrap_or((None, None));
+    UnitState {
+        // `0x60c2a0` (`UnitExists`) returns nil when an arena opponent is not in the object
+        // manager and not a party/raid member (`0x512a30`), while `UnitName`/`UnitHealth` etc.
+        // still read the remote stats record (`0x5497c0`) and name cache (`0x60e920`).
+        exists: false,
+        guid,
+        is_player: true,
+        name: names.peek(guid).map(str::to_string),
+        health: stats.and_then(|s| s.cur_hp).unwrap_or(0),
+        max_health: stats.and_then(|s| s.max_hp).unwrap_or(0),
+        level: stats.and_then(|s| s.level).map_or(0, u32::from),
+        power_type: stats.map_or(0, PartyMemberStatsInfo::shown_power_type),
+        power: stats.map_or(0, PartyMemberStatsInfo::shown_power),
+        max_power: stats.map_or(0, PartyMemberStatsInfo::shown_max_power),
+        is_connected: stats.is_some_and(PartyMemberStatsInfo::is_online),
+        dead: stats.is_some_and(|s| s.has_status(member_status::DEAD)),
+        ghost: stats.is_some_and(|s| s.has_status(member_status::GHOST)),
+        pvp: stats.is_some_and(|s| s.has_status(member_status::PVP)),
+        is_pvp_ffa: stats.is_some_and(|s| s.has_status(member_status::PVP_FFA)),
+        afk: stats.is_some_and(|s| s.has_status(member_status::AFK)),
+        dnd: stats.is_some_and(|s| s.has_status(member_status::DND)),
+        in_vehicle: stats.is_some_and(PartyMemberStatsInfo::in_vehicle),
+        class: class_name,
+        class_file,
+        race: race_name,
+        race_file,
+        sex: if race != 0 || class != 0 {
+            gender + 2
+        } else {
+            0
+        },
+        reaction: 2,
+        ..Default::default()
+    }
+}
+
+/// An unheld arena pet's state off its owner's remote stats record (`0x549810`, `0x549860`).
+pub(crate) fn unheld_arena_pet_state(group: &GroupState, pet_guid: u64, owner: u64) -> UnitState {
+    pets::record_state(group, pet_guid, owner, false)
+}
+
 /// `"party1".."party4"` → the roster entry it names.
 fn member_for_token<'a>(group: &'a GroupState, token: &str) -> Option<&'a GroupMemberEntry> {
     let n: usize = token.strip_prefix("party")?.parse().ok()?;
@@ -461,6 +517,7 @@ pub(crate) struct MarkedUnit<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     factions: Option<Res<'w, crate::target::Factions>>,
+    reputations: Option<Res<'w, crate::net::Reputations>>,
 }
 
 impl MarkedUnit<'_, '_> {
@@ -702,13 +759,17 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                         let own = marked.me.iter().next();
                         let player = store.0.object_type()
                             == Some(benilla_protocol::messages::ObjectType::Player);
+                        let empty = crate::net::Reputations::default();
                         if own.is_some()
                             && Some(guid) != self_guid
                             && player
-                            && !crate::target::ring::can_cooperate_with_player(
+                            && !crate::target::ring::cooperates_with_player(
                                 marked.factions.as_deref(),
+                                marked.reputations.as_deref().unwrap_or(&empty),
+                                &*group,
                                 Some(store),
                                 own,
+                                true,
                             )
                         {
                             ui_errors

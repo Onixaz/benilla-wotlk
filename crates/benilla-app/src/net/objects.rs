@@ -429,7 +429,31 @@ fn revive_with_merged(
     if store.object_type() == Some(benilla_protocol::messages::ObjectType::Container) {
         fill_container_recreate_slots(&mut merged, &store);
     }
+    // Re-enabled player of the other arena side (`0x6e1dbd`, `0x6e1de7`): re-arms slot & forced refresh.
+    let revive_arena = benilla_protocol::guid::is_player(guid)
+        .then(|| {
+            let side = store.player_arena_faction()?;
+            let charm = store.unit_charm().unwrap_or(0);
+            let own_pet = if charm != 0 {
+                charm
+            } else {
+                store.unit_summon().unwrap_or(0)
+            };
+            Some((side, own_pet))
+        })
+        .flatten();
     sc.commands.entity(e).insert(ObjectStore(store));
+    if let Some((side, own_pet)) = revive_arena {
+        let (index, stores) = (&sc.index, &sc.stores);
+        let pet_of = |g: u64| {
+            if g == guid {
+                return Some(own_pet);
+            }
+            crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
+        };
+        sc.arena_slots
+            .streamed_player(side, &sc.arena, guid, &pet_of, &mut sc.ui);
+    }
     Some((e, merged))
 }
 
@@ -1093,6 +1117,14 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
         guids.retain(|&g| sc.self_guid.0 != Some(g));
         for &guid in &guids {
+            // `0x4d72ce` -> `0x54abf0`: arena out-of-range `"unseen"` before object deactivation.
+            if sc.arena.active() {
+                let (index, stores) = (&sc.index, &sc.stores);
+                let pet_of =
+                    |g: u64| crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?);
+                sc.arena_slots
+                    .out_of_range(guid, &sc.arena, &pet_of, &mut sc.ui);
+            }
             item_disable_watch(&mut sc, guid);
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
@@ -2887,6 +2919,8 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     if let Some(in_combat) = merged.combat_moved {
         sc.ui
             .write(move |script| script.set_regen_enabled(!in_combat));
+        // `0x524600` updates combat binding mode 1 (`0x5206e0`) on combat state edges.
+        sc.ui.world(crate::bindings::update_combat_binding_mode);
     }
     if merged.taxi_landed {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);

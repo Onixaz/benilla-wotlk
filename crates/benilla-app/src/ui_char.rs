@@ -458,12 +458,6 @@ fn skill_pair(store: &ObjectStore, skill_id: u32) -> (i32, i32) {
     (0, 0)
 }
 
-/// A swing time in ms, with 0 or absent read as not yet streamed: the vanilla 2000, never zero,
-/// as the reference divides damage by it.
-fn base_swing(streamed: Option<u32>) -> u32 {
-    streamed.filter(|&ms| ms != 0).unwrap_or(2000)
-}
-
 pub(crate) fn unit_combat_stats(
     store: &ObjectStore,
     tables: Option<&SheetTables>,
@@ -493,6 +487,7 @@ pub(crate) fn unit_combat_stats(
     let (ap_pos, ap_neg) = f.unit_attack_power_mods();
     let (rap_pos, rap_neg) = f.unit_ranged_attack_power_mods();
 
+    let is_player = store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player);
     UnitCombatStats {
         stats,
         stat_pos,
@@ -507,10 +502,14 @@ pub(crate) fn unit_combat_stats(
         physical_bonus_pos: f.player_mod_damage_done_pos(0).unwrap_or(0),
         physical_bonus_neg: f.player_mod_damage_done_neg(0).unwrap_or(0),
         damage_percent: f.player_mod_damage_done_pct(0).unwrap_or(1.0),
-        // `0` counts as unstreamed: a created store reads an absent in-block field as `Some(0)`,
-        // so a plain `unwrap_or` would leave `damage / speed` infinite.
-        main_attack_time_ms: base_swing(f.unit_base_attack_time(0)),
-        offhand_attack_time_ms: base_swing(f.unit_base_attack_time(1)),
+        // `0x61073e`-`0x61075a` (non-player: 0, 0, 1.0) and `0x61067d`-`0x610721` (other player:
+        // 0, 0, 0.0); `combat_stats` fills the active player's weapon-school mods.
+        ranged_bonus_pos: 0,
+        ranged_bonus_neg: 0,
+        ranged_damage_percent: if is_player { 0.0 } else { 1.0 },
+        // `0x610a00`, `0x610550`: raw descriptor swing times with no floor or default.
+        main_attack_time_ms: f.unit_base_attack_time(0).unwrap_or(0),
+        offhand_attack_time_ms: f.unit_base_attack_time(1).unwrap_or(0),
         attack_power: f.unit_attack_power().unwrap_or(0),
         attack_power_pos: i32::from(ap_pos),
         attack_power_neg: i32::from(ap_neg),
@@ -519,7 +518,7 @@ pub(crate) fn unit_combat_stats(
         ranged_attack_power_pos: i32::from(rap_pos),
         ranged_attack_power_neg: i32::from(rap_neg),
         ranged_attack_power_multiplier: f.unit_ranged_attack_power_multiplier().unwrap_or(0.0),
-        ranged_attack_time_ms: base_swing(f.unit_ranged_attack_time()),
+        ranged_attack_time_ms: f.unit_ranged_attack_time().unwrap_or(0),
         ranged_min_damage: f.unit_min_ranged_damage().unwrap_or(0.0),
         ranged_max_damage: f.unit_max_ranged_damage().unwrap_or(0.0),
         // The equipment and skill half is `combat_stats`'s; any other unit keeps these defaults.
@@ -548,23 +547,43 @@ pub(crate) fn combat_stats(
     commands: &NetCommands,
     tables: Option<&SheetTables>,
     classes: Option<&benilla_formats::ChrClasses>,
+    can_dual_wield: bool,
 ) -> UnitCombatStats {
     let f = &store.0;
     let class = (f.unit_bytes_0().unwrap_or(0) >> 8) & 0xff;
-    // The off hand counts only as a weapon (a shield does not swing); both flags read false
-    // until the template lands.
-    let has_offhand = slot_entry(store, objects, SLOT_OFF_HAND)
-        .and_then(|e| items.template(e, 0, commands))
-        .is_some_and(|t| t.class == ITEM_CLASS_WEAPON);
-    let has_wand = slot_entry(store, objects, SLOT_RANGED)
-        .and_then(|e| items.template(e, 0, commands))
-        .is_some_and(|t| t.class == ITEM_CLASS_WEAPON && t.subclass == SUBCLASS_WAND);
+    // `UnitAttackSpeed` (`0x610ac9`-`0x610ae5`): off-hand weapon (class 2) and, for our active
+    // player, the dual-wield check (`0x6ceb00`).
+    let has_offhand = can_dual_wield
+        && slot_entry(store, objects, SLOT_OFF_HAND)
+            .and_then(|e| items.template(e, 0, commands))
+            .is_some_and(|t| t.class == ITEM_CLASS_WEAPON);
+    let ranged_tpl = slot_entry(store, objects, SLOT_RANGED)
+        .or_else(|| f.player_visible_item_entry(SLOT_RANGED).filter(|&e| e != 0))
+        .and_then(|e| items.template(e, 0, commands));
+    let has_wand =
+        ranged_tpl.is_some_and(|t| t.class == ITEM_CLASS_WEAPON && t.subclass == SUBCLASS_WAND);
+    // `UnitRangedDamage` (`0x610611`-`0x61073c`): first of the ranged item's two damage entries
+    // with `min > 0` picks the school (default 0) for the active player's damage-done mods.
+    let ranged_school = ranged_tpl
+        .and_then(|t| {
+            t.damages
+                .iter()
+                .take(2)
+                .find(|d| d.min > 0.0)
+                .map(|d| d.school)
+        })
+        .and_then(|s| u8::try_from(s).ok())
+        .filter(|&s| s < 7)
+        .unwrap_or(0);
 
     let main_skill = weapon_skill_id(store, objects, items, commands, SLOT_MAIN_HAND);
     let offhand_skill = weapon_skill_id(store, objects, items, commands, SLOT_OFF_HAND);
     let ranged_skill = weapon_skill_id(store, objects, items, commands, SLOT_RANGED);
 
     UnitCombatStats {
+        ranged_bonus_pos: f.player_mod_damage_done_pos(ranged_school).unwrap_or(0),
+        ranged_bonus_neg: f.player_mod_damage_done_neg(ranged_school).unwrap_or(0),
+        ranged_damage_percent: f.player_mod_damage_done_pct(ranged_school).unwrap_or(1.0),
         has_offhand,
         has_wand,
         main_weapon_skill: skill_pair(store, main_skill),
@@ -953,6 +972,7 @@ impl CharLive<'_, '_> {
         items: &Items,
         commands: &NetCommands,
         classes: Option<&benilla_formats::ChrClasses>,
+        can_dual_wield: bool,
     ) -> UnitCombatStats {
         combat_stats(
             store,
@@ -961,6 +981,7 @@ impl CharLive<'_, '_> {
             commands,
             self.tables.as_deref(),
             classes,
+            can_dual_wield,
         )
     }
 
@@ -1338,5 +1359,133 @@ mod tests {
         })
         .unwrap();
         assert_eq!(link, None);
+    }
+
+    /// `#1939`, `#1940`, `#1941`: ranged school damage mods follow the equipped ranged weapon's
+    /// first non-zero damage slot for the active player (`0x610611`-`0x61073c`), off-hand gates on
+    /// dual-wield (`0x610ade`), and zero swing fields stay zero (`0x610a00`, `0x610550`).
+    #[test]
+    fn combat_stats_ranged_school_dual_wield_and_zero_swing() {
+        use crate::net::GuidIndex;
+        use benilla_protocol::field;
+        use benilla_protocol::messages::{ItemDamage, ItemInfo};
+        use benilla_protocol::ObjectFields;
+        use bevy::ecs::system::RunSystemOnce;
+
+        const WAND_ENTRY: u32 = 5075;
+        const BOW_ENTRY: u32 = 2504;
+        const OFFHAND_ENTRY: u32 = 2207;
+        const OFFHAND_GUID: u64 = 0x4000_0000_0000_0099;
+
+        let mut world = World::new();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        let mut items = Items::default();
+        items.insert_template(
+            WAND_ENTRY,
+            Some(ItemInfo {
+                class: 2,
+                subclass: 19,
+                inventory_type: 26,
+                damages: vec![ItemDamage {
+                    min: 10.0,
+                    max: 20.0,
+                    school: 2, // Fire
+                }],
+                ..crate::items::test_template("Fire Wand")
+            }),
+        );
+        items.insert_template(
+            BOW_ENTRY,
+            Some(ItemInfo {
+                class: 2,
+                subclass: 2,
+                inventory_type: 15,
+                damages: vec![ItemDamage {
+                    min: 5.0,
+                    max: 11.0,
+                    school: 0, // Physical
+                }],
+                ..crate::items::test_template("Short Bow")
+            }),
+        );
+        items.insert_template(
+            OFFHAND_ENTRY,
+            Some(ItemInfo {
+                class: 2,
+                subclass: 15,
+                inventory_type: 13,
+                ..crate::items::test_template("Dagger")
+            }),
+        );
+        world.insert_resource(items);
+        let mut index = GuidIndex::default();
+        let offhand_e = world
+            .spawn(ObjectStore(ObjectFields::from_pairs(&[(
+                field::FIELD_OBJECT_ENTRY,
+                OFFHAND_ENTRY,
+            )])))
+            .id();
+        index.0.insert(OFFHAND_GUID, offhand_e);
+        world.insert_resource(index);
+
+        let inv_offhand = field::player_inv_slot_field(SLOT_OFF_HAND);
+        let visible_ranged = field::player_visible_item_entry_field(SLOT_RANGED);
+        let base_pairs = [
+            (field::FIELD_OBJECT_TYPE, 0x19u32), // Player
+            (inv_offhand, OFFHAND_GUID as u32),
+            (inv_offhand + 1, (OFFHAND_GUID >> 32) as u32),
+            (field::FIELD_UNIT_BASEATTACKTIME + 1, 1800),
+            (field::FIELD_PLAYER_MOD_DAMAGE_DONE_POS, 7),
+            (field::FIELD_PLAYER_MOD_DAMAGE_DONE_NEG, 1),
+            (field::FIELD_PLAYER_MOD_DAMAGE_DONE_PCT, 1.10f32.to_bits()),
+            (field::FIELD_PLAYER_MOD_DAMAGE_DONE_POS + 2, 42),
+            (field::FIELD_PLAYER_MOD_DAMAGE_DONE_NEG + 2, 3),
+            (
+                field::FIELD_PLAYER_MOD_DAMAGE_DONE_PCT + 2,
+                1.25f32.to_bits(),
+            ),
+        ];
+
+        let run = |world: &mut World, store: ObjectStore, can_dw: bool| {
+            world
+                .run_system_once(
+                    move |objects: Objects, items: Res<Items>, commands: Res<NetCommands>| {
+                        combat_stats(&store, &objects, &items, &commands, None, None, can_dw)
+                    },
+                )
+                .unwrap()
+        };
+
+        let mut wand_pairs = base_pairs.to_vec();
+        wand_pairs.push((visible_ranged, WAND_ENTRY));
+        let wand_store = ObjectStore(ObjectFields::from_pairs(&wand_pairs));
+        let s = run(&mut world, wand_store.clone(), false);
+        assert_eq!(s.ranged_bonus_pos, 42);
+        assert_eq!(s.ranged_bonus_neg, 3);
+        assert!((s.ranged_damage_percent - 1.25).abs() < 1e-6);
+        assert!(s.has_wand);
+        assert!(!s.has_offhand, "off-hand requires dual-wield capability");
+        assert_eq!(s.main_attack_time_ms, 0, "missing swing stays 0");
+        assert_eq!(s.offhand_attack_time_ms, 1800);
+        assert_eq!(s.ranged_attack_time_ms, 0);
+
+        let s_dw = run(&mut world, wand_store.clone(), true);
+        assert!(s_dw.has_offhand);
+
+        let mut bow_pairs = base_pairs.to_vec();
+        bow_pairs.push((visible_ranged, BOW_ENTRY));
+        let bow_store = ObjectStore(ObjectFields::from_pairs(&bow_pairs));
+        let s_bow = run(&mut world, bow_store, false);
+        assert_eq!(s_bow.ranged_bonus_pos, 7);
+        assert_eq!(s_bow.ranged_bonus_neg, 1);
+        assert!((s_bow.ranged_damage_percent - 1.10).abs() < 1e-6);
+        assert!(!s_bow.has_wand);
+
+        // Other player: ranged damage modifiers stay (0, 0, 0.0) (`0x61067d`-`0x610721`).
+        let s_other = unit_combat_stats(&wand_store, None);
+        assert_eq!(s_other.ranged_bonus_pos, 0);
+        assert_eq!(s_other.ranged_bonus_neg, 0);
+        assert_eq!(s_other.ranged_damage_percent, 0.0);
     }
 }

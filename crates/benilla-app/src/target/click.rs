@@ -422,6 +422,7 @@ pub(crate) struct Dispatch<'w, 's> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SkinInputs<'w, 's> {
     learned: Res<'w, crate::ui_action::LearnedAbilities>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
     factions: Option<Res<'w, super::ring::Factions>>,
@@ -536,11 +537,28 @@ impl Dispatch<'_, '_> {
         .is_some()
     }
 
-    /// The combat enter's mounted leg (`0x6e4950`), whether the enter goes on: past melee reach
-    /// it stops, saying so unless `silent`; inside it the dismount leads the swing. The range of an
-    /// auto-ranged spell waits on its combat mode (#671).
+    /// The max range of `spell` toward `target` (`0x802c30`), if the spell tables are loaded.
+    fn spell_max_range(&self, spell: u32, target: Entity) -> Option<f32> {
+        cursor_mode::spell_range(
+            self.skin.spells.as_deref(),
+            self.skin.spell_mods.as_deref(),
+            &self.skin.range_units,
+            spell,
+            self.skin.range_units.unit(target),
+        )
+        .map(|(_, max)| max)
+    }
+
+    /// The combat enter's mounted leg (`0x6e4950`), whether the enter goes on: past the modal
+    /// auto-ranged spell's max range (`0x6e49e3`) when active, else melee reach, it stops (saying
+    /// so unless `silent`); inside it the dismount leads the swing.
     fn enter_mounted(&mut self, target: Entity, silent: bool) -> bool {
-        let reach = self.melee_reach(target);
+        let reach = self
+            .seam
+            .modal
+            .get()
+            .and_then(|spell| self.spell_max_range(spell, target))
+            .unwrap_or_else(|| self.melee_reach(target));
         let Some(d2) = self.dist_sq(target) else {
             return true;
         };
@@ -766,11 +784,28 @@ impl Dispatch<'_, '_> {
         self.feedback.walked(started)
     }
 
-    /// The reference's two arms for an attack: inside the melee reach `max(rA + rB + 1.3333, 5)` a
-    /// turn to face the enemy, beyond it a walk to that reach less its offset (`0x72f02b`).
+    /// The reference's two arms for an attack: with the modal auto-ranged spell active
+    /// (`0x72eff8` -> CTM mode 11 `0x71b4ac`), stop at `0.9 * maxRange` (`0x71b527`, using
+    /// `learned.auto_ranged` `[0xbe5d84]`); otherwise inside the melee reach
+    /// `max(rA + rB + 1.3333, 5)` a turn to face the enemy, beyond it a walk to that reach less
+    /// its offset (`0x72f02b`).
     fn melee_approach(&self, target: Entity) -> Option<MeleeApproach> {
         let d2 = self.dist_sq(target)?;
         let at = self.places.get(target).ok()?.translation;
+        if self.seam.modal.get().is_some() {
+            if let Some(max_range) = self
+                .skin
+                .learned
+                .auto_ranged
+                .and_then(|spell| self.spell_max_range(spell, target))
+            {
+                let stop = crate::player::RANGE_STOP_FRACTION * max_range;
+                if d2 < stop * stop {
+                    return Some(MeleeApproach::Face(at));
+                }
+                return Some(MeleeApproach::Walk { at, stop });
+            }
+        }
         let reach = self.melee_reach(target);
         if d2 < reach * reach {
             return Some(MeleeApproach::Face(at));

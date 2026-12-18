@@ -1087,6 +1087,12 @@ enum Step {
         record: benilla_ui::script::ChatRecord,
         text: String,
     },
+    /// A WORLDTEXTSTRING line anchored over a unit (`0x7155d0` -> `0x7e6030`).
+    WorldText {
+        anchor: Entity,
+        text: String,
+        category: u8,
+    },
 }
 
 /// `CHAT_MSG_ADDON`'s four arguments.
@@ -1525,6 +1531,18 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                         .into_args(),
                     ));
                 }
+                // Ranked kill world text (`0x50b834`-`0x50b843` -> `0x7155d0` -> `0x7e6030` kind 5):
+                // anchored on our active player, formatted `"<HK|DK>: <title>"`.
+                if let (true, Some(title)) = (victim != 0 && honor > 0 && rank >= 0, title) {
+                    if let Some(&anchor) = self_guid.0.and_then(|g| guids.0.get(&g)) {
+                        let text = honor_world_text(honor, &title, &globals(&script));
+                        steps.push(Step::WorldText {
+                            anchor,
+                            text,
+                            category: 5,
+                        });
+                    }
+                }
             }
         }
         ChatLine::TextEmote {
@@ -1669,7 +1687,9 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 langs.is_gm(),
                 &commands,
             ),
-            Step::Fire(..) | Step::Speech { .. } | Step::TextEmote(_) => true,
+            Step::Fire(..) | Step::Speech { .. } | Step::TextEmote(_) | Step::WorldText { .. } => {
+                true
+            }
         });
     }
     Built::Steps(steps)
@@ -1765,6 +1785,22 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
             // the line's handling (`0x720010`).
             crate::chat_bubble::spawn_bubble(world, event.sender_guid, kind, &text);
             route_log(world, script, &event, kind);
+        }
+        Step::WorldText {
+            anchor,
+            text,
+            category,
+        } => {
+            if let Some(mut spawns) =
+                world.get_resource_mut::<Messages<crate::combat_text::CombatTextSpawn>>()
+            {
+                spawns.write(crate::combat_text::CombatTextSpawn {
+                    anchor,
+                    text,
+                    category,
+                    color: None,
+                });
+            }
         }
         Step::Deliver(mut event) => {
             let Some(mut channels) = world.get_resource_mut::<ChannelState>() else {
@@ -2549,6 +2585,14 @@ fn str_to_int(bytes: &[u8]) -> i32 {
     }
 }
 
+/// `0x7155d0`: format the ranked PvP kill world text (`"%s: %s"` with `"HK"` for `honor > 0` or
+/// `"DK"` otherwise, falling back to the literal key when the GlobalString is missing or empty).
+fn honor_world_text(honor: i32, title: &str, globals: &dyn Fn(&str) -> Option<String>) -> String {
+    let key = if honor > 0 { "HK" } else { "DK" };
+    let label = globals(key).filter(|s| !s.is_empty());
+    format!("{}: {title}", label.as_deref().unwrap_or(key))
+}
+
 /// A monster bubble's text (`0x50a92a`-`0x50a960`): each `%%` read as one `%`.
 pub(super) fn unescape_percent(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -2560,4 +2604,31 @@ pub(super) fn unescape_percent(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod honor_world_text_tests {
+    use super::*;
+
+    /// `#1633` (`0x7155d0`): positive honor looks up `"HK"`, non-positive looks up `"DK"`,
+    /// falling back to the literal key when missing or empty.
+    #[test]
+    fn honor_world_text_formats_hk_dk_with_fallback() {
+        let localized = |key: &str| match key {
+            "HK" => Some("Honorable Kill".to_string()),
+            "DK" => Some("Dishonorable Kill".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            honor_world_text(25, "Scout", &localized),
+            "Honorable Kill: Scout"
+        );
+        assert_eq!(
+            honor_world_text(0, "Civilian", &localized),
+            "Dishonorable Kill: Civilian"
+        );
+        let empty = |_: &str| Some(String::new());
+        assert_eq!(honor_world_text(10, "Grunt", &empty), "HK: Grunt");
+        assert_eq!(honor_world_text(-5, "Grunt", &empty), "DK: Grunt");
+    }
 }

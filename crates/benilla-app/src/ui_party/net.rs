@@ -950,6 +950,7 @@ fn on_command_result(In(ev): In<SessionEvent>, group: Res<GroupState>, mut ui: R
 fn on_member_stats(
     In(ev): In<SessionEvent>,
     mut group: ResMut<GroupState>,
+    mut arena: Option<ResMut<crate::ui_arena::ArenaOpponents>>,
     signals: Option<NonSendMut<crate::ui_script::live::UniqueSignals>>,
     (mut ui, vehicles): (
         ResMut<crate::ui_script::live::UiEvents>,
@@ -957,8 +958,12 @@ fn on_member_stats(
     ),
 ) {
     if let SessionEvent::PartyMemberStats { guid, full, info } = ev {
+        // `0x6cfda4`-`0x6cfdd2`: a newly streamed arena opponent forces a full change mask once.
+        let forced = arena
+            .as_deref_mut()
+            .is_some_and(|a| a.take_force_refresh(guid));
         // Only a full packet or one carrying a block can move one.
-        let moves = full || info.auras.is_some() || info.pet_auras.is_some();
+        let moves = forced || full || info.auras.is_some() || info.pet_auras.is_some();
         let before = moves.then(|| group.aura_blocks(guid));
         // The stored record's seat id, 0 with no record: the change mask's seat bit `0x80000` is
         // the old record's seat against the new (`0x6cfd79` -> `0x6cba60`, `+0x308`), not the
@@ -977,32 +982,33 @@ fn on_member_stats(
         // The dispatch after the record's store (`0x6cfe4d` -> `0x6cf740`): the member's and its
         // pet's signals, the auras' queued, then the seat's arm for a member whose seat moved.
         if let Some(new) = group.stats.get(&guid) {
-            member_stat_signals(&mut ui, guid, &old, new);
+            member_stat_signals(&mut ui, guid, &old, new, forced);
         }
         // The pet's model arm (`0x6cf8a8` -> `0x512b50` -> `0x618110`), between the member's aura
         // arm and its pet's: `UNIT_PORTRAIT_UPDATE` then `UNIT_MODEL_CHANGED`, unique (`0x61814e`, `0x618161`).
         let pet_model = group.stats.get(&guid).and_then(|new| {
             let pet = new.pet_guid.unwrap_or(0);
-            (pet != 0 && old.pet_model_id.unwrap_or(0) != new.pet_model_id.unwrap_or(0))
+            (pet != 0 && (forced || old.pet_model_id.unwrap_or(0) != new.pet_model_id.unwrap_or(0)))
                 .then_some(pet)
         });
         if let Some(mut signals) = signals {
             let after = group.aura_blocks(guid);
-            if before.as_ref().is_some_and(|before| before.0 != after.0) {
+            if forced || before.as_ref().is_some_and(|before| before.0 != after.0) {
                 signals.unique_unit_signal(guid, "UNIT_AURA");
             }
             if let Some(pet) = pet_model {
                 signals.unique_unit_signal(pet, "UNIT_PORTRAIT_UPDATE");
                 signals.unique_unit_signal(pet, "UNIT_MODEL_CHANGED");
             }
-            if before
-                .as_ref()
-                .is_some_and(|before| after.2 != 0 && before.1 != after.1)
+            if after.2 != 0 && (forced || before.as_ref().is_some_and(|before| before.1 != after.1))
             {
                 signals.unique_unit_signal(after.2, "UNIT_AURA");
             }
         }
-        if let Some(vehicles) = vehicles.as_deref().filter(|_| seat_after != seat_before) {
+        if let Some(vehicles) = vehicles
+            .as_deref()
+            .filter(|_| forced || seat_after != seat_before)
+        {
             crate::vehicle::party_seat_events(&mut ui, vehicles, guid, seat_after);
         }
     }
@@ -1018,6 +1024,7 @@ fn member_stat_signals(
     guid: u64,
     old: &benilla_protocol::messages::PartyMemberStatsInfo,
     new: &benilla_protocol::messages::PartyMemberStatsInfo,
+    forced: bool,
 ) {
     let power = |ty: Option<u8>| crate::ui_unit::power_event(ty.unwrap_or(0));
     let max_power = |ty: Option<u8>| crate::ui_unit::max_power_event(ty.unwrap_or(0));
@@ -1027,55 +1034,55 @@ fn member_stat_signals(
         }
     };
     let status = |r: &benilla_protocol::messages::PartyMemberStatsInfo| r.status.unwrap_or(0);
-    let status_moved = status(old) != status(new);
+    let status_moved = forced || status(old) != status(new);
     if status_moved {
         signal(guid, Some("UNIT_HEALTH"));
         signal(guid, power(new.power_type));
     }
-    if old.level.unwrap_or(0) != new.level.unwrap_or(0) {
+    if forced || old.level.unwrap_or(0) != new.level.unwrap_or(0) {
         signal(guid, Some("UNIT_LEVEL"));
     }
     if !status_moved && old.cur_hp.unwrap_or(0) != new.cur_hp.unwrap_or(0) {
         signal(guid, Some("UNIT_HEALTH"));
     }
-    if old.max_hp.unwrap_or(0) != new.max_hp.unwrap_or(0) {
+    if forced || old.max_hp.unwrap_or(0) != new.max_hp.unwrap_or(0) {
         signal(guid, Some("UNIT_MAXHEALTH"));
     }
-    if old.power_type.unwrap_or(0) != new.power_type.unwrap_or(0) {
+    if forced || old.power_type.unwrap_or(0) != new.power_type.unwrap_or(0) {
         signal(guid, Some("UNIT_DISPLAYPOWER"));
     }
     if !status_moved && old.cur_power.unwrap_or(0) != new.cur_power.unwrap_or(0) {
         signal(guid, power(new.power_type));
     }
-    if old.max_power.unwrap_or(0) != new.max_power.unwrap_or(0) {
+    if forced || old.max_power.unwrap_or(0) != new.max_power.unwrap_or(0) {
         signal(guid, max_power(new.power_type));
     }
     if (status(old) ^ status(new)) & 0x12 != 0 {
         signal(guid, Some("UNIT_FACTION"));
     }
-    if old.pet_guid.unwrap_or(0) != new.pet_guid.unwrap_or(0) {
+    if forced || old.pet_guid.unwrap_or(0) != new.pet_guid.unwrap_or(0) {
         signal(guid, Some("UNIT_PET"));
     }
     let pet = new.pet_guid.unwrap_or(0);
     if pet == 0 {
         return;
     }
-    if old.pet_name != new.pet_name {
+    if forced || old.pet_name != new.pet_name {
         signal(pet, Some("UNIT_NAME_UPDATE"));
     }
-    if old.pet_cur_hp.unwrap_or(0) != new.pet_cur_hp.unwrap_or(0) {
+    if forced || old.pet_cur_hp.unwrap_or(0) != new.pet_cur_hp.unwrap_or(0) {
         signal(pet, Some("UNIT_HEALTH"));
     }
-    if old.pet_max_hp.unwrap_or(0) != new.pet_max_hp.unwrap_or(0) {
+    if forced || old.pet_max_hp.unwrap_or(0) != new.pet_max_hp.unwrap_or(0) {
         signal(pet, Some("UNIT_MAXHEALTH"));
     }
-    if old.pet_power_type.unwrap_or(0) != new.pet_power_type.unwrap_or(0) {
+    if forced || old.pet_power_type.unwrap_or(0) != new.pet_power_type.unwrap_or(0) {
         signal(pet, Some("UNIT_DISPLAYPOWER"));
     }
-    if old.pet_cur_power.unwrap_or(0) != new.pet_cur_power.unwrap_or(0) {
+    if forced || old.pet_cur_power.unwrap_or(0) != new.pet_cur_power.unwrap_or(0) {
         signal(pet, power(new.pet_power_type));
     }
-    if old.pet_max_power.unwrap_or(0) != new.pet_max_power.unwrap_or(0) {
+    if forced || old.pet_max_power.unwrap_or(0) != new.pet_max_power.unwrap_or(0) {
         signal(pet, max_power(new.pet_power_type));
     }
 }
@@ -3117,7 +3124,7 @@ mod stat_signal_tests {
             ..Default::default()
         };
         let mut ui = crate::ui_script::live::UiEvents::default();
-        super::member_stat_signals(&mut ui, 0x77, &old, &new);
+        super::member_stat_signals(&mut ui, 0x77, &old, &new, false);
         assert_eq!(
             ui.lines(),
             [
@@ -3131,7 +3138,20 @@ mod stat_signal_tests {
             ]
         );
         let mut ui = crate::ui_script::live::UiEvents::default();
-        super::member_stat_signals(&mut ui, 0x77, &new, &new);
+        super::member_stat_signals(&mut ui, 0x77, &new, &new, false);
         assert!(ui.lines().is_empty(), "nothing moved");
+        // `#1616` (`0x6cfda4`): forced refresh dispatches every arm once even when unchanged.
+        let mut ui = crate::ui_script::live::UiEvents::default();
+        super::member_stat_signals(&mut ui, 0x77, &new, &new, true);
+        let lines = ui.lines();
+        assert!(lines.contains(&"UNIT_HEALTH@0x77".to_string()));
+        assert!(lines.contains(&"UNIT_LEVEL@0x77".to_string()));
+        assert!(lines.contains(&"UNIT_MAXHEALTH@0x77".to_string()));
+        assert!(lines.contains(&"UNIT_PET@0x77".to_string()));
+        assert!(lines.contains(&"UNIT_NAME_UPDATE@0x99".to_string()));
+        assert!(
+            !lines.contains(&"UNIT_FACTION@0x77".to_string()),
+            "UNIT_FACTION checks status bits 0x12 directly (`0x6cf7e4`)"
+        );
     }
 }

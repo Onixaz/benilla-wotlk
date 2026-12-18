@@ -21,9 +21,9 @@ const VALUE_NORMAL: f32 = f32::from_bits(0x3c96_2fc9);
 const VALUE_CRIT: f32 = f32::from_bits(0x3ce1_47ad);
 
 /// Rows: 0 number, 1 ABSORB word, 2 crit number, 3 miss/dodge/parry word, 4 XP, 5 honor, 6 heal,
-/// 7 crit heal, 8 and 9 the large white and green rows. Row 1's `fade_out(90) < fade_in(150)` is
-/// real, a quick flicker.
-pub(super) const CATEGORIES: [Category; 10] = [
+/// 7 crit heal, 8 and 9 the large white and green rows, 10 threat update (`0xaf4860`, `0x9d04d0`).
+/// Row 1's `fade_out(90) < fade_in(150)` is real, a quick flicker.
+pub(super) const CATEGORIES: [Category; 11] = [
     Category {
         rise: 2.0,
         fade_in_ms: 150.0,
@@ -113,6 +113,15 @@ pub(super) const CATEGORIES: [Category; 10] = [
         value_lo: VALUE_CRIT,
         value_hi: VALUE_CRIT,
         color: 0xFF00_FF00,
+    },
+    Category {
+        rise: 2.0,
+        fade_in_ms: 150.0,
+        fade_out_ms: 760.0,
+        dur_ms: 1500.0,
+        value_lo: VALUE_NORMAL,
+        value_hi: VALUE_NORMAL,
+        color: 0xFFFF_9900,
     },
 ];
 

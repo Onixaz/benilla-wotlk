@@ -982,10 +982,13 @@ pub(crate) fn drive_nameplates(
             let subject = NameSubject {
                 is_player,
                 is_target: selection.target == Some(entity),
-                cooperates: crate::target::ring::can_cooperate_with_player(
+                cooperates: crate::target::ring::cooperates_with_player(
                     factions.as_deref(),
+                    &reputations,
+                    &*group,
                     store,
                     own_store,
+                    is_player,
                 ),
                 attackable: crate::target::ring::can_attack_from_player(
                     factions.as_deref(),
@@ -1018,10 +1021,13 @@ pub(crate) fn drive_nameplates(
                     .is_some_and(|(driver, seat)| {
                         seat.vehicle == guid.0
                             && (driver.5 .0
-                                || crate::target::ring::can_cooperate_with_player(
+                                || crate::target::ring::cooperates_with_player(
                                     factions.as_deref(),
+                                    &reputations,
+                                    &*group,
                                     driver.4,
                                     own_store,
+                                    driver.1.kind == EntityKind::Player,
                                 ))
                     }),
             };
