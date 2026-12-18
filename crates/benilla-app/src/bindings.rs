@@ -771,15 +771,17 @@ pub(crate) fn run_input_pass(
         let mut eaten = false;
         // The message went straight to the world frame, past every UI frame (`0x51fac0`).
         let mut straight = false;
+        // The mouse mode this message is dispatched in (`[event+0x10]`, from `0xb41828` at
+        // `0x47fe3c`): relative while the word holds a mouse bit, as the set and the clear switch
+        // it inside their calls (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
+        crate::ui_script::safe_world::release(p);
+        let relative = crate::player::mover_sync::mouse_bits(world);
+        p = inputs.get_mut(world);
         if let Some(ui) = ui.as_mut() {
             crate::ui_script::safe_world::release(p);
             ui.hold_button(taken);
-            // The game UI's filter, installed in the world only (`0x52aa83`); the mouse mode is the
-            // one this message is dispatched in (`[event+0x10]`, from `0xb41828` at `0x47fe3c`).
+            // The game UI's filter, installed in the world only (`0x52aa83`).
             let filtered = if in_world {
-                let relative = world
-                    .get_resource::<crate::player::CameraControl>()
-                    .is_some_and(crate::player::CameraControl::is_looking);
                 ui.filter_mouse(world, taken, relative)
             } else {
                 crate::ui_script::Filtered::Passed
@@ -820,7 +822,13 @@ pub(crate) fn run_input_pass(
                 // `0x51fb00` at `0x4f6c34`, then `0x563150` at `0x4f6c76`).
                 let pointer = ui.as_ref().and_then(UiWalk::pointer);
                 crate::ui_script::safe_world::release(p);
-                crate::player::camera::world_button(world, b, down, pointer);
+                // A press reaches the world frame's handler only when it went to the world frame:
+                // in relative mode, or past no other frame (`0x495527`).
+                let route = crate::player::camera::PressRoute {
+                    other_frame: eaten,
+                    relative,
+                };
+                crate::player::camera::world_button(world, b, down, pointer, route);
                 p = inputs.get_mut(world);
                 if !BINDABLE_BUTTONS.contains(&b) {
                     continue;
@@ -2628,9 +2636,12 @@ mod tests {
     /// sends every press and release straight to the world frame (`0x51fada`, `0x51faea`) and
     /// takes it: the frame under the pinned pointer sees neither edge and takes no capture, the
     /// world frame runs its `OnMouseDown` and `OnMouseUp` (`0x48fc30`, `0x48fd84`), and the
-    /// button's binding runs (`0x563150` at `0x4f6c76`). With a frame holding the capture the
-    /// filter does not run (`0x495514`, `0x494804`): the press goes to the capture, not the world
-    /// frame, though the pointer is back over the world (`0x495527`), and runs no binding.
+    /// button's binding runs (`0x563150` at `0x4f6c76`). The mode turns relative inside the call
+    /// that sets the word's first mouse bit (`0x512d60` at `0x5fa275`), which moves the mouse focus
+    /// to the world frame (`0x493fb0` at `0x512d7d`): the hovered frame's `OnLeave` and the world
+    /// frame's `OnEnter` run with no motion, and a frame holding the capture gets the kept press
+    /// back as its mouse-up and loses the capture (`0x49402c`, `0x494043`), so the next press is
+    /// the world frame's too.
     #[test]
     fn a_press_in_relative_mode_goes_straight_to_the_world_frame() {
         use bevy::window::{WindowEvent, WindowResolution};
@@ -2660,22 +2671,31 @@ mod tests {
                      w:EnableMouse(true) \
                      w:SetScript('OnMouseDown', function(_, b) WORLD = WORLD .. 'd' .. b end) \
                      w:SetScript('OnMouseUp', function(_, b) WORLD = WORLD .. 'u' .. b end) \
+                     w:SetScript('OnEnter', function(_, m) if not m then WORLD = WORLD .. 'e' end end) \
                      w:Show() \
                      local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
                      b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
                      \
                      b:SetScript('OnMouseDown', function(_, x) FRAME = FRAME .. 'd' .. x end) \
                      b:SetScript('OnMouseUp', function(_, x) FRAME = FRAME .. 'u' .. x end) \
+                     b:SetScript('OnLeave', function(_, m) if not m then FRAME = FRAME .. 'l' end end) \
                      b:Show()",
                 )
                 .expect("the frames load");
             app.update();
+            // The window's pointer moves onto the frame, as the window reports it.
+            app.world_mut()
+                .get_mut::<Window>(id)
+                .expect("the window")
+                .set_cursor_position(Some(Vec2::new(520.0, 768.0 - 320.0)));
             app.world_mut()
                 .write_message(WindowEvent::CursorMoved(bevy::window::CursorMoved {
                     window: id,
                     position: Vec2::new(520.0, 768.0 - 320.0),
                     delta: None,
                 }));
+            // The pointer settles over the frame, its hover, ahead of the mode's entry.
+            app.update();
             let post = |app: &mut App, button, state| {
                 let edge = MouseButtonInput {
                     button,
@@ -2691,7 +2711,11 @@ mod tests {
                 app.update();
             }
             if relative {
-                app.insert_resource(crate::player::CameraControl::looking_for_test());
+                // A key's `TurnOrActionStart`, inside its call.
+                crate::player::mover_sync::start(
+                    app.world_mut(),
+                    benilla_ui::script::HeldInput::TurnOrAction,
+                );
             }
             post(&mut app, MouseButton::Right, ButtonState::Pressed);
             app.update();
@@ -2721,22 +2745,24 @@ mod tests {
         assert_eq!(
             press(true, false),
             (
-                String::new(),
-                "dRightButtonuRightButton".to_string(),
+                "l".to_string(),
+                "edRightButtonuRightButton".to_string(),
                 true,
                 false
             ),
-            "relative mode: the world frame takes both, the binding runs, no capture"
+            "relative mode: the focus is the world frame's, which takes both, the binding runs, \
+             no capture"
         );
         assert_eq!(
             press(true, true),
             (
-                "dLeftButtondRightButtonuRightButton".to_string(),
-                String::new(),
-                false,
-                true
+                "dLeftButtonluLeftButton".to_string(),
+                "edRightButtonuRightButton".to_string(),
+                true,
+                false
             ),
-            "a frame holding the capture takes the press past the filter, and no binding runs"
+            "the capture gets its press back as a mouse-up at the mode's entry, and the next \
+             press goes straight to the world frame"
         );
     }
 

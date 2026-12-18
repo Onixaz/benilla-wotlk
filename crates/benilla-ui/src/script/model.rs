@@ -249,6 +249,9 @@ pub(crate) struct Model {
     /// capture, else the hovered frame, so a chorded press keeps the capture; cleared once no
     /// button is down. A title-region press captures nothing.
     pub(crate) mouse_capture: Option<FrameHandle>,
+    /// The button of the mouse event the top keeps (`[top+0x1210]`): a press's, stored as its
+    /// handler takes it (`0x4954cc`), `None` once a move to a new place replaces it (`0x49462c`).
+    pub(crate) stored_press: Option<String>,
     /// Per frame, when its last single `OnClick` fired: the client's button `[+0x334]`, the whole
     /// double-click state. It has no button identity (left then right makes a double), is zeroed
     /// when a double fires, and nothing else clears it, not hide, disable or the cursor leaving.
@@ -1389,6 +1392,7 @@ impl Model {
             mouse_down_on: HashMap::new(),
             mouse_buttons_down: 0,
             mouse_capture: None,
+            stored_press: None,
             last_click: HashMap::new(),
             pending_size_changed: Vec::new(),
             errors: Vec::new(),

@@ -828,6 +828,7 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
     binds.apply_script_input(benilla_ui::script::BindingInput::Start(input));
     if !was_mouse && mouse_bits(world) {
         free_look_enabled(world);
+        crate::ui_script::mouse_mode_relative(world);
     }
     let now_both = !was_both && both_held(world);
     if !was_set && now_both {
@@ -855,11 +856,15 @@ pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
     let BindingInput::Stop(held, _) = input else {
         return;
     };
+    let was_mouse = mouse_bits(world);
     if held == HeldInput::TurnOrAction {
         super::camera::turn_bit_cleared_in_call(world);
     }
     if let Some(mut state) = world.get_resource_mut::<BindingsState>() {
         state.apply_script_input(input);
+    }
+    if was_mouse && !mouse_bits(world) {
+        crate::ui_script::mouse_mode_normal(world);
     }
     if matches!(
         held,
@@ -869,8 +874,9 @@ pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
     }
 }
 
-/// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit.
-fn mouse_bits(world: &World) -> bool {
+/// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit: the mouse is in
+/// relative mode while one is held (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
+pub(crate) fn mouse_bits(world: &World) -> bool {
     let word = world
         .get_resource::<BindingsState>()
         .map_or(0, BindingsState::control_word);
@@ -914,9 +920,13 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
                 false,
             ));
         }
+        if was_mouse && !mouse_bits(world) {
+            crate::ui_script::mouse_mode_normal(world);
+        }
     }
     if on && !was_mouse {
         free_look_enabled(world);
+        crate::ui_script::mouse_mode_relative(world);
     }
     if on && !was_both && both_held(world) {
         sync_both_channels(world);

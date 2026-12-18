@@ -1286,6 +1286,61 @@ fn a_sky_click_after_a_key_that_clears_the_cursor_in_one_pass_deselects() {
     assert_eq!(rig.selected(), None, "the sky click deselects");
 }
 
+/// The mouse mode a message is dispatched in is the word's: a key whose `TurnOrActionStop` lets
+/// go of the last mouse bit puts the mouse back to normal inside its call (`0x512dc0` at
+/// `0x5fa569`, `0xb41828` written at `0x47faf6`), so a left press over a frame later in the same
+/// pass reads normal mode (`0x47fe3c`) and goes to the frame, not straight to the world frame
+/// (`0x51fac0`), though the look session ends only at the movement idle.
+#[test]
+fn a_press_after_the_key_that_ends_relative_mode_in_one_pass_goes_to_the_frame() {
+    let mut rig = rig_or_skip!(&[Step::InputPass]);
+    rig.lua("function PROBE_PRESS() TurnOrActionStart() end");
+    let world = rig.app.world_mut();
+    world.init_resource::<crate::player::camera::CameraControl>();
+    world.spawn((
+        Camera::default(),
+        crate::player::camera::FlyCam::test_default(),
+    ));
+    let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
+    let (window, mut w) = windows.single_mut(world).expect("the window");
+    w.set_cursor_position(Some(Vec2::new(512.0, 384.0)));
+    world
+        .entity_mut(window)
+        .insert(bevy::window::CursorOptions::default());
+    rig.lua(
+        r#"PRESSES = ""
+        local b = CreateFrame("Button", "ProbeModeButton")
+        b:SetAllPoints()
+        b:SetScript("OnMouseDown", function(_, x) PRESSES = PRESSES .. x end)
+        b:Show()"#,
+    );
+    rig.frame();
+    rig.key(true);
+    rig.frame();
+    rig.key(false);
+    rig.frame();
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::player::camera::CameraControl>()
+            .is_looking(),
+        "fixture: the look engaged in the call"
+    );
+    // No click is pending: the stop's default action has nothing to run.
+    rig.app
+        .world_mut()
+        .insert_resource(crate::player::camera::WorldClickTests::default());
+    rig.lua("function PROBE_PRESS() TurnOrActionStop() end");
+    rig.key(true);
+    rig.left_button(true);
+    rig.frame();
+    let presses: String = rig.vm().eval("return PRESSES").expect("read");
+    assert_eq!(
+        presses, "LeftButton",
+        "the frame takes the press in normal mode"
+    );
+}
+
 /// A right press on the world with a targeting cursor up stops it in the world frame's handler
 /// (`0x51fb00` at `0x4f6c34`, `0x809a60` at `0x51fb25`) before the button's binding runs
 /// (`0x563150` at `0x4f6c76`): the binding's body already reads no cursor.

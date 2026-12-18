@@ -113,7 +113,6 @@ pub(crate) enum Filtered {
 #[derive(Default)]
 pub(crate) struct UiLocals {
     error_tally: super::VmMemo<super::ScriptErrorTally>,
-    was_looking: bool,
     /// The pointer in window pixels where the last pass's moves left it.
     pointer: Option<Vec2>,
 }
@@ -164,11 +163,6 @@ impl UiWalk {
         messages: &[crate::bindings::Taken],
     ) -> Option<Self> {
         use crate::bindings::Taken;
-        let looking = world
-            .get_resource::<crate::player::CameraControl>()
-            .is_some_and(crate::player::CameraControl::is_looking);
-        let returned_to_normal_mouse = locals.was_looking && !looking;
-        locals.was_looking = looking;
         let script = world
             .get_non_send_resource::<UiScript>()
             .map(UiScript::share);
@@ -213,10 +207,6 @@ impl UiWalk {
         lua!(|s| {
             s.set_modifier_keys(mods.sides());
             s.set_window_focused(focused);
-            // Mouse mode returning to normal arms a hover repick (`0x512dd8`).
-            if returned_to_normal_mouse {
-                s.request_hover_repick();
-            }
         });
         crate::ui_script::safe_world::release(p);
         let mut walk = Self {
@@ -324,14 +314,19 @@ impl UiWalk {
     }
 
     /// A button message's bit in the event layer's button word, set or cleared as the message is
-    /// dispatched (`0x47fe54`, `0x47ff38`), ahead of the game UI's filter and every handler.
+    /// dispatched (`0x47fe54`, `0x47ff38`), ahead of the game UI's filter and every handler; a
+    /// press's event kept on the top too.
     pub(crate) fn hold_button(&mut self, message: &crate::bindings::Taken) {
         let crate::bindings::Taken::Button(button, state) = *message else {
             return;
         };
         if let Some(&(_, name)) = UI_MOUSE_BUTTONS.iter().find(|(b, _)| *b == button) {
-            self.script
-                .set_mouse_button_held(name, state == ButtonState::Pressed);
+            let down = state == ButtonState::Pressed;
+            self.script.set_mouse_button_held(name, down);
+            // The mouse-down handler keeps the press's event (`0x4954cc`) ahead of the filter.
+            if down {
+                self.script.store_mouse_press(name);
+            }
         }
     }
 
@@ -622,6 +617,33 @@ pub(crate) fn init_ui_half(app: &mut App) {
 /// full-screen, mouse-enabled `CinematicFrame`.
 pub(super) fn over_ui(egui: bool, hover: Option<u32>) -> bool {
     egui || hover.is_some()
+}
+
+/// The mouse entering relative mode as the word first holds a mouse bit (`0x512d60` at
+/// `0x5fa275`), inside the call that set it: the mouse focus moves to the world frame
+/// (`0x493fb0` at `0x512d7d`), which the arbiter publishes as no frame hovered.
+pub(crate) fn mouse_mode_relative(world: &mut World) {
+    if crate::ui_script::safe_world::lend(world, UiScript::mouse_focus_to_world).is_none() {
+        return;
+    }
+    if let Some(mut hover) = world.get_resource_mut::<PlayerUiHover>() {
+        hover.0 = None;
+    }
+    let egui = world
+        .get_resource::<super::EguiPointerOver>()
+        .is_some_and(|e| e.0);
+    if let Some(mut over) = world.get_resource_mut::<super::PointerOverUi>() {
+        over.0 = over_ui(egui, None);
+    }
+    if let Some(mut panel) = world.get_resource_mut::<super::PointerOverUiPanel>() {
+        panel.0 = over_ui(egui, None);
+    }
+}
+
+/// The mouse back in normal mode as a clear lets go of the word's last mouse bit (`0x512dc0` at
+/// `0x5fa569`), inside its call: the layer update's hover repick is armed (`0x512dd8`).
+pub(crate) fn mouse_mode_normal(world: &mut World) {
+    crate::ui_script::safe_world::lend(world, UiScript::request_hover_repick);
 }
 
 /// The pointer arbiter's two outputs, the panel bit the same answer; the dev half is optional.

@@ -435,6 +435,15 @@ impl UiScript {
                 current,
             )
         };
+        // A move to a new place replaces the kept event, its button none (`0x47fec2`, `0x49462c`).
+        if !repick
+            && self.model_ref().cursor_pos != (x, y)
+            && self.model_ref().stored_press.is_some()
+        {
+            let quiet = self.visual_epoch();
+            self.model_mut().stored_press = None;
+            self.restore_epoch(quiet);
+        }
         if !repick && still {
             return current_hover;
         }
@@ -631,6 +640,100 @@ impl UiScript {
         }
     }
 
+    /// A press as the mouse-down handler takes it, its event kept on the top (`0x4954cc`) ahead of
+    /// the game UI's filter.
+    pub fn store_mouse_press(&mut self, button: &str) {
+        let quiet = self.visual_epoch();
+        self.model_mut().stored_press = Some(button.to_string());
+        self.restore_epoch(quiet);
+    }
+
+    /// The mouse entering relative mode moves the mouse focus to the world frame (`0x493fb0` at
+    /// `0x512d7d`): the old focus's exit runs its `OnLeave` with no motion and the world frame's
+    /// enter its `OnEnter` (no event, `0x493fd7`, `0x493fe9`), then a capture another frame holds
+    /// gets the kept event as a mouse-up through its own handler (`0x49402c`, `0x494041`), at its
+    /// place and with its button, `UNKNOWN` after a move (`0x96f6ba`), and is cleared (`0x494043`).
+    pub fn mouse_focus_to_world(&mut self) {
+        let world = {
+            let model = self.model_ref();
+            model
+                .frame_to_id
+                .iter()
+                .find(|(h, _)| is_world_handle(&model, **h))
+                .map(|(h, id)| (*h, *id))
+        };
+        let world_handle = world.map(|(h, _)| h);
+        let (leave_id, enter_id, minimap_exit) = {
+            let mut model = self.model_mut();
+            let old = model.mouseover;
+            if old == world_handle {
+                (None, None, None)
+            } else {
+                let old_id = old.and_then(|h| {
+                    model
+                        .arena
+                        .frame(h)
+                        .is_some()
+                        .then(|| model.frame_to_id.get(&h).copied())
+                        .flatten()
+                });
+                // A Minimap's exit hides `GameTooltip` (`0x57d58c`) ahead of its `OnLeave`.
+                let minimap_exit = old
+                    .filter(|&h| {
+                        model
+                            .arena
+                            .frame(h)
+                            .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
+                    })
+                    .and_then(|_| model.arena.lookup("GameTooltip"));
+                model.mouseover = world_handle;
+                if let Some(h) = old {
+                    button::update_text_state(&mut model, h);
+                }
+                if let Some(h) = world_handle {
+                    button::update_text_state(&mut model, h);
+                }
+                let leave = old_id.filter(|_| button::hover_notify_runs(&model, old));
+                let enter = world
+                    .map(|(_, id)| id)
+                    .filter(|_| button::hover_notify_runs(&model, world_handle));
+                (leave, enter, minimap_exit)
+            }
+        };
+        if let Some(tip) = minimap_exit {
+            super::tooltip::hide_tooltip(&self.lua, tip);
+        }
+        for (id, script) in [(leave_id, "OnLeave"), (enter_id, "OnEnter")] {
+            if let Some(id) = id {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, id, script, vec![Value::Boolean(false)])
+                {
+                    self.push_error(e);
+                }
+            }
+        }
+        let (capture, at, button) = {
+            let model = self.model_ref();
+            (
+                model.mouse_capture,
+                model.cursor_pos,
+                model
+                    .stored_press
+                    .clone()
+                    .unwrap_or_else(|| "UNKNOWN".to_string()),
+            )
+        };
+        let Some(capture) = capture.filter(|&h| Some(h) != world_handle) else {
+            return;
+        };
+        // The frame half alone: no button word, raise or move test runs for it. Its drop goes to
+        // the mouse focus, the world frame now (`0x48fd2c`).
+        self.frame_mouse_button(at.0, at.1, &button, false, world.map(|(_, id)| id));
+        let mut model = self.model_mut();
+        model.mouse_capture = None;
+        model.mouse_down_on.retain(|_, h| *h != capture);
+    }
+
     /// A press or release the game UI's filter sends straight to the world frame while the mouse
     /// is in relative mode (`0x51fac0`-`0x51faf9`): no hit test, raise or capture, only the world
     /// frame's own handler's frame half. A press arms its drag and runs its `OnMouseDown`
@@ -685,6 +788,9 @@ impl UiScript {
     pub fn mouse_button(&mut self, x: f32, y: f32, button: &str, down: bool) -> bool {
         let hit_id = self.hit_test(x, y);
         self.set_mouse_button_held(button, down);
+        if down {
+            self.store_mouse_press(button);
+        }
         // ── The raise, first ────────────────────────────────────────────────────────────────────
         //
         // The press handler raises the capture (`root+0x80`) else the hover frame (`root+0x7c`),
@@ -728,6 +834,20 @@ impl UiScript {
         {
             crate::script::object::movable::stop_auto_move(&mut self.model_mut());
         }
+        self.frame_mouse_button(x, y, button, down, hit_id)
+    }
+
+    /// The frame half of a button message at `(x, y)`, past the top's raise, title and move tests:
+    /// the capture, else on a press the frame `hit_id` names, runs its own handler, and whether a
+    /// frame other than the world frame took it.
+    fn frame_mouse_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        button: &str,
+        down: bool,
+        hit_id: Option<u32>,
+    ) -> bool {
         // The frame this event goes to: a held capture takes every press and release, chorded ones
         // too (`0x495470`, `0x4947a0`), and only a press with none falls to the hit frame.
         let target_id: Option<u32> = {

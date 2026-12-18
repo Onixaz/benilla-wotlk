@@ -28,7 +28,9 @@ pub(crate) mod safe_world;
 // The press pass orders against it, and the press-frame tests run it as a system of their own.
 #[cfg(test)]
 pub(crate) use input::init_ui_half;
-pub(crate) use input::{Filtered, UiInputParams, UiLocals, UiWalk};
+pub(crate) use input::{
+    mouse_mode_normal, mouse_mode_relative, Filtered, UiInputParams, UiLocals, UiWalk,
+};
 #[cfg(test)]
 mod characterization_tests;
 #[cfg(test)]
