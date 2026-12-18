@@ -325,7 +325,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 // `ToggleAutoRun` (`0x5fc190`): the set or clear by the bit it read (`0x5fc198`),
                 // the engine taking the same, and the abort on the set alone (`0x5fc1dc`-
                 // `0x5fc1e0`).
-                let on = crate::script::model_mut_of(lua).input.control & AUTORUN == 0;
+                let held = match super::calls::ask_host(lua, &super::HostAsk::Autorun) {
+                    Some(answer) => answer == super::HostAnswer::Done,
+                    None => crate::script::model_mut_of(lua).input.control & AUTORUN != 0,
+                };
+                let on = !held;
                 if on {
                     set_bit(lua, AUTORUN);
                 } else {

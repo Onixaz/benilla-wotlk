@@ -661,7 +661,7 @@ fn face_body_to_camera(
     binds: Option<Res<BindingsState>>,
     mut cam: Query<&mut super::FlyCam>,
     mover: Query<&ObjectStore, With<Embodied>>,
-    view_subject: Option<Res<super::view_subject::ViewSubject>>,
+    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
 ) {
     let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
         return;
@@ -672,7 +672,7 @@ fn face_body_to_camera(
         dead: store.0.unit_is_dead(),
         view_is_out: super::state::view_is_out(
             player.foreign_mover.is_none(),
-            view_subject.is_some_and(|v| v.remote.is_some()),
+            mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
     };
     let may_turn =

@@ -587,6 +587,7 @@ pub(crate) fn latch_and_dispatch(
     // loading cover, which clears every bit, the started ones too, and sends nothing (`0x5fac60`).
     // A key's latch meets them in the stuck-latch sweep too, whose up-half runs the Stop.
     let covered = p.cover.as_ref().is_some_and(|c| c.covering());
+    let mut deactivated = false;
     if covered {
         p.state.held.clear();
     } else if p.focus_lost.read().count() > 0 {
@@ -596,16 +597,19 @@ pub(crate) fn latch_and_dispatch(
                 Input::TurnOrAction | Input::CameraOrSelectOrMove | Input::Ascend | Input::Descend
             )
         });
-        resync = true;
+        deactivated = true;
     }
-    if covered || resync {
+    if covered || resync || deactivated {
         crate::ui_script::safe_world::release(p);
         if covered {
             if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
                 player.synced.reset();
             }
-        } else {
+        } else if deactivated {
             crate::player::mover_sync::deactivate_sync(world);
+        } else {
+            // The reload's clear syncs at the last input event's time, as the key's Stop would.
+            crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
         }
         p = inputs.get_mut(world);
     }

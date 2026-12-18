@@ -75,6 +75,9 @@ pub enum HostAsk {
     ChatLine { chat_type: u8, text: String },
     /// Whether the active player's object is held (`0x4d3790` -> `0x4d4db0`): `Done` when it is, `Declined` when not.
     ActivePlayer,
+    /// The input control word's autorun bit as `ToggleAutoRun` reads it (`0x5fc198`): `Done` when
+    /// set, `Declined` when clear.
+    Autorun,
     /// `SendChatMessage`'s body past its argument reads: the language skill, the group gates, the AFK clear and the send (`0x50d2a5`-`0x50d695`).
     ChatSend(super::ChatSend),
     /// `SendAddonMessage`'s send (`0x500560`).

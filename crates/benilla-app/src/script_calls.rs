@@ -625,6 +625,17 @@ fn answer_step(
                 .put_back(earlier);
             Some(HostAnswer::Done)
         }
+        // The word's autorun bit, read at the call (`0x5fc198`), as this pass's syncs left it.
+        HostAsk::Autorun => Some(
+            if world
+                .get_resource::<crate::player::Player>()
+                .is_some_and(|p| p.autorun)
+            {
+                HostAnswer::Done
+            } else {
+                HostAnswer::Declined
+            },
+        ),
         // The active player's object, read at the call (`0x4d3790` -> `0x4d4db0`).
         HostAsk::ActivePlayer => Some(
             if world
