@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::doodad_anim::DoodadAnimHost;
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::time::TimeUpdateStrategy;
 
@@ -109,6 +110,7 @@ fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
         .world_mut()
         .spawn((
             GlobalTransform::from_translation(center),
+            InheritedVisibility::VISIBLE,
             crate::scene_list::SceneAnimLinked(true),
         ))
         .id();
@@ -210,5 +212,38 @@ fn a_linked_trail_outside_the_draw_set_commits_edges_but_draws_no_strip() {
         app.world().resource::<RibbonVerdict>().drawn,
         1,
         "only the trail in the draw set writes its strip"
+    );
+}
+
+/// A hidden attached child model is not walked (`0x828f50`/`0x828f57`): its trail freezes while
+/// the child root is hidden and commits again once shown.
+#[test]
+fn a_hidden_attached_models_trail_freezes_until_shown() {
+    let mut app = sim_app();
+    let (_, model, trail) = spawn_placed_trail(&mut app, [10.0, 0.0, 0.0]);
+    for _ in 0..3 {
+        app.update();
+    }
+    let held = edges(&app, trail);
+    assert!(held >= 2, "visible it commits edges ({held})");
+    app.world_mut()
+        .entity_mut(model)
+        .insert(InheritedVisibility::HIDDEN);
+    for _ in 0..5 {
+        app.update();
+        assert_eq!(
+            edges(&app, trail),
+            held,
+            "hidden, the attachment's trail holds its edges"
+        );
+    }
+    app.world_mut()
+        .entity_mut(model)
+        .insert(InheritedVisibility::VISIBLE);
+    app.update();
+    assert!(
+        edges(&app, trail) >= held,
+        "shown again, the edges are as young as they were ({held} -> {})",
+        edges(&app, trail)
     );
 }

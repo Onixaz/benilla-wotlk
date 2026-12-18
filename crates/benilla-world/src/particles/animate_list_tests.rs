@@ -5,6 +5,7 @@
 use super::*;
 use crate::doodad_anim::DoodadAnimHost;
 use bevy::camera::primitives::Frustum;
+use bevy::camera::visibility::InheritedVisibility;
 use bevy::camera::{Camera, PerspectiveProjection, Projection};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::time::TimeUpdateStrategy;
@@ -115,6 +116,50 @@ fn spawn_on_host(app: &mut App, host: Entity) -> Entity {
     e
 }
 
+/// Spawns a plain looping emitter with resident texture, explicit frames and an optional fade,
+/// placed at `center`.
+fn spawn_framed(
+    app: &mut App,
+    frames: EmitterFrames,
+    center: Vec3,
+    fade: Option<EmitterFade>,
+) -> Entity {
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let emitter = ModelEmitter {
+        def: crate::testing::plain_particle_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &emitter,
+                Transform::from_translation(center),
+                frames,
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    let mut entity = app.world_mut().entity_mut(e);
+    entity.insert(GlobalTransform::from_translation(center));
+    if let Some(fade) = fade {
+        entity.insert(fade);
+    }
+    e
+}
+
 fn set_linked(app: &mut App, host: Entity, linked: bool) {
     app.world_mut()
         .get_mut::<DoodadAnimHost>(host)
@@ -200,5 +245,101 @@ fn a_linked_doodad_outside_the_draw_set_ticks_its_emitter_but_pushes_no_quads() 
     assert!(
         pushed(&app) > 0,
         "a linked cloud in the draw set pushes its quads"
+    );
+}
+
+/// An attached child model out of its attachment is not walked (`0x828f50`/`0x828f57`): its
+/// emitter freezes while the child root is hidden and resumes once shown.
+#[test]
+fn a_hidden_attached_models_emitter_freezes_until_shown() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let child = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            InheritedVisibility::VISIBLE,
+        ))
+        .id();
+    let e = spawn_framed(
+        &mut app,
+        EmitterFrames {
+            owner: Some((child, [0.0; 3])),
+            anchor: Some(child),
+            link_root: Some(host),
+            on_owner_loss: OwnerLoss::Free,
+            ..default()
+        },
+        center,
+        Some(EmitterFade::sphere(1.0, center)),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, age) = pool(&app, e);
+    assert!(live > 0 && age > 0.0, "shown it emits ({live}, {age})");
+    app.world_mut()
+        .entity_mut(child)
+        .insert(InheritedVisibility::HIDDEN);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        pool(&app, e),
+        (live, age),
+        "hidden, the attachment's emitter holds pool and age"
+    );
+    app.world_mut()
+        .entity_mut(child)
+        .insert(InheritedVisibility::VISIBLE);
+    app.update();
+    let (_, resumed) = pool(&app, e);
+    assert!(
+        resumed > age,
+        "shown again, the ages advance ({age} -> {resumed})"
+    );
+}
+
+/// A destroyed owner frees its emitter whatever the animate list says: an unlinked emitter whose
+/// pool is frozen still despawns with its owner (`0x828a00` decides the update, never the free).
+#[test]
+fn a_destroyed_owner_frees_an_unlinked_emitters_pool() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let owner = app
+        .world_mut()
+        .spawn(GlobalTransform::from_translation(center))
+        .id();
+    let e = spawn_framed(
+        &mut app,
+        EmitterFrames {
+            owner: Some((owner, [0.0; 3])),
+            anchor: Some(host),
+            link_root: Some(host),
+            on_owner_loss: OwnerLoss::Free,
+            ..default()
+        },
+        center,
+        Some(EmitterFade::sphere(1.0, center)),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, age) = pool(&app, e);
+    assert!(live > 0 && age > 0.0, "linked, it emits ({live}, {age})");
+    set_linked(&mut app, host, false);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(pool(&app, e), (live, age), "unlinked, pool and age hold");
+    app.world_mut().entity_mut(owner).despawn();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(
+        app.world().get_entity(e).is_err(),
+        "the destroyed owner frees the emitter"
     );
 }

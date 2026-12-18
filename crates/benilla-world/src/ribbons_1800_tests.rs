@@ -43,8 +43,8 @@ fn ribbon_test_app() -> App {
     app
 }
 
-/// A ribbon model that emits ten edges a second for ten seconds, without texture assets.
-fn test_ribbon_model() -> ModelRibbon {
+/// A ribbon model that emits ten edges a second for ten seconds, with its texture resident.
+fn test_ribbon_model(texture: Handle<Image>) -> ModelRibbon {
     let track = |v: f32| benilla_formats::ValueTrack {
         keys: vec![(0, v)],
         interp: 0,
@@ -71,7 +71,7 @@ fn test_ribbon_model() -> ModelRibbon {
             tex_slot: 0,
             visible: None,
         },
-        texture: Some(Handle::default()),
+        texture: Some(texture),
         bone_pivot: [0.0; 3],
         owner_reach: 0.0,
         water_bound: (Vec3::ZERO, 0.0),
@@ -92,7 +92,11 @@ fn spawn_ribbon_owner(app: &mut App, at: [f32; 3], linked: bool) -> Entity {
 /// Spawns a trail through the real spawn path, its edges stored at `owner`.
 fn spawn_test_ribbon(app: &mut App, owner: Entity) -> Entity {
     use bevy::ecs::system::RunSystemOnce;
-    let ribbon = test_ribbon_model();
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let ribbon = test_ribbon_model(texture);
     let e = app
         .world_mut()
         .run_system_once(move |mut commands: Commands| {
@@ -132,14 +136,21 @@ fn ribbons_tick_when_linked_and_draw_only_in_the_draw_set() {
     let beyond_trail = spawn_test_ribbon(&mut app, beyond);
     let live_trail = spawn_test_ribbon(&mut app, in_view);
     let frozen_trail = spawn_test_ribbon(&mut app, stopped);
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.update();
-        assert_eq!(
-            app.world().resource::<RibbonVerdict>().drawn,
-            0,
-            "no resident texture means no strip is drawn"
-        );
     }
+    assert_eq!(
+        app.world().resource::<RibbonVerdict>().drawn,
+        1,
+        "only the linked trail inside the draw set writes its strip"
+    );
+    assert!(
+        !app.world()
+            .resource::<crate::particles::buffer::EffectQuads>()
+            .verts
+            .is_empty(),
+        "the strip's quads are in the effect stream"
+    );
     assert!(
         edges(&app, beyond_trail) > 0,
         "linked beyond the far wall, the edge commits still tick"
