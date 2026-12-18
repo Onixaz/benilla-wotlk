@@ -620,9 +620,13 @@ pub(super) fn over_ui(egui: bool, hover: Option<u32>) -> bool {
 }
 
 /// The mouse entering relative mode as the word first holds a mouse bit (`0x512d60` at
-/// `0x5fa275`), inside the call that set it: the mouse focus moves to the world frame
-/// (`0x493fb0` at `0x512d7d`), which the arbiter publishes as no frame hovered.
+/// `0x5fa275`), inside the call that set it: the world frame's relative bit is set (`0x4f5d30` at
+/// `0x512d6d`), and the mouse focus moves to the world frame (`0x493fb0` at `0x512d7d`), which the
+/// arbiter publishes as no frame hovered.
 pub(crate) fn mouse_mode_relative(world: &mut World) {
+    if let Some(mut relative) = world.get_resource_mut::<crate::target::WorldFrameRelative>() {
+        relative.0 = true;
+    }
     if crate::ui_script::safe_world::lend(world, UiScript::mouse_focus_to_world).is_none() {
         return;
     }
@@ -641,9 +645,15 @@ pub(crate) fn mouse_mode_relative(world: &mut World) {
 }
 
 /// The mouse back in normal mode as a clear lets go of the word's last mouse bit (`0x512dc0` at
-/// `0x5fa569`), inside its call: the layer update's hover repick is armed (`0x512dd8`).
+/// `0x5fa569`), inside its call, in its order: the world frame's relative bit clears (`0x4f5d20` at
+/// `0x512dca`), the layer update's hover repick is armed (`0x512dd8`), then the cursor shows and
+/// the OS mouse mode returns to normal ([`crate::player::camera::cursor_to_normal_in_call`]).
 pub(crate) fn mouse_mode_normal(world: &mut World) {
+    if let Some(mut relative) = world.get_resource_mut::<crate::target::WorldFrameRelative>() {
+        relative.0 = false;
+    }
     crate::ui_script::safe_world::lend(world, UiScript::request_hover_repick);
+    crate::player::camera::cursor_to_normal_in_call(world);
 }
 
 /// The pointer arbiter's two outputs, the panel bit the same answer; the dev half is optional.

@@ -78,6 +78,7 @@ fn world(over_ui: bool) -> World {
     world.init_resource::<crate::ui_script::PlayerUiClickConsumed>();
     world.init_resource::<LookConfig>();
     world.init_resource::<WorldClickTests>();
+    world.init_resource::<crate::target::WorldFrameRelative>();
     world.init_resource::<crate::bindings::BindingsState>();
     world.init_resource::<crate::async_clock::InputEventTime>();
     world.init_resource::<Messages<WorldClick>>();
@@ -417,6 +418,52 @@ fn the_right_release_that_ends_a_mouselook_repicks_the_hover() {
         w.non_send_resource::<UiScript>().hover_repick_armed(),
         "the release's clear arms the repick"
     );
+}
+
+/// The clear of the word's last mouse bit runs the free-look disable and the normal mode whole
+/// inside its call (`0x604850` at `0x5fa538`, `0x512dc0` at `0x5fa569`): the session ends, the
+/// world frame's relative bit clears (`0x4f5d20` at `0x512dca`), the cursor shows (`0x512dfd`) and
+/// is freed where the look took it (`0x47d690` at `0x512e03`), all before the frame's movement idle.
+#[test]
+fn mouselook_stop_returns_the_cursor_inside_its_call() {
+    let mut w = world(false);
+    let start = pointer(&mut w).expect("a pointer");
+    lua(&mut w, "MouselookStart()");
+    assert!(
+        w.resource::<crate::target::WorldFrameRelative>().0,
+        "the start sets the bit"
+    );
+    frame(&mut w, 40.0);
+    w.query::<&mut Window>()
+        .single_mut(&mut w)
+        .unwrap()
+        .set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+
+    lua(&mut w, "MouselookStop()");
+    assert_eq!(
+        w.resource::<CameraControl>().look,
+        None,
+        "the session ended in the call"
+    );
+    assert!(!w.resource::<crate::target::WorldFrameRelative>().0);
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible);
+    assert_eq!(pointer(&mut w), Some(start), "back where the look took it");
+}
+
+/// The normal mode shows the cursor only while the input control's cursor bit holds
+/// (`0x512de7`), which a cinematic clears (`0x528be5`): the look's end frees it and leaves it hidden.
+#[test]
+fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::playing_for_test());
+    lua(&mut w, "MouselookStop()");
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(!c.visible, "the cinematic keeps the cursor hidden");
 }
 
 /// The loading cover's world enter clears the whole word.

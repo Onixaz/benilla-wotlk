@@ -853,7 +853,7 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
 /// action ([`super::camera::default_action_in_call`], `0x4f7880` at `0x5fa68d`).
 pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
     use benilla_ui::script::{BindingInput, HeldInput};
-    let BindingInput::Stop(held, _) = input else {
+    let BindingInput::Stop(held, keep) = input else {
         return;
     };
     let was_mouse = mouse_bits(world);
@@ -864,7 +864,7 @@ pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
         state.apply_script_input(input);
     }
     if was_mouse && !mouse_bits(world) {
-        crate::ui_script::mouse_mode_normal(world);
+        last_mouse_bit_cleared(world, keep);
     }
     if matches!(
         held,
@@ -872,6 +872,14 @@ pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
     ) {
         super::camera::default_action_in_call(world);
     }
+}
+
+/// The clear's tail once it let go of the word's last mouse bit (`0x5fa450`): the free-look disable
+/// with the clear's keep argument (`0x604850` at `0x5fa538`), then the normal mode (`0x512dc0` at
+/// `0x5fa569`).
+pub(crate) fn last_mouse_bit_cleared(world: &mut World, keep: bool) {
+    super::camera::free_look_disabled_in_call(world, keep);
+    crate::ui_script::mouse_mode_normal(world);
 }
 
 /// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit: the mouse is in
@@ -921,7 +929,7 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
             ));
         }
         if was_mouse && !mouse_bits(world) {
-            crate::ui_script::mouse_mode_normal(world);
+            last_mouse_bit_cleared(world, false);
         }
     }
     if on && !was_mouse {

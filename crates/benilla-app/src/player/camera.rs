@@ -1101,10 +1101,10 @@ pub(crate) fn world_button(
         return false;
     };
     rig.world_mouse.take(b, down, owned);
-    // The right release clearing `MouselookStart`'s bit is that bit's clear, which returns the
-    // mouse to normal mode once it was the last (`0x512dc0` at `0x5fa569`).
+    // The right release clearing `MouselookStart`'s bit is that bit's clear, which ends the free
+    // look and returns the mouse to normal mode once it was the last (`0x5fa538`, `0x5fa569`).
     if was_mouse && !super::mover_sync::mouse_bits(world) {
-        crate::ui_script::mouse_mode_normal(world);
+        super::mover_sync::last_mouse_bit_cleared(world, false);
     }
     // Off in capture mode, like `control`.
     let capture = world.contains_resource::<crate::run_mode::CaptureMode>();
@@ -1223,6 +1223,48 @@ pub(crate) fn mouselook_in_call(world: &mut World, on: bool) {
 pub(crate) fn turn_bit_cleared_in_call(world: &mut World) {
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         rig.world_mouse.mouselook(false);
+    }
+}
+
+/// The free-look disable inside the clear that lets go of the word's last mouse bit (`0x604850` at
+/// `0x5fa538`): the look session ends there, and the camera's sticky bit takes the clear's keep
+/// argument (`0x60485b`-`0x60486a`). The cursor is the normal mode's ([`cursor_to_normal_in_call`]).
+pub(crate) fn free_look_disabled_in_call(world: &mut World, keep: bool) {
+    if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        rig.look = None;
+        rig.freelook = false;
+        rig.vehicle_facing_latched = false;
+        rig.cursor_released = false;
+        rig.follow.sticky = keep;
+    }
+}
+
+/// The normal mode's cursor inside its call (`0x512de2`-`0x512e03`): the hardware cursor shows while
+/// the input control's cursor bit holds (`[ic+0x58] & 1` at `0x512de7`, cleared while a cinematic
+/// or a movie plays, `0x528be5`, `0x523604`), and the OS mouse mode back to normal frees the cursor
+/// where the relative mode took it (`0x47d690` at `0x512e03` -> `0x86a020` -> `0x8695b0`).
+pub(crate) fn cursor_to_normal_in_call(world: &mut World) {
+    let _ = world.run_system_cached(cursor_to_normal);
+}
+
+/// [`cursor_to_normal_in_call`]'s system: a cursor the window already handed back stays put.
+fn cursor_to_normal(
+    mut rig: ResMut<CameraControl>,
+    cinematic: Option<Res<crate::cinematic::Cinematic>>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
+) {
+    let stash = rig.cursor_stash.take();
+    let (mut window, mut cursor_opts) = window.into_inner();
+    if cursor_opts.grab_mode != CursorGrabMode::Locked {
+        return;
+    }
+    let shown =
+        !cinematic.is_some_and(|c| c.is_playing()) && !movie.is_some_and(|m| m.is_playing());
+    cursor_opts.grab_mode = CursorGrabMode::None;
+    cursor_opts.visible = shown;
+    if let Some(pos) = stash {
+        window.set_cursor_position(Some(pos));
     }
 }
 

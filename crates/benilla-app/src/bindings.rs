@@ -645,8 +645,8 @@ pub(crate) fn run_input_pass(
     let autorun = world
         .get_resource::<crate::player::Player>()
         .is_some_and(|p| p.autorun);
-    // The word's mouse bits ahead of the head's clears, whose last clear returns the mouse to
-    // normal mode (`0x5fa450` at `0x5fac72`, `0x512dc0` at `0x5fa569`).
+    // The word's mouse bits ahead of the head's clears, whose last clear ends the free look and
+    // returns the mouse to normal mode (`0x5fa450` at `0x5fac72`, `0x5fa538`, `0x5fa569`).
     let was_mouse = in_world && crate::player::mover_sync::mouse_bits(world);
     let mut p = inputs.get_mut(world);
     // A chord against the live table as it stands now.
@@ -750,7 +750,7 @@ pub(crate) fn run_input_pass(
         crate::ui_script::safe_world::release(p);
         crate::player::camera::world_mouse_head(world, covered);
         if was_mouse && !crate::player::mover_sync::mouse_bits(world) {
-            crate::ui_script::mouse_mode_normal(world);
+            crate::player::mover_sync::last_mouse_bit_cleared(world, false);
         }
         p = inputs.get_mut(world);
     }

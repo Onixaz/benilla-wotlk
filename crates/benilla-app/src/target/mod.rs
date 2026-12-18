@@ -167,6 +167,12 @@ impl Hovered {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FocusFrameUnit(pub(crate) Option<Option<u64>>);
 
+/// The world frame's relative-mode bit (`[frame+0x31c] & 2`): set as the mouse enters relative
+/// mode (`0x4f5d30` at `0x512d6d`) and cleared as it returns to normal (`0x4f5d20` at `0x512dca`),
+/// both inside the bit's call. While it stands the object track picks nothing (`0x4f8196`).
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WorldFrameRelative(pub(crate) bool);
+
 /// Whether the world frame holds the mouse focus this layer update (`0x4fa091`, `0x4fa094`), read
 /// from the focus cell at the pass; a nameplate under the pointer is the world's (`0x98ffb9`).
 /// Only then does the update hit-test the world and reach the terrain track (`0x4fa13a`,
@@ -428,6 +434,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<Hovered>()
             .init_resource::<FocusFrameUnit>()
             .init_resource::<WorldFrameFocus>()
+            .init_resource::<WorldFrameRelative>()
             .init_resource::<ReticleCell>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
