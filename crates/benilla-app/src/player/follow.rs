@@ -128,8 +128,8 @@ pub(super) struct FollowInput<'w, 's> {
     rig: Res<'w, CameraControl>,
     /// The mover's descriptor block, for the cancel terms that are state: health and stun.
     mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
-    /// What the camera orbits, for the far-sight term; possibly a frame behind its publisher.
-    view_subject: Res<'w, super::view_subject::ViewSubject>,
+    /// The active player's mode word, for the far-sight term.
+    mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
 }
 
 impl FollowInput<'_, '_> {
@@ -157,9 +157,12 @@ impl FollowInput<'_, '_> {
         self.mover.single().is_ok_and(|s| {
             super::state::MoverInput {
                 dead: s.0.unit_is_dead(),
+                // The active player's far-sight bit (`0x5fa0ad`).
                 view_is_out: super::state::view_is_out(
                     driving_own_body,
-                    self.view_subject.remote.is_some(),
+                    self.mode
+                        .as_ref()
+                        .is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
                 ),
             }
             .torn_down(rooted, s.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0)
@@ -395,6 +398,45 @@ mod tests {
             wrap_pi(after - (PI - 0.05)) > 0.0,
             "should wrap forward across ±π"
         );
+    }
+
+    /// The teardown leg's far-sight term is the active player's far-sight bit (`0x5fa0ad`, through
+    /// `0x5fa110`), not what the camera orbits: the bit alone ends a follow, a remote subject alone
+    /// does not.
+    #[test]
+    fn the_follow_teardown_reads_the_far_sight_bit_not_the_view_subject() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut seen = Vec::new();
+        for (engaged, remote) in [(false, true), (true, false)] {
+            let mut w = World::new();
+            w.init_resource::<CameraControl>();
+            w.insert_resource(crate::auto_combat::CombatModeFlags(
+                u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
+            ));
+            let subject = w.spawn_empty().id();
+            w.insert_resource(super::super::view_subject::ViewSubject {
+                remote: remote.then_some(super::super::view_subject::RemoteView {
+                    entity: subject,
+                    feet: Vec3::ZERO,
+                    pivot_height: 2.0,
+                    facing: 0.0,
+                }),
+                ..Default::default()
+            });
+            w.spawn((
+                crate::net::Embodied,
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_HEALTH,
+                    100,
+                )])),
+            ));
+            let player = Player::default();
+            seen.push(
+                w.run_system_once(move |input: FollowInput| input.level_cancels(&player))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(seen, [false, true]);
     }
 
     /// Jump and key releases survive: they reach the guard with `realStart = 0` or never reach it.
