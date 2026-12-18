@@ -272,7 +272,6 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("particles::buffer::begin_effect_frame", "CLOSE/absorb"),
     ("ribbons::RibbonSeq", "CLOSE/absorb"),
     ("ribbons::RibbonTrail", "CLOSE/invert"),
-    ("ribbons::spawn_ribbon", "CLOSE/absorb"),
     ("rig_palette::RigPaletteMirrors", "CLOSE/absorb"),
     ("rig_palette::RigPart", "CLOSE/absorb"),
     ("rig_palette::RigStarved", "CLOSE/invert"),

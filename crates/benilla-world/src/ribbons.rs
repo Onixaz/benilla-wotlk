@@ -561,7 +561,8 @@ pub(crate) fn simulate_ribbons(
     }
 }
 
-/// Registers the per-frame ribbon simulation; the model spawn sites call [`spawn_ribbon`].
+/// Registers the per-frame ribbon simulation; the model spawn sites call [`spawn_ribbon`] or
+/// [`spawn_ribbon_linked`].
 pub struct RibbonPlugin;
 
 impl Plugin for RibbonPlugin {

@@ -157,6 +157,14 @@ pub struct AttachmentVisibility(pub Arc<benilla_formats::AttachmentVisibility>);
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttachedSlot(pub u16);
 
+/// A parent model's attachment visibility tracks and its sequence clock for sampling them.
+type AttachmentClock = (
+    &'static AttachmentVisibility,
+    Option<&'static bevy::animation::AnimationPlayer>,
+    Option<&'static benilla_assets::ModelAnimations>,
+    Option<&'static DoodadAnimHost>,
+);
+
 /// Reads a model root's scene animate list membership written by the frame's culls
 /// (`0x823f10`): a placed doodad's [`DoodadAnimHost`] or a unit's or GameObject's
 /// [`SceneAnimLinked`]. A root with neither yet judged is linked, and an attached child model
@@ -168,16 +176,7 @@ pub(crate) struct ModelLinks<'w, 's> {
     models: Query<'w, 's, &'static SceneAnimLinked>,
     parents: Query<'w, 's, &'static crate::model_fade::ParentModel>,
     slots: Query<'w, 's, &'static AttachedSlot>,
-    tracks: Query<
-        'w,
-        's,
-        (
-            &'static AttachmentVisibility,
-            Option<&'static bevy::animation::AnimationPlayer>,
-            Option<&'static benilla_assets::ModelAnimations>,
-            Option<&'static DoodadAnimHost>,
-        ),
-    >,
+    tracks: Query<'w, 's, AttachmentClock>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
 }
 
