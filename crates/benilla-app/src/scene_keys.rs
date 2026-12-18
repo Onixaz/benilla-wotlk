@@ -2873,3 +2873,7 @@ mod tests_1800;
 #[cfg(test)]
 #[path = "scene_keys_link_tests.rs"]
 mod link_tests;
+
+#[cfg(test)]
+#[path = "scene_keys_attached_tests.rs"]
+mod attached_tests;

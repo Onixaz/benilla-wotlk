@@ -866,3 +866,7 @@ mod nock_tests {
         assert!(world.get::<NockLatch>(unit).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "nock_gate_tests.rs"]
+mod nock_gate_tests;

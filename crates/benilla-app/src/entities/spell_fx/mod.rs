@@ -2253,3 +2253,7 @@ mod tests {
 #[cfg(test)]
 #[path = "link_1800_tests.rs"]
 mod link_1800_tests;
+
+#[cfg(test)]
+#[path = "attached_keys_tests.rs"]
+mod attached_keys_tests;
