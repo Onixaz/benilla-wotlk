@@ -1010,7 +1010,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     app.init_resource::<crate::player::Player>();
     app.world_mut()
         .resource_mut::<crate::player::Player>()
-        .aim_pitch(0.25);
+        .aim_pitch(0.25, 0);
 
     let store = ObjectFields::from_pairs(&[PLAYER_TYPE, (FIELD_PLAYER_FLAGS, 0x10000)])
         .into_created(ObjectType::Player);
