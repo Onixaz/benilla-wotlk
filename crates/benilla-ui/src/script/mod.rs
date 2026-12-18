@@ -331,7 +331,8 @@ pub use battlefield_queue::{
     BattlemasterRow, WorldPvpQueueView, INSTANCE_TYPE_ARENA, RANDOM_BATTLEGROUND,
 };
 pub use battlefield_score::{
-    BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn, BattlefieldTeamView, ScoreName,
+    BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn, BattlefieldTeamView, ScoreBoard,
+    ScoreName,
 };
 pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;

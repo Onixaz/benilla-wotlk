@@ -84,11 +84,15 @@ fn load_movies(mut commands: Commands, assets: Option<Res<benilla_assets::WorldA
     }
 }
 
-/// The screen width the movie's file lookup (`0x518700`) reads from `gxResolution`'s `"%dx%d"` (`0x518765`).
-fn screen_width(resolution: Option<&str>) -> u32 {
+/// The screen width the movie's file lookup (`0x518700`) reads from `gxResolution`'s `"%dx%d"`
+/// (`0x518765`), falling back to the primary window's physical width when benilla's `gxResolution`
+/// is unpicked (`""`).
+fn screen_width(resolution: Option<&str>, window_width: Option<u32>) -> u32 {
     resolution
-        .and_then(|r| r.split('x').next())
-        .and_then(|w| w.trim().parse().ok())
+        .and_then(|r| r.split(['x', 'X']).next())
+        .and_then(|w| w.trim().parse::<u32>().ok())
+        .filter(|&w| w > 0)
+        .or(window_width.filter(|&w| w > 0))
         .unwrap_or(0)
 }
 
@@ -99,6 +103,7 @@ fn on_trigger_movie(
     mut playing: ResMut<MoviePlaying>,
     movies: Res<Movies>,
     cvars: Option<Res<crate::cvars::Cvars>>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     player: Query<(), With<SelfPlayer>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
@@ -106,7 +111,10 @@ fn on_trigger_movie(
         return;
     };
     let resolution = cvars.as_deref().and_then(|c| c.get("gxResolution"));
-    if !playing.start(movie_id, &movies.0, screen_width(resolution)) || player.is_empty() {
+    let window_width = window.single().ok().map(|w| w.resolution.physical_width());
+    if !playing.start(movie_id, &movies.0, screen_width(resolution, window_width))
+        || player.is_empty()
+    {
         return;
     }
     if let Some((name, volume)) = playing.movie.clone() {
@@ -184,7 +192,10 @@ mod tests {
 
     #[test]
     fn the_width_is_gx_resolution_s_first_number() {
-        assert_eq!(screen_width(Some("1920x1080")), 1920);
-        assert_eq!(screen_width(None), 0);
+        assert_eq!(screen_width(Some("1920x1080"), Some(1600)), 1920);
+        assert_eq!(screen_width(Some("800X600"), Some(1920)), 800);
+        assert_eq!(screen_width(Some(""), Some(1600)), 1600);
+        assert_eq!(screen_width(None, Some(1600)), 1600);
+        assert_eq!(screen_width(None, None), 0);
     }
 }

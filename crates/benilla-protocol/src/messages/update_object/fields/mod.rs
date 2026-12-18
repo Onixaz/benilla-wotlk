@@ -461,6 +461,25 @@ impl ObjectFields {
         true
     }
 
+    /// Relative predicted-health adjustment (`0x71c260`, called from `0x751187` for environmental
+    /// damage): skips a negative delta when `UNIT_FIELD_FLAGS_2 & 0x100` is set (`0x71c266`-`0x71c27b`),
+    /// otherwise adds `delta` to the live predicted health, clamping a result below 1 to 1
+    /// (`0x71c285`-`0x71c28f`) and otherwise capping at `UNIT_FIELD_MAXHEALTH` (`0x71c299`-`0x71c2a8`).
+    pub fn nudge_predicted_health(&mut self, delta: i32) -> bool {
+        if delta < 0 && self.unit_flags2() & 0x100 != 0 {
+            return false;
+        }
+        let cur = self.unit_predicted_health().unwrap_or(0) as i32;
+        let sum = cur.wrapping_add(delta);
+        let next = if sum < 1 {
+            1u32
+        } else {
+            let max = self.unit_max_health().unwrap_or(0) as i32;
+            sum.min(max) as u32
+        };
+        self.set_predicted_health(next)
+    }
+
     /// The predicted health while one stands.
     fn predicted_health(&self) -> Option<u32> {
         self.shadow.as_deref()?.health

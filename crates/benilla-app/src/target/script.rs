@@ -242,6 +242,21 @@ impl ScriptSelect<'_, '_> {
     }
 }
 
+/// Clear the target through the setter (`0x524bf0(0, 0)`), e.g. on player death (`0x6dc16e`).
+pub(crate) fn clear_target_in_world(world: &mut World) {
+    if !world.contains_resource::<crate::target::Selection>() {
+        return;
+    }
+    super::setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached(
+            |mut commit: SelectCommit, mut ui: ResMut<UiEvents>| {
+                commit.clear(&mut *ui);
+                true
+            },
+        ))
+    });
+}
+
 /// Drain the chat layer's `/target <name>` asks, each a setter step; an unheld pick's sound goes
 /// through the VM's sound queue, as the Lua path's does.
 pub(crate) fn target_by_name_requests(world: &mut World) {

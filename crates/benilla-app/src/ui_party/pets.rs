@@ -21,7 +21,16 @@ use super::GroupState;
 /// The roster names the pet's owner with no object, on the terms it answers `UnitExists`: the party
 /// half of `UnitPlayerOrPetInParty` compares guids alone.
 pub(super) fn record_state(group: &GroupState, guid: u64, owner: u64, exists: bool) -> UnitState {
-    let record = group.pet_record(guid);
+    stats_state(group.pet_record(guid), guid, owner, exists)
+}
+
+/// [`record_state`] off the owner's record in hand.
+pub(super) fn stats_state(
+    record: Option<&benilla_protocol::messages::PartyMemberStatsInfo>,
+    guid: u64,
+    owner: u64,
+    exists: bool,
+) -> UnitState {
     UnitState {
         exists,
         guid,

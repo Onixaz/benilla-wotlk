@@ -60,12 +60,26 @@ fn the_build_flags_answer_as_the_shipped_client_on_a_realm_login() {
     assert!(!s.eval::<bool>("return IsBNLogin()").unwrap());
 }
 
-/// The in-game binding of the glue's verb: `gxResolution`'s width.
+/// The in-game binding of the glue's verb: `gxResolution`'s width, falling back to the active
+/// screen resolution's width while `gxResolution` is benilla's unpicked `""`.
 #[test]
 fn the_movie_resolution_is_the_resolution_width_in_game_too() {
-    let s = UiScript::new().unwrap();
+    let mut s = UiScript::new().unwrap();
     s.register_cvars([("gxResolution", "1600x900")]);
     assert_eq!(s.eval::<i64>("return GetMovieResolution()").unwrap(), 1600);
+
+    s.set_cvar_host("gxResolution", "");
+    assert_eq!(s.eval::<i64>("return GetMovieResolution()").unwrap(), 0);
+
+    let hd = crate::script::ScreenResolution {
+        width: 1920,
+        height: 1080,
+    };
+    s.set_screen_resolutions(vec![hd], Some(hd));
+    assert_eq!(s.eval::<i64>("return GetMovieResolution()").unwrap(), 1920);
+
+    s.set_cvar_host("gxResolution", "800x600");
+    assert_eq!(s.eval::<i64>("return GetMovieResolution()").unwrap(), 800);
 }
 
 /// With profiling off every time is 0, but `0x81aa00` counts each signalled event, and

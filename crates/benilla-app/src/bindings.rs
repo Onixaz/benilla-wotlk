@@ -248,7 +248,7 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
 /// One slot's keys into its stored set (`0x564310`); true once no slot is owed.
 fn seat_slot(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) -> bool {
     use crate::account_data::store::BINDINGS_ACCOUNT;
-    let defaults = script.default_bindings();
+    let defaults = script.default_binding_modes();
     let text = String::from_utf8_lossy(bytes);
     let (set, bit) = if slot == BINDINGS_ACCOUNT {
         (1, 1)
@@ -256,11 +256,11 @@ fn seat_slot(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]
         (2, 2)
     };
     if set == 2 && text.is_empty() {
-        script.seed_binding_set(2, None);
+        script.seed_binding_set_modes(2, None);
         script.seed_modified_click_set(2, None);
     } else {
         let (keys, clicks) = wtf::decode(&text, &defaults);
-        script.seed_binding_set(set, Some(keys));
+        script.seed_binding_set_modes(set, Some(keys));
         script.seed_modified_click_set(set, Some(clicks));
     }
     let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
@@ -299,9 +299,9 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     if dirty & 0b110 == 0 {
         return;
     }
-    let defaults = script.default_bindings();
+    let defaults = script.default_binding_modes();
     let file = |set: u32| -> Vec<u8> {
-        match script.stored_binding_set(set) {
+        match script.stored_binding_set_modes(set) {
             Some(keys) => wtf::encode(
                 &keys,
                 &defaults,
@@ -317,6 +317,28 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     }
     slots.push((BINDINGS_CHARACTER, file(2)));
     crate::account_data::save_slots(world, &slots);
+}
+
+/// `0x5206e0`: enable combat binding mode 1 (`0x55e550`) when our active player is in combat
+/// (`UNIT_FIELD_FLAGS & 0x80000`), in auto-ranged combat mode (`[+0x1858] & 0x2`), or attacking
+/// in melee (`0x71af90`). No-op without an active player object.
+pub(crate) fn refresh_combat_binding_layer(world: &mut World) {
+    let mut me = world.query_filtered::<(
+        &crate::net::ObjectStore,
+        Has<crate::creature_anim::Engaged>,
+        Has<crate::creature_anim::AttackSent>,
+    ), With<crate::net::SelfPlayer>>();
+    let Some((store, engaged, sent)) = me.iter(world).next() else {
+        return;
+    };
+    let in_combat = store.0.unit_flags() & 0x0008_0000 != 0;
+    let auto_mode = world
+        .get_resource::<crate::auto_combat::CombatModeFlags>()
+        .is_some_and(|m| m.auto());
+    let enable = in_combat || auto_mode || engaged || sent;
+    crate::ui_script::safe_world::lend(world, |script| {
+        script.set_binding_mode(1, enable);
+    });
 }
 
 /// A wheel delta in lines (notches), whatever unit the OS reported: a trackpad's `Pixel` deltas
@@ -2962,5 +2984,96 @@ mod tests {
             taken,
             [Some(Vec2::new(7.0, -1.0)), None, Some(Vec2::new(-5.0, 0.0))]
         );
+    }
+
+    /// `#1695` (`0x5206e0` -> `0x55e550`): combat binding mode 1 activates when our player has
+    /// `UNIT_FLAG_IN_COMBAT`, `MODE_AUTO`, or melee `Engaged`/`AttackSent`, firing
+    /// `UPDATE_BINDINGS` on transitions only.
+    #[test]
+    fn refresh_combat_binding_layer_tracks_combat_auto_ranged_and_melee() {
+        use crate::auto_combat::{CombatModeFlags, MODE_AUTO};
+        use crate::creature_anim::{AttackSent, Engaged};
+        use crate::net::{ObjectStore, SelfPlayer};
+        use benilla_protocol::{field, ObjectFields};
+
+        let mut world = World::new();
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+                UPDATES = 0
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("UPDATE_BINDINGS")
+                f:SetScript("OnEvent", function() UPDATES = UPDATES + 1 end)
+                "#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        world.init_resource::<CombatModeFlags>();
+
+        let me = world
+            .spawn((SelfPlayer, ObjectStore(ObjectFields::from_pairs(&[]))))
+            .id();
+
+        let mode1 = |w: &World| {
+            w.get_non_send_resource::<UiScript>()
+                .unwrap()
+                .binding_mode_enabled(1)
+        };
+        let updates = |w: &World| {
+            w.get_non_send_resource::<UiScript>()
+                .unwrap()
+                .eval::<i64>("return UPDATES")
+                .unwrap()
+        };
+
+        // Idle: mode 1 stays off, no event.
+        refresh_combat_binding_layer(&mut world);
+        assert!(!mode1(&world));
+        assert_eq!(updates(&world), 0);
+
+        // 1. UNIT_FLAG_IN_COMBAT (0x80000) turns mode 1 on.
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[(
+                field::FIELD_UNIT_FLAGS,
+                0x0008_0000,
+            )])));
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // 2. Adding MODE_AUTO while already active does not re-fire.
+        world.resource_mut::<CombatModeFlags>().0 = MODE_AUTO;
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // Dropping combat flag while MODE_AUTO is still set keeps mode 1 active.
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[])));
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // 3. Dropping MODE_AUTO while Engaged/AttackSent is set keeps mode 1 active.
+        world.entity_mut(me).insert(Engaged(0x42));
+        world.resource_mut::<CombatModeFlags>().0 = 0;
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        world.entity_mut(me).remove::<Engaged>();
+        world.entity_mut(me).insert(AttackSent);
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // 4. All three off: mode 1 disables and fires UPDATE_BINDINGS once.
+        world.entity_mut(me).remove::<AttackSent>();
+        refresh_combat_binding_layer(&mut world);
+        assert!(!mode1(&world));
+        assert_eq!(updates(&world), 2);
     }
 }

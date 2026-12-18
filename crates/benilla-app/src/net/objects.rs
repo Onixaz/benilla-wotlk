@@ -440,7 +440,31 @@ fn revive_with_merged(
     if store.object_type() == Some(benilla_protocol::messages::ObjectType::Container) {
         fill_container_recreate_slots(&mut merged, &store);
     }
+    // Re-enabled player of the other arena side (`0x6e1dbd`, `0x6e1de7`): re-arms slot & forced refresh.
+    let revive_arena = benilla_protocol::guid::is_player(guid)
+        .then(|| {
+            let side = store.player_arena_faction()?;
+            let charm = store.unit_charm().unwrap_or(0);
+            let own_pet = if charm != 0 {
+                charm
+            } else {
+                store.unit_summon().unwrap_or(0)
+            };
+            Some((side, own_pet))
+        })
+        .flatten();
     sc.commands.entity(e).insert(ObjectStore(store));
+    if let Some((side, own_pet)) = revive_arena {
+        let (index, stores) = (&sc.index, &sc.stores);
+        let pet_of = |g: u64| {
+            if g == guid {
+                return Some(own_pet);
+            }
+            crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
+        };
+        sc.arena_slots
+            .streamed_player(side, &sc.arena, guid, &pet_of, &mut sc.ui);
+    }
     Some((e, merged))
 }
 
@@ -1103,7 +1127,19 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
         sc.parked
             .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
         guids.retain(|&g| sc.self_guid.0 != Some(g));
+        let mut held_for_unseen = Vec::new();
         for &guid in &guids {
+            // `0x4d72ce` -> `0x54abf0`: arena out-of-range `"unseen"` before object deactivation,
+            // for an object the manager holds (`0x4d72b1`). The object leaves the manager only
+            // after it (`0x4d72d6`-`0x4d7305`), so its removal is a later step of this handler.
+            if sc.arena.active() && sc.index.0.contains_key(&guid) {
+                let (index, stores) = (&sc.index, &sc.stores);
+                let pet_of =
+                    |g: u64| crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?);
+                sc.arena_slots
+                    .mark_left_view(guid, &sc.arena, &pet_of, &mut sc.ui);
+                held_for_unseen.push(guid);
+            }
             item_disable_watch(&mut sc, guid);
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
@@ -1116,8 +1152,28 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
                 sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
             }
+            if held_for_unseen.contains(&guid) {
+                sc.ui.world(move |world| object_left_range(world, guid));
+            }
         }
+        guids.retain(|g| !held_for_unseen.contains(g));
         objects_removed(guids, &mut sc.commands, &mut sc.index);
+    }
+}
+
+/// [`objects_removed`] for one guid as a step of its own, inside the handler's run.
+fn object_left_range(world: &mut bevy::ecs::world::World, guid: u64) {
+    let Some(e) = world
+        .get_resource_mut::<GuidIndex>()
+        .and_then(|mut index| index.0.remove(&guid))
+    else {
+        return;
+    };
+    if world.get::<crate::transport::Transport>(e).is_none() {
+        parked::park_entity(world, guid, e, std::time::Instant::now());
+    }
+    if let Ok(ent) = world.get_entity_mut(e) {
+        tear_down(ent);
     }
 }
 
@@ -2962,6 +3018,8 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     if let Some(in_combat) = merged.combat_moved {
         sc.ui
             .write(move |script| script.set_regen_enabled(!in_combat));
+        // `0x524600` updates combat binding mode 1 (`0x5206e0`) on combat state edges.
+        sc.ui.world(crate::bindings::refresh_combat_binding_layer);
     }
     if merged.taxi_landed {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);

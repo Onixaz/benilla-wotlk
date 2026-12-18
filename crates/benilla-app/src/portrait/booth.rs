@@ -194,6 +194,7 @@ impl BoothBillboard {
 pub(super) struct BoothEffects {
     pub(super) bone: u16,
     pub(super) offset: Vec3,
+    pub(super) scale: f32,
     pub(super) emitters: Vec<benilla_assets::ModelEmitter>,
 }
 
@@ -286,7 +287,7 @@ pub(super) fn spawn_booth_effects(
         // `ModelAlphas` walks that chain. `ModelFade`, not `ModelAlpha`: a bake has no ramps, so
         // the declared value is read as is.
         let mut host = commands.spawn((
-            Transform::from_translation(fx.offset),
+            Transform::from_translation(fx.offset).with_scale(Vec3::splat(fx.scale)),
             Visibility::default(),
             ChildOf(joint),
             layer.clone(),

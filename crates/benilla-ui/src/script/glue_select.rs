@@ -489,7 +489,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, _: MultiValue| Ok(model(lua).glue.roster.records.len() as f64))?,
     )?;
 
-    // `0x4e3170`: one number or `Usage: GetCharacterInfo(index)`, then eight values on every
+    // `0x4e3170`: one number or `Usage: GetCharacterInfo(index)`, then ten values on every
     // returning path; off the roster the tuple is nil, nil, nil, 0, nil, nil, 0, nil.
     g.set(
         "GetCharacterInfo",

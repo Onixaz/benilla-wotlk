@@ -437,13 +437,18 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(u) = token.as_ref().and_then(|t| model.unit(t)) else {
                 return Ok(0i64);
             };
-            Ok(if u.level == 0 {
-                0
-            } else if level_reads_unknown(&u, crate::script::item_stats::player_level()) {
-                -1
-            } else {
-                i64::from(u.level)
-            })
+            // The hostile and boss legs run before the level test (`0x60fa83`-`0x60fabd`): a boss
+            // at level 0 reads -1, any other level 0 reads 0 (`0x60face`).
+            Ok(
+                if u.is_boss
+                    || (u.level != 0
+                        && level_reads_unknown(&u, crate::script::item_stats::player_level()))
+                {
+                    -1
+                } else {
+                    i64::from(u.level)
+                },
+            )
         })?,
     )?;
 

@@ -1292,6 +1292,34 @@ impl LiveState for LiveView<'_, '_> {
         self.score.names_pending()
     }
 
+    fn battlefield_board(&self) -> Option<&benilla_ui::script::ScoreBoard> {
+        self.score.board()
+    }
+
+    fn set_battlefield_score_faction(&mut self, filter: i32) -> Option<bool> {
+        let arena =
+            self.battlefield.instance().instance_type == benilla_ui::script::INSTANCE_TYPE_ARENA;
+        let index = self.index.as_deref();
+        let stores = &self.stores;
+        self.score.set_filter_and_rebuild(filter, arena, |g| {
+            let &e = index?.0.get(&g)?;
+            let store = stores.get(e).ok()?;
+            Some((store.0.unit_race()?, store.0.unit_class()?))
+        })
+    }
+
+    fn sort_battlefield_score_data(&mut self, column: u32) -> Option<bool> {
+        let arena =
+            self.battlefield.instance().instance_type == benilla_ui::script::INSTANCE_TYPE_ARENA;
+        let index = self.index.as_deref();
+        let stores = &self.stores;
+        self.score.sort_by_column(column, arena, |g| {
+            let &e = index?.0.get(&g)?;
+            let store = stores.get(e).ok()?;
+            Some((store.0.unit_race()?, store.0.unit_class()?))
+        })
+    }
+
     fn arena_opponent_count(&self) -> usize {
         self.arena.as_ref().map_or(0, |a| a.count())
     }
@@ -3247,11 +3275,14 @@ impl LiveState for LiveView<'_, '_> {
             self.items.as_deref()?,
             self.commands.as_deref()?,
         );
+        let dual_wields =
+            crate::ui_items::can_dual_wield(self.actions.as_deref(), self.spells.as_deref());
         Some(sheet.combat_stats(
             store,
             items,
             commands,
             self.classes.as_deref().map(|t| &t.0),
+            dual_wields,
         ))
     }
 

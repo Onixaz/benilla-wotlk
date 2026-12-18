@@ -289,7 +289,7 @@ pub(super) fn spawn_part(
     };
     let set = mats.fade_set();
     // A fresh part spawns on its blend twin at alpha ≈0 and a joiner at the ramp's current alpha,
-    // so neither flashes for a frame before `apply_render_fade` ramps `α = t³`.
+    // so neither flashes for a frame before `apply_render_fade` ramps linearly (`0x743e10`).
     let effective = PartFade::resolve(dress.fade, &set);
     let (init_mat, tag_alpha) = effective.seed(&set, dress.now);
     // A part with a palette slot and a skinned twin draws the twin (`WOW_RIG_SKIN`); any other

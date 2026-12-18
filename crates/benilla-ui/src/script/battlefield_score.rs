@@ -77,23 +77,23 @@ const SORT_COLUMNS: usize = 17;
 
 /// The board: the rows, the result, the columns, the filter, the sort criteria and the order.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ScoreBoard {
-    pub(crate) rows: Vec<BattlefieldScoreRow>,
+pub struct ScoreBoard {
+    pub rows: Vec<BattlefieldScoreRow>,
     /// `0xbea588`.
-    pub(crate) ended: bool,
+    pub ended: bool,
     /// `0xbea58c`.
-    pub(crate) winner: u8,
-    pub(crate) teams: [BattlefieldTeamView; 2],
+    pub winner: u8,
+    pub teams: [BattlefieldTeamView; 2],
     /// The columns `0xbea5ac` counts.
-    pub(crate) columns: Vec<BattlefieldStatColumn>,
+    pub columns: Vec<BattlefieldStatColumn>,
     /// `SetBattlefieldScoreFaction`'s store (`0xacd170`): `-1` every team.
-    pub(crate) filter: i32,
+    pub filter: i32,
     /// `(column, descending)`, most significant first; column `i` at `i` to start.
     criteria: [(u32, bool); SORT_COLUMNS],
     /// The rows as the array holds them: wire order until a rebuild sorts it.
-    pub(crate) order: Vec<usize>,
+    pub order: Vec<usize>,
     /// The filtered count (`0xbea580`).
-    pub(crate) filtered: usize,
+    pub filtered: usize,
 }
 
 impl Default for ScoreBoard {
@@ -168,14 +168,57 @@ impl ScoreBoard {
         Ordering::Equal
     }
 
-    /// The rebuild (`0x54aa30`): nothing while a name is pending (`0x54aa39`); true when it ran.
-    fn rebuild(&mut self) -> bool {
-        if names_pending() {
+    /// `MSG_PVP_LOG_DATA`'s writes (`0x54d280`); the count and order wait for the rebuild.
+    pub fn set_log(&mut self, log: BattlefieldScores) {
+        if let Some(teams) = log.teams {
+            self.teams = teams;
+        }
+        self.ended = log.ended;
+        if log.ended {
+            self.winner = log.winner;
+        }
+        self.order = (0..log.rows.len()).collect();
+        self.rows = log.rows;
+    }
+
+    /// The status-3 arm (`0x54b026`-`0x54b0d6`): install columns and reset the faction filter;
+    /// the caller runs the rebuild next.
+    pub fn activate(&mut self, columns: Vec<BattlefieldStatColumn>) {
+        self.columns = columns;
+        self.filter = -1;
+    }
+
+    /// The status handler's queue-0 arm on the active slot zeroes the column count (`0x54b174`).
+    pub fn clear_columns(&mut self) {
+        self.columns.clear();
+    }
+
+    /// The world entry's board clear (`0x54ca50`); sort criteria persist across world entries.
+    pub fn reset_on_world_enter(&mut self) {
+        self.ended = false;
+        self.winner = 0;
+        self.filter = -1;
+        self.rows.clear();
+        self.order.clear();
+        self.filtered = 0;
+        self.columns.clear();
+        for team in &mut self.teams {
+            team.name.clear();
+        }
+    }
+
+    /// The rebuild (`0x54aa30`) over explicit inputs: nothing while a name is pending (`0x54aa39`);
+    /// true when it ran.
+    pub fn rebuild_with(
+        &mut self,
+        pending: bool,
+        arena: bool,
+        name_of: impl Fn(u64) -> Option<ScoreName>,
+    ) -> bool {
+        if pending {
             return false;
         }
-        let arena = super::live::read_live(|l| l.battlefield_instance().instance_type)
-            == Some(super::INSTANCE_TYPE_ARENA);
-        let names: Vec<Option<ScoreName>> = self.rows.iter().map(|r| score_name(r.guid)).collect();
+        let names: Vec<Option<ScoreName>> = self.rows.iter().map(|r| name_of(r.guid)).collect();
         if !arena {
             for (row, name) in self.rows.iter_mut().zip(&names) {
                 row.faction = name.as_ref().map_or(0, |n| n.side);
@@ -198,9 +241,23 @@ impl ScoreBoard {
         true
     }
 
-    /// The sort-column setter (`0x54cee0`): skipped while a name is pending (`0x54cee3`), else front, flip, rebuild.
-    fn sort_by_column(&mut self, column: u32) -> bool {
-        if names_pending() {
+    /// The rebuild (`0x54aa30`) through the lent view: nothing while a name is pending (`0x54aa39`); true when it ran.
+    fn rebuild(&mut self) -> bool {
+        let arena = super::live::read_live(|l| l.battlefield_instance().instance_type)
+            == Some(super::INSTANCE_TYPE_ARENA);
+        self.rebuild_with(names_pending(), arena, score_name)
+    }
+
+    /// The sort-column setter (`0x54cee0`) over explicit inputs: skipped while a name is pending
+    /// (`0x54cee3`), else front, flip, rebuild.
+    pub fn sort_by_column_with(
+        &mut self,
+        column: u32,
+        pending: bool,
+        arena: bool,
+        name_of: impl Fn(u64) -> Option<ScoreName>,
+    ) -> bool {
+        if pending {
             return false;
         }
         if let Some(i) = self.criteria.iter().position(|&(c, _)| c == column) {
@@ -211,7 +268,14 @@ impl ScoreBoard {
             self.criteria.copy_within(0..i, 1);
             self.criteria[0] = (column, descending);
         }
-        self.rebuild()
+        self.rebuild_with(pending, arena, name_of)
+    }
+
+    /// The sort-column setter (`0x54cee0`): skipped while a name is pending (`0x54cee3`), else front, flip, rebuild.
+    fn sort_by_column(&mut self, column: u32) -> bool {
+        let arena = super::live::read_live(|l| l.battlefield_instance().instance_type)
+            == Some(super::INSTANCE_TYPE_ARENA);
+        self.sort_by_column_with(column, names_pending(), arena, score_name)
     }
 
     fn row(&self, index_1based: i32) -> Option<&BattlefieldScoreRow> {
@@ -224,17 +288,7 @@ impl ScoreBoard {
 impl super::UiScript {
     /// `MSG_PVP_LOG_DATA`'s writes (`0x54d280`); the count and order wait for the rebuild.
     pub fn set_battlefield_log(&mut self, log: BattlefieldScores) {
-        let mut model = self.model_mut();
-        let board = &mut model.battlefield_board;
-        if let Some(teams) = log.teams {
-            board.teams = teams;
-        }
-        board.ended = log.ended;
-        if log.ended {
-            board.winner = log.winner;
-        }
-        board.order = (0..log.rows.len()).collect();
-        board.rows = log.rows;
+        self.model_mut().battlefield_board.set_log(log);
     }
 
     /// The rebuild (`0x54aa30`), which fires `UPDATE_BATTLEFIELD_SCORE` unless a name is pending.
@@ -247,33 +301,18 @@ impl super::UiScript {
 
     /// The status-3 arm (`0x54b026`-`0x54b0d6`): the columns, the filter reset, the rebuild.
     pub fn activate_battlefield_scores(&mut self, columns: Vec<BattlefieldStatColumn>) {
-        {
-            let mut model = self.model_mut();
-            model.battlefield_board.columns = columns;
-            model.battlefield_board.filter = -1;
-        }
+        self.model_mut().battlefield_board.activate(columns);
         self.rebuild_battlefield_scores();
     }
 
     /// The status handler's queue-0 arm on the active slot zeroes the column count (`0x54b174`).
     pub fn clear_battlefield_score_columns(&mut self) {
-        self.model_mut().battlefield_board.columns.clear();
+        self.model_mut().battlefield_board.clear_columns();
     }
 
     /// The world entry's board clear (`0x54ca50`).
     pub fn reset_battlefield_scores_on_world_enter(&mut self) {
-        let mut model = self.model_mut();
-        let board = &mut model.battlefield_board;
-        board.ended = false;
-        board.winner = 0;
-        board.filter = -1;
-        board.rows.clear();
-        board.order.clear();
-        board.filtered = 0;
-        board.columns.clear();
-        for team in &mut board.teams {
-            team.name.clear();
-        }
+        self.model_mut().battlefield_board.reset_on_world_enter();
     }
 }
 
@@ -310,12 +349,25 @@ fn sort_column(kind: &str) -> Option<u32> {
     (stat < SORT_COLUMNS as u32).then_some(stat)
 }
 
+/// Read the ECS-owned scoreboard when a live view supplies it, else fall back to the VM model's
+/// board (for VM-only unit tests).
+fn with_board<R>(lua: &Lua, f: impl FnOnce(&ScoreBoard) -> R) -> R {
+    let mut f = Some(f);
+    if let Some(Some(out)) =
+        super::live::read_live(|l| l.battlefield_board().map(|b| (f.take().unwrap())(b)))
+    {
+        return out;
+    }
+    let model = read(lua);
+    (f.take().unwrap())(&model.battlefield_board)
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
     g.set(
         "GetNumBattlefieldScores",
-        lua.create_function(|lua, ()| Ok(read(lua).battlefield_board.filtered as i64))?,
+        lua.create_function(|lua, ()| Ok(with_board(lua, |b| b.filtered as i64)))?,
     )?;
 
     // Twelve values on every leg (`0x54be90`); an uncached row answers the empty leg.
@@ -323,9 +375,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBattlefieldScore",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetBattlefieldScore(index)")?;
-            let model = read(lua);
-            let row = model.battlefield_board.row(index);
-            let Some((r, n)) = row.and_then(|r| Some((r, score_name(r.guid)?))) else {
+            let row = with_board(lua, |b| b.row(index).cloned());
+            let Some((r, n)) = row.and_then(|r| Some((r.clone(), score_name(r.guid)?))) else {
                 let mut v = vec![Value::Nil];
                 v.extend(std::iter::repeat_n(Value::Number(0.0), 6));
                 v.extend([Value::Nil, Value::Nil, Value::Nil]);
@@ -353,12 +404,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldWinner",
         lua.create_function(|lua, ()| {
-            let model = read(lua);
-            let b = &model.battlefield_board;
-            Ok(if b.ended {
-                Value::Number(f64::from(b.winner))
-            } else {
-                Value::Nil
+            let winner = with_board(lua, |b| b.ended.then_some(b.winner));
+            Ok(match winner {
+                Some(w) => Value::Number(f64::from(w)),
+                None => Value::Nil,
             })
         })?,
     )?;
@@ -368,8 +417,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBattlefieldTeamInfo",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetBattlefieldTeamInfo(index)")? as u32;
-            let model = read(lua);
-            let Some(t) = model.battlefield_board.teams.get(index as usize) else {
+            let team = with_board(lua, |b| b.teams.get(index as usize).cloned());
+            let Some(t) = team else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
                     Value::Number(0.0),
@@ -397,11 +446,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if f != -1 && !(0..2).contains(&f) {
                 return Ok(());
             }
-            let ran = {
-                let mut model = crate::script::model_mut_of(lua);
-                model.battlefield_board.filter = f;
-                model.battlefield_board.rebuild()
-            };
+            let ran =
+                match super::live::write_live(|l| l.set_battlefield_score_faction(f)).flatten() {
+                    Some(ran) => ran,
+                    None => {
+                        let mut model = crate::script::model_mut_of(lua);
+                        model.battlefield_board.filter = f;
+                        model.battlefield_board.rebuild()
+                    }
+                };
             if ran {
                 super::tick::fire_event_into(lua, "UPDATE_BATTLEFIELD_SCORE", Vec::new());
             }
@@ -426,9 +479,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(column) = sort_column(&kind) else {
                 return Ok(());
             };
-            let ran = crate::script::model_mut_of(lua)
-                .battlefield_board
-                .sort_by_column(column);
+            let ran = match super::live::write_live(|l| l.sort_battlefield_score_data(column))
+                .flatten()
+            {
+                Some(ran) => ran,
+                None => crate::script::model_mut_of(lua)
+                    .battlefield_board
+                    .sort_by_column(column),
+            };
             if ran {
                 super::tick::fire_event_into(lua, "UPDATE_BATTLEFIELD_SCORE", Vec::new());
             }
@@ -438,7 +496,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetNumBattlefieldStats",
-        lua.create_function(|lua, ()| Ok(read(lua).battlefield_board.columns.len() as i64))?,
+        lua.create_function(|lua, ()| Ok(with_board(lua, |b| b.columns.len() as i64)))?,
     )?;
 
     // A column the map lacks answers three nils (`0x54c170`).
@@ -446,11 +504,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBattlefieldStatInfo",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetBattlefieldStatInfo(index)")?;
-            let model = read(lua);
-            let col = usize::try_from(index)
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| model.battlefield_board.columns.get(i));
+            let col = with_board(lua, |b| {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| b.columns.get(i).cloned())
+            });
             let Some(c) = col else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
@@ -474,13 +533,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let usage = "Usage: GetBattlefieldStatData(playerIndex, statIndex)";
             let player = number_arg(lua, player, usage)?;
             let stat = number_arg(lua, stat, usage)?;
-            let model = read(lua);
-            let v = model
-                .battlefield_board
-                .row(player)
-                .zip(usize::try_from(stat).ok().and_then(|s| s.checked_sub(1)))
-                .and_then(|(r, s)| r.stats.get(s).copied())
-                .unwrap_or(0);
+            let v = with_board(lua, |b| {
+                b.row(player)
+                    .zip(usize::try_from(stat).ok().and_then(|s| s.checked_sub(1)))
+                    .and_then(|(r, s)| r.stats.get(s).copied())
+                    .unwrap_or(0)
+            });
             Ok(f64::from(v as i32))
         })?,
     )?;

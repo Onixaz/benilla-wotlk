@@ -620,6 +620,7 @@ pub(crate) struct PreviewBillboard {
 pub(crate) struct PreviewEffects {
     pub(crate) bone: u16,
     pub(crate) offset: Vec3,
+    pub(crate) scale: f32,
     pub(crate) emitters: Vec<benilla_assets::ModelEmitter>,
 }
 
@@ -1477,6 +1478,7 @@ pub(super) fn sync_glue_booth(
                 .map(|fx| BoothEffects {
                     bone: fx.bone,
                     offset: fx.offset,
+                    scale: fx.scale,
                     emitters: fx.emitters.clone(),
                 })
                 .collect::<Vec<_>>(),

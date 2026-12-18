@@ -20,10 +20,13 @@ use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::interior::InteriorLit;
-use benilla_world::model_fade::{fade_alpha, FadeMaterials, PendingAppearFade, RenderFade};
+use benilla_world::model_fade::{
+    fade_alpha, FadeCurve, FadeMaterials, PendingAppearFade, RenderFade, UnitAppearFade,
+    APPEAR_FADE_SECS,
+};
 
-/// The aura-alpha ramp's default, 1000 ms eased `clamp01(t)³` by [`fade_alpha`], when the head node
-/// names no fade time (`0x71abf5`).
+/// The aura-alpha ramp's default, 1000 ms linear by [`fade_alpha`] (`0x743e10`), when the head
+/// node names no fade time (`0x71abf5`).
 pub(crate) const AURA_ALPHA_FADE_SECS: f32 = 1.0;
 
 /// The procedural fade's leg out, 500 ms (`0x7268aa`).
@@ -86,6 +89,10 @@ pub(crate) struct AuraNodes {
     /// Whether [`apply_aura_alpha`] owns this unit's parts: while translucent, plus the one frame
     /// at opaque that writes the settled alpha and hands the material back to its light law.
     authoring: bool,
+    /// True while this unit's single alpha ramp (`0x744030`) is held at 0.0 behind a loading cover
+    /// (`UnitAppearFade::Pending`), so when the cover lifts the ramp starts from 0.0 instead of
+    /// `base`.
+    waiting_appear: bool,
     /// The alpha goes to the rider's body and not its mount (`unit+0x994`, read at `0x71ac41`).
     body_only: bool,
     /// The spells whose alpha node came from a kit with flag `0x400`, which a reap latches back.
@@ -116,27 +123,96 @@ impl AuraNodes {
         (self.base * head).clamp(0.0, 1.0)
     }
 
-    /// Aim the ramp at the target from where it is now; an unmoved target leaves it alone, so an
-    /// aura refresh does not restart the ease.
+    /// Aim the ramp at the target from where it is now (`0x71abe0` -> `0x744030`).
     fn retarget(&mut self, now: f32) {
-        let ramp = self
-            .alpha
+        self.fade_to(self.target(), self.ramp_secs(), now);
+    }
+
+    /// The head alpha node's fade duration in seconds (`node+0xa0`), else [`AURA_ALPHA_FADE_SECS`]
+    /// (`0x71abf5`).
+    fn ramp_secs(&self) -> f32 {
+        self.alpha
             .first()
             .map(|&(_, _, secs)| secs)
             .filter(|&secs| secs > 0.0)
-            .unwrap_or(AURA_ALPHA_FADE_SECS);
-        self.fade_to(self.target(), ramp, now);
+            .unwrap_or(AURA_ALPHA_FADE_SECS)
     }
 
-    /// Ramp from the live value to `target` over `ramp` seconds; an unmoved target leaves it.
+    /// Absorb an active [`UnitAppearFade`] into this unit's single linear ramp (`0x744030`,
+    /// `0x71abe0`) so the appear fade and aura fade never stack as two multiplied ramps.
+    fn absorb_appear(&mut self, appear: UnitAppearFade, now: f32) -> bool {
+        match appear {
+            UnitAppearFade::Pending { .. } => {
+                self.waiting_appear = true;
+                self.current = 0.0;
+                self.from = 0.0;
+                self.to = 0.0;
+                self.started = now;
+                self.authoring = true;
+                false
+            }
+            UnitAppearFade::Live { started } => {
+                if self.waiting_appear {
+                    self.waiting_appear = false;
+                    self.from = 0.0;
+                    self.to = self.target();
+                    self.started = started;
+                    self.ramp = self.ramp_secs();
+                    self.current = fade_alpha(
+                        self.from,
+                        self.to,
+                        if self.ramp > 0.0 {
+                            (now - self.started) / self.ramp
+                        } else {
+                            1.0
+                        },
+                    );
+                } else {
+                    let cur = fade_alpha(0.0, self.base, (now - started) / APPEAR_FADE_SECS);
+                    self.current = cur;
+                    self.from = cur;
+                    self.to = self.target();
+                    self.started = now;
+                    self.ramp = self.ramp_secs();
+                }
+                self.authoring = true;
+                true
+            }
+        }
+    }
+
+    /// Drop a held appear whose fade was taken away before it went live: steady at the target.
+    fn settle_appear(&mut self) {
+        let target = self.target();
+        self.waiting_appear = false;
+        self.current = target;
+        self.from = target;
+        self.to = target;
+    }
+
+    /// The fade start (`0x744030`): a target equal to the live alpha, in the reference's 1/255
+    /// steps, settles there with no ramp; any other restarts the ramp from the live alpha over
+    /// `ramp` seconds, even mid-ramp toward the same end, and a zero `ramp` lands at once.
     fn fade_to(&mut self, target: f32, ramp: f32, now: f32) {
-        if (target - self.to).abs() <= f32::EPSILON {
+        let step = |a: f32| (a * 255.0).round();
+        if step(target) == step(self.current) || ramp <= 0.0 {
+            self.current = target;
+            self.from = target;
+            self.to = target;
+            self.started = now;
+            self.ramp = 0.0;
             return;
         }
         self.from = self.current;
         self.to = target;
         self.started = now;
         self.ramp = ramp;
+    }
+
+    /// Whether the fade is still running (`+0xc4` non-zero: set by `0x744030`, cleared when the
+    /// ramp ends), or held behind a loading cover before it starts.
+    pub(crate) fn fading(&self, now: f32) -> bool {
+        self.waiting_appear || (self.ramp > 0.0 && now - self.started < self.ramp)
     }
 
     fn tick(&mut self, now: f32) -> f32 {
@@ -699,6 +775,7 @@ type AuraParts<'w, 's> = Query<
 /// alpha × its appear/despawn ramp, recomputed from state so a rerun cannot compound. A cutout or
 /// opaque batch ignores instance alpha, so a translucent unit's parts move to their blend material,
 /// keyed on the instance alpha alone.
+#[allow(clippy::type_complexity)]
 pub(crate) fn apply_aura_alpha(
     time: Res<Time>,
     mut commands: Commands,
@@ -707,6 +784,7 @@ pub(crate) fn apply_aura_alpha(
         &mut AuraNodes,
         Option<&benilla_world::model_fade::ModelFade>,
         Option<&crate::entities::mount::MountChild>,
+        Option<&UnitAppearFade>,
     )>,
     mount_fades: Query<&benilla_world::model_fade::ModelFade>,
     children_of: Query<&Children>,
@@ -722,13 +800,30 @@ pub(crate) fn apply_aura_alpha(
 ) {
     let now = time.elapsed_secs();
     // A mount whose rider authors an alpha takes the rider's, not its own nodes'.
-    let hosted: bevy::ecs::entity::EntityHashSet =
-        roots.iter().filter_map(|(.., m)| m.map(|m| m.0)).collect();
+    let hosted: bevy::ecs::entity::EntityHashSet = roots
+        .iter()
+        .filter_map(|(.., m, _)| m.map(|m| m.0))
+        .collect();
     // Each authoring unit's anchors and its alpha, for one card pass after the walks; a later
     // unit's walk overwrites an anchor two units share, as successive card passes did.
     let mut card_alpha = bevy::ecs::entity::EntityHashMap::<f32>::default();
-    for (root, mut n, declared, mount) in &mut roots {
-        let alpha = n.tick(now);
+    for (root, mut n, declared, mount, appear) in &mut roots {
+        match appear {
+            Some(&appear) => {
+                if n.absorb_appear(appear, now) {
+                    commands.entity(root).try_remove::<UnitAppearFade>();
+                }
+            }
+            // The fade went before it went live (a `Reattached` rebuild spawns steady): the held
+            // zero lifts to the settled alpha.
+            None if n.waiting_appear => n.settle_appear(),
+            None => {}
+        }
+        let alpha = if n.waiting_appear { 0.0 } else { n.tick(now) };
+        // One `afd` line per change of a unit's composed alpha: the frame clock beside the value.
+        if benilla_assets::trace::enabled_for("afd") && declared.is_none_or(|d| d.0 != alpha) {
+            benilla_assets::trace::line("afd", &format!("{root:?} {now:.3} {alpha:.4}"));
+        }
         // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
         // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
         if !hosted.contains(&root) && declared.is_none_or(|d| d.0 != alpha) {
@@ -758,6 +853,7 @@ pub(crate) fn apply_aura_alpha(
             (root, skip, alpha),
             Some(alpha),
             now,
+            &mut commands,
             &walk,
             &children_of,
             &mut parts,
@@ -818,6 +914,7 @@ fn author_descendants(
     scope: (Entity, Option<Entity>, f32),
     alpha: Option<f32>,
     now: f32,
+    commands: &mut Commands,
     walk: &AlphaWalk,
     children_of: &Query<&Children>,
     parts: &mut AuraParts,
@@ -842,15 +939,24 @@ fn author_descendants(
         // A part awaiting its appear-fade stays invisible until the ramp arms; writing it would
         // flash it at the aura alpha.
         if !pending {
-            // Recomputed from state, never read back from the tag, so the write is idempotent.
-            let ramp = fade.map_or(1.0, |f| {
-                let t = if f.duration > 0.0 {
-                    (now - f.started) / f.duration
-                } else {
+            // One object alpha per unit (`0x744030`, `0x71abe0`): a linear appear `RenderFade` is
+            // absorbed into `AuraNodes` and dropped rather than multiplied a second time; a
+            // teardown smoothstep keeps its own curve.
+            let ramp = match fade {
+                Some(f) if f.curve == FadeCurve::Smoothstep => {
+                    let t = if f.duration > 0.0 {
+                        (now - f.started) / f.duration
+                    } else {
+                        1.0
+                    };
+                    f.alpha_at(t)
+                }
+                Some(_) => {
+                    commands.entity(entity).try_remove::<RenderFade>();
                     1.0
-                };
-                fade_alpha(f.from, f.to, t)
-            });
+                }
+                None => 1.0,
+            };
             let combined = alpha * anim.map_or(1.0, |a| a.current) * ramp;
             let bits = benilla_world::mesh_tag::with_alpha(tag.0, combined);
             if tag.0 != bits {
@@ -879,6 +985,7 @@ fn author_descendants(
                 scope,
                 alpha,
                 now,
+                commands,
                 walk,
                 children_of,
                 parts,

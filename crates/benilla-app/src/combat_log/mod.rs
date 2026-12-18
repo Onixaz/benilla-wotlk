@@ -61,6 +61,7 @@ impl Plugin for CombatLogPlugin {
             .net_handler(K::DispelFailed, on_dispel_failed)
             .net_handler(K::EnchantmentLog, on_enchantment_log)
             .net_handler(K::SpellLogExecute, on_spell_log_execute)
+            .net_handler(K::EnvironmentalDamageLog, on_environmental_predicted_health)
             .net_handler(K::EnvironmentalDamageLog, on_environmental_damage_log)
             .net_handler(K::BuildingDamage, on_building_damage)
             .net_handler(K::DestroyedOnDeath, on_destroyed_on_death)
@@ -179,6 +180,37 @@ fn on_enchantment_log(In(ev): In<SessionEvent>, mut log: Log) {
 fn on_spell_log_execute(In(ev): In<SessionEvent>, mut log: Log) {
     if let SessionEvent::SpellLogExecute(x) = ev {
         log.spell_log_execute(&x);
+    }
+}
+
+/// `SMSG_ENVIRONMENTALDAMAGELOG` (`0x751182`-`0x751187`): lowers the victim's predicted health
+/// through `0x71c260` before plate feedback (`0x75118e`) and the combat-log entry.
+fn on_environmental_predicted_health(
+    In(ev): In<SessionEvent>,
+    index: Res<crate::net::GuidIndex>,
+    mut stores: Query<&mut crate::net::ObjectStore>,
+) {
+    let SessionEvent::EnvironmentalDamageLog(e) = ev else {
+        return;
+    };
+    if e.damage == 0 && e.absorb == 0 && e.resist == 0 {
+        return;
+    }
+    let Some(mut store) = index
+        .0
+        .get(&e.victim)
+        .and_then(|&ent| stores.get_mut(ent).ok())
+        .filter(|s| s.0.is_unit())
+    else {
+        return;
+    };
+    let delta = (e.damage as i32).wrapping_neg();
+    if store
+        .bypass_change_detection()
+        .0
+        .nudge_predicted_health(delta)
+    {
+        store.set_changed();
     }
 }
 
@@ -440,5 +472,49 @@ fn on_pvp_credit(In(ev): In<SessionEvent>, mut p: Progress) {
         // The line, then its `HONOR_GAINED` combat text when it shows (`0x50b6d0`).
         p.chat
             .push_pvp_credit(credit.honor, credit.victim_guid, credit.victim_rank, true);
+    }
+}
+
+#[cfg(test)]
+mod predicted_health_tests {
+    use super::*;
+    use benilla_protocol::{field, messages::EnvironmentalDamageLog, ObjectFields};
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// `#1845` (`0x751182`-`0x751187`): `SMSG_ENVIRONMENTALDAMAGELOG` decrements the unit's
+    /// predicted health before the combat log entry is built, clamping to 1.
+    #[test]
+    fn environmental_damage_updates_predicted_health() {
+        const VICTIM: u64 = 0x10;
+        let mut world = World::new();
+        let e = world
+            .spawn(ObjectStore(ObjectFields::from_pairs(&[
+                (field::FIELD_OBJECT_TYPE, 0x8),
+                (field::FIELD_UNIT_HEALTH, 100),
+                (field::FIELD_UNIT_MAXHEALTH, 100),
+            ])))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(VICTIM, e);
+        world.insert_resource(index);
+
+        let ev = SessionEvent::EnvironmentalDamageLog(EnvironmentalDamageLog {
+            victim: VICTIM,
+            damage_type: 1, // Falling
+            damage: 40,
+            absorb: 0,
+            resist: 0,
+        });
+        world
+            .run_system_once_with(on_environmental_predicted_health, ev)
+            .unwrap();
+        assert_eq!(
+            world
+                .get::<ObjectStore>(e)
+                .unwrap()
+                .0
+                .unit_predicted_health(),
+            Some(60)
+        );
     }
 }
