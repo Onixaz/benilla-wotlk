@@ -221,7 +221,8 @@ fn cross_slot_orders(f: &Frame) -> Vec<String> {
 const CENSUS: &[(&str, &str)] = &[
     // The event timers (`0x481100`).
     ("benilla_app::game_loop::", "Timers"),
-    // The input pass (`0x480410`): every key and click, in arrival order.
+    // The input pass (`0x480410`): every key and click, in arrival order, its UI handlers then its
+    // binding (`bindings::run_input_pass`).
     ("benilla_app::bindings::", "Input"),
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
@@ -238,7 +239,6 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_app::ui_merchant::", "Input"),
     ("benilla_app::ui_pet::", "Input"),
-    ("benilla_app::ui_script::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).
     ("benilla_app::capture::", "Input"),
