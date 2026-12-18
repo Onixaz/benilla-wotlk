@@ -321,14 +321,22 @@ pub(crate) fn simulate_ribbons(
         // The animate-list gate: the reference updates a model's ribbons in the effect pass of a
         // linked model (`0x821bfd` -> `0x828a00` -> `0x980090` at `0x828e8a`), whose culls also
         // link a rejected doodad within 10 yd (`0x799a79` -> `0x799aab`); unlinked, a trail
-        // freezes and resumes with one frame's dt. A draining trail never freezes: frozen, it
-        // could never empty and despawn.
+        // freezes and resumes with one frame's dt. An attached child model is reached only while
+        // its attachment is visible (`0x828f50`/`0x828f57`). A draining trail never freezes:
+        // frozen, it could never empty and despawn.
         let linked = match (*link_root, head.is_some()) {
             (_, false) => true,
-            (root, true) => root
-                .or(*alpha_src)
-                .or(*owner)
-                .is_none_or(|r| links.linked(r)),
+            (root, true) => {
+                let attached_shown = |model: Option<Entity>| match (*link_root, model) {
+                    (Some(parent), Some(m)) if parent != m => links.shown(m),
+                    _ => true,
+                };
+                root.or(*alpha_src)
+                    .or(*owner)
+                    .is_none_or(|r| links.linked(r))
+                    && attached_shown(*owner)
+                    && attached_shown(*alpha_src)
+            }
         };
         if !linked {
             // Expiry reads the shared clock (`now - born`), so a frozen trail moves `born` on by

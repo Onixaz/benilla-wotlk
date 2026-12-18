@@ -243,7 +243,9 @@ pub struct ParticleEmitter {
     /// The model root whose scene animate list membership governs this cloud's tick
     /// (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`): a placed doodad's
     /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
-    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone.
+    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone. An attached child
+    /// model under another root is reached only while its attachment is visible
+    /// (`0x828f50`/`0x828f57`).
     link_root: Option<Entity>,
     /// True while the cloud did not draw this frame (unlinked or outside the draw set); a
     /// gated pool pushes no quads and hides its model instances.
@@ -378,13 +380,6 @@ impl ParticleEmitter {
     /// into `+0x198` (`0x82f26e`) and clamps that into the emitter's `+0x130` (`0x830c05`).
     pub fn set_alpha(&mut self, alpha: f32) {
         self.pane_alpha = alpha;
-    }
-
-    /// The cloud's draw alpha from its owner's render alpha and distance fade, folding in the
-    /// model frame's pane alpha (`+0x178` into `+0x198` at `0x82f26e`, clamped into
-    /// `emitter+0x130` at `0x830c05` and applied at `0x979dc4`, `0x97a77c`).
-    pub(crate) fn draw_alpha(&self, source: f32, fade: f32) -> f32 {
-        emitter_alpha(source, fade, self.pane_alpha)
     }
 
     /// Freeze or thaw this cloud from the owner's side ([`Self::frozen`]). Thawing clears
@@ -1020,8 +1015,8 @@ pub(crate) mod tests {
         assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
         assert!((emitter_alpha(1.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
         assert!((emitter_alpha(0.5, 0.5, 0.5) - 0.125).abs() < 1e-6);
-        // The sim writes `*alpha = draw_alpha`, the value `DrawFrame.alpha` carries: a half-alpha
-        // pane must reach the emitter's stored alpha.
+        // The sim stores the folded alpha in `*alpha`, the value `DrawFrame.alpha` carries: a
+        // half-alpha pane must reach the emitter's stored alpha.
         let (pane, alpha) = simulated_alpha(0.5);
         assert_eq!(pane, 0.5);
         assert!(

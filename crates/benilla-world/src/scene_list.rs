@@ -152,6 +152,7 @@ pub struct SceneAnimLinked(pub bool);
 pub(crate) struct ModelLinks<'w, 's> {
     hosts: Query<'w, 's, &'static DoodadAnimHost>,
     models: Query<'w, 's, &'static SceneAnimLinked>,
+    visibility: Query<'w, 's, &'static InheritedVisibility>,
 }
 
 impl ModelLinks<'_, '_> {
@@ -161,6 +162,13 @@ impl ModelLinks<'_, '_> {
             return host.linked;
         }
         self.models.get(root).map_or(true, |l| l.0)
+    }
+
+    /// Whether the attached child model `model` is shown; an entity with no visibility chain is
+    /// shown. The reference's child walk (`0x828f5e`) skips a child whose attachment slot is
+    /// hidden (`0x828f50`/`0x828f57`).
+    pub(crate) fn shown(&self, model: Entity) -> bool {
+        self.visibility.get(model).map_or(true, |v| v.get())
     }
 }
 

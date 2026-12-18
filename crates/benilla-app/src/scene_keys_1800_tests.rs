@@ -229,9 +229,9 @@ fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond(
     // Turn to face +Y: both are rejected by the frustum, 5 yd and 15 yd from the camera.
     look_along(&mut app, [0.0, 1.0, 0.0]);
     {
-        let mut stream =
-            app.world_mut()
-                .resource_mut::<benilla_world::particles::buffer::EffectQuads>();
+        let mut stream = app
+            .world_mut()
+            .resource_mut::<benilla_world::particles::buffer::EffectQuads>();
         stream.verts.clear();
         stream.draws.clear();
         stream.pools.clear();
