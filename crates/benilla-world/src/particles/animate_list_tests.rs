@@ -612,7 +612,9 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
     };
     let mut player = AnimationPlayer::default();
     player.play(base).set_weight(8.0);
+    player.animation_mut(base).unwrap().seek_to(0.5);
     player.play(upper).set_weight(1.0);
+    player.animation_mut(upper).unwrap().seek_to(0.1);
 
     let mut app = sim_app();
     let host = app.world_mut().spawn((player, anims)).id();
@@ -623,6 +625,30 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
         .add(Image::default());
     let mut def = crate::testing::plain_particle_def();
     def.bone = 1;
+    // Slot 0 (the heavier base) is dark; the overlay's slot 1 lights only in [0.05, 0.2) s, so
+    // the overlay clip's 0.1 s time is required to emit.
+    let gate = |keys: Vec<(f32, f32)>| {
+        Some(benilla_formats::ScalarAnim {
+            period: 4.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys,
+        })
+    };
+    def.timing = benilla_formats::EmitTiming::gated_slots(
+        10.0,
+        vec![
+            Some(benilla_formats::ScalarAnim {
+                period: 0.0,
+                step: true,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, 0.0)],
+            }),
+            gate(vec![(0.0, 0.0), (0.05, 1.0), (0.2, 0.0)]),
+        ],
+    );
     let emitter = ModelEmitter {
         def,
         texture: Some(texture),
@@ -657,6 +683,10 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
         cloud(&app, e).seq,
         Some(1),
         "the emitter's bone 1 reads the overlay's slot, not the heavier base on bone 0"
+    );
+    assert!(
+        pool(&app, e).0 > 0,
+        "the emitter's bone 1 reads the overlay's 0.1 s time, so its gate lights and it emits"
     );
 }
 

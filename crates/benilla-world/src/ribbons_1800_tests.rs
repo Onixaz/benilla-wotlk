@@ -230,11 +230,12 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
         .add(Image::default());
     let mut ribbon = test_ribbon_model(texture);
     ribbon.def.bone = 1;
-    // Slot 0's animation (id 0) is dark; the overlay's (id 1) shows at 0.1 s, hides at 0.2 s.
+    // Slot 0's animation (id 0) is dark; the overlay's (id 1) lights only in [0.05, 0.2) s,
+    // so the overlay clip's 0.1 s time is required.
     ribbon.def.visible = Some(benilla_formats::RibbonVisibility::new(
         std::collections::HashMap::from([
             (0u16, vec![(0.0, false)]),
-            (1u16, vec![(0.0, true), (0.2, false)]),
+            (1u16, vec![(0.0, false), (0.05, true), (0.2, false)]),
         ]),
     ));
     let trail = app
@@ -262,7 +263,7 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
     }
     assert!(
         edges(&app, trail) >= 2,
-        "the ribbon's bone 1 reads the overlay's slot and time, not the heavier base's"
+        "the ribbon's bone 1 reads the overlay's slot and 0.1 s time, not the heavier base's"
     );
 }
 

@@ -141,6 +141,27 @@ impl EmitTiming {
             looping: vec![true],
         }
     }
+
+    /// Test/tool constructor: one looping slot per gate track (`None` is always on), each at a
+    /// constant `rate`.
+    pub fn gated_slots(rate: f32, enabled: Vec<Option<ScalarAnim>>) -> Self {
+        let slots = enabled.len();
+        Self {
+            rate: (0..slots)
+                .map(|_| {
+                    Some(ScalarAnim {
+                        period: 0.0,
+                        step: true,
+                        wrap: true,
+                        gseq: false,
+                        keys: vec![(0.0, rate)],
+                    })
+                })
+                .collect(),
+            enabled,
+            looping: vec![true; slots],
+        }
+    }
 }
 
 /// One frame's sample of the emitter's nine parameter tracks (`+0x34..+0x130`, all but rate and
