@@ -60,16 +60,18 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped and its resume is an arm frame.
 
+use bevy::animation::graph::AnimationNodeIndex;
 use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet};
 use benilla_world::interact::WorldObject;
+use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::{
-    self, DoodadOrder, MapLinkOrder, Placed, SceneAnimLinked, SceneBounds, SceneCull, SceneRooms,
-    SetStep, SortView,
+    self, DetachedModel, DoodadOrder, MapLinkOrder, Placed, SceneAnimLinked, SceneBounds,
+    SceneCull, SceneRooms, SetStep, SortView,
 };
 use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
@@ -412,6 +414,83 @@ fn fire_doodad(
     }
 }
 
+/// The clip nodes [`gate_attached_clocks`] paused on an attached child model while its parent read
+/// outside the scene animate list.
+#[derive(Component, Default)]
+struct AttachedClockHeld(Vec<AnimationNodeIndex>);
+
+/// Holds an attached child model's clock while its parent reads outside the scene animate list: the
+/// top walk skips a child whose `+0x48` parent is set (`0x821b75`/`0x821b79`), and only the
+/// parent's attachment pass (`0x82e550` -> `0x82e608` -> `0x82e680`) advances the child's bone
+/// state. Pausing each running clip before the animation advance holds its time; re-linking resumes
+/// the clips it paused, at the held phase.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+fn gate_attached_clocks(
+    mut commands: Commands,
+    mut children: Query<
+        (Entity, &mut AnimationPlayer, Option<&mut AttachedClockHeld>),
+        (With<ParentModel>, Without<DetachedModel>),
+    >,
+    links: Query<&SceneAnimLinked>,
+    hosts: Query<&DoodadAnimHost>,
+    parents: Query<&ParentModel>,
+    detached: Query<&DetachedModel>,
+) {
+    for (entity, mut player, held) in &mut children {
+        // The child's animate-list membership is its own verdict or its parent's, up the chain.
+        let linked = {
+            let mut at = entity;
+            let mut verdict = true;
+            for _ in 0..benilla_world::model_fade::MAX_MODEL_CHAIN {
+                if let Ok(host) = hosts.get(at) {
+                    verdict = host.linked;
+                    break;
+                }
+                if let Ok(link) = links.get(at) {
+                    verdict = link.0;
+                    break;
+                }
+                if detached.get(at).is_ok() {
+                    verdict = true;
+                    break;
+                }
+                let Ok(parent) = parents.get(at) else {
+                    break;
+                };
+                at = parent.0;
+            }
+            verdict
+        };
+        if linked {
+            if let Some(mut held) = held.filter(|h| !h.0.is_empty()) {
+                for node in held.0.drain(..) {
+                    if let Some(anim) = player.animation_mut(node) {
+                        anim.resume();
+                    }
+                }
+            }
+        } else if let Some(mut held) = held {
+            for (node, anim) in player.playing_animations_mut() {
+                if !anim.is_paused() {
+                    anim.pause();
+                    held.0.push(*node);
+                }
+            }
+        } else {
+            let mut paused = Vec::new();
+            for (node, anim) in player.playing_animations_mut() {
+                if !anim.is_paused() {
+                    anim.pause();
+                    paused.push(*node);
+                }
+            }
+            if !paused.is_empty() {
+                commands.entity(entity).insert(AttachedClockHeld(paused));
+            }
+        }
+    }
+}
+
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
     // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at `0x79ab2a`)
@@ -425,6 +504,15 @@ pub(crate) fn plugin(app: &mut App) {
             .before(AnimationSystems)
             .before(crate::go_anim::AnimKeyFire)
             .before(DoodadGateSet),
+    );
+    // The attached children's clocks follow that list ahead of the time advance, so a child of a
+    // model the culls stopped holds its bone-state time on the same frame.
+    app.add_systems(
+        PostUpdate,
+        gate_attached_clocks
+            .in_set(WorldWork::Scene)
+            .after(DoodadGateSet)
+            .before(AnimationSystems),
     );
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     app.add_systems(

@@ -485,9 +485,11 @@ fn spawn_slot(
         benilla_world::rig_anim::RigPose::new(root, &dm.skeleton)
     });
     // A model with an attachment visibility track advances its own clock (`0x82e550` reads the
-    // bone state's sequence at `0x82e5a1`-`0x82e5ab` and samples the track at `0x82e5b8`): the
-    // parent's attachment pass drives an attached child (`0x82e608` -> `0x82e680`), so an item at
-    // rest loops its loader-idle clip.
+    // bone state's sequence at `0x82e5a1`-`0x82e5ab` and samples the track at `0x82e5b8`). The
+    // top walk skips a model whose `+0x48` parent is set (`0x821b75`/`0x821b79`), so the parent's
+    // attachment pass (`0x82e550` -> `0x82e608` -> `0x82e680`) drives the child only while the
+    // parent is linked; the child clock gate holds its player when the wearer is unlinked. An
+    // item at rest loops its loader-idle clip.
     if !dm.attachment_visibility.is_empty() {
         commands
             .entity(root)
