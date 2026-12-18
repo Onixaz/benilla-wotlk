@@ -298,12 +298,6 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
     let modes = (guid != 0).then(|| unit_modes(world, guid));
-    let returns = world
-        .get_resource::<Player>()
-        .is_some_and(|p| p.foreign_mover.is_some());
-    if returns && self_guid == Some(guid) {
-        ack_body_at_store(world);
-    }
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         if guid == 0 {
             player.control_lost = true;
@@ -425,12 +419,15 @@ pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
 /// A monster move on our own body while another unit is the mover, its own unit's (`0x73c8e0`):
 /// its queue flushes at the head (`0x73c90b` -> `0x6ed7e0`), each server event run on its own
 /// state and owed from its own status, its block halted unless a path without `0x400` runs
-/// (`0x6ed85c`-`0x6ed871`); then the move replaces or ends its own path (`[movement+0xbc]`),
-/// which `build` builds on its block (`seed` when it has none). A seat's path, `build` `None`,
-/// is on the legacy walk. A path that ends owes no done off the mover (`0x6eae70`).
+/// (`0x6ed85c`-`0x6ed871`), a path run out by `now_ms` carrying `0x400` from its stop
+/// (`0x6eae7c`); then the move replaces or ends its own path (`[movement+0xbc]`), which `build`
+/// builds on its block (`seed` when it has none), under the body's own root, which refuses it
+/// (`0x6eb6a1`). A seat's path, `build` `None`, is on the legacy walk. A path that ends owes no
+/// done off the mover (`0x6eae70`).
 pub(super) fn our_body_moved(
     player: &mut Player,
     seed: benilla_movement::block::MoveBlock,
+    now_ms: u32,
     build: Option<impl FnOnce(&mut crate::net::UnitBody)>,
 ) {
     if player.foreign_mover.is_none() {
@@ -439,7 +436,7 @@ pub(super) fn our_body_moved(
     let mut ran = player.body_queue.take_server(|_| true);
     player.body_owed.append(&mut ran);
     let (path, mut block) = match player.body_path.take() {
-        Some((p, b)) => (Some(p), b),
+        Some((p, b)) => (Some(p).filter(|p| !p.runs_out_by(now_ms)), b),
         None => (None, seed),
     };
     if path
@@ -447,6 +444,11 @@ pub(super) fn our_body_moved(
         .is_none_or(|p| p.flags & super::controller::SPLINE_TIME_SKIP != 0)
     {
         block.halt();
+    }
+    if player.own_modes.is_some_and(|m| m.rooted) {
+        block.flags |= benilla_movement::flags::ROOT;
+    } else {
+        block.flags &= !benilla_movement::flags::ROOT;
     }
     let Some(build) = build else {
         return;
@@ -500,10 +502,20 @@ impl OwnBody {
     }
 }
 
-/// Our body's acks still owed when the reins come back go out ahead of the store, from its own
-/// status in wire order: its own queue acked each event as it ran it (`0x6ef860` -> `0x7413f0`),
-/// and the effects are already on its state.
-fn ack_body_at_store(world: &mut World) {
+/// Our body's acks still owed when the mover setter (`0x729010`) hands the reins back to it go out
+/// ahead of the setter, from its own status in wire order: its own queue acked each event as it
+/// ran it (`0x6ef860` -> `0x7413f0`), before the outgoing mover's flush, and the effects are
+/// already on its state.
+pub(crate) fn body_acks_before_the_return(world: &mut World, guid: u64) {
+    let ours = world
+        .get_resource::<crate::net::SelfGuid>()
+        .is_some_and(|g| g.0 == Some(guid));
+    let away = world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.foreign_mover.is_some());
+    if !(ours && away) {
+        return;
+    }
     let Some(net) = world
         .get_resource::<NetCommands>()
         .map(|n| NetCommands(n.0.clone()))
@@ -2018,6 +2030,50 @@ mod control_tests {
         );
     }
 
+    /// Our body's own root refuses a monster move's path on it while a vehicle is the mover, as
+    /// the path wrapper refuses one on any rooted unit (`0x6eb6a1`): nothing comes back with the
+    /// reins.
+    #[test]
+    fn our_bodys_root_refuses_a_path_off_the_mover() {
+        fn bare(
+            _: &benilla_movement::math::Bounds,
+            _: &benilla_movement::math::Bounds,
+            _: u32,
+            _: &mut Vec<benilla_movement::math::Facet>,
+            _: &mut Vec<u64>,
+        ) -> bool {
+            false
+        }
+        let mut seen = Vec::new();
+        for rooted in [false, true] {
+            let (mut world, _rx) = fixture();
+            world.resource_mut::<Player>().modes.rooted = rooted;
+            hold(&mut world, VEHICLE, 0x9);
+            crate::vehicle::set_active_mover(&mut world, VEHICLE);
+            let mut p = world.resource_mut::<Player>();
+            let build = |body: &mut crate::net::UnitBody| {
+                crate::net::body_monster_move(
+                    body,
+                    [0.0; 3],
+                    8,
+                    false,
+                    0,
+                    10_000,
+                    &[[10.0, 0.0, 0.0]],
+                    benilla_protocol::MonsterMoveFacing::None,
+                    None,
+                    None,
+                    1000,
+                    |_| None,
+                    &mut bare,
+                );
+            };
+            our_body_moved(&mut p, Default::default(), 1000, Some(build));
+            seen.push(p.body_path.as_ref().map(|(p, _)| p.id));
+        }
+        assert_eq!(seen, [Some(8), None]);
+    }
+
     /// A monster move on our body while a vehicle is the mover is its own unit's (`0x73c8e0`): it
     /// flushes our body's queue at its head (`0x73c90b` -> `0x6ed7e0`), the server events owed
     /// from its own status, and replaces or ends our body's own path (`[movement+0xbc]`), so the
@@ -2085,7 +2141,7 @@ mod control_tests {
                         &mut bare,
                     );
                 };
-                our_body_moved(&mut p, Default::default(), Some(build));
+                our_body_moved(&mut p, Default::default(), 1000, Some(build));
             }
             let flushed = {
                 let p = world.resource::<Player>();

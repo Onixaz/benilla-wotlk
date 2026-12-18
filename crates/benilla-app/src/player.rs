@@ -97,7 +97,7 @@ pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
-pub(crate) use wire_in::receive_server_moves;
+pub(crate) use wire_in::{body_acks_before_the_return, receive_server_moves};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
     mover_outgoing, mover_stored, replay_deferred_control,

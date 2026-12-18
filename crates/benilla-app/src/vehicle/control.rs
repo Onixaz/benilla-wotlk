@@ -74,6 +74,7 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     if old == guid {
         return;
     }
+    crate::player::body_acks_before_the_return(world, guid);
     // The outgoing mover, still in view, clears its tracking with the stop leg (`0x72908d`), then
     // hands over (`0x7290c1`-`0x7290fd`).
     if old != 0 && held_unit(world, old) {

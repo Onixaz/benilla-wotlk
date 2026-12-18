@@ -583,6 +583,17 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
 /// A monster move on our own body while another unit is the mover, on its own path and queue at
 /// its receipt as on any unit (`0x73c8e0` from `0x73f64e`); `seat` names a vehicle seat's path.
 pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: bool) {
+    // The setter already stored our guid (`0x72910a`) ahead of the re-seat: the move is the
+    // mover's, held for our body until it is driven again.
+    if !seat
+        && world
+            .get_resource::<Player>()
+            .is_some_and(|p| p.foreign_mover.is_none())
+    {
+        world.write_message(m);
+        build_ride_at_receipt(world);
+        return;
+    }
     let now_ms = crate::async_clock::now(world);
     let _ = world.run_system_cached_with(our_body_move, (now_ms, m, seat));
 }
@@ -639,7 +650,7 @@ fn our_body_move(
             &mut source,
         );
     });
-    super::wire_in::our_body_moved(&mut player, seed, build);
+    super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
 }
 
 /// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),
