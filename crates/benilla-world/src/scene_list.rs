@@ -145,6 +145,18 @@ pub struct DoodadOrder {
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SceneAnimLinked(pub bool);
 
+/// A model's attachment visibility tracks baked per sequence slot: the parent's animate samples
+/// each into its per-attachment record byte (`0x82e550` at `0x830956`, `0x82b270` at `0x82e5b8`),
+/// which the child walk reads at `0x828f50`.
+#[derive(Component, Clone)]
+pub struct AttachmentVisibility(pub Arc<benilla_formats::AttachmentVisibility>);
+
+/// The attachment id on the [`ParentModel`](crate::model_fade::ParentModel) this attached child
+/// model hangs from (`0x8316b0` stores the resolved slot); the parent's [`AttachmentVisibility`]
+/// gates the child's effects (`0x828f50`/`0x828f57`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachedSlot(pub u16);
+
 /// Reads a model root's scene animate list membership written by the frame's culls
 /// (`0x823f10`): a placed doodad's [`DoodadAnimHost`] or a unit's or GameObject's
 /// [`SceneAnimLinked`]. A root with neither yet judged is linked, and an attached child model
@@ -178,10 +190,9 @@ impl ModelLinks<'_, '_> {
         true
     }
 
-    /// Whether the attached child model `model` is shown; an entity with no visibility chain is
-    /// shown. The reference's child walk (`0x828f5e`) skips a child whose attachment slot is
-    /// hidden (`0x828f50`/`0x828f57`).
-    pub(crate) fn shown(&self, model: Entity) -> bool {
+    /// Whether an attached child model `model` is shown: the child root's inherited visibility
+    /// hides it (benilla's own hide, not the slot byte: a nocked ammo root, an off-map prop).
+    pub(crate) fn shown(&self, model: Entity, _shared_now: f64) -> bool {
         self.visibility.get(model).map_or(true, |v| v.get())
     }
 }

@@ -184,6 +184,21 @@ fn pushed(app: &App) -> usize {
     q.verts.len() + q.particles.len()
 }
 
+/// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
+fn attachment_track(shown: bool) -> crate::scene_list::AttachmentVisibility {
+    let anim = benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, f32::from(u8::from(shown)))],
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![Some(anim)]).expect("a loop");
+    crate::scene_list::AttachmentVisibility(std::sync::Arc::new(
+        benilla_formats::AttachmentVisibility::new(vec![Some(loops)]),
+    ))
+}
+
 /// An emitter whose doodad is not in the animate list holds pool and age even inside the draw set,
 /// and resumes once the culls link it (`0x821bf5`-`0x821c07` reaches only linked models).
 #[test]
@@ -342,4 +357,76 @@ fn a_destroyed_owner_frees_an_unlinked_emitters_pool() {
         app.world().get_entity(e).is_err(),
         "the destroyed owner frees the emitter"
     );
+}
+
+/// An attached child model whose parent attachment track keys its slot hidden freezes its
+/// emitter until the track shows again (`0x82e550` -> `0x82e5b8`, read at `0x828f50`).
+#[test]
+fn an_attachment_visibility_track_freezes_the_childs_emitter_until_shown() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let parent = app
+        .world_mut()
+        .spawn((
+            attachment_track(false),
+            GlobalTransform::from_translation(center),
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            InheritedVisibility::VISIBLE,
+            crate::model_fade::ParentModel(parent),
+            crate::scene_list::AttachedSlot(0),
+        ))
+        .id();
+    let e = spawn_framed(
+        &mut app,
+        EmitterFrames {
+            owner: Some((child, [0.0; 3])),
+            anchor: Some(child),
+            link_root: Some(parent),
+            on_owner_loss: OwnerLoss::Free,
+            ..default()
+        },
+        center,
+        Some(EmitterFade::sphere(1.0, center)),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        pool(&app, e).0,
+        0,
+        "the hidden slot freezes the emitter from the start"
+    );
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(attachment_track(true));
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, age) = pool(&app, e);
+    assert!(
+        live > 0 && age > 0.0,
+        "shown, the emitter ticks ({live}, {age})"
+    );
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(attachment_track(false));
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        pool(&app, e),
+        (live, age),
+        "hidden again, pool and age hold"
+    );
+    // Another attachment id on the same parent is not the hidden slot.
+    app.world_mut()
+        .entity_mut(child)
+        .insert(crate::scene_list::AttachedSlot(1));
+    app.update();
+    assert!(pool(&app, e).0 > live, "an id with no hiding track shows");
 }

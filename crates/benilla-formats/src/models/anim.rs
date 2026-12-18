@@ -1,6 +1,8 @@
 //! M2 skeleton and animation parsing: the rest skeleton and each sequence's per-bone keyframes.
 
-use benilla_m2::{M2Model, M2Track};
+use benilla_m2::{M2Model, M2ScalarTrack, M2Track};
+
+use super::key_anim::{bake_track, SeqLoops, SeqSlot};
 
 /// A rest-skeleton bone, raw WoW model space. An M2 has no inverse bind matrices: the rest pose
 /// is identity and the pivot is the bind position.
@@ -58,11 +60,13 @@ pub fn parse_m2_skeleton(model: &M2Model) -> Skeleton {
 }
 
 /// One attachment point (`0` shield, `1`/`2` right/left hand), position in raw WoW model space.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct M2Attachment {
     pub id: u16,
     pub bone: u16,
     pub position: [f32; 3],
+    /// The record's visibility track (`0x82e550` samples it at `0x82e5b8`).
+    pub visibility: M2ScalarTrack,
 }
 
 /// One attachment point per id the AttachLookup resolves, in id order: of several records under
@@ -76,9 +80,80 @@ pub fn parse_m2_attachments(model: &M2Model) -> Vec<M2Attachment> {
                 id: id as u16,
                 bone: a.bone,
                 position: a.position,
+                visibility: a.visibility.clone(),
             })
         })
         .collect()
+}
+
+/// A model's attachment visibility tracks, indexed by attachment id: the byte the model's
+/// attachment animate writes per record (`0x82e550` at `0x82e5b8`, read by the child walk at
+/// `0x828f50`), nonzero while the slot shows. `None` for an id whose track never hides it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AttachmentVisibility {
+    per_id: Vec<Option<SeqLoops<f32>>>,
+}
+
+impl AttachmentVisibility {
+    /// From one baked entry per attachment id.
+    pub fn new(per_id: Vec<Option<SeqLoops<f32>>>) -> Self {
+        Self { per_id }
+    }
+
+    /// Whether no attachment id has a hiding track.
+    pub fn is_empty(&self) -> bool {
+        self.per_id.iter().all(Option::is_none)
+    }
+
+    /// Whether attachment `id` shows at playing file slot `seq` and clip time `elapsed` seconds,
+    /// `shared_now` being the scene clock for a global-sequence track: a keyless or nonzero
+    /// track, or an id past the lookup, shows (12340's default byte is 1).
+    pub fn shown(&self, id: u16, seq: Option<usize>, elapsed: f32, shared_now: f64) -> bool {
+        let Some(loops) = self.per_id.get(id as usize).and_then(Option::as_ref) else {
+            return true;
+        };
+        let Some(anim) = loops.seq(seq) else {
+            return true;
+        };
+        anim.sample(anim.clock(elapsed, shared_now)) > 0.0
+    }
+}
+
+/// Bake each attachment's visibility track per file sequence slot, indexed by the AttachLookup
+/// id (`0x831630` resolves the requested id through `+0xf8` at `0x831678`-`0x831698`). A key is
+/// a byte read directly, never interpolated, so an authored interpolation flag is ignored.
+pub fn parse_m2_attachment_visibility(model: &M2Model) -> AttachmentVisibility {
+    let slots: Vec<SeqSlot> = model
+        .sequences
+        .iter()
+        .enumerate()
+        .map(|(index, s)| SeqSlot {
+            index,
+            band: (s.start, s.end),
+            looping: s.flags & 1 == 0,
+        })
+        .collect();
+    let gseq = &model.global_sequences;
+    let per_id = (0..model.attach_lookup.len())
+        .map(|id| {
+            let record = model.attachment(id as u16)?;
+            let track = &record.visibility;
+            if track.keys.is_empty() || track.keys.iter().all(|&(_, v)| v > 0.0) {
+                return None;
+            }
+            let mut step = track.clone();
+            step.interp = 0;
+            SeqLoops::new(
+                slots
+                    .iter()
+                    .map(|&slot| {
+                        bake_track(&step, gseq, Some(slot), |v| v, |v| v > 0.0, |v| v > 0.0)
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    AttachmentVisibility { per_id }
 }
 
 /// An event record's position half, looked up by 4CC, first match: the cast-release points
@@ -509,6 +584,62 @@ mod tests {
         assert_eq!(walk.events.len(), 1);
         assert!((walk.events[0].time - 0.1).abs() < 1e-6);
         assert_eq!(walk.events[0].data, 42);
+    }
+
+    /// An attachment's visibility track steps its byte: nonzero shows, zero hides, and a keyless
+    /// track or an unknown id shows (`0x82e550` -> `0x82e5b8`, read at `0x828f50`).
+    #[test]
+    fn attachment_visibility_tracks_bake_per_sequence_and_default_visible() {
+        let mut m = Model::new();
+        m.array(h::SEQUENCES, 1, &sequence(0, 1000, 0x20));
+        let vis = m.track(
+            0,
+            0xffff,
+            &[&[
+                (0, vec![1]),
+                (500, vec![0]),
+                (800, vec![1]),
+                (1000, vec![1]),
+            ]],
+        );
+        let (t, r, s) = (m.no_track(), m.no_track(), m.no_track());
+        let bone = fixture::bone(-1, 0, [0.0; 3], [&t, &r, &s]);
+        m.array(h::BONES, 1, &bone);
+        let mut att = 0u32.to_le_bytes().to_vec();
+        att.extend_from_slice(&0u16.to_le_bytes());
+        att.extend_from_slice(&0u16.to_le_bytes());
+        att.extend_from_slice(&floats(&[0.0; 3]));
+        att.extend_from_slice(&vis);
+        assert_eq!(att.len(), 0x28, "attachment record + visibility track");
+        m.array(h::ATTACHMENTS, 1, &att);
+        m.array(h::ATTACHMENT_LOOKUP, 1, &fixture::shorts(&[0]));
+        let model = m.parse(&fixture::empty_skin()).unwrap();
+        let tracks = parse_m2_attachment_visibility(&model);
+        assert!(!tracks.is_empty());
+        assert!(tracks.shown(0, Some(0), 0.1, 0.0), "the opening key shows");
+        assert!(!tracks.shown(0, Some(0), 0.6, 0.0), "0.5 s hides");
+        assert!(tracks.shown(0, Some(0), 0.9, 0.0), "0.8 s restores");
+        assert!(tracks.shown(9, Some(0), 0.6, 0.0), "an unknown id shows");
+
+        // A keyless track takes the default byte 1: no hiding track bakes.
+        let mut plain = Model::new();
+        plain.array(h::SEQUENCES, 1, &sequence(0, 1000, 0x20));
+        let (t, r, s) = (plain.no_track(), plain.no_track(), plain.no_track());
+        let bone = fixture::bone(-1, 0, [0.0; 3], [&t, &r, &s]);
+        plain.array(h::BONES, 1, &bone);
+        let vis = plain.no_track();
+        let mut empty = 0u32.to_le_bytes().to_vec();
+        empty.extend_from_slice(&0u16.to_le_bytes());
+        empty.extend_from_slice(&0u16.to_le_bytes());
+        empty.extend_from_slice(&floats(&[0.0; 3]));
+        empty.extend_from_slice(&vis);
+        plain.array(h::ATTACHMENTS, 1, &empty);
+        plain.array(h::ATTACHMENT_LOOKUP, 1, &fixture::shorts(&[0]));
+        let model = plain.parse(&fixture::empty_skin()).unwrap();
+        assert!(
+            parse_m2_attachment_visibility(&model).is_empty(),
+            "a keyless visibility track always shows"
+        );
     }
 
     /// `HumanMale.m2`'s one global-sequence bone, the eyelid (75), scales 0 (open) to 1 (shut).

@@ -244,6 +244,9 @@ pub(in crate::entities) fn attach_held_items(
                                 rider.bone = bone;
                                 rider.local = offset;
                             }
+                            commands
+                                .entity(root)
+                                .insert(benilla_world::scene_list::AttachedSlot(n.attach));
                             seats.reseat(root, bone, n.attach, offset - old);
                             debug!(
                                 "held move: unit {entity} display {} → attach {} (bone {bone})",
@@ -314,6 +317,8 @@ fn spawn_slot(
             // Chained to the wearer (the reference sets `[model+0x1cc]`): the wearer's render alpha
             // multiplies everything under this root, glow instances included.
             benilla_world::model_fade::ParentModel(entity),
+            // The body attachment the item hangs from (`0x8316b0`), whose visibility track gates it.
+            benilla_world::scene_list::AttachedSlot(hs.attach),
         ))
         .vis_chain_only()
         .id();
@@ -478,6 +483,20 @@ fn spawn_slot(
         ));
         benilla_world::rig_anim::RigPose::new(root, &dm.skeleton)
     });
+    // A model with an attachment visibility track needs its sequence clock even at rest: the
+    // track is sampled at the playing slot (`0x82e550` -> `0x82e5b8`) for its child models.
+    if !dm.attachment_visibility.is_empty() {
+        commands
+            .entity(root)
+            .insert(benilla_world::scene_list::AttachmentVisibility(
+                dm.attachment_visibility.clone(),
+            ));
+        if !flexes {
+            if let Some(anims) = dm.animations.as_ref() {
+                commands.entity(root).insert(anims.clone());
+            }
+        }
+    }
     // The slot each part's `MeshTag` carries: the item's own when it has one, as the vertex stage
     // indexes the palette by it and the tint arrives up the `ParentModel` chain, else the wearer's,
     // which carries the body's tint.

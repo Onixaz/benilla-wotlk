@@ -143,6 +143,9 @@ pub(crate) struct DisplayModel {
     pub(super) markers: Vec<benilla_assets::ModelMarker>,
     pub(super) inverse_bindposes: Option<Handle<SkinnedMeshInverseBindposes>>,
     pub(super) animations: Option<ModelAnimations>,
+    /// Each attachment's visibility track baked per sequence slot (`0x82e550` -> `0x82e5b8`), the
+    /// byte an attached child model's effect gate reads (`0x828f50`).
+    pub(super) attachment_visibility: std::sync::Arc<benilla_formats::AttachmentVisibility>,
     /// The first sequence's authored duration, the spell-effect clock for a model whose sequences
     /// build no clip (the eat/drink tankard: 6.667 s, no bone keys).
     pub(crate) first_seq_span: Option<f32>,
@@ -288,6 +291,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         cch_marker: None,
         inverse_bindposes: None,
         animations: None,
+        attachment_visibility: Default::default(),
         first_seq_span: None,
         pivot_height_local: 0.0,
         swim_pivot_drop_local: 0.0,
@@ -345,6 +349,7 @@ pub(super) fn build_parts(
     let mut cch_marker = None;
     let mut inverse_bindposes = None;
     let mut animations = None;
+    let mut attachment_visibility = std::sync::Arc::default();
     let mut first_seq_span = None;
     let mut pivot_height_local = 0.0;
     let mut swim_pivot_drop_local = 0.0;
@@ -431,6 +436,7 @@ pub(super) fn build_parts(
             cch_marker = model.cch_marker;
             inverse_bindposes = Some(model.inverse_bindposes.clone());
             animations = model.animations.clone();
+            attachment_visibility = model.attachment_visibility.clone();
             first_seq_span = model.first_seq_span;
             portrait_camera = model.portrait_camera;
             pane_camera = model.pane_camera;
@@ -567,6 +573,7 @@ pub(super) fn build_parts(
     dm.cch_marker = cch_marker;
     dm.inverse_bindposes = inverse_bindposes;
     dm.animations = animations;
+    dm.attachment_visibility = attachment_visibility;
     dm.first_seq_span = first_seq_span;
     dm.pivot_height_local = pivot_height_local;
     dm.swim_pivot_drop_local = swim_pivot_drop_local;

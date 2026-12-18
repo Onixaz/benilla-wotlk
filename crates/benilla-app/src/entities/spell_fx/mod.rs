@@ -150,6 +150,9 @@ fn fx_part_material(
 pub(crate) struct EffectHost {
     /// The model this instance is chained to ([`benilla_world::model_fade::ParentModel`]), if any.
     pub parent: Option<Entity>,
+    /// The attachment id on `parent` the instance hangs from (`0x8316b0` stores the resolved slot);
+    /// its visibility track (`0x82e550` -> `0x82e5b8`) gates the instance's effects.
+    pub slot: Option<u16>,
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
@@ -177,6 +180,18 @@ pub(crate) fn attach_effect_visuals(
         commands
             .entity(root)
             .insert(benilla_world::model_fade::ParentModel(parent));
+        if let Some(slot) = host.slot {
+            commands
+                .entity(root)
+                .insert(benilla_world::scene_list::AttachedSlot(slot));
+        }
+    }
+    if !dm.attachment_visibility.is_empty() {
+        commands
+            .entity(root)
+            .insert(benilla_world::scene_list::AttachmentVisibility(
+                dm.attachment_visibility.clone(),
+            ));
     }
     // Freed with the host model (the reference's destructor); a free-standing missile drains.
     let on_owner_loss = if host.parent.is_some() {
@@ -1184,7 +1199,7 @@ pub(super) fn attach_spell_fx(
                 .and_then(|v| v.0.effect_scale(inst.effect));
             // Ground-anchored: a world plant, or an instance on the base point (`0x13`) or the unit
             // root. A chest-anchored one keeps its flat quads as geometry (`ProtectionFrom*`).
-            let (root, ground_anchor) = if planted {
+            let (root, ground_anchor, slot) = if planted {
                 let follow =
                     inst.persistent && spell_has_root_aura(spells.as_deref(), inst.spell_id);
                 let root = commands
@@ -1201,7 +1216,7 @@ pub(super) fn attach_spell_fx(
                     // Chain-only visibility: the wrapper draws nothing, its children do.
                     .vis_chain_only()
                     .id();
-                (root, true)
+                (root, true, None)
             } else {
                 // The missile's cascade: the slot's tag, `0xf`, `0x13`, else the unit root.
                 let point = bones.and_then(|b| {
@@ -1215,6 +1230,7 @@ pub(super) fn attach_spell_fx(
                         })
                 });
                 let ground_anchor = point.is_none_or(|(tag, ..)| tag == 0x13);
+                let slot = point.map(|(tag, ..)| tag);
                 let (parent, offset) = point.map_or((unit, Vec3::ZERO), |(_, j, o)| (j, o));
                 // A row's offset and turn sit in the attachment's frame (`0x6f8e41`).
                 let (shift, turn) = inst
@@ -1245,7 +1261,7 @@ pub(super) fn attach_spell_fx(
                     .vis_chain_only()
                     .id();
                 commands.entity(parent).add_child(root);
-                (root, ground_anchor)
+                (root, ground_anchor, slot)
             };
             if inst.own_alpha {
                 commands
@@ -1265,7 +1281,10 @@ pub(super) fn attach_spell_fx(
                 now,
                 ground_anchor,
                 // Chained to the unit: it fades and is freed with the body.
-                EffectHost { parent: Some(unit) },
+                EffectHost {
+                    parent: Some(unit),
+                    slot,
+                },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),
                 &mut FxMaterials {

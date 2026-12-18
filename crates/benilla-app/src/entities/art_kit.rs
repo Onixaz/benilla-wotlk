@@ -228,6 +228,7 @@ pub(super) fn apply_art_kits(
                 // Chained to the object's model: it fades with it and goes with it.
                 EffectHost {
                     parent: Some(object),
+                    slot: Some(id),
                 },
                 // Not armed by the kit player: the plain single-clip arm.
                 None,

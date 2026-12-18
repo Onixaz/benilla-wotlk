@@ -616,6 +616,14 @@ pub(super) fn attach_entity_visuals(
                     arm_sequence_clock(&mut commands, entity, anims, net.kind, go_state_machine);
                 }
             }
+            // The parent model's attachment visibility tracks, sampled by the child walk's gate.
+            if let Some(d) = dm {
+                commands
+                    .entity(entity)
+                    .insert(benilla_world::scene_list::AttachmentVisibility(
+                        d.attachment_visibility.clone(),
+                    ));
+            }
             // The attachment points and event markers that held items and other riders hang from.
             if let (Some(rb), Some(d)) = (&skin, dm) {
                 // The first marker of an ident wins, as the reference's scan returns it: character

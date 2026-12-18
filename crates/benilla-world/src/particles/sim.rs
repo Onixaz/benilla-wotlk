@@ -526,6 +526,7 @@ pub(super) fn simulate_particles(
     let water_dirty = interleave.surfaces_changed();
     let dump_frame = dumps.depth_frame(time.elapsed_secs());
     let emit_dump = dumps.emit.due(time.elapsed_secs());
+    let shared_now = time.elapsed_secs_f64();
 
     // The walk runs on the compute pool: an emitter's step reads the shared world and writes
     // only its own row. Hiding a frozen pool's model instances, despawns and the drawn pools are
@@ -624,12 +625,14 @@ pub(super) fn simulate_particles(
                 }
                 // The scene animate list's membership: a linked model's emitters tick
                 // (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`); unlinked they freeze. An
-                // attached child model is reached only while its attachment is visible
-                // (`0x828f50`/`0x828f57`, called at `0x828f5e`).
+                // attached child model's slot byte is the parent's attachment visibility track
+                // (`0x82e550` -> `0x82e5b8`, read at `0x828f50`/`0x828f57`, called at `0x828f5e`).
                 let root = (*link_root).or(*anchor).or(*owner);
                 let linked = root.is_none_or(|r| owners.links.linked(r))
                     && match (*link_root, *anchor) {
-                        (Some(parent), Some(model)) if parent != model => owners.links.shown(model),
+                        (Some(parent), Some(model)) if parent != model => {
+                            owners.links.shown(model, shared_now)
+                        }
                         _ => true,
                     };
                 // Static, already-gated world emitters outdoors cannot un-gate while the camera,

@@ -104,37 +104,39 @@ fn attach_fx(app: &mut App, root: Entity, host: EffectHost) {
         water_bound: (Vec3::ZERO, 0.0),
     };
     app.world_mut()
-        .run_system_once(move |mut commands: Commands,
-                                mut mats: ResMut<Assets<WowModelMaterial>>,
-                                mut tint: ResMut<FxTintAnims>,
-                                mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-                                mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-                                ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
-                                mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
-            let mut dm = crate::entities::display::empty_shell();
-            dm.parts = Some(Vec::new());
-            dm.emitters = vec![emitter.clone()];
-            dm.ribbons = vec![ribbon.clone()];
-            let attached = attach_effect_visuals(
-                &mut commands,
-                root,
-                &dm,
-                0.0,
-                false,
-                host,
-                None,
-                &mut FxMaterials {
-                    store: &mut mats,
-                    tint: &mut tint,
-                    uv: &mut uv,
-                    table: &mut table,
-                },
-                &ibps,
-                &mut palettes,
-                None,
-            );
-            assert!(attached, "the effect model's parts are ready");
-        })
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut mats: ResMut<Assets<WowModelMaterial>>,
+                  mut tint: ResMut<FxTintAnims>,
+                  mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                  mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                  ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
+                  mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                let mut dm = crate::entities::display::empty_shell();
+                dm.parts = Some(Vec::new());
+                dm.emitters = vec![emitter.clone()];
+                dm.ribbons = vec![ribbon.clone()];
+                let attached = attach_effect_visuals(
+                    &mut commands,
+                    root,
+                    &dm,
+                    0.0,
+                    false,
+                    host,
+                    None,
+                    &mut FxMaterials {
+                        store: &mut mats,
+                        tint: &mut tint,
+                        uv: &mut uv,
+                        table: &mut table,
+                    },
+                    &ibps,
+                    &mut palettes,
+                    None,
+                );
+                assert!(attached, "the effect model's parts are ready");
+            },
+        )
         .expect("the attach system runs");
 }
 
@@ -265,4 +267,89 @@ fn an_item_glow_effect_freezes_when_its_wearer_unlinks() {
         ))
         .id();
     assert_freezes_with_parent(&mut app, item, wearer);
+}
+
+/// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
+fn attachment_track(shown: bool) -> benilla_world::scene_list::AttachmentVisibility {
+    let anim = benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, f32::from(u8::from(shown)))],
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![Some(anim)]).expect("a loop");
+    benilla_world::scene_list::AttachmentVisibility(std::sync::Arc::new(
+        benilla_formats::AttachmentVisibility::new(vec![Some(loops)]),
+    ))
+}
+
+/// An attachment visibility track keying the host's slot hidden freezes the attached effects
+/// until the track shows (`0x82e550` -> `0x82e5b8`, read at `0x828f50`).
+#[test]
+fn an_attachment_track_hiding_the_slot_freezes_the_effects_until_shown() {
+    let mut app = fx_app();
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(false),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            InheritedVisibility::VISIBLE,
+        ))
+        .id();
+    attach_fx(
+        &mut app,
+        root,
+        EffectHost {
+            parent: Some(unit),
+            slot: Some(0),
+        },
+    );
+    let emitter = only_component::<benilla_world::particles::ParticleEmitter>(&mut app);
+    let trail = only_component::<benilla_world::ribbons::RibbonTrail>(&mut app);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        live(&app, emitter),
+        0,
+        "the hidden slot freezes the emitter"
+    );
+    assert_eq!(edges(&app, trail), 0, "the hidden slot freezes the trail");
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(attachment_track(true));
+    for _ in 0..4 {
+        app.update();
+    }
+    let shown_live = live(&app, emitter);
+    let shown_edges = edges(&app, trail);
+    assert!(shown_live > 0, "shown, the emitter ticks ({shown_live})");
+    assert!(shown_edges > 0, "shown, the trail commits ({shown_edges})");
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(attachment_track(false));
+    for _ in 0..4 {
+        app.update();
+        assert_eq!(
+            live(&app, emitter),
+            shown_live,
+            "hidden again, the pool holds"
+        );
+        assert_eq!(
+            edges(&app, trail),
+            shown_edges,
+            "hidden again, the trail holds"
+        );
+    }
 }

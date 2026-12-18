@@ -247,3 +247,90 @@ fn a_hidden_attached_models_trail_freezes_until_shown() {
         edges(&app, trail)
     );
 }
+
+/// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
+fn attachment_track(shown: bool) -> crate::scene_list::AttachmentVisibility {
+    let anim = benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, f32::from(u8::from(shown)))],
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![Some(anim)]).expect("a loop");
+    crate::scene_list::AttachmentVisibility(std::sync::Arc::new(
+        benilla_formats::AttachmentVisibility::new(vec![Some(loops)]),
+    ))
+}
+
+/// An attached child model whose parent attachment track keys its slot hidden freezes its trail
+/// until the track shows again (`0x82e550` -> `0x82e5b8`, read at `0x828f50`).
+#[test]
+fn an_attachment_visibility_track_freezes_the_childs_trail_until_shown() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let parent = app
+        .world_mut()
+        .spawn((
+            attachment_track(false),
+            GlobalTransform::from_translation(center),
+        ))
+        .id();
+    let model = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            InheritedVisibility::VISIBLE,
+            crate::model_fade::ParentModel(parent),
+            crate::scene_list::AttachedSlot(0),
+        ))
+        .id();
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let ribbon = ribbon_def(texture);
+    let trail = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_ribbon_linked(
+                &mut commands,
+                &ribbon,
+                model,
+                false,
+                1.0,
+                RibbonSeq::Fixed(0),
+                None,
+                None,
+                Some(parent),
+            )
+        })
+        .unwrap()
+        .expect("the trail spawns");
+    app.world_mut()
+        .entity_mut(trail)
+        .insert(GlobalTransform::IDENTITY);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(edges(&app, trail), 0, "the hidden slot commits nothing");
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(attachment_track(true));
+    for _ in 0..3 {
+        app.update();
+    }
+    let held = edges(&app, trail);
+    assert!(held >= 2, "shown, it commits edges ({held})");
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(attachment_track(false));
+    for _ in 0..5 {
+        app.update();
+        assert_eq!(
+            edges(&app, trail),
+            held,
+            "hidden again, the attachment's trail holds its edges"
+        );
+    }
+}

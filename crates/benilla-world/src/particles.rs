@@ -244,8 +244,8 @@ pub struct ParticleEmitter {
     /// (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`): a placed doodad's
     /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
     /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone. An attached child
-    /// model under another root is reached only while its attachment is visible
-    /// (`0x828f50`/`0x828f57`).
+    /// model under another root is reached only while the parent's attachment visibility track
+    /// shows its slot (`0x82e550` -> `0x82e5b8`, read at `0x828f50`/`0x828f57`).
     link_root: Option<Entity>,
     /// True while the cloud did not draw this frame (unlinked or outside the draw set); a
     /// gated pool pushes no quads and hides its model instances.

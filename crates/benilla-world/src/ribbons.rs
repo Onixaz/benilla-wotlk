@@ -71,7 +71,9 @@ pub struct RibbonTrail {
     /// The model root whose scene animate list membership gates the tick (`0x821bfd` ->
     /// `0x828a00` -> `0x980090` at `0x828e8a`): a placed doodad's
     /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
-    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone.
+    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone. An attached child
+    /// model under another root is reached only while the parent's attachment visibility track
+    /// shows its slot (`0x82e550` -> `0x82e5b8`, read at `0x828f50`/`0x828f57`).
     link_root: Option<Entity>,
     /// The frame the committed edges are stored in: world on the ground, the deck while the owning
     /// model rides a transport ([`crate::ride_frame`]). The reference stores and re-projects them
@@ -260,6 +262,7 @@ pub(crate) fn simulate_ribbons(
     let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
     let dt = time.delta_secs().min(0.1);
     let now = time.elapsed_secs();
+    let shared_now = time.elapsed_secs_f64();
     for (entity, mut trail, mut entity_tf, mut entity_global) in &mut trails {
         let RibbonTrail {
             def,
@@ -321,14 +324,15 @@ pub(crate) fn simulate_ribbons(
         // The animate-list gate: the reference updates a model's ribbons in the effect pass of a
         // linked model (`0x821bfd` -> `0x828a00` -> `0x980090` at `0x828e8a`), whose culls also
         // link a rejected doodad within 10 yd (`0x799a79` -> `0x799aab`); unlinked, a trail
-        // freezes and resumes with one frame's dt. An attached child model is reached only while
-        // its attachment is visible (`0x828f50`/`0x828f57`). A draining trail never freezes:
-        // frozen, it could never empty and despawn.
+        // freezes and resumes with one frame's dt. An attached child model's slot byte is the
+        // parent's attachment visibility track (`0x82e550` -> `0x82e5b8`, read at
+        // `0x828f50`/`0x828f57`). A draining trail never freezes: frozen, it could never empty
+        // and despawn.
         let linked = match (*link_root, head.is_some()) {
             (_, false) => true,
             (root, true) => {
                 let attached_shown = |model: Option<Entity>| match (*link_root, model) {
-                    (Some(parent), Some(m)) if parent != m => links.shown(m),
+                    (Some(parent), Some(m)) if parent != m => links.shown(m, shared_now),
                     _ => true,
                 };
                 root.or(*alpha_src)

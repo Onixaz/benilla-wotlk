@@ -236,7 +236,10 @@ pub(super) fn attach_item_glows(
                 false, // a weapon glow is never ground-anchored
                 // Chained to the item root and through it to the wearer, so it fades in with the
                 // body and dies with the weapon.
-                EffectHost { parent: Some(root) },
+                EffectHost {
+                    parent: Some(root),
+                    slot: Some(slot as u16),
+                },
                 // Not armed by the kit player: no kit stage, the plain single-clip arm.
                 None,
                 &mut FxMaterials {
