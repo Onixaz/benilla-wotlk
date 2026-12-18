@@ -66,6 +66,7 @@ pub(crate) struct FxDecay;
 /// the players, this fires in the frame the span ends. Completion is `completions() >= 1`, not
 /// `is_finished()`: a wrapping birth never finishes, and the reference latches at the first span
 /// end either way.
+#[allow(clippy::type_complexity)] // one Bevy system's full query
 pub(crate) fn advance_fx_anim(
     mut commands: Commands,
     mut instances: Query<(
@@ -74,13 +75,20 @@ pub(crate) fn advance_fx_anim(
         &mut AnimationPlayer,
         &ModelAnimations,
         Has<FxDecay>,
+        Has<benilla_world::rig_anim::AnimParked>,
     )>,
 ) {
-    for (root, mut life, mut player, anims, decaying) in &mut instances {
+    for (root, mut life, mut player, anims, decaying, parked) in &mut instances {
         if decaying {
             arm_decay(&mut player, life.armed(), anims);
             // The expiry clock owns the despawn now, and nothing may re-arm over the decay.
             commands.entity(root).try_remove::<FxAnimLife>();
+            continue;
+        }
+        if parked {
+            // The callback walk skips a child its parent's attachment pass skips (`0x8324b0` at
+            // `0x8324c2`); the scene time advance (`0x81c9f1`-`0x81c9fd`, call `0x81c9f4`) is the
+            // only caller.
             continue;
         }
         let FxAnimLife::Birth(armed) = *life else {

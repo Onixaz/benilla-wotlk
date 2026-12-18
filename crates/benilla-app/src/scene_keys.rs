@@ -60,6 +60,7 @@
 //! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
 //! memory is dropped and its resume is an arm frame.
 
+use bevy::animation::transition::AnimationTransitions;
 use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
@@ -67,10 +68,10 @@ use bevy::prelude::*;
 use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet};
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::ParentModel;
-use benilla_world::rig_anim::{AnimParked, RigPose};
+use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNodes};
 use benilla_world::scene_list::{
-    self, AttachedSlot, AttachmentVisibility, DetachedModel, DoodadOrder, MapLinkOrder, Placed,
-    SceneAnimLinked, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
+    self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
+    MapLinkOrder, Placed, SceneAnimLinked, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
 };
 use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
@@ -454,6 +455,10 @@ fn gate_attached_children(
         Option<&AnimationPlayer>,
         Option<&ModelAnimations>,
         Option<&DoodadAnimHost>,
+        Option<&AnimationTransitions>,
+        Option<&SecondaryAnimNodes>,
+        Option<&KeyBoneAnims>,
+        Option<&RigPose>,
     )>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -484,8 +489,23 @@ fn gate_attached_children(
             } else {
                 None
             };
-            if let Some((slot, (track, p_player, p_anims, p_host))) = edge {
-                shown = slot_shown(&track.0, p_player, p_anims, p_host, slot.0, now);
+            if let Some((slot, (track, p_player, p_anims, p_host, p_trans, p_sec, p_key, p_rig))) =
+                edge
+            {
+                shown = slot_shown(
+                    track,
+                    AttachmentPose {
+                        player: p_player,
+                        animations: p_anims,
+                        host: p_host,
+                        transitions: p_trans,
+                        secondary: p_sec,
+                        key_bones: p_key,
+                        rig: p_rig,
+                    },
+                    slot.0,
+                    now,
+                );
             }
             at = parent.0;
         }
@@ -514,59 +534,20 @@ fn gate_attached_children(
     }
 }
 
-/// Whether a parent's attachment record byte for `slot` reads nonzero at the playing sequence and
-/// clip time (`0x82e550` samples the track at `0x82e5b8`; the child walk reads the byte at
-/// `0x82e608`).
+/// Whether a parent's attachment record byte for `slot` reads nonzero at the record bone's sequence
+/// and clip time (`0x82e5a1`-`0x82e5ab` indexes the bone state by the record's bone; `0x82e550`
+/// samples the track at `0x82e5b8`; the child walk reads the byte at `0x82e608`).
 fn slot_shown(
-    tracks: &benilla_formats::AttachmentVisibility,
-    player: Option<&AnimationPlayer>,
-    anims: Option<&ModelAnimations>,
-    host: Option<&DoodadAnimHost>,
+    tracks: &AttachmentVisibility,
+    pose: AttachmentPose<'_>,
     slot: u16,
     shared_now: f64,
 ) -> bool {
-    if tracks.is_empty() {
+    if tracks.0.is_empty() {
         return true;
     }
-    let armed = host
-        .and_then(|h| h.arm_clock(shared_now as f32))
-        .and_then(|(node, t)| {
-            let a = anims?;
-            a.pose
-                .seq_for_node(node)
-                .or_else(|| a.clips.iter().find(|c| c.node == node).map(|c| c.seq_index))
-                .map(|seq| (seq, t))
-        });
-    let played = armed
-        .or_else(|| match (player, anims) {
-            (Some(p), Some(a)) => playing_seq(p, a),
-            _ => None,
-        })
-        .or_else(|| anims.and_then(|a| a.idle_seq().map(|seq| (seq, 0.0))));
-    let (seq, elapsed) = match played {
-        Some((seq, t)) => (Some(seq), t),
-        None => (None, 0.0),
-    };
-    tracks.shown(slot, seq, elapsed, shared_now)
-}
-
-/// The sequence slot and clip time a host plays: its heaviest base clip, else its loader idle at
-/// t = 0.
-fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<(usize, f32)> {
-    let has_index = !anims.pose.node_seq.is_empty();
-    player
-        .playing_animations()
-        .filter_map(|(node, active)| {
-            let seq = if has_index {
-                anims.pose.seq_for_node(*node)?
-            } else {
-                anims.clips.iter().find(|c| c.node == *node)?.seq_index
-            };
-            Some((seq, active.seek_time(), active.weight()))
-        })
-        .max_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(seq, t, _)| (seq, t))
-        .or_else(|| anims.idle_seq().map(|seq| (seq, 0.0)))
+    let (seq, elapsed) = pose.bone_play(tracks.0.bone(slot), shared_now);
+    tracks.0.shown(slot, seq, elapsed, shared_now)
 }
 
 pub(crate) fn plugin(app: &mut App) {

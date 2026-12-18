@@ -486,9 +486,11 @@ fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
 
     let base = AnimationNodeIndex::new(0);
     let upper = AnimationNodeIndex::new(1);
-    let mut pose = benilla_assets::PoseSource::default();
     // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
-    pose.bone_masks = vec![1 << 2, 0];
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![1 << 2, 0],
+        ..Default::default()
+    };
     pose.set_node(base, 0, 0);
     pose.set_node(upper, 1, 1 << 2);
     pose.set_node_seq(base, 0);

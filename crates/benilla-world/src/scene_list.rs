@@ -146,8 +146,9 @@ pub struct DoodadOrder {
 pub struct SceneAnimLinked(pub bool);
 
 /// A model's attachment visibility tracks baked per sequence slot: the parent's animate samples
-/// each into its per-attachment record byte (`0x82e550` at `0x830956`, `0x82b270` at `0x82e5b8`),
-/// which the child walk reads at `0x828f50`.
+/// each into its per-attachment record byte (`0x82e550` at `0x830956`, `0x82b270` at `0x82e5b8`)
+/// at the record's own bone state (`0x82e5a1`-`0x82e5ab`), which the child walk reads at
+/// `0x828f50`.
 #[derive(Component, Clone)]
 pub struct AttachmentVisibility(pub Arc<benilla_formats::AttachmentVisibility>);
 
@@ -166,12 +167,16 @@ pub struct DetachedModel;
 /// Guard on the Bevy parent chain walked for a live visibility verdict.
 const MAX_VIS_CHAIN: usize = 32;
 
-/// A parent model's attachment visibility tracks and its sequence clock for sampling them.
+/// A parent model's attachment visibility tracks and its live clip state for sampling them.
 type AttachmentClock = (
     &'static AttachmentVisibility,
     Option<&'static bevy::animation::AnimationPlayer>,
     Option<&'static benilla_assets::ModelAnimations>,
     Option<&'static DoodadAnimHost>,
+    Option<&'static bevy::animation::transition::AnimationTransitions>,
+    Option<&'static crate::rig_anim::SecondaryAnimNodes>,
+    Option<&'static crate::rig_anim::KeyBoneAnims>,
+    Option<&'static crate::rig_anim::RigPose>,
 );
 
 /// Reads a model root's scene animate list membership written by the frame's culls
@@ -268,9 +273,20 @@ impl ModelLinks<'_, '_> {
                 break;
             };
             let parent = parent.0;
-            if let Ok((tracks, player, anims, host)) = self.tracks.get(parent) {
+            if let Ok((tracks, player, anims, host, transitions, secondary, key_bones, rig)) =
+                self.tracks.get(parent)
+            {
                 if !tracks.0.is_empty() {
-                    let (seq, elapsed) = playing_attachment(player, anims, host, shared_now);
+                    let (seq, elapsed) = AttachmentPose {
+                        player,
+                        animations: anims,
+                        host,
+                        transitions,
+                        secondary,
+                        key_bones,
+                        rig,
+                    }
+                    .bone_play(tracks.0.bone(slot.0), shared_now);
                     if !tracks.0.shown(slot.0, seq, elapsed, shared_now) {
                         return false;
                     }
@@ -282,32 +298,170 @@ impl ModelLinks<'_, '_> {
     }
 }
 
-/// The sequence slot and clip time a parent model samples its attachment visibility track at:
-/// a placed doodad's arm, else the player's base animation, else the loader idle at t = 0.
-fn playing_attachment(
-    player: Option<&bevy::animation::AnimationPlayer>,
-    anims: Option<&benilla_assets::ModelAnimations>,
-    host: Option<&DoodadAnimHost>,
-    shared_now: f64,
-) -> (Option<usize>, f32) {
-    let armed = host
-        .and_then(|h| h.arm_clock(shared_now as f32))
-        .and_then(|(node, t)| {
-            let a = anims?;
-            a.pose
-                .seq_for_node(node)
-                .or_else(|| a.clips.iter().find(|c| c.node == node).map(|c| c.seq_index))
-                .map(|seq| (seq, t))
-        });
-    let played = armed
-        .or_else(|| match (player, anims) {
-            (Some(p), Some(a)) => crate::doodad_anim::playing_seq(p, a),
-            _ => None,
-        })
-        .or_else(|| anims.and_then(|a| a.idle_seq().map(|seq| (seq, 0.0))));
-    match played {
-        Some((seq, t)) => (Some(seq), t),
-        None => (None, 0.0),
+/// A parent model's live clip state for sampling an attachment record's track at the record's own
+/// bone (`0x82e5a1`-`0x82e5ab` indexes the bone state array by the record's bone at `+0x4`).
+#[derive(Clone, Copy)]
+pub struct AttachmentPose<'a> {
+    pub player: Option<&'a bevy::animation::AnimationPlayer>,
+    pub animations: Option<&'a benilla_assets::ModelAnimations>,
+    pub host: Option<&'a DoodadAnimHost>,
+    pub transitions: Option<&'a bevy::animation::transition::AnimationTransitions>,
+    pub secondary: Option<&'a crate::rig_anim::SecondaryAnimNodes>,
+    pub key_bones: Option<&'a crate::rig_anim::KeyBoneAnims>,
+    pub rig: Option<&'a crate::rig_anim::RigPose>,
+}
+
+/// The file sequence slot a graph node plays, through its baked pose clip or its clip record.
+fn node_sequence(
+    anims: &benilla_assets::ModelAnimations,
+    node: bevy::animation::graph::AnimationNodeIndex,
+) -> Option<usize> {
+    if let Some(pn) = anims.pose.node(node) {
+        if let Some(clip) = anims.clips.get(pn.clip as usize) {
+            return Some(clip.seq_index);
+        }
+    }
+    if let Some(seq) = anims.pose.seq_for_node(node) {
+        return Some(seq);
+    }
+    anims
+        .clips
+        .iter()
+        .find(|c| c.node == node)
+        .map(|c| c.seq_index)
+}
+
+/// The sequence slot and clip time a player poses `bone` at: a masked primary node covering the
+/// bone (the nearest key-bone ancestor's play, the one with the larger root), else the base
+/// clip's main node, else the heavier base node.
+fn bone_player_play(
+    player: &bevy::animation::AnimationPlayer,
+    anims: &benilla_assets::ModelAnimations,
+    transitions: Option<&bevy::animation::transition::AnimationTransitions>,
+    secondary: Option<&crate::rig_anim::SecondaryAnimNodes>,
+    key_bones: Option<&crate::rig_anim::KeyBoneAnims>,
+    rig: Option<&crate::rig_anim::RigPose>,
+    bone: u16,
+) -> Option<(Option<usize>, f32)> {
+    let pose = &anims.pose;
+    let bone_mask = pose.bone_masks.get(bone as usize).copied().unwrap_or(0);
+    let main = transitions.and_then(|t| t.get_main_animation());
+    // `(mask root, weight, node index, sequence, clip time)`
+    let mut masked: Option<(u16, f32, usize, usize, f32)> = None;
+    let mut base: Option<(f32, usize, usize, f32)> = None;
+    let mut main_play: Option<(usize, f32)> = None;
+    // A vehicle key-bone play (`0x756f80`) is a primary sequence on that key bone's subtree; it
+    // outranks a graph node rooted at the same bone.
+    if let (Some(slots), Some(rig)) = (key_bones, rig) {
+        for slot in &slots.slots {
+            if slot.finished && !slot.looping {
+                continue;
+            }
+            let Some(root) = pose.key_bone(slot.key_bone) else {
+                continue;
+            };
+            if !rig.in_bone_subtree(bone, root) {
+                continue;
+            }
+            let Some(seq) = anims.clips.get(slot.clip).map(|c| c.seq_index) else {
+                continue;
+            };
+            let better = match masked {
+                None => true,
+                Some(m) if root != m.0 => root > m.0,
+                Some(_) => true,
+            };
+            if better {
+                masked = Some((root, f32::INFINITY, usize::MAX, seq, slot.elapsed));
+            }
+        }
+    }
+    for (node, active) in player.playing_animations() {
+        if secondary.is_some_and(|s| s.contains(*node)) {
+            continue;
+        }
+        let Some(seq) = node_sequence(anims, *node) else {
+            continue;
+        };
+        let time = active.seek_time();
+        let weight = active.weight();
+        let (mask, root) = pose
+            .node(*node)
+            .map_or((0, 0), |pn| (pn.mask, pn.mask_root));
+        if mask != 0 {
+            // A masked node plays on its key bone's subtree; a bone its mask skips keeps the base.
+            if bone_mask & mask != 0 {
+                continue;
+            }
+            let better = match masked {
+                None => true,
+                Some(m) if root != m.0 => root > m.0,
+                Some(m) => match weight.total_cmp(&m.1) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => node.index() > m.2,
+                },
+            };
+            if better {
+                masked = Some((root, weight, node.index(), seq, time));
+            }
+        } else {
+            if main == Some(*node) {
+                main_play = Some((seq, time));
+            }
+            let better = match base {
+                None => true,
+                Some(b) => match weight.total_cmp(&b.0) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => node.index() > b.1,
+                },
+            };
+            if better {
+                base = Some((weight, node.index(), seq, time));
+            }
+        }
+    }
+    if let Some(m) = masked {
+        return Some((Some(m.3), m.4));
+    }
+    if let Some((seq, time)) = main_play {
+        return Some((Some(seq), time));
+    }
+    base.map(|b| (Some(b.2), b.3))
+}
+
+impl AttachmentPose<'_> {
+    /// The sequence slot and clip time posing `bone`: a placed doodad's armed clip, else the
+    /// player's node for the bone, else the loader idle at t = 0. 12340 reads the bone state's
+    /// primary sequence word (`0x82b280`) and time, falling back to set 0 past the track's set
+    /// count (`0x82b284`-`0x82b289`).
+    pub fn bone_play(&self, bone: u16, shared_now: f64) -> (Option<usize>, f32) {
+        let armed = self
+            .host
+            .and_then(|h| h.arm_clock(shared_now as f32))
+            .and_then(|(node, t)| {
+                let anims = self.animations?;
+                node_sequence(anims, node).map(|seq| (seq, t))
+            });
+        if let Some((seq, t)) = armed {
+            return (Some(seq), t);
+        }
+        if let (Some(player), Some(anims)) = (self.player, self.animations) {
+            if let Some(play) = bone_player_play(
+                player,
+                anims,
+                self.transitions,
+                self.secondary,
+                self.key_bones,
+                self.rig,
+                bone,
+            ) {
+                return play;
+            }
+            return (anims.idle_seq(), 0.0);
+        }
+        (self.animations.and_then(|a| a.idle_seq()), 0.0)
     }
 }
 

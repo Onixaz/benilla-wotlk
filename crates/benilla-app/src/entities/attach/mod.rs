@@ -209,6 +209,7 @@ fn arm_sequence_clock(
                     // Cross-fades over each clip's blend-in time, so a gait change eases.
                     AnimationTransitions::new(),
                     AnimDriver::default(),
+                    benilla_world::rig_anim::SecondaryAnimNodes::default(),
                 ))
                 // A rebuilt rig is born live: a stale park marker would desync the LOD gate's
                 // edge-triggered bookkeeping.

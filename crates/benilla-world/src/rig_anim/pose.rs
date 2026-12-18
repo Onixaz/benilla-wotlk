@@ -97,6 +97,11 @@ impl RigPose {
         }
     }
 
+    /// Whether `bone` is `root` or descends from it in this rig's hierarchy.
+    pub fn in_bone_subtree(&self, bone: u16, root: u16) -> bool {
+        in_rig_subtree(&self.parents, usize::from(bone), usize::from(root))
+    }
+
     /// `bone`'s model-space pivot at bind pose: the bind translations summed up its chain.
     pub fn bind_pivot(&self, bone: u16) -> Option<Vec3> {
         let mut at = usize::from(bone);

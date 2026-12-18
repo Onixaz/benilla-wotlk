@@ -432,9 +432,11 @@ fn the_attachment_byte_samples_the_record_bones_overlay_node() {
         .add(clip);
     let base = graph.add_clip(clip_handle.clone(), 1.0, root);
     let upper = graph.add_clip_with_mask(clip_handle, 1 << 2, 1.0, root);
-    let mut pose = benilla_assets::PoseSource::default();
     // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
-    pose.bone_masks = vec![1 << 2, 0];
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![1 << 2, 0],
+        ..Default::default()
+    };
     pose.set_node(base, 0, 0);
     pose.set_node(upper, 1, 1 << 2);
     pose.set_node_seq(base, 0);
@@ -495,5 +497,96 @@ fn the_attachment_byte_samples_the_record_bones_overlay_node() {
     assert!(
         !parked(&app, child) && !hidden(&app, child),
         "the record bone's overlay sequence at 0.1 s shows the slot"
+    );
+}
+
+/// A vehicle key-bone play (`0x756f80`) is a primary sequence on its key bone's subtree, so the
+/// attachment record's byte on a bone inside that subtree samples the key-bone clip, not the base.
+#[test]
+fn the_attachment_byte_samples_a_key_bone_plays_sequence() {
+    use benilla_world::rig_anim::{KeyBoneAnim, KeyBoneAnims};
+
+    let base = bevy::animation::graph::AnimationNodeIndex::new(0);
+    // Bone 1 descends from bone 0; the key bone play sits on bone 1.
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0, 0],
+        key_bones: vec![(0, 1)],
+        ..Default::default()
+    };
+    pose.set_node(base, 0, 0);
+    pose.set_node_seq(base, 0);
+    let old = plain_clip(base, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![old.clone(), plain_clip(base, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(base).set_weight(8.0);
+    let skeleton = benilla_assets::ModelSkeleton {
+        joints: vec![
+            benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            },
+            benilla_assets::ModelJoint {
+                parent: 0,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            },
+        ],
+        spine_bone: Some(1),
+        head_bone: None,
+        wheel_bones: [None; 8],
+    };
+    let mut app = chain_app();
+    let parent = app
+        .world_mut()
+        .spawn((
+            SceneAnimLinked(true),
+            overlay_slot_track(false, vec![(0.0, 1.0)]),
+            player,
+            anims,
+            Transform::default(),
+            GlobalTransform::default(),
+            KeyBoneAnims {
+                slots: vec![KeyBoneAnim {
+                    key_bone: 0,
+                    clip: 1,
+                    elapsed: 0.0,
+                    prev_elapsed: 0.0,
+                    duration: 4.0,
+                    looping: true,
+                    finished: false,
+                }],
+            },
+        ))
+        .id();
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(benilla_world::rig_anim::RigPose::new(parent, &skeleton));
+    let child = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            ParentModel(parent),
+            AttachedSlot(0),
+            AnimationPlayer::default(),
+        ))
+        .id();
+    app.update();
+    assert!(
+        !parked(&app, child) && !hidden(&app, child),
+        "the key-bone play's sequence shows the slot over the base's hide"
     );
 }
