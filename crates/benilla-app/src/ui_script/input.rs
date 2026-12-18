@@ -88,7 +88,6 @@ pub(crate) struct UiInputParams<'w, 's> {
     // The wheel's carried notch fraction.
     notches: ResMut<'w, WheelNotches>,
     pointer: PointerFeed<'w>,
-    keys: Res<'w, ButtonInput<KeyCode>>,
     capture: ResMut<'w, UiKeyboardCapture>,
     // The pasteboard the clipboard chords use.
     clipboard: NonSendMut<'w, HostClipboard>,
@@ -105,32 +104,56 @@ pub(crate) struct UiInputParams<'w, 's> {
 pub(crate) struct UiLocals {
     error_tally: super::VmMemo<super::ScriptErrorTally>,
     was_looking: bool,
+    /// The pointer in window pixels where the last pass's moves left it.
+    pointer: Option<Vec2>,
 }
 
 /// The UI's handlers of one input pass (`0x4959f0` registers them at priority 1.0): its head feeds
-/// the modifiers, the window's focus and the pointer, then [`UiWalk::take`] hands each message of
-/// the pass, in its order, to the handler of its kind (key down `0x4943c0`, key up `0x494490`,
-/// mouse down `0x495470`, mouse up `0x4947a0`, wheel `0x494890`), each call with the `World` lent,
-/// so the script calls a click or a key makes apply inside it. It publishes [`PlayerUiHover`] and
-/// [`UiKeyboardCapture`] (a key a box or frame took never reaches its binding).
+/// the window's focus and the pointer where the pass begins, then [`UiWalk::take`] hands each
+/// message of the pass, in its order, to the handler of its kind (key down `0x4943c0`, key up
+/// `0x494490`, mouse move `0x4945a0`, mouse down `0x495470`, mouse up `0x4947a0`, wheel
+/// `0x494890`) with the modifier word the message carries, each call with the `World` lent, so the
+/// script calls a click or a key makes apply inside it. It publishes [`PlayerUiHover`] and the
+/// arbiter as each move leaves them, and [`UiKeyboardCapture`]'s box gate.
 pub(crate) struct UiWalk {
     script: UiScript,
+    /// The pointer in window pixels as the pass's last move left it, `None` off the window.
+    pointer: Option<Vec2>,
     /// The cursor in the root's units while the pass feeds the mouse.
     cursor: Option<(f32, f32)>,
+    /// The window's height, which flips a pointer move into the root's units.
+    height: f32,
+    /// A probe or a capture drives the pointer: the OS pointer's moves are not the UI's.
+    synthetic: bool,
     world_pick: benilla_ui::script::WorldPick,
     mods: keymap::Mods,
     wl_display: Option<*mut std::ffi::c_void>,
 }
 
+/// The modifiers a key handler reads, off the word its message carries.
+fn keymap_mods(word: crate::bindings::ModWord) -> keymap::Mods {
+    keymap::Mods {
+        shift: word.shift(),
+        ctrl: word.ctrl(),
+        alt: word.alt(),
+        sup: word.sup(),
+    }
+}
+
 impl UiWalk {
-    /// The pass's head, ahead of its messages: the modifiers, the window's focus, the pointer's
-    /// position with its arbiter, and the keyboard gate. `None` with no VM, the capture reset, or
-    /// with no window to take input from.
+    /// The pass's head, ahead of its messages: the modifier word as the pass begins, the window's
+    /// focus, the pointer where the pass begins with its arbiter, and the keyboard gate. A pass
+    /// whose messages move the pointer begins where the last pass's moves left it; one without
+    /// begins where the window has it. `None` with no VM, the capture reset, or with no window to
+    /// take input from.
     pub(crate) fn begin(
         world: &mut World,
         inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
         locals: &mut UiLocals,
+        mods: crate::bindings::ModWord,
+        messages: &[crate::bindings::Taken],
     ) -> Option<Self> {
+        use crate::bindings::Taken;
         let looking = world
             .get_resource::<crate::player::CameraControl>()
             .is_some_and(crate::player::CameraControl::is_looking);
@@ -157,13 +180,20 @@ impl UiWalk {
         let Some(script) = script else {
             p.capture.typing = false;
             p.capture.arrows_fall_through = false;
-            p.capture.consumed.clear();
             p.pointer.payload_held.0 = false;
             arbitrate(&mut p);
             return None;
         };
         let (focused, cursor, height, wl_display) = window?;
-        let keys = p.keys.clone();
+        let moved = messages.iter().any(|m| matches!(m, Taken::Pointer(_)));
+        // The pointer where the pass begins. The headless hover probe's aim stands in for a missing
+        // cursor, so `PointerOverUi` rises and falls over a panel in an automated run as it does
+        // for a person; a real pointer always wins.
+        let pointer = if moved {
+            locals.pointer
+        } else {
+            cursor.or_else(crate::target::hover_probe_point)
+        };
         // One call into the engine with the `World` lent.
         macro_rules! lua {
             (|$s:ident| $body:expr) => {
@@ -171,54 +201,71 @@ impl UiWalk {
                     .expect("the VM is held")
             };
         }
-        // ── Modifiers ── before the mouse feed, so a click's `IsShiftKeyDown` sees the click's
-        // state. Each side apart, the reference's key word (`[0xbeadd8]+0x130`).
-        let modifier_keys = [
-            KeyCode::ShiftLeft,
-            KeyCode::ShiftRight,
-            KeyCode::ControlLeft,
-            KeyCode::ControlRight,
-            KeyCode::AltLeft,
-            KeyCode::AltRight,
-        ]
-        .iter()
-        .enumerate()
-        .fold(0u8, |bits, (i, k)| bits | u8::from(keys.pressed(*k)) << i);
         lua!(|s| {
-            s.set_modifier_keys(modifier_keys);
+            s.set_modifier_keys(mods.sides());
             s.set_window_focused(focused);
             // Mouse mode returning to normal arms a hover repick (`0x512dd8`).
             if returned_to_normal_mouse {
                 s.request_hover_repick();
             }
         });
-        let sup = keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight);
-        let mods = keymap::Mods {
-            shift: modifier_keys & 0x3 != 0,
-            ctrl: modifier_keys & 0xc != 0,
-            alt: modifier_keys & 0x30 != 0,
-            sup,
+        crate::ui_script::safe_world::release(p);
+        let mut walk = Self {
+            script,
+            pointer: None,
+            cursor: None,
+            height,
+            synthetic,
+            world_pick,
+            mods: keymap_mods(mods),
+            wl_display,
         };
-        // ── Pointer ── A cursor off the window skips only the mouse feed. The headless hover
-        // probe's aim stands in for a missing cursor, so `PointerOverUi` rises and falls over a
-        // panel in an automated run as it does for a person; a real pointer always wins.
-        let mut at = None;
-        if let Some(cursor) = cursor
-            .or_else(crate::target::hover_probe_point)
-            .filter(|_| !synthetic)
-        {
+        // A pass that opens on a move begins at that move: its hit test is the head's.
+        if !matches!(messages.first(), Some(Taken::Pointer(_))) {
+            walk.move_pointer(world, inputs, pointer);
+        } else {
+            walk.pointer = pointer;
+        }
+        let mut p = inputs.get_mut(world);
+        walk.gate_keyboard(&mut p);
+        Some(walk)
+    }
+
+    /// One pointer move's UI handler (`0x4945a0`): the hit test under the pointer's new place sets
+    /// the mouse focus, which [`PlayerUiHover`] and the arbiter publish. Off the window it leaves
+    /// the hovered frame once and disarms any press or drag on every move, since no release ends
+    /// it and a stale gesture would fire on re-entry.
+    fn move_pointer(
+        &mut self,
+        world: &mut World,
+        inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
+        pointer: Option<Vec2>,
+    ) {
+        self.pointer = pointer;
+        if self.synthetic {
+            return;
+        }
+        let mut p = inputs.get_mut(world);
+        macro_rules! lua {
+            (|$s:ident| $body:expr) => {
+                crate::ui_script::safe_world::lua!(world, inputs, p, |$s| $body)
+                    .expect("the VM is held")
+            };
+        }
+        if let Some(cursor) = pointer {
             // The window cursor is logical px, y-down from the top left; the root is y-up and 768
             // units high: flip through the window height, then undo the extract seam's scale.
-            let seam = super::seam_scale(height);
-            let (x, y) = (cursor.x / seam, (height - cursor.y) / seam);
-            at = Some((x, y));
-            // `WOW_HIT_COST=1` meters this call's per-frame hit-test rebuild, one line a second.
+            let seam = super::seam_scale(self.height);
+            let (x, y) = (cursor.x / seam, (self.height - cursor.y) / seam);
+            self.cursor = Some((x, y));
+            // `WOW_HIT_COST=1` meters this call's hit-test rebuild, one line a second.
             static HIT_COST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let metering =
                 *HIT_COST.get_or_init(|| std::env::var("WOW_HIT_COST").as_deref() == Ok("1"));
             let t0 = metering.then(std::time::Instant::now);
             // The world frame is mouse-enabled, so an addon's handlers can hover it, but its hit
             // is the world's: camera look, world clicks and hover targeting stay live over it.
+            let script = self.script.share();
             p.pointer.hover.0 =
                 lua!(|s| s.mouse_move(x, y)).filter(|id| !script.is_world_frame(*id));
             if let Some(t0) = t0 {
@@ -236,32 +283,27 @@ impl UiWalk {
                     let us = ACC_US.swap(0, Ordering::Relaxed);
                     let n = CALLS.swap(0, Ordering::Relaxed);
                     eprintln!(
-                        "[hit-cost] mouse_move_us/frame={:.1} frames={n}",
+                        "[hit-cost] mouse_move_us/call={:.1} calls={n}",
                         us as f64 / n.max(1) as f64
                     );
                 }
             }
-        } else if !synthetic {
-            // The OS pointer left: leave the hovered frame once, and disarm any press or drag
-            // every frame, since no release ends it and a stale gesture would fire on re-entry.
+        } else {
+            self.cursor = None;
             if p.pointer.hover.0.take().is_some() {
                 lua!(|s| s.mouse_move(f32::MIN, f32::MIN));
             }
             lua!(|s| s.pointer_left_window());
         }
         // The layers hand the world frame only a press no frame above took, so its binding
-        // (`0x563150` at `0x4f6c76`) reads the arbiter's answer.
+        // (`0x563150` at `0x4f6c76`) reads the arbiter's answer as this move left it.
         arbitrate(&mut p);
-        p.capture.consumed.clear();
-        let walk = Self {
-            script,
-            cursor: at,
-            world_pick,
-            mods,
-            wl_display,
-        };
-        walk.gate_keyboard(&mut p);
-        Some(walk)
+    }
+
+    /// The pointer in window pixels as the pass's last move left it, the world frame's press test
+    /// reads.
+    pub(crate) fn pointer(&self) -> Option<Vec2> {
+        self.pointer
     }
 
     /// Who owns the next key: a focused box takes it whole, except the arrows a box in alt-arrow
@@ -272,14 +314,20 @@ impl UiWalk {
         p.capture.arrows_fall_through = !self.mods.alt && self.script.editbox_alt_arrow_mode();
     }
 
-    /// One message's UI handlers, at the time the pass took it, before its binding.
+    /// One message's UI handlers, at the time the pass took it and with the modifier word it
+    /// carries, before its binding: whether a frame took the message, which only a key's answer
+    /// reads.
     pub(crate) fn take(
         &mut self,
         world: &mut World,
         inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
         message: &crate::bindings::Taken,
-    ) {
+        mods: crate::bindings::ModWord,
+    ) -> bool {
         use crate::bindings::Taken;
+        // The modifier keys `IsShiftKeyDown` and its siblings read as this message's handlers run.
+        self.mods = keymap_mods(mods);
+        crate::ui_script::safe_world::lend(world, |s| s.set_modifier_keys(mods.sides()));
         let mut p = inputs.get_mut(world);
         // The handler's last call, after which it reads nothing.
         macro_rules! last_lua {
@@ -292,12 +340,16 @@ impl UiWalk {
             // A relative move's handler (`0x494730`) only hands it to the game UI's filter
             // (`0x494781`), the world's look, which the world half takes.
             Taken::Look(_) => {}
+            Taken::Pointer(at) => {
+                crate::ui_script::safe_world::release(p);
+                self.move_pointer(world, inputs, at);
+            }
             Taken::Button(button, state) => {
                 let Some((x, y)) = self.cursor else {
-                    return;
+                    return false;
                 };
                 let Some(&(_, name)) = UI_MOUSE_BUTTONS.iter().find(|(b, _)| *b == button) else {
-                    return;
+                    return false;
                 };
                 let down = state == ButtonState::Pressed;
                 // A payload over terrain or the sky claims the click: those legs prompt, not
@@ -312,24 +364,26 @@ impl UiWalk {
             }
             Taken::Wheel(lines) => {
                 let Some((x, y)) = self.cursor else {
-                    return;
+                    return false;
                 };
                 let whole = p.notches.feed(lines);
                 last_lua!(|s| wheel_notches(s, whole, x, y));
             }
-            Taken::Key(ref ev) => self.key(world, inputs, ev),
+            Taken::Key(ref ev) => return self.key(world, inputs, ev),
         }
+        false
     }
 
     /// A key message's UI handlers: box-event keys go to `key_input` by name, editing keys through
     /// the per-OS chord table as an `EditAction` or a clipboard operation (the macOS NSPasteboard
     /// needs this main-thread system), the rest to `char_input`. Repeats arrive as `Pressed`.
+    /// Whether a frame or a box took the key, the key-down walk's answer (`0x4943c0`).
     fn key(
         &mut self,
         world: &mut World,
         inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
         ev: &KeyboardInput,
-    ) {
+    ) -> bool {
         let mut p = inputs.get_mut(world);
         macro_rules! lua {
             (|$s:ident| $body:expr) => {
@@ -373,8 +427,9 @@ impl UiWalk {
             if let Some(name) = name {
                 last_lua!(|s| s.key_up(&name));
             }
-            return;
+            return false;
         }
+        let mut eaten = false;
         // Dispatched unconditionally: unfocused, they fall through to the camera and turn keys.
         let chord = keymap::chord(ev.key_code, token, self.mods, mac);
         // A keyboard frame gets these by name before their chord runs (a dialog needs BACKSPACE);
@@ -385,8 +440,7 @@ impl UiWalk {
             if lua!(|s| s.frame_key_input(name)) {
                 // Not `typing`: a frame eating one key is not a box taking focus, and treating it
                 // as one would stop a held movement key.
-                p.capture.consumed.push(ev.key_code);
-                return;
+                return true;
             }
         }
         // Every other key reaches a keyboard frame by name too: the reference's key-down walk takes
@@ -399,7 +453,7 @@ impl UiWalk {
         else if named.is_none() {
             if let Some(token) = token {
                 if lua!(|s| s.frame_key_input(&token.to_string())) {
-                    p.capture.consumed.push(ev.key_code);
+                    eaten = true;
                 }
             }
         }
@@ -407,8 +461,8 @@ impl UiWalk {
             // An unconsumed press is not acted on here: ESCAPE's close ladder, TAB's targeting and
             // ENTER's chat open live in the key's binding (`crate::bindings`), which runs after
             // this handler and reads the capture gate.
-            if lua!(|s| s.key_input(name)) {
-                p.capture.consumed.push(ev.key_code);
+            if last_lua!(|s| s.key_input(name)) {
+                eaten = true;
             }
         } else if let Some(chord) = chord {
             // The gate is on the key, not the action: a gated arrow never reaches the box (the
@@ -452,11 +506,12 @@ impl UiWalk {
             if let Some(text) = &ev.text {
                 // Same suppression as the named keys: the number row is a binding, so a digit typed
                 // into a keyboard frame (the stack-split spinner) must not also fire an action.
-                if lua!(|s| s.char_input(text)) {
-                    p.capture.consumed.push(ev.key_code);
+                if last_lua!(|s| s.char_input(text)) {
+                    eaten = true;
                 }
             }
         }
+        eaten
     }
 
     /// The pass's tail: the payload-held mirror, written last so a pickup or an ESC clear of the
@@ -471,6 +526,7 @@ impl UiWalk {
         let mut p = inputs.get_mut(world);
         p.pointer.payload_held.0 = self.script.cursor_payload().is_some();
         self.gate_keyboard(&mut p);
+        locals.pointer = self.pointer;
         let mut script = self.script;
         let errors = script.take_errors();
         let tally = locals.error_tally.get(&script);

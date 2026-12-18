@@ -416,15 +416,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         use benilla_ui::script::{BindingInput, FiredInput};
         return with_world(|world| match input {
             BindingInput::Start(held) => mover_sync::start(world, held),
-            BindingInput::Stop(held, _) => {
-                if held == benilla_ui::script::HeldInput::TurnOrAction {
-                    crate::player::camera::turn_bit_cleared_in_call(world);
-                }
-                if let Some(mut state) = world.get_resource_mut::<crate::bindings::BindingsState>()
-                {
-                    state.apply_script_input(input);
-                }
-            }
+            BindingInput::Stop(..) => mover_sync::stop(world, input),
             BindingInput::Fire(FiredInput::SitOrStand) => {
                 in_call_step(world, crate::player::sit_or_stand);
             }

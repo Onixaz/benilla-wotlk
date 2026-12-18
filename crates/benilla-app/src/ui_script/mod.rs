@@ -120,17 +120,14 @@ pub(crate) struct UiCostWanted(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct PlayerUiHover(pub(crate) Option<u32>);
 
-/// Who owns this frame's keys (the client's key-owner gate), written in [`UiPress`] and
-/// read after it: a focused EditBox takes every key, a shown keyboard-enabled frame only the key it
-/// ate. Neither releases a held key: only the window deactivate and the world-enter cascade clear
-/// the direction bits, so W keeps running while you type.
+/// Whether a focused EditBox owns the keys (the client's key-owner gate), written in [`UiPress`]
+/// as each key message is taken and read by its binding. It releases no held key: only the window
+/// deactivate and the world-enter cascade clear the direction bits, so W keeps running while you
+/// type. A keyboard frame eating one key is that message's own answer ([`UiWalk::take`]).
 #[derive(Resource, Default)]
 pub(crate) struct UiKeyboardCapture {
     /// A focused EditBox eats every key.
     pub(crate) typing: bool,
-    /// Keys a shown keyboard-enabled frame consumed this frame (the existence gate), per key so the
-    /// map eating `M` suppresses no other binding; raw codes, as read.
-    pub(crate) consumed: Vec<bevy::input::keyboard::KeyCode>,
     /// The arrows fall through: the focused box is in alt-arrow mode and ALT is up, so the
     /// reference declines them and the world frame runs their bindings.
     pub(crate) arrows_fall_through: bool,

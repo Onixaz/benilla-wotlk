@@ -311,11 +311,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "takes the follow requests the verbs queued, a field drain",
     ),
     (
-        "ui_merchant/mod.rs",
-        "end_repair_mode_on_right_press",
-        "clears the repair-mode field",
-    ),
-    (
         "combat_log/producers.rs",
         "LogCtx",
         "reads the focus off the model",

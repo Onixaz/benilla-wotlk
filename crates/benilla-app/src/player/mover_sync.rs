@@ -847,6 +847,28 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
     }
 }
 
+/// A binding function's bit clear inside its call (`0x5fa450`): `TurnOrActionStop` drops the turn
+/// bit whoever set it, the bit clears, and a mouse bit's clear ends in the world frame's default
+/// action ([`super::camera::default_action_in_call`], `0x4f7880` at `0x5fa68d`).
+pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let BindingInput::Stop(held, _) = input else {
+        return;
+    };
+    if held == HeldInput::TurnOrAction {
+        super::camera::turn_bit_cleared_in_call(world);
+    }
+    if let Some(mut state) = world.get_resource_mut::<BindingsState>() {
+        state.apply_script_input(input);
+    }
+    if matches!(
+        held,
+        HeldInput::TurnOrAction | HeldInput::CameraOrSelectOrMove
+    ) {
+        super::camera::default_action_in_call(world);
+    }
+}
+
 /// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit.
 fn mouse_bits(world: &World) -> bool {
     let word = world

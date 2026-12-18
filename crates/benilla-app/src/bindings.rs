@@ -7,6 +7,10 @@
 //! Dispatch ([`run_input_pass`], in [`crate::ui_script::UiPress`]: each message's UI handlers,
 //! then its binding, before the next message), as the reference's binding dispatch and command
 //! runner do:
+//! - each message carries the modifier word the messages before it left ([`ModWord`]), and a
+//!   pointer move is a message of its own, moving the UI's hover before the next one;
+//! - a mouse button over the world runs the world frame's handler first
+//!   ([`crate::player::camera::world_button`]), then its binding;
 //! - a press probes its exact chord, then each subset of its modifiers ([`Chord::reductions`]);
 //! - the resolved command's body runs with `keystate = "down"`, and the base key's release runs a
 //!   `runOnUp` body again with `"up"`. UI focus suppresses presses and releases nothing already
@@ -395,9 +399,88 @@ pub(crate) enum Taken {
     Key(KeyboardInput),
     /// One relative move: the motion since the last one the pass took.
     Look(Vec2),
+    /// One move of the pointer (`0x47fea0` posts it): where it is now in window pixels, `None` when
+    /// it left the window.
+    Pointer(Option<Vec2>),
     Button(MouseButton, ButtonState),
     /// The wheel's vertical travel in lines.
     Wheel(f32),
+}
+
+/// The modifier keys by side as the pass dispatches each message, the reference's word
+/// (`0xb41830`): bit `n` for its key `n` (left and right shift, control, alt), a key down setting
+/// its bit (`0x47f9da`) and a key up clearing it (`0x47fa2c`), each message carrying the word as it
+/// then stands (`0x47f9eb`, `0x47fe4c`). Super rides above them for the Super deviation (module
+/// doc); the reference has no such key.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct ModWord(u8);
+
+/// [`ModWord`]'s keys, bit by bit.
+const MOD_KEYS: [KeyCode; 8] = [
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::AltLeft,
+    KeyCode::AltRight,
+    KeyCode::SuperLeft,
+    KeyCode::SuperRight,
+];
+
+impl ModWord {
+    fn bit(code: KeyCode) -> Option<u8> {
+        MOD_KEYS.iter().position(|k| *k == code).map(|i| 1 << i)
+    }
+
+    /// The word ahead of this pass's first message: the key planes as the pass's own key messages
+    /// found them, each modifier with a message read before its first one (a press that is no
+    /// repeat found it up, any other found it down), every other one as the planes hold it.
+    pub(crate) fn before(keys: &ButtonInput<KeyCode>, messages: &[Taken]) -> Self {
+        let mut word = 0;
+        for (i, code) in MOD_KEYS.iter().enumerate() {
+            let first = messages.iter().find_map(|m| match m {
+                Taken::Key(ev) if ev.key_code == *code => Some(ev),
+                _ => None,
+            });
+            let down = match first {
+                Some(ev) => ev.state == ButtonState::Released || ev.repeat,
+                None => keys.pressed(*code),
+            };
+            word |= u8::from(down) << i;
+        }
+        Self(word)
+    }
+
+    /// A key message's change to the word; `false` when the reference posts nothing for it, a
+    /// modifier's down while its bit is set (`0x47f9d8`) or its up while clear (`0x47fa28`).
+    pub(crate) fn take(&mut self, ev: &KeyboardInput) -> bool {
+        let Some(bit) = Self::bit(ev.key_code) else {
+            return true;
+        };
+        let down = ev.state == ButtonState::Pressed;
+        if (self.0 & bit != 0) == down {
+            return false;
+        }
+        self.0 ^= bit;
+        true
+    }
+
+    /// The six reference keys by side, as `UiScript::set_modifier_keys` takes them.
+    pub(crate) fn sides(self) -> u8 {
+        self.0 & 0x3f
+    }
+    pub(crate) fn shift(self) -> bool {
+        self.0 & 0x3 != 0
+    }
+    pub(crate) fn ctrl(self) -> bool {
+        self.0 & 0xc != 0
+    }
+    pub(crate) fn alt(self) -> bool {
+        self.0 & 0x30 != 0
+    }
+    pub(crate) fn sup(self) -> bool {
+        self.0 & 0xc0 != 0
+    }
 }
 
 /// This pass's keys, button edges, wheel messages and relative moves in the order the window
@@ -405,8 +488,10 @@ pub(crate) enum Taken {
 /// (a test's or a probe's own message) in their own order. A relative move is the cursor's offset
 /// from the centre read as its message is handled (`0x86a627`-`0x86a661`), so the motion between
 /// two other events is one move: a run of device motions with no other event between them is
-/// taken as their sum. On macOS the frame's polled delta (`camera::poll_macos_mouse_delta`) is the
-/// one move, taken after the rest.
+/// taken as their sum. The pointer's moves are the window's, and a run of them with no other event
+/// between is one move to where the run ends, as the OS posts one mouse move for the pointer's
+/// travel while no other message is waiting. On macOS the frame's polled delta
+/// (`camera::poll_macos_mouse_delta`) is the one relative move, taken after the rest.
 fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken> {
     use bevy::window::WindowEvent;
     use std::collections::VecDeque;
@@ -415,12 +500,35 @@ fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken
         let at = queue.iter().position(posted)?;
         queue.remove(at)
     }
-    // A move joins the move just taken: nothing came between them.
+    // The run of moves the pass's messages end in, relative and pointer alike.
+    fn trailing_moves(out: &mut [Taken]) -> impl Iterator<Item = &mut Taken> {
+        let run = out
+            .iter()
+            .rev()
+            .take_while(|t| matches!(t, Taken::Look(_) | Taken::Pointer(_)))
+            .count();
+        let len = out.len();
+        out[len - run..].iter_mut()
+    }
+    // A relative move joins the one in the run just taken: nothing came between them.
     fn push_move(out: &mut Vec<Taken>, d: Vec2) {
-        match out.last_mut() {
-            Some(Taken::Look(sum)) => *sum += d,
-            _ => out.push(Taken::Look(d)),
+        for t in trailing_moves(out) {
+            if let Taken::Look(sum) = t {
+                *sum += d;
+                return;
+            }
         }
+        out.push(Taken::Look(d));
+    }
+    // A pointer move replaces the one in the run just taken.
+    fn push_pointer(out: &mut Vec<Taken>, at: Option<Vec2>) {
+        for t in trailing_moves(out) {
+            if let Taken::Pointer(last) = t {
+                *last = at;
+                return;
+            }
+        }
+        out.push(Taken::Pointer(at));
     }
     let mut keys = VecDeque::from(keys);
     let mut edges: VecDeque<MouseButtonInput> = p.button_edges.read().copied().collect();
@@ -458,6 +566,8 @@ fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken
                         push_move(&mut out, d);
                     }
                 }
+                WindowEvent::CursorMoved(m) => push_pointer(&mut out, Some(m.position)),
+                WindowEvent::CursorLeft(_) => push_pointer(&mut out, None),
                 _ => {}
             }
         }
@@ -494,7 +604,15 @@ pub(crate) fn run_input_pass(
     mut ui_locals: Local<crate::ui_script::UiLocals>,
 ) {
     use crate::ui_script::UiWalk;
-    let mut ui = UiWalk::begin(world, ui_inputs, &mut ui_locals);
+    // The pass's messages in the window's order, and the modifier word ahead of the first.
+    let (events, mut mods) = {
+        let mut p = inputs.get_mut(world);
+        let keyboard: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
+        let events = taken_in_order(keyboard, &mut p);
+        let mods = ModWord::before(&p.keys, &events);
+        (events, mods)
+    };
+    let mut ui = UiWalk::begin(world, ui_inputs, &mut ui_locals, mods, &events);
     let in_world = world
         .get_resource::<State<crate::char_select::ClientState>>()
         .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
@@ -604,21 +722,16 @@ pub(crate) fn run_input_pass(
             // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
             s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
         }
+        crate::ui_script::safe_world::release(p);
+        crate::player::camera::world_mouse_head(world, covered);
+        p = inputs.get_mut(world);
     }
     let keys = p.keys.clone();
     let buttons = p.buttons.clone();
-    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
-    let sup = keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight);
-    // The dev overlays' plane, Ctrl+Shift without Alt (`modkeys::dev_chord`, which Super blocks
-    // too, as the `sup` gate below keeps any Super-held press from dispatching), which costs the
-    // keyboard its fallback probe (`BindingDispatch::resolve`). Only in a build with dev
-    // affordances: a player build keeps the reference's `CTRL-SHIFT-P` fallback to `SHIFT-P`.
-    let dev_plane = ctrl && shift && !alt && crate::run_mode::dev_affordances();
+    let dev_affordances = crate::run_mode::dev_affordances();
 
-    // ── Who owns this frame's keys ── a focused EditBox eats every key while it holds focus; a
-    // shown keyboard frame ate the keys in `capture.consumed`. Both suppress a press and nothing
+    // ── Who owns a key ── a focused EditBox eats every key while it holds focus; a shown keyboard
+    // frame eats the key whose message it took. Both suppress a press and nothing
     // else: in the reference a focused box makes the movement handlers no-ops, so the direction
     // bits are frozen, not cleared. What does clear them is the OS window-deactivate handler (off
     // the root's WM_ACTIVATE slot `[root+0x1134]`); here bevy's `KeyboardFocusLost` and
@@ -635,16 +748,29 @@ pub(crate) fn run_input_pass(
 
     // ── Keyboard ── press edges run their command, gated on ownership and the capture arm;
     // release edges unlatch and run the `runOnUp` up-half.
-    let keyboard: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
-    let events = taken_in_order(keyboard, &mut p);
     for taken in &events {
+        // A modifier's key message moves the word as it is dispatched, or is no message at all.
+        if let Taken::Key(ev) = taken {
+            if !mods.take(ev) {
+                continue;
+            }
+        }
+        let (shift, ctrl, alt, sup) = (mods.shift(), mods.ctrl(), mods.alt(), mods.sup());
+        // The dev overlays' plane, Ctrl+Shift without Alt (`modkeys::dev_chord`, which Super blocks
+        // too, as the `sup` gate below keeps any Super-held press from dispatching), which costs the
+        // keyboard its fallback probe (`BindingDispatch::resolve`). Only in a build with dev
+        // affordances: a player build keeps the reference's `CTRL-SHIFT-P` fallback to `SHIFT-P`.
+        let dev_plane = ctrl && shift && !alt && dev_affordances;
         // The message's time, the clock read as the pass takes it (`0x868d77`), which each of its
         // handlers stores (`0xb499a4`).
         let at = p.clock.now();
         p.event_time.0 = at;
+        // Whether a frame took this key message (`0x4943c0`), so it never reaches the world
+        // frame's binding (`0x4f6aeb` -> `0x4f6b56`).
+        let mut eaten = false;
         if let Some(ui) = ui.as_mut() {
             crate::ui_script::safe_world::release(p);
-            ui.take(world, ui_inputs, taken);
+            eaten = ui.take(world, ui_inputs, taken, mods);
             p = inputs.get_mut(world);
         }
         if !in_world {
@@ -652,6 +778,8 @@ pub(crate) fn run_input_pass(
         }
         let ev = match taken {
             Taken::Key(ev) => ev,
+            // A pointer move's only handler is the UI's (`0x4945a0`).
+            Taken::Pointer(_) => continue,
             Taken::Look(delta) => {
                 // The relative move's handler (`0x5fba60` at `0x512ce7`) stores its time
                 // (`0x494775`), turns the look and syncs the body to it (`0x6023d0` at
@@ -666,10 +794,16 @@ pub(crate) fn run_input_pass(
             // clicks), releases always; each at its own message's time (button down `0x4954ad`,
             // button up `0x4947e0`).
             &Taken::Button(b, state) => {
+                let down = state == ButtonState::Pressed;
+                // The world frame's own handler, ahead of the button's binding (`0x4f6c10`:
+                // `0x51fb00` at `0x4f6c34`, then `0x563150` at `0x4f6c76`).
+                let pointer = ui.as_ref().and_then(UiWalk::pointer);
+                crate::ui_script::safe_world::release(p);
+                crate::player::camera::world_button(world, b, down, pointer);
+                p = inputs.get_mut(world);
                 if !BINDABLE_BUTTONS.contains(&b) {
                     continue;
                 }
-                let down = state == ButtonState::Pressed;
                 if !down {
                     release!(Held::Mouse(b));
                 } else if !sup
@@ -738,9 +872,6 @@ pub(crate) fn run_input_pass(
                             | KeyCode::ArrowUp
                             | KeyCode::ArrowDown
                     );
-                // A keyboard frame ate this one key (the world map's `OnKeyDown`, a cinematic);
-                // per key, so every other binding is untouched.
-                let eaten = p.capture.consumed.contains(&ev.key_code);
                 // A repeat is a key we already believe is down, the reference's test. Recorded
                 // before the gates below, so a key held through a focused box stays down.
                 let repeat = p.state.down.contains(&key);
@@ -923,10 +1054,25 @@ mod tests {
         });
     }
 
-    /// What a keyboard frame ate this frame. Set, not pushed: the UI half rewrites the list every
-    /// pass it runs.
-    fn frame_ate(app: &mut App, keys: &[KeyCode]) {
-        app.world_mut().resource_mut::<UiKeyboardCapture>().consumed = keys.to_vec();
+    /// A primary window, so the input pass's UI half runs and its key handlers answer.
+    fn with_window(app: &mut App) {
+        app.world_mut()
+            .spawn((Window::default(), bevy::window::PrimaryWindow));
+    }
+
+    /// Show or hide `EATER`, a keyboard frame whose `OnKeyDown` takes every key (the existence
+    /// gate), made on first use.
+    fn eater(app: &mut App, shown: bool) {
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(&format!(
+                "if not EATER then \
+                   EATER = CreateFrame('Frame', 'EATER') EATER:EnableKeyboard(true) \
+                   EATER:SetScript('OnKeyDown', function() end) \
+                 end \
+                 if {shown} then EATER:Show() else EATER:Hide() end"
+            ))
+            .expect("the eater loads");
     }
 
     /// One addon's `Bindings.xml` in the reference's shape: a `runOnUp` binding forking on
@@ -1682,6 +1828,27 @@ mod tests {
         assert_eq!(lua_str(&app, "PET1"), "");
     }
 
+    /// Each key message carries the modifier word as the messages before it in the pass left it
+    /// (key down sets its bit at `0x47f9da`, key up clears it at `0x47fa2c`, the event takes it at
+    /// `0x47f9eb`): Ctrl down, 1 down, Ctrl up in one pass is `CTRL-1`, and Ctrl up after a 1 down
+    /// that came first leaves it the bare `1`.
+    #[test]
+    fn a_key_binds_with_the_modifiers_its_own_message_carries() {
+        let mut app = harness();
+        press_key(&mut app, KeyCode::ControlLeft);
+        press_key(&mut app, KeyCode::Digit1);
+        release_key(&mut app, KeyCode::ControlLeft);
+        app.update();
+        assert_eq!(lua_str(&app, "PET1"), "down", "Ctrl was down at the 1");
+        assert_eq!(lua_str(&app, "AB1"), "");
+        let mut app = harness();
+        press_key(&mut app, KeyCode::Digit1);
+        press_key(&mut app, KeyCode::ControlLeft);
+        app.update();
+        assert_eq!(lua_str(&app, "AB1"), "down", "Ctrl came after the 1");
+        assert_eq!(lua_str(&app, "PET1"), "");
+    }
+
     /// The typing gate blocks new presses and releases nothing already held: holding W and
     /// pressing ENTER keeps you running.
     #[test]
@@ -1725,11 +1892,12 @@ mod tests {
     #[test]
     fn a_keyboard_frame_eating_its_own_toggle_key_does_not_stop_a_held_run() {
         let mut app = harness();
+        with_window(&mut app);
         press_key(&mut app, KeyCode::KeyW);
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
 
-        frame_ate(&mut app, &[KeyCode::KeyM]);
+        eater(&mut app, true);
         press_key(&mut app, KeyCode::KeyM);
         app.update();
         assert!(
@@ -1740,7 +1908,6 @@ mod tests {
         // The eaten key loses its binding...
         release_key(&mut app, KeyCode::KeyM);
         app.update();
-        frame_ate(&mut app, &[KeyCode::KeyX]);
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
@@ -1748,19 +1915,44 @@ mod tests {
             "the frame ate this key: its binding must not also fire"
         );
 
-        // ...and only that key.
+        // ...and a key no frame takes keeps its own.
         release_key(&mut app, KeyCode::KeyX);
         app.update();
-        frame_ate(&mut app, &[KeyCode::KeyM]);
+        eater(&mut app, false);
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
             state(&app).pressed(Input::Descend),
-            "consumption is per key, not per frame"
+            "consumption is the key message's own answer"
         );
         assert!(
             state(&app).pressed(Input::MoveForward),
             "and W has been held throughout"
+        );
+    }
+
+    /// Whether a frame took a key is each key message's own answer (`0x4943c0`), so only a press
+    /// no frame took reaches its binding (`0x4f6aeb` -> `0x4f6b56`): a frame that eats X and hides
+    /// itself in its `OnKeyDown` leaves the next X of the same pass to its binding.
+    #[test]
+    fn a_key_a_frame_ate_earlier_in_the_pass_still_binds_when_no_frame_takes_it() {
+        let mut app = harness();
+        with_window(&mut app);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "local f = CreateFrame('Frame', 'HIDER') f:EnableKeyboard(true) \
+                 f:SetScript('OnKeyDown', function(self) self:Hide() end) f:Show()",
+            )
+            .expect("the frame loads");
+        app.update();
+        press_key(&mut app, KeyCode::KeyX);
+        release_key(&mut app, KeyCode::KeyX);
+        press_key(&mut app, KeyCode::KeyX);
+        app.update();
+        assert!(
+            state(&app).pressed(Input::Descend),
+            "the second X reached its binding"
         );
     }
 
@@ -2215,6 +2407,54 @@ mod tests {
         world.write_message(WindowEvent::KeyboardInput(j));
         app.update();
         assert_eq!(lua_str(&app, "ORDER"), "wbk");
+    }
+
+    /// A pointer move is a message of the pass like any other (`0x47fea0`), its UI handler moving
+    /// the hover (`0x4945a0`) before the next message: a press after a move onto a frame goes to
+    /// the frame, not to the button's binding, though the frame began with the pointer elsewhere.
+    #[test]
+    fn a_press_after_a_pointer_move_in_one_pass_goes_where_the_move_left_the_pointer() {
+        use bevy::window::{CursorMoved, WindowEvent, WindowResolution};
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(1, Some(vec![("BUTTON2".into(), "LOGBUTTON".into())]));
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+        let id = app
+            .world_mut()
+            .spawn((window, bevy::window::PrimaryWindow))
+            .id();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
+                 b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                 b:SetScript('OnMouseDown', function() DOWN = 'down' end) b:Show()",
+            )
+            .expect("the frame loads");
+        app.update();
+        let at = Vec2::new(520.0, 768.0 - 320.0);
+        let right = MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window: id,
+        };
+        let world = app.world_mut();
+        world.write_message(WindowEvent::CursorMoved(CursorMoved {
+            window: id,
+            position: at,
+            delta: None,
+        }));
+        world.write_message(right);
+        world.write_message(WindowEvent::MouseButtonInput(right));
+        app.update();
+        assert_eq!(lua_str(&app, "DOWN"), "down", "the frame took the press");
+        assert_eq!(lua_str(&app, "ORDER"), "", "and the binding never ran");
     }
 
     /// Each message is matched to the window's post of it: a key no window posted (a probe's) does

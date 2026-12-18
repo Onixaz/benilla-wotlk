@@ -238,71 +238,16 @@ impl PlayerUnit<'_> {
             }
             let before = b.flags;
             let mut sent = false;
-            let ran = match e.event {
-                E::Start { forward } => {
-                    b.start_move(forward, false);
-                    true
+            let decks = self.decks;
+            let liquid = self.liquid;
+            let ran = match run_case(b, e.event, |b| liquid(world_of(b, decks))) {
+                Case::Ran => true,
+                Case::Not => false,
+                Case::Sank => {
+                    self.heartbeat(b, time);
+                    sent = true;
+                    false
                 }
-                E::Stop => {
-                    b.stop_move();
-                    true
-                }
-                E::StartStrafe { left } => {
-                    b.start_strafe(left);
-                    true
-                }
-                E::StopStrafe => {
-                    b.stop_strafe();
-                    true
-                }
-                E::StartTurn { left } => {
-                    b.start_turn(left);
-                    true
-                }
-                E::StopTurn => {
-                    b.stop_turn();
-                    true
-                }
-                E::StartPitch { up } => {
-                    b.start_pitch(up);
-                    true
-                }
-                E::StopPitch => {
-                    b.stop_pitch();
-                    true
-                }
-                E::StartAscend { up } => b.start_vertical(up),
-                E::StopAscend => b.stop_vertical(),
-                E::Jump => b.start_jump(true),
-                E::RunMode { run } => {
-                    b.set_run_mode(run);
-                    true
-                }
-                E::Facing(f) => {
-                    b.set_facing(f, 0.0);
-                    true
-                }
-                // `0x6e9380`: a set that sinks a still water walker (`0x989bc0`'s return) sends
-                // no set; with liquid at the body (`0x77f1e0` at `0x6e93eb`) and a fall started
-                // (`0x98b710` at `0x6e93f9`), a heartbeat goes in its place (`0x71f0c0` at
-                // `0x6e9422`).
-                E::Pitch(p) => {
-                    if b.set_pitch(p) {
-                        if (self.liquid)(world_of(b, self.decks)) && b.start_falling_unless_free() {
-                            self.heartbeat(b, time);
-                            sent = true;
-                        }
-                        false
-                    } else {
-                        true
-                    }
-                }
-                E::Fly { on: true } => b.start_flight(),
-                E::Fly { on: false } => {
-                    b.stop_flying();
-                    true
-                }
-                E::Server(_) => false,
             };
             if ran {
                 let st = self.status(b, time);
@@ -325,6 +270,95 @@ impl PlayerUnit<'_> {
                 return;
             }
         }
+    }
+}
+
+/// What an input event's case did to the block ([`run_case`]).
+pub(super) enum Case {
+    /// Its verb ran: the event goes to the move sender.
+    Ran,
+    /// It changed nothing to send.
+    Not,
+    /// A pitch set sank a still water walker into liquid and started its fall: a heartbeat goes
+    /// in the set's place.
+    Sank,
+}
+
+/// One input event's case as the executor runs it on its unit's block (`0x6ef860`), the send left
+/// to the caller. `liquid` answers whether the block stands in liquid. `0x6e9380`: a set that
+/// sinks a still water walker (`0x989bc0`'s return) sends no set; with liquid at the body
+/// (`0x77f1e0` at `0x6e93eb`) and a fall started (`0x98b710` at `0x6e93f9`), a heartbeat goes in
+/// its place (`0x71f0c0` at `0x6e9422`).
+pub(super) fn run_case(
+    b: &mut MoveBlock,
+    event: super::move_queue::MoveEvent,
+    liquid: impl FnOnce(&MoveBlock) -> bool,
+) -> Case {
+    use super::move_queue::MoveEvent as E;
+    let ran = match event {
+        E::Start { forward } => {
+            b.start_move(forward, false);
+            true
+        }
+        E::Stop => {
+            b.stop_move();
+            true
+        }
+        E::StartStrafe { left } => {
+            b.start_strafe(left);
+            true
+        }
+        E::StopStrafe => {
+            b.stop_strafe();
+            true
+        }
+        E::StartTurn { left } => {
+            b.start_turn(left);
+            true
+        }
+        E::StopTurn => {
+            b.stop_turn();
+            true
+        }
+        E::StartPitch { up } => {
+            b.start_pitch(up);
+            true
+        }
+        E::StopPitch => {
+            b.stop_pitch();
+            true
+        }
+        E::StartAscend { up } => b.start_vertical(up),
+        E::StopAscend => b.stop_vertical(),
+        E::Jump => b.start_jump(true),
+        E::RunMode { run } => {
+            b.set_run_mode(run);
+            true
+        }
+        E::Facing(f) => {
+            b.set_facing(f, 0.0);
+            true
+        }
+        E::Pitch(p) => {
+            if !b.set_pitch(p) {
+                return Case::Ran;
+            }
+            if liquid(b) && b.start_falling_unless_free() {
+                return Case::Sank;
+            }
+            false
+        }
+        E::Fly { on: true } => b.start_flight(),
+        E::Fly { on: false } => {
+            b.stop_flying();
+            true
+        }
+        E::Server(_) => false,
+    };
+    if ran {
+        Case::Ran
+    } else {
+        Case::Not
     }
 }
 

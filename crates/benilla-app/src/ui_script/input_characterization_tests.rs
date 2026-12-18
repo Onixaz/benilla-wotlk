@@ -35,6 +35,50 @@ fn lua(rig: &mut Rig, chunk: &str) -> Vec<Seen> {
     .collect()
 }
 
+/// A right click on the world over `pick`, as the OS delivers it: the pick stands under the cursor
+/// for the press to take (`0x4fa570` at `0x5fc63f`), then the button's down and up, the up's
+/// `TurnOrActionStop` running the default action (`0x4f7880` at `0x5fa68d`).
+pub(super) fn right_click(rig: &mut Rig, pick: crate::target::PressPick) {
+    let world = rig.app.world_mut();
+    // The rig's loading cover down, as a live login's is by now ([`uncovered`]).
+    let mut screen = world.resource_mut::<crate::loading_screen::LoadingScreen>();
+    if screen.covering() {
+        *screen = crate::loading_screen::LoadingScreen::default();
+    }
+    // The pointer over the world frame, at the window's centre.
+    let mut windows =
+        world.query_filtered::<&mut bevy::window::Window, bevy::prelude::With<bevy::window::PrimaryWindow>>();
+    let mut window = windows.single_mut(world).expect("the window");
+    let centre = bevy::math::Vec2::new(window.width(), window.height()) / 2.0;
+    window.set_cursor_position(Some(centre));
+    world.insert_resource(pick.hovered);
+    world.insert_resource(pick.object);
+    world.insert_resource(pick.occlusion);
+    world.insert_resource(pick.cursor);
+    world.insert_resource(pick.attack_fork);
+    for state in [
+        bevy::input::ButtonState::Pressed,
+        bevy::input::ButtonState::Released,
+    ] {
+        world.write_message(bevy::input::mouse::MouseButtonInput {
+            button: bevy::input::mouse::MouseButton::Right,
+            state,
+            window: bevy::prelude::Entity::PLACEHOLDER,
+        });
+    }
+}
+
+/// The sky ahead and a little up, the press pick of a click on no object.
+fn sky() -> crate::target::PressPick {
+    crate::target::PressPick {
+        occlusion: crate::target::PickOcclusion {
+            ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 /// The binding setters' signal: each successful bind signals `UPDATE_BINDINGS` inside its own call
 /// (`0x5635a0` in `SetBinding`; the command setters share the tail, `0x5635e0` to `0x563940`).
 #[test]
@@ -278,9 +322,7 @@ fn a_right_click_on_empty_world_clears_the_cursor_against_the_frames_on_update()
     rig.run(1);
     rig.take();
     lua(&mut rig, "CHARZ_TICK = true");
-    rig.app
-        .world_mut()
-        .write_message(benilla_world::interact::WorldRightClick);
+    right_click(&mut rig, crate::target::PressPick::default());
     rig.run(1);
     let seen = rig.take();
     assert_eq!(
@@ -367,23 +409,21 @@ fn a_right_click_on_a_locked_chest_casts_its_opener_against_the_frames_on_update
     rig.take();
     rx.try_iter().for_each(drop);
     lua(&mut rig, "CHARZ_TICK = true");
-    *rig.app
-        .world_mut()
-        .resource_mut::<crate::target::PressPick>() = crate::target::PressPick {
-        object: crate::target::HoveredObject {
-            target: Some(entity),
-            guid: Some(CHEST),
-            distance: 3.0,
+    right_click(
+        &mut rig,
+        crate::target::PressPick {
+            object: crate::target::HoveredObject {
+                target: Some(entity),
+                guid: Some(CHEST),
+                distance: 3.0,
+            },
+            cursor: crate::target::WorldCursor {
+                kind: crate::target::cursor_mode::CursorKind::Interact,
+                unable: false,
+            },
+            ..Default::default()
         },
-        cursor: crate::target::WorldCursor {
-            kind: crate::target::cursor_mode::CursorKind::Interact,
-            unable: false,
-        },
-        ..Default::default()
-    };
-    rig.app
-        .world_mut()
-        .write_message(benilla_world::interact::WorldRightClick);
+    );
     rig.run(1);
     let seen = rig.take();
     let casts: Vec<(u32, u64)> = rx
@@ -444,16 +484,7 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
                 ));
         }
         lua(&mut rig, "CHARZ_TICK = true");
-        rig.app
-            .world_mut()
-            .resource_mut::<crate::target::PressPick>()
-            .occlusion = crate::target::PickOcclusion {
-            ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
-            ..Default::default()
-        };
-        rig.app
-            .world_mut()
-            .write_message(benilla_world::interact::WorldRightClick);
+        right_click(&mut rig, sky());
         rig.run(1);
         let walking = rig
             .app
@@ -505,16 +536,7 @@ fn a_click_to_move_walk_after_a_feign_walks_at_once() {
     looting(&mut rig);
     lua(&mut rig, r#"SetCVar("AutoInteract", "1")"#);
     rx.try_iter().count();
-    rig.app
-        .world_mut()
-        .resource_mut::<crate::target::PressPick>()
-        .occlusion = crate::target::PickOcclusion {
-        ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
-        ..Default::default()
-    };
-    rig.app
-        .world_mut()
-        .write_message(benilla_world::interact::WorldRightClick);
+    right_click(&mut rig, sky());
     rig.run(4);
     let seen = rig.take();
     assert!(halted, "the feign's refused sync holds the stop");
@@ -542,16 +564,7 @@ fn the_ui_shutdown_ends_a_click_to_move_walk_inside_its_call() {
         .resource_mut::<crate::player::Player>()
         .end_settle(true, 0.0);
     lua(&mut rig, r#"SetCVar("AutoInteract", "1")"#);
-    rig.app
-        .world_mut()
-        .resource_mut::<crate::target::PressPick>()
-        .occlusion = crate::target::PickOcclusion {
-        ray: bevy::math::Dir3::new(bevy::math::Vec3::new(0.0, 0.3, -1.0)).ok(),
-        ..Default::default()
-    };
-    rig.app
-        .world_mut()
-        .write_message(benilla_world::interact::WorldRightClick);
+    right_click(&mut rig, sky());
     rig.run(4);
     assert!(
         moves(&rx).contains(&crate::net::MoveKind::StartForward),

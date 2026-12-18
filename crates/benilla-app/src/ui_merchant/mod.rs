@@ -4,7 +4,6 @@
 //! call. A bag click sells through [`crate::ui_items`].
 
 use benilla_protocol::messages::{buy_result, sell_result, VendorItem};
-use benilla_world::interact::WorldRightPress;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -903,22 +902,6 @@ impl MerchantLive<'_, '_> {
             }
         }
         out
-    }
-}
-
-/// A right mouse-down in the world ends repair mode: the WorldFrame hook resets the Repair base mode
-/// to Point and consumes nothing. A held payload pre-empts the hook, and a press over a UI frame
-/// never reaches it.
-pub(crate) fn end_repair_mode_on_right_press(
-    mut presses: MessageReader<WorldRightPress>,
-    payload_held: Res<crate::ui_script::CursorPayloadHeld>,
-    script: Option<NonSendMut<UiScript>>,
-) {
-    if presses.read().last().is_none() || payload_held.0 {
-        return;
-    }
-    if let Some(mut script) = script {
-        script.end_repair_mode();
     }
 }
 

@@ -18,9 +18,7 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
-    if let Some(mut player) = world.get_resource_mut::<Player>() {
-        wire_in::run_body_queue(&mut player, idle_ms);
-    }
+    let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
     server_ride::drive_self_ride(world, idle_ms);
     let Some(begun) = crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
     else {
@@ -136,7 +134,15 @@ fn relative_move(
     window: Single<&Window, With<PrimaryWindow>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
+    mut tests: ResMut<camera::WorldClickTests>,
 ) {
+    // The move reaches the handler only in the look's relative mode, which holds the cursor; with
+    // any bit of the word set it charges the armed press first (`0x5fba69`, `0x5fbaeb`).
+    let held = rig.look.is_some() && camera::look_holds_cursor(&rig, window.focused);
+    let any = binds.control_word() != 0 || rig.world_mouse.scripted();
+    if held && any {
+        camera::charge_click_tests(&mut tests, m.delta, *look_cfg);
+    }
     // The mouse bits as this pass's bindings leave them: the clear that lets go the last one puts
     // the mouse back to the cursor (`0x512dc0` at `0x5fa569`), so later motion is the cursor's and
     // reaches no handler; the handler syncs the body only under the turn bit (`0x5fa110` at
@@ -408,8 +414,8 @@ fn control_body(
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
     let typing = ui_capture.typing;
 
-    // Every press below comes from `camera::latch_world_mouse`, so one the UI ate reaches none of
-    // them; the raw buttons only hold and release a gesture the world already owns. Read before
+    // Every press below comes from `camera::world_button`, so one the UI ate reaches none of them;
+    // the raw buttons only hold and release a gesture the world already owns. Read before
     // the look session: the not-driving path seats its camera from this word and returns early.
     let input::LookInput {
         both_buttons,

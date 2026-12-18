@@ -2,7 +2,6 @@
 //! framing pivot, and the self-avatar fade into first person. The zoom is [`super::camera_zoom`].
 
 use bevy::ecs::entity::EntityHashSet;
-use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -14,7 +13,7 @@ use crate::creature_anim::wrap_pi;
 use crate::net::Embodied;
 use crate::target::WorldDropClick;
 use benilla_assets::materials::WowModelMaterial;
-use benilla_world::interact::{WorldClick, WorldRightClick, WorldRightPress};
+use benilla_world::interact::{WorldClick, WorldRightClick};
 use benilla_world::model_fade::{
     floor_self_fade, self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade,
     SELF_FADE_WINDOW,
@@ -25,9 +24,9 @@ use benilla_world::model_fade::{
 /// click; the orbit engages on the down edge. Travel sums absolute motion per axis (`fabs; fadd;
 /// fstp`). The literals are 8.0 event-units against `Σ|0.8·Δx|`, `Σ|0.6·Δy|` of mouse deltas of
 /// untraced device scale; we hold the angles they mean at the default speeds (`180·10/800`,
-/// `90·13.333/600`).
-const CLICK_HOLD_CEILING: f32 = 0.800;
-const CLICK_FREE_WINDOW: f32 = 0.200;
+/// `90·13.333/600`). The windows are the drag test's (`0x5f9609`, `0x5f963e`).
+const CLICK_HOLD_CEILING: u32 = 800;
+const CLICK_FREE_WINDOW: u32 = 200;
 const CLICK_YAW_TRAVEL: f32 = 2.25 * std::f32::consts::PI / 180.0;
 const CLICK_PITCH_TRAVEL: f32 = 2.0 * std::f32::consts::PI / 180.0;
 
@@ -35,8 +34,8 @@ const CLICK_PITCH_TRAVEL: f32 = 2.0 * std::f32::consts::PI / 180.0;
 /// accumulators zeroed; ours are radians of camera rotation.
 #[derive(Clone, Copy)]
 pub(super) struct PressGesture {
-    /// Seconds on the app clock when the button went down.
-    at: f32,
+    /// The press's input event time in ms (`0xb499a4`, read at `0x5fc62a`, `0x5fc6da`).
+    at: u32,
     /// Accumulated |Δyaw| and |Δpitch| this press has asked the camera for, radians.
     yaw_travel: f32,
     pitch_travel: f32,
@@ -45,7 +44,7 @@ pub(super) struct PressGesture {
 }
 
 impl PressGesture {
-    fn new(now: f32) -> Self {
+    pub(super) fn new(now: u32) -> Self {
         Self {
             at: now,
             yaw_travel: 0.0,
@@ -54,8 +53,9 @@ impl PressGesture {
         }
     }
 
-    fn is_click(&self, now: f32) -> bool {
-        let elapsed = now - self.at;
+    /// The drag test (`0x5f9600`) at the release's input event time, negated.
+    fn is_click(&self, now: u32) -> bool {
+        let elapsed = now.wrapping_sub(self.at);
         elapsed < CLICK_FREE_WINDOW
             || (elapsed < CLICK_HOLD_CEILING
                 && self.yaw_travel < CLICK_YAW_TRAVEL
@@ -64,7 +64,7 @@ impl PressGesture {
 }
 
 /// The two primaries' undecided presses: armed by [`arm_click_in_call`] at the press, settled by
-/// [`ClickSettle`] in the input pass of the frame that brings the release.
+/// [`default_action_in_call`] in the release's Stop.
 #[derive(Resource, Default)]
 pub(crate) struct WorldClickTests {
     pub(super) left: Option<PressGesture>,
@@ -734,7 +734,7 @@ pub(crate) struct CameraControl {
     /// `0x73dab0`): the body turns with its facing at once, with no stationary chase or twist. Set
     /// each frame by the vehicle aim.
     pub(crate) vehicle_fixed_facing: bool,
-    /// The mouse buttons the world owns this frame, latched by [`latch_world_mouse`].
+    /// The mouse buttons the world owns, each taken by its own message ([`world_button`]).
     pub(super) world_mouse: WorldMouse,
     /// Logical cursor position captured when look began, to restore on release.
     pub(super) cursor_stash: Option<Vec2>,
@@ -975,13 +975,42 @@ impl WorldMouse {
         self.turn() && self.held(LookButton::Left)
     }
 
-    /// Latch this frame; `world_press` says whether a down edge belongs to the world. A held bit
-    /// rides to its release, including a cover's emptying of the button planes.
-    fn update(&mut self, buttons: &ButtonInput<MouseButton>, world_press: bool) {
+    /// The pass's head: last pass's down edges age out, and a release the window never posted
+    /// lets go of its button.
+    fn age(&mut self, buttons: &ButtonInput<MouseButton>) {
         for b in [LookButton::Right, LookButton::Left] {
             let i = b as usize;
-            self.down[i] = world_press && buttons.just_pressed(b.button());
-            self.held[i] = (self.held[i] || self.down[i]) && buttons.pressed(b.button());
+            self.down[i] = false;
+            self.held[i] &= buttons.pressed(b.button());
+        }
+    }
+
+    /// One button message: a down the world `owned` sets its channel's edge and held bit, an up
+    /// clears the held bit, and the right button's up ends a scripted channel too.
+    fn take(&mut self, b: LookButton, down: bool, owned: bool) {
+        let i = b as usize;
+        if down {
+            if owned {
+                self.down[i] = true;
+                self.held[i] = true;
+            }
+        } else {
+            self.held[i] = false;
+            if b == LookButton::Right {
+                self.scripted = false;
+            }
+        }
+    }
+
+    /// A frame's planes taken as one pass: the head, then this frame's edges, `world_press` saying
+    /// whether a down belongs to the world.
+    #[cfg(test)]
+    fn update(&mut self, buttons: &ButtonInput<MouseButton>, world_press: bool) {
+        self.age(buttons);
+        for b in [LookButton::Right, LookButton::Left] {
+            if buttons.just_pressed(b.button()) {
+                self.take(b, true, world_press);
+            }
         }
     }
 
@@ -997,84 +1026,118 @@ impl WorldMouse {
     }
 }
 
-/// Decide once per frame which mouse buttons the world owns: a press in the viewport off the UI,
-/// or any press while a look session owns the cursor (a chord's second button). Its own system,
-/// in the input pass, ahead of the idle's readers: the controller and `/follow`'s both-button cancel
-/// ([`super::follow::steer_follow`]). Exclusive: the channel goes to the VM
-/// with the `World` lent.
-pub(super) fn latch_world_mouse(world: &mut World) {
-    let Ok(Some(turn)) = world.run_system_cached(latch_world_buttons) else {
+/// The pass's head for the world's buttons, ahead of its messages: last pass's down edges age out,
+/// a release the window never posted lets go of its button (the planes are bevy's), and the world
+/// enter behind the loading cover clears the whole word (`0x5fac60`) and cancels a gesture in
+/// flight, whose release would click the world we left. A window deactivate clears none of it (the
+/// reference's deactivate keeps the low bits): the session outlives the focus, and only the OS
+/// cursor goes back ([`sync_look_focus`]).
+pub(crate) fn world_mouse_head(world: &mut World, covered: bool) {
+    let Some(buttons) = world.get_resource::<ButtonInput<MouseButton>>().cloned() else {
         return;
     };
-    // `IsMouselooking` reads `[input+4] & 1`, the TurnOrAction channel.
+    let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
+        return;
+    };
+    let wm = &mut rig.world_mouse;
+    wm.age(&buttons);
+    if covered {
+        wm.scripted = false;
+        if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
+            *tests = WorldClickTests::default();
+        }
+    }
+    publish_turn_or_action(world);
+}
+
+/// `IsMouselooking`'s TurnOrAction channel (`[input+4] & 1`), handed to the VM.
+fn publish_turn_or_action(world: &mut World) {
+    let Some(turn) = world
+        .get_resource::<CameraControl>()
+        .map(|r| r.world_mouse.turn())
+    else {
+        return;
+    };
     crate::ui_script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
 }
 
-/// [`latch_world_mouse`]'s latch and settle; the TurnOrAction channel it leaves, `None` with no
-/// camera.
-fn latch_world_buttons(
-    buttons: Res<ButtonInput<MouseButton>>,
+/// A mouse button message as the world frame takes it, in the input pass as the message is taken
+/// (`0x480410`), after the UI's handlers and before the button's binding: whether the world owns
+/// the press (a press in the viewport off the UI at `pointer`, the pointer in window pixels as this
+/// message found it, or any press while a look session owns the cursor, a chord's second button),
+/// the world's down setting its channel's held bit and its up clearing it, so a frame appearing
+/// under the locked cursor cannot steal it, and the right button's release ending a scripted
+/// channel too wherever its press went: in freelook every button event goes to the world frame,
+/// whose TURNORACTION up runs `TurnOrActionStop`. A right press the world owns runs the world
+/// frame's mouse-down hook first ([`world_right_press`]).
+pub(crate) fn world_button(
+    world: &mut World,
+    button: MouseButton,
+    down: bool,
+    pointer: Option<Vec2>,
+) -> bool {
+    let Ok(Some(owned)) = world.run_system_cached_with(world_owns_press, pointer) else {
+        return false;
+    };
+    let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
+        return false;
+    };
+    let b = match button {
+        MouseButton::Right => LookButton::Right,
+        MouseButton::Left => LookButton::Left,
+        _ => return owned,
+    };
+    rig.world_mouse.take(b, down, owned);
+    // Off in capture mode, like `control`.
+    let capture = world.contains_resource::<crate::run_mode::CaptureMode>();
+    if down && owned && b == LookButton::Right && !capture {
+        world_right_press(world);
+    }
+    publish_turn_or_action(world);
+    owned
+}
+
+/// Whether the world owns a press at `pointer` ([`world_button`]); `None` with no camera.
+fn world_owns_press(
+    In(pointer): In<Option<Vec2>>,
     // A mouse-disabled nameplate lets the world frame keep the mouse focus (`0x4fa091`), so a
     // drag that starts over a plate is the world frame's drag and turns the camera, and its
     // button-up default action reads the focused plate (`0x4f78be`).
     pointer_over_ui: Res<crate::ui_script::PointerOverUi>,
-    mut rig: ResMut<CameraControl>,
+    rig: Res<CameraControl>,
     cameras: Query<&Camera, With<FlyCam>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    cover: Option<Res<crate::loading_screen::LoadingScreen>>,
-    mut settle: ClickSettle,
-    // The bindings' word, whose mouse bits hold a look's channel as the buttons do.
-    binds: Option<Res<crate::bindings::BindingsState>>,
-    // The default action's charm test, on the pick the left legs read (`0x4f78ac`-`0x4f78b8`).
-    press: Option<ResMut<crate::target::PressPick>>,
-    me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
 ) -> Option<bool> {
-    let Ok(camera) = cameras.single() else {
-        return None;
-    };
-    let over_ui = pointer_over_ui.0;
-    let world_press = rig.look.is_some() || (cursor_in_viewport(&window, camera) && !over_ui);
-    let wm = &mut rig.world_mouse;
-    wm.update(&buttons, world_press);
-    // The right button's release ends a scripted channel too, wherever its press went: in freelook
-    // every button event goes to the `WorldFrame`, whose TURNORACTION up runs `TurnOrActionStop`.
-    if buttons.just_released(MouseButton::Right) {
-        wm.scripted = false;
+    let camera = cameras.single().ok()?;
+    Some(rig.look.is_some() || (cursor_in_viewport(&window, camera, pointer) && !pointer_over_ui.0))
+}
+
+/// The world frame's right mouse-down hook (`0x51fb00` at `0x4f6c34`), ahead of the button's binding
+/// (`0x563150` at `0x4f6c76`): targeting stops (`0x809a60` at `0x51fb25`), an armed gift wrap clears
+/// the cursor (`0x519280` at `0x51fb37`), and repair mode returns to Point (`0x616270` at
+/// `0x51fb4b`). It sends nothing and consumes nothing: the press still turns the camera. A held
+/// payload takes the press first (`0x48fc30` at `0x4f6c1f`), and a press over a UI frame never
+/// reaches it.
+pub(crate) fn world_right_press(world: &mut World) {
+    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some());
+    if held == Some(true) {
+        return;
     }
-    // The world enter behind the cover clears the whole word. A window deactivate clears none of it
-    // (the reference's deactivate keeps the low bits): the session outlives the focus, and only the
-    // OS cursor goes back ([`sync_look_focus`]).
-    let covered = cover.is_some_and(|c| c.covering());
-    if covered {
-        wm.scripted = false;
-        // A loading cover cancels a gesture in flight: its release would click the world we left.
-        *settle.tests = WorldClickTests::default();
-    }
-    let word = binds.map_or(0, |b| b.control_word());
-    let settled = settle_click_tests(
-        &rig,
-        word,
-        &mut settle.tests,
-        settle.mouse_motion.delta,
-        *settle.look_cfg,
-        window.focused,
-        settle.time.elapsed_secs(),
-        &mut settle.clicks,
-    );
-    // A charmed player's left click is the sky's with no ray (`0x4f78b8` -> `0x4f7a0e` ->
-    // `0x5278c0`): every left leg reads the press pick, so it becomes the sky.
-    if settled == Some(LookButton::Left) && me.iter().any(|s| s.0.unit_charmed_by().is_some()) {
-        if let Some(mut press) = press {
-            press.as_sky();
+    crate::spell::targeting::cancel_targeting_on_right_press(world);
+    crate::ui_script::safe_world::lend(world, |s| {
+        if s.gift_wrap_armed().is_some() {
+            s.clear_cursor_payload();
         }
-    }
-    Some(rig.world_mouse.turn())
+        s.end_repair_mode();
+    });
 }
 
 /// `TurnOrActionStart` (`right`) or `CameraOrSelectOrMoveStart` inside its call, ahead of its bit's
 /// set: with neither mouse bit of the word held (`0x5fc625`, `0x5fc6d5`), the one pending click is
-/// armed, the action (`0x5fc632`) or the select (`0x5fc6e2`), a cursor-payload drop's too; the
-/// inspector takes the left press.
+/// armed, the action (`0x5fc632`) or the select (`0x5fc6e2`), a cursor-payload drop's too, at the
+/// last input event's time (`0xb499a4`, read at `0x5fc62a`, `0x5fc6da`), and the world's pick under
+/// the cursor is taken for it (`0x4fa570` at `0x5fc63f`, `0x5fc6ef`); the inspector takes the left
+/// press.
 pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
     let word = world
         .get_resource::<crate::bindings::BindingsState>()
@@ -1103,7 +1166,10 @@ pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
     let drop = world
         .get_resource::<crate::ui_script::PlayerUiClickConsumed>()
         .is_some_and(|c| c.0);
-    let now = world.get_resource::<Time>().map_or(0.0, Time::elapsed_secs);
+    let now = world
+        .get_resource::<crate::async_clock::InputEventTime>()
+        .map_or(0, |t| t.0);
+    let _ = world.run_system_cached(crate::target::latch_press_pick);
     let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() else {
         return;
     };
@@ -1142,16 +1208,65 @@ pub(crate) fn turn_bit_cleared_in_call(world: &mut World) {
     }
 }
 
-/// The right button's down edge in the world, before the press is judged a click or a drag: the
-/// world frame's mouse-down handler runs its hook ahead of the button's binding, so ground
-/// targeting's cancel and the repair-mode reset read it before the look session.
-pub(crate) fn send_world_right_press(
-    rig: Res<CameraControl>,
-    mut world_right_press: MessageWriter<WorldRightPress>,
-) {
-    if rig.world_mouse.down(LookButton::Right) {
-        world_right_press.write(WorldRightPress);
+/// The default action at the end of a mouse bit's clear inside its Stop's call (`0x5fa450`): with
+/// neither mouse bit of the word left (`0x5fa65c`) and the armed press no drag at the last input
+/// event's time (`0x5f9600` at `0x5fa668`), the world frame's default action for the armed button
+/// runs whole (`0x4f7880` at `0x5fa68d`), and the armed press clears (`0x5fa695`). A charmed
+/// player's left click is the sky's with no ray (`0x4f78ac`-`0x4f78b8` -> `0x4f7a0e` ->
+/// `0x5278c0`). The legs run in the reference's order: a drop's, the right click's object or walk,
+/// then the left click's select and the cast commits it binds.
+pub(crate) fn default_action_in_call(world: &mut World) {
+    let word = world
+        .get_resource::<crate::bindings::BindingsState>()
+        .map_or(0, crate::bindings::BindingsState::control_word);
+    let scripted = world
+        .get_resource::<CameraControl>()
+        .is_some_and(|r| r.world_mouse.scripted);
+    if (word | u32::from(scripted)) & 0x3 != 0 {
+        return;
     }
+    let now = world
+        .get_resource::<crate::async_clock::InputEventTime>()
+        .map_or(0, |t| t.0);
+    let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() else {
+        return;
+    };
+    let (right, armed) = match (tests.left.take(), tests.right.take()) {
+        (Some(left), _) => (false, left),
+        (None, Some(right)) => (true, right),
+        (None, None) => return,
+    };
+    if !armed.is_click(now) {
+        return;
+    }
+    if right {
+        world.write_message(WorldRightClick);
+    } else {
+        let charmed = world
+            .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .any(|s| s.0.unit_charmed_by().is_some());
+        if charmed {
+            if let Some(mut press) = world.get_resource_mut::<crate::target::PressPick>() {
+                press.as_sky();
+            }
+        }
+        if armed.drop {
+            world.write_message(WorldDropClick);
+        } else {
+            world.write_message(WorldClick);
+        }
+    }
+    // A world without a selection (a test's partial world) has no click legs.
+    if !world.contains_resource::<crate::target::Selection>() {
+        return;
+    }
+    crate::ui_action::drop_item::drop_item_on_unit(world);
+    crate::ui_action::drop_item::drop_on_world_click(world);
+    crate::target::click::act_on_right_click(world);
+    crate::target::click::select_on_click(world);
+    crate::spell::targeting::commit_ground_cast_on_click(world);
+    crate::spell::targeting::commit_object_cast_on_click(world);
 }
 
 #[derive(Component)]
@@ -1229,7 +1344,7 @@ pub(super) fn run_look_session(
     focused: bool,
 ) {
     sync_look_focus(rig, focused, window, cursor_opts);
-    // The click tests were armed, charged and settled in the input pass ([`ClickSettle`]).
+    // The click tests were armed, charged and settled in the input pass's messages.
     if let Some(active) = rig.look {
         if !rig.world_mouse.holds(active, word) {
             // The channel went down, its click test settled in the input pass. Hand off to the
@@ -1417,84 +1532,16 @@ pub(super) fn look_holds_cursor(rig: &CameraControl, focused: bool) -> bool {
     rig.look.is_none() && focused || rig.look.is_some() && focused && !rig.cursor_released
 }
 
-/// The click tests' share of the input pass, where 12340 settles a world click before the frame's
-/// `OnUpdate` scripts run (the input pass `0x480410` at `0x47f12d`, the paint's walk `0x495320`):
-/// each test is charged the rotation this frame's motion asks for, and the release of the look's
-/// channel settles it as a [`WorldClick`], a [`WorldDropClick`] or a [`WorldRightClick`], which the
-/// selects read in this same pass. It rides [`latch_world_mouse`], whose latch it reads.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct ClickSettle<'w> {
-    mouse_motion: Res<'w, AccumulatedMouseMotion>,
-    look_cfg: Res<'w, LookConfig>,
-    tests: ResMut<'w, WorldClickTests>,
-    time: Res<'w, Time>,
-    clicks: (
-        MessageWriter<'w, WorldClick>,
-        MessageWriter<'w, WorldDropClick>,
-        MessageWriter<'w, WorldRightClick>,
-    ),
-}
-
-/// [`ClickSettle`] over its inputs; `now` is seconds on the app clock.
-pub(super) fn settle_click_tests(
-    rig: &CameraControl,
-    // The bindings' word ([`WorldMouse::holds`]).
-    word: u32,
-    tests: &mut WorldClickTests,
-    motion: Vec2,
-    look_cfg: LookConfig,
-    focused: bool,
-    now: f32,
-    (world_click, world_drop_click, world_right_click): &mut (
-        MessageWriter<WorldClick>,
-        MessageWriter<WorldDropClick>,
-        MessageWriter<WorldRightClick>,
-    ),
-) -> Option<LookButton> {
-    // A chord is a both-button run, never a select: the reference kills the pending click and arms
-    // none while another primary's binding is held. A `MouselookStart` or `Stop` disarms it in its
-    // call ([`mouselook_in_call`]).
-    if rig.world_mouse.both() {
-        tests.left = None;
-        tests.right = None;
-    }
-    // The mouse moves the view only through a held cursor: motion while unfocused, or on the frame
-    // that takes the cursor back, is the pointer travelling in another app.
-    let motion = if look_holds_cursor(rig, focused) {
-        motion
-    } else {
-        Vec2::ZERO
-    };
-    // Both tests accumulate the rotation the press asked for, charged before the pitch clamp: the
-    // reference accumulates raw motion, so a drag pinned at the pitch limit still spends budget.
-    let dyaw = (motion.x * look_cfg.yaw_rate()).abs();
-    let dpitch = (motion.y * look_cfg.pitch_rate()).abs();
+/// A relative move's charge of the armed press (`0x5fbaeb`, `0x5fbafd`): while the word holds any
+/// bit (`0x5fba69`), the press is charged the rotation the move asks for, before the pitch clamp,
+/// as the reference accumulates raw motion, so a drag pinned at the pitch limit still spends budget.
+pub(super) fn charge_click_tests(tests: &mut WorldClickTests, delta: Vec2, look_cfg: LookConfig) {
+    let dyaw = (delta.x * look_cfg.yaw_rate()).abs();
+    let dpitch = (delta.y * look_cfg.pitch_rate()).abs();
     for test in [&mut tests.left, &mut tests.right].into_iter().flatten() {
         test.yaw_travel += dyaw;
         test.pitch_travel += dpitch;
     }
-    let active = rig.look?;
-    if rig.world_mouse.holds(active, word) {
-        return None;
-    }
-    // The channel went down: settle its click test (a chord already cancelled both).
-    let test = match active {
-        LookButton::Left => tests.left.take(),
-        LookButton::Right => tests.right.take(),
-    };
-    let test = test.filter(|t| t.is_click(now))?;
-    match active {
-        LookButton::Left if test.drop => {
-            world_drop_click.write(WorldDropClick);
-        }
-        LookButton::Left => {
-            world_click.write(WorldClick);
-        }
-        LookButton::Right => {
-            world_right_click.write(WorldRightClick);
-        }
-    }
-    Some(active)
 }
 
 /// Hand the OS cursor back while the window is unfocused and take it again on focus, without
@@ -2021,10 +2068,14 @@ fn apply_self_fade_to_descendants(
 }
 
 /// True if the OS pointer is over the world camera's viewport (the whole window when it has none).
-fn cursor_in_viewport(window: &Window, camera: &Camera) -> bool {
+fn cursor_in_viewport(window: &Window, camera: &Camera, pointer: Option<Vec2>) -> bool {
     // The headless hover probe's aim stands in for a missing cursor, as in the UI's mouse feed.
     let probe = || crate::target::hover_probe_point().map(|p| p * window.scale_factor());
-    let Some(cursor) = window.physical_cursor_position().or_else(probe) else {
+    let at = pointer.map(|p| p * window.scale_factor());
+    let Some(cursor) = at
+        .or_else(|| window.physical_cursor_position())
+        .or_else(probe)
+    else {
         return false;
     };
     match &camera.viewport {
@@ -2367,7 +2418,7 @@ mod tests {
     fn press(yaw_deg: f32, pitch_deg: f32) -> PressGesture {
         PressGesture {
             drop: false,
-            at: 0.0,
+            at: 0,
             yaw_travel: yaw_deg.to_radians(),
             pitch_travel: pitch_deg.to_radians(),
         }
@@ -2380,7 +2431,7 @@ mod tests {
         // A whole screen's worth of sweep, far past the travel gate.
         let swept = press(90.0, 45.0);
         assert!(
-            swept.is_click(0.199),
+            swept.is_click(199),
             "under 200 world, travel is not consulted"
         );
     }
@@ -2723,33 +2774,20 @@ mod tests {
         assert!(!rig.world_mouse.held(LookButton::Left));
     }
 
-    /// A right mouse-down in the world ends repair mode, from the latch through the press edge to
-    /// the reset; the same press on a UI frame, or one that drops a held payload, leaves it
-    /// standing.
+    /// A right mouse-down in the world ends repair mode inside its message, the world frame's hook
+    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); the same press on a UI frame, or one
+    /// that drops a held payload, leaves it standing.
     #[test]
     fn a_right_press_in_the_world_ends_repair_mode_and_one_on_the_ui_does_not() {
         use benilla_ui::script::{MerchantState, UiScript};
-        use bevy::ecs::system::RunSystemOnce;
         use bevy::math::DVec2;
 
         // One right press with repair mode armed; returns whether repair mode survived it.
         let press = |over_ui: bool, payload_held: bool| {
             let mut world = World::new();
-            let mut buttons = ButtonInput::<MouseButton>::default();
-            buttons.press(MouseButton::Right);
-            world.insert_resource(buttons);
+            world.init_resource::<ButtonInput<MouseButton>>();
             world.insert_resource(crate::ui_script::PointerOverUi(over_ui));
-            world.insert_resource(crate::ui_script::CursorPayloadHeld(payload_held));
             world.init_resource::<CameraControl>();
-            world.init_resource::<Messages<WorldRightPress>>();
-            // The latch's click settle.
-            world.init_resource::<AccumulatedMouseMotion>();
-            world.init_resource::<LookConfig>();
-            world.init_resource::<WorldClickTests>();
-            world.init_resource::<Time>();
-            world.init_resource::<Messages<WorldClick>>();
-            world.init_resource::<Messages<WorldDropClick>>();
-            world.init_resource::<Messages<WorldRightClick>>();
             world.spawn((
                 Camera::default(),
                 FlyCam {
@@ -2768,13 +2806,14 @@ mod tests {
             }));
             script.run("ShowRepairCursor()").unwrap();
             assert!(script.repair_mode(), "the repair vendor arms repair mode");
+            if payload_held {
+                script.set_cursor_for_test(benilla_ui::script::CursorPayload::Money(
+                    benilla_ui::script::CursorMoney { copper: 5 },
+                ));
+            }
             world.insert_non_send_resource(script);
 
-            world.run_system_once(latch_world_mouse).unwrap();
-            world.run_system_once(send_world_right_press).unwrap();
-            world
-                .run_system_once(crate::ui_merchant::end_repair_mode_on_right_press)
-                .unwrap();
+            world_button(&mut world, MouseButton::Right, true, None);
             world.non_send_resource::<UiScript>().repair_mode()
         };
 
@@ -2879,16 +2918,16 @@ mod tests {
     /// at 2.25° of yaw and 2.0° of pitch ([`CLICK_HOLD_CEILING`]).
     #[test]
     fn between_the_windows_a_steady_hand_still_clicks_but_a_drag_does_not() {
-        assert!(press(2.0, 1.5).is_click(0.5), "inside both travel gates");
+        assert!(press(2.0, 1.5).is_click(500), "inside both travel gates");
         assert!(
-            !press(2.3, 1.5).is_click(0.5),
+            !press(2.3, 1.5).is_click(500),
             "yaw alone spends the budget"
         );
-        assert!(!press(2.0, 2.1).is_click(0.5), "pitch alone spends it too");
+        assert!(!press(2.0, 2.1).is_click(500), "pitch alone spends it too");
         // Exactly at a threshold is a drag: the reference's compare is `< 8.0`, not `<=`.
-        assert!(!press(2.25, 0.0).is_click(0.5), "the yaw gate is exclusive");
+        assert!(!press(2.25, 0.0).is_click(500), "the yaw gate is exclusive");
         assert!(
-            !press(0.0, 2.0).is_click(0.5),
+            !press(0.0, 2.0).is_click(500),
             "the pitch gate is exclusive"
         );
     }
@@ -2898,10 +2937,10 @@ mod tests {
     #[test]
     fn a_long_hold_is_never_a_click_however_still() {
         let motionless = press(0.0, 0.0);
-        assert!(motionless.is_click(0.799), "just inside the ceiling");
-        assert!(!motionless.is_click(0.8), "the ceiling is exclusive");
+        assert!(motionless.is_click(799), "just inside the ceiling");
+        assert!(!motionless.is_click(800), "the ceiling is exclusive");
         assert!(
-            !motionless.is_click(5.0),
+            !motionless.is_click(5000),
             "a long motionless hold is a drag"
         );
     }

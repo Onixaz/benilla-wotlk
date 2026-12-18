@@ -1211,18 +1211,19 @@ fn right_click_on_a_gossiper() -> Option<(String, Vec<&'static str>)> {
     );
     rig.run(1);
     click_sends(&rx);
-    let world = rig.app.world_mut();
-    let npc = world.resource::<crate::net::GuidIndex>().0[&BANKER];
-    world.insert_resource(crate::target::PressPick {
-        hovered: crate::target::Hovered {
-            target: Some(npc),
-            guid: Some(BANKER),
-            distance: 4.0,
+    let npc = rig.app.world().resource::<crate::net::GuidIndex>().0[&BANKER];
+    super::input_characterization_tests::right_click(
+        &mut rig,
+        crate::target::PressPick {
+            hovered: crate::target::Hovered {
+                target: Some(npc),
+                guid: Some(BANKER),
+                distance: 4.0,
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..Default::default()
-    });
-    world.write_message(benilla_world::interact::WorldRightClick);
+    );
     lua(&mut rig, "CHARZ_CLICK = true");
     rig.run(1);
     let saw = super::live::with_live_world(rig.app.world_mut(), |s| {

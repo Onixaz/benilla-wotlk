@@ -345,6 +345,7 @@ fn hand_over_driven(
         player.modes = modes;
     }
     let queue = std::mem::take(&mut player.driven.queue);
+    let own_block = player.driven.block;
     let path = player.driven.path.take().map(|p| (p, player.driven.block));
     if path.is_some() {
         player.driven.block.release_path();
@@ -357,6 +358,7 @@ fn hand_over_driven(
     player.move_flags = MoveFlags::empty();
     if old.is_some() && old == self_guid {
         player.body_queue = queue;
+        player.body_block = path.is_none().then_some(own_block);
         player.body_path = path;
     } else if Some(new) == self_guid {
         // Our body's queue comes back with the reins: its own unit runs it as the mover now.
@@ -366,11 +368,21 @@ fn hand_over_driven(
         // ran it out: it moves our block again and holds the queue (`0x6f1421`, `0x6f09f0` at
         // `0x6f147f`). A seat's ride on the legacy walk is re-read from our body's own spline at
         // the ride's step, ahead of the input.
-        if let Some((path, block)) = player.body_path.take().filter(|(p, _)| !p.runs_out_by(at)) {
-            player.driven.block = block;
-            player.driven.path = Some(path);
-            player.server_riding = true;
+        // With no path, its own block comes back as its update left it, which the setter's sync
+        // takes the held keys up against (`0x5fbbc0` at `0x729205`).
+        match player.body_path.take() {
+            Some((path, block)) if !path.runs_out_by(at) => {
+                player.driven.block = block;
+                player.driven.path = Some(path);
+                player.server_riding = true;
+            }
+            _ => {
+                if let Some(block) = player.body_block {
+                    player.driven.block = block;
+                }
+            }
         }
+        player.body_block = None;
     }
 }
 
@@ -398,12 +410,18 @@ fn unit_modes(world: &World, guid: u64) -> super::state::MoveModes {
 }
 
 /// Our own body's update while another unit is the mover (`0x6f13e0`): skipped while its path
-/// runs (`0x6f1421`), then the executor runs its whole queue on its own state (`0x6ef860`): its
-/// server events, their effects already there, go to its acks from its own status
-/// ([`Player::body_owed`], `0x6ef860` -> `0x7413f0`); an input event left at the setter's skipped
-/// flush sends nothing, our body not the mover (`0x71ef20` at `0x71efd9`, its guid against
-/// `[0xca1238]` at `0x71ef28`), so none waits for the reins to come back.
-pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
+/// runs (`0x6f1421`), then the executor runs its queue on its own block (`0x6ef860`), in order and
+/// up to the first event not yet due (`0x6ef894`-`0x6ef89a`): a server's event, its effect already
+/// there, goes to its acks from its own status ([`Player::body_owed`], `0x6ef860` -> `0x7413f0`);
+/// an input event left at the setter's skipped flush runs its case on the block (the move start's
+/// `0x988a20` at `0x6efa80`, the walk toggle's `0x98b0e0` at `0x6efe0b`, `0x6efe3f`) and is
+/// refused at the send, our body not the mover (`0x71ef20` at `0x71efd9`, its guid against
+/// `[0xca1238]` at `0x71ef28`). `liquid` answers whether a block stands in liquid.
+pub(super) fn run_body_queue(
+    player: &mut Player,
+    now_ms: u32,
+    liquid: &dyn Fn(&benilla_movement::block::MoveBlock) -> bool,
+) {
     if player.foreign_mover.is_none() || player.body_queue.is_empty() {
         return;
     }
@@ -414,12 +432,39 @@ pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
     {
         return;
     }
-    player.body_path = None;
-    for q in player.body_queue.take() {
-        if let super::move_queue::MoveEvent::Server(ack) = q.event {
-            player.body_owed.push(ack);
+    if let Some((_, block)) = player.body_path.take() {
+        player.body_block = Some(block);
+    }
+    let mut block = player.body_block.unwrap_or_default();
+    while let Some(q) = player.body_queue.pop_due(now_ms) {
+        let held = block.flags & 0x200 != 0;
+        let rooted = block.flags
+            & (benilla_movement::flags::ROOT | benilla_movement::flags::PENDING_ROOT)
+            != 0;
+        match q.event {
+            super::move_queue::MoveEvent::Server(ack) => player.body_owed.push(ack),
+            // A movement event under the hold or a root is dropped (`0x6ef927`, `0x6ef967`).
+            e if e.is_movement() && (held || rooted) => {}
+            e => {
+                let _ = super::driven::run_case(&mut block, e, liquid);
+            }
         }
     }
+    player.body_block = Some(block);
+}
+
+/// [`run_body_queue`] at the movement idle's clock, over the world's liquid and decks.
+pub(super) fn body_update(
+    In(now_ms): In<u32>,
+    mut player: ResMut<Player>,
+    point: benilla_world::world_point::WorldPoint,
+    transports: super::TransportQuery,
+) {
+    let decks = super::driven::decks(&transports);
+    let liquid = |b: &benilla_movement::block::MoveBlock| {
+        super::swim::surface_over_feet(&point, super::driven::world_of(b, &decks)).is_some()
+    };
+    run_body_queue(&mut player, now_ms, &liquid);
 }
 
 /// A monster move on our own body while another unit is the mover, its own unit's (`0x73c8e0`):
@@ -440,7 +485,17 @@ pub(super) fn our_body_moved(
     player.foreign_mover?;
     let (path, mut block) = match player.body_path.take() {
         Some((p, b)) => (Some(p).filter(|p| !p.runs_out_by(now_ms)), b),
-        None => (None, seed),
+        // Its own block's state where its update kept one, at the pose `seed` reads.
+        None => (
+            None,
+            match player.body_block.take() {
+                Some(own) => benilla_movement::block::MoveBlock {
+                    flags: own.flags,
+                    ..seed
+                },
+                None => seed,
+            },
+        ),
     };
     // The flush (`0x6ed7e0`): the server's events owed, the walk toggle's mode set (`0x6ed0f0`),
     // the input's other events let go with no send.
@@ -466,7 +521,10 @@ pub(super) fn our_body_moved(
     if own.pending_root {
         block.flags |= PENDING_ROOT;
     }
-    let build = build?;
+    let Some(build) = build else {
+        player.body_block = Some(block);
+        return None;
+    };
     let mut body = crate::net::UnitBody {
         block,
         path,
@@ -479,7 +537,8 @@ pub(super) fn our_body_moved(
         .path
         .filter(benilla_movement::spline::Path::live)
         .map(|p| (p, block));
-    player.body_path.is_none().then_some(block)
+    player.body_block = player.body_path.is_none().then_some(block);
+    player.body_block
 }
 
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
@@ -1902,12 +1961,17 @@ mod control_tests {
 
     /// A move start queued under a server path without `0x400` stays on our body's queue when a
     /// vehicle takes the mover (`0x7290c7`-`0x7290d8`), and runs when our body's update runs it
-    /// once the path is done (`0x6f1421`, the movers walk's call at `0x6f147f`): it sends nothing,
-    /// our body not the mover (`0x71ef20` at `0x71efd9`, `0x71ef28`), never under the vehicle's
-    /// guid, and it does not come back with the reins to go out then.
+    /// once the path is done (`0x6f1421`, the movers walk's call at `0x6f147f`): its case runs on
+    /// our body's own block (`0x988a20` at `0x6efa80`) and its send is refused, our body not the
+    /// mover (`0x71ef20` at `0x71efd9`, `0x71ef28`), so nothing goes out under the vehicle's guid
+    /// or ours. The executor stops at the first event not yet due (`0x6ef894`-`0x6ef89a`): a walk
+    /// toggle queued later waits for the update that reaches its time, then sets the block's
+    /// walk mode (`0x98b0e0` at `0x6efe0b`). The block comes back with the reins as the update
+    /// left it.
     #[test]
     fn our_bodys_start_left_at_a_skipped_flush_runs_off_its_own_queue_and_sends_nothing() {
         use super::super::move_queue::{MoveEvent, Queued};
+        use benilla_movement::flags::{FORWARD, WALKING};
         let (mut world, rx) = fixture();
         {
             let mut p = world.resource_mut::<Player>();
@@ -1923,36 +1987,47 @@ mod control_tests {
                 time: 1010,
                 event: MoveEvent::Start { forward: true },
             });
+            p.driven.queue.enqueue(Queued {
+                time: 1700,
+                event: MoveEvent::RunMode { run: false },
+            });
         }
         hold(&mut world, VEHICLE, 0x9);
         crate::vehicle::set_active_mover(&mut world, VEHICLE);
-        let start = [MoveEvent::Start { forward: true }];
+        let start = MoveEvent::Start { forward: true };
+        let walk = MoveEvent::RunMode { run: false };
         let body = |world: &World| {
             let p = world.resource::<Player>();
             (
                 p.body_queue.events().collect::<Vec<_>>(),
-                p.driven.queue.events().collect::<Vec<_>>(),
+                p.body_block.map_or(0, |b| b.flags & (FORWARD | WALKING)),
             )
+        };
+        let update = |world: &mut World, at: u32| {
+            run_body_queue(&mut world.resource_mut::<Player>(), at, &|_| false);
         };
         let stored = (sends(&rx), body(&world));
         // The path still runs at the first update, which leaves the queue alone; it is done by the
-        // second, which runs it.
-        run_body_queue(&mut world.resource_mut::<Player>(), 1200);
+        // second, which runs what is due; the third reaches the walk toggle's time.
+        update(&mut world, 1200);
         let held = body(&world);
-        run_body_queue(&mut world.resource_mut::<Player>(), 1600);
+        update(&mut world, 1600);
         let ran = (sends(&rx), body(&world));
+        update(&mut world, 1800);
+        let walked = (sends(&rx), body(&world));
         crate::vehicle::set_active_mover(&mut world, ME);
-        let back = body(&world);
+        let back = world.resource::<Player>().driven.block.flags & (FORWARD | WALKING);
         assert_eq!(
             stored,
-            (vec![format!("set {VEHICLE:#x}")], (start.to_vec(), vec![]))
+            (vec![format!("set {VEHICLE:#x}")], (vec![start, walk], 0))
         );
-        assert_eq!(held, (start.to_vec(), vec![]));
-        assert_eq!(ran, (vec![], (vec![], vec![])));
-        assert_eq!(back, (vec![], vec![]), "nothing comes back to go out");
-        assert!(
-            !sends(&rx).iter().any(|s| s.starts_with("move")),
-            "no move goes out for it"
+        assert_eq!(held, (vec![start, walk], 0));
+        assert_eq!(ran, (vec![], (vec![walk], FORWARD)));
+        assert_eq!(walked, (vec![], (vec![], FORWARD | WALKING)));
+        assert_eq!(
+            back & WALKING,
+            WALKING,
+            "the block comes back with the reins"
         );
     }
 

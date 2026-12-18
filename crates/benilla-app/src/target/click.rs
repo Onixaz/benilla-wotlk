@@ -5,21 +5,20 @@ use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
 
-/// A clean right click, whole in the input pass (`0x5fa68d` -> `0x4f7880`, from `0x480410`), so its
+/// A clean right click, whole inside the Stop that settles it (`0x5fa68d` -> `0x4f7880`), so its
 /// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
 /// pick kind picks the leg (the table at `0x4f7a3c`): an object clears only a virtual item
 /// (`0x527870`, `0x527873` -> `0x527880`), then selects and interacts (`0x4f79a7` -> `0x5277b0`);
 /// terrain clears any payload (`0x527830`, `0x52784a`), then walks there; the sky walks along the
 /// ray with an empty cursor (`0x5278c0`, the walk at `0x527951`), else clears (`0x527990`). A
 /// charmed player's click takes the sky's leg with no ray (`0x4f78ac`-`0x4f78b8`).
-pub(crate) fn act_on_right_click(
-    world: &mut World,
-    mut clicks: Local<bevy::ecs::message::MessageCursor<WorldRightClick>>,
-) {
-    let Some(messages) = world.get_resource::<Messages<WorldRightClick>>() else {
-        return;
-    };
-    if clicks.read(messages).last().is_none() {
+pub(crate) fn act_on_right_click(world: &mut World) {
+    let clicked = world
+        .run_system_cached(|mut clicks: MessageReader<WorldRightClick>| {
+            clicks.read().last().is_some()
+        })
+        .unwrap_or(false);
+    if !clicked {
         return;
     }
     // The press pick: every leg classifies the same pick.

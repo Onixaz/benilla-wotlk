@@ -226,18 +226,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::bindings::", "Input"),
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
-    ("benilla_app::player::camera::", "Input"),
-    ("benilla_app::spell::", "Input"),
-    ("benilla_app::target::click::act_on_right_click", "Input"),
-    ("benilla_app::target::click::select_on_click", "Input"),
-    ("benilla_app::target::latch_press_pick", "Input"),
-    ("benilla_app::ui_action::", "Input"),
     ("benilla_app::ui_chat::", "Input"),
     (
         "benilla_app::ui_chat::channels::end_session_channels_on_disconnect",
         "Net",
     ),
-    ("benilla_app::ui_merchant::", "Input"),
     ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).

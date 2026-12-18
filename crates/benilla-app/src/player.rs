@@ -79,9 +79,6 @@ pub(crate) use camera_saved::{
 use controller::control;
 pub(crate) use controller::take_relative_move;
 
-/// The world mouse latch and the click tests' settle and arm, in the press pass.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
 pub(crate) use camera::{
@@ -390,33 +387,6 @@ impl Plugin for PlayerPlugin {
                 .after(controller::seat)
                 // Off in capture mode, where the camera is pinned.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
-        )
-        // Which mouse buttons the world owns, decoded in the press pass ahead of its readers: the
-        // click tests' settle, `/follow`'s both-button cancel, the look session and the camera's
-        // command word. The settle and a press's arm run there too, before the frame's `OnUpdate`
-        // scripts, as 12340's input pass settles a world click (`0x480410`) before the paint's walk
-        // (`0x495320`).
-        .add_systems(
-            Update,
-            camera::latch_world_mouse
-                .in_set(WorldClickSet)
-                .in_set(crate::ui_script::UiPress)
-                .after(crate::ui_script::PointerArbiter)
-                .after(crate::bindings::BindingSet)
-                .in_set(crate::char_select::InWorldGated),
-        )
-        // The world's right mouse-down, off that latch in the input pass, as the world frame's
-        // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
-        // binding (`0x4f6c76`), and after the release before it acted whole (`0x5fa68d` ->
-        // `0x4f7880`); off in capture mode, like `control`.
-        .add_systems(
-            Update,
-            camera::send_world_right_press
-                .in_set(crate::ui_script::UiPress)
-                .after(WorldClickSet)
-                .after(crate::spell::targeting::commit_object_cast_on_click)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
         )
         // The world frame's idle's display update (`0x6deb30`): with no walk on, the drunk
         // wobble's sets; with one, `/follow` and Click to Move walk instead (`0x7317a0` at

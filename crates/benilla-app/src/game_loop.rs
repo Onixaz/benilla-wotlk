@@ -1100,15 +1100,13 @@ fn map_sets(app: &mut App) {
     app.configure_sets(
         Update,
         (
-            // The input pass: the UI's press, inside it the bindings (`0x563150`), the world click
-            // (its press `0x51fb00`, its release's action `0x4f7880` at `0x5fa68d`), the pointer's
-            // owner and the drops on a unit.
+            // The input pass: the UI's press, inside it each message's UI handlers, the world
+            // frame's (its press `0x51fb00`) and its binding (`0x563150`), whose Stop runs the
+            // release's action (`0x4f7880` at `0x5fa68d`), and the pointer's owner.
             (
                 UiPress,
                 crate::bindings::BindingSet,
-                crate::player::WorldClickSet,
                 crate::ui_script::PointerArbiter,
-                crate::ui_action::drop_item::DropSet,
                 Probe::Act,
             )
                 .in_set(GameLoop::Input),
