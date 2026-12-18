@@ -109,16 +109,17 @@ pub fn doodad_fade_alpha_at(size: f32, dist: f32, scale: f32) -> f32 {
         return 1.0;
     };
     if dist > far {
-        return 0.0;
+        return 0.0; // `0x791daf` -> `0x791e8b`, past the fade level's far edge
     }
     if dist <= near {
-        return 1.0;
+        return 1.0; // `0x791dc0` -> `0x791e09`, inside the fade level's near edge
     }
+    // `0x791de9`-`0x791df7`; the SSE flag `0xcf08f8` picks sqrtss (`0x791dc9` -> `0x791dcb`) or fsqrt (`0x791de7`).
     let alpha = 1.0 - (dist - near) / (far - near);
     if alpha > 0.99 {
-        1.0
+        1.0 // `0x791e07` not taken -> `0x791e09`, the opaque clamp
     } else if alpha <= 0.01 {
-        0.0
+        0.0 // `0x791e1f` -> `0x791e98` and `0x791e28` -> `0x791e9c`, the culled floor
     } else {
         alpha
     }

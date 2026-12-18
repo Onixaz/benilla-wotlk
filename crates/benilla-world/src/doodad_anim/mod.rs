@@ -1751,16 +1751,17 @@ mod tests {
             far: 5000.0,
             ..default()
         });
-        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
-            &(projection.get_clip_from_view() * GlobalTransform::from(seat).affine().inverse()),
+        let view = GlobalTransform::from(seat);
+        // A finite far plane, as the engine's camera update builds it: the planes stay comparable
+        // frame to frame, so the gate's frustum-out cache is taken on the second frame.
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world_custom_far(
+            &(projection.get_clip_from_view() * view.affine().inverse()),
+            &view.translation(),
+            &Vec3::from(view.back()),
+            5000.0,
         );
-        app.world_mut().spawn((
-            crate::view::WorldCamera,
-            GlobalTransform::from(seat),
-            seat,
-            frustum,
-            projection,
-        ));
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, view, seat, frustum, projection));
         let mut meshed = |center: Vec3, active: bool, linked: bool| {
             let mesh = app.world_mut().spawn(Visibility::Inherited).id();
             app.world_mut()

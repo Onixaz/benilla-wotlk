@@ -678,7 +678,8 @@ impl SceneRooms<'_, '_> {
         self.view_keeps(instance, group, cull, at.centre, at.radius)
     }
 
-    /// [`Self::walk_keeps`] on a doodad's sphere, centred at `centre` (Bevy, radius `radius`).
+    /// [`Self::walk_keeps`] on a doodad's sphere, centred at `centre` (Bevy, radius `radius`): the
+    /// room walk's frustum chain (`0x799c48`-`0x799c6d`, kept on `0x799c52`/`0x799c59` -> `0x799c89`).
     fn view_keeps(
         &self,
         instance: Entity,

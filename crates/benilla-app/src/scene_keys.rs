@@ -147,7 +147,8 @@ impl AnimateList {
         self.index.contains_key(&entity)
     }
 
-    /// Links `entity` at the head (`0x823f10` at `0x823f3b`-`0x823f4b`).
+    /// Links `entity` at the head (`0x823f10` at `0x823f3b`-`0x823f4b`), writing the old head's
+    /// back-pointer when the list was non-empty (`0x823f51`).
     fn link_head(&mut self, entity: Entity, model: Model) {
         let idx = match self.free.pop() {
             Some(idx) => idx,
@@ -176,7 +177,8 @@ impl AnimateList {
         }
     }
 
-    /// Unlinks `entity` (`0x823f10` at `0x823f5c`-`0x823f7c`); returns whether it was linked.
+    /// Unlinks `entity` (`0x823f10` at `0x823f5c`-`0x823f7c`), a no-op on an unlinked model
+    /// (`0x823f61`); returns whether it was linked.
     fn unlink(&mut self, entity: Entity) -> bool {
         let Some(idx) = self.index.remove(&entity) else {
             return false;
@@ -1863,52 +1865,75 @@ mod tests {
     }
 
     /// A model no cull reaches keeps its state: a chunk doodad whose chunk box leaves the view is
-    /// not stopped, so it keeps animating and firing (`0x81c9c0` unlinks nothing, `0x823f10` is
-    /// called only by a cull).
+    /// not stopped, so it keeps animating and firing, and one the last cull stopped stays stopped
+    /// and fires nothing (`0x81c9c0` unlinks nothing, `0x823f10` is called only by a cull).
     #[test]
     fn a_doodad_no_cull_reaches_keeps_animating_and_firing() {
         use bevy::animation::graph::AnimationNodeIndex;
         let mut app = key_app();
         let node = AnimationNodeIndex::new(0);
-        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
-        let mut player = AnimationPlayer::default();
-        player.play(node).repeat();
-        let doodad = app
-            .world_mut()
-            .spawn((
-                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
-                    .with_box_size(2.0),
-                clip_anims(0, 0.5),
-                player,
-                GlobalTransform::from_translation(center),
-            ))
-            .id();
+        let spawn = |app: &mut App, at: [f32; 3]| {
+            let center = benilla_assets::coords::wow_to_bevy(at);
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                        .with_box_size(2.0),
+                    clip_anims(0, 0.5),
+                    player,
+                    GlobalTransform::from_translation(center),
+                ))
+                .id()
+        };
+        let doodad = spawn(&mut app, [65.0, 0.0, 0.0]);
+        let stopped = spawn(&mut app, [20.0, 0.0, 0.0]);
         app.update();
         assert_eq!(anim_state(&app, doodad), (true, false, 1), "in view");
+        assert_eq!(anim_state(&app, stopped), (true, false, 1), "in view");
+        // The camera at x = 32 facing +X: the second doodad's chunk cell [0, 33] still passes the
+        // frustum, but its sphere sits 12 yd behind the camera, so the cull stops it (`0x799a8c`).
+        place_camera(&mut app, [32.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(
+            anim_state(&app, stopped),
+            (false, true, 0),
+            "rejected 12 yd behind a kept chunk cell stops"
+        );
+        assert_eq!(
+            anim_state(&app, doodad),
+            (true, false, 1),
+            "the doodad ahead is still set"
+        );
         let mut cursor = app
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
-        // Turn to face −X: the chunk cell x 33..66 is behind the camera, so the chunk cull does
-        // not run and nothing stops the doodad.
-        look_along(&mut app, [-1.0, 0.0, 0.0]);
-        for _ in 0..3 {
+        // The camera at x = 70 facing +X: both chunk cells (x ≤ 66.7) are behind it, so the chunk
+        // cull runs for neither and nothing changes either host's state.
+        place_camera(&mut app, [70.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let mut fired = Vec::new();
+        for _ in 0..6 {
             app.update();
             assert_eq!(
                 anim_state(&app, doodad),
                 (true, false, 1),
                 "the unreached doodad keeps animating"
             );
+            assert_eq!(
+                anim_state(&app, stopped),
+                (false, true, 0),
+                "the unreached stopped doodad stays stopped"
+            );
+            fired.extend(keys_since(&app, &mut cursor));
         }
-        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
-        let fired: Vec<Entity> = cursor
-            .read(messages)
-            .filter(|ev| &ev.ident == b"$TST")
-            .map(|ev| ev.entity)
-            .collect();
         assert!(
             fired.contains(&doodad),
             "the unreached doodad keeps firing its keys: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&stopped),
+            "the unreached stopped doodad fires nothing: {fired:?}"
         );
     }
 
