@@ -107,7 +107,10 @@ impl AttachmentVisibility {
 
     /// Whether attachment `id` shows at playing file slot `seq` and clip time `elapsed` seconds,
     /// `shared_now` being the scene clock for a global-sequence track: a keyless or nonzero
-    /// track, or an id past the lookup, shows (12340's default byte is 1).
+    /// track, or an id past the lookup, shows (12340's default byte is 1). 12340 skips
+    /// resampling a one-key track once `+0x90` is 1 (`0x82e582`-`0x82e59a`, set at `0x828f7b`
+    /// when `1.0` equals `+0x198` at `0x828f6d`); a one-key track is constant, so sampling it
+    /// here leaves the same byte.
     pub fn shown(&self, id: u16, seq: Option<usize>, elapsed: f32, shared_now: f64) -> bool {
         let Some(loops) = self.per_id.get(id as usize).and_then(Option::as_ref) else {
             return true;
