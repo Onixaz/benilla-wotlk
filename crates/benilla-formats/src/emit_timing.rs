@@ -164,6 +164,42 @@ impl EmitTiming {
     }
 }
 
+impl EmitParams {
+    /// Test/tool constructor: per-slot gravity loops, the other channels at their defaults.
+    pub fn gravity_slots(gravity: Vec<ScalarAnim>) -> Self {
+        let d = ParamsNow::default();
+        let slots = gravity.len();
+        let ch = |v: f32| {
+            (0..slots)
+                .map(|_| {
+                    Some(ScalarAnim {
+                        period: 0.0,
+                        step: true,
+                        wrap: true,
+                        gseq: false,
+                        keys: vec![(0.0, v)],
+                    })
+                })
+                .collect()
+        };
+        Self {
+            channels: [
+                ch(d.emission_speed),
+                ch(d.speed_variation),
+                ch(d.vertical_range),
+                ch(d.horizontal_range),
+                gravity.into_iter().map(Some).collect(),
+                ch(d.lifespan),
+                ch(d.area_length),
+                ch(d.area_width),
+                ch(d.z_source),
+            ],
+            fixed: None,
+        }
+        .folded()
+    }
+}
+
 /// One frame's sample of the emitter's nine parameter tracks (`+0x34..+0x130`, all but rate and
 /// gate). The reference samples them every frame into the emitter's animation block
 /// (`[model+0x3d0]`, stride 0x16c) as it does the rate, and they animate: `Frost_Nova_area`'s

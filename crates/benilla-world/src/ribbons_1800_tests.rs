@@ -367,3 +367,202 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
         "the foot bone reads the gait's slot at the gait's 0.5 s, not the heavier overlay's"
     );
 }
+
+/// The ribbon value tracks sample at the ribbon bone's own sequence and clip time
+/// (`0x8307c4`-`0x8307e5` indexes the bone-state array by the ribbon's bone, and the height,
+/// alpha, colour and texture-slot blocks after it do the same), not on the trail's spawn age.
+#[test]
+fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
+    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let base = AnimationNodeIndex::new(0);
+    let upper = AnimationNodeIndex::new(1);
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![1 << 2, 0],
+        ..Default::default()
+    };
+    pose.set_node(base, 0, 0);
+    pose.set_node(upper, 1, 1 << 2);
+    pose.set_node_seq(base, 0);
+    pose.set_node_seq(upper, 1);
+    let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+        anim_id,
+        seq_index,
+        node,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(0, base, 0), clip(1, upper, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(base).set_weight(8.0);
+    player.animation_mut(base).unwrap().seek_to(0.0);
+    player.play(upper).set_weight(1.0);
+    player.animation_mut(upper).unwrap().seek_to(0.9);
+    let mut app = ribbon_test_app();
+    let host = app.world_mut().spawn((player, anims)).id();
+    let owner = spawn_ribbon_owner(&mut app, [10.0, 0.0, 0.0], true);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut ribbon = test_ribbon_model(texture);
+    ribbon.def.bone = 1;
+    // Old age sampling reads 0.2-0.6 of the ramp over the first 0.3 s; the bone's 0.9 s reads 1.8.
+    ribbon.def.height_above = benilla_formats::ValueTrack {
+        keys: vec![(0, 0.0), (1000, 2.0)],
+        interp: 1,
+    };
+    ribbon.def.height_below = benilla_formats::ValueTrack {
+        keys: vec![(0, 0.0)],
+        interp: 0,
+    };
+    let trail = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_ribbon_linked(
+                &mut commands,
+                &ribbon,
+                owner,
+                false,
+                1.0,
+                RibbonSeq::Host(host),
+                None,
+                None,
+                None,
+            )
+        })
+        .unwrap()
+        .expect("the trail spawns");
+    app.world_mut()
+        .entity_mut(trail)
+        .insert(GlobalTransform::IDENTITY);
+    for _ in 0..3 {
+        app.update();
+    }
+    let widest = app
+        .world()
+        .get::<RibbonTrail>(trail)
+        .unwrap()
+        .edges
+        .iter()
+        .map(|e| (e.top - e.bottom).length())
+        .fold(0.0, f32::max);
+    assert!(
+        widest > 1.5,
+        "the bone's 0.9 s clip time gives a 1.8-yd cross-section, got {widest}"
+    );
+}
+
+/// The enable track is keyed by the bone state's file sequence slot itself
+/// (`0x82b280`-`0x82b28e`), so a second variation of the same animation id reads its own keys.
+#[test]
+fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
+    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let first = AnimationNodeIndex::new(0);
+    let second = AnimationNodeIndex::new(1);
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0],
+        ..Default::default()
+    };
+    pose.set_node(first, 0, 0);
+    pose.set_node(second, 1, 0);
+    pose.set_node_seq(first, 0);
+    pose.set_node_seq(second, 1);
+    let clip = |node, seq_index| benilla_assets::AnimClip {
+        anim_id: 0,
+        seq_index,
+        node,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(first, 0), clip(second, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(second).set_weight(1.0);
+    player.animation_mut(second).unwrap().seek_to(0.1);
+    let mut app = ribbon_test_app();
+    let host = app.world_mut().spawn((player, anims)).id();
+    let owner = spawn_ribbon_owner(&mut app, [10.0, 0.0, 0.0], true);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut ribbon = test_ribbon_model(texture);
+    ribbon.def.visible = Some(benilla_formats::RibbonVisibility::new(
+        std::collections::HashMap::from([
+            (0u16, vec![(0.0, false)]),
+            (1u16, vec![(0.0, false), (0.05, true), (0.2, false)]),
+        ]),
+    ));
+    let trail = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_ribbon_linked(
+                &mut commands,
+                &ribbon,
+                owner,
+                false,
+                1.0,
+                RibbonSeq::Host(host),
+                None,
+                None,
+                None,
+            )
+        })
+        .unwrap()
+        .expect("the trail spawns");
+    app.world_mut()
+        .entity_mut(trail)
+        .insert(GlobalTransform::IDENTITY);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(
+        edges(&app, trail) >= 2,
+        "the second variation's slot 1 reads its own lit window at 0.1 s"
+    );
+}

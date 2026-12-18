@@ -786,3 +786,195 @@ fn an_emitter_on_a_bone_outside_the_overlay_keeps_the_gaits_sequence() {
         "the foot bone outside the overlay's mask reads the gait's slot, not the heavier overlay's"
     );
 }
+
+/// A constant looping scalar track for test-built emission params.
+fn scalar_const(v: f32) -> benilla_formats::ScalarAnim {
+    benilla_formats::ScalarAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, v)],
+    }
+}
+
+/// An emitter's float parameter tracks blend the bone state's secondary sequence by its blend
+/// factor (`0x82b3ca`-`0x82b447`: value = primary + (secondary − primary) · factor), so a base
+/// cross-fade from slot 0 to slot 1 reads a gravity between the two slots' values.
+#[test]
+fn an_emitters_float_params_blend_the_secondary_sequence() {
+    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::animation::transition::AnimationTransitions;
+    use std::time::Duration;
+
+    let old = AnimationNodeIndex::new(0);
+    let new = AnimationNodeIndex::new(1);
+    let mut pose = benilla_assets::PoseSource::default();
+    pose.set_node(old, 0, 0);
+    pose.set_node(new, 1, 0);
+    pose.set_node_seq(old, 0);
+    pose.set_node_seq(new, 1);
+    let clip = |node, seq_index| benilla_assets::AnimClip {
+        anim_id: seq_index as u16,
+        seq_index,
+        node,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(old, 0), clip(new, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    let mut transitions = AnimationTransitions::new();
+    transitions.play(&mut player, old, Duration::from_secs(1));
+    transitions.play(&mut player, new, Duration::from_secs(1));
+    player.animation_mut(old).unwrap().set_weight(0.25);
+    player.animation_mut(new).unwrap().set_weight(0.75);
+
+    let mut app = sim_app();
+    let host = app.world_mut().spawn((player, anims, transitions)).id();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut def = crate::testing::plain_particle_def();
+    def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![scalar_const(0.0), scalar_const(10.0)]);
+    let emitter = ModelEmitter {
+        def,
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &emitter,
+                Transform::from_translation(center),
+                EmitterFrames::default(),
+                EmitClock::Host(host),
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    for _ in 0..4 {
+        app.update();
+    }
+    let particles = &cloud(&app, e).particles;
+    assert!(!particles.is_empty(), "live particles");
+    // Primary slot 1 gravity 10, secondary slot 0 gravity 0, old weight share 0.25 → 7.5.
+    let max = particles.iter().map(|p| p.vel.length()).fold(0.0, f32::max);
+    assert!(
+        (max - 1.5).abs() < 0.05,
+        "two 0.1 s steps of blended gravity 7.5 give speed 1.5, got {max}"
+    );
+}
+
+/// A gated-off emitter holds its last sampled parameter tracks after the first animate
+/// (`0x82d3e3`-`0x82d3f3` jumps past every track sample when the enable byte is zero and
+/// `model+0x90` is set), so a live pool keeps integrating with the held gravity.
+#[test]
+fn a_gated_off_emitters_live_pool_holds_its_last_sampled_params() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let step = |keys: Vec<(f32, f32)>| benilla_formats::ScalarAnim {
+        period: 4.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys,
+    };
+    let mut def = crate::testing::plain_particle_def();
+    def.timing = benilla_formats::EmitTiming::gated_slots(
+        10.0,
+        vec![Some(step(vec![(0.0, 1.0), (0.15, 0.0), (0.7, 1.0)]))],
+    );
+    def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![step(vec![(0.0, 0.0), (0.15, 100.0)])]);
+    let emitter = ModelEmitter {
+        def,
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &emitter,
+                Transform::from_translation(center),
+                EmitterFrames::default(),
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    for _ in 0..3 {
+        app.update();
+    }
+    let particles = &cloud(&app, e).particles;
+    assert!(
+        !particles.is_empty(),
+        "the live pool survives the gate window"
+    );
+    for p in particles {
+        assert!(
+            p.vel.length() < 1e-3,
+            "the gate-off window holds the gravity 0 sampled before 0.15 s, got {:?}",
+            p.vel
+        );
+    }
+    for _ in 0..6 {
+        app.update();
+    }
+    assert!(
+        cloud(&app, e)
+            .particles
+            .iter()
+            .any(|p| p.vel.length() > 1.0),
+        "the gate back on samples the track again"
+    );
+}
