@@ -466,7 +466,8 @@ fn spawn_slot(
     // The flexing prop's pose and clock, armed as the reference arms every M2 at load (animation 0
     // through its `playableAnimationLookup`). Its palette rows stay the rider's, composed in the
     // wearer's frame, not from its own `GlobalTransform`.
-    let mut prop_pose = (flexes && rider.is_some()).then(|| {
+    let flex_clock = flexes && rider.is_some();
+    let mut prop_pose = flex_clock.then(|| {
         let anims = dm.animations.as_ref().expect("flexes ⇒ animations");
         let mut player = AnimationPlayer::default();
         if let Some(idle) = anims.idle_clip() {
@@ -483,17 +484,30 @@ fn spawn_slot(
         ));
         benilla_world::rig_anim::RigPose::new(root, &dm.skeleton)
     });
-    // A model with an attachment visibility track needs its sequence clock even at rest: the
-    // track is sampled at the playing slot (`0x82e550` -> `0x82e5b8`) for its child models.
+    // A model with an attachment visibility track advances its own clock (`0x82e550` reads the
+    // bone state's sequence at `0x82e5a1`-`0x82e5ab` and samples the track at `0x82e5b8`): the
+    // parent's attachment pass drives an attached child (`0x82e608` -> `0x82e680`), so an item at
+    // rest loops its loader-idle clip.
     if !dm.attachment_visibility.is_empty() {
         commands
             .entity(root)
             .insert(benilla_world::scene_list::AttachmentVisibility(
                 dm.attachment_visibility.clone(),
             ));
-        if !flexes {
+        if !flex_clock {
             if let Some(anims) = dm.animations.as_ref() {
-                commands.entity(root).insert(anims.clone());
+                let mut player = AnimationPlayer::default();
+                if let Some(idle) = anims.idle_clip() {
+                    let active = player.play(idle.node);
+                    if idle.looping {
+                        active.repeat();
+                    }
+                }
+                commands.entity(root).insert((
+                    player,
+                    AnimationGraphHandle(anims.graph.clone()),
+                    anims.clone(),
+                ));
             }
         }
     }
