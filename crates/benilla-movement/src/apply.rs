@@ -10,7 +10,7 @@ use crate::flags::FALLING;
 use crate::frame::in_world;
 use crate::math::Vec3;
 use crate::plot::PLOTTED;
-use crate::resolve::Resolve;
+use crate::resolve::{Executed, Resolve};
 use crate::spline::{ANIMATING, ANIMATION, JUMPED, PARABOLIC};
 use crate::x87::{fild_u32, store, MS_TO_S};
 
@@ -156,13 +156,21 @@ impl Resolve<'_, '_> {
     /// The commands after a piece (`0x6ef860` at `0x6f0b58`): `Some(true)` to go on, `Some(false)`
     /// when the update ends, `None` when the unit stopped them, `s` keeping where.
     fn commands(&mut self, s: &mut Span, piece: u32, due: Option<u32>) -> Option<bool> {
-        let listed = self.unit.run_commands(self.block, s.at);
+        let executed = self.unit.run_commands(self.block, s.at);
         if self.unit.yields() {
             s.paused = Some((piece, due));
             return None;
         }
-        if !listed {
-            return Some(false);
+        match executed {
+            Executed::Unlisted => return Some(false),
+            Executed::Stopped => {
+                // `0x6f0b9d`-`0x6f0ba6`: the active mover's deadline moves by the span not run.
+                if self.gather.mover.active_mover {
+                    self.unit.delay_heartbeat(s.span - s.done);
+                }
+                return Some(false);
+            }
+            Executed::Listed => {}
         }
         // A piece of nothing that ran no command would never end.
         Some(!(piece == 0 && self.unit.queued().map(|q| q.time) == due))
@@ -556,13 +564,13 @@ mod tests {
         fn queued(&self) -> Option<crate::blend::Status> {
             self.queue.first().copied()
         }
-        fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
+        fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> Executed {
             while self.queue.first().is_some_and(|q| q.time <= time) {
                 let q = self.queue.remove(0);
                 b.take_status(&q, crate::blend::RELAYED);
                 self.ran.push(time);
             }
-            true
+            Executed::Listed
         }
     }
 

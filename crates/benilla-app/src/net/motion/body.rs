@@ -11,7 +11,7 @@ use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Bounds, Facet, Vec3 as MVec3};
 use benilla_movement::monster::{self, Built, Wire};
 use benilla_movement::query::Mover;
-use benilla_movement::resolve::{Resolve, StepEvents, Unit};
+use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::spline::{
     facing_to, Curve, FinalFacing, Path, ANIMATING, ANIMATION, FALLS, FLIES, PARABOLIC, SNAPS,
 };
@@ -280,10 +280,14 @@ impl Unit for PathUnit<'_> {
     }
 
     /// `0x6ef860` with nothing queued: the update ends once nothing keeps the body moving.
-    fn run_commands(&mut self, b: &mut MoveBlock, _: u32) -> bool {
+    fn run_commands(&mut self, b: &mut MoveBlock, _: u32) -> Executed {
         let keeps = b.flags & KEEPS_LISTED != 0;
         self.out.ended |= !keeps;
-        keeps
+        if keeps {
+            Executed::Listed
+        } else {
+            Executed::Unlisted
+        }
     }
 
     fn traces_applies(&self) -> bool {

@@ -397,6 +397,7 @@ fn ride_frame(
         mover,
         asked: Asked::default(),
         events: false,
+        waiting: false,
         packet_offset: 0,
         flags2: player.modes.flags2,
         seat_tail: player.seat_tail,

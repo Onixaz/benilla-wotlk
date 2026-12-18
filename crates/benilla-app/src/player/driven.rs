@@ -12,7 +12,7 @@ use benilla_movement::math::{Bounds, Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::matrix::{affine_inverse, transform};
 use benilla_movement::object::object_matrix;
 use benilla_movement::query::Mover;
-use benilla_movement::resolve::{Resolve, StepEvents, Unit};
+use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
@@ -134,6 +134,11 @@ pub(super) struct PlayerUnit<'a> {
     /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
     /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
     pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
+    /// The unit's passenger record waits on its vehicle's transition anim (`0x200`, set at
+    /// `0x748073`): the executor stops at a due event and runs none (`0x6ef8a0`-`0x6ef8bc`).
+    pub(super) waiting: bool,
+    /// The executor stopped on that wait (`0x6f081c`, its 2).
+    pub(super) waited: bool,
     /// The packet clock less the movement clock, ms, which puts a message's time on it.
     pub(super) packet_offset: u32,
     /// The move sender's memory between its messages.
@@ -207,7 +212,16 @@ impl PlayerUnit<'_> {
         use super::move_queue::MoveEvent as E;
         /// The flags of a body moving, falling or climbing (`0x6f079b`).
         const MOVES: u32 = 0x00c0_100f;
-        while let Some(e) = self.events.as_deref_mut().and_then(|q| q.pop_due(time)) {
+        loop {
+            // `0x6ef894`-`0x6ef89a`: the head must be due; then a waiting passenger leaves the
+            // whole queue for a later update (`0x6ef8a0`-`0x6ef8bc` -> `0x6f081c`).
+            if self.waiting && self.events.as_deref().is_some_and(|q| q.due(time)) {
+                self.waited = true;
+                return;
+            }
+            let Some(e) = self.events.as_deref_mut().and_then(|q| q.pop_due(time)) else {
+                return;
+            };
             let held = b.flags & 0x200 != 0;
             let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
             if e.event.is_movement() && (held || rooted) {
@@ -504,6 +518,8 @@ pub(super) fn run_queue_over(
         target: &|_| None,
         liquid,
         events: Some(&mut d.queue),
+        waiting: false,
+        waited: false,
         packet_offset: 0,
         send: super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
@@ -543,6 +559,8 @@ pub(super) fn flush_server(
         // The flush runs the server's events alone, never a pitch set.
         liquid: &|_| false,
         events: None,
+        waiting: false,
+        waited: false,
         packet_offset,
         send: super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
@@ -635,16 +653,20 @@ impl Unit for PlayerUnit<'_> {
     /// `SPLINE_ENABLED` alone) ends here, else it would hold the input for good (`0x5fa060`).
     /// A hoverer stays listed until it stands at its height, which this side cannot measure: it
     /// keeps its path.
-    fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
+    fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> Executed {
         if self.events.is_some() {
             self.run_events(b, time);
+            // `0x6f081c`: a passenger waiting on its vehicle stops the update, still listed.
+            if self.waited {
+                return Executed::Stopped;
+            }
             // `0x6f082a`: events still queued keep the mover listed.
             if self.events.as_deref().is_some_and(|q| !q.is_empty()) {
-                return true;
+                return Executed::Listed;
             }
         }
         if b.flags & (mf::KEEPS_LISTED | mf::HOVER) != 0 {
-            return true;
+            return Executed::Listed;
         }
         if let Some(p) = self.path.as_mut().filter(|p| p.live()) {
             let id = p.id;
@@ -652,7 +674,7 @@ impl Unit for PlayerUnit<'_> {
             *self.path = None;
             self.asked.spline_done = Some((id, drop_path(b)));
         }
-        false
+        Executed::Unlisted
     }
 
     fn yields(&mut self) -> bool {
@@ -878,6 +900,8 @@ impl Driven {
             target,
             liquid,
             events: run.events.then_some(queue),
+            waiting: run.waiting,
+            waited: false,
             packet_offset: run.packet_offset,
             send,
             flags2: run.flags2,
@@ -943,6 +967,9 @@ pub(super) struct Run {
     pub(super) mover: Mover,
     pub(super) asked: Asked,
     pub(super) events: bool,
+    /// The mover's passenger record waits on its vehicle's transition anim (`0x200`, set at
+    /// `0x748073`), which stops its executor at a due event (`0x6ef8a0`-`0x6ef8bc`).
+    pub(super) waiting: bool,
     pub(super) packet_offset: u32,
     pub(super) flags2: u16,
     pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
@@ -1203,6 +1230,7 @@ mod tests {
             },
             asked: Asked::default(),
             events: true,
+            waiting: false,
             packet_offset: 0,
             flags2: 0,
             seat_tail: None,
@@ -1225,18 +1253,32 @@ mod tests {
     }
 
     /// A mover whose passenger record waits on its vehicle's transition anim (`0x200`, set at
-    /// `0x748073`) runs no queued event (`0x6ef8a0`-`0x6ef8bc` -> `0x6f081c`): the controller's
-    /// run carries no events, and a due start stays queued, unsent, for the update after the wait.
+    /// `0x748073`) on a live path with no moving flag. Its update cuts the span at the queue's
+    /// head (`0x6f0a5e`); the executor, the head due, returns 2 with the queue whole (`0x6ef8a0`-
+    /// `0x6ef8bc` -> `0x6f081c`), so the unit stays listed and its path runs on (`0x6eaf50` only
+    /// on 0, `0x6f0b74`), and the span not run pushes the heartbeat's deadline (`0x6f0b9d`-
+    /// `0x6f0ba6`). A head not yet due keeps it listed too (`0x6f082a` -> `0x6f084c`). The update
+    /// after the wait runs the start and sends it.
     #[test]
     fn a_mover_waiting_on_its_vehicle_keeps_its_queue() {
         use super::super::move_queue::{MoveEvent, Queued};
-        let mut player = crate::player::Player::default();
-        player.driven.last_ms = Some(1000);
-        player.driven.queue.enqueue(Queued {
-            time: 1010,
-            event: MoveEvent::Start { forward: true },
-        });
-        let run = |now_ms, events| super::Run {
+        let waiter = |head: u32| {
+            let mut player = crate::player::Player::default();
+            player.driven.last_ms = Some(1000);
+            player.driven.deadline = 1200;
+            player.driven.path = Some(benilla_movement::spline::Path {
+                duration_ms: 1500,
+                duration_mod: 1.0,
+                id: 7,
+                ..Default::default()
+            });
+            player.driven.queue.enqueue(Queued {
+                time: head,
+                event: MoveEvent::Start { forward: true },
+            });
+            player
+        };
+        let run = |now_ms, waiting| super::Run {
             now_ms,
             held: false,
             mover: benilla_movement::query::Mover {
@@ -1245,50 +1287,56 @@ mod tests {
                 ghost: false,
             },
             asked: Asked::default(),
-            events,
+            events: true,
+            waiting,
             packet_offset: 0,
             flags2: 0,
             seat_tail: None,
             stage: super::Stage::Start,
         };
-        let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
-        let p = &mut player;
-        let mut waiting = run(1050, false);
-        while !p.driven.step(
-            &mut waiting,
-            &[],
-            &mut none,
-            &|_| None,
-            &|_| false,
-            super::super::movement_net::SendMemory {
-                angles: &mut p.reported_angles,
-                turn: &mut p.deferred_turn,
-                pitch: &mut p.deferred_pitch,
-            },
-        ) {}
+        let step = |p: &mut crate::player::Player, run: &mut super::Run| {
+            let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
+            while !p.driven.step(
+                run,
+                &[],
+                &mut none,
+                &|_| None,
+                &|_| false,
+                super::super::movement_net::SendMemory {
+                    angles: &mut p.reported_angles,
+                    turn: &mut p.deferred_turn,
+                    pitch: &mut p.deferred_pitch,
+                },
+            ) {}
+        };
+        let mut player = waiter(1010);
+        let mut waiting = run(1100, true);
+        step(&mut player, &mut waiting);
         assert!(waiting.asked.ran.is_empty(), "nothing sent");
-        assert_eq!(p.driven.queue.events().count(), 1, "the start waits");
-        assert_eq!(p.driven.block.flags & mf::FORWARD, 0);
-        let mut after = run(1100, true);
-        while !p.driven.step(
-            &mut after,
-            &[],
-            &mut none,
-            &|_| None,
-            &|_| false,
-            super::super::movement_net::SendMemory {
-                angles: &mut p.reported_angles,
-                turn: &mut p.deferred_turn,
-                pitch: &mut p.deferred_pitch,
-            },
-        ) {}
-        assert_eq!(p.driven.queue.events().count(), 0, "the start ran");
+        assert_eq!(player.driven.queue.events().count(), 1, "the start waits");
+        assert_eq!(player.driven.block.flags & mf::FORWARD, 0);
+        assert!(player.driven.path.is_some(), "the path runs on");
+        assert!(waiting.asked.spline_done.is_none(), "no done owed");
+        assert_eq!(player.driven.deadline, 1200 + 90, "the 90 ms not run");
+        assert_eq!(player.driven.last_ms, Some(1100));
+        let mut after = run(1150, false);
+        step(&mut player, &mut after);
+        assert_eq!(player.driven.queue.events().count(), 0, "the start ran");
         assert_eq!(
             after.asked.ran.len(),
             1,
             "and went out: {:?}",
             after.asked.ran
         );
+        let mut later = waiter(1300);
+        let mut waiting = run(1100, true);
+        step(&mut later, &mut waiting);
+        assert!(
+            later.driven.path.is_some(),
+            "a head not due keeps it listed"
+        );
+        assert!(waiting.asked.spline_done.is_none());
+        assert_eq!(later.driven.deadline, 1200);
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
@@ -1317,6 +1365,8 @@ mod tests {
             target: &|_| None,
             liquid: &|_| false,
             events: None,
+            waiting: false,
+            waited: false,
             packet_offset: 0,
             send: super::super::movement_net::memory(&mut player),
             flags2: 0,

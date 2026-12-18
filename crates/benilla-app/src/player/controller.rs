@@ -913,9 +913,9 @@ fn control_body(
             held,
             mover,
             asked: driven::Asked::default(),
-            // A passenger waiting on its vehicle's transition anim holds its queue (`0x6ef8a0`-
-            // `0x6ef8bc` -> `0x6f081c`), the wait's flag set at `0x748073`.
-            events: !speed_ui.7.single().is_ok_and(|(.., waiting)| waiting),
+            events: true,
+            // The mover's passenger record waits on its vehicle's transition anim (`0x748073`).
+            waiting: speed_ui.7.single().is_ok_and(|(.., waiting)| waiting),
             packet_offset,
             flags2: p.driven.block.flags2,
             seat_tail: p.seat_tail,

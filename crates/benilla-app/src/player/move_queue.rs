@@ -120,13 +120,16 @@ impl MoveQueue {
         self.events.first().map(|q| q.time)
     }
 
+    /// Whether the head is due at `time` (`0x6ef894`-`0x6ef89a`).
+    pub(crate) fn due(&self, time: u32) -> bool {
+        self.events
+            .first()
+            .is_some_and(|q| (time.wrapping_sub(q.time) as i32) >= 0)
+    }
+
     /// The head, when it is due at `time` (`0x6ef894`-`0x6ef89a`).
     pub(crate) fn pop_due(&mut self, time: u32) -> Option<Queued> {
-        let due = self
-            .events
-            .first()
-            .is_some_and(|q| (time.wrapping_sub(q.time) as i32) >= 0);
-        due.then(|| self.events.remove(0))
+        self.due(time).then(|| self.events.remove(0))
     }
 
     /// `q` back at the head, where the executor stopped on it.
