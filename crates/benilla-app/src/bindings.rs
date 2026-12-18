@@ -2677,7 +2677,8 @@ mod tests {
         // `relative` arms the look before the right press; `capture` holds the left button on the
         // frame in an earlier pass; `origin` stretches the frame over the screen origin. Returns
         // (frame's scripts, world frame's scripts, binding ran, a frame holds the capture after
-        // the right press, the pointer stayed where it was at the mode's entry).
+        // the right press, the stored pointer kept across the mode's entry: the forged mouse-up
+        // carries the origin, and the frame half that runs it writes no pointer).
         let press = |relative: bool, capture: bool, origin: bool| {
             let mut script = with_addon(ORDER_BINDINGS);
             script.seed_binding_set(1, Some(vec![("BUTTON2".into(), "LOGBUTTON".into())]));
@@ -2757,7 +2758,9 @@ mod tests {
                     benilla_ui::script::HeldInput::TurnOrAction,
                 );
             }
-            let stayed = pointer(&app) == before;
+            // Over the frame, never the origin, so a frame half that wrote the forged up's
+            // coordinates into the pointer would fail it.
+            let stayed = pointer(&app) == before && before != (0.0, 0.0);
             post(&mut app, MouseButton::Right, ButtonState::Pressed);
             app.update();
             let held = app

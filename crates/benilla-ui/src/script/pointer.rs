@@ -404,6 +404,7 @@ impl UiScript {
     }
 
     /// Whether the layer update's repick walk is armed (`0x512dd8`, read at `0x4953db`).
+    /// A read for the cross-crate tests of the mouse-mode switch; the engine never calls it.
     pub fn hover_repick_armed(&self) -> bool {
         self.model_ref().hover_repick
     }
