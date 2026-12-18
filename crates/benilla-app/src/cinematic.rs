@@ -204,15 +204,18 @@ impl Plugin for CinematicPlugin {
     }
 }
 
-/// Hide the hardware cursor while a shot is on screen and put it back after. The letterbox is
-/// `CinematicFrame.xml`'s own `UpperBlackBar` and `LowerBlackBar`, in the UI's layer (z 1.0,
-/// `0x495f97`), sized by `CinematicFrame.lua` ([`crate::ui_script`] re-seats them on a resize).
+/// Hide the hardware cursor while a shot or a movie is on screen and put it back after: both
+/// clear the input control's cursor bit at their start (`0x528be5`, `0x523604`) and give it back at
+/// their end (`0x51d91f`, `0x5188d2`). The letterbox is `CinematicFrame.xml`'s own `UpperBlackBar`
+/// and `LowerBlackBar`, in the UI's layer (z 1.0, `0x495f97`), sized by `CinematicFrame.lua`
+/// ([`crate::ui_script`] re-seats them on a resize).
 fn hide_cursor(
     cine: Res<Cinematic>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
     mut cursor: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     mut ours: Local<Takeover>,
 ) {
-    let playing = cine.is_playing();
+    let playing = cine.is_playing() || movie.is_some_and(|m| m.is_playing());
     // The hardware cursor hides at the cinematic start and returns at its end and the leave-world
     // teardown; nothing else hides it while the view is detached. Written only on a real change:
     // `bevy_winit` re-applies `CursorOptions` to AppKit on every change, which can stall the main
@@ -1406,5 +1409,32 @@ mod ui_edges {
         app.update();
         assert_eq!(seen(&mut app), ["CINEMATIC_STOP 1"]);
         assert!(!app.world().resource::<Cinematic>().stop_owed);
+    }
+
+    /// A movie clears the input control's cursor bit at its start (`0x523604`) and gives it back
+    /// at its stop (`0x5188d2`): the hardware cursor hides while it plays, as for a cinematic.
+    #[test]
+    fn a_movie_hides_the_cursor_while_it_plays() {
+        let mut world = World::new();
+        world.init_resource::<Cinematic>();
+        world.insert_resource(crate::ui_movie::MoviePlaying::playing_for_test());
+        world.spawn((
+            bevy::window::CursorOptions::default(),
+            bevy::window::PrimaryWindow,
+        ));
+        let visible = |world: &mut World| {
+            world
+                .query::<&bevy::window::CursorOptions>()
+                .single(world)
+                .unwrap()
+                .visible
+        };
+        world.run_system_cached(hide_cursor).unwrap();
+        assert!(!visible(&mut world), "hidden while the movie plays");
+        world
+            .resource_mut::<crate::ui_movie::MoviePlaying>()
+            .stop_for_test();
+        world.run_system_cached(hide_cursor).unwrap();
+        assert!(visible(&mut world), "back at its stop");
     }
 }

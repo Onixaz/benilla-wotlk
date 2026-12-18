@@ -37,6 +37,20 @@ impl MoviePlaying {
         self.movie.is_some()
     }
 
+    /// A movie playing, for a harness with no catalog.
+    #[cfg(test)]
+    pub(crate) fn playing_for_test() -> Self {
+        Self {
+            movie: Some(("Interface\\Cinematics\\Test.avi".to_string(), 100)),
+        }
+    }
+
+    /// The movie's stop, for a harness.
+    #[cfg(test)]
+    pub(crate) fn stop_for_test(&mut self) {
+        self.movie = None;
+    }
+
     /// The movie's start: nothing for an id with no row or no file (`0x5235be`-`0x5235e5`).
     fn start(&mut self, movie_id: u32, catalog: &MovieCatalog, width: u32) -> bool {
         let (Some(volume), Some(file)) =
