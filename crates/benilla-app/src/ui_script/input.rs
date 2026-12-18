@@ -9,7 +9,7 @@ use bevy::window::PrimaryWindow;
 
 use benilla_ui::script::UiScript;
 
-use super::{CursorPayloadHeld, PlayerUiClickConsumed, PlayerUiHover, UiKeyboardCapture};
+use super::{PlayerUiClickConsumed, PlayerUiHover, UiKeyboardCapture};
 use crate::bindings::WheelNotches;
 use crate::textinput::{self, keymap, HostClipboard};
 
@@ -23,7 +23,6 @@ pub(crate) struct PointerFeed<'w> {
     hovered: Res<'w, crate::target::Hovered>,
     hovered_object: Res<'w, crate::target::HoveredObject>,
     occlusion: Res<'w, crate::target::PickOcclusion>,
-    payload_held: ResMut<'w, CursorPayloadHeld>,
     /// A headless probe drives the pointer ([`super::SyntheticPointer`]), not the real cursor.
     synthetic: Res<'w, super::SyntheticPointer>,
     /// A capture owns the pointer ([`super::CapturePointerPinned`]): no OS cursor in the shot.
@@ -180,7 +179,6 @@ impl UiWalk {
         let Some(script) = script else {
             p.capture.typing = false;
             p.capture.arrows_fall_through = false;
-            p.pointer.payload_held.0 = false;
             arbitrate(&mut p);
             return None;
         };
@@ -514,9 +512,7 @@ impl UiWalk {
         eaten
     }
 
-    /// The pass's tail: the payload-held mirror, written last so a pickup or an ESC clear of the
-    /// pass shows (the Send-side view the world-click deselect gates on), the keyboard gate as the
-    /// pass leaves it, and the errors its calls raised.
+    /// The pass's tail: the keyboard gate as the pass leaves it, and the errors its calls raised.
     pub(crate) fn finish(
         self,
         world: &mut World,
@@ -524,7 +520,6 @@ impl UiWalk {
         locals: &mut UiLocals,
     ) {
         let mut p = inputs.get_mut(world);
-        p.pointer.payload_held.0 = self.script.cursor_payload().is_some();
         self.gate_keyboard(&mut p);
         locals.pointer = self.pointer;
         let mut script = self.script;
@@ -545,7 +540,6 @@ pub(crate) fn init_ui_half(app: &mut App) {
         .init_resource::<crate::target::Hovered>()
         .init_resource::<crate::target::HoveredObject>()
         .insert_resource(crate::target::PickOcclusion::default())
-        .init_resource::<CursorPayloadHeld>()
         .init_resource::<super::SyntheticPointer>()
         .init_resource::<super::CapturePointerPinned>()
         .init_resource::<UiKeyboardCapture>()

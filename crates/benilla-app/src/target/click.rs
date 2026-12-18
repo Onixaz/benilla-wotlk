@@ -256,16 +256,23 @@ pub(crate) fn select_on_click(world: &mut World) {
         plate_click(world, entity, false);
         return;
     }
-    super::setter_system(world, world_click_step);
+    // The cursor as the sky leg finds it on entry (`0x5278d5`), read live at the click.
+    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+        .unwrap_or(false);
+    super::setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached_with(world_click_step, held))
+            .unwrap_or(false)
+    });
 }
 
-/// [`select_on_click`]'s write for a click with no plate focused.
+/// [`select_on_click`]'s write for a click with no plate focused, `held` whether the cursor
+/// carried a payload as the click began.
 fn world_click_step(
+    In(held): In<bool>,
     press: Res<PressPick>,
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
     self_q: Query<(&Guid, Has<Engaged>), With<SelfPlayer>>,
-    payload_held: Res<crate::ui_script::CursorPayloadHeld>,
     mut greeting: MessageWriter<crate::sound::NpcGreetingRequest>,
     click_cfg: Res<ClickConfig>,
     // Read at the commit, where the reference resolves it for its selectable gate.
@@ -305,7 +312,7 @@ fn world_click_step(
             if hovered.corpse.is_some() || hovered.refused {
                 return false;
             }
-            if click_cfg.deselect_on_click && (!payload_held.0 || occlusion.distance.is_finite()) {
+            if click_cfg.deselect_on_click && (!held || occlusion.distance.is_finite()) {
                 deselect(&mut selection, &mut seam, engaged, &mut signals);
                 signals.flush(&mut seam.ecs);
             }
@@ -2840,7 +2847,6 @@ mod tests {
             world.init_resource::<crate::spell::AutoRepeatActive>();
             world.init_resource::<crate::ui_loot::LootState>();
             world.init_resource::<crate::ui_loot::LootLatch>();
-            world.init_resource::<crate::ui_script::CursorPayloadHeld>();
             world.init_resource::<crate::spell::SpellTargeting>();
             world.insert_resource(ClickConfig { deselect_on_click });
             world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
@@ -2947,7 +2953,6 @@ mod tests {
         world.init_resource::<crate::player::FollowState>();
         world.init_resource::<Time>();
         world.init_resource::<crate::player::Player>();
-        world.init_resource::<crate::ui_script::CursorPayloadHeld>();
         world.init_resource::<Messages<Interact>>();
         world.init_resource::<crate::net::Reputations>();
         world.init_resource::<crate::ui_loot::LootConfig>();

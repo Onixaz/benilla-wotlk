@@ -137,11 +137,6 @@ pub(crate) struct UiKeyboardCapture {
 #[derive(Resource, Default)]
 pub(crate) struct PlayerUiClickConsumed(pub(crate) bool);
 
-/// Whether the cursor carries a payload, a `Send` mirror. A click on sky with one held never
-/// deselects: the reference gates its nothing-leg `SetSelection(0,0)` on no payload.
-#[derive(Resource, Default)]
-pub(crate) struct CursorPayloadHeld(pub(crate) bool);
-
 /// The host log's script-error tally: a distinct error is logged once, traceback and all, and its
 /// repeats are counted, a line at each power of ten. 3.3.5a's ScriptErrorsFrame keys on message
 /// and stack and counts a repeat in place (`Blizzard_DebugTools.lua:390`); a handler that raises
@@ -472,7 +467,6 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<PlayerUiHover>()
             .init_resource::<UiKeyboardCapture>()
             .init_resource::<PlayerUiClickConsumed>()
-            .init_resource::<CursorPayloadHeld>()
             .init_resource::<UiClock>()
             .init_resource::<AddOnIdentity>()
             // After `AssetSet::Open`: the VM's first load is the chain's `GlobalStrings.lua`.

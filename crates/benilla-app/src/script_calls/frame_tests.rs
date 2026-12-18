@@ -1262,6 +1262,30 @@ fn a_key_and_a_world_click_in_one_frame_run_in_their_queued_order() {
     );
 }
 
+/// A left click on the sky reads the cursor live as its leg begins (`0x5278d5`): a key earlier in
+/// the same pass that clears a held payload leaves the click free to deselect (`0x5279c9` ->
+/// `0x527a04`), though the payload was held when the pass began.
+#[test]
+fn a_sky_click_after_a_key_that_clears_the_cursor_in_one_pass_deselects() {
+    let mut rig = rig_or_skip!(&[Step::InputPass]);
+    rig.lua("function PROBE_PRESS() ClearCursor() end");
+    rig.vm()
+        .set_cursor_for_test(benilla_ui::script::CursorPayload::Money(
+            benilla_ui::script::CursorMoney { copper: 5 },
+        ));
+    rig.frame();
+    assert_eq!(rig.selected(), Some(OLD), "fixture: a target");
+    rig.key(true);
+    rig.app
+        .world_mut()
+        .insert_resource(crate::target::Hovered::default());
+    rig.left_button(true);
+    rig.left_button(false);
+    rig.frame();
+    assert!(rig.vm().cursor_payload().is_none(), "the key cleared it");
+    assert_eq!(rig.selected(), None, "the sky click deselects");
+}
+
 /// A right press on the world with a targeting cursor up stops it in the world frame's handler
 /// (`0x51fb00` at `0x4f6c34`, `0x809a60` at `0x51fb25`) before the button's binding runs
 /// (`0x563150` at `0x4f6c76`): the binding's body already reads no cursor.
