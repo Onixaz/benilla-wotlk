@@ -363,6 +363,8 @@ fn control_body(
                 Option<&crate::vehicle::MoveFlags2>,
                 Has<crate::net::SwimFlyTransition>,
                 Option<&crate::vehicle::Vehicle>,
+                // The mover's passenger record waits for its vehicle's transition anim (`0x200`).
+                Has<crate::vehicle::TransitWait>,
             ),
             With<Embodied>,
         >,
@@ -527,7 +529,7 @@ fn control_body(
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
         // The second word: the create block's, with the swim-to-fly bit its own grants keep.
-        speed_ui.7.single().ok().map(|(g, m, m2, swim_fly, _)| {
+        speed_ui.7.single().ok().map(|(g, m, m2, swim_fly, ..)| {
             let swim_fly = if swim_fly {
                 benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
             } else {
@@ -911,7 +913,9 @@ fn control_body(
             held,
             mover,
             asked: driven::Asked::default(),
-            events: true,
+            // A passenger waiting on its vehicle's transition anim holds its queue (`0x6ef8a0`-
+            // `0x6ef8bc` -> `0x6f081c`), the wait's flag set at `0x748073`.
+            events: !speed_ui.7.single().is_ok_and(|(.., waiting)| waiting),
             packet_offset,
             flags2: p.driven.block.flags2,
             seat_tail: p.seat_tail,

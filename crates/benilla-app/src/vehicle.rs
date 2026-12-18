@@ -39,7 +39,7 @@ pub(crate) use control::{
 };
 #[cfg(test)]
 pub(crate) use passenger::Transit;
-pub(crate) use passenger::{party_seat_events, Passenger, TransitionCue, SEATED};
+pub(crate) use passenger::{party_seat_events, Passenger, TransitWait, TransitionCue, SEATED};
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
 use bevy::prelude::*;

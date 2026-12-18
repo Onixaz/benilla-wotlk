@@ -1224,6 +1224,73 @@ mod tests {
         assert_eq!(p.driven.queue.events().count(), 1, "the event waits");
     }
 
+    /// A mover whose passenger record waits on its vehicle's transition anim (`0x200`, set at
+    /// `0x748073`) runs no queued event (`0x6ef8a0`-`0x6ef8bc` -> `0x6f081c`): the controller's
+    /// run carries no events, and a due start stays queued, unsent, for the update after the wait.
+    #[test]
+    fn a_mover_waiting_on_its_vehicle_keeps_its_queue() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let mut player = crate::player::Player::default();
+        player.driven.last_ms = Some(1000);
+        player.driven.queue.enqueue(Queued {
+            time: 1010,
+            event: MoveEvent::Start { forward: true },
+        });
+        let run = |now_ms, events| super::Run {
+            now_ms,
+            held: false,
+            mover: benilla_movement::query::Mover {
+                locally_controlled: true,
+                active_mover: true,
+                ghost: false,
+            },
+            asked: Asked::default(),
+            events,
+            packet_offset: 0,
+            flags2: 0,
+            seat_tail: None,
+            stage: super::Stage::Start,
+        };
+        let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
+        let p = &mut player;
+        let mut waiting = run(1050, false);
+        while !p.driven.step(
+            &mut waiting,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            super::super::movement_net::SendMemory {
+                angles: &mut p.reported_angles,
+                turn: &mut p.deferred_turn,
+                pitch: &mut p.deferred_pitch,
+            },
+        ) {}
+        assert!(waiting.asked.ran.is_empty(), "nothing sent");
+        assert_eq!(p.driven.queue.events().count(), 1, "the start waits");
+        assert_eq!(p.driven.block.flags & mf::FORWARD, 0);
+        let mut after = run(1100, true);
+        while !p.driven.step(
+            &mut after,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            super::super::movement_net::SendMemory {
+                angles: &mut p.reported_angles,
+                turn: &mut p.deferred_turn,
+                pitch: &mut p.deferred_pitch,
+            },
+        ) {}
+        assert_eq!(p.driven.queue.events().count(), 0, "the start ran");
+        assert_eq!(
+            after.asked.ran.len(),
+            1,
+            "and went out: {:?}",
+            after.asked.ran
+        );
+    }
+
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
     fn kept(hull: Option<Vec<[f32; 4]>>, at: MVec3) -> bool {
         let guid = 0xB0A7;

@@ -416,10 +416,13 @@ fn unit_modes(world: &World, guid: u64) -> super::state::MoveModes {
 /// an input event left at the setter's skipped flush runs its case on the block (the move start's
 /// `0x988a20` at `0x6efa80`, the walk toggle's `0x98b0e0` at `0x6efe0b`, `0x6efe3f`) and is
 /// refused at the send, our body not the mover (`0x71ef20` at `0x71efd9`, its guid against
-/// `[0xca1238]` at `0x71ef28`). `liquid` answers whether a block stands in liquid.
+/// `[0xca1238]` at `0x71ef28`). While our body waits on its vehicle's transition anim
+/// (`waiting`, the passenger's `0x200` set at `0x748073`) the queue stays whole (`0x6ef8a0`-
+/// `0x6ef8bc` -> `0x6f081c`). `liquid` answers whether a block stands in liquid.
 pub(super) fn run_body_queue(
     player: &mut Player,
     now_ms: u32,
+    waiting: bool,
     liquid: &dyn Fn(&benilla_movement::block::MoveBlock) -> bool,
 ) {
     if player.foreign_mover.is_none() || player.body_queue.is_empty() {
@@ -436,7 +439,11 @@ pub(super) fn run_body_queue(
         player.body_block = Some(block);
     }
     let mut block = player.body_block.unwrap_or_default();
-    while let Some(q) = player.body_queue.pop_due(now_ms) {
+    while let Some(q) = if waiting {
+        None
+    } else {
+        player.body_queue.pop_due(now_ms)
+    } {
         let held = block.flags & 0x200 != 0;
         let rooted = block.flags
             & (benilla_movement::flags::ROOT | benilla_movement::flags::PENDING_ROOT)
@@ -459,12 +466,14 @@ pub(super) fn body_update(
     mut player: ResMut<Player>,
     point: benilla_world::world_point::WorldPoint,
     transports: super::TransportQuery,
+    me: Query<Has<crate::vehicle::TransitWait>, With<crate::net::SelfPlayer>>,
 ) {
     let decks = super::driven::decks(&transports);
     let liquid = |b: &benilla_movement::block::MoveBlock| {
         super::swim::surface_over_feet(&point, super::driven::world_of(b, &decks)).is_some()
     };
-    run_body_queue(&mut player, now_ms, &liquid);
+    let waiting = me.single().unwrap_or(false);
+    run_body_queue(&mut player, now_ms, waiting, &liquid);
 }
 
 /// A monster move on our own body while another unit is the mover, its own unit's (`0x73c8e0`):
@@ -2003,17 +2012,21 @@ mod control_tests {
                 p.body_block.map_or(0, |b| b.flags & (FORWARD | WALKING)),
             )
         };
-        let update = |world: &mut World, at: u32| {
-            run_body_queue(&mut world.resource_mut::<Player>(), at, &|_| false);
+        let update = |world: &mut World, at: u32, waiting: bool| {
+            run_body_queue(&mut world.resource_mut::<Player>(), at, waiting, &|_| false);
         };
         let stored = (sends(&rx), body(&world));
-        // The path still runs at the first update, which leaves the queue alone; it is done by the
-        // second, which runs what is due; the third reaches the walk toggle's time.
-        update(&mut world, 1200);
+        // The path still runs at the first update, which leaves the queue alone; past it, an
+        // update while our body waits on its vehicle's transition anim leaves it whole too
+        // (`0x6ef8a0`-`0x6ef8bc` -> `0x6f081c`); the next runs what is due; the last reaches the
+        // walk toggle's time.
+        update(&mut world, 1200, false);
         let held = body(&world);
-        update(&mut world, 1600);
+        update(&mut world, 1600, true);
+        let waited = (sends(&rx), body(&world));
+        update(&mut world, 1600, false);
         let ran = (sends(&rx), body(&world));
-        update(&mut world, 1800);
+        update(&mut world, 1800, false);
         let walked = (sends(&rx), body(&world));
         crate::vehicle::set_active_mover(&mut world, ME);
         let back = world.resource::<Player>().driven.block.flags & (FORWARD | WALKING);
@@ -2022,6 +2035,11 @@ mod control_tests {
             (vec![format!("set {VEHICLE:#x}")], (vec![start, walk], 0))
         );
         assert_eq!(held, (vec![start, walk], 0));
+        assert_eq!(
+            waited,
+            (vec![], (vec![start, walk], 0)),
+            "the wait holds the queue"
+        );
         assert_eq!(ran, (vec![], (vec![walk], FORWARD)));
         assert_eq!(walked, (vec![], (vec![], FORWARD | WALKING)));
         assert_eq!(
