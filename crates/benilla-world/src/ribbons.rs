@@ -282,8 +282,10 @@ pub(crate) fn simulate_ribbons(
             None => (None, None),
         };
 
-        // The draw-set gate: the reference ticks a model's emitters inside its draw step, so a
-        // culled model's trail freezes, resuming with one frame's dt. A draining trail never
+        // The draw-set gate: the reference updates a model's ribbons in the effect pass of a linked
+        // model (`0x821bfd` -> `0x828a00` -> `0x980090`), whose culls also link a rejected doodad
+        // within 10 yd (`0x799a79` -> `0x799aab`); benilla gates on the draw set instead, so a trail
+        // culled by the sphere freezes and resumes with one frame's dt. A draining trail never
         // freezes: frozen, it could never empty and despawn.
         let admitted = match (head, fade.as_ref()) {
             (Some(_), Some(f)) => f.in_draw_set(

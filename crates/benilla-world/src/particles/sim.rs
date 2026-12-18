@@ -587,11 +587,13 @@ pub(super) fn simulate_particles(
                     }
                     None => (world_cam, cam_pos, cam_right, cam_up),
                 };
-                // The draw-set gate: the reference ticks an emitter only while its owner doodad is in
-                // the frame's worklist, by frustum sphere and distance-fade cutoff (the sphere is
-                // `[rec+0x68]`). Outside it pool and age freeze (`[obj+0x88]` accumulates nothing) and
-                // resume with one frame's dt. The far-clip term is needed: our projection's far plane
-                // is past `farclip`, and a level-4 owner fades only past 1200 yd.
+                // The draw-set gate: the reference ticks an emitter only in the effect pass of a
+                // linked model (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`), whose culls
+                // also link a rejected doodad within 10 yd (`0x799a79` -> `0x799aab`); benilla gates
+                // on the draw set instead, so that emitter freezes. Outside the set pool and age
+                // freeze (`[obj+0x88]` accumulates nothing) and resume with one frame's dt. The
+                // far-clip term is needed: our projection's far plane is past `farclip`, and a
+                // level-4 owner fades only past 1200 yd.
                 if let Some(f) = fade.as_ref() {
                     let in_set = f.in_draw_set(
                         cam_pos,
@@ -626,9 +628,9 @@ pub(super) fn simulate_particles(
                 } else if !is_booth && !emitter.draining {
                     // Entity-owned emitters carry no `EmitterFade`, and vmangos streams transports
                     // map-wide, so the far-clip wall applies to them too: the reference ticks particles
-                    // only in the animate step of a model the frame draws. Exempt: booth emitters (their
-                    // own camera), draining ones (a frozen pool never empties), a vanished owner (it
-                    // drains). The subject is the owner's live position.
+                    // only in the effect pass of a model in the animate list (`0x821bfd` -> `0x828a00`).
+                    // Exempt: booth emitters (their own camera), draining ones (a frozen pool never
+                    // empties), a vanished owner (it drains). The subject is the owner's live position.
                     let subject = match emitter.owner {
                         Some(o) => owners.at(o),
                         None => Some(emitter.anchor_pos),

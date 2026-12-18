@@ -520,9 +520,10 @@ impl ParticleEmitter {
 }
 
 /// A placed model's draw-set gate, shared with its ribbons ([`crate::ribbons`]): out of the draw
-/// set an emitter neither simulates nor draws, as the reference ticks particles in the owning
-/// model's animate step, run only for drawn models; inside it only emission LOD applies.
-/// Entity-owned emitters carry none: server visibility bounds them.
+/// set an emitter neither simulates nor draws; the reference ticks particles in the effect pass of
+/// the animate list (`0x821bfd` -> `0x828a00`), which a doodad rejected within 10 yd still joins
+/// (`0x799a79` -> `0x799aab`). Inside the set only emission LOD applies. Entity-owned emitters
+/// carry none: server visibility bounds them.
 #[derive(Component, Clone)]
 pub struct EmitterFade {
     /// The owner doodad's world bounding-sphere radius, for the far-clip and window tests.
