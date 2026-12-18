@@ -298,6 +298,12 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
     let modes = (guid != 0).then(|| unit_modes(world, guid));
+    let returns = world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.foreign_mover.is_some());
+    if returns && self_guid == Some(guid) {
+        ack_body_at_store(world);
+    }
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         if guid == 0 {
             player.control_lost = true;
@@ -321,7 +327,7 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
 /// keeps its own (`[movement+0x13c]`, `[movement+0xbc]`), which the movers walk runs as that
 /// unit's (`0x6f09f0` at `0x6f147f`), so what the flush left (`0x7290c7`-`0x7290d8`) stays on the
 /// unit it was queued on. Our body's wait for it in [`Player::body_queue`] and come back with the
-/// reins; another unit's leave with it.
+/// reins; another unit's are let go here, no walk being built for a unit we no longer drive.
 fn hand_over_driven(
     player: &mut Player,
     self_guid: Option<u64>,
@@ -359,8 +365,7 @@ fn hand_over_driven(
         player.body_queue = queue;
         player.body_path = path;
     } else if Some(new) == self_guid {
-        // Our body's queue comes back with the reins, the events still owed their acks behind it:
-        // its own unit runs them as the mover now (`0x6ef860` -> `0x7413f0`).
+        // Our body's queue comes back with the reins: its own unit runs it as the mover now.
         player.driven.queue = std::mem::take(&mut player.body_queue);
         let at = player.driven.last_ms.unwrap_or_default();
         // Our body's path is its own (`[movement+0xbc]`) and still runs unless its last update
@@ -371,12 +376,6 @@ fn hand_over_driven(
             player.driven.block = block;
             player.driven.path = Some(path);
             player.server_riding = true;
-        }
-        for ack in std::mem::take(&mut player.body_owed) {
-            player.driven.queue.enqueue(super::move_queue::Queued {
-                time: at,
-                event: super::move_queue::MoveEvent::Server(ack),
-            });
         }
     }
 }
@@ -473,6 +472,72 @@ pub(super) struct OwnBody {
     pub(super) pos: Vec3,
     pub(super) yaw: f32,
     pub(super) tail: Option<benilla_protocol::TransportPose>,
+}
+
+impl OwnBody {
+    /// Our body's pose, with its seat's tail as the vehicle follow writes a seated body's.
+    pub(super) fn of(
+        t: &Transform,
+        rider: Option<&crate::transport::TransportRider>,
+        seat: Option<&crate::vehicle::Passenger>,
+    ) -> Self {
+        Self {
+            pos: t.translation,
+            yaw: super::server_ride::yaw_of(t.rotation),
+            tail: rider
+                .filter(|_| seat.is_some_and(|p| p.state == crate::vehicle::SEATED))
+                .map(|r| benilla_protocol::TransportPose {
+                    guid: r.transport_guid,
+                    pos: benilla_protocol::wire::Vector3d {
+                        x: r.local_pos[0],
+                        y: r.local_pos[1],
+                        z: r.local_pos[2],
+                    },
+                    orientation: r.local_orientation,
+                    seat: r.seat,
+                }),
+        }
+    }
+}
+
+/// Our body's acks still owed when the reins come back go out ahead of the store, from its own
+/// status in wire order: its own queue acked each event as it ran it (`0x6ef860` -> `0x7413f0`),
+/// and the effects are already on its state.
+fn ack_body_at_store(world: &mut World) {
+    let Some(net) = world
+        .get_resource::<NetCommands>()
+        .map(|n| NetCommands(n.0.clone()))
+    else {
+        return;
+    };
+    let mut q = world.query_filtered::<(
+        &Transform,
+        Option<&crate::transport::TransportRider>,
+        Option<&crate::vehicle::Passenger>,
+    ), With<crate::net::SelfPlayer>>();
+    let body = q
+        .single(world)
+        .ok()
+        .map(|(t, rider, seat)| OwnBody::of(t, rider, seat));
+    let Some(mut player) = world.get_resource_mut::<Player>() else {
+        return;
+    };
+    let mut owed = std::mem::take(&mut player.body_owed);
+    // Unstreamed, they drop (`0x732482`).
+    let Some(b) = body.filter(|_| !owed.is_empty()) else {
+        return;
+    };
+    owed.sort_by_key(movement_net::OwedAck::arrival);
+    let own = player.own_modes.unwrap_or(player.modes);
+    movement_net::ack_body(
+        &net.0,
+        &owed,
+        own.wire_flags(),
+        own.flags2,
+        b.pos,
+        b.yaw,
+        b.tail,
+    );
 }
 
 /// Apply this frame's server-authored movement and send each ack. Returns the forced speed and
@@ -1854,33 +1919,56 @@ mod control_tests {
         );
     }
 
-    /// Our body's acks still owed when the reins come back are its own queue's, which runs them as
-    /// the mover from then (`0x6ef860` -> `0x7413f0`): the store (`0x72910a`) hands them to the
-    /// driven queue instead of letting them drop with the body's own status.
+    /// Our body's acks still owed when the reins come back go out ahead of the store's claim, from
+    /// its own status in wire order, as its own queue acked each event it ran (`0x6ef860` ->
+    /// `0x7413f0`): never run again on the driven block, nor dropped with the body's status.
     #[test]
-    fn our_bodys_owed_acks_come_back_with_the_reins() {
+    fn our_bodys_owed_acks_go_out_before_the_reins_come_back() {
         use super::super::movement_net::OwedAck;
-        let (mut world, _rx) = fixture();
+        let (mut world, rx) = fixture();
+        world.spawn((crate::net::SelfPlayer, Transform::default()));
         hold(&mut world, VEHICLE, 0x9);
         crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        let root = |counter, arrival| OwedAck::Mode {
+            msg: crate::net::MoveModeMessage {
+                guid: ME,
+                counter,
+                mode: MoveMode::Root,
+                apply: counter == 6,
+                arrival,
+            },
+            flipped: move_flags::ROOT,
+            before: MoveFlags::empty(),
+            before2: 0,
+        };
         {
             let mut p = world.resource_mut::<Player>();
-            p.body_owed.push(OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
-                    guid: ME,
-                    counter: 5,
-                    mode: MoveMode::Root,
-                    apply: false,
-                    arrival: 0,
-                },
-                flipped: move_flags::ROOT,
-                before: move_flags::ROOT,
-                before2: 0,
-            });
+            p.body_owed.push(root(6, 2));
+            p.body_owed.push(root(5, 1));
         }
+        let _ = sends(&rx);
         crate::vehicle::set_active_mover(&mut world, ME);
+        let sent: Vec<String> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveModeAck { counter, .. } => Some(format!("ack {counter}")),
+                ClientCommand::SetActiveMover { guid } => Some(format!("set {guid:#x}")),
+                _ => None,
+            })
+            .collect();
         let p = world.resource::<Player>();
-        assert_eq!((p.body_owed.len(), p.driven.queue.server().count()), (0, 1));
+        assert_eq!(
+            (sent, p.body_owed.len(), p.driven.queue.server().count()),
+            (
+                vec![
+                    "ack 5".to_string(),
+                    "ack 6".to_string(),
+                    format!("set {ME:#x}")
+                ],
+                0,
+                0
+            )
+        );
     }
 
     /// Our body's path is its own (`[movement+0xbc]`) across the setter's store (`0x72910a`) and

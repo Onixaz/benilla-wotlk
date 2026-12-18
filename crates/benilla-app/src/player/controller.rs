@@ -536,23 +536,7 @@ fn control_body(
             .3
             .single()
             .ok()
-            .map(|(t, rider, seat)| wire_in::OwnBody {
-                pos: t.translation,
-                yaw: server_ride::yaw_of(t.rotation),
-                // Its seat's tail, as the vehicle follow writes a seated driven body's.
-                tail: rider
-                    .filter(|_| seat.is_some_and(|p| p.state == crate::vehicle::SEATED))
-                    .map(|r| benilla_protocol::TransportPose {
-                        guid: r.transport_guid,
-                        pos: benilla_protocol::wire::Vector3d {
-                            x: r.local_pos[0],
-                            y: r.local_pos[1],
-                            z: r.local_pos[2],
-                        },
-                        orientation: r.local_orientation,
-                        seat: r.seat,
-                    }),
-            }),
+            .map(|(t, rider, seat)| wire_in::OwnBody::of(t, rider, seat)),
     );
 
     // Each event released here on the mover's queue at its handler's time (`0x6ec090`).
