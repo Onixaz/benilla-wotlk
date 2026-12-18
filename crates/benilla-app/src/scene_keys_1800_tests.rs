@@ -3,8 +3,267 @@
 
 use super::*;
 use crate::creature_anim::AnimDriver;
+use benilla_world::rig_anim::AnimParked;
 use benilla_world::scene_list::SceneAnimLinked;
 use bevy::ecs::system::RunSystemOnce;
+
+/// An app running the scene gate, the clip clock advance and the pose evaluator over a manual
+/// 100 ms clock.
+fn attached_pose_app() -> App {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+    use bevy::time::TimeUpdateStrategy;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<AnimationClip>()
+        .init_asset::<AnimationGraph>()
+        .init_asset::<benilla_assets::WmoModel>()
+        .init_resource::<ViewDistance>();
+    app.add_message::<AnimSoundEvent>();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(100),
+    ));
+    crate::scene_keys::plugin(&mut app);
+    app.add_systems(
+        PostUpdate,
+        (
+            bevy::animation::transition::advance_transitions,
+            bevy::animation::advance_animations,
+            bevy::animation::transition::expire_completed_transitions,
+        )
+            .chain()
+            .in_set(AnimationSystems),
+    );
+    app.add_systems(
+        PostUpdate,
+        benilla_world::rig_anim::evaluate_rig_poses
+            .in_set(AnimationSystems)
+            .after(bevy::animation::transition::expire_completed_transitions),
+    );
+    app
+}
+
+/// A constant attachment visibility track for attachment id 0.
+fn slot_track(shown: bool) -> benilla_formats::AttachmentVisibility {
+    let anim = benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, f32::from(u8::from(shown)))],
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![Some(anim)]).expect("a loop");
+    benilla_formats::AttachmentVisibility::new(vec![Some(loops)])
+}
+
+/// A child model under `parent` at attachment slot `slot`, its looping 4 s clip posing bone 0 at
+/// `translation.x = t` and its own pose buffer.
+fn spawn_animated_child(app: &mut App, parent: Entity, slot: u16) -> Entity {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    let mut pose = benilla_assets::PoseSource::default();
+    let mut pose_clip = benilla_assets::PoseClip::default();
+    pose_clip.push(benilla_assets::PoseBone {
+        bone: 0,
+        translation: benilla_assets::PoseTrack::new(&[(0.0, Vec3::ZERO), (4.0, Vec3::splat(4.0))]),
+        rotation: benilla_assets::PoseTrack::default(),
+        scale: benilla_assets::PoseTrack::default(),
+    });
+    pose.clips.push(pose_clip);
+    let mut clip = AnimationClip::default();
+    clip.set_duration(4.0);
+    let clip_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationClip>>()
+        .add(clip);
+    let (graph, node) = AnimationGraph::from_clip(clip_handle);
+    pose.set_node(node, 0, 0);
+    pose.set_node_seq(node, 0);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut player = AnimationPlayer::default();
+    player.play(node).repeat();
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph_handle.clone(),
+        clips: vec![benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node,
+            looping: true,
+            duration: 4.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: true,
+        }],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let skeleton = benilla_assets::ModelSkeleton {
+        joints: vec![benilla_assets::ModelJoint {
+            parent: -1,
+            local_translation: Vec3::ZERO,
+            billboard: None,
+            parent_arm: None,
+        }],
+        spine_bone: None,
+        head_bone: None,
+        wheel_bones: [None; 8],
+    };
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(parent),
+            benilla_world::scene_list::AttachedSlot(slot),
+            player,
+            AnimationGraphHandle(graph_handle),
+            anims,
+        ))
+        .id();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(benilla_world::rig_anim::RigPose::new(root, &skeleton));
+    root
+}
+
+/// An attached child model's pose, keys and draw follow its parent's animate decision and the
+/// parent's attachment record byte (`0x82e5f4` -> `0x82e608` skips the child, its key walk
+/// `0x8324b0`, and its draw pass `0x828f50` -> `0x828f5e` -> `0x828a00`), while its clock stays the
+/// scene clock (`0x82f467`, `0x82f47c`-`0x82f4ab`): hidden or unlinked, the pose holds and the
+/// root is not drawn; on the next shown link the pose is at the current phase.
+#[test]
+fn an_attached_childs_pose_holds_on_a_hidden_slot_and_while_its_parent_unlinks() {
+    let mut app = attached_pose_app();
+    let parent = app
+        .world_mut()
+        .spawn((
+            SceneAnimLinked(true),
+            benilla_world::scene_list::AttachmentVisibility(std::sync::Arc::new(slot_track(true))),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let child = spawn_animated_child(&mut app, parent, 0);
+    let clock = |app: &App| -> f32 {
+        let player = app.world().get::<AnimationPlayer>(child).expect("player");
+        let (_, anim) = player.playing_animations().next().expect("clip");
+        anim.seek_time()
+    };
+    let bone = |app: &App| -> f32 {
+        app.world()
+            .entity(child)
+            .get::<benilla_world::rig_anim::RigPose>()
+            .expect("pose")
+            .locals[0]
+            .translation
+            .x
+    };
+    let parked = |app: &App| app.world().entity(child).contains::<AnimParked>();
+    let hidden =
+        |app: &App| app.world().entity(child).get::<Visibility>() == Some(&Visibility::Hidden);
+    for _ in 0..3 {
+        app.update();
+    }
+    let linked_at = clock(&app);
+    let linked_bone = bone(&app);
+    assert!(linked_at > 0.0, "the clip clock runs");
+    assert!(
+        (linked_bone - linked_at).abs() < 1e-3,
+        "a linked shown child poses at its clock ({linked_at}): {linked_bone}"
+    );
+    assert!(!parked(&app) && !hidden(&app), "linked and shown: live");
+    // Parent's attachment record byte reads 0: the pose holds, the root is hidden, the clock runs.
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(benilla_world::scene_list::AttachmentVisibility(
+            std::sync::Arc::new(slot_track(false)),
+        ));
+    for frame in 1..=3 {
+        app.update();
+        let expected = linked_at + frame as f32 * 0.1;
+        assert!(
+            (clock(&app) - expected).abs() < 1e-3,
+            "a hidden-slot child keeps the scene clock ({expected}): {}",
+            clock(&app)
+        );
+        assert_eq!(bone(&app), linked_bone, "the hidden slot holds the pose");
+        assert!(parked(&app), "the hidden slot parks the child");
+        assert!(hidden(&app), "the hidden slot stops its draw");
+    }
+    // Slot shown again: the next animate poses at the scene-clock phase.
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(benilla_world::scene_list::AttachmentVisibility(
+            std::sync::Arc::new(slot_track(true)),
+        ));
+    app.update();
+    let shown_at = clock(&app);
+    assert!(
+        (bone(&app) - shown_at).abs() < 1e-3,
+        "shown again, the pose samples the scene clock ({shown_at}): {}",
+        bone(&app)
+    );
+    assert!(
+        !parked(&app) && !hidden(&app),
+        "shown again: live and drawn"
+    );
+    // Parent outside the animate list: the same hold and the same scene-clock resume.
+    app.world_mut()
+        .entity_mut(parent)
+        .get_mut::<SceneAnimLinked>()
+        .unwrap()
+        .0 = false;
+    let unlinked_at = clock(&app);
+    let unlinked_bone = bone(&app);
+    for frame in 1..=3 {
+        app.update();
+        let expected = unlinked_at + frame as f32 * 0.1;
+        assert!(
+            (clock(&app) - expected).abs() < 1e-3,
+            "an unlinked parent's child keeps the scene clock ({expected}): {}",
+            clock(&app)
+        );
+        assert_eq!(
+            bone(&app),
+            unlinked_bone,
+            "the unlinked parent holds the pose"
+        );
+        assert!(parked(&app), "the unlinked parent parks the child");
+        assert!(hidden(&app), "the unlinked parent stops its draw");
+    }
+    app.world_mut()
+        .entity_mut(parent)
+        .get_mut::<SceneAnimLinked>()
+        .unwrap()
+        .0 = true;
+    app.update();
+    let relinked_at = clock(&app);
+    assert!(
+        (bone(&app) - relinked_at).abs() < 1e-3,
+        "re-linked, the pose samples the scene clock ({relinked_at}): {}",
+        bone(&app)
+    );
+    assert!(!parked(&app) && !hidden(&app), "re-linked: live and drawn");
+}
 
 /// The key app's 90° square projection and camera facing WoW +X.
 fn test_projection() -> Projection {

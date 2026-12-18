@@ -358,6 +358,254 @@ fn a_planted_world_effect_keeps_ticking_when_its_caster_unlinks() {
     );
 }
 
+/// An app running the scene gate and the effect key scanner over a manual 100 ms clock.
+fn key_gate_app() -> App {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<AnimationClip>()
+        .init_asset::<AnimationGraph>()
+        .init_asset::<benilla_assets::WmoModel>()
+        .init_resource::<benilla_world::view::ViewDistance>();
+    app.add_message::<AnimSoundEvent>();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(100),
+    ));
+    crate::scene_keys::plugin(&mut app);
+    app.add_systems(
+        PostUpdate,
+        (
+            bevy::animation::transition::advance_transitions,
+            bevy::animation::advance_animations,
+            bevy::animation::transition::expire_completed_transitions,
+        )
+            .chain()
+            .in_set(bevy::app::AnimationSystems),
+    );
+    app.add_systems(Update, fire_fx_anim_events);
+    app
+}
+
+/// An attached effect model's event keys fire only while its parent is in the animate list and
+/// the parent's attachment record byte reads nonzero (`0x8324a0`-`0x8324be`), while its clip clock
+/// keeps the scene time: hidden or unlinked, no key fires; shown or re-linked, keys resume.
+#[test]
+fn an_attached_effects_keys_fire_only_while_its_parent_is_linked_and_shown() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    const KEY_PATH: &str = "Spells\\KeyGate.mdx";
+    let mut app = key_gate_app();
+    let mut clip = AnimationClip::default();
+    clip.set_duration(1.0);
+    let clip_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationClip>>()
+        .add(clip);
+    let (graph, node) = AnimationGraph::from_clip(clip_handle);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut pose = benilla_assets::PoseSource::default();
+    pose.set_node_seq(node, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph_handle.clone(),
+        clips: vec![benilla_assets::AnimClip {
+            anim_id: 7,
+            seq_index: 0,
+            node,
+            looping: true,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![benilla_assets::ClipEvent {
+                time: 0.5,
+                ident: *b"$TST",
+                data: 0,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        }],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut dm = crate::entities::display::empty_shell();
+    dm.parts = Some(Vec::new());
+    dm.animations = Some(anims.clone());
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(KEY_PATH.to_string(), dm)]),
+    });
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(node).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph_handle),
+            anims,
+        ))
+        .id();
+    app.world_mut().entity_mut(unit).insert(FxAttached {
+        instances: vec![FxInstance {
+            spell_id: 1,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: FxStage::State,
+            tag: 0,
+            effect: 1,
+            path: KEY_PATH.to_string(),
+            scale: 1.0,
+            attach: None,
+            own_alpha: false,
+            kit_anim: None,
+            root: Some(root),
+            expires: None,
+            decaying: false,
+            precast: None,
+        }],
+    });
+    let seek = |app: &App| -> f32 {
+        let player = app.world().get::<AnimationPlayer>(root).expect("player");
+        let (_, anim) = player.playing_animations().next().expect("clip");
+        anim.seek_time()
+    };
+    let parked = |app: &App| {
+        app.world()
+            .entity(root)
+            .contains::<benilla_world::rig_anim::AnimParked>()
+    };
+    let hidden =
+        |app: &App| app.world().entity(root).get::<Visibility>() == Some(&Visibility::Hidden);
+    let keys = |app: &mut App,
+                frames: usize,
+                cursor: &mut bevy::ecs::message::MessageCursor<AnimSoundEvent>| {
+        let mut n = 0usize;
+        for _ in 0..frames {
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            n += cursor
+                .read(messages)
+                .filter(|ev| &ev.ident == b"$TST")
+                .count();
+        }
+        n
+    };
+    // Linked and shown: the control fires its key.
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    assert!(
+        keys(&mut app, 10, &mut cursor) > 0,
+        "linked and shown, the effect fires its key"
+    );
+    assert!(!parked(&app) && !hidden(&app));
+    // Attachment record byte 0: no key fires, the root is parked and hidden, the clock runs.
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(attachment_track(false));
+    app.update();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut moved = false;
+    let mut last = seek(&app);
+    for _ in 0..10 {
+        assert_eq!(keys(&mut app, 1, &mut cursor), 0, "hidden slot: no key");
+        let now = seek(&app);
+        moved |= now != last;
+        last = now;
+        assert!(parked(&app), "the hidden slot parks the effect child");
+        assert!(hidden(&app), "the hidden slot stops its draw");
+    }
+    assert!(moved, "the hidden-slot child's clock keeps the scene time");
+    // Shown again: keys resume.
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(attachment_track(true));
+    app.update();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    assert!(
+        keys(&mut app, 10, &mut cursor) > 0,
+        "shown again, the effect fires its key"
+    );
+    assert!(!parked(&app) && !hidden(&app));
+    // Parent unlinked: no key fires, the root is parked and hidden, the clock runs.
+    app.world_mut()
+        .entity_mut(unit)
+        .get_mut::<benilla_world::scene_list::SceneAnimLinked>()
+        .unwrap()
+        .0 = false;
+    app.update();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut moved = false;
+    let mut last = seek(&app);
+    for _ in 0..10 {
+        assert_eq!(keys(&mut app, 1, &mut cursor), 0, "unlinked: no key");
+        let now = seek(&app);
+        moved |= now != last;
+        last = now;
+        assert!(parked(&app), "the unlinked parent parks the effect child");
+        assert!(hidden(&app), "the unlinked parent stops its draw");
+    }
+    assert!(moved, "the unlinked child's clock keeps the scene time");
+    // Re-linked: keys resume.
+    app.world_mut()
+        .entity_mut(unit)
+        .get_mut::<benilla_world::scene_list::SceneAnimLinked>()
+        .unwrap()
+        .0 = true;
+    app.update();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    assert!(
+        keys(&mut app, 10, &mut cursor) > 0,
+        "re-linked, the effect fires its key"
+    );
+    assert!(!parked(&app) && !hidden(&app));
+}
+
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
 fn attachment_track(shown: bool) -> benilla_world::scene_list::AttachmentVisibility {
     let anim = benilla_formats::KeyAnim {

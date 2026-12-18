@@ -2012,13 +2012,14 @@ mod tests {
         assert!(saw_shown, "sampled the shown half of the track");
     }
 
-    /// An item model's clock runs only while its wearer is in the scene animate list: the top
-    /// walk skips an attached child (`0x821b75`/`0x821b79`) and the parent's attachment pass
-    /// drives the child (`0x82e550` -> `0x82e608` -> `0x82e680`). A frozen wearer holds the
-    /// item's loop, so on re-link its attachment visibility track resumes at the held phase
-    /// (`0x82e550` samples the record at `0x82e5b8`).
+    /// An attached child model is not posed and fires no keys while its wearer is outside the
+    /// scene animate list (`0x821b75`/`0x821b79` skip the top walk; only the parent's attachment
+    /// pass at `0x82e550` -> `0x82e608` -> `0x82e680` reaches it), while its sequence time stays
+    /// the scene clock minus the sequence start (`0x82f467`, `0x82f47c`-`0x82f4ab`). On re-link the
+    /// pose and attachment visibility track are at the scene-clock phase, so the shown half of the
+    /// 0.5 s-keyed track emits on the re-link frame.
     #[test]
-    fn an_items_idle_clock_holds_while_its_wearer_is_unlinked() {
+    fn an_items_pose_holds_while_its_wearer_is_unlinked_and_resumes_on_the_scene_clock() {
         use std::sync::Arc;
 
         use bevy::animation::graph::AnimationGraph;
@@ -2029,7 +2030,9 @@ mod tests {
         use bevy::time::TimeUpdateStrategy;
 
         use benilla_assets::materials::WowModelMaterial;
-        use benilla_assets::{AnimClip, ModelAnimations, PoseSource};
+        use benilla_assets::{
+            AnimClip, ModelAnimations, ModelSkeleton, PoseBone, PoseClip, PoseSource, PoseTrack,
+        };
 
         use crate::creature_anim::AnimSoundEvent;
         use crate::entities::spell_fx::{attach_effect_visuals, FxMaterials, FxTintAnims};
@@ -2055,6 +2058,14 @@ mod tests {
         benilla_world::particles::add_particle_sim(&mut app);
         benilla_world::doodad_anim::add_doodad_gate(&mut app);
         crate::scene_keys::plugin(&mut app);
+        app.configure_sets(
+            PostUpdate,
+            (
+                bevy::app::AnimationSystems,
+                benilla_world::schedule::SceneStep::Effects,
+            )
+                .chain(),
+        );
         app.add_systems(
             PostUpdate,
             (
@@ -2064,6 +2075,12 @@ mod tests {
             )
                 .chain()
                 .in_set(bevy::app::AnimationSystems),
+        );
+        app.add_systems(
+            PostUpdate,
+            benilla_world::rig_anim::evaluate_rig_poses
+                .in_set(bevy::app::AnimationSystems)
+                .after(bevy::animation::transition::expire_completed_transitions),
         );
         // The world camera the scene culls read, at the origin facing WoW +X.
         let looking = Transform::from_translation(Vec3::ZERO).looking_to(
@@ -2101,7 +2118,27 @@ mod tests {
             .resource_mut::<Assets<AnimationGraph>>()
             .add(graph);
         let mut pose_src = PoseSource::default();
+        pose_src.set_node(node, 0, 0);
         pose_src.set_node_seq(node, 0);
+        let mut pose_clip = PoseClip::default();
+        pose_clip.push(PoseBone {
+            bone: 0,
+            translation: PoseTrack::new(&[(0.0, Vec3::ZERO), (1.0, Vec3::X)]),
+            rotation: PoseTrack::default(),
+            scale: PoseTrack::default(),
+        });
+        pose_src.clips.push(pose_clip);
+        let skeleton = ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
         let track = benilla_formats::KeyAnim {
             period: 1.0,
             step: true,
@@ -2111,6 +2148,7 @@ mod tests {
         };
         let loops = benilla_formats::SeqLoops::new(vec![Some(track)]).expect("a loop");
         let mut dm = empty_display();
+        dm.skeleton = skeleton.clone();
         dm.animations = Some(ModelAnimations {
             graph: graph_handle,
             clips: vec![AnimClip {
@@ -2181,6 +2219,9 @@ mod tests {
         app.add_systems(Update, attach_held_items);
         app.update();
         let item_root = roots_of(&app, wearer)[0].expect("the item root");
+        app.world_mut()
+            .entity_mut(item_root)
+            .insert(benilla_world::rig_anim::RigPose::new(item_root, &skeleton));
 
         let texture = app
             .world_mut()
@@ -2257,11 +2298,27 @@ mod tests {
             assert!(playing.next().is_none(), "one clip on the item clock");
             anim.seek_time()
         };
+        let bone = |app: &App| -> Vec3 {
+            app.world()
+                .entity(item_root)
+                .get::<benilla_world::rig_anim::RigPose>()
+                .expect("the item pose")
+                .locals[0]
+                .translation
+        };
         let pool = |app: &App| -> usize {
             app.world()
                 .get::<benilla_world::particles::ParticleEmitter>(glow_emitter)
                 .expect("the emitter")
                 .live()
+        };
+        let parked = |app: &App, e: Entity| -> bool {
+            app.world()
+                .entity(e)
+                .contains::<benilla_world::rig_anim::AnimParked>()
+        };
+        let hidden = |app: &App, e: Entity| -> bool {
+            app.world().entity(e).get::<Visibility>() == Some(&Visibility::Hidden)
         };
 
         // Put the wearer behind the camera past the sorted-models reach; the culls stop it.
@@ -2279,9 +2336,15 @@ mod tests {
             (0.05..0.35).contains(&held),
             "a linked frame advanced the clock into the hidden half ({held})"
         );
-        // Freeze the wearer in the hidden half: the culls unlink it and the item's clock holds.
+        let held_bone = bone(&app);
+        assert!(
+            (held_bone.x - held).abs() < 1e-3,
+            "a linked frame posed the item at its clock ({held}): {held_bone:?}"
+        );
+        // Freeze the wearer in the hidden half: the culls unlink it. The item is not posed and
+        // emits nothing, while its clip clock stays on the scene time.
         move_wearer(&mut app, [-40.0, 0.0, 0.0]);
-        for _ in 0..5 {
+        for frame in 1..=5 {
             app.update();
             assert!(
                 !app.world()
@@ -2290,38 +2353,60 @@ mod tests {
                     .0,
                 "the culls stop the wearer 40 yd behind the camera"
             );
-            assert_eq!(
-                clock(&app),
-                held,
-                "an unlinked wearer holds the item's clock at {held}"
+            let expected = held + frame as f32 * 0.1;
+            assert!(
+                (clock(&app) - expected).abs() < 1e-3,
+                "an unlinked wearer keeps the item's clock on the scene time ({expected}): {}",
+                clock(&app)
             );
-            assert_eq!(pool(&app), 0, "the hidden half stays empty");
+            assert_eq!(
+                bone(&app),
+                held_bone,
+                "an unlinked wearer holds the item's pose at {held_bone:?}"
+            );
+            assert!(
+                parked(&app, item_root),
+                "the attached child is pose-parked while its parent is unlinked"
+            );
+            assert!(
+                hidden(&app, item_root),
+                "an unlinked parent's item root is not drawn"
+            );
+            assert!(
+                hidden(&app, glow),
+                "an unlinked parent's glow root is not drawn"
+            );
+            assert_eq!(pool(&app), 0, "the unlinked child emits nothing");
         }
-        // Re-link: the clock resumes one frame on rather than jumping the frozen gap, so the
-        // track is still in its hidden half until the resumed loop crosses 0.5 s.
+        // Re-link: the clock is at the scene-clock phase (held + 0.6 s), in the shown half of the
+        // 0.5 s-keyed track, so the pose is there and the glow emits on this frame.
         move_wearer(&mut app, [40.0, 0.0, 0.0]);
         app.update();
         let back = clock(&app);
         assert!(
-            (back - held - 0.1).abs() < 1e-3,
-            "re-linked, the clock resumes at the held phase ({held} -> {back})"
+            (back - held - 0.6).abs() < 1e-3,
+            "re-linked, the clock is at the scene-clock phase ({held} -> {back})"
         );
-        assert_eq!(
-            pool(&app),
-            0,
-            "the resumed clock is still in the hidden half"
-        );
-        let mut shown_live = 0;
-        for _ in 0..8 {
-            app.update();
-            if clock(&app) >= 0.6 {
-                shown_live = pool(&app);
-                break;
-            }
-        }
         assert!(
-            shown_live > 0,
-            "once the held clock crosses 0.5 s the track shows and the glow emits"
+            !parked(&app, item_root),
+            "re-linked, the attached child is posed again"
+        );
+        assert!(
+            !hidden(&app, item_root),
+            "re-linked, the item root draws again"
+        );
+        assert!(
+            !hidden(&app, glow),
+            "re-linked at the shown phase, the glow root draws again"
+        );
+        let posed = bone(&app);
+        assert!(
+            (posed.x - back).abs() < 1e-3,
+            "re-linked, the pose samples the scene-clock phase ({back}): {posed:?}"
+        );
+        assert!(
+            pool(&app) > 0,
+            "the scene-clock phase is in the shown half, so the glow emits on the re-link frame"
         );
     }
 
