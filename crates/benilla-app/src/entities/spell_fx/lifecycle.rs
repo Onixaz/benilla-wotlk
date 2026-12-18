@@ -66,13 +66,13 @@ pub(crate) struct FxDecay;
 #[derive(Component, Default)]
 pub(crate) struct FxBirthSeen(u32);
 
-/// Whether a sequence's wall-clock length in ms truncates to zero at `rate` (`0x8322f0`-`0x83233e`, inverse zero at `0x82710f`-`0x827115`).
+/// Whether a sequence's wall-clock length in ms rounds to zero at `rate` (`0x8322f0`-`0x83233e`: `fistp` at `0x83233b` uses the default round-to-nearest-ties-to-even control word; inverse zero at `0x82710f`-`0x827115`).
 pub(super) fn zero_span(authored_secs: f32, rate: f32) -> bool {
     let inv = if rate.abs() <= 1e-5 { 0.0 } else { 1.0 / rate };
     let speed = inv.abs();
     let authored_ms = (authored_secs * 1000.0).round() as u32;
     let span = if (speed - 1.0).abs() >= 2.3841858e-7 {
-        (speed * authored_ms as f32) as u32
+        (speed * authored_ms as f32).round_ties_even() as u32
     } else {
         authored_ms
     };
@@ -129,7 +129,7 @@ pub(crate) fn advance_fx_anim(
         }
         let clip = anims.clips.iter().find(|c| c.node == armed);
         if clip.is_some_and(|c| zero_span(c.duration, rate)) {
-            // A sequence whose speed-scaled duration truncates to zero runs no completion (`0x832341`-`0x832343`).
+            // A sequence whose speed-scaled duration rounds to zero runs no completion (`0x832341`-`0x832343`).
             continue;
         }
         // The clamped branch fires once its end is at or past now (`0x83234f`-`0x83235c`); the

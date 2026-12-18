@@ -1374,7 +1374,7 @@ pub(super) fn fire_fx_anim_events(
             };
             let cur = active.seek_time();
             seen.push(root);
-            // A sequence whose speed-scaled duration truncates to zero runs no event pass (`0x832341`-`0x832343`).
+            // A sequence whose speed-scaled duration rounds to zero runs no event pass (`0x832341`-`0x832343`).
             if parked.get(root).is_ok() || zero_span(clip.duration, active.speed()) {
                 // Held: keep the scanner at the current phase so the next animate scans one frame.
                 last.insert(root, cur);

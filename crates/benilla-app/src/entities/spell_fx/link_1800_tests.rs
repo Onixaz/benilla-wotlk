@@ -984,7 +984,7 @@ fn a_parked_looping_birth_waits_for_a_loop_end_after_it_returns() {
 }
 
 /// A zero-length `State` birth never hands over to `Hold`: 12340's callback test skips a bone
-/// state whose speed-scaled sequence duration truncates to zero (`0x8322f0`-`0x832343`, jump
+/// state whose speed-scaled sequence duration rounds to zero (`0x8322f0`-`0x832343`, jump
 /// `0x832343` to `0x8323e8`), so the birth stays armed even though its clock runs out.
 #[test]
 fn a_zero_length_state_birth_stays_on_its_birth_and_never_arms_hold() {
@@ -1094,8 +1094,9 @@ fn a_zero_length_state_birth_stays_on_its_birth_and_never_arms_hold() {
     );
 }
 
-/// A looping birth whose authored duration truncates to zero after the inverse playback speed
-/// scaling (`0x8322f0`-`0x83233e`) also never hands over: 1 ms at speed 2 is 0 ms.
+/// A looping birth whose authored duration rounds to zero after the inverse playback speed
+/// scaling (`0x8322f0`-`0x83233e`) also never hands over: 1 ms at speed 2 is 0.5 ms, a tie that
+/// rounds to even 0 ms at `0x83233b`.
 #[test]
 fn a_speed_scaled_zero_duration_birth_stays_on_its_birth() {
     use bevy::animation::graph::AnimationGraph;
@@ -1184,7 +1185,7 @@ fn a_speed_scaled_zero_duration_birth_stays_on_its_birth() {
             app.world().get::<FxAnimLife>(root),
             Some(FxAnimLife::Birth(_))
         ),
-        "a birth whose scaled duration truncates to 0 ms never hands over"
+        "a birth whose scaled duration rounds to 0 ms never hands over"
     );
     assert!(
         app.world()
