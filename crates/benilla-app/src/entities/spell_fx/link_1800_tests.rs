@@ -1202,6 +1202,108 @@ fn a_speed_scaled_zero_duration_birth_stays_on_its_birth() {
     );
 }
 
+/// A birth whose speed-scaled duration lies between 0.5 and 1 ms rounds to 1 ms at `0x83233b`
+/// (round to nearest, ties to even, the default control word), so `0x832341` falls through to
+/// the completion at `0x8323dc` and hands over to `Hold`: 1 ms at rate 1.5 is 0.667 ms.
+#[test]
+fn a_speed_scaled_sub_millisecond_birth_rounds_to_one_ms_and_hands_over() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    let mut app = key_gate_app();
+    let clip_handle = |app: &mut App, secs: f32| {
+        let mut c = AnimationClip::default();
+        c.set_duration(secs);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    let birth_clip = clip_handle(&mut app, 1e-3);
+    let hold_clip = clip_handle(&mut app, 1.0);
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let birth_node = graph.add_clip(birth_clip, 1.0, root);
+    let hold_node = graph.add_clip(hold_clip, 1.0, root);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let fx_clip = |anim_id: u16, node, looping: bool, duration: f32| benilla_assets::AnimClip {
+        anim_id,
+        seq_index: 0,
+        node,
+        looping,
+        duration,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![
+            fx_clip(0, birth_node, true, 0.001),
+            fx_clip(super::lifecycle::ANIM_HOLD, hold_node, true, 1.0),
+        ],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(birth_node).set_speed(1.5).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+            FxAnimLife::Birth(birth_node),
+        ))
+        .id();
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(
+        matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Settled(n)) if *n == hold_node
+        ),
+        "a 0.667 ms birth rounds to 1 ms and hands over to Hold"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .and_then(|p| p.animation(hold_node))
+            .is_some(),
+        "Hold is armed"
+    );
+}
+
 /// A zero-length birth fires none of its event keys: the skips around the callback test cover
 /// the event pass too (`0x8323bf` is inside the `duration` guard at `0x832341`-`0x832343`).
 #[test]
