@@ -567,3 +567,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ribbons_1800_tests.rs"]
+mod tests_1800;

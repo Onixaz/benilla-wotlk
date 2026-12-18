@@ -139,6 +139,12 @@ pub struct DoodadOrder {
     pub modr: Arc<[u16]>,
 }
 
+/// A unit's or GameObject's place in the scene animate list this frame: the culls set it
+/// (`0x823f10` with 1), stop it (`0x823f10` with 0) or leave it out (`0x821c09`-`0x821c28`
+/// drains the list at the frame's end), and its emitters and ribbons read it.
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SceneAnimLinked(pub bool);
+
 /// The order of the models set in one sort-table lane, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SortTie {

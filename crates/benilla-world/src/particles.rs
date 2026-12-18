@@ -561,6 +561,19 @@ impl EmitterFade {
         }
     }
 
+    /// The gate of a placement that is nobody's furniture, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn test_sphere(radius: f32, size: f32, center: Vec3) -> Self {
+        Self {
+            radius,
+            size,
+            center,
+            instance: None,
+            room: None,
+            no_fade: false,
+        }
+    }
+
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches;
     /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the alpha
     /// `0x791d5a` loads at 1.0 up to its fade level's far edge, where the cull cuts it (`0x7999bc`).
@@ -873,6 +886,27 @@ impl Plugin for ParticlePlugin {
             // Re-arm the write-order tripwire (`buffer::EffectQuads::cleared_this_frame`).
             .add_systems(Last, buffer::clear_effect_frame_flag);
     }
+}
+
+/// Adds the particle sim alone to a dependent crate's minimal app, for tests through the real
+/// system.
+#[cfg(feature = "test-support")]
+pub fn add_particle_sim(app: &mut App) {
+    if !app.world().contains_resource::<Assets<Image>>() {
+        app.init_asset::<Image>();
+    }
+    app.init_resource::<ParticleTuning>()
+        .init_resource::<buffer::EffectQuads>()
+        .init_resource::<crate::view::ViewDistance>()
+        .init_resource::<crate::wmo_portal::ExteriorWindows>()
+        .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+        .init_resource::<crate::liquid::Underwater>()
+        .init_resource::<crate::liquid::WaterIndex>()
+        .init_resource::<avian3d::collider_tree::ColliderTrees>()
+        .add_systems(
+            PostUpdate,
+            simulate_particles.in_set(crate::schedule::SceneStep::Effects),
+        );
 }
 
 #[cfg(test)]

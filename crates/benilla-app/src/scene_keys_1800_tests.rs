@@ -1,0 +1,346 @@
+//! Pins for #1800: a model's emitters tick with the scene animate list's membership
+//! (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`) and draw by the draw set.
+
+use super::*;
+use bevy::ecs::system::RunSystemOnce;
+use benilla_world::scene_list::SceneAnimLinked;
+use crate::creature_anim::AnimDriver;
+
+/// The key app's 90° square projection and camera facing WoW +X.
+fn test_projection() -> Projection {
+    Projection::Perspective(bevy::camera::PerspectiveProjection {
+        fov: std::f32::consts::FRAC_PI_2,
+        aspect_ratio: 1.0,
+        near: 0.1,
+        far: 1000.0,
+        ..default()
+    })
+}
+
+/// A minimal app running the scene culls, the doodad gate, the key walk and the particle sim,
+/// over a camera at the origin facing WoW +X.
+fn effects_app() -> App {
+    use bevy::time::TimeUpdateStrategy;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<benilla_assets::WmoModel>();
+    app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+    app.init_resource::<ViewDistance>();
+    app.init_resource::<AnimateList>();
+    app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
+    app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
+    app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+    app.add_message::<AnimSoundEvent>();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(200),
+    ));
+    benilla_world::particles::add_particle_sim(&mut app);
+    app.add_systems(
+        PostUpdate,
+        cull_scene_anim_list.before(benilla_world::doodad_anim::DoodadGateSet),
+    );
+    benilla_world::doodad_anim::add_doodad_gate(&mut app);
+    app.add_systems(
+        PostUpdate,
+        fire_scene_anim_keys.after(benilla_world::doodad_anim::DoodadGateSet),
+    );
+    app.configure_sets(
+        PostUpdate,
+        benilla_world::doodad_anim::DoodadGateSet
+            .before(benilla_world::schedule::SceneStep::Effects),
+    );
+    let looking = Transform::from_translation(Vec3::ZERO)
+        .looking_to(benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+    let projection = test_projection();
+    let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+        &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+    );
+    app.world_mut().spawn((
+        WorldCamera,
+        looking,
+        GlobalTransform::from(looking),
+        frustum,
+        Camera::default(),
+        projection,
+    ));
+    app
+}
+
+/// Turns the world camera to look along a WoW direction from the origin.
+fn look_along(app: &mut App, dir: [f32; 3]) {
+    let mut state = app.world_mut().query_filtered::<Entity, With<WorldCamera>>();
+    let camera = state.single(app.world()).expect("one world camera");
+    let transform = Transform::from_translation(Vec3::ZERO)
+        .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y);
+    let projection = test_projection();
+    let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+        &(projection.get_clip_from_view() * GlobalTransform::from(transform).affine().inverse()),
+    );
+    *app.world_mut().get_mut::<Transform>(camera).unwrap() = transform;
+    *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from(transform);
+    *app.world_mut()
+        .get_mut::<bevy::camera::primitives::Frustum>(camera)
+        .unwrap() = frustum;
+}
+
+/// One looping 1 s clip with a `$TST` key at 0.5 s on graph node 0.
+fn clip_anims() -> benilla_assets::ModelAnimations {
+    use bevy::animation::graph::AnimationNodeIndex;
+    benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![benilla_assets::AnimClip {
+            anim_id: 7,
+            seq_index: 0,
+            node: AnimationNodeIndex::new(0),
+            looping: true,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![benilla_assets::ClipEvent {
+                time: 0.5,
+                ident: *b"$TST",
+                data: 0,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        }],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    }
+}
+
+/// Spawns a plain looping emitter through the real spawn path, its cloud anchored at `anchor`.
+fn spawn_test_emitter(
+    app: &mut App,
+    anchor: Entity,
+    fade: Option<benilla_world::particles::EmitterFade>,
+) -> Entity {
+    use benilla_world::particles::{spawn_emitter, EmitClock, EmitterFrames};
+    let emitter = benilla_assets::ModelEmitter {
+        def: benilla_world::testing::plain_particle_def(),
+        texture: Some(Handle::default()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands| -> Option<Entity> {
+                spawn_emitter(
+                    &mut commands,
+                    &emitter,
+                    Transform::IDENTITY,
+                    EmitterFrames {
+                        anchor: Some(anchor),
+                        ..default()
+                    },
+                    EmitClock::Pinned,
+                )
+            },
+        )
+        .expect("the spawn system runs")
+        .expect("the emitter spawns");
+    let mut entity = app.world_mut().entity_mut(e);
+    entity.insert(GlobalTransform::IDENTITY);
+    if let Some(fade) = fade {
+        entity.insert(fade);
+    }
+    e
+}
+
+/// An emitter on a doodad rejected within 10 yd keeps simulating while outside the draw set
+/// (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`, linked at `0x799a79` -> `0x799aab`);
+/// one rejected beyond 10 yd is unlinked and its pool freezes.
+#[test]
+fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond() {
+    let mut app = effects_app();
+    let near_center = benilla_assets::coords::wow_to_bevy([5.0, 0.5, 0.0]);
+    let far_center = benilla_assets::coords::wow_to_bevy([15.0, 0.5, 0.0]);
+    let near = app
+        .world_mut()
+        .spawn((
+            DoodadAnimHost::staged_map(0.5, near_center, None, 0.0, false).with_box_size(2.0),
+            GlobalTransform::from_translation(near_center),
+        ))
+        .id();
+    let far = app
+        .world_mut()
+        .spawn((
+            DoodadAnimHost::staged_map(0.5, far_center, None, 0.0, false).with_box_size(2.0),
+            GlobalTransform::from_translation(far_center),
+        ))
+        .id();
+    let near_em = spawn_test_emitter(
+        &mut app,
+        near,
+        Some(benilla_world::particles::EmitterFade::test_sphere(
+            0.5,
+            2.0,
+            near_center,
+        )),
+    );
+    let far_em = spawn_test_emitter(
+        &mut app,
+        far,
+        Some(benilla_world::particles::EmitterFade::test_sphere(
+            0.5,
+            2.0,
+            far_center,
+        )),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    let near_start = app
+        .world()
+        .get::<benilla_world::particles::ParticleEmitter>(near_em)
+        .unwrap()
+        .live();
+    let far_start = app
+        .world()
+        .get::<benilla_world::particles::ParticleEmitter>(far_em)
+        .unwrap()
+        .live();
+    assert!(near_start > 0 && far_start > 0, "both clouds spawn in view");
+    // Turn to face +Y: both are rejected by the frustum, 5 yd and 15 yd from the camera.
+    look_along(&mut app, [0.0, 1.0, 0.0]);
+    for _ in 0..4 {
+        app.update();
+    }
+    let near_now = app
+        .world()
+        .get::<benilla_world::particles::ParticleEmitter>(near_em)
+        .unwrap();
+    let far_now = app
+        .world()
+        .get::<benilla_world::particles::ParticleEmitter>(far_em)
+        .unwrap();
+    assert!(
+        near_now.live() > near_start,
+        "5 yd behind stays linked and keeps emitting ({} -> {})",
+        near_start,
+        near_now.live()
+    );
+    assert!(
+        !near_now.drawn(),
+        "outside the draw set it still does not draw"
+    );
+    assert_eq!(
+        far_now.live(),
+        far_start,
+        "15 yd behind is unlinked and its pool freezes"
+    );
+    assert!(!far_now.drawn());
+}
+
+/// A unit's and a GameObject's emitters follow the scene animate list membership the culls
+/// write: linked they tick, stopped beyond the sorted-models reach they freeze.
+#[test]
+fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
+    let mut app = effects_app();
+    let mut player = AnimationPlayer::default();
+    player.play(bevy::animation::graph::AnimationNodeIndex::new(0))
+        .repeat();
+    let at = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
+    let bounds = SceneBounds {
+        bbox: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+        radius: 0.5,
+    };
+    let go = app
+        .world_mut()
+        .spawn((
+            crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+            clip_anims(),
+            player,
+            Transform::from_translation(at),
+            GlobalTransform::from_translation(at),
+            bounds,
+            MapLinkOrder(0),
+            SceneAnimLinked::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(bevy::animation::graph::AnimationNodeIndex::new(0))
+        .repeat();
+    let unit = app
+        .world_mut()
+        .spawn((
+            clip_anims(),
+            player,
+            AnimDriver::default(),
+            Transform::from_translation(at),
+            GlobalTransform::from_translation(at),
+            bounds,
+            MapLinkOrder(0),
+            SceneAnimLinked::default(),
+        ))
+        .id();
+    let go_em = spawn_test_emitter(&mut app, go, None);
+    let unit_em = spawn_test_emitter(&mut app, unit, None);
+    for _ in 0..4 {
+        app.update();
+    }
+    let go_linked = app.world().entity(go).get::<SceneAnimLinked>().unwrap().0;
+    let unit_linked = app.world().entity(unit).get::<SceneAnimLinked>().unwrap().0;
+    assert!(go_linked && unit_linked, "in view: both linked");
+    let go_start = app
+        .world()
+        .get::<benilla_world::particles::ParticleEmitter>(go_em)
+        .unwrap()
+        .live();
+    let unit_start = app
+        .world()
+        .get::<benilla_world::particles::ParticleEmitter>(unit_em)
+        .unwrap()
+        .live();
+    assert!(go_start > 0 && unit_start > 0);
+    // Move both behind the camera past the sorted-models reach: the culls stop them.
+    let away = benilla_assets::coords::wow_to_bevy([-40.0, 0.0, 0.0]);
+    for e in [go, unit] {
+        *app.world_mut().get_mut::<Transform>(e).unwrap() =
+            Transform::from_translation(away);
+        *app.world_mut().get_mut::<GlobalTransform>(e).unwrap() =
+            GlobalTransform::from_translation(away);
+    }
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(!app.world().entity(go).get::<SceneAnimLinked>().unwrap().0);
+    assert!(!app.world().entity(unit).get::<SceneAnimLinked>().unwrap().0);
+    assert_eq!(
+        app.world()
+            .get::<benilla_world::particles::ParticleEmitter>(go_em)
+            .unwrap()
+            .live(),
+        go_start,
+        "an unlinked GameObject emitter freezes"
+    );
+    assert_eq!(
+        app.world()
+            .get::<benilla_world::particles::ParticleEmitter>(unit_em)
+            .unwrap()
+            .live(),
+        unit_start,
+        "an unlinked unit emitter freezes"
+    );
+}

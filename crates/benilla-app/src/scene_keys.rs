@@ -2644,3 +2644,7 @@ mod tests {
         assert!(fired.is_empty(), "no unreached doodad fires: {fired:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "scene_keys_1800_tests.rs"]
+mod tests_1800;
