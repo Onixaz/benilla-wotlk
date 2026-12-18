@@ -703,6 +703,8 @@ fn spawn_slot(
                 alpha: Some(root),
                 // The wearer's light node, aliased into each attached model.
                 light_node: Some(entity),
+                // The wearer's scene animate list membership gates the item's emitters.
+                link_root: Some(entity),
             },
             // A resting item's emitters run its loader-idle sequence; a flexing prop's the one it
             // plays, since a gun's blast is keyed only in BowRelease.
@@ -717,7 +719,7 @@ fn spawn_slot(
     spawn_carried_lights(commands, &dm.lights, root, |_| None);
     // The ribbons ride the item root in Stand, where a thrown weapon's flight trail is keyed dark.
     for rb in &dm.ribbons {
-        benilla_world::ribbons::spawn_ribbon(
+        benilla_world::ribbons::spawn_ribbon_linked(
             commands,
             rb,
             root,
@@ -729,6 +731,7 @@ fn spawn_slot(
             Some(root),
             // No fade sphere: a carried item follows its wearer's residency.
             None,
+            Some(entity),
         );
     }
     // Last, so every `anchor_for` above is already registered in it.

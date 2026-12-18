@@ -392,6 +392,8 @@ pub(crate) fn attach_effect_visuals(
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
                 light_node: None,
+                // An effect instance is not a scene model; no animate list membership gates it.
+                link_root: None,
             },
             // Rate and enable windows follow the current sequence, as the animate kernel samples
             // it; global sequences run on the instance's own age.

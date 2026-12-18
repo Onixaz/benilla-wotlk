@@ -836,6 +836,12 @@ pub(super) fn attach_entity_visuals(
             ));
             // Emitters ride their host bone's anchor, origin rebased into the bone frame
             // (`position − pivot`), as a doodad's do; an unrigged model's follow the entity.
+            // The scene animate list's membership gates the tick (`0x821bfd` -> `0x828a00`).
+            let link_root = matches!(
+                net.kind,
+                EntityKind::Unit | EntityKind::Player | EntityKind::GameObject
+            )
+            .then_some(entity);
             {
                 for em in emitters {
                     let owner = skin
@@ -858,6 +864,7 @@ pub(super) fn attach_entity_visuals(
                             // The entity is the light node, filled whether or not a batch reads
                             // it; a lit emitter consumes it as a lit batch does.
                             light_node: Some(entity),
+                            link_root,
                         },
                         // Rate and enable read the instance's playing sequence.
                         particles::EmitClock::Host(entity),
@@ -889,7 +896,7 @@ pub(super) fn attach_entity_visuals(
                         .map_or((entity, false), |j| (j, true));
                     // The `+0xc0` enable gate reads the instance's live sequence: a GameObject
                     // changes state under its own trails.
-                    benilla_world::ribbons::spawn_ribbon(
+                    benilla_world::ribbons::spawn_ribbon_linked(
                         &mut commands,
                         rb,
                         owner,
@@ -900,6 +907,7 @@ pub(super) fn attach_entity_visuals(
                         Some(entity),
                         // No fade sphere: server visibility bounds a unit's population.
                         None,
+                        link_root,
                     );
                 }
             }
@@ -987,6 +995,7 @@ pub(super) fn attach_entity_visuals(
         commands
             .entity(entity)
             .insert(VisualAttached)
+            .insert(benilla_world::scene_list::SceneAnimLinked::default())
             // The display the visual was built with, for `refresh_live_display` to diff.
             .insert(super::live_display::AppliedDisplay(net.display_id))
             .remove::<(

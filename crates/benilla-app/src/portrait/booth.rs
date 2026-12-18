@@ -330,6 +330,8 @@ pub(super) fn spawn_booth_effects(
                     alpha: Some(host),
                     // The booth's own light buffer is bound below, never a world light node.
                     light_node: None,
+                    // A booth model is not in the world's scene animate list.
+                    link_root: None,
                 },
                 benilla_world::particles::EmitClock::Pinned, // an item's effects loop forever
             ) else {
@@ -408,6 +410,8 @@ pub(super) fn spawn_booth_own_emitters(
                 on_owner_loss: benilla_world::particles::OwnerLoss::Free,
                 // A booth bake has no appear or despawn ramp and no self-avatar feather.
                 alpha: None,
+                // A booth model is not in the world's scene animate list.
+                link_root: None,
             },
             // A booth loops its one authored clip forever, as a doodad does.
             benilla_world::particles::EmitClock::Pinned,

@@ -265,6 +265,8 @@ pub(crate) struct Owners<'w, 's> {
     visibility: Query<'w, 's, &'static InheritedVisibility>,
     /// The transport the owner's model rides, if any: world-mode particles' stored frame.
     rides: crate::ride_frame::RideFrames<'w, 's>,
+    /// The model roots' scene animate list membership written by the frame's culls.
+    links: crate::scene_list::ModelLinks<'w, 's>,
 }
 
 impl Owners<'_, '_> {
@@ -276,6 +278,12 @@ impl Owners<'_, '_> {
     /// Is the owner's model undrawn (last propagate's verdict)? An unreadable owner is not hidden.
     fn hidden(&self, owner: Entity) -> bool {
         matches!(self.visibility.get(owner), Ok(v) if !v.get())
+    }
+
+    /// Whether the emitter's model root is in this frame's scene animate list; an effect whose
+    /// root carries no membership is left linked.
+    fn linked(&self, root: Option<Entity>) -> bool {
+        root.is_none_or(|r| self.links.linked(r))
     }
 }
 
@@ -544,10 +552,14 @@ pub(super) fn simulate_particles(
                 light_override,
                 lit_by,
             )| {
-                // Static, already-gated world emitters outdoors cannot un-gate while the camera
-                // and farclip are unchanged.
+                // The scene animate list's membership: a linked model's emitters tick
+                // (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`); unlinked they freeze.
+                let linked = owners.linked(emitter.link_root.or(emitter.anchor).or(emitter.owner));
+                // Static, already-gated world emitters outdoors cannot un-gate while the camera,
+                // farclip and their own unlinked verdict are unchanged.
                 if static_gate_still
                     && emitter.gated
+                    && !linked
                     && emitter.owner.is_none()
                     && fade.is_some()
                     && layers.is_none()
@@ -577,6 +589,21 @@ pub(super) fn simulate_particles(
                     }
                     return;
                 }
+                // Unlinked: the owner model is not in this frame's scene animate list, so the
+                // reference's effect pass (`0x821bfd` -> `0x828a00`) never reaches it; pool and age
+                // freeze (`[obj+0x88]` accumulates nothing) and resume with one frame's dt. A
+                // draining pool never freezes, or it could never empty.
+                if !linked && !emitter.draining {
+                    if !emitter.gated {
+                        emitter.gated = true;
+                        for slot in &emitter.model_instances {
+                            for (e, _) in &slot.meshes {
+                                scratch.hides.borrow_local_mut().push(*e);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if is_booth {
                     emitter.gated = false;
                 }
@@ -587,15 +614,13 @@ pub(super) fn simulate_particles(
                     }
                     None => (world_cam, cam_pos, cam_right, cam_up),
                 };
-                // The draw-set gate: the reference ticks an emitter only in the effect pass of a
-                // linked model (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`), whose culls
-                // also link a rejected doodad within 10 yd (`0x799a79` -> `0x799aab`); benilla gates
-                // on the draw set instead, so that emitter freezes. Outside the set pool and age
-                // freeze (`[obj+0x88]` accumulates nothing) and resume with one frame's dt. The
-                // far-clip term is needed: our projection's far plane is past `farclip`, and a
-                // level-4 owner fades only past 1200 yd.
-                if let Some(f) = fade.as_ref() {
-                    let in_set = f.in_draw_set(
+                // The draw-set gate: a linked model's emitters tick whatever the draw set, but out
+                // of the set nothing draws and its models hide once, as the reference's effect pass
+                // only poses a model its draw step takes (`0x828a00` gates the ribbon update on
+                // model+0x10 bit 0x8000 at `0x828e4b`/`0x828e52`). The far-clip term is needed: our projection's
+                // far plane is past `farclip`, and a level-4 owner fades only past 1200 yd.
+                let drawn = if let Some(f) = fade.as_ref() {
+                    f.in_draw_set(
                         cam_pos,
                         cam_fwd,
                         farclip,
@@ -611,26 +636,12 @@ pub(super) fn simulate_particles(
                         f.exterior_admitted(&exterior_gate, camera_instance),
                         // The window admits a whole building, not the sealed room the prop stands in.
                         gates.room_admits(f),
-                    );
-                    if !in_set {
-                        // Frozen: nothing pushed is nothing drawn; model instances hide once.
-                        if !emitter.gated {
-                            emitter.gated = true;
-                            for slot in &emitter.model_instances {
-                                for (e, _) in &slot.meshes {
-                                    scratch.hides.borrow_local_mut().push(*e);
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    emitter.gated = false;
+                    )
                 } else if !is_booth && !emitter.draining {
                     // Entity-owned emitters carry no `EmitterFade`, and vmangos streams transports
-                    // map-wide, so the far-clip wall applies to them too: the reference ticks particles
-                    // only in the effect pass of a model in the animate list (`0x821bfd` -> `0x828a00`).
-                    // Exempt: booth emitters (their own camera), draining ones (a frozen pool never
-                    // empties), a vanished owner (it drains). The subject is the owner's live position.
+                    // map-wide, so the far-clip wall bounds their draw too. Exempt: booth emitters
+                    // (their own camera), draining ones (a frozen pool never empties), a vanished
+                    // owner (it drains). The subject is the owner's live position.
                     let subject = match emitter.owner {
                         Some(o) => owners.at(o),
                         None => Some(emitter.anchor_pos),
@@ -638,21 +649,21 @@ pub(super) fn simulate_particles(
                     // And the owner's own draw verdict: an emitter is a world root, so a hide on its
                     // model's hierarchy never reaches it.
                     let owner_hidden = emitter.owner.is_some_and(|o| owners.hidden(o));
-                    if let Some(at) = subject {
-                        if owner_hidden
-                            || !crate::view::within_farclip(farclip, cam_pos, cam_fwd, at, 0.0)
-                        {
-                            if !emitter.gated {
-                                emitter.gated = true;
-                                for slot in &emitter.model_instances {
-                                    for (e, _) in &slot.meshes {
-                                        scratch.hides.borrow_local_mut().push(*e);
-                                    }
-                                }
-                            }
-                            return;
+                    subject.is_none_or(|at| {
+                        !owner_hidden
+                            && crate::view::within_farclip(farclip, cam_pos, cam_fwd, at, 0.0)
+                    })
+                } else {
+                    true
+                };
+                if drawn {
+                    emitter.gated = false;
+                } else if !emitter.gated {
+                    emitter.gated = true;
+                    for slot in &emitter.model_instances {
+                        for (e, _) in &slot.meshes {
+                            scratch.hides.borrow_local_mut().push(*e);
                         }
-                        emitter.gated = false;
                     }
                 }
                 // The draw alpha this cloud's particles take, computed before the field walk
@@ -696,7 +707,8 @@ pub(super) fn simulate_particles(
                     children,
                     geometry: _,
                     model_instances,
-                    gated: _,
+                    link_root: _,
+                    gated,
                     frozen: _,
                     clip,
                     gpu_template,
@@ -1040,6 +1052,11 @@ pub(super) fn simulate_particles(
                         child.def.lifespan_vary,
                     );
                     integrate_pool(&mut child.particles, &c_env);
+                }
+
+                // Linked but outside the draw set: the pool ticked this frame, nothing draws.
+                if *gated {
+                    return;
                 }
 
                 // 3. Expand each pool once its texture is resident, never the fallback. The anchor is

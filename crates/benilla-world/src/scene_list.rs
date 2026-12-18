@@ -145,6 +145,25 @@ pub struct DoodadOrder {
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SceneAnimLinked(pub bool);
 
+/// Reads a model root's scene animate list membership written by the frame's culls
+/// (`0x823f10`): a placed doodad's [`DoodadAnimHost`] or a unit's or GameObject's
+/// [`SceneAnimLinked`]. A root with neither yet judged is linked.
+#[derive(SystemParam)]
+pub(crate) struct ModelLinks<'w, 's> {
+    hosts: Query<'w, 's, &'static DoodadAnimHost>,
+    models: Query<'w, 's, &'static SceneAnimLinked>,
+}
+
+impl ModelLinks<'_, '_> {
+    /// Whether `root` is in this frame's animate list.
+    pub(crate) fn linked(&self, root: Entity) -> bool {
+        if let Ok(host) = self.hosts.get(root) {
+            return host.linked;
+        }
+        self.models.get(root).map_or(true, |l| l.0)
+    }
+}
+
 /// The order of the models set in one sort-table lane, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SortTie {

@@ -68,7 +68,8 @@ use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet};
 use benilla_world::interact::WorldObject;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::{
-    self, DoodadOrder, MapLinkOrder, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
+    self, DoodadOrder, MapLinkOrder, Placed, SceneAnimLinked, SceneBounds, SceneCull, SceneRooms,
+    SetStep, SortView,
 };
 use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
@@ -76,7 +77,9 @@ use benilla_world::wmo_portal::UnitWmoRoom;
 use benilla_world::world_unit::ObjectHidden;
 
 use crate::creature_anim::events::{fire_unit_keys, ScannedUnit, UnitTracks};
-use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
+use crate::creature_anim::{
+    advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
+};
 use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
@@ -104,6 +107,26 @@ type CullDoodad = (
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
 type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
+/// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
+/// room and frame for the membership test its emitters and ribbons read.
+type UnkeyedModel = (
+    Entity,
+    Option<&'static SceneBounds>,
+    Option<&'static UnitWmoRoom>,
+    Has<ObjectHidden>,
+    &'static GlobalTransform,
+    Option<&'static MapLinkOrder>,
+);
+/// The unkeyed visuals are those the two keyed walks skip: no animations or player, or a
+/// GameObject neither keyed nor driven and a unit without a driver.
+type UnkeyedFilter = (
+    With<SceneAnimLinked>,
+    Or<(
+        Without<ModelAnimations>,
+        Without<AnimationPlayer>,
+        (Without<GoAnim>, Without<Transport>, Without<AnimDriver>),
+    )>,
+);
 
 /// Which model one animate-list link is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -158,8 +181,11 @@ pub(crate) fn cull_scene_anim_list(
     mut doodads: Query<CullDoodad>,
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
+    unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
+    mut links: Query<&mut SceneAnimLinked>,
     map_orders: Query<&'static MapLinkOrder>,
     placed: crate::pass_now::PlacedNow,
+    mut commands: Commands,
     mut list: ResMut<AnimateList>,
 ) {
     // No world camera, no world scene render and no animate list: a rig harness's units fire in
@@ -186,6 +212,15 @@ pub(crate) fn cull_scene_anim_list(
     list.last
         .retain(|entity, _| doodads.contains(*entity) || gos.get(*entity).is_ok());
     list.units.retain(|entity| units.get(entity).is_ok());
+    let mut write_link = |entity: Entity, linked: bool| {
+        if let Ok(mut l) = links.get_mut(entity) {
+            if l.0 != linked {
+                l.0 = linked;
+            }
+        } else {
+            commands.entity(entity).try_insert(SceneAnimLinked(linked));
+        }
+    };
 
     // The culls' 10 yd rule (`0x799a79`, `0x7988fc`, `0x799c18`) is the doodad gate's verdict: a
     // linked host animates and fires, an unlinked one stops, and one no cull reaches is unlinked.
@@ -214,15 +249,19 @@ pub(crate) fn cull_scene_anim_list(
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
-        match scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms) {
-            scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
-                list.linked.push((step, entity, Model::Object));
-            }
-            scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
-                _ = list.last.remove(&entity);
-                stopped += 1;
-            }
-        }
+        let linked_now =
+            match scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms) {
+                scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
+                    list.linked.push((step, entity, Model::Object));
+                    true
+                }
+                scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
+                    _ = list.last.remove(&entity);
+                    stopped += 1;
+                    false
+                }
+            };
+        write_link(entity, linked_now);
     }
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
@@ -231,15 +270,31 @@ pub(crate) fn cull_scene_anim_list(
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
-        match scene_list::object_step(&view, &cull, &at, link, room, false, &rooms) {
+        let linked_now = match scene_list::object_step(&view, &cull, &at, link, room, false, &rooms)
+        {
             scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
                 list.linked.push((step, entity, Model::Unit));
+                true
             }
             scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
                 list.units.forget(entity);
                 stopped += 1;
+                false
             }
-        }
+        };
+        write_link(entity, linked_now);
+    }
+    // The remaining attached visuals: their effects follow the same membership, though no key
+    // walk listens for them.
+    for (entity, bounds, room, hidden, world, link) in &unkeyed {
+        let world = placed.global(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
+        let link = link.copied().unwrap_or_default();
+        let linked_now = matches!(
+            scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms),
+            scene_list::ModelStep::Set(_) | scene_list::ModelStep::SetAfterStop(_)
+        );
+        write_link(entity, linked_now);
     }
     // The culls set in set order; this frame's models head-link in the reverse of the walk
     // order, so the last set sits at the head (`0x823f10` links each at the head).

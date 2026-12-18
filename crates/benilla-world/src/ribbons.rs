@@ -62,11 +62,17 @@ pub struct RibbonTrail {
     /// reference's ribbon leg drops the draw below a render-alpha threshold (alpha
     /// `block+0x3c × Model+0x19c`). Whether that alpha also scales the strip is untraced.
     alpha_src: Option<Entity>,
-    /// The placed model's [`crate::particles::EmitterFade`]: the reference ticks and draws a
-    /// model's emitters inside that model's draw step, so a trail takes its quad clouds' draw-set
-    /// gate. Held by value: as a component it would join the particle sim's fade query and, by its
-    /// `WmoGroupVis`, `apply_model_visibility`'s. `None` for an entity-owned trail.
+    /// The placed model's [`crate::particles::EmitterFade`]: the reference draws a model's
+    /// emitters and ribbons in the effect pass of a linked model (`0x821bfd` -> `0x828a00`), so a
+    /// trail takes its quad clouds' draw-set gate. Held by value: as a component it would join the
+    /// particle sim's fade query and, by its `WmoGroupVis`, `apply_model_visibility`'s. `None`
+    /// for an entity-owned trail.
     fade: Option<crate::particles::EmitterFade>,
+    /// The model root whose scene animate list membership gates the tick (`0x821bfd` ->
+    /// `0x828a00` -> `0x980090` at `0x828e8a`): a placed doodad's
+    /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
+    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone.
+    link_root: Option<Entity>,
     /// The frame the committed edges are stored in: world on the ground, the deck while the owning
     /// model rides a transport ([`crate::ride_frame`]). The reference stores and re-projects them
     /// with no `0x100` gate: a trail is always ride-framed, a particle cloud only in world mode.
@@ -137,6 +143,32 @@ pub fn spawn_ribbon(
     alpha_src: Option<Entity>,
     fade: Option<crate::particles::EmitterFade>,
 ) -> Option<Entity> {
+    spawn_ribbon_linked(
+        commands,
+        ribbon,
+        owner,
+        use_pivot,
+        owner_scale,
+        seq,
+        alpha_src,
+        fade,
+        None,
+    )
+}
+
+/// Spawns a trail as [`spawn_ribbon`] does, and records the model root whose scene animate list
+/// membership gates its tick (`0x821bfd` -> `0x828a00` -> `0x980090`).
+pub fn spawn_ribbon_linked(
+    commands: &mut Commands,
+    ribbon: &ModelRibbon,
+    owner: Entity,
+    use_pivot: bool,
+    owner_scale: f32,
+    seq: RibbonSeq,
+    alpha_src: Option<Entity>,
+    fade: Option<crate::particles::EmitterFade>,
+    link_root: Option<Entity>,
+) -> Option<Entity> {
     // `WOW_NO_PARTICLES` turns ribbons off too.
     if std::env::var_os("WOW_NO_PARTICLES").is_some() {
         return None;
@@ -171,6 +203,7 @@ pub fn spawn_ribbon(
                     seq,
                     alpha_src,
                     fade,
+                    link_root,
                     ride: crate::ride_frame::StoredFrame::default(),
                     edges: VecDeque::new(),
                     accumulator: 0.0,
@@ -201,6 +234,8 @@ pub(crate) fn simulate_ribbons(
     interleave: crate::particles::WaterInterleave,
     // The draw-set gate's scene inputs, the same bundle `simulate_particles` reads.
     gates: crate::particles::sim::SceneGates,
+    // The model roots' scene animate list membership written by the frame's culls.
+    links: crate::scene_list::ModelLinks,
     rides: crate::ride_frame::RideFrames,
     mut verdict: ResMut<RibbonVerdict>,
     mut trails: Query<
@@ -233,6 +268,7 @@ pub(crate) fn simulate_ribbons(
             seq,
             alpha_src,
             fade,
+            link_root,
             ride,
             edges,
             accumulator,
@@ -282,12 +318,28 @@ pub(crate) fn simulate_ribbons(
             None => (None, None),
         };
 
-        // The draw-set gate: the reference updates a model's ribbons in the effect pass of a linked
-        // model (`0x821bfd` -> `0x828a00` -> `0x980090`), whose culls also link a rejected doodad
-        // within 10 yd (`0x799a79` -> `0x799aab`); benilla gates on the draw set instead, so a trail
-        // culled by the sphere freezes and resumes with one frame's dt. A draining trail never
-        // freezes: frozen, it could never empty and despawn.
-        let admitted = match (head, fade.as_ref()) {
+        // The animate-list gate: the reference updates a model's ribbons in the effect pass of a
+        // linked model (`0x821bfd` -> `0x828a00` -> `0x980090` at `0x828e8a`), whose culls also
+        // link a rejected doodad within 10 yd (`0x799a79` -> `0x799aab`); unlinked, a trail
+        // freezes and resumes with one frame's dt. A draining trail never freezes: frozen, it
+        // could never empty and despawn.
+        let linked = match (*link_root, head.is_some()) {
+            (_, false) => true,
+            (root, true) => root
+                .or(*alpha_src)
+                .or(*owner)
+                .is_none_or(|r| links.linked(r)),
+        };
+        if !linked {
+            // Expiry reads the shared clock (`now - born`), so a frozen trail moves `born` on by
+            // dt to hold each edge's age.
+            for e in edges.iter_mut() {
+                e.born += dt;
+            }
+            continue;
+        }
+        // The draw-set gate: a linked trail still ticks outside the draw set, but draws nothing.
+        let drawn = match (head, fade.as_ref()) {
             (Some(_), Some(f)) => f.in_draw_set(
                 cam_pos,
                 cam_fwd,
@@ -309,17 +361,8 @@ pub(crate) fn simulate_ribbons(
             (Some((node, _)), None) => {
                 crate::view::within_farclip(farclip, cam_pos, cam_fwd, node, 0.0)
             }
-            // Draining: never frozen.
             (None, _) => true,
         };
-        if !admitted {
-            // Expiry reads the shared clock (`now - born`), so a frozen trail moves `born` on by
-            // dt to hold each edge's age.
-            for e in edges.iter_mut() {
-                e.born += dt;
-            }
-            continue;
-        }
 
         // Heights sample at commit, since the reference stores each edge's vertex pair; colour
         // and alpha sample per frame.
@@ -388,6 +431,11 @@ pub(crate) fn simulate_ribbons(
                     age: back,
                 });
             }
+        }
+
+        // Outside the draw set the trail ticked this frame but draws nothing.
+        if !drawn {
+            continue;
         }
 
         // The strip, head first: `u` slides with age across the tex-slot cell, `v` spans its band.
@@ -521,7 +569,6 @@ impl Plugin for RibbonPlugin {
 #[cfg(test)]
 mod tests {
     use super::gravity_step;
-
     #[test]
     fn gravity_telescopes_to_g_t_squared_at_any_frame_rate() {
         for &g in &[0.5_f32, 1.0, 1.5, 2.0, 5.0, -1.0] {

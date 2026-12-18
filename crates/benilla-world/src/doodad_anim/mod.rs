@@ -265,14 +265,17 @@ pub fn spawn_anim_host(
 }
 
 /// The anim root of one animated placement: the gate's state and what to re-arm on resume.
-/// It despawns with its tile, its bone anchors with it.
+/// It despawns with its tile, its bone anchors with it. A static placement that only carries
+/// emitters or ribbons gets one too, so every map doodad takes the scene culls' verdict
+/// (`0x799a79` -> `0x799aab`/`0x799a8c`).
 #[derive(Component)]
 pub struct DoodadAnimHost {
     /// The placement's skinned submeshes; the draw set admits the host on them.
     pub(crate) meshes: Vec<Entity>,
     /// The draw-set gate of a meshless (particles-only) host: the [`crate::particles::EmitterFade`]
-    /// its emitters, ribbons and lights were built with, so they freeze together. It carries the
-    /// prop's building (instance and room), without which a sealed room would park its own props.
+    /// its emitters, ribbons and lights were built with, so they cull and draw together. It
+    /// carries the prop's building (instance and room), without which a sealed room would park
+    /// its own props.
     pub(crate) fade: crate::particles::EmitterFade,
     /// The armed clip's graph node and duration (secs); `None` on the gseq-only tier.
     pub(crate) clip: Option<(AnimationNodeIndex, f32)>,

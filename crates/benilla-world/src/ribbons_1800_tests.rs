@@ -20,8 +20,10 @@ fn ribbon_test_app() -> App {
         .init_resource::<crate::liquid::WaterIndex>()
         .init_resource::<RibbonVerdict>()
         .add_systems(PostUpdate, simulate_ribbons);
-    let looking = Transform::from_translation(Vec3::ZERO)
-        .looking_to(benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+    let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+        benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+        Vec3::Y,
+    );
     let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
         fov: std::f32::consts::FRAC_PI_2,
         aspect_ratio: 1.0,
@@ -32,8 +34,12 @@ fn ribbon_test_app() -> App {
     let frustum = Frustum::from_clip_from_world(
         &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
     );
-    app.world_mut()
-        .spawn((WorldCamera, GlobalTransform::from(looking), frustum, projection));
+    app.world_mut().spawn((
+        WorldCamera,
+        GlobalTransform::from(looking),
+        frustum,
+        projection,
+    ));
     app
 }
 

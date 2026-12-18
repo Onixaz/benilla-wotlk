@@ -1725,6 +1725,8 @@ fn build_tile(
                 alpha: None,
                 light_node: None,
                 on_owner_loss: OwnerLoss::Free,
+                // A UI model tile is not in the world's scene animate list.
+                link_root: None,
             },
             EmitClock::Host(root),
         ) else {

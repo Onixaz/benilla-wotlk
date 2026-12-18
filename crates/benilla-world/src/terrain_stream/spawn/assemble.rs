@@ -16,6 +16,7 @@ use crate::mesh_tag::alpha_bits;
 use crate::model_fade::DoodadFade;
 use crate::model_render::{model_material, MaterialCache, ShadeSel};
 use crate::model_render::{ModelKind, ModelPart};
+use crate::vis_chain::VisChainOnly;
 use benilla_assets::materials::WowModelMaterial;
 
 /// What one placement's anim host armed, for the fx spawned beside its submeshes.
@@ -155,8 +156,24 @@ pub fn spawn_model_entities(
     let rig_root = host.as_ref().map(|h| h.root);
     // The root whose player arms the loader-idle chain, which the sequence-keyed consumers read.
     let arm = host.as_ref().and_then(|h| h.seq.map(|_| h.root));
+    // An emitter- or ribbon-bearing placement with no anim host still gets a root the scene
+    // culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects tick
+    // only while linked.
+    let synthetic_root = (host.is_none()
+        && !dormant
+        && !entity_hosted
+        && m2.is_some_and(|(m, _)| !m.emitters.is_empty() || !m.ribbons.is_empty()))
+    .then(|| {
+        commands
+            .spawn((transform, Visibility::default()))
+            .vis_chain_only()
+            .id()
+    });
     if let Some(h) = &host {
         out.push(h.root);
+    }
+    if let Some(root) = synthetic_root {
+        out.push(root);
     }
     let mut skinned_meshes: Vec<Entity> = Vec::new();
     // The parts with a `SkinnedTwin`, which the lazy rig's wake promotes to skinned.
@@ -847,6 +864,27 @@ pub fn spawn_model_entities(
         let root = h.root;
         let anchors = h.finish(commands);
         PlacementHost { anchors, root, arm }
+    });
+    let placement_host = placement_host.or_else(|| {
+        let root = synthetic_root?;
+        commands.entity(root).insert(DoodadAnimHost {
+            meshes: Vec::new(),
+            fade: fade.clone(),
+            clip: None,
+            armed_at: 0.0,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            linked: false,
+            active: false,
+            drawn: false,
+            parked_at: 0.0,
+            fade_out: None,
+        });
+        Some(PlacementHost {
+            anchors: Vec::new(),
+            root,
+            arm: None,
+        })
     });
     SpawnedModel {
         entities: out,

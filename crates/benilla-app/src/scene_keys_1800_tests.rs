@@ -2,9 +2,9 @@
 //! (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`) and draw by the draw set.
 
 use super::*;
-use bevy::ecs::system::RunSystemOnce;
-use benilla_world::scene_list::SceneAnimLinked;
 use crate::creature_anim::AnimDriver;
+use benilla_world::scene_list::SceneAnimLinked;
+use bevy::ecs::system::RunSystemOnce;
 
 /// The key app's 90° square projection and camera facing WoW +X.
 fn test_projection() -> Projection {
@@ -49,8 +49,10 @@ fn effects_app() -> App {
         benilla_world::doodad_anim::DoodadGateSet
             .before(benilla_world::schedule::SceneStep::Effects),
     );
-    let looking = Transform::from_translation(Vec3::ZERO)
-        .looking_to(benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+    let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+        benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+        Vec3::Y,
+    );
     let projection = test_projection();
     let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
         &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
@@ -68,7 +70,9 @@ fn effects_app() -> App {
 
 /// Turns the world camera to look along a WoW direction from the origin.
 fn look_along(app: &mut App, dir: [f32; 3]) {
-    let mut state = app.world_mut().query_filtered::<Entity, With<WorldCamera>>();
+    let mut state = app
+        .world_mut()
+        .query_filtered::<Entity, With<WorldCamera>>();
     let camera = state.single(app.world()).expect("one world camera");
     let transform = Transform::from_translation(Vec3::ZERO)
         .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y);
@@ -144,20 +148,18 @@ fn spawn_test_emitter(
     };
     let e = app
         .world_mut()
-        .run_system_once(
-            move |mut commands: Commands| -> Option<Entity> {
-                spawn_emitter(
-                    &mut commands,
-                    &emitter,
-                    Transform::IDENTITY,
-                    EmitterFrames {
-                        anchor: Some(anchor),
-                        ..default()
-                    },
-                    EmitClock::Pinned,
-                )
-            },
-        )
+        .run_system_once(move |mut commands: Commands| -> Option<Entity> {
+            spawn_emitter(
+                &mut commands,
+                &emitter,
+                Transform::IDENTITY,
+                EmitterFrames {
+                    anchor: Some(anchor),
+                    ..default()
+                },
+                EmitClock::Pinned,
+            )
+        })
         .expect("the spawn system runs")
         .expect("the emitter spawns");
     let mut entity = app.world_mut().entity_mut(e);
@@ -203,9 +205,7 @@ fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond(
         &mut app,
         far,
         Some(benilla_world::particles::EmitterFade::test_sphere(
-            0.5,
-            2.0,
-            far_center,
+            0.5, 2.0, far_center,
         )),
     );
     for _ in 0..4 {
@@ -259,7 +259,8 @@ fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond(
 fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
     let mut app = effects_app();
     let mut player = AnimationPlayer::default();
-    player.play(bevy::animation::graph::AnimationNodeIndex::new(0))
+    player
+        .play(bevy::animation::graph::AnimationNodeIndex::new(0))
         .repeat();
     let at = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
     let bounds = SceneBounds {
@@ -280,7 +281,8 @@ fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
         ))
         .id();
     let mut player = AnimationPlayer::default();
-    player.play(bevy::animation::graph::AnimationNodeIndex::new(0))
+    player
+        .play(bevy::animation::graph::AnimationNodeIndex::new(0))
         .repeat();
     let unit = app
         .world_mut()
@@ -317,8 +319,7 @@ fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
     // Move both behind the camera past the sorted-models reach: the culls stop them.
     let away = benilla_assets::coords::wow_to_bevy([-40.0, 0.0, 0.0]);
     for e in [go, unit] {
-        *app.world_mut().get_mut::<Transform>(e).unwrap() =
-            Transform::from_translation(away);
+        *app.world_mut().get_mut::<Transform>(e).unwrap() = Transform::from_translation(away);
         *app.world_mut().get_mut::<GlobalTransform>(e).unwrap() =
             GlobalTransform::from_translation(away);
     }

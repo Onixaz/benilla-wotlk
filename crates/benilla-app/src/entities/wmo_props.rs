@@ -505,6 +505,8 @@ pub(super) fn spawn_wmo_gameobject_props(
                             // reach its emitters.
                             light_node: None,
                             alpha: None,
+                            // The host GameObject's scene animate list membership gates the prop.
+                            link_root: Some(entity),
                         },
                         // A placed prop re-rolls its variation every play window, so the emitter
                         // reads the slot and clip time off the host's live player each frame.
@@ -525,7 +527,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                         .as_ref()
                         .and_then(|h| h.anchor(rb.def.bone))
                         .map_or((root, false), |a| (a, true));
-                    if benilla_world::ribbons::spawn_ribbon(
+                    if benilla_world::ribbons::spawn_ribbon_linked(
                         &mut commands,
                         rb,
                         owner,
@@ -539,6 +541,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                         // alpha, not the `Visibility` the off-map hide writes, but no 1.12
                         // transport prop authors a ribbon.
                         None,
+                        Some(entity),
                     )
                     .is_some()
                     {

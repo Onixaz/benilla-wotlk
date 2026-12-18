@@ -238,7 +238,13 @@ pub struct ParticleEmitter {
     water_bound: (Vec3, f32),
     /// No quads until it is resident, or the engine fallback flashes through the additive blend.
     texture: Handle<Image>,
-    /// True while the owner is out of the frame's draw set; a gated pool pushes no quads.
+    /// The model root whose scene animate list membership governs this cloud's tick
+    /// (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`): a placed doodad's
+    /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
+    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone.
+    link_root: Option<Entity>,
+    /// True while the cloud did not draw this frame (unlinked or outside the draw set); a
+    /// gated pool pushes no quads and hides its model instances.
     gated: bool,
     /// The owner's freeze, for a scene its camera cannot report (all `<Model>` tile panes share one
     /// camera): it holds pool and age, but never on a [`Self::draining`] emitter.
@@ -341,6 +347,9 @@ pub struct EmitterFrames {
     pub light_node: Option<Entity>,
     /// What losing `owner` means ([`OwnerLoss`]).
     pub on_owner_loss: OwnerLoss,
+    /// The model root whose animate list membership gates this cloud's tick; `None` for an
+    /// effect with no scene model.
+    pub link_root: Option<Entity>,
 }
 
 impl ParticleEmitter {
@@ -406,7 +415,7 @@ impl ParticleEmitter {
         owner_last_bias(self.owner_reach)
     }
 
-    /// Whether the draw-set gate let this emitter tick and push quads this frame.
+    /// Whether this emitter drew this frame: linked and admitted by its draw set.
     pub fn drawn(&self) -> bool {
         !self.gated
     }
@@ -520,10 +529,10 @@ impl ParticleEmitter {
 }
 
 /// A placed model's draw-set gate, shared with its ribbons ([`crate::ribbons`]): out of the draw
-/// set an emitter neither simulates nor draws; the reference ticks particles in the effect pass of
-/// the animate list (`0x821bfd` -> `0x828a00`), which a doodad rejected within 10 yd still joins
-/// (`0x799a79` -> `0x799aab`). Inside the set only emission LOD applies. Entity-owned emitters
-/// carry none: server visibility bounds them.
+/// set an emitter does not draw, though it still ticks while its model is linked in the animate
+/// list (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`, which a doodad rejected within
+/// 10 yd joins at `0x799a79` -> `0x799aab`); unlinked it freezes. Inside the set only emission
+/// LOD applies. Entity-owned emitters carry none: server visibility bounds them.
 #[derive(Component, Clone)]
 pub struct EmitterFade {
     /// The owner doodad's world bounding-sphere radius, for the far-clip and window tests.
@@ -586,14 +595,14 @@ impl EmitterFade {
         }
     }
 
-    /// Whether the owner is in the frame's scene worklist, so its emitters tick and draw. The
+    /// Whether the owner is in the frame's draw set, so its emitters and ribbons draw. The
     /// first four terms test the owner's fade sphere (`[rec+0x68]`):
     /// 1. the size-levelled distance fade is above zero ([`crate::model_fade`]),
     /// 2. the sphere is inside the far-clip wall ([`crate::view::within_farclip`]), since term 1
     ///    admits a never-fading owner (a brazier) at any distance,
     /// 3. `lateral_in_frustum`, the side and near planes,
-    /// 4. `exterior_admitted`: the reference links a doodad into the worklist through the
-    ///    per-window populate walk, and an unlinked one emits nothing,
+    /// 4. `exterior_admitted`: the reference draws a doodad admitted through the per-window
+    ///    populate walk, and an unlinked one draws nothing,
     /// 5. `room_admitted`, the portal PVS of the owner's room ([`Self::room_admitted`]).
     pub fn in_draw_set(
         &self,
@@ -710,6 +719,7 @@ pub fn spawn_emitter(
             owner_reach,
             water_bound: emitter.water_bound,
             texture,
+            link_root: frames.link_root,
             gated: false,
             frozen: false,
             recursion: emitter.recursion.clone(),
