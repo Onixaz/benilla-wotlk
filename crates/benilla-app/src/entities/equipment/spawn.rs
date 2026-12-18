@@ -1753,6 +1753,248 @@ mod tests {
         assert_eq!(after[4], Some(shoulder_root), "the shoulders are untouched");
     }
 
+    /// A model with an attachment visibility track advances its own idle clock (`0x82e550` samples
+    /// each record at the bone state's sequence, `0x82e5a1`-`0x82e5ab` -> `0x82b280`), which the
+    /// parent's attachment pass drives (`0x82e608` -> `0x82e680`): a track that hides a glow slot
+    /// at t = 0 and shows it after half a second toggles the glow's emitters.
+    #[test]
+    fn an_items_attachment_track_follows_its_looping_idle_clock() {
+        use std::sync::Arc;
+
+        use bevy::animation::AnimationClip;
+        use bevy::animation::graph::AnimationGraph;
+        use bevy::asset::AssetPlugin;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::time::TimeUpdateStrategy;
+
+        use benilla_assets::materials::WowModelMaterial;
+        use benilla_assets::{AnimClip, ModelAnimations, PoseSource};
+
+        use crate::entities::spell_fx::{attach_effect_visuals, FxMaterials, FxTintAnims};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_asset::<WowModelMaterial>()
+            .init_resource::<FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<Assets<Mesh>>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        benilla_world::particles::add_particle_sim(&mut app);
+        app.add_systems(
+            PostUpdate,
+            (
+                bevy::animation::transition::advance_transitions,
+                bevy::animation::advance_animations,
+                bevy::animation::transition::expire_completed_transitions,
+            )
+                .chain()
+                .in_set(bevy::app::AnimationSystems),
+        );
+        let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+            benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+            Vec3::Y,
+        );
+        let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view()
+                * GlobalTransform::from(looking).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            benilla_world::view::WorldCamera,
+            looking,
+            GlobalTransform::from(looking),
+            frustum,
+            Camera::default(),
+            projection,
+        ));
+
+        let mut clip_asset = AnimationClip::default();
+        clip_asset.set_duration(1.0);
+        let clip_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(clip_asset);
+        let (graph, node) = AnimationGraph::from_clip(clip_handle);
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationGraph>>()
+            .add(graph);
+        let mut pose_src = PoseSource::default();
+        pose_src.set_node_seq(node, 0);
+        let track = benilla_formats::KeyAnim {
+            period: 1.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 0.0), (0.5, 1.0)],
+        };
+        let loops = benilla_formats::SeqLoops::new(vec![Some(track)]).expect("a loop");
+        let mut dm = empty_display();
+        dm.animations = Some(ModelAnimations {
+            graph: graph_handle,
+            clips: vec![AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node,
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: true,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Arc::new(pose_src),
+        });
+        dm.attachment_visibility = Arc::new(benilla_formats::AttachmentVisibility::new(vec![
+            Some(loops),
+        ]));
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        displays.models.insert((7, ItemModelKind::Weapon), dm);
+        app.insert_resource(displays);
+
+        let bones = BoneAttach {
+            points: HashMap::from([(attach_id::HAND_RIGHT, (1u16, Vec3::ZERO))]),
+            markers: HashMap::new(),
+        };
+        let mut items = HeldItems::default();
+        items.slots[0] = Some(HeldSlot {
+            display: 7,
+            kind: ItemModelKind::Weapon,
+            attach: attach_id::HAND_RIGHT,
+            visual: NO_GLOW,
+        });
+        let wearer = app
+            .world_mut()
+            .spawn((items, bones, Transform::default()))
+            .id();
+        let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+        app.world_mut().entity_mut(wearer).insert(pose);
+        app.add_systems(Update, attach_held_items);
+        app.update();
+        let item_root = roots_of(&app, wearer)[0].expect("the item root");
+
+        let texture = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let emitter = benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(texture),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let mut fx_dm = empty_display();
+        fx_dm.emitters = vec![emitter];
+        let glow = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                GlobalTransform::default(),
+                Visibility::default(),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut mats: ResMut<Assets<WowModelMaterial>>,
+                      mut tint: ResMut<FxTintAnims>,
+                      mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                      mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                      ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
+                      mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                    assert!(attach_effect_visuals(
+                        &mut commands,
+                        glow,
+                        &fx_dm,
+                        0.0,
+                        false,
+                        crate::entities::spell_fx::EffectHost {
+                            parent: Some(item_root),
+                            slot: Some(0),
+                        },
+                        None,
+                        &mut FxMaterials {
+                            store: &mut mats,
+                            tint: &mut tint,
+                            uv: &mut uv,
+                            table: &mut table,
+                        },
+                        &ibps,
+                        &mut palettes,
+                        None,
+                    ));
+                },
+            )
+            .expect("the effect attach system runs");
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, With<benilla_world::particles::ParticleEmitter>>();
+        let glow_emitter = q.single(app.world()).expect("one glow emitter");
+
+        let mut saw_hidden = false;
+        let mut saw_shown = false;
+        for _ in 0..40 {
+            app.update();
+            let t = app.world().resource::<Time>().elapsed_secs();
+            let live = app
+                .world()
+                .get::<benilla_world::particles::ParticleEmitter>(glow_emitter)
+                .expect("the emitter")
+                .live();
+            if t <= 0.4 {
+                saw_hidden = true;
+                assert_eq!(live, 0, "hidden at t = {t}: the pool stays empty");
+            }
+            if (0.75..=0.95).contains(&t) {
+                saw_shown = true;
+                assert!(
+                    live > 0,
+                    "shown after 0.5 s at t = {t}: the emitter ticks ({live})"
+                );
+            }
+            if saw_shown {
+                break;
+            }
+        }
+        assert!(saw_hidden, "sampled the hidden half of the track");
+        assert!(saw_shown, "sampled the shown half of the track");
+    }
+
     #[test]
     fn an_item_model_is_chained_to_its_wearer() {
         use benilla_world::model_fade::ParentModel;
