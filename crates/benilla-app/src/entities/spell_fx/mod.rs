@@ -2208,3 +2208,7 @@ mod tests {
         assert_eq!(node, AnimationNodeIndex::new(1));
     }
 }
+
+#[cfg(test)]
+#[path = "link_1800_tests.rs"]
+mod link_1800_tests;

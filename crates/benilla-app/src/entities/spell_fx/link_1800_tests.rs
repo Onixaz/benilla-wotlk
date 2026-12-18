@@ -1,0 +1,267 @@
+//! Pins for #1800: an effect attached to a parent model follows the parent's scene animate list
+//! membership (`0x8316bd` sets the child's parent, `0x821bf5` skips it in the list walk, and the
+//! parent's `0x828a00` child walk reaches it at `0x828f5e`).
+
+use super::*;
+use bevy::asset::AssetPlugin;
+use bevy::ecs::system::RunSystemOnce;
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::time::TimeUpdateStrategy;
+
+/// The minimal app running the effect spawn lane and both effect sims over a camera at the origin
+/// facing WoW +X, 100 ms a frame.
+fn fx_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<benilla_assets::WmoModel>();
+    app.init_asset::<SkinnedMeshInverseBindposes>();
+    app.init_asset::<WowModelMaterial>();
+    app.init_resource::<FxTintAnims>();
+    app.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+    app.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+    app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(100),
+    ));
+    benilla_world::particles::add_particle_sim(&mut app);
+    app.add_plugins(benilla_world::ribbons::RibbonPlugin);
+    let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+        benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+        Vec3::Y,
+    );
+    let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
+        fov: std::f32::consts::FRAC_PI_2,
+        aspect_ratio: 1.0,
+        near: 0.1,
+        far: 1000.0,
+        ..default()
+    });
+    let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+        &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+    );
+    app.world_mut().spawn((
+        benilla_world::view::WorldCamera,
+        looking,
+        GlobalTransform::from(looking),
+        frustum,
+        Camera::default(),
+        projection,
+    ));
+    app
+}
+
+/// A trail that commits ten edges a second, each living half a second.
+fn ribbon_def() -> benilla_formats::RibbonEmitterDef {
+    let track = |v: f32| benilla_formats::ValueTrack {
+        keys: vec![(0, v)],
+        interp: 0,
+    };
+    benilla_formats::RibbonEmitterDef {
+        bone: 0,
+        position: [0.0; 3],
+        texture: None,
+        blend: benilla_formats::ParticleBlend::Add,
+        blend_mode: None,
+        color: benilla_formats::ValueTrack {
+            keys: vec![(0, [1.0, 1.0, 1.0])],
+            interp: 0,
+        },
+        alpha: track(1.0),
+        height_above: track(1.0),
+        height_below: track(1.0),
+        edges_per_second: 10.0,
+        edge_lifetime: 0.5,
+        gravity: 0.0,
+        tile_rows: 1,
+        tile_cols: 1,
+        tex_slot: 0,
+        visible: None,
+    }
+}
+
+/// Attach one effect model with an emitter and a ribbon to `root` through the shared visual lane.
+fn attach_fx(app: &mut App, root: Entity, host: EffectHost) {
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let emitter = benilla_assets::ModelEmitter {
+        def: benilla_world::testing::plain_particle_def(),
+        texture: Some(texture.clone()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let ribbon = benilla_assets::ModelRibbon {
+        def: ribbon_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+    };
+    app.world_mut()
+        .run_system_once(move |mut commands: Commands,
+                                mut mats: ResMut<Assets<WowModelMaterial>>,
+                                mut tint: ResMut<FxTintAnims>,
+                                mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                                mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                                ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
+                                mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+            let mut dm = crate::entities::display::empty_shell();
+            dm.parts = Some(Vec::new());
+            dm.emitters = vec![emitter.clone()];
+            dm.ribbons = vec![ribbon.clone()];
+            let attached = attach_effect_visuals(
+                &mut commands,
+                root,
+                &dm,
+                0.0,
+                false,
+                host,
+                None,
+                &mut FxMaterials {
+                    store: &mut mats,
+                    tint: &mut tint,
+                    uv: &mut uv,
+                    table: &mut table,
+                },
+                &ibps,
+                &mut palettes,
+                None,
+            );
+            assert!(attached, "the effect model's parts are ready");
+        })
+        .expect("the attach system runs");
+}
+
+fn only_component<T: Component>(app: &mut App) -> Entity {
+    let mut q = app.world_mut().query_filtered::<Entity, With<T>>();
+    q.single(app.world()).expect("one entity")
+}
+
+fn live(app: &App, emitter: Entity) -> usize {
+    app.world()
+        .get::<benilla_world::particles::ParticleEmitter>(emitter)
+        .expect("the emitter")
+        .live()
+}
+
+fn edges(app: &App, trail: Entity) -> usize {
+    app.world()
+        .get::<benilla_world::ribbons::RibbonTrail>(trail)
+        .expect("the trail")
+        .shape()
+        .1
+}
+
+/// Spawn one effect root under `parent`, run it linked through `link`, then unlinked and linked
+/// again, asserting its emitter pool and trail edges hold while unlinked and resume after.
+fn assert_freezes_with_parent(app: &mut App, parent: Entity, link: Entity) {
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    attach_fx(
+        app,
+        root,
+        EffectHost {
+            parent: Some(parent),
+            ..Default::default()
+        },
+    );
+    let emitter = only_component::<benilla_world::particles::ParticleEmitter>(app);
+    let trail = only_component::<benilla_world::ribbons::RibbonTrail>(app);
+    for _ in 0..4 {
+        app.update();
+    }
+    let held_live = live(app, emitter);
+    let held_edges = edges(app, trail);
+    assert!(held_live > 0, "linked, the emitter births ({held_live})");
+    assert!(held_edges > 0, "linked, the trail commits ({held_edges})");
+    app.world_mut()
+        .get_mut::<benilla_world::scene_list::SceneAnimLinked>(link)
+        .unwrap()
+        .0 = false;
+    for _ in 0..4 {
+        app.update();
+        assert_eq!(live(app, emitter), held_live, "unlinked, the pool holds");
+        assert_eq!(edges(app, trail), held_edges, "unlinked, the trail holds");
+    }
+    app.world_mut()
+        .get_mut::<benilla_world::scene_list::SceneAnimLinked>(link)
+        .unwrap()
+        .0 = true;
+    app.update();
+    assert!(
+        live(app, emitter) > held_live,
+        "linked again, the emitter resumes"
+    );
+    assert!(
+        edges(app, trail) > held_edges,
+        "linked again, the trail resumes"
+    );
+}
+
+/// A unit's attached aura effect frees only while its unit is in the animate list; an unlinked
+/// unit (past the sorted-models reach) freezes its cloud and trail (`0x8316bd`, `0x821bf5`).
+#[test]
+fn an_attached_units_effect_freezes_when_the_unit_unlinks() {
+    let mut app = fx_app();
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    assert_freezes_with_parent(&mut app, unit, unit);
+}
+
+/// A GameObject's art-kit effect hangs on the object model (`0x713ea6`) and freezes with the
+/// object's animate list membership.
+#[test]
+fn a_gameobjects_art_kit_effect_freezes_when_the_object_unlinks() {
+    let mut app = fx_app();
+    let object = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    assert_freezes_with_parent(&mut app, object, object);
+}
+
+/// An item glow hangs on the item model (`0x4ea9ab`) under the wearer: it follows the wearer's
+/// animate list membership through the item root's parent chain.
+#[test]
+fn an_item_glow_effect_freezes_when_its_wearer_unlinks() {
+    let mut app = fx_app();
+    let wearer = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let item = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            benilla_world::model_fade::ParentModel(wearer),
+        ))
+        .id();
+    assert_freezes_with_parent(&mut app, item, wearer);
+}
