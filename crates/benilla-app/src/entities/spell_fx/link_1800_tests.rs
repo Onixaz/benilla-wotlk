@@ -79,8 +79,8 @@ fn ribbon_def() -> benilla_formats::RibbonEmitterDef {
     }
 }
 
-/// Attach one effect model with an emitter and a ribbon to `root` through the shared visual lane.
-fn attach_fx(app: &mut App, root: Entity, host: EffectHost) {
+/// One emitter and one ribbon sharing a fresh texture, for an effect model's visuals.
+fn fx_visuals(app: &mut App) -> (benilla_assets::ModelEmitter, benilla_assets::ModelRibbon) {
     let texture = app
         .world_mut()
         .resource_mut::<Assets<Image>>()
@@ -103,6 +103,12 @@ fn attach_fx(app: &mut App, root: Entity, host: EffectHost) {
         owner_reach: 0.0,
         water_bound: (Vec3::ZERO, 0.0),
     };
+    (emitter, ribbon)
+}
+
+/// Attach one effect model with an emitter and a ribbon to `root` through the shared visual lane.
+fn attach_fx(app: &mut App, root: Entity, host: EffectHost) {
+    let (emitter, ribbon) = fx_visuals(app);
     app.world_mut()
         .run_system_once(
             move |mut commands: Commands,
@@ -267,6 +273,89 @@ fn an_item_glow_effect_freezes_when_its_wearer_unlinks() {
         ))
         .id();
     assert_freezes_with_parent(&mut app, item, wearer);
+}
+
+/// A world-planted kit effect (kit column 14, attach id -1) is detached from its caster's model
+/// (`0x6f8c59` -> `0x6f8c6b` -> `0x8274f0` clears `+0x48`), so an unlinked caster leaves the
+/// plant's emitters and trail ticking as its own model (`0x821bf5`).
+#[test]
+fn a_planted_world_effect_keeps_ticking_when_its_caster_unlinks() {
+    const PATH: &str = "Spells\\WorldPlant.mdx";
+    let mut app = fx_app();
+    let (emitter_def, ribbon_def) = fx_visuals(&mut app);
+    let mut dm = crate::entities::display::empty_shell();
+    dm.parts = Some(Vec::new());
+    dm.emitters = vec![emitter_def];
+    dm.ribbons = vec![ribbon_def];
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(PATH.to_string(), dm)]),
+    });
+    app.add_systems(Update, attach_spell_fx);
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            Transform::default(),
+            GlobalTransform::default(),
+            FxAttached {
+                instances: vec![FxInstance {
+                    spell_id: 1,
+                    persistent: true,
+                    class: FxClass::AuraState,
+                    stage: FxStage::State,
+                    tag: benilla_formats::WORLD_EFFECT_TAG,
+                    effect: 1,
+                    path: PATH.to_string(),
+                    scale: 1.0,
+                    attach: None,
+                    own_alpha: false,
+                    kit_anim: None,
+                    root: None,
+                    expires: None,
+                    decaying: false,
+                    precast: None,
+                }],
+            },
+        ))
+        .id();
+    app.update();
+    let plant = only_component::<WorldPlantFx>(&mut app);
+    // The minimal app runs no visibility propagation; the grown tree reports the plant visible.
+    app.world_mut()
+        .entity_mut(plant)
+        .insert(InheritedVisibility::VISIBLE);
+    for _ in 0..4 {
+        app.update();
+    }
+    let emitter = only_component::<benilla_world::particles::ParticleEmitter>(&mut app);
+    let trail = only_component::<benilla_world::ribbons::RibbonTrail>(&mut app);
+    assert_eq!(
+        app.world()
+            .entity(plant)
+            .get::<benilla_world::model_fade::ParentModel>()
+            .map(|p| p.0),
+        Some(unit),
+        "the plant keeps its owner chain for the fade"
+    );
+    let held_live = live(&app, emitter);
+    let held_edges = edges(&app, trail);
+    assert!(held_live > 0, "linked, the emitter births ({held_live})");
+    assert!(held_edges > 0, "linked, the trail commits ({held_edges})");
+    app.world_mut()
+        .get_mut::<benilla_world::scene_list::SceneAnimLinked>(unit)
+        .unwrap()
+        .0 = false;
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(
+        live(&app, emitter) > held_live,
+        "the detached plant keeps emitting while its caster is unlinked"
+    );
+    assert!(
+        edges(&app, trail) > held_edges,
+        "the detached plant's trail keeps committing while its caster is unlinked"
+    );
 }
 
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
