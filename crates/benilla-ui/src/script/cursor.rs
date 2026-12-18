@@ -725,6 +725,16 @@ impl super::UiScript {
         self.model_ref().cursor.clone()
     }
 
+    /// Whether the game UI's mouse-down filter sees a payload (`0x51fa66`-`0x51faa1`): it tests the
+    /// item guid, the virtual item, money, spell, pet action, macro and stable pet globals; a set
+    /// (mode 13) lives only in its own global and the mode word (`0x520e00`, `0x520e06`).
+    pub fn cursor_payload_filtered(&self) -> bool {
+        self.model_ref()
+            .cursor
+            .as_ref()
+            .is_some_and(|c| mode_of(c) != 13)
+    }
+
     /// Copper held on the cursor (`[0xbd079c]`), 0 when none.
     pub fn cursor_money(&self) -> u32 {
         money::cursor_money(&self.model_ref())

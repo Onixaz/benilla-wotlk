@@ -766,18 +766,32 @@ pub(crate) fn run_input_pass(
         let at = p.clock.now();
         p.event_time.0 = at;
         // Whether a frame took this key message (`0x4943c0`), so it never reaches the world
-        // frame's binding (`0x4f6aeb` -> `0x4f6b56`).
+        // frame's binding (`0x4f6aeb` -> `0x4f6b56`), or a frame other than the world frame took
+        // this press (`0x495597`), whose binding only the world frame's handler runs (`0x4f6c76`).
         let mut eaten = false;
+        // The message went straight to the world frame, past every UI frame (`0x51fac0`).
+        let mut straight = false;
         if let Some(ui) = ui.as_mut() {
             crate::ui_script::safe_world::release(p);
-            // The game UI's filter, installed in the world only (`0x52aa83`), takes a press whole.
-            let filtered = in_world && ui.filter_mouse_down(world, taken);
-            if !filtered {
+            ui.hold_button(taken);
+            // The game UI's filter, installed in the world only (`0x52aa83`); the mouse mode is the
+            // one this message is dispatched in (`[event+0x10]`, from `0xb41828` at `0x47fe3c`).
+            let filtered = if in_world {
+                let relative = world
+                    .get_resource::<crate::player::CameraControl>()
+                    .is_some_and(crate::player::CameraControl::is_looking);
+                ui.filter_mouse(world, taken, relative)
+            } else {
+                crate::ui_script::Filtered::Passed
+            };
+            if filtered == crate::ui_script::Filtered::Passed {
                 eaten = ui.take(world, ui_inputs, taken, mods);
             }
             p = inputs.get_mut(world);
-            if filtered {
-                continue;
+            match filtered {
+                crate::ui_script::Filtered::Taken => continue,
+                crate::ui_script::Filtered::World => straight = true,
+                crate::ui_script::Filtered::Passed => {}
             }
         }
         if !in_world {
@@ -814,7 +828,7 @@ pub(crate) fn run_input_pass(
                 if !down {
                     release!(Held::Mouse(b));
                 } else if !sup
-                    && p.hover.0.is_none()
+                    && (straight || (p.hover.0.is_none() && !eaten))
                     && !p.state.latched.iter().any(|(k, _)| *k == Held::Mouse(b))
                 {
                     let chord = Chord {
@@ -2465,15 +2479,19 @@ mod tests {
     }
 
     /// The game UI's mouse-down filter (`0x51fa50` at `0x49551e`) runs ahead of every frame while
-    /// no frame holds the capture (`0x495514`): a right press with a payload held or a gift wrap
-    /// armed clears the cursor (`0x519280` at `0x51fab0`) and is taken whole (`0x51fab8`), so
-    /// neither the frame under the pointer nor the button's binding sees it. A frame holding the
-    /// capture takes the press past the filter.
+    /// no frame holds the capture (`0x495514`): a right press with a payload in a global it tests
+    /// (`0x51fa66`-`0x51faa1`) or a gift wrap armed clears the cursor (`0x519280` at `0x51fab0`)
+    /// and is taken whole (`0x51fab8`), so neither the frame under the pointer nor the button's
+    /// binding sees it. A set on the cursor is in none of them (`0x520e00`): its press goes on. A
+    /// frame holding the capture takes the press past the filter. A press the filter takes still
+    /// sets the event layer's button bit (`0x47fe54`), which `IsMouseButtonDown` reads
+    /// (`0x47d1d0` at `0x5148d9`).
     #[test]
     fn a_right_press_with_the_cursor_held_only_clears_it() {
         use bevy::window::{WindowEvent, WindowResolution};
         // `held` arms the cursor; `on_frame` puts the pointer on the frame; `capture` holds the
-        // left button on the frame first. Returns (OnMouseDown ran, binding ran, cursor left held).
+        // left button on the frame first. Returns (OnMouseDown ran, binding ran, cursor left held,
+        // `IsMouseButtonDown("RightButton")` after the press).
         let press = |held: &str, on_frame: bool, capture: bool| {
             let mut script = with_addon(ORDER_BINDINGS);
             script.seed_binding_set(
@@ -2489,6 +2507,14 @@ mod tests {
                     benilla_ui::script::CursorMoney { copper: 5 },
                 )),
                 "wrap" => script.arm_gift_wrap(0, 1),
+                "set" => {
+                    script.set_cursor_for_test(benilla_ui::script::CursorPayload::EquipmentSet(
+                        benilla_ui::script::CursorEquipmentSet {
+                            id: 1,
+                            texture: None,
+                        },
+                    ))
+                }
                 _ => {}
             }
             let mut app = vm_harness(script);
@@ -2548,38 +2574,169 @@ mod tests {
                     .non_send_resource::<UiScript>()
                     .gift_wrap_armed()
                     .is_some();
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .run("RIGHT = IsMouseButtonDown('RightButton') and 'held' or 'up'")
+                .expect("the read runs");
             (
                 lua_str(&app, "DOWN").contains("RightButton"),
                 lua_str(&app, "ORDER").contains('b'),
                 held,
+                lua_str(&app, "RIGHT") == "held",
             )
         };
         assert_eq!(
             press("", true, false),
-            (true, false, false),
+            (true, false, false, true),
             "an empty cursor: the frame takes the press"
         );
         assert_eq!(
             press("", false, false),
-            (false, true, false),
+            (false, true, false, true),
             "an empty cursor off the frames: the binding runs"
         );
         for held in ["money", "wrap"] {
             assert_eq!(
                 press(held, true, false),
-                (false, false, false),
-                "{held} on the frame: the filter only clears the cursor"
+                (false, false, false, true),
+                "{held} on the frame: the filter only clears the cursor, the button still down"
             );
             assert_eq!(
                 press(held, false, false),
-                (false, false, false),
+                (false, false, false, true),
                 "{held} off the frames: no binding either"
             );
         }
         assert_eq!(
+            press("set", true, false),
+            (true, false, true, true),
+            "a set on the frame: the frame takes the press, the set stays"
+        );
+        assert_eq!(
+            press("set", false, false),
+            (false, true, true, true),
+            "a set off the frames: the binding runs, the set stays"
+        );
+        assert_eq!(
             press("money", true, true),
-            (true, false, true),
+            (true, false, true, true),
             "a frame holding the capture takes the press past the filter"
+        );
+    }
+
+    /// While the mouse is in relative mode (`[event+0x10]`, `0x51fac0`), the game UI's filter
+    /// sends every press and release straight to the world frame (`0x51fada`, `0x51faea`) and
+    /// takes it: the frame under the pinned pointer sees neither edge and takes no capture, the
+    /// world frame runs its `OnMouseDown` and `OnMouseUp` (`0x48fc30`, `0x48fd84`), and the
+    /// button's binding runs (`0x563150` at `0x4f6c76`). With a frame holding the capture the
+    /// filter does not run (`0x495514`, `0x494804`): the press goes to the capture, not the world
+    /// frame, though the pointer is back over the world (`0x495527`), and runs no binding.
+    #[test]
+    fn a_press_in_relative_mode_goes_straight_to_the_world_frame() {
+        use bevy::window::{WindowEvent, WindowResolution};
+        // `relative` arms the look before the right press; `capture` holds the left button on the
+        // frame in an earlier pass. Returns (frame's scripts, world frame's scripts, binding ran,
+        // a frame holds the capture after the right press).
+        let press = |relative: bool, capture: bool| {
+            let mut script = with_addon(ORDER_BINDINGS);
+            script.seed_binding_set(1, Some(vec![("BUTTON2".into(), "LOGBUTTON".into())]));
+            script.load_binding_set(1);
+            let mut app = vm_harness(script);
+            app.add_message::<WindowEvent>();
+            let mut window = Window {
+                resolution: WindowResolution::new(1024, 768),
+                ..default()
+            };
+            window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+            let id = app
+                .world_mut()
+                .spawn((window, bevy::window::PrimaryWindow))
+                .id();
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .run(
+                    "FRAME, WORLD = '', '' \
+                     local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
+                     w:EnableMouse(true) \
+                     w:SetScript('OnMouseDown', function(_, b) WORLD = WORLD .. 'd' .. b end) \
+                     w:SetScript('OnMouseUp', function(_, b) WORLD = WORLD .. 'u' .. b end) \
+                     w:Show() \
+                     local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
+                     b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                     \
+                     b:SetScript('OnMouseDown', function(_, x) FRAME = FRAME .. 'd' .. x end) \
+                     b:SetScript('OnMouseUp', function(_, x) FRAME = FRAME .. 'u' .. x end) \
+                     b:Show()",
+                )
+                .expect("the frames load");
+            app.update();
+            app.world_mut()
+                .write_message(WindowEvent::CursorMoved(bevy::window::CursorMoved {
+                    window: id,
+                    position: Vec2::new(520.0, 768.0 - 320.0),
+                    delta: None,
+                }));
+            let post = |app: &mut App, button, state| {
+                let edge = MouseButtonInput {
+                    button,
+                    state,
+                    window: id,
+                };
+                let world = app.world_mut();
+                world.write_message(edge);
+                world.write_message(WindowEvent::MouseButtonInput(edge));
+            };
+            if capture {
+                post(&mut app, MouseButton::Left, ButtonState::Pressed);
+                app.update();
+            }
+            if relative {
+                app.insert_resource(crate::player::CameraControl::looking_for_test());
+            }
+            post(&mut app, MouseButton::Right, ButtonState::Pressed);
+            app.update();
+            let held = app
+                .world()
+                .non_send_resource::<UiScript>()
+                .mouse_capture_held();
+            post(&mut app, MouseButton::Right, ButtonState::Released);
+            app.update();
+            (
+                lua_str(&app, "FRAME"),
+                lua_str(&app, "WORLD"),
+                lua_str(&app, "ORDER").contains('b'),
+                held,
+            )
+        };
+        assert_eq!(
+            press(false, false),
+            (
+                "dRightButtonuRightButton".to_string(),
+                String::new(),
+                false,
+                true
+            ),
+            "the normal mode: the frame takes both edges and the capture"
+        );
+        assert_eq!(
+            press(true, false),
+            (
+                String::new(),
+                "dRightButtonuRightButton".to_string(),
+                true,
+                false
+            ),
+            "relative mode: the world frame takes both, the binding runs, no capture"
+        );
+        assert_eq!(
+            press(true, true),
+            (
+                "dLeftButtondRightButtonuRightButton".to_string(),
+                String::new(),
+                false,
+                true
+            ),
+            "a frame holding the capture takes the press past the filter, and no binding runs"
         );
     }
 

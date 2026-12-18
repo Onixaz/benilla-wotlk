@@ -157,6 +157,15 @@ impl UiScript {
         self.model_ref().mouse_capture.is_some()
     }
 
+    /// Whether a modifier drag or a title-region move runs (`[top+0xd10]` 1 or 2), which the
+    /// mouse-up handler ends ahead of the game UI's filter (`0x4947ec`-`0x4947fb`).
+    pub fn auto_move_held(&self) -> bool {
+        self.model_ref()
+            .moving
+            .as_ref()
+            .is_some_and(|m| m.auto_stop)
+    }
+
     /// The world frame's layer update, its focus test (`0x4fa091`, `0x4fa094`): whether the world
     /// frame holds the mouse focus now. A nameplate never takes it, its mouse disabled
     /// (`0x98ffb9`): the world frame picks the plate under the pointer itself.
@@ -609,6 +618,65 @@ impl UiScript {
             .is_some_and(|r| point_in_rect(*r, x, y))
     }
 
+    /// The event layer's button word (`0xb41834`), which `IsMouseButtonDown` reads (`0x47d1d0` at
+    /// `0x5148d9`): a press sets its bit as its message is dispatched (`0x47fe54`), a release
+    /// clears it (`0x47ff38`), whatever the handlers then do with the message.
+    pub fn set_mouse_button_held(&mut self, button: &str, down: bool) {
+        let bit = string_to_mouse_button(button);
+        let mut model = self.model_mut();
+        if down {
+            model.mouse_buttons_down |= bit;
+        } else {
+            model.mouse_buttons_down &= !bit;
+        }
+    }
+
+    /// A press or release the game UI's filter sends straight to the world frame while the mouse
+    /// is in relative mode (`0x51fac0`-`0x51faf9`): no hit test, raise or capture, only the world
+    /// frame's own handler's frame half. A press arms its drag and runs its `OnMouseDown`
+    /// (`0x48fc30`); a release ends a drag it started (`0x48fd14`), else runs its `OnMouseUp`
+    /// (`0x48fd84`).
+    pub fn world_frame_mouse_button(&mut self, button: &str, down: bool) {
+        let target = {
+            let model = self.model_ref();
+            model
+                .frame_to_id
+                .iter()
+                .find(|(h, _)| is_world_handle(&model, **h))
+                .map(|(h, id)| (*h, *id))
+        };
+        let Some((h, id)) = target else {
+            return;
+        };
+        let at = self.model_ref().cursor_pos;
+        let ended = {
+            let mut model = self.model_mut();
+            if down {
+                cursor::arm_drag(&mut model, Some(h), button, at);
+                None
+            } else {
+                cursor::take_drag(&mut model, button).filter(|r| r.started)
+            }
+        };
+        if let Some(release) = ended {
+            self.fire_drag_stop(release.source);
+            // The drop goes to the mouse focus (`0x48fd2c`), the world frame's in relative mode
+            // (`0x512d7d`).
+            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new()) {
+                self.push_error(e);
+            }
+            return;
+        }
+        let script = if down { "OnMouseDown" } else { "OnMouseUp" };
+        let btn = match self.lua.create_string(button) {
+            Ok(s) => Value::String(s),
+            Err(e) => return self.push_error(e),
+        };
+        if let Err(e) = event::fire_widget_handler(&self.lua, id, script, vec![btn]) {
+            self.push_error(e);
+        }
+    }
+
     /// A mouse button press or release at `(x, y)`; `button` is the WoW name (`"LeftButton"`, …).
     /// `OnClick` follows the `RegisterForClicks` mask ([`button::wants_click`], default
     /// `LeftButtonUp`): a press fires it on the button's Down bit, a release on the pressed frame
@@ -616,15 +684,7 @@ impl UiScript {
     /// Returns whether the UI consumed the event.
     pub fn mouse_button(&mut self, x: f32, y: f32, button: &str, down: bool) -> bool {
         let hit_id = self.hit_test(x, y);
-        {
-            let bit = string_to_mouse_button(button);
-            let mut model = self.model_mut();
-            if down {
-                model.mouse_buttons_down |= bit;
-            } else {
-                model.mouse_buttons_down &= !bit;
-            }
-        }
+        self.set_mouse_button_held(button, down);
         // ── The raise, first ────────────────────────────────────────────────────────────────────
         //
         // The press handler raises the capture (`root+0x80`) else the hover frame (`root+0x7c`),

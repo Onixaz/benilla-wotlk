@@ -98,6 +98,17 @@ pub(crate) struct UiInputParams<'w, 's> {
     panel: ResMut<'w, super::PointerOverUiPanel>,
 }
 
+/// What the game UI's mouse filter did with a button message ([`UiWalk::filter_mouse`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Filtered {
+    /// The UI's handlers take it.
+    Passed,
+    /// Taken whole: no frame, no world frame, no binding.
+    Taken,
+    /// Sent straight to the world frame, whose handler's world half runs it.
+    World,
+}
+
 /// The UI half's memory across passes.
 #[derive(Default)]
 pub(crate) struct UiLocals {
@@ -312,35 +323,67 @@ impl UiWalk {
         p.capture.arrows_fall_through = !self.mods.alt && self.script.editbox_alt_arrow_mode();
     }
 
-    /// The game UI's mouse-down filter (`0x51fa50`, called at `0x49551e`), ahead of every frame
-    /// while no frame holds the capture (`0x495514`): a right press (`0x51fa60`) with a payload of
-    /// any kind on the cursor (`0x51fa66`-`0x51faa1`) or a gift wrap armed (`0x6cefb0` at
-    /// `0x51faa3`) clears the cursor (`0x519280` at `0x51fab0`) and is taken whole (`0x51fab8`): no
-    /// frame, no world frame hook, no binding sees it.
-    pub(crate) fn filter_mouse_down(
+    /// A button message's bit in the event layer's button word, set or cleared as the message is
+    /// dispatched (`0x47fe54`, `0x47ff38`), ahead of the game UI's filter and every handler.
+    pub(crate) fn hold_button(&mut self, message: &crate::bindings::Taken) {
+        let crate::bindings::Taken::Button(button, state) = *message else {
+            return;
+        };
+        if let Some(&(_, name)) = UI_MOUSE_BUTTONS.iter().find(|(b, _)| *b == button) {
+            self.script
+                .set_mouse_button_held(name, state == ButtonState::Pressed);
+        }
+    }
+
+    /// The game UI's mouse filter (`0x51fa50`), called by the mouse-down handler (`0x49551e`) and
+    /// the mouse-up handler (`0x49480e`) ahead of every frame while no frame holds the capture
+    /// (`0x495514`, `0x494804`), and on a release only past a running modifier or title move
+    /// (`0x4947ec`-`0x4947fb`). Its first leg: a right press (`0x51fa60`) with a payload in a global
+    /// it tests (`0x51fa66`-`0x51faa1`; a set's is not one) or a gift wrap armed (`0x6cefb0` at
+    /// `0x51faa3`) clears the cursor (`0x519280` at `0x51fab0`) and is taken whole (`0x51fab8`).
+    /// Its second: while the mouse is in relative mode (`[event+0x10]`, `0x51fac0`), any press or
+    /// release goes straight to the world frame (`0x51fada`, `0x51faea`) and is taken.
+    pub(crate) fn filter_mouse(
         &mut self,
         world: &mut World,
         message: &crate::bindings::Taken,
-    ) -> bool {
-        if !matches!(
-            message,
-            crate::bindings::Taken::Button(MouseButton::Right, ButtonState::Pressed)
-        ) {
-            return false;
+        relative: bool,
+    ) -> Filtered {
+        let crate::bindings::Taken::Button(button, state) = *message else {
+            return Filtered::Passed;
+        };
+        let down = state == ButtonState::Pressed;
+        if self.script.mouse_capture_held() || (!down && self.script.auto_move_held()) {
+            return Filtered::Passed;
         }
-        crate::ui_script::safe_world::lend_to(world, &mut self.script, |s| {
-            let take = !s.mouse_capture_held()
-                && (s.cursor_payload().is_some() || s.gift_wrap_armed().is_some());
+        if down && button == MouseButton::Right {
+            let take = crate::ui_script::safe_world::lend_to(world, &mut self.script, |s| {
+                let take = s.cursor_payload_filtered() || s.gift_wrap_armed().is_some();
+                if take {
+                    s.clear_cursor_payload();
+                }
+                take
+            });
             if take {
-                s.clear_cursor_payload();
+                return Filtered::Taken;
             }
-            take
-        })
+        }
+        if !relative {
+            return Filtered::Passed;
+        }
+        if let Some(&(_, name)) = UI_MOUSE_BUTTONS.iter().find(|(b, _)| *b == button) {
+            crate::ui_script::safe_world::lend_to(world, &mut self.script, |s| {
+                s.world_frame_mouse_button(name, down)
+            });
+        }
+        Filtered::World
     }
 
     /// One message's UI handlers, at the time the pass took it and with the modifier word it
-    /// carries, before its binding: whether a frame took the message, which only a key's answer
-    /// reads.
+    /// carries, before its binding: whether a frame took the message. A key's answer is the
+    /// key-down walk's (`0x4943c0`); a button's, whether its frame, the capture else the hovered one
+    /// (`0x495527`-`0x49552e`), is one other than the world frame, whose handler alone runs the
+    /// binding (`0x4f6c76`).
     pub(crate) fn take(
         &mut self,
         world: &mut World,
@@ -384,7 +427,7 @@ impl UiWalk {
                         matches!(self.world_pick, WorldPick::Terrain | WorldPick::Nothing)
                             && self.script.cursor_payload().is_some();
                 }
-                last_lua!(|s| s.mouse_button(x, y, name, down));
+                return last_lua!(|s| s.mouse_button(x, y, name, down));
             }
             Taken::Wheel(lines) => {
                 let Some((x, y)) = self.cursor else {

@@ -884,6 +884,15 @@ impl CameraControl {
         self.look.is_some()
     }
 
+    /// A right-button look session in progress, the mouse in relative mode, for a test's fixture.
+    #[cfg(test)]
+    pub(crate) fn looking_for_test() -> Self {
+        Self {
+            look: Some(LookButton::Right),
+            ..Default::default()
+        }
+    }
+
     /// True while a look session holds the OS cursor, hidden and locked: looking, and focused.
     /// Read by the macOS cursor hide, the one platform that hides the cursor itself.
     #[cfg(any(target_os = "macos", test))]
@@ -1117,7 +1126,7 @@ fn world_owns_press(
 /// the cursor (`0x519280` at `0x51fb37`), and repair mode returns to Point (`0x616270` at
 /// `0x51fb4b`). It sends nothing and consumes nothing (`0x51fb5a`): the press still turns the
 /// camera. A held payload or wrap reaches it only while a frame holds the capture, as the game UI's
-/// filter takes such a press first ([`crate::ui_script::UiWalk::filter_mouse_down`]); a press over a
+/// filter takes such a press first ([`crate::ui_script::UiWalk::filter_mouse`]); a press over a
 /// UI frame never reaches it.
 pub(crate) fn world_right_press(world: &mut World) {
     crate::spell::targeting::cancel_targeting_on_right_press(world);
