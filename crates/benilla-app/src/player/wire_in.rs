@@ -398,8 +398,11 @@ fn unit_modes(world: &World, guid: u64) -> super::state::MoveModes {
 }
 
 /// Our own body's update while another unit is the mover (`0x6f13e0`): skipped while its path
-/// runs (`0x6f1421`), then its server events run on its own state, their effects already there,
-/// and go to its acks from its own status ([`Player::body_owed`], `0x6ef860` -> `0x7413f0`).
+/// runs (`0x6f1421`), then the executor runs its whole queue on its own state (`0x6ef860`): its
+/// server events, their effects already there, go to its acks from its own status
+/// ([`Player::body_owed`], `0x6ef860` -> `0x7413f0`); an input event left at the setter's skipped
+/// flush sends nothing, our body not the mover (`0x71ef20` at `0x71efd9`, its guid against
+/// `[0xca1238]` at `0x71ef28`), so none waits for the reins to come back.
 pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
     if player.foreign_mover.is_none() || player.body_queue.is_empty() {
         return;
@@ -412,8 +415,11 @@ pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
         return;
     }
     player.body_path = None;
-    let mut ran = player.body_queue.take_server(|_| true);
-    player.body_owed.append(&mut ran);
+    for q in player.body_queue.take() {
+        if let super::move_queue::MoveEvent::Server(ack) = q.event {
+            player.body_owed.push(ack);
+        }
+    }
 }
 
 /// A monster move on our own body while another unit is the mover, its own unit's (`0x73c8e0`):
@@ -432,12 +438,19 @@ pub(super) fn our_body_moved(
     build: Option<impl FnOnce(&mut crate::net::UnitBody)>,
 ) -> Option<benilla_movement::block::MoveBlock> {
     player.foreign_mover?;
-    let mut ran = player.body_queue.take_server(|_| true);
-    player.body_owed.append(&mut ran);
     let (path, mut block) = match player.body_path.take() {
         Some((p, b)) => (Some(p).filter(|p| !p.runs_out_by(now_ms)), b),
         None => (None, seed),
     };
+    // The flush (`0x6ed7e0`): the server's events owed, the walk toggle's mode set (`0x6ed0f0`),
+    // the input's other events let go with no send.
+    for q in player.body_queue.take() {
+        match q.event {
+            super::move_queue::MoveEvent::Server(ack) => player.body_owed.push(ack),
+            super::move_queue::MoveEvent::RunMode { run } => block.set_run_mode(run),
+            _ => {}
+        }
+    }
     if path
         .as_ref()
         .is_none_or(|p| p.flags & super::controller::SPLINE_TIME_SKIP != 0)
@@ -1884,6 +1897,62 @@ mod control_tests {
                     true
                 ),
             ]
+        );
+    }
+
+    /// A move start queued under a server path without `0x400` stays on our body's queue when a
+    /// vehicle takes the mover (`0x7290c7`-`0x7290d8`), and runs when our body's update runs it
+    /// once the path is done (`0x6f1421`, the movers walk's call at `0x6f147f`): it sends nothing,
+    /// our body not the mover (`0x71ef20` at `0x71efd9`, `0x71ef28`), never under the vehicle's
+    /// guid, and it does not come back with the reins to go out then.
+    #[test]
+    fn our_bodys_start_left_at_a_skipped_flush_runs_off_its_own_queue_and_sends_nothing() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let (mut world, rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.server_riding = true;
+            p.driven.last_ms = Some(1000);
+            p.driven.path = Some(benilla_movement::spline::Path {
+                duration_ms: 1500,
+                duration_mod: 1.0,
+                id: 7,
+                ..Default::default()
+            });
+            p.driven.queue.enqueue(Queued {
+                time: 1010,
+                event: MoveEvent::Start { forward: true },
+            });
+        }
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        let start = [MoveEvent::Start { forward: true }];
+        let body = |world: &World| {
+            let p = world.resource::<Player>();
+            (
+                p.body_queue.events().collect::<Vec<_>>(),
+                p.driven.queue.events().collect::<Vec<_>>(),
+            )
+        };
+        let stored = (sends(&rx), body(&world));
+        // The path still runs at the first update, which leaves the queue alone; it is done by the
+        // second, which runs it.
+        run_body_queue(&mut world.resource_mut::<Player>(), 1200);
+        let held = body(&world);
+        run_body_queue(&mut world.resource_mut::<Player>(), 1600);
+        let ran = (sends(&rx), body(&world));
+        crate::vehicle::set_active_mover(&mut world, ME);
+        let back = body(&world);
+        assert_eq!(
+            stored,
+            (vec![format!("set {VEHICLE:#x}")], (start.to_vec(), vec![]))
+        );
+        assert_eq!(held, (start.to_vec(), vec![]));
+        assert_eq!(ran, (vec![], (vec![], vec![])));
+        assert_eq!(back, (vec![], vec![]), "nothing comes back to go out");
+        assert!(
+            !sends(&rx).iter().any(|s| s.starts_with("move")),
+            "no move goes out for it"
         );
     }
 
