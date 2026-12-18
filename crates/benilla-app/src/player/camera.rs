@@ -1091,15 +1091,21 @@ pub(crate) fn world_button(
     let Ok(Some(owned)) = world.run_system_cached_with(world_owns_press, (pointer, route)) else {
         return false;
     };
-    let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
-        return false;
-    };
     let b = match button {
         MouseButton::Right => LookButton::Right,
         MouseButton::Left => LookButton::Left,
         _ => return owned,
     };
+    let was_mouse = super::mover_sync::mouse_bits(world);
+    let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
+        return false;
+    };
     rig.world_mouse.take(b, down, owned);
+    // The right release clearing `MouselookStart`'s bit is that bit's clear, which returns the
+    // mouse to normal mode once it was the last (`0x512dc0` at `0x5fa569`).
+    if was_mouse && !super::mover_sync::mouse_bits(world) {
+        crate::ui_script::mouse_mode_normal(world);
+    }
     // Off in capture mode, like `control`.
     let capture = world.contains_resource::<crate::run_mode::CaptureMode>();
     if down && owned && b == LookButton::Right && !capture {

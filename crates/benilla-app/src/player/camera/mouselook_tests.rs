@@ -402,6 +402,23 @@ fn the_right_release_ends_a_mouselook_its_press_started_on_the_ui() {
     );
 }
 
+/// The right release that clears `MouselookStart`'s bit is that bit's last clear, which returns
+/// the mouse to normal mode and arms the hover repick (`0x512dc0` at `0x5fa569`, `0x512dd8`).
+#[test]
+fn the_right_release_that_ends_a_mouselook_repicks_the_hover() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.non_send_resource_mut::<UiScript>().tick(0.0);
+    assert!(!w.non_send_resource::<UiScript>().hover_repick_armed());
+    release(&mut w, MouseButton::Right);
+    assert!(!crate::player::mover_sync::mouse_bits(&w));
+    assert!(
+        w.non_send_resource::<UiScript>().hover_repick_armed(),
+        "the release's clear arms the repick"
+    );
+}
+
 /// The loading cover's world enter clears the whole word.
 #[test]
 fn the_cover_ends_a_scripted_mouselook() {

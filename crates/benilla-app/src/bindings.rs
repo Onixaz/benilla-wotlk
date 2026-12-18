@@ -623,6 +623,9 @@ pub(crate) fn run_input_pass(
     let autorun = world
         .get_resource::<crate::player::Player>()
         .is_some_and(|p| p.autorun);
+    // The word's mouse bits ahead of the head's clears, whose last clear returns the mouse to
+    // normal mode (`0x5fa450` at `0x5fac72`, `0x512dc0` at `0x5fa569`).
+    let was_mouse = in_world && crate::player::mover_sync::mouse_bits(world);
     let mut p = inputs.get_mut(world);
     // A chord against the live table as it stands now.
     macro_rules! resolve {
@@ -724,6 +727,9 @@ pub(crate) fn run_input_pass(
         }
         crate::ui_script::safe_world::release(p);
         crate::player::camera::world_mouse_head(world, covered);
+        if was_mouse && !crate::player::mover_sync::mouse_bits(world) {
+            crate::ui_script::mouse_mode_normal(world);
+        }
         p = inputs.get_mut(world);
     }
     let keys = p.keys.clone();
@@ -2641,14 +2647,16 @@ mod tests {
     /// to the world frame (`0x493fb0` at `0x512d7d`): the hovered frame's `OnLeave` and the world
     /// frame's `OnEnter` run with no motion, and a frame holding the capture gets the kept press
     /// back as its mouse-up and loses the capture (`0x49402c`, `0x494043`), so the next press is
-    /// the world frame's too.
+    /// the world frame's too. That mouse-up is at the screen origin (`0x494021`), where a Button
+    /// tests its rect for the click (`0x96fb9f`), and the pointer does not move.
     #[test]
     fn a_press_in_relative_mode_goes_straight_to_the_world_frame() {
         use bevy::window::{WindowEvent, WindowResolution};
         // `relative` arms the look before the right press; `capture` holds the left button on the
-        // frame in an earlier pass. Returns (frame's scripts, world frame's scripts, binding ran,
-        // a frame holds the capture after the right press).
-        let press = |relative: bool, capture: bool| {
+        // frame in an earlier pass; `origin` stretches the frame over the screen origin. Returns
+        // (frame's scripts, world frame's scripts, binding ran, a frame holds the capture after
+        // the right press, the pointer stayed where it was at the mode's entry).
+        let press = |relative: bool, capture: bool, origin: bool| {
             let mut script = with_addon(ORDER_BINDINGS);
             script.seed_binding_set(1, Some(vec![("BUTTON2".into(), "LOGBUTTON".into())]));
             script.load_binding_set(1);
@@ -2663,9 +2671,14 @@ mod tests {
                 .world_mut()
                 .spawn((window, bevy::window::PrimaryWindow))
                 .id();
+            let place = if origin {
+                "b:SetWidth(560) b:SetHeight(360) b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 0, 0)"
+            } else {
+                "b:SetWidth(40) b:SetHeight(40) b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300)"
+            };
             app.world_mut()
                 .non_send_resource_mut::<UiScript>()
-                .run(
+                .run(&format!(
                     "FRAME, WORLD = '', '' \
                      local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
                      w:EnableMouse(true) \
@@ -2673,14 +2686,13 @@ mod tests {
                      w:SetScript('OnMouseUp', function(_, b) WORLD = WORLD .. 'u' .. b end) \
                      w:SetScript('OnEnter', function(_, m) if not m then WORLD = WORLD .. 'e' end end) \
                      w:Show() \
-                     local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
-                     b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
-                     \
+                     local b = CreateFrame('Button', 'PROBEBOX') {place} \
                      b:SetScript('OnMouseDown', function(_, x) FRAME = FRAME .. 'd' .. x end) \
                      b:SetScript('OnMouseUp', function(_, x) FRAME = FRAME .. 'u' .. x end) \
                      b:SetScript('OnLeave', function(_, m) if not m then FRAME = FRAME .. 'l' end end) \
+                     b:SetScript('OnClick', function(_, x) FRAME = FRAME .. 'c' .. x end) \
                      b:Show()",
-                )
+                ))
                 .expect("the frames load");
             app.update();
             // The window's pointer moves onto the frame, as the window reports it.
@@ -2710,6 +2722,12 @@ mod tests {
                 post(&mut app, MouseButton::Left, ButtonState::Pressed);
                 app.update();
             }
+            let pointer = |app: &App| {
+                app.world()
+                    .non_send_resource::<UiScript>()
+                    .cursor_position()
+            };
+            let before = pointer(&app);
             if relative {
                 // A key's `TurnOrActionStart`, inside its call.
                 crate::player::mover_sync::start(
@@ -2717,6 +2735,7 @@ mod tests {
                     benilla_ui::script::HeldInput::TurnOrAction,
                 );
             }
+            let stayed = pointer(&app) == before;
             post(&mut app, MouseButton::Right, ButtonState::Pressed);
             app.update();
             let held = app
@@ -2730,39 +2749,128 @@ mod tests {
                 lua_str(&app, "WORLD"),
                 lua_str(&app, "ORDER").contains('b'),
                 held,
+                stayed,
             )
         };
         assert_eq!(
-            press(false, false),
+            press(false, false, false),
             (
                 "dRightButtonuRightButton".to_string(),
                 String::new(),
                 false,
+                true,
                 true
             ),
             "the normal mode: the frame takes both edges and the capture"
         );
         assert_eq!(
-            press(true, false),
+            press(true, false, false),
             (
                 "l".to_string(),
                 "edRightButtonuRightButton".to_string(),
                 true,
-                false
+                false,
+                true
             ),
             "relative mode: the focus is the world frame's, which takes both, the binding runs, \
              no capture"
         );
         assert_eq!(
-            press(true, true),
+            press(true, true, false),
             (
                 "dLeftButtonluLeftButton".to_string(),
                 "edRightButtonuRightButton".to_string(),
                 true,
-                false
+                false,
+                true
             ),
-            "the capture gets its press back as a mouse-up at the mode's entry, and the next \
-             press goes straight to the world frame"
+            "the capture gets its press back as a mouse-up at the mode's entry, at the screen \
+             origin outside its rect so no click, the pointer kept, and the next press goes \
+             straight to the world frame"
+        );
+        assert_eq!(
+            press(true, true, true),
+            (
+                "dLeftButtonluLeftButtoncLeftButton".to_string(),
+                "edRightButtonuRightButton".to_string(),
+                true,
+                false,
+                true
+            ),
+            "a Button whose rect covers the screen origin clicks on the forged mouse-up"
+        );
+    }
+
+    /// The world enter behind the loading cover clears the whole word (`0x5fa450` at `0x5fac72`),
+    /// and the clear of its last mouse bit returns the mouse to normal mode (`0x512dc0` at
+    /// `0x5fa569`), which arms the hover repick (`0x512dd8`): the frame under the still pointer
+    /// gets its `OnEnter` at the next layer update, with no move.
+    #[test]
+    fn the_world_enter_clear_returns_the_mouse_to_normal_mode() {
+        use bevy::window::{WindowEvent, WindowResolution};
+        let mut app = vm_harness(with_addon(ORDER_BINDINGS));
+        app.add_message::<WindowEvent>();
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        let at = Vec2::new(520.0, 768.0 - 320.0);
+        window.set_cursor_position(Some(at));
+        let id = app
+            .world_mut()
+            .spawn((window, bevy::window::PrimaryWindow))
+            .id();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "FRAME = '' \
+                 local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
+                 w:EnableMouse(true) w:Show() \
+                 local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
+                 b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                 b:SetScript('OnEnter', function(_, m) FRAME = FRAME .. 'e' end) \
+                 b:SetScript('OnLeave', function(_, m) FRAME = FRAME .. 'l' end) \
+                 b:Show()",
+            )
+            .expect("the frames load");
+        app.update();
+        app.world_mut()
+            .write_message(WindowEvent::CursorMoved(bevy::window::CursorMoved {
+                window: id,
+                position: at,
+                delta: None,
+            }));
+        app.update();
+        let tick = |app: &mut App| {
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .tick(0.0);
+        };
+        tick(&mut app);
+        assert_eq!(
+            lua_str(&app, "FRAME"),
+            "e",
+            "the pointer settles on the frame"
+        );
+        crate::player::mover_sync::start(
+            app.world_mut(),
+            benilla_ui::script::HeldInput::TurnOrAction,
+        );
+        app.update();
+        tick(&mut app);
+        assert_eq!(
+            lua_str(&app, "FRAME"),
+            "el",
+            "relative mode moves the focus to the world frame"
+        );
+        app.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
+        app.update();
+        assert!(!crate::player::mover_sync::mouse_bits(app.world()));
+        tick(&mut app);
+        assert_eq!(
+            lua_str(&app, "FRAME"),
+            "ele",
+            "the clear's normal mode repicks the frame under the still pointer"
         );
     }
 
