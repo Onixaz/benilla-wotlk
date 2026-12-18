@@ -153,6 +153,20 @@ fn mount_point(app: &mut App, parent: Entity) -> Entity {
         .id()
 }
 
+/// A child model under `parent` at attachment slot 0 with an empty player, so the gate can park it.
+fn spawn_child(app: &mut App, parent: Entity) -> Entity {
+    app.world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            ParentModel(parent),
+            AttachedSlot(0),
+            AnimationPlayer::default(),
+        ))
+        .id()
+}
+
 fn clock(app: &App, e: Entity) -> f32 {
     let player = app.world().get::<AnimationPlayer>(e).expect("a player");
     player
@@ -387,9 +401,13 @@ fn plain_clip(
     }
 }
 
-/// Attachment id 0 on record bone 1: set 0 holds `base_shown`, set 1 samples the keyed overlay
-/// track at the clip time (0.4 s period, step).
-fn overlay_slot_track(base_shown: bool, overlay_keys: Vec<(f32, f32)>) -> AttachmentVisibility {
+/// Attachment id 0 on record bone `bone`: set 0 holds `base_shown`, set 1 samples the keyed
+/// overlay track at the clip time (0.4 s period, step).
+fn slot_track_on_bone(
+    bone: u16,
+    base_shown: bool,
+    overlay_keys: Vec<(f32, f32)>,
+) -> AttachmentVisibility {
     let constant = |v: f32| benilla_formats::KeyAnim {
         period: 0.0,
         step: true,
@@ -410,8 +428,14 @@ fn overlay_slot_track(base_shown: bool, overlay_keys: Vec<(f32, f32)>) -> Attach
     ])
     .expect("a loop");
     AttachmentVisibility(std::sync::Arc::new(
-        benilla_formats::AttachmentVisibility::with_bones(vec![Some((1, loops))]),
+        benilla_formats::AttachmentVisibility::with_bones(vec![Some((bone, loops))]),
     ))
+}
+
+/// Attachment id 0 on record bone 1: set 0 holds `base_shown`, set 1 samples the keyed overlay
+/// track at the clip time (0.4 s period, step).
+fn overlay_slot_track(base_shown: bool, overlay_keys: Vec<(f32, f32)>) -> AttachmentVisibility {
+    slot_track_on_bone(1, base_shown, overlay_keys)
 }
 
 /// The attachment record's byte is sampled at its own bone's sequence (`0x82e5a1`-`0x82e5ab`
@@ -588,5 +612,121 @@ fn the_attachment_byte_samples_a_key_bone_plays_sequence() {
     assert!(
         !parked(&app, child) && !hidden(&app, child),
         "the key-bone play's sequence shows the slot over the base's hide"
+    );
+}
+
+/// The transition's main base node is the bone state's primary sequence (`0x82b280` reads the
+/// primary sequence word at `+0x44`), so it wins over a heavier unmasked base node.
+#[test]
+fn the_attachment_byte_prefers_the_transitions_main_base_over_a_heavier_base() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::transition::AnimationTransitions;
+    use std::time::Duration;
+
+    let mut app = chain_app();
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let clip = bevy::animation::AnimationClip::default();
+    let clip_handle = app
+        .world_mut()
+        .resource_mut::<Assets<bevy::animation::AnimationClip>>()
+        .add(clip);
+    let main_node = graph.add_clip(clip_handle.clone(), 1.0, root);
+    let heavy_node = graph.add_clip(clip_handle, 1.0, root);
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0, 0],
+        ..Default::default()
+    };
+    pose.set_node(main_node, 0, 0);
+    pose.set_node(heavy_node, 1, 0);
+    pose.set_node_seq(main_node, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![plain_clip(main_node, 0), plain_clip(heavy_node, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    let mut transitions = AnimationTransitions::new();
+    transitions.play(&mut player, main_node, Duration::ZERO);
+    player.play(heavy_node).set_weight(8.0);
+    let parent = app
+        .world_mut()
+        .spawn((
+            SceneAnimLinked(true),
+            overlay_slot_track(true, vec![(0.0, 0.0)]),
+            player,
+            transitions,
+            anims,
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let child = spawn_child(&mut app, parent);
+    app.update();
+    assert!(
+        !parked(&app, child) && !hidden(&app, child),
+        "the main base sequence (slot 0) shows over the heavier base's slot 1"
+    );
+}
+
+/// A record bone a masked node's mask skips keeps the base sequence (`0x82b280` reads the bone
+/// state's primary sequence word), though the masked node covers another subtree at a higher
+/// weight.
+#[test]
+fn the_attachment_byte_keeps_the_base_for_a_bone_a_masked_node_skips() {
+    use bevy::animation::graph::AnimationGraph;
+
+    let mut app = chain_app();
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let clip = bevy::animation::AnimationClip::default();
+    let clip_handle = app
+        .world_mut()
+        .resource_mut::<Assets<bevy::animation::AnimationClip>>()
+        .add(clip);
+    let base = graph.add_clip(clip_handle.clone(), 1.0, root);
+    let upper = graph.add_clip_with_mask(clip_handle, 1 << 2, 1.0, root);
+    // Record bone 0 is outside the upper subtree (mask group 2); the masked node skips it.
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![1 << 2],
+        ..Default::default()
+    };
+    pose.set_node(base, 0, 0);
+    pose.set_node(upper, 1, 1 << 2);
+    pose.set_node_seq(base, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![plain_clip(base, 0), plain_clip(upper, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(base).set_weight(1.0);
+    player.play(upper).set_weight(8.0);
+    let parent = app
+        .world_mut()
+        .spawn((
+            SceneAnimLinked(true),
+            slot_track_on_bone(0, true, vec![(0.0, 0.0)]),
+            player,
+            anims,
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let child = spawn_child(&mut app, parent);
+    app.update();
+    assert!(
+        !parked(&app, child) && !hidden(&app, child),
+        "the skipped bone keeps the base sequence (slot 0), which shows"
     );
 }

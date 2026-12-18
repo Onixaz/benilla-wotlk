@@ -825,3 +825,160 @@ fn a_parked_effects_hold_handover_waits_for_its_parent_to_reach_it() {
         "Hold starts at the handover, not advanced by the hidden interval: {hold_at}"
     );
 }
+
+/// A looping parked birth keeps its clock phase while hidden and hands over to `Hold` only at
+/// its next loop end after the parent's attachment pass reaches it: 12340's completion test fires
+/// a looping sequence only when a loop end falls in the last frame window (`0x83238a`-`0x832397`),
+/// not on the return frame.
+#[test]
+fn a_parked_looping_birth_waits_for_a_loop_end_after_it_returns() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    let mut app = key_gate_app();
+    let clip_handle = |app: &mut App| {
+        let mut c = AnimationClip::default();
+        c.set_duration(1.0);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    let birth_clip = clip_handle(&mut app);
+    let hold_clip = clip_handle(&mut app);
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let birth_node = graph.add_clip(birth_clip, 1.0, root);
+    let hold_node = graph.add_clip(hold_clip, 1.0, root);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let fx_clip = |anim_id: u16, node, looping: bool| benilla_assets::AnimClip {
+        anim_id,
+        seq_index: 0,
+        node,
+        looping,
+        duration: 1.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![
+            fx_clip(0, birth_node, true),
+            fx_clip(super::lifecycle::ANIM_HOLD, hold_node, true),
+        ],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(false),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(birth_node).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+            FxAnimLife::Birth(birth_node),
+        ))
+        .id();
+    // Hidden across the birth's first loop end and more: the clip wraps, the callback walk skips.
+    for _ in 0..15 {
+        app.update();
+    }
+    assert!(
+        matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Birth(_))
+        ),
+        "a parked looping root keeps its birth"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .is_some_and(|p| p.animation(hold_node).is_none()),
+        "Hold is not armed while the root is parked"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .and_then(|p| p.animation(birth_node))
+            .is_some_and(|a| a.completions() >= 1),
+        "the parked looping birth wrapped while hidden"
+    );
+    // Shown: the first reached animate has no loop end in its last frame window, so Hold waits.
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(attachment_track(true));
+    for _ in 0..2 {
+        app.update();
+    }
+    assert!(
+        matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Birth(_))
+        ),
+        "a looping birth does not hand over on its return frame without a loop end"
+    );
+    assert!(
+        app.world()
+            .get::<AnimationPlayer>(root)
+            .is_some_and(|p| p.animation(hold_node).is_none()),
+        "Hold is not armed on the return frame"
+    );
+    // Its next loop end hands over, with Hold starting at that moment.
+    for _ in 0..12 {
+        app.update();
+        if matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Settled(_))
+        ) {
+            break;
+        }
+    }
+    assert!(
+        matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Settled(n)) if *n == hold_node
+        ),
+        "the next loop end hands over to Hold"
+    );
+    let hold_at = app
+        .world()
+        .get::<AnimationPlayer>(root)
+        .and_then(|p| p.animation(hold_node))
+        .map(|a| a.seek_time())
+        .expect("Hold is playing");
+    assert!(
+        hold_at < 0.5,
+        "Hold starts at the handover, not advanced by the hidden interval: {hold_at}"
+    );
+}
