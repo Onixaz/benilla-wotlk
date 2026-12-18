@@ -403,6 +403,11 @@ impl UiScript {
         self.mouse_walk(x, y, false)
     }
 
+    /// Whether the layer update's repick walk is armed (`0x512dd8`, read at `0x4953db`).
+    pub fn hover_repick_armed(&self) -> bool {
+        self.model_ref().hover_repick
+    }
+
     /// Arm the layer update's repick walk at the saved pointer position (`0x512dd8`),
     /// without bumping the visual epoch unless the repick itself changes hover state.
     pub fn request_hover_repick(&mut self) {
@@ -651,8 +656,9 @@ impl UiScript {
     /// The mouse entering relative mode moves the mouse focus to the world frame (`0x493fb0` at
     /// `0x512d7d`): the old focus's exit runs its `OnLeave` with no motion and the world frame's
     /// enter its `OnEnter` (no event, `0x493fd7`, `0x493fe9`), then a capture another frame holds
-    /// gets the kept event as a mouse-up through its own handler (`0x49402c`, `0x494041`), at its
-    /// place and with its button, `UNKNOWN` after a move (`0x96f6ba`), and is cleared (`0x494043`).
+    /// gets the kept event as a mouse-up through its own handler (`0x49402c`, `0x494041`), with its
+    /// button, `UNKNOWN` after a move (`0x96f6ba`), at the screen origin (`0x494021`-`0x494029`),
+    /// where a Button's hit test runs (`0x96fb9f`), and is cleared (`0x494043`). The pointer stays.
     pub fn mouse_focus_to_world(&mut self) {
         let world = {
             let model = self.model_ref();
@@ -712,11 +718,10 @@ impl UiScript {
                 }
             }
         }
-        let (capture, at, button) = {
+        let (capture, button) = {
             let model = self.model_ref();
             (
                 model.mouse_capture,
-                model.cursor_pos,
                 model
                     .stored_press
                     .clone()
@@ -728,7 +733,7 @@ impl UiScript {
         };
         // The frame half alone: no button word, raise or move test runs for it. Its drop goes to
         // the mouse focus, the world frame now (`0x48fd2c`).
-        self.frame_mouse_button(at.0, at.1, &button, false, world.map(|(_, id)| id));
+        self.frame_mouse_button(0.0, 0.0, &button, false, world.map(|(_, id)| id));
         let mut model = self.model_mut();
         model.mouse_capture = None;
         model.mouse_down_on.retain(|_, h| *h != capture);
@@ -834,12 +839,13 @@ impl UiScript {
         {
             crate::script::object::movable::stop_auto_move(&mut self.model_mut());
         }
+        set_field!(self, cursor_pos, (x, y));
         self.frame_mouse_button(x, y, button, down, hit_id)
     }
 
-    /// The frame half of a button message at `(x, y)`, past the top's raise, title and move tests:
-    /// the capture, else on a press the frame `hit_id` names, runs its own handler, and whether a
-    /// frame other than the world frame took it.
+    /// The frame half of a button message whose event carries `(x, y)`, past the top's raise,
+    /// title and move tests: the capture, else on a press the frame `hit_id` names, runs its own
+    /// handler, and whether a frame other than the world frame took it. The pointer is not moved.
     fn frame_mouse_button(
         &mut self,
         x: f32,
@@ -860,7 +866,6 @@ impl UiScript {
         };
         // The `GetTime()` clock for the double-click detector, read before the borrow.
         let now = self.now();
-        set_field!(self, cursor_pos, (x, y));
         let btn = match self.lua.create_string(button) {
             Ok(s) => Value::String(s),
             Err(e) => {
