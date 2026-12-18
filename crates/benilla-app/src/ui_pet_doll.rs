@@ -135,8 +135,8 @@ mod tests {
         assert_eq!(s.stats, [0; 5]);
         assert_eq!(s.resistances, [0; 7]);
         assert_eq!(s.damage_percent, 1.0);
-        // The base-swing fallback, so `damage / speed` is finite on the first frames.
-        assert_eq!(s.main_attack_time_ms, 2000);
+        // Zero swing time passes through as zero (`0x610a00`, `0x610550`); no 2000 ms default.
+        assert_eq!(s.main_attack_time_ms, 0);
     }
 
     #[test]

@@ -309,17 +309,18 @@ pub(in crate::entities) fn build_glue_preview(
     let mut a = a;
     let ghost = match look {
         GlueLook::Select(l) if l.flags & CHARACTER_FLAG_GHOST != 0 => {
+            // The body still loading waits; a missing spell-visual catalog skips the kit and
+            // still shows the body, as the reference skips a missing kit record (`0x4e2ce0`).
+            let Some(body) = creatures.models.get(&display_id) else {
+                return;
+            };
             let mut pending = false;
-            let arm = (|| {
-                let body = creatures.models.get(&display_id)?;
-                glue_ghost_arm(
-                    body,
-                    &visuals.as_deref()?.0,
-                    fx.as_deref_mut()?,
-                    &asset_server,
-                    &mut pending,
-                )
-            })();
+            let arm = match (visuals.as_deref(), fx.as_deref_mut()) {
+                (Some(visuals), Some(fx)) => {
+                    glue_ghost_arm(body, &visuals.0, fx, &asset_server, &mut pending)
+                }
+                _ => None,
+            };
             if pending {
                 return; // an effect model is still loading: retry
             }
@@ -531,9 +532,19 @@ fn glue_ghost_arm(
                     ..super::super::display::empty_shell()
                 });
         let Some(parts) = dm.parts.as_deref() else {
-            *pending = true; // still loading: the caller retries
+            // Do not stall forever if the effect M2 failed to load.
+            let failed = matches!(
+                &dm.handle,
+                super::super::display::ModelHandle::M2(h)
+                    if matches!(asset_server.get_load_state(h), Some(bevy::asset::LoadState::Failed(_)))
+            );
+            if !failed {
+                *pending = true; // still loading: the caller retries
+            }
             continue;
         };
+        // `SpellVisualEffectName.dbc`'s scale (`+0x10`) as is, no bounds (`0x4e2c97`).
+        let scale = visuals.effect_scale(effect_id).map_or(1.0, |s| s.scale);
         for part in parts {
             match &part.billboard {
                 Some(info) => billboards.push(PreviewBillboard {
@@ -563,6 +574,7 @@ fn glue_ghost_arm(
             effects.push(PreviewEffects {
                 bone: point.bone,
                 offset: point.offset,
+                scale,
                 emitters: dm.emitters.clone(),
             });
         }
@@ -787,6 +799,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                 preview_effects.push(PreviewEffects {
                     bone: point.bone,
                     offset: point.offset,
+                    scale: 1.0,
                     emitters: item.emitters.clone(),
                 });
             }
@@ -842,6 +855,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                     preview_effects.push(PreviewEffects {
                         bone: point.bone,
                         offset,
+                        scale: 1.0,
                         emitters: glow.emitters.clone(),
                     });
                 }

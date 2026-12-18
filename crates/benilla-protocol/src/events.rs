@@ -846,6 +846,8 @@ pub enum SessionEvent {
         cast_time_ms: u32,
         /// The cast's object target, a unit's or a GameObject's guid.
         target: Option<u64>,
+        /// The wire `SpellCastTargets` mask (`0x806a6c` tests `TARGET_FLAG_UNIT`, `0x2`).
+        target_mask: u32,
         /// The `CAST_FLAG_AMMO` tail: nocked ammo for any caster.
         ammo_display_id: Option<u32>,
         /// The `CAST_FLAG_IMMUNITY` tail, `(school, mechanic)`.

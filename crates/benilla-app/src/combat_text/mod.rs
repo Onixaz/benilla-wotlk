@@ -1,6 +1,6 @@
 //! Floating combat text, the reference's WORLDTEXTSTRING engine.
 //!
-//! A combat-log handler picks a category 0-9 and submits a string over the recipient. The text is
+//! A handler picks a category 0-10 and submits a string over the recipient. The text is
 //! world-anchored: the unit's overhead anchor is snapshotted at spawn (slot 18, else
 //! `feet + scale × bbox_z × 1.25`), moved `z − 1/3`, and re-projected every frame, rising and
 //! fading per its row. Numbers are bare `"%d"`, misses localized words; at most 4 texts per unit, a
@@ -66,7 +66,7 @@ use benilla_world::view::WorldCamera;
 pub(crate) struct CombatTextSpawn {
     pub(crate) anchor: Entity,
     pub(crate) text: String,
-    /// Config category 0-9 ([`CATEGORIES`]).
+    /// Config category 0-10 ([`CATEGORIES`]).
     pub(crate) category: u8,
     /// The emitter override ([`damage_color`]); `None` is the row's default.
     pub(crate) color: Option<u32>,
@@ -120,6 +120,18 @@ fn free_slot(texts: &[WorldText], anchor: Entity) -> Option<u8> {
     (0..MAX_PER_UNIT as u8).find(|s| !texts.iter().any(|t| t.anchor == anchor && t.slot == *s))
 }
 
+/// The text's buffer: 64 bytes with the terminator (`0x7e6dc0` copies with length `0x40`), cut
+/// back to a whole character.
+const TEXT_MAX: usize = 63;
+
+fn capped(text: &str) -> &str {
+    let mut end = text.len().min(TEXT_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// The per-frame engine: admit spawns, expire the dead and project the living into quads appended
 /// to [`UiQuads`]. The [`UiQuadAppend`] set keeps the mesh rebuild from landing between the
 /// script's replace and this append.
@@ -152,9 +164,28 @@ pub(crate) fn float_combat_text(
         .map(|(c, pose)| (c, GlobalTransform::from(*pose)));
     let viewport = cam.as_ref().and_then(|(c, _)| c.logical_viewport_size());
     for spawn in spawns.read() {
+        // Category 10 (threat update, `0x71929c` -> `0x7e5100` -> `0x7e50a0`) deletes any prior
+        // category-10 text on the same unit before allocating its slot.
+        if spawn.category == 10 {
+            texts
+                .0
+                .retain(|t| !(t.anchor == spawn.anchor && t.category == 10));
+        }
         let Some(slot) = free_slot(&texts.0, spawn.anchor) else {
             continue; // the 4-slot hard drop
         };
+        if benilla_assets::trace::enabled_for("wtx") {
+            let line = format!(
+                "{:?} cat={} color={:#010x} {:?}",
+                spawn.anchor,
+                spawn.category,
+                spawn.color.unwrap_or_else(|| CATEGORIES
+                    .get(usize::from(spawn.category))
+                    .map_or(0, |c| c.color)),
+                spawn.text
+            );
+            benilla_assets::trace::line("wtx", &line);
+        }
         let Ok(tf) = transforms.get(spawn.anchor) else {
             continue; // anchor despawned before the spawn landed
         };
@@ -195,7 +226,7 @@ pub(crate) fn float_combat_text(
             anchor: spawn.anchor,
             pos,
             born: now,
-            text: spawn.text.clone(),
+            text: capped(&spawn.text).to_owned(),
             category: spawn.category,
             color: spawn
                 .color
@@ -442,6 +473,16 @@ impl Plugin for CombatTextPlugin {
 
 #[cfg(test)]
 mod tests {
+    /// A text keeps its first 63 bytes (`0x7e6dc0`), never half a character.
+    #[test]
+    fn a_text_is_cut_to_its_buffer() {
+        let long = "a".repeat(70);
+        assert_eq!(super::capped(&long).len(), 63);
+        let wide = format!("{}é", "a".repeat(62));
+        assert_eq!(super::capped(&wide), "a".repeat(62));
+        assert_eq!(super::capped("HK: Knight"), "HK: Knight");
+    }
+
     use super::law::COLOR_SPELL_GOLD;
     use super::*;
 
@@ -518,5 +559,50 @@ mod tests {
         assert!(set("fctAllSpellMechanics", "1").all_mechanics);
         assert!(!set("fctAllSpellMechanics", "-1").all_mechanics);
         assert!(set("fctSpellMechanics", "-1").mechanics);
+    }
+
+    /// `#690` (`0x71929c` -> `0x7e5100` -> `0x7e50a0`): category 10 uses row colour `0xFFFF_9900`
+    /// and replaces any prior category 10 text on the same unit even when all 4 slots are occupied.
+    #[test]
+    fn category_ten_replaces_prior_threat_text_in_place() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<CombatTextSpawn>()
+            .init_resource::<WorldTexts>()
+            .init_resource::<UiQuads>()
+            .add_systems(Update, float_combat_text);
+        let unit = app.world_mut().spawn(Transform::default()).id();
+        // Fill all 4 slots: 3 damage lines + 1 category-10 threat line.
+        for i in 0..3 {
+            app.world_mut().write_message(CombatTextSpawn {
+                anchor: unit,
+                text: format!("{i}"),
+                category: 0,
+                color: None,
+            });
+        }
+        app.world_mut().write_message(CombatTextSpawn {
+            anchor: unit,
+            text: "High Threat".into(),
+            category: 10,
+            color: None,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<WorldTexts>().0.len(), MAX_PER_UNIT);
+
+        // A second category-10 threat line replaces the prior category-10 line rather than dropping.
+        app.world_mut().write_message(CombatTextSpawn {
+            anchor: unit,
+            text: "Pulling Aggro!".into(),
+            category: 10,
+            color: None,
+        });
+        app.update();
+        let texts = &app.world().resource::<WorldTexts>().0;
+        assert_eq!(texts.len(), MAX_PER_UNIT);
+        let cat10: Vec<_> = texts.iter().filter(|t| t.category == 10).collect();
+        assert_eq!(cat10.len(), 1);
+        assert_eq!(cat10[0].text, "Pulling Aggro!");
+        assert_eq!(cat10[0].color, 0xFFFF_9900);
     }
 }

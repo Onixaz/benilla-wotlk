@@ -858,10 +858,13 @@ fn gate_plates(
             });
         let subject = PlateSubject {
             is_player,
-            cooperates: crate::target::ring::can_cooperate_with_player(
+            cooperates: crate::target::ring::cooperates_with_player(
                 world.factions.as_deref(),
+                &world.reputations,
+                &*group,
                 store,
                 self_store,
+                is_player,
             ),
             attackable,
             stealthed: fields.is_some_and(|f| f.unit_is_stealthed()),

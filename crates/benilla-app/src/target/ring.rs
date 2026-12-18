@@ -965,34 +965,6 @@ pub(crate) fn faction_group_mask(
     )
 }
 
-/// The cooperation check from the local player: equal faction-group masks, neither side charmed,
-/// and not the same unit; it reads no party or raid state.
-pub(crate) fn can_cooperate_with_player(
-    factions: Option<&Factions>,
-    target_store: Option<&ObjectStore>,
-    self_store: Option<&ObjectStore>,
-) -> bool {
-    let (Some(target), Some(own)) = (target_store, self_store) else {
-        return false;
-    };
-    // The first leg: a unit never cooperates with itself.
-    if std::ptr::eq(target, own) {
-        return false;
-    }
-    if target.0.unit_charmed_by().is_some_and(|g| g != 0)
-        || own.0.unit_charmed_by().is_some_and(|g| g != 0)
-    {
-        return false;
-    }
-    let resolved = (|| {
-        let catalog = &factions?.0;
-        let target_tpl = catalog.template(target.0.unit_faction_template()?)?;
-        let self_tpl = catalog.template(own.0.unit_faction_template()?)?;
-        Some(target_tpl.group_mask == self_tpl.group_mask)
-    })();
-    resolved.unwrap_or(false)
-}
-
 /// The whole cooperation test from the local player (`0x729b30`): never with itself (`0x729b36`), never with either side charmed (`0x729b4a`, `0x729b58`), never across faction-group masks when both template rows are held (`0x729b9f`-`0x729baf`), and then only a unit the attack test refuses (`0x729bb5`).
 pub(crate) fn cooperates_with_player(
     factions: Option<&Factions>,
@@ -1031,7 +1003,7 @@ pub(crate) fn cooperates_with_player(
 
 /// The V-plate category: `true` is the friendly bucket (Shift-V, bit `0x8`), `false` the enemy one
 /// (V, bit `0x1`). A unit is friendly when the attack check refuses it, and a player only when the
-/// cooperation check also passes; no reaction rank takes part.
+/// cooperation check (`0x729b30`) also passes; no reaction rank takes part.
 pub(crate) fn plate_is_friendly(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -1040,18 +1012,17 @@ pub(crate) fn plate_is_friendly(
     self_store: Option<&ObjectStore>,
     target_is_player: bool,
 ) -> bool {
-    let attackable = can_attack_from_player(
-        factions,
-        reputations,
-        party,
-        target_store,
-        self_store,
-        target_is_player,
-    );
     if target_is_player {
-        can_cooperate_with_player(factions, target_store, self_store) && !attackable
+        cooperates_with_player(factions, reputations, party, target_store, self_store, true)
     } else {
-        !attackable
+        !can_attack_from_player(
+            factions,
+            reputations,
+            party,
+            target_store,
+            self_store,
+            false,
+        )
     }
 }
 
@@ -1116,8 +1087,8 @@ pub(crate) fn duel_rung(
 #[cfg(test)]
 mod tests {
     use super::{
-        can_attack_from_player, can_cooperate_with_player, plate_is_friendly, ring_reaction,
-        Factions, NoGroup, UNIT_FLAG_PVP_ATTACKABLE,
+        can_attack_from_player, cooperates_with_player, plate_is_friendly, ring_reaction, Factions,
+        NoGroup, UNIT_FLAG_PVP_ATTACKABLE,
     };
 
     /// A reaction forced on the target's faction answers both directions ahead of every other leg
@@ -1466,12 +1437,62 @@ mod tests {
         assert!(npc_category(&npc(12), &gm), "the guard keeps his bucket");
         assert!(!npc_category(&npc(14), &gm), "and the mob keeps his");
 
-        // Nobody cooperates with themselves.
-        assert!(!can_cooperate_with_player(
+        // Nobody cooperates with themselves (`0x729b36`).
+        assert!(!cooperates_with_player(
             Some(&factions),
+            &reps,
+            &NoGroup,
             Some(&me),
-            Some(&me)
+            Some(&me),
+            true,
         ));
+
+        // `#1745` (`0x729b30`): a same-faction FFA player is attackable and does not cooperate;
+        // a unit with a missing faction template row still cooperates when not attackable.
+        let ffa_me = ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+            (
+                benilla_protocol::field::FIELD_UNIT_FLAGS,
+                UNIT_FLAG_PVP_ATTACKABLE,
+            ),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, 0x0000_0400),
+        ]));
+        let ffa_other = ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+            (
+                benilla_protocol::field::FIELD_UNIT_FLAGS,
+                UNIT_FLAG_PVP_ATTACKABLE,
+            ),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, 0x0000_0400),
+        ]));
+        assert!(
+            !cooperates_with_player(
+                Some(&factions),
+                &reps,
+                &NoGroup,
+                Some(&ffa_other),
+                Some(&ffa_me),
+                true,
+            ),
+            "FFA same-faction player fails the attack leg of 0x729b30"
+        );
+        let no_row = ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 999_999),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x2),
+        ]));
+        assert!(
+            cooperates_with_player(
+                Some(&factions),
+                &reps,
+                &NoGroup,
+                Some(&no_row),
+                Some(&me),
+                false,
+            ),
+            "missing faction template row passes when not attackable"
+        );
     }
 
     /// The attack check's flag refusals beat a hostile reaction.

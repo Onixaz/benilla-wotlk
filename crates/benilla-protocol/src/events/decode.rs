@@ -313,6 +313,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 // The cast's one object target (`0x72ab60` stores it at `+0xa70`): a unit, or the
                 // GameObject an open-lock cast opens.
                 target: s.targets.unit_target.or(s.targets.go_target),
+                target_mask: s.targets.mask,
                 ammo_display_id: s.ammo_display_id,
                 immunities: s.immunities,
             }];

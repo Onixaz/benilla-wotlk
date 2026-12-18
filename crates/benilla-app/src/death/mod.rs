@@ -483,14 +483,36 @@ const PLAYER_FLAGS_NO_XP_GAIN: u32 = 0x0200_0000;
 /// `PLAYER_FLAGS` 0x20000, the taxi benchmark mode `CMSG_SET_TAXI_BENCHMARK_MODE` asks for.
 const PLAYER_FLAGS_TAXI_BENCHMARK: u32 = 0x2_0000;
 
-/// Our death (`0x729220`): the player's half derives the release timer and clears the interact target unless the dead bit is set (`0x6dc0f0`), then the death anim refreshes the dead or alive signal (`0x7561e0`).
+/// `UNIT_FLAG_TAXI_FLIGHT` (`0x6dc198`-`0x6dc1a3`): death while on a flight path requests release.
+const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x0010_0000;
+
+/// Our death (`0x729220`): the player's half (`0x6dc0f0`) derives the release timer, clears the
+/// target (`0x6dc16e`), interact target (`0x6dc17a`), loot (`0x6dc185`), and player spells
+/// (`0x6dc18d`), and requests release when on a taxi (`0x6dc198`-`0x6dc1a9`) unless the dead bit
+/// is set; then the death anim refreshes the dead or alive signal (`0x7561e0`).
 fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool, cx: &mut DeathCx) {
-    // The player half first (`0x72923a` -> `0x6dc0f0`); its target, loot and spell clears
-    // (`0x6dc16e`, `0x6dc185`, `0x6dc18d`) are #1295's.
+    // The player half first (`0x72923a` -> `0x6dc0f0`).
     if !dead_flag {
         cx.globals.update_repop_timer(fields, cx.now);
-        // The interact target's clear (`0x6dc17a` -> `0x512e60`): the window holding it closes.
-        cx.ui.world(crate::ui_session::clear_held_interact_target);
+        let on_taxi = fields.unit_flags() & UNIT_FLAG_TAXI_FLIGHT != 0;
+        cx.ui.world(move |world| {
+            // Clear target (`0x6dc16e` -> `0x524bf0(0, 0)`).
+            crate::target::clear_target_in_world(world);
+            // The interact target's clear (`0x6dc17a` -> `0x518d50`): the window holding it closes.
+            crate::ui_session::clear_held_interact_target(world);
+            // Close open loot (`0x6dc185` -> `0x523640(1, 0, 0)`).
+            crate::ui_loot::leave_world(world);
+            // Cancel player spells (`0x6dc18d` -> `0x809ac0`).
+            if world.contains_resource::<crate::spell::PendingCast>()
+                && world.contains_resource::<crate::spell::ActiveChannel>()
+            {
+                crate::net::handlers::step(world, crate::ui_transfer::cancel_player_spells, ());
+            }
+            // Death while on a flight path (`0x6dc198`-`0x6dc1a9`): automatic=false release (`0x6d2950(0)`).
+            if on_taxi {
+                repop_request(world, false);
+            }
+        });
     }
     // Then the swing-sent target and our swing-sent and stop flags clear (`0x729241`-`0x729253`).
     cx.ui.world(|world| {
@@ -605,8 +627,23 @@ pub(crate) fn enter_world_cascade(
     }
 }
 
-/// The world entry's release step (`0x528410`-`0x52841f`): dead, our player goes through the release request with the automatic flag (`0x6d2950` with 1), read at the step. The self-res check's refusal shows its custom line whatever the flag (`0x6d2969` -> `0x727860`, `0x72797e`), which only reaches the packet (`0x6d299b`).
+/// The world entry's release step (`0x528410`-`0x52841f`): dead (health 0), our player goes
+/// through the release request with the automatic flag (`0x6d2950` with 1).
 fn release_at_entry(world: &mut World) {
+    let mut q = world.query_filtered::<&ObjectStore, With<SelfPlayer>>();
+    let dead_health = q
+        .single(world)
+        .ok()
+        .is_some_and(|s| s.0.unit_health().unwrap_or(0) == 0);
+    if !dead_health {
+        return;
+    }
+    repop_request(world, true);
+}
+
+/// `0x6d2950(automatic)`: if dead or a ghost (`0x6d2961`), check self-res refusal (`0x727860`) and
+/// either show its custom line (`0x72797e`) or send `CMSG_REPOP_REQUEST` (`0x6d299b`).
+fn repop_request(world: &mut World, automatic: bool) {
     let mut q = world
         .query_filtered::<(&ObjectStore, Option<&crate::unit_auras::UnitAuras>), With<SelfPlayer>>(
         );
@@ -615,8 +652,7 @@ fn release_at_entry(world: &mut World) {
         let Ok((store, auras)) = q.single(world) else {
             return;
         };
-        // Health above 0 skips the request (`0x528419`); the request asks dead or a ghost itself (`0x6d2961`).
-        if store.0.unit_health().unwrap_or(0) != 0 || !store.0.is_dead_or_ghost() {
+        if !store.0.is_dead_or_ghost() {
             return;
         }
         let spells = world.get_resource::<Spells>();
@@ -631,7 +667,7 @@ fn release_at_entry(world: &mut World) {
         Some(id) => crate::ui_action::show_custom_fail_in_world(world, "release", id),
         None => {
             if let Some(net) = world.get_resource::<NetCommands>() {
-                let _ = net.0.send(ClientCommand::RepopRequest { automatic: true });
+                let _ = net.0.send(ClientCommand::RepopRequest { automatic });
             }
         }
     }
@@ -2019,6 +2055,97 @@ mod self_res_tests {
             refusal(&[(DEBUFF, 2)], 0x800_0000),
             None,
             "the spell bypasses"
+        );
+    }
+
+    /// `#1295` (`0x6dc0f0`): death clears target (`0x6dc16e`), interact target (`0x6dc17a`),
+    /// open loot (`0x6dc185`), and player spells (`0x6dc18d`), and when `UNIT_FLAG_TAXI_FLIGHT`
+    /// is set sends `CMSG_REPOP_REQUEST { automatic: false }` (`0x6dc198`-`0x6dc1a9`).
+    #[test]
+    fn on_death_clears_target_loot_spells_and_repop_on_taxi() {
+        use super::{DeathCx, DeathGlobals, DeathNet};
+        use crate::net::{ObjectStore, SelfPlayer};
+        use crate::ui_script::live::UiEvents;
+        use benilla_protocol::{field, ObjectFields};
+        use bevy::prelude::{Messages, World};
+
+        let mut world = World::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<UiEvents>();
+        world.init_resource::<DeathGlobals>();
+        world.init_resource::<DeathNet>();
+        world.init_resource::<crate::target::Selection>();
+        world.init_resource::<crate::target::AssistAttack>();
+        world.init_resource::<crate::target::SetterRestHold>();
+        world.init_resource::<crate::creature_anim::SwingFlags>();
+        world.init_resource::<crate::auto_combat::CombatModeFlags>();
+        world.init_resource::<crate::spell::AutoRepeatActive>();
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.init_resource::<crate::spell::PendingCast>();
+        world.init_resource::<crate::spell::ActiveChannel>();
+        world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::creature_anim::PlaySeq>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<crate::net::SelfGuid>();
+        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::ui_loot::LootLatch>();
+        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
+
+        const ME: u64 = 10;
+        const TARGET: u64 = 0x55;
+        let fields = ObjectFields::from_pairs(&[
+            (field::FIELD_OBJECT_TYPE, 0x19),
+            (field::FIELD_UNIT_HEALTH, 0),
+            (field::FIELD_UNIT_MAXHEALTH, 100),
+            (field::FIELD_UNIT_FLAGS, super::UNIT_FLAG_TAXI_FLIGHT),
+        ]);
+        let me_e = world
+            .spawn((
+                crate::net::Guid(ME),
+                SelfPlayer,
+                ObjectStore(fields.clone()),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me_e);
+        world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+        world.resource_mut::<crate::target::Selection>().guid = Some(TARGET);
+
+        {
+            let mut globals = DeathGlobals::default();
+            let mut death_net = DeathNet::default();
+            let mut ui = UiEvents::default();
+            let net = NetCommands(world.resource::<NetCommands>().0.clone());
+            let mut cx = DeathCx {
+                globals: &mut globals,
+                death_net: &mut death_net,
+                ui: &mut ui,
+                net: &net,
+                now: 1.0,
+                arena: false,
+                seated: false,
+            };
+            super::on_death(ME, &fields, false, &mut cx);
+            world.insert_resource(ui);
+        }
+        UiEvents::run_steps(&mut world);
+
+        assert_eq!(
+            world.resource::<crate::target::Selection>().guid,
+            None,
+            "target cleared at 0x6dc16e"
+        );
+        let cmds: Vec<_> = rx.try_iter().collect();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, ClientCommand::RepopRequest { automatic: false })),
+            "taxi death sends automatic=false RepopRequest (0x6dc1a9), got {cmds:?}"
         );
     }
 }

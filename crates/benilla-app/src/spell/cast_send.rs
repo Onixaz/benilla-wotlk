@@ -177,6 +177,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
     pub(crate) modal: crate::auto_combat::ModalNextSpell<'w>,
+    /// Combat-mode bits (`[player+0x1858]`), read by the attempt tail (`0x80d921`, `0x80d96a`).
+    pub(crate) mode_flags: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
 }
 
 /// What a targeting-cursor click bound: what the location bind or the target bind fills into the
@@ -413,11 +415,15 @@ impl CastLadder<'_, '_> {
     /// The cast send's tail after its `UNIT_SPELLCAST_SENT` ([`SendTail`]).
     pub(crate) fn finish_send(&mut self, tail: SendTail) {
         let swing = self.swing.as_deref().copied().unwrap_or_default();
+        let modal = self.modal.get();
+        let mode_auto = self.mode_flags.as_deref().is_some_and(|m| m.auto());
+        let targeting = self.ground.script_active();
         finish_send(
             tail,
             self.spells.as_deref(),
             &self.objects,
             (&self.self_player, &*self.pending, swing),
+            (modal, mode_auto, targeting),
             &mut self.ecs,
             &self.commands,
             &mut self.sheath,
@@ -787,6 +793,8 @@ impl CastLadder<'_, '_> {
             (
                 &self.self_player,
                 self.swing.as_deref().copied().unwrap_or_default(),
+                self.modal.get(),
+                self.mode_flags.as_deref().is_some_and(|m| m.auto()),
             ),
             self.spells.as_deref(),
             &self.objects,
@@ -853,9 +861,11 @@ fn send_spell_cast(
         &dyn Fn(u64) -> bool,
     ),
     commands: &NetCommands,
-    (self_player, swing): (
+    (self_player, swing, modal, mode_auto): (
         &Query<SelfAttack, With<SelfPlayer>>,
         crate::creature_anim::SwingFlags,
+        Option<u32>,
+        bool,
     ),
     spells: Option<&Spells>,
     objects: &Objects,
@@ -1252,6 +1262,7 @@ fn send_spell_cast(
                 spells,
                 objects,
                 (self_player, &*pending, swing),
+                (modal, mode_auto, true),
                 ecs,
                 commands,
                 sheath,
@@ -1355,6 +1366,7 @@ fn send_spell_cast(
             spells,
             objects,
             (self_player, &*pending, swing),
+            (modal, mode_auto, ground.script_active()),
             ecs,
             commands,
             sheath,
@@ -1685,6 +1697,7 @@ fn finish_send(
     spells: Option<&Spells>,
     objects: &Objects,
     us: MeleeUs,
+    combat: (Option<u32>, bool, bool),
     ecs: &mut Commands,
     commands: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
@@ -1738,6 +1751,7 @@ fn finish_send(
         def,
         spells,
         (us, channel),
+        combat,
         ecs,
         commands,
         sheath,
@@ -1747,13 +1761,14 @@ fn finish_send(
     );
 }
 
-/// The attempt's tail after its send: the auto-attack start (`0x80d8ef`), then the repeat arm (`0x80d99b`) or a running wand repeat's end (`0x80d9b7`-`0x80d9fa`).
+/// The attempt's tail after its send: the auto-attack start (`0x80d8ef`-`0x80d983`), then the repeat arm (`0x80d99b`) or a running wand repeat's end (`0x80d9b7`-`0x80d9fa`).
 #[allow(clippy::too_many_arguments)]
 fn attempt_tail(
     tail: SendTail,
     def: Option<&benilla_formats::SpellDisplay>,
     spells: Option<&Spells>,
     (us, channel): (MeleeUs, u32),
+    (modal, mode_auto, targeting): (Option<u32>, bool, bool),
     ecs: &mut Commands,
     commands: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
@@ -1768,40 +1783,61 @@ fn attempt_tail(
         ..
     } = tail;
     let (self_player, pending, swing) = us;
-    // A spell that initiates auto-attack (`0x404` or `AttributesEx & 0x200`) starts the swing at its unit target (`0x80d8ef`-`0x80d97e`).
-    if let (Some(d), Some(guid), None) = (def, attack_at, caster) {
-        if d.initiates_auto_attack() {
-            if let Ok((e, engaged, sent)) = self_player.single() {
-                // The tail's gate is the attack-target test (`0x80d904` -> `0x71af90`): with an
-                // attack sent it skips entirely, so a strike pressed mid-swing leaves a running
-                // repeat alone.
-                let attacking = engaged || sent;
-                if !attacking {
-                    debug!("ui_action: cast {spell_id} initiates auto-attack at {guid:#x}");
-                    let read = crate::creature_anim::MeleeRead {
-                        attacking,
-                        seen: swing,
-                        cast_skip: crate::spell::cast_interrupted_by_combat(
-                            Some(pending),
-                            channel,
-                            spells,
-                        ),
-                    };
-                    // The melee enter itself (`0x80d940` -> `0x6e2610`), with our flags and the
-                    // pending list as they stand past this cast's send.
-                    crate::creature_anim::start_attack_local(
-                        e,
-                        guid,
-                        read,
-                        None,
-                        None,
-                        false,
-                        auto_repeat,
-                        sheath,
-                        ecs,
-                        commands,
-                        &mut *press,
-                    );
+    // Both combat-entry legs gate on no active spell targeting cursor (`0x80d8ef`, `0x80d945`).
+    if !targeting {
+        // Leg 1 (`0x80d8fc`-`0x80d940`): a spell that initiates auto-attack (`0x404` or
+        // `AttributesEx & 0x200`) enters combat mode (`0x72c2b0` when `!in_melee` at `0x80d935`)
+        // and starts the melee swing (`0x6e2610` at `0x80d940`).
+        if let (Some(d), Some(guid), None) = (def, attack_at, caster) {
+            if d.initiates_auto_attack() {
+                if let Ok((e, engaged, sent)) = self_player.single() {
+                    let attacking = engaged || sent;
+                    if !attacking {
+                        debug!("ui_action: cast {spell_id} initiates auto-attack at {guid:#x}");
+                        if !mode_auto && modal.is_some() {
+                            ecs.queue(move |world: &mut World| {
+                                // `0x72c2b0` hands the enter whether the target differs from the
+                                // locked one (`0x72c2f0`-`0x72c2fa`), the exit bit's condition.
+                                let differs = world
+                                    .get_resource::<crate::target::Selection>()
+                                    .is_none_or(|s| s.guid != Some(guid));
+                                crate::auto_combat::enter(world, guid, differs);
+                            });
+                        }
+                        let read = crate::creature_anim::MeleeRead {
+                            attacking,
+                            seen: swing,
+                            cast_skip: crate::spell::cast_interrupted_by_combat(
+                                Some(pending),
+                                channel,
+                                spells,
+                            ),
+                        };
+                        crate::creature_anim::start_attack_local(
+                            e,
+                            guid,
+                            read,
+                            None,
+                            None,
+                            false,
+                            auto_repeat,
+                            sheath,
+                            ecs,
+                            commands,
+                            &mut *press,
+                        );
+                    }
+                }
+            }
+        }
+        // Leg 2 (`0x80d94e`-`0x80d97e`): casting the modal auto-ranged spell itself while not in
+        // combat mode (`0x5140e0`) presses the attack icon at its target (`0x72c2b0`).
+        if caster.is_none() && modal == Some(spell_id) {
+            if let Ok((_, engaged, sent)) = self_player.single() {
+                if !(mode_auto || engaged || sent) {
+                    ecs.queue(move |world: &mut World| {
+                        crate::ui_action::attack_icon_in_world(world, attack_at);
+                    });
                 }
             }
         }
