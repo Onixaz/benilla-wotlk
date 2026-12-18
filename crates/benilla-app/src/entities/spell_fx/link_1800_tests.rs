@@ -167,6 +167,7 @@ fn assert_freezes_with_parent(app: &mut App, parent: Entity, link: Entity) {
             Transform::default(),
             GlobalTransform::default(),
             Visibility::default(),
+            InheritedVisibility::VISIBLE,
         ))
         .id();
     attach_fx(

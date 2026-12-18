@@ -184,6 +184,10 @@ pub(crate) fn attach_effect_visuals(
     } else {
         benilla_world::particles::OwnerLoss::Drain
     };
+    // An attached effect hangs on its parent model (`0x831630` writes the parent into the child's
+    // `+0x48` at `0x8316bd`), so the animate list walk skips it (`0x821bf5`/`0x821bf9`) and the
+    // parent's `0x828a00` child walk reaches its emitters and ribbons (`0x828f5e`).
+    let link_root = host.parent;
     let is_ground_decal = |part: &EntityPart| ground_anchor && part.ground_quad.is_some();
     let part_materials: Vec<Handle<WowModelMaterial>> = parts
         .iter()
@@ -392,8 +396,7 @@ pub(crate) fn attach_effect_visuals(
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
                 light_node: None,
-                // An effect instance is not a scene model; no animate list membership gates it.
-                link_root: None,
+                link_root,
             },
             // Rate and enable windows follow the current sequence, as the animate kernel samples
             // it; global sequences run on the instance's own age.
@@ -408,7 +411,7 @@ pub(crate) fn attach_effect_visuals(
             .as_mut()
             .and_then(|p| p.anchor_for(commands, root, rb.def.bone))
             .map_or((root, false), |j| (j, true));
-        benilla_world::ribbons::spawn_ribbon(
+        benilla_world::ribbons::spawn_ribbon_linked(
             commands,
             rb,
             owner,
@@ -421,6 +424,7 @@ pub(crate) fn attach_effect_visuals(
             Some(root),
             // No fade sphere: an effect instance is not a placed model.
             None,
+            link_root,
         );
     }
     // Insert `RigPose` last so every `anchor_for` above is already registered in it.

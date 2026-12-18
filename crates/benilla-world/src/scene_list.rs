@@ -147,21 +147,35 @@ pub struct SceneAnimLinked(pub bool);
 
 /// Reads a model root's scene animate list membership written by the frame's culls
 /// (`0x823f10`): a placed doodad's [`DoodadAnimHost`] or a unit's or GameObject's
-/// [`SceneAnimLinked`]. A root with neither yet judged is linked.
+/// [`SceneAnimLinked`]. A root with neither yet judged is linked, and an attached child model
+/// with neither reads its parent up the [`ParentModel`](crate::model_fade::ParentModel) chain,
+/// since the list walk skips a child whose `+0x48` is set (`0x821bf5`/`0x821bf9`).
 #[derive(SystemParam)]
 pub(crate) struct ModelLinks<'w, 's> {
     hosts: Query<'w, 's, &'static DoodadAnimHost>,
     models: Query<'w, 's, &'static SceneAnimLinked>,
+    parents: Query<'w, 's, &'static crate::model_fade::ParentModel>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
 }
 
 impl ModelLinks<'_, '_> {
-    /// Whether `root` is in this frame's animate list.
+    /// Whether `root` is in this frame's animate list, walking an attached child up to its
+    /// parent model.
     pub(crate) fn linked(&self, root: Entity) -> bool {
-        if let Ok(host) = self.hosts.get(root) {
-            return host.linked;
+        let mut at = root;
+        for _ in 0..crate::model_fade::MAX_MODEL_CHAIN {
+            if let Ok(host) = self.hosts.get(at) {
+                return host.linked;
+            }
+            if let Ok(link) = self.models.get(at) {
+                return link.0;
+            }
+            let Ok(parent) = self.parents.get(at) else {
+                return true;
+            };
+            at = parent.0;
         }
-        self.models.get(root).map_or(true, |l| l.0)
+        true
     }
 
     /// Whether the attached child model `model` is shown; an entity with no visibility chain is
