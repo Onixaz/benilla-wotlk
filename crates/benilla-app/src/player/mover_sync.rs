@@ -505,6 +505,7 @@ impl super::movement_net::StreamHost for World {
         sync_at_site(self, true);
     }
 }
+
 /// A movement the server starts on `guid`, at its receipt (`0x72aec0(1, 0)`: a teleport's at
 /// `0x72d33b`, a knockback's inlined at `0x72d1be`-`0x72d236`): on our active mover, the tracking
 /// clear with its stop leg (`0x72aefc`, `0x72d1e9`), then an open loot's close (`0x523640`).

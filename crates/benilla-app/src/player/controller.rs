@@ -134,7 +134,7 @@ fn relative_move(
     options: Res<camera_dynamics::CameraOptions>,
     binds: Res<crate::bindings::BindingsState>,
     window: Single<&Window, With<PrimaryWindow>>,
-    view_subject: Option<Res<view_subject::ViewSubject>>,
+    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
 ) {
     // The mouse bits as this pass's bindings leave them: the clear that lets go the last one puts
@@ -180,11 +180,12 @@ fn relative_move(
             )
         })
         .unwrap_or((false, false, 0));
+    // The free look's gate (`0x5fa110` at `0x5fbb03`) reads the far-sight bit (`0x5fa0ad`).
     let mover = state::MoverInput {
         dead,
         view_is_out: state::view_is_out(
             player.foreign_mover.is_none(),
-            view_subject.is_some_and(|v| v.remote.is_some()),
+            mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
     };
     let stand_state = player.stand_pending.unwrap_or(stand_byte);

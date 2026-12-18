@@ -286,6 +286,36 @@ fn mouselook_start_turns_the_camera_and_the_character_with_no_button_held() {
     assert!(w.resource::<CameraControl>().is_looking());
 }
 
+/// A relative move under the look turns our body only past the free look's gate (`0x5fa110` at
+/// `0x5fbb03`), which reads the far-sight bit (`0x5fa0ad`), not the view's subject: with the bit
+/// set the camera turns and the body keeps its facing.
+#[test]
+fn a_relative_move_turns_the_body_only_off_the_far_sight_bit() {
+    let mut seen = Vec::new();
+    for engaged in [false, true] {
+        let mut w = world(false);
+        lua(&mut w, "MouselookStart()");
+        frame(&mut w, 0.0);
+        w.init_resource::<crate::player::Player>();
+        w.init_resource::<CameraOptions>();
+        w.insert_resource(crate::player::ViewSubject::default());
+        w.insert_resource(crate::auto_combat::CombatModeFlags(
+            u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
+        ));
+        crate::player::take_relative_move(
+            &mut w,
+            crate::async_clock::LookMove {
+                delta: Vec2::new(40.0, 0.0),
+                at: 0,
+            },
+        );
+        let turned = yaw(&mut w);
+        let face = w.resource::<crate::player::Player>().face_yaw;
+        seen.push((turned < 0.0, face == turned));
+    }
+    assert_eq!(seen, [(true, true), (true, false)]);
+}
+
 /// A long right drag keeps the camera's yaw, and the facing it syncs, inside one turn: the mouse
 /// step lands wrapped (`0x6020b0` → `0x5fe5f0`), so neither loses resolution as turns pile up.
 #[test]
