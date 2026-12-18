@@ -167,6 +167,17 @@ pub(crate) struct ModelLinks<'w, 's> {
     hosts: Query<'w, 's, &'static DoodadAnimHost>,
     models: Query<'w, 's, &'static SceneAnimLinked>,
     parents: Query<'w, 's, &'static crate::model_fade::ParentModel>,
+    slots: Query<'w, 's, &'static AttachedSlot>,
+    tracks: Query<
+        'w,
+        's,
+        (
+            &'static AttachmentVisibility,
+            Option<&'static bevy::animation::AnimationPlayer>,
+            Option<&'static benilla_assets::ModelAnimations>,
+            Option<&'static DoodadAnimHost>,
+        ),
+    >,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
 }
 
@@ -190,10 +201,61 @@ impl ModelLinks<'_, '_> {
         true
     }
 
-    /// Whether an attached child model `model` is shown: the child root's inherited visibility
-    /// hides it (benilla's own hide, not the slot byte: a nocked ammo root, an off-map prop).
-    pub(crate) fn shown(&self, model: Entity, _shared_now: f64) -> bool {
-        self.visibility.get(model).map_or(true, |v| v.get())
+    /// Whether an attached child model `model` is shown: each [`AttachedSlot`] up its parent chain
+    /// samples the parent's attachment visibility track (`0x828f50`/`0x828f57` read the byte
+    /// `0x82e550` writes at `0x82e5b8`), and the child root's inherited visibility hides it too
+    /// (benilla's own hide, not the slot byte: a nocked ammo root, an off-map prop).
+    /// `shared_now` is the scene clock in seconds.
+    pub(crate) fn shown(&self, model: Entity, shared_now: f64) -> bool {
+        if self.visibility.get(model).is_ok_and(|v| !v.get()) {
+            return false;
+        }
+        let mut at = model;
+        for _ in 0..crate::model_fade::MAX_MODEL_CHAIN {
+            let (Ok(slot), Ok(parent)) = (self.slots.get(at), self.parents.get(at)) else {
+                break;
+            };
+            let parent = parent.0;
+            if let Ok((tracks, player, anims, host)) = self.tracks.get(parent) {
+                if !tracks.0.is_empty() {
+                    let (seq, elapsed) = playing_attachment(player, anims, host, shared_now);
+                    if !tracks.0.shown(slot.0, seq, elapsed, shared_now) {
+                        return false;
+                    }
+                }
+            }
+            at = parent;
+        }
+        true
+    }
+}
+
+/// The sequence slot and clip time a parent model samples its attachment visibility track at:
+/// a placed doodad's arm, else the player's base animation, else the loader idle at t = 0.
+fn playing_attachment(
+    player: Option<&bevy::animation::AnimationPlayer>,
+    anims: Option<&benilla_assets::ModelAnimations>,
+    host: Option<&DoodadAnimHost>,
+    shared_now: f64,
+) -> (Option<usize>, f32) {
+    let armed = host
+        .and_then(|h| h.arm_clock(shared_now as f32))
+        .and_then(|(node, t)| {
+            let a = anims?;
+            a.pose
+                .seq_for_node(node)
+                .or_else(|| a.clips.iter().find(|c| c.node == node).map(|c| c.seq_index))
+                .map(|seq| (seq, t))
+        });
+    let played = armed
+        .or_else(|| match (player, anims) {
+            (Some(p), Some(a)) => crate::doodad_anim::playing_seq(p, a),
+            _ => None,
+        })
+        .or_else(|| anims.and_then(|a| a.idle_seq().map(|seq| (seq, 0.0))));
+    match played {
+        Some((seq, t)) => (Some(seq), t),
+        None => (None, 0.0),
     }
 }
 
