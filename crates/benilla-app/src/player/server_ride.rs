@@ -592,43 +592,16 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
         return;
     }
     let now_ms = crate::async_clock::now(world);
-    let stop = m.stop;
-    // Off a deck, where the block's frame is the world's.
-    let ground = m.transport.is_none();
-    let end = world
-        .run_system_cached_with(our_body_move, (now_ms, m, seat))
-        .unwrap_or(None);
-    // A path our body's root refused (`0x6eb6a1`) faces it and puts it at the path's end
-    // (`0x73d199`, `0x6f11b0` at `0x73d233`), on the legacy walk too.
-    let rooted = world
-        .get_resource::<Player>()
-        .and_then(|p| p.own_modes)
-        .is_some_and(|m| m.rooted || m.pending_root);
-    let Some(block) = end.filter(|_| ground && !seat && !stop && rooted) else {
-        return;
-    };
-    let me = world
-        .get_resource::<crate::net::SelfGuid>()
-        .and_then(|g| g.0)
-        .and_then(|g| world.get_resource::<GuidIndex>()?.0.get(&g).copied());
-    if let Some(mut e) = me.and_then(|e| world.get_entity_mut(e).ok()) {
-        e.remove::<Spline>();
-        if let Some(mut t) = e.get_mut::<Transform>() {
-            let p = block.position;
-            t.translation = benilla_assets::coords::wow_to_bevy([p.x, p.y, p.z]);
-            t.rotation = Quat::from_rotation_y(block.facing);
-        }
-    }
+    let _ = world.run_system_cached_with(our_body_move, (now_ms, m, seat));
 }
 
-/// Our body's block is its last path's, else seeded where its body stands with its own speeds;
-/// the block a refused path left, `None` while a path runs on it.
+/// Our body's block is its last path's, else seeded where its body stands with its own speeds.
 fn our_body_move(
     In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
     mut player: ResMut<Player>,
     world: RideWorld,
     me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
-) -> Option<benilla_movement::block::MoveBlock> {
+) {
     let seed = me.single().map_or_else(
         |_| Default::default(),
         |(t, speeds)| {
@@ -674,8 +647,7 @@ fn our_body_move(
             &mut source,
         );
     });
-    let block = super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
-    block.filter(|_| player.body_path.is_none())
+    super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
 }
 
 /// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),
