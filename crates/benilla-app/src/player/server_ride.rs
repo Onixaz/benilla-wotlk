@@ -126,8 +126,6 @@ fn ride_head(
     mut moves: MessageReader<DrivenMove>,
     mut created: MessageReader<DrivenCreate>,
     q: RideBody,
-    driven_guid: Query<&crate::net::Guid, With<Embodied>>,
-    self_guid: Res<crate::net::SelfGuid>,
 ) -> Option<Vec<(u32, HeldRide)>> {
     // A free-fly detach abandons the ride (the server still ends it).
     if player.detached {
@@ -143,12 +141,8 @@ fn ride_head(
     }
     // Until we drive a body, a path is held, not lost: the server resumes a taxi in the packet
     // after the world verify, while we still load.
-    // A re-seat owed to another unit still drives the last body: the store's new mover
-    // (`0x72910a`) takes its paths once it is driven.
-    let stored = player.foreign_mover.or(self_guid.0);
-    let stale = player.reseat && driven_guid.single().ok().map(|g| g.0) != stored;
     let body = q.single();
-    if !player.active || body.is_err() || stale {
+    if !player.active || body.is_err() {
         hold(&mut player, &mut created, &mut moves, now_ms);
         return None;
     }
@@ -157,8 +151,6 @@ fn ride_head(
     // its teleport is pending, and mirroring the stale path would undo the snap.
     if std::mem::take(&mut player.ride_abort) {
         let p = &mut *player;
-        // The paths held from before the teleport go with it.
-        p.held_rides.clear();
         if p.driven.path.take().is_some() {
             p.driven.block.release_path();
         }
@@ -591,31 +583,28 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
 /// A monster move on our own body while another unit is the mover, on its own path and queue at
 /// its receipt as on any unit (`0x73c8e0` from `0x73f64e`); `seat` names a vehicle seat's path.
 pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: bool) {
-    // The setter already stored our guid (`0x72910a`) ahead of the re-seat: the move is the
-    // mover's, held for our body until it is driven again ([`ride_head`]); a seat's is re-read
-    // off our body's own spline at the ride's step.
+    // The setter already stored our guid (`0x72910a`) ahead of the re-seat: the move stays on the
+    // legacy walk's spline of our body.
     if world
         .get_resource::<Player>()
         .is_some_and(|p| p.foreign_mover.is_none())
     {
-        if !seat {
-            world.write_message(m);
-            build_ride_at_receipt(world);
-        }
         return;
     }
     let now_ms = crate::async_clock::now(world);
     let stop = m.stop;
-    let Ok(end) = world.run_system_cached_with(our_body_move, (now_ms, m, seat)) else {
-        return;
-    };
+    // Off a deck, where the block's frame is the world's.
+    let ground = m.transport.is_none();
+    let end = world
+        .run_system_cached_with(our_body_move, (now_ms, m, seat))
+        .unwrap_or(None);
     // A path our body's root refused (`0x6eb6a1`) faces it and puts it at the path's end
     // (`0x73d199`, `0x6f11b0` at `0x73d233`), on the legacy walk too.
     let rooted = world
         .get_resource::<Player>()
         .and_then(|p| p.own_modes)
         .is_some_and(|m| m.rooted || m.pending_root);
-    let Some(block) = end.filter(|_| !seat && !stop && rooted) else {
+    let Some(block) = end.filter(|_| ground && !seat && !stop && rooted) else {
         return;
     };
     let me = world
