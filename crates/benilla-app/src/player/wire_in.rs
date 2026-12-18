@@ -345,7 +345,7 @@ fn hand_over_driven(
         player.modes = modes;
     }
     let queue = std::mem::take(&mut player.driven.queue);
-    let path = player.driven.path.take();
+    let path = player.driven.path.take().map(|p| (p, player.driven.block));
     if path.is_some() {
         player.driven.block.release_path();
     }
@@ -362,8 +362,16 @@ fn hand_over_driven(
         // Our body's queue comes back with the reins, the events still owed their acks behind it:
         // its own unit runs them as the mover now (`0x6ef860` -> `0x7413f0`).
         player.driven.queue = std::mem::take(&mut player.body_queue);
-        player.body_path = None;
         let at = player.driven.last_ms.unwrap_or_default();
+        // Our body's path is its own (`[movement+0xbc]`) and still runs unless its last update
+        // ran it out: it moves our block again and holds the queue (`0x6f1421`, `0x6f09f0` at
+        // `0x6f147f`). A seat's ride on the legacy walk is re-read from our body's own spline at
+        // the ride's step, ahead of the input.
+        if let Some((path, block)) = player.body_path.take().filter(|(p, _)| !p.runs_out_by(at)) {
+            player.driven.block = block;
+            player.driven.path = Some(path);
+            player.server_riding = true;
+        }
         for ack in std::mem::take(&mut player.body_owed) {
             player.driven.queue.enqueue(super::move_queue::Queued {
                 time: at,
@@ -406,7 +414,7 @@ pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
     if player
         .body_path
         .as_ref()
-        .is_some_and(|p| !p.runs_out_by(now_ms))
+        .is_some_and(|(p, _)| !p.runs_out_by(now_ms))
     {
         return;
     }
@@ -1830,6 +1838,53 @@ mod control_tests {
         crate::vehicle::set_active_mover(&mut world, ME);
         let p = world.resource::<Player>();
         assert_eq!((p.body_owed.len(), p.driven.queue.server().count()), (0, 1));
+    }
+
+    /// Our body's path is its own (`[movement+0xbc]`) across the setter's store (`0x72910a`) and
+    /// back: when the reins come back before it runs out, it moves our block again and keeps our
+    /// queue waiting under it (`0x6f1421`, `0x6f09f0` at `0x6f147f`); one its last update ran out
+    /// (`0x98cab6`) is gone and leaves the queue to run.
+    #[test]
+    fn our_bodys_path_comes_back_with_the_reins_while_it_runs() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let mut seen = Vec::new();
+        for duration_ms in [10_000, 500] {
+            let (mut world, _rx) = fixture();
+            {
+                let mut p = world.resource_mut::<Player>();
+                p.server_riding = true;
+                p.driven.last_ms = Some(1000);
+                p.driven.block.flags = benilla_movement::flags::FORWARD;
+                p.driven.path = Some(benilla_movement::spline::Path {
+                    duration_ms,
+                    duration_mod: 1.0,
+                    id: 7,
+                    ..Default::default()
+                });
+                p.driven.queue.enqueue(Queued {
+                    time: 10,
+                    event: MoveEvent::Stop,
+                });
+            }
+            hold(&mut world, VEHICLE, 0x9);
+            crate::vehicle::set_active_mover(&mut world, VEHICLE);
+            crate::vehicle::set_active_mover(&mut world, ME);
+            let p = world.resource::<Player>();
+            seen.push((
+                p.driven.path.as_ref().map(|p| p.id),
+                p.server_riding,
+                p.driven.block.flags & benilla_movement::flags::FORWARD,
+                p.driven.queue.is_empty(),
+                p.body_path.is_none() && p.body_queue.is_empty(),
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                (Some(7), true, benilla_movement::flags::FORWARD, false, true),
+                (None, false, 0, false, true),
+            ]
+        );
     }
 
     /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another
