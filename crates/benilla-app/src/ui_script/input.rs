@@ -312,6 +312,32 @@ impl UiWalk {
         p.capture.arrows_fall_through = !self.mods.alt && self.script.editbox_alt_arrow_mode();
     }
 
+    /// The game UI's mouse-down filter (`0x51fa50`, called at `0x49551e`), ahead of every frame
+    /// while no frame holds the capture (`0x495514`): a right press (`0x51fa60`) with a payload of
+    /// any kind on the cursor (`0x51fa66`-`0x51faa1`) or a gift wrap armed (`0x6cefb0` at
+    /// `0x51faa3`) clears the cursor (`0x519280` at `0x51fab0`) and is taken whole (`0x51fab8`): no
+    /// frame, no world frame hook, no binding sees it.
+    pub(crate) fn filter_mouse_down(
+        &mut self,
+        world: &mut World,
+        message: &crate::bindings::Taken,
+    ) -> bool {
+        if !matches!(
+            message,
+            crate::bindings::Taken::Button(MouseButton::Right, ButtonState::Pressed)
+        ) {
+            return false;
+        }
+        crate::ui_script::safe_world::lend_to(world, &mut self.script, |s| {
+            let take = !s.mouse_capture_held()
+                && (s.cursor_payload().is_some() || s.gift_wrap_armed().is_some());
+            if take {
+                s.clear_cursor_payload();
+            }
+            take
+        })
+    }
+
     /// One message's UI handlers, at the time the pass took it and with the modifier word it
     /// carries, before its binding: whether a frame took the message, which only a key's answer
     /// reads.

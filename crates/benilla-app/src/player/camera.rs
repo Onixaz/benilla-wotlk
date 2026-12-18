@@ -1115,14 +1115,11 @@ fn world_owns_press(
 /// The world frame's right mouse-down hook (`0x51fb00` at `0x4f6c34`), ahead of the button's binding
 /// (`0x563150` at `0x4f6c76`): targeting stops (`0x809a60` at `0x51fb25`), an armed gift wrap clears
 /// the cursor (`0x519280` at `0x51fb37`), and repair mode returns to Point (`0x616270` at
-/// `0x51fb4b`). It sends nothing and consumes nothing: the press still turns the camera. A held
-/// payload takes the press first (`0x48fc30` at `0x4f6c1f`), and a press over a UI frame never
-/// reaches it.
+/// `0x51fb4b`). It sends nothing and consumes nothing (`0x51fb5a`): the press still turns the
+/// camera. A held payload or wrap reaches it only while a frame holds the capture, as the game UI's
+/// filter takes such a press first ([`crate::ui_script::UiWalk::filter_mouse_down`]); a press over a
+/// UI frame never reaches it.
 pub(crate) fn world_right_press(world: &mut World) {
-    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some());
-    if held == Some(true) {
-        return;
-    }
     crate::spell::targeting::cancel_targeting_on_right_press(world);
     crate::ui_script::safe_world::lend(world, |s| {
         if s.gift_wrap_armed().is_some() {
@@ -2775,8 +2772,9 @@ mod tests {
     }
 
     /// A right mouse-down in the world ends repair mode inside its message, the world frame's hook
-    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); the same press on a UI frame, or one
-    /// that drops a held payload, leaves it standing.
+    /// (`0x51fb00` at `0x4f6c34`, `0x616270` at `0x51fb4b`); the same press on a UI frame leaves it
+    /// standing. The hook never tests the cursor: a press that reaches it with a payload held (a
+    /// frame holding the capture, past the game UI's filter) runs it whole.
     #[test]
     fn a_right_press_in_the_world_ends_repair_mode_and_one_on_the_ui_does_not() {
         use benilla_ui::script::{MerchantState, UiScript};
@@ -2826,8 +2824,8 @@ mod tests {
             "a right press on a UI frame never reaches the world's hook"
         );
         assert!(
-            press(false, true),
-            "a press while a payload is held skips the repair reset"
+            !press(false, true),
+            "the hook runs whole with a payload held"
         );
     }
 

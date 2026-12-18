@@ -151,6 +151,12 @@ impl UiScript {
             .is_some_and(|h| is_world_handle(&model, *h))
     }
 
+    /// Whether a frame holds the mouse capture, the frame an earlier press went to whose button is
+    /// still down (the capture the mouse-down handler tests at `0x495514`).
+    pub fn mouse_capture_held(&self) -> bool {
+        self.model_ref().mouse_capture.is_some()
+    }
+
     /// The world frame's layer update, its focus test (`0x4fa091`, `0x4fa094`): whether the world
     /// frame holds the mouse focus now. A nameplate never takes it, its mouse disabled
     /// (`0x98ffb9`): the world frame picks the plate under the pointer itself.
