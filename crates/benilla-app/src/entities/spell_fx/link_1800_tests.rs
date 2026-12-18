@@ -1434,3 +1434,130 @@ fn a_zero_length_birth_fires_no_event_keys() {
         "the zero-length clip wrapped, so without the skip it would have fired its key"
     );
 }
+
+/// A looping birth whose speed-scaled duration lies between 0.5 and 1 ms still runs its event
+/// pass: `0x83233b` stores the product rounded to nearest, so 3 ms at rate 4 (0.75 ms) is 1 ms,
+/// passes the guard at `0x832341`-`0x832343` and reaches the event walk at `0x8323bf`.
+#[test]
+fn a_sub_millisecond_speed_scaled_birth_still_fires_its_event_keys() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    const PATH: &str = "Spells\\QuarterKey.mdx";
+    let mut app = key_gate_app();
+    let mut clip = AnimationClip::default();
+    clip.set_duration(3e-3);
+    let clip = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationClip>>()
+        .add(clip);
+    let (graph, node) = AnimationGraph::from_clip(clip);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut pose = benilla_assets::PoseSource::default();
+    pose.set_node_seq(node, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node,
+            looping: true,
+            duration: 3e-3,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![benilla_assets::ClipEvent {
+                time: 0.0,
+                ident: *b"$QTR",
+                data: 0,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        }],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut dm = crate::entities::display::empty_shell();
+    dm.parts = Some(Vec::new());
+    dm.animations = Some(anims.clone());
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(PATH.to_string(), dm)]),
+    });
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(node).set_speed(4.0).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+        ))
+        .id();
+    app.world_mut().entity_mut(unit).insert(FxAttached {
+        instances: vec![FxInstance {
+            spell_id: 1,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: FxStage::State,
+            tag: 0,
+            effect: 1,
+            path: PATH.to_string(),
+            scale: 1.0,
+            attach: None,
+            own_alpha: false,
+            kit_anim: None,
+            root: Some(root),
+            expires: None,
+            decaying: false,
+            precast: None,
+        }],
+    });
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fired = 0usize;
+    for _ in 0..10 {
+        app.update();
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        fired += cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$QTR")
+            .count();
+    }
+    assert!(
+        fired >= 1,
+        "a 0.75 ms scaled birth rounds to 1 ms and fires its key"
+    );
+}

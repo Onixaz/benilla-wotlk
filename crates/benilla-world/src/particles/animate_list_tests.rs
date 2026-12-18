@@ -659,3 +659,100 @@ fn an_emitters_clock_samples_the_overlay_on_its_own_bone() {
         "the emitter's bone 1 reads the overlay's slot, not the heavier base on bone 0"
     );
 }
+
+/// An emitter on a leg bone outside an upper-body overlay's mask keeps the gait's sequence even
+/// when the overlay plays heavier: its bone state (`0x82d373`-`0x82d37d`, the emitter's bone
+/// times stride `0xac` into the array at model `+0x94`) holds the base, and `0x82b280` reads it.
+#[test]
+fn an_emitter_on_a_bone_outside_the_overlay_keeps_the_gaits_sequence() {
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    let gait = AnimationNodeIndex::new(0);
+    let overlay = AnimationNodeIndex::new(1);
+    // Bone 0 is the hip, in the overlay's subtree (mask group 3); bone 1 is a foot outside it.
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0, 1 << 3],
+        ..Default::default()
+    };
+    pose.set_node(gait, 0, 0);
+    pose.set_node(overlay, 1, 1 << 3);
+    pose.set_node_seq(gait, 4);
+    pose.set_node_seq(overlay, 7);
+    let clip = |node, seq_index| benilla_assets::AnimClip {
+        anim_id: seq_index as u16,
+        seq_index,
+        node,
+        looping: true,
+        duration: 2.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(gait, 4), clip(overlay, 7)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(gait).set_weight(1.0);
+    player.play(overlay).set_weight(5.0);
+
+    let mut app = sim_app();
+    let host = app.world_mut().spawn((player, anims)).id();
+    let center = benilla_assets::coords::wow_to_bevy([12.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut def = crate::testing::plain_particle_def();
+    def.bone = 1;
+    let emitter = ModelEmitter {
+        def,
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &emitter,
+                Transform::from_translation(center),
+                EmitterFrames::default(),
+                EmitClock::Host(host),
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(
+        cloud(&app, e).seq,
+        Some(4),
+        "the foot bone outside the overlay's mask reads the gait's slot, not the heavier overlay's"
+    );
+}

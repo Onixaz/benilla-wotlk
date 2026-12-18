@@ -265,3 +265,104 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
         "the ribbon's bone 1 reads the overlay's slot and time, not the heavier base's"
     );
 }
+
+/// A host-driven ribbon on a bone outside an upper-body overlay's mask samples its enable track
+/// at the gait's sequence and clip time, even with the overlay heavier: `0x830785`-`0x83078f`
+/// picks the ribbon bone's state and `0x8307a0` samples the track at it.
+#[test]
+fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
+    use bevy::animation::graph::AnimationNodeIndex;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let gait = AnimationNodeIndex::new(0);
+    let overlay = AnimationNodeIndex::new(1);
+    // Bone 0 is the hip, in the overlay's subtree (mask group 3); bone 1 is a foot outside it.
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0, 1 << 3],
+        ..Default::default()
+    };
+    pose.set_node(gait, 0, 0);
+    pose.set_node(overlay, 1, 1 << 3);
+    pose.set_node_seq(gait, 0);
+    pose.set_node_seq(overlay, 1);
+    let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+        anim_id,
+        seq_index,
+        node,
+        looping: true,
+        duration: 2.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![clip(4, gait, 0), clip(5, overlay, 1)],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut player = AnimationPlayer::default();
+    player.play(gait).set_weight(1.0);
+    player.animation_mut(gait).unwrap().seek_to(0.5);
+    player.play(overlay).set_weight(5.0);
+    player.animation_mut(overlay).unwrap().seek_to(0.1);
+
+    let mut app = ribbon_test_app();
+    let host = app.world_mut().spawn((player, anims)).id();
+    let owner = spawn_ribbon_owner(&mut app, [12.0, 0.0, 0.0], true);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut ribbon = test_ribbon_model(texture);
+    ribbon.def.bone = 1;
+    // The gait (id 4) shows only in [0.4, 0.6) s; the overlay (id 5) and Stand stay dark, so only
+    // the gait's slot at the gait's own time lights the trail.
+    ribbon.def.visible = Some(benilla_formats::RibbonVisibility::new(
+        std::collections::HashMap::from([
+            (0u16, vec![(0.0, false)]),
+            (4u16, vec![(0.0, false), (0.4, true), (0.6, false)]),
+            (5u16, vec![(0.0, false)]),
+        ]),
+    ));
+    let trail = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_ribbon_linked(
+                &mut commands,
+                &ribbon,
+                owner,
+                false,
+                1.0,
+                RibbonSeq::Host(host),
+                None,
+                None,
+                None,
+            )
+        })
+        .unwrap()
+        .expect("the trail spawns");
+    app.world_mut()
+        .entity_mut(trail)
+        .insert(GlobalTransform::IDENTITY);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(
+        edges(&app, trail) >= 2,
+        "the foot bone reads the gait's slot at the gait's 0.5 s, not the heavier overlay's"
+    );
+}
