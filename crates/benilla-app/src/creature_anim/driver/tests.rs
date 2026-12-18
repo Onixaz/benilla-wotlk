@@ -625,9 +625,9 @@ fn spell_flinch_picks_the_wound_by_engagement() {
 /// record byte sampling the base sequence, not the wound's masked node.
 #[test]
 fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
-    use bevy::animation::graph::AnimationNodeIndex;
     use benilla_world::rig_anim::{AnimParked, SecondaryAnimNodes};
     use benilla_world::scene_list::{AttachedSlot, AttachmentVisibility, SceneAnimLinked};
+    use bevy::animation::graph::AnimationNodeIndex;
 
     let mut app = app();
     app.init_asset::<benilla_assets::WmoModel>();

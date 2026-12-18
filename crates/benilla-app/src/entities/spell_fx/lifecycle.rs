@@ -61,11 +61,16 @@ impl FxAnimLife {
 #[derive(Component)]
 pub(crate) struct FxDecay;
 
+/// Completions the birth clip had at the last `advance_fx_anim` run, so a looping birth fires
+/// only on a loop end inside this frame's window (`0x83238a`-`0x832397`).
+#[derive(Component, Default)]
+pub(crate) struct FxBirthSeen(u32);
+
 /// Run each instance's completion callback, the `Hold` handover or the reap's `Decay`. The
 /// reference drains them at the end of the scene tick; run in `Update`, after `PreUpdate` advances
-/// the players, this fires in the frame the span ends. Completion is `completions() >= 1`, not
-/// `is_finished()`: a wrapping birth never finishes, and the reference latches at the first span
-/// end either way.
+/// the players, this fires in the frame the span ends. A clamped sequence fires once its end time
+/// is at or past now (`0x83234f`-`0x83235c`); a looping one only when a loop end falls in the last
+/// frame window (`0x83238a`-`0x832397`).
 #[allow(clippy::type_complexity)] // one Bevy system's full query
 pub(crate) fn advance_fx_anim(
     mut commands: Commands,
@@ -76,29 +81,46 @@ pub(crate) fn advance_fx_anim(
         &ModelAnimations,
         Has<FxDecay>,
         Has<benilla_world::rig_anim::AnimParked>,
+        Option<&mut FxBirthSeen>,
     )>,
 ) {
-    for (root, mut life, mut player, anims, decaying, parked) in &mut instances {
+    for (root, mut life, mut player, anims, decaying, parked, mut seen) in &mut instances {
         if decaying {
             arm_decay(&mut player, life.armed(), anims);
             // The expiry clock owns the despawn now, and nothing may re-arm over the decay.
             commands.entity(root).try_remove::<FxAnimLife>();
             continue;
         }
-        if parked {
-            // The callback walk skips a child its parent's attachment pass skips (`0x8324b0` at
-            // `0x8324c2`); the scene time advance (`0x81c9f1`-`0x81c9fd`, call `0x81c9f4`) is the
-            // only caller.
-            continue;
-        }
         let FxAnimLife::Birth(armed) = *life else {
             continue; // settled: nothing changes on completion
         };
-        // The reference's fire-once latch: one notification per authored span.
-        if !player
-            .animation(armed)
-            .is_some_and(|a| a.completions() >= 1)
-        {
+        let completions = player.animation(armed).map_or(0, |a| a.completions());
+        let prev = match seen.as_mut() {
+            Some(s) => {
+                let prev = s.0;
+                s.0 = completions;
+                prev
+            }
+            None => {
+                commands.entity(root).insert(FxBirthSeen(completions));
+                completions
+            }
+        };
+        if parked {
+            // The callback walk skips a child its parent's attachment pass skips (`0x8324b0` at
+            // `0x8324c2`); the scene time advance (`0x81c9f1`-`0x81c9fd`, call `0x81c9f4`) is the
+            // only caller, so a hidden birth only moves the latch.
+            continue;
+        }
+        // The clamped branch fires once its end is at or past now (`0x83234f`-`0x83235c`); the
+        // looping branch only when a loop end falls in the last frame window (`0x83238a`-`0x832397`).
+        let looping = anims.clips.iter().any(|c| c.node == armed && c.looping);
+        let finished = if looping {
+            completions > prev
+        } else {
+            completions >= 1
+        };
+        if !finished {
             continue;
         }
         // Arm `Hold` if the model authors it and keep it running (the reference's deadline
