@@ -66,6 +66,19 @@ pub(crate) struct FxDecay;
 #[derive(Component, Default)]
 pub(crate) struct FxBirthSeen(u32);
 
+/// Whether a sequence's wall-clock length in ms truncates to zero at `rate` (`0x8322f0`-`0x83233e`, inverse zero at `0x82710f`-`0x827115`).
+pub(super) fn zero_span(authored_secs: f32, rate: f32) -> bool {
+    let inv = if rate.abs() <= 1e-5 { 0.0 } else { 1.0 / rate };
+    let speed = inv.abs();
+    let authored_ms = (authored_secs * 1000.0).round() as u32;
+    let span = if (speed - 1.0).abs() >= 2.3841858e-7 {
+        (speed * authored_ms as f32) as u32
+    } else {
+        authored_ms
+    };
+    span == 0
+}
+
 /// Run each instance's completion callback, the `Hold` handover or the reap's `Decay`. The
 /// reference drains them at the end of the scene tick; run in `Update`, after `PreUpdate` advances
 /// the players, this fires in the frame the span ends. A clamped sequence fires once its end time
@@ -94,7 +107,9 @@ pub(crate) fn advance_fx_anim(
         let FxAnimLife::Birth(armed) = *life else {
             continue; // settled: nothing changes on completion
         };
-        let completions = player.animation(armed).map_or(0, |a| a.completions());
+        let (completions, rate) = player
+            .animation(armed)
+            .map_or((0, 1.0), |a| (a.completions(), a.speed()));
         let prev = match seen.as_mut() {
             Some(s) => {
                 let prev = s.0;
@@ -112,9 +127,14 @@ pub(crate) fn advance_fx_anim(
             // only caller, so a hidden birth only moves the latch.
             continue;
         }
+        let clip = anims.clips.iter().find(|c| c.node == armed);
+        if clip.is_some_and(|c| zero_span(c.duration, rate)) {
+            // A sequence whose speed-scaled duration truncates to zero runs no completion (`0x832341`-`0x832343`).
+            continue;
+        }
         // The clamped branch fires once its end is at or past now (`0x83234f`-`0x83235c`); the
         // looping branch only when a loop end falls in the last frame window (`0x83238a`-`0x832397`).
-        let looping = anims.clips.iter().any(|c| c.node == armed && c.looping);
+        let looping = clip.is_some_and(|c| c.looping);
         let finished = if looping {
             completions > prev
         } else {

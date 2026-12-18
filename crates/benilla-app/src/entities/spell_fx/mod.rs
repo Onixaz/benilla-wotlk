@@ -30,7 +30,7 @@ use benilla_world::vis_chain::VisChainOnly;
 
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 pub(super) use lifecycle::advance_fx_anim;
-use lifecycle::{decay_span, FxAnimLife, FxDecay};
+use lifecycle::{decay_span, zero_span, FxAnimLife, FxDecay};
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then
 /// the unit root.
@@ -1374,7 +1374,8 @@ pub(super) fn fire_fx_anim_events(
             };
             let cur = active.seek_time();
             seen.push(root);
-            if parked.get(root).is_ok() {
+            // A sequence whose speed-scaled duration truncates to zero runs no event pass (`0x832341`-`0x832343`).
+            if parked.get(root).is_ok() || zero_span(clip.duration, active.speed()) {
                 // Held: keep the scanner at the current phase so the next animate scans one frame.
                 last.insert(root, cur);
                 continue;
