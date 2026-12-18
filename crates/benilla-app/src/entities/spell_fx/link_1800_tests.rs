@@ -402,6 +402,7 @@ fn an_attachment_track_hiding_the_slot_freezes_the_effects_until_shown() {
         EffectHost {
             parent: Some(unit),
             slot: Some(0),
+            ..Default::default()
         },
     );
     let emitter = only_component::<benilla_world::particles::ParticleEmitter>(&mut app);

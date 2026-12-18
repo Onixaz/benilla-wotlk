@@ -157,6 +157,12 @@ pub struct AttachmentVisibility(pub Arc<benilla_formats::AttachmentVisibility>);
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttachedSlot(pub u16);
 
+/// A model detached from any attach parent (`0x6f8c59` compares attachment id -1 and `0x6f8c6b`
+/// calls `0x8274f0`, clearing `+0x48` at `0x82751e`): the list walk treats it as its own
+/// (`0x821bf5`), not as its [`ParentModel`](crate::model_fade::ParentModel) chain's child.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DetachedModel;
+
 /// A parent model's attachment visibility tracks and its sequence clock for sampling them.
 type AttachmentClock = (
     &'static AttachmentVisibility,
@@ -176,13 +182,14 @@ pub(crate) struct ModelLinks<'w, 's> {
     models: Query<'w, 's, &'static SceneAnimLinked>,
     parents: Query<'w, 's, &'static crate::model_fade::ParentModel>,
     slots: Query<'w, 's, &'static AttachedSlot>,
+    detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
 }
 
 impl ModelLinks<'_, '_> {
     /// Whether `root` is in this frame's animate list, walking an attached child up to its
-    /// parent model.
+    /// parent model unless it is detached (`+0x48` clear, `0x821bf5`).
     pub(crate) fn linked(&self, root: Entity) -> bool {
         let mut at = root;
         for _ in 0..crate::model_fade::MAX_MODEL_CHAIN {
@@ -191,6 +198,9 @@ impl ModelLinks<'_, '_> {
             }
             if let Ok(link) = self.models.get(at) {
                 return link.0;
+            }
+            if self.detached.get(at).is_ok() {
+                return true;
             }
             let Ok(parent) = self.parents.get(at) else {
                 return true;

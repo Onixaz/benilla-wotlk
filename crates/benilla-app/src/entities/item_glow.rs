@@ -239,6 +239,7 @@ pub(super) fn attach_item_glows(
                 EffectHost {
                     parent: Some(root),
                     slot: Some(slot as u16),
+                    ..Default::default()
                 },
                 // Not armed by the kit player: no kit stage, the plain single-clip arm.
                 None,

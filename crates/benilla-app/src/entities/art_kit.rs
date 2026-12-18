@@ -229,6 +229,7 @@ pub(super) fn apply_art_kits(
                 EffectHost {
                     parent: Some(object),
                     slot: Some(id),
+                    ..Default::default()
                 },
                 // Not armed by the kit player: the plain single-clip arm.
                 None,

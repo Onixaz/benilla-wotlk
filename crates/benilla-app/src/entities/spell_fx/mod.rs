@@ -153,6 +153,9 @@ pub(crate) struct EffectHost {
     /// The attachment id on `parent` the instance hangs from (`0x8316b0` stores the resolved slot);
     /// its visibility track (`0x82e550` -> `0x82e5b8`) gates the instance's effects.
     pub slot: Option<u16>,
+    /// The attachment id is -1 (kit column 14's world plant): `0x6f8c59` detaches it from any
+    /// parent (`0x6f8c6b` -> `0x8274f0`) so the list walk treats it as its own (`0x821bf5`).
+    pub detached: bool,
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
@@ -186,6 +189,11 @@ pub(crate) fn attach_effect_visuals(
                 .insert(benilla_world::scene_list::AttachedSlot(slot));
         }
     }
+    if host.detached {
+        commands
+            .entity(root)
+            .insert(benilla_world::scene_list::DetachedModel);
+    }
     if !dm.attachment_visibility.is_empty() {
         commands
             .entity(root)
@@ -201,8 +209,9 @@ pub(crate) fn attach_effect_visuals(
     };
     // An attached effect hangs on its parent model (`0x831630` writes the parent into the child's
     // `+0x48` at `0x8316bd`), so the animate list walk skips it (`0x821bf5`/`0x821bf9`) and the
-    // parent's `0x828a00` child walk reaches its emitters and ribbons (`0x828f5e`).
-    let link_root = host.parent;
+    // parent's `0x828a00` child walk reaches its emitters and ribbons (`0x828f5e`); the plant's
+    // attachment id -1 takes no attached link (`0x6f8c59`).
+    let link_root = host.parent.filter(|_| !host.detached);
     let is_ground_decal = |part: &EntityPart| ground_anchor && part.ground_quad.is_some();
     let part_materials: Vec<Handle<WowModelMaterial>> = parts
         .iter()
@@ -1284,6 +1293,7 @@ pub(super) fn attach_spell_fx(
                 EffectHost {
                     parent: Some(unit),
                     slot,
+                    detached: planted,
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),

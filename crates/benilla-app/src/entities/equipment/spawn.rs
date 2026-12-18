@@ -1761,8 +1761,8 @@ mod tests {
     fn an_items_attachment_track_follows_its_looping_idle_clock() {
         use std::sync::Arc;
 
-        use bevy::animation::AnimationClip;
         use bevy::animation::graph::AnimationGraph;
+        use bevy::animation::AnimationClip;
         use bevy::asset::AssetPlugin;
         use bevy::ecs::system::RunSystemOnce;
         use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -1810,8 +1810,7 @@ mod tests {
             ..default()
         });
         let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
-            &(projection.get_clip_from_view()
-                * GlobalTransform::from(looking).affine().inverse()),
+            &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
         );
         app.world_mut().spawn((
             benilla_world::view::WorldCamera,
@@ -1872,9 +1871,10 @@ mod tests {
             first_seq: None,
             pose: Arc::new(pose_src),
         });
-        dm.attachment_visibility = Arc::new(benilla_formats::AttachmentVisibility::new(vec![
-            Some(loops),
-        ]));
+        dm.attachment_visibility =
+            Arc::new(benilla_formats::AttachmentVisibility::new(vec![Some(
+                loops,
+            )]));
         let mut displays = ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
@@ -1946,6 +1946,7 @@ mod tests {
                         crate::entities::spell_fx::EffectHost {
                             parent: Some(item_root),
                             slot: Some(0),
+                            ..Default::default()
                         },
                         None,
                         &mut FxMaterials {
