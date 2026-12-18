@@ -55,8 +55,9 @@ pub enum FiredInput {
     Jump,
     /// `ToggleRun()`, the walk toggle.
     ToggleRun,
-    /// `ToggleAutoRun()`, which toggles `0x1000`.
-    ToggleAutoRun,
+    /// `ToggleAutoRun()` (`0x5fc190`): `on` the set of `0x1000`, else its clear, as the bit it
+    /// read chose (`0x5fc198`).
+    ToggleAutoRun { on: bool },
     /// The posture arm of `SitStandOrDescendStart()` (`0x51b1d0`): sit when standing, else stand
     /// (`0x6dcb40(1)` or `(0)` off the stand byte `[+0xd0]+0x110`), skipped while flying.
     SitOrStand,
@@ -169,12 +170,20 @@ impl HeldInput {
 const AUTORUN: u32 = 0x1000;
 
 /// The set helper (`0x5fa170`) on the mirrored word: whether `bit` was clear, which is when it
-/// returns 1.
+/// returns 1. A forward or backward bit clears autorun (`0x5fa3d1`-`0x5fa3d7`), and so does the
+/// set that first holds both mouse bits (`0x5fa3de`-`0x5fa3ef`).
 fn set_bit(lua: &Lua, bit: u32) -> bool {
     let mut model = crate::script::model_mut_of(lua);
-    let changed = model.input.control & bit == 0;
-    model.input.control |= bit;
-    changed
+    let word = model.input.control;
+    if word & bit != 0 {
+        return false;
+    }
+    let mut set = word | bit;
+    if bit & 0x30 != 0 || (word & 0x3 != 0x3 && set & 0x3 == 0x3) {
+        set &= !AUTORUN;
+    }
+    model.input.control = set;
+    true
 }
 
 /// The clear helper (`0x5fa450`) on the mirrored word: whether `bit` was set.
@@ -302,32 +311,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     }
     // `ToggleRun` and `ToggleAutoRun` open on the same gate; their further refusals (a dead or
     // rooted player) are the engine's, as for the key.
-    let fired: [(&str, FiredInput); 2] = [
-        ("ToggleRun", FiredInput::ToggleRun),
-        ("ToggleAutoRun", FiredInput::ToggleAutoRun),
-    ];
-    for (name, input) in fired {
+    for (name, autorun) in [("ToggleRun", false), ("ToggleAutoRun", true)] {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                if in_binding(lua) {
-                    // `ToggleAutoRun` (`0x5fc190`): the set or clear by the bit it read, and the
-                    // abort on the set alone (`0x5fc1dc`-`0x5fc1e0`).
-                    let armed = input == FiredInput::ToggleAutoRun
-                        && if crate::script::model_mut_of(lua).input.control & AUTORUN == 0 {
-                            set_bit(lua, AUTORUN)
-                        } else {
-                            clear_bit(lua, AUTORUN);
-                            false
-                        };
-                    push(lua, BindingInput::Fire(input));
-                    if armed {
-                        cancel_by_movement(lua, false);
-                    }
-                    if input == FiredInput::ToggleAutoRun {
-                        push_call(lua, ScriptCall::MoverResync);
-                    }
+                if !in_binding(lua) {
+                    return Ok(());
                 }
+                if !autorun {
+                    push(lua, BindingInput::Fire(FiredInput::ToggleRun));
+                    return Ok(());
+                }
+                // `ToggleAutoRun` (`0x5fc190`): the set or clear by the bit it read (`0x5fc198`),
+                // the engine taking the same, and the abort on the set alone (`0x5fc1dc`-
+                // `0x5fc1e0`).
+                let on = crate::script::model_mut_of(lua).input.control & AUTORUN == 0;
+                if on {
+                    set_bit(lua, AUTORUN);
+                } else {
+                    clear_bit(lua, AUTORUN);
+                }
+                push(lua, BindingInput::Fire(FiredInput::ToggleAutoRun { on }));
+                if on {
+                    cancel_by_movement(lua, false);
+                }
+                push_call(lua, ScriptCall::MoverResync);
                 Ok(())
             })?,
         )?;
@@ -392,15 +400,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                // `MouselookStart`'s set runs the abort when it leaves both mouse bits held
-                // (`0x5fcc2f`-`0x5fcc3e`).
-                let cancels = if on {
+                // The set or clear (`0x5fa170` at `0x5fcc2a`, `0x5fa450` at `0x5fc8ac`); only a
+                // change goes on (`0x5fcc2f`, `0x5fc8b1`). The set runs the abort when it leaves
+                // both mouse bits held (`0x5fcc3e`), ahead of the sync (`0x5fcc48`).
+                let changed = if on {
                     set_bit(lua, HeldInput::TurnOrAction.bit())
-                        && start_cancels(lua, HeldInput::TurnOrAction.bit())
                 } else {
-                    clear_bit(lua, HeldInput::TurnOrAction.bit());
-                    false
+                    clear_bit(lua, HeldInput::TurnOrAction.bit())
                 };
+                let cancels = on && changed && start_cancels(lua, HeldInput::TurnOrAction.bit());
                 {
                     let mut model = crate::script::model_mut_of(lua);
                     model.input.turn_or_action = on;
@@ -414,6 +422,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 super::calls::make(lua, ScriptCall::Mouselook(on));
                 if cancels {
                     cancel_by_movement(lua, false);
+                }
+                // The sync (`0x5fbbc0` at `0x5fcc48`, `0x5fc8ba`).
+                if changed {
+                    push_call(lua, ScriptCall::MoverResync);
                 }
                 Ok(())
             })?,
@@ -753,6 +765,46 @@ mod tests {
         }
     }
 
+    /// `MouselookStart` and `MouselookStop` go on only when their set or clear changed the bit
+    /// (`0x5fcc2f`, `0x5fc8b1`); the start's abort runs ahead of the sync (`0x5fcc3e`, then
+    /// `0x5fbbc0` at `0x5fcc48`), and the stop's sync is at `0x5fc8ba`.
+    #[test]
+    fn mouselook_syncs_only_on_a_change_after_its_abort() {
+        let mut s = UiScript::new().unwrap();
+        let calls = |s: &mut UiScript, chunk: &str| {
+            s.run(chunk).unwrap();
+            s.take_calls_where(|c| match c {
+                ScriptCall::Mouselook(on) => Some(if *on { "look" } else { "unlook" }),
+                ScriptCall::CancelByMovement { .. } => Some("abort"),
+                ScriptCall::MoverResync => Some("sync"),
+                _ => None,
+            })
+        };
+        s.set_control_word(0x2);
+        assert_eq!(calls(&mut s, "MouselookStart()"), ["look", "abort", "sync"]);
+        assert_eq!(calls(&mut s, "MouselookStart()"), ["look"], "held");
+        assert_eq!(calls(&mut s, "MouselookStop()"), ["unlook", "sync"]);
+        assert_eq!(calls(&mut s, "MouselookStop()"), ["unlook"], "clear");
+    }
+
+    /// `ToggleAutoRun` chooses its set or clear from the word as the body's earlier calls left it
+    /// (`0x5fc198`): a backward start clears autorun in its set (`0x5fa3d7`), so the toggle after
+    /// it in one body sets autorun again, with its abort (`0x5fc1e0`), and the engine takes the
+    /// same set.
+    #[test]
+    fn toggle_autorun_reads_the_word_its_body_left() {
+        let mut s = UiScript::new().unwrap();
+        s.set_control_word(0x1000);
+        s.run_binding("MoveBackwardStart() ToggleAutoRun()")
+            .unwrap();
+        let calls = s.take_calls_where(|c| match c {
+            ScriptCall::Binding(BindingInput::Fire(f)) => Some(format!("{f:?}")),
+            ScriptCall::CancelByMovement { .. } => Some("abort".to_string()),
+            _ => None,
+        });
+        assert_eq!(calls, ["abort", "ToggleAutoRun { on: true }", "abort"]);
+    }
+
     /// The cast aborts one chunk's binding calls made, in call order.
     fn aborts(s: &mut UiScript, chunk: &str) -> Vec<bool> {
         s.run_binding(chunk).unwrap();
@@ -979,10 +1031,14 @@ mod tests {
         s.run("MouselookStop() MouselookStart() MouselookStop()")
             .unwrap();
         assert_eq!(looking(&s), None);
-        // Nothing is lent, so the calls wait in the queue, in call order.
+        // Nothing is lent, so the calls wait in the queue, in call order, each change's sync
+        // behind it (`0x5fcc48`, `0x5fc8ba`).
         assert_eq!(
             s.take_script_calls(),
-            [true, false, true, false].map(ScriptCall::Mouselook),
+            [true, false, true, false]
+                .into_iter()
+                .flat_map(|on| [ScriptCall::Mouselook(on), ScriptCall::MoverResync])
+                .collect::<Vec<_>>(),
             "not a movement-binding call"
         );
         // The app's push is the channel's truth from then on: a right release ended it.

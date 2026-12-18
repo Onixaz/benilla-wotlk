@@ -605,7 +605,7 @@ pub(crate) fn latch_and_dispatch(
                 player.synced.reset();
             }
         } else {
-            crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
+            crate::player::mover_sync::deactivate_sync(world);
         }
         p = inputs.get_mut(world);
     }

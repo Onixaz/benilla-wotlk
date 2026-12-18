@@ -207,7 +207,9 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             }
             BindingInput::Fire(FiredInput::Jump) => in_call_step(world, mover_sync::jump),
             BindingInput::Fire(FiredInput::ToggleRun) => mover_sync::toggle_run(world),
-            BindingInput::Fire(FiredInput::ToggleAutoRun) => mover_sync::toggle_autorun(world),
+            BindingInput::Fire(FiredInput::ToggleAutoRun { on }) => {
+                mover_sync::toggle_autorun(world, on);
+            }
             BindingInput::Fire(FiredInput::ToggleSheath) => {
                 in_call_step(world, crate::player::toggle_sheath);
             }

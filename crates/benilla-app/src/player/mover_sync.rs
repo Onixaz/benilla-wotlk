@@ -139,7 +139,7 @@ fn plan(
         no_strafe: player.move_flags2() & super::input::NO_STRAFE != 0,
         flags: b.flags,
         flags2: player.move_flags2(),
-        on_spline: player.server_riding,
+        on_spline: player.path_holds(),
         aims: vehicle_flags.is_some_and(|f| f & 0x40 != 0),
         time,
     };
@@ -471,6 +471,12 @@ pub(crate) fn sync_at_site(world: &mut World, allowed: bool) {
     sync_at(world, allowed, time);
 }
 
+/// The window deactivate's sync after its bit clear, at the clock it reads (`0x86ae20` at
+/// `0x5fc979`, `0x5fbbc0` at `0x5fc981`), not at the last input event's time.
+pub(crate) fn deactivate_sync(world: &mut World) {
+    sync_at_site(world, true);
+}
+
 /// [`sync_at_site`] at `time`: a flight report's sync runs at the executor's time (`0x741659`,
 /// its time pushed at `0x741651`).
 pub(crate) fn sync_at(world: &mut World, allowed: bool, time: u32) {
@@ -591,9 +597,12 @@ fn gates_of(
         dead: store.0.unit_is_dead(),
         view_is_out: super::state::view_is_out(player.foreign_mover.is_none(), remote_view),
     };
+    // Both gates call the precondition, which refuses a path without `0x400` (`0x5fa08e`): the
+    // move's at `0x5fac98`, the turn's at `0x5fa0d8`.
+    let free = !player.path_holds();
     Some((
-        gate.may_translate(player.modes.rooted) && !player.server_riding,
-        gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0),
+        gate.may_translate(player.modes.rooted) && free,
+        gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0) && free,
     ))
 }
 
@@ -652,15 +661,22 @@ fn face_body_to_camera(
     binds: Option<Res<BindingsState>>,
     mut cam: Query<&mut super::FlyCam>,
     mover: Query<&ObjectStore, With<Embodied>>,
+    view_subject: Option<Res<super::view_subject::ViewSubject>>,
 ) {
     let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
         return;
     };
+    // The precondition (`0x5fa060` at `0x5fa11b`): the far-sight latch (`0x5fa0ad`) and a path
+    // without `0x400` (`0x5fa08e`) refuse it.
     let gate = MoverInput {
         dead: store.0.unit_is_dead(),
-        view_is_out: false,
+        view_is_out: super::state::view_is_out(
+            player.foreign_mover.is_none(),
+            view_subject.is_some_and(|v| v.remote.is_some()),
+        ),
     };
-    let may_turn = gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0);
+    let may_turn =
+        gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0) && !player.path_holds();
     let standing = player.committed_stand_state(store.0.unit_stand_state()) == 0;
     let turn_bit =
         rig.world_mouse.scripted() || binds.is_some_and(|b| b.pressed(Input::TurnOrAction));
@@ -861,8 +877,8 @@ fn sync_both_channels(world: &mut World) {
 
 /// `MouselookStart` and `MouselookStop` inside their call: the turn channel's bit through the set
 /// or clear helper (`0x5fa170` at `0x5fcc2a`, `0x5fa450` at `0x5fc8ac`), the set clearing autorun
-/// on the transition into the both-button run, then the sync (`0x5fbbc0` at `0x5fcc48`,
-/// `0x5fc8ba`).
+/// on the transition into the both-button run. The sync on a change (`0x5fbbc0` at `0x5fcc48`,
+/// `0x5fc8ba`) is the verb's own call after its abort.
 pub(crate) fn mouselook(world: &mut World, on: bool) {
     let was_both = both_held(world);
     let was_mouse = mouse_bits(world);
@@ -885,7 +901,6 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
             player.autorun = false;
         }
     }
-    crate::script_calls::in_call_step(world, resync_mover);
 }
 
 /// `JumpOrAscendStart`'s jump half (`0x5fbf80`), after its abort: off a mover neither swimming
@@ -913,8 +928,9 @@ pub(crate) fn jump(world: &mut World) {
                     dead: store.0.unit_is_dead(),
                     view_is_out: false,
                 };
+                // A path without `0x400` refuses the jump (`0x5f9810` at `0x5fc013`).
                 let free = player.active
-                    && !player.server_riding
+                    && !player.path_holds()
                     && gate.may_translate(player.modes.rooted);
                 (!afloat && free).then_some(player.modes.can_fly)
             },
@@ -976,10 +992,11 @@ fn jump_core(
     (press, unit.map(|(e, _)| e))
 }
 
-/// `ToggleAutoRun` (`0x5fc190`): the autorun bit flipped in the call; its sync follows.
-pub(crate) fn toggle_autorun(world: &mut World) {
+/// `ToggleAutoRun` (`0x5fc190`): the autorun bit set or cleared in the call as the verb chose from
+/// the bit it read (`0x5fc198`); its sync follows.
+pub(crate) fn toggle_autorun(world: &mut World, on: bool) {
     if let Some(mut player) = world.get_resource_mut::<Player>() {
-        player.autorun = !player.autorun;
+        player.autorun = on;
     }
 }
 
@@ -996,7 +1013,8 @@ pub(crate) fn toggle_run(world: &mut World) {
                 return None;
             }
             let dead = mover.single().is_ok_and(|s| s.0.unit_is_dead());
-            let (rooted, on_spline) = (player.modes.rooted, player.server_riding);
+            // A path without `0x400` refuses the toggle (`0x5fab40`).
+            let (rooted, on_spline) = (player.modes.rooted, player.path_holds());
             let walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
             if super::walk::toggle_refused(dead, rooted, on_spline) {
                 super::move_trace::gait("REFUSED", !walking, dead, rooted, on_spline);
@@ -1307,6 +1325,28 @@ mod tests {
                     Some(1003)
                 )
             ]
+        );
+    }
+
+    /// The window deactivate's sync reads the clock (`0x86ae20` at `0x5fc979`): a key pressed at
+    /// 1000 and cleared by a deactivate at 1500 queues its stop at 1500.
+    #[test]
+    fn a_deactivate_stops_at_its_own_time() {
+        use benilla_ui::script::{BindingInput, HeldInput::MoveForward};
+        let mut world = world_at(1000);
+        key(&mut world, MoveForward, true);
+        world.resource_mut::<Player>().driven.queue.take();
+        world
+            .resource_mut::<Time>()
+            .advance_to(std::time::Duration::from_millis(1500));
+        world
+            .resource_mut::<BindingsState>()
+            .apply_script_input(BindingInput::Stop(MoveForward, false));
+        deactivate_sync(&mut world);
+        let queued = world.resource_mut::<Player>().driven.queue.take();
+        assert_eq!(
+            queued.iter().map(|q| (q.event, q.time)).collect::<Vec<_>>(),
+            [(MoveEvent::Stop, 1500)]
         );
     }
 

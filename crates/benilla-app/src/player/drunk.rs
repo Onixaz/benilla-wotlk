@@ -157,10 +157,10 @@ fn queue_wobble(
         view_is_out: super::state::view_is_out(true, view_subject.remote.is_some()),
     };
     let stunned = s.unit_flags() & super::UNIT_FLAG_STUNNED != 0;
-    // `0x5fa0d0`: the input control's precondition, a live server spline or a lost control
-    // refusing it (`0x5fa060`).
+    // `0x5fa0d0`: the input control's precondition, a path without `0x400` (`0x5fa08e`) or a lost
+    // control refusing it (`0x5fa060`).
     let may_turn =
-        mover.may_turn(stunned) && !player.server_riding && !player.control_lost && !player.reseat;
+        mover.may_turn(stunned) && !player.path_holds() && !player.control_lost && !player.reseat;
     let stand = player.committed_stand_state(s.unit_stand_state());
     // `0x5fa6b0`: the camera in its free look with the turn bit held (`0x5fa76b`), on a mover
     // that may turn and stands.
