@@ -582,8 +582,9 @@ pub(crate) struct Model {
     /// The minimap art every minimap shares, by the setter that replaced it (`SetBlipTexture`,
     /// `SetIconTexture`, ...); an absent key is the stock file.
     pub(crate) minimap_art: HashMap<&'static str, String>,
-    /// The drag gesture, armed by a press on a drag-registered frame, started past the threshold.
-    pub(crate) drag: Option<cursor::DragGesture>,
+    /// Each frame's drag record ([`cursor::DragRecord`]), armed by a press of a button it
+    /// registered for drag, started past the threshold; a frame with none is not armed.
+    pub(crate) drag: HashMap<FrameHandle, cursor::DragRecord>,
     /// The one `StartMoving()` in flight, the client's `root+0xcfc` slot, apart from `drag` as in
     /// the reference: a move outlives the button, since mouse-up's auto-stop skips a Lua drag.
     pub(crate) moving: Option<super::object::FrameMove>,
@@ -1548,7 +1549,7 @@ impl Model {
             drag_registered: HashMap::new(),
             frame_indented_wrap: HashSet::new(),
             minimap_art: HashMap::new(),
-            drag: None,
+            drag: HashMap::new(),
             moving: None,
             sizing: None,
             slider_drag: None,

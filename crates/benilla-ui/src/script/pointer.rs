@@ -476,7 +476,7 @@ impl UiScript {
             hover_changed,
         ): (
             Option<u32>,
-            Option<(u32, String)>,
+            Vec<(u32, String)>,
             Option<u32>,
             Option<(u32, f32)>,
             Option<(u32, f64, f64, f64)>,
@@ -492,8 +492,9 @@ impl UiScript {
             let slider_change = super::slider::drag_move(&mut model, x, y);
             // The colour picker fires on every move, not only on a change: it has no change gate.
             let color_change = super::colorselect::drag_move(&mut model, x, y);
-            let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
+            let tracked = drag_tracked(&model, new_handle);
+            let drag_start = cursor::maybe_start_drag(&mut model, &tracked, (x, y));
             if new_handle == model.mouseover {
                 (
                     None,
@@ -559,7 +560,7 @@ impl UiScript {
         if !hover_changed
             && slider_change.is_none()
             && color_change.is_none()
-            && drag_start.is_none()
+            && drag_start.is_empty()
         {
             self.restore_epoch(quiet);
         }
@@ -579,7 +580,7 @@ impl UiScript {
                 self.push_error(e);
             }
         }
-        if let Some((id, button)) = drag_start {
+        for (id, button) in drag_start {
             let btn = match self.lua.create_string(&button) {
                 Ok(s) => Value::String(s),
                 Err(e) => {
@@ -731,9 +732,10 @@ impl UiScript {
         let Some(capture) = capture.filter(|&h| Some(h) != world_handle) else {
             return;
         };
-        // The frame half alone: no button word, raise or move test runs for it. Its drop goes to
-        // the mouse focus, the world frame now (`0x48fd2c`).
-        self.frame_mouse_button(0.0, 0.0, &button, false, world.map(|(_, id)| id));
+        // The frame half alone: no button word, raise or move test runs for it, and no hyperlink
+        // leg, which the capture's handler never runs. Its drop goes to the mouse focus, the world
+        // frame now (`0x48fd2c`).
+        self.frame_mouse_button(0.0, 0.0, &button, false, world.map(|(_, id)| id), false);
         let mut model = self.model_mut();
         model.mouse_capture = None;
         model.mouse_down_on.retain(|_, h| *h != capture);
@@ -760,14 +762,14 @@ impl UiScript {
         let ended = {
             let mut model = self.model_mut();
             if down {
-                cursor::arm_drag(&mut model, Some(h), button, at);
-                None
+                cursor::arm_drag(&mut model, h, button, at);
+                false
             } else {
-                cursor::take_drag(&mut model, button).filter(|r| r.started)
+                cursor::end_drag(&mut model, h, button)
             }
         };
-        if let Some(release) = ended {
-            self.fire_drag_stop(release.source);
+        if ended {
+            self.fire_drag_stop(h);
             // The drop goes to the mouse focus (`0x48fd2c`), the world frame's in relative mode
             // (`0x512d7d`).
             if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new()) {
@@ -840,12 +842,13 @@ impl UiScript {
             crate::script::object::movable::stop_auto_move(&mut self.model_mut());
         }
         set_field!(self, cursor_pos, (x, y));
-        self.frame_mouse_button(x, y, button, down, hit_id)
+        self.frame_mouse_button(x, y, button, down, hit_id, true)
     }
 
     /// The frame half of a button message whose event carries `(x, y)`, past the top's raise,
     /// title and move tests: the capture, else on a press the frame `hit_id` names, runs its own
-    /// handler, and whether a frame other than the world frame took it. The pointer is not moved.
+    /// handler, and whether a frame other than the world frame took it; `links` runs a release's
+    /// hyperlink leg. The pointer is not moved.
     fn frame_mouse_button(
         &mut self,
         x: f32,
@@ -853,6 +856,7 @@ impl UiScript {
         button: &str,
         down: bool,
         hit_id: Option<u32>,
+        links: bool,
     ) -> bool {
         // The frame this event goes to: a held capture takes every press and release, chorded ones
         // too (`0x495470`, `0x4947a0`), and only a press with none falls to the hit frame.
@@ -874,12 +878,11 @@ impl UiScript {
             }
         };
         #[allow(clippy::type_complexity)]
-        let (click_id, drag_release, slider_jump, double_id, abandoned, color_jump): (
+        let (click_id, drag_ended, slider_jump, double_id, color_jump): (
             Option<u32>,
-            Option<cursor::DragRelease>,
+            Option<FrameHandle>,
             Option<(u32, f32)>,
             Option<u32>,
-            Option<crate::widget::FrameHandle>,
             Option<(u32, f64, f64, f64)>,
         ) = {
             let mut model = self.model_mut();
@@ -911,10 +914,10 @@ impl UiScript {
                 }
                 // The press stores the frame it went to as the capture `root+0x80`.
                 model.mouse_capture = hit_handle;
-                // A press replaces any in-flight gesture; a started one gets its `OnDragStop`
-                // below, outside this borrow.
-                let abandoned = cursor::abandon_drag(&mut model);
-                cursor::arm_drag(&mut model, hit_handle, button, (x, y));
+                // That frame's own drag record, every other frame's kept (`0x48fc4d`).
+                if let Some(h) = hit_handle {
+                    cursor::arm_drag(&mut model, h, button, (x, y));
+                }
                 // A left press on a Slider grabs the thumb, or on the track seats the thumb under
                 // the cursor first (the returned value jump).
                 let jump = if button == "LeftButton" {
@@ -932,7 +935,7 @@ impl UiScript {
                 let click = hit_handle
                     .filter(|&h| button::wants_click(&model, h, button, false) && inside(&model, h))
                     .and(target_id);
-                (click, None, jump, None, abandoned, color_jump)
+                (click, None, jump, None, color_jump)
             } else {
                 model.mouse_down_on.remove(button);
                 // The release handler clears the capture only when no button is still held, so a
@@ -944,8 +947,9 @@ impl UiScript {
                     super::slider::end_drag(&mut model);
                     super::colorselect::end_drag(&mut model);
                 }
-                let release = cursor::take_drag(&mut model, button);
-                let started = release.as_ref().is_some_and(|r| r.started);
+                // The frame's own record ends (`0x48fd03`); a started drag's frame is answered.
+                let ended = hit_handle.filter(|&h| cursor::end_drag(&mut model, h, button));
+                let started = ended.is_some();
                 // A click needs the Button still PUSHED (`0x96fb60`) and the cursor inside it,
                 // read before the release edge below un-pushes it.
                 let click = if started {
@@ -989,7 +993,7 @@ impl UiScript {
                 }
                 let double_id = double.and_then(|h| model.frame_to_id.get(&h).copied());
                 let click = if double_id.is_some() { None } else { click };
-                (click, release, None, double_id, None, None)
+                (click, ended, None, double_id, None)
             }
         };
         // A track press's value jump fires `OnValueChanged` first, outside the borrow.
@@ -1014,15 +1018,27 @@ impl UiScript {
         // press on A released over B fires `OnMouseUp` on A, and a press that captured nothing
         // fires nothing. A resize grip dragged out from under the cursor still gets its
         // `OnMouseUp`, so its resize ends.
+        //
+        // A started drag ends there instead: `OnDragStop` on the frame, `OnReceiveDrag` on the
+        // mouse focus, and no `OnMouseUp` (`0x48fd14`, `0x48fd2c`, `0x48fd41`).
         let script = if down { "OnMouseDown" } else { "OnMouseUp" };
-        if let Some(id) = target_id {
+        if let Some(source) = drag_ended {
+            self.fire_drag_stop(source);
+            if let Some(id) = hit_id {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new())
+                {
+                    self.push_error(e);
+                }
+            }
+        } else if let Some(id) = target_id {
             if let Err(e) = event::fire_widget_handler(&self.lua, id, script, vec![btn.clone()]) {
                 self.push_error(e);
             }
         }
         // A release in a hyperlink span fires `OnHyperlinkClick(link, markup, button)` on the
         // owning frame, except after a started drag.
-        if !down && !drag_release.as_ref().is_some_and(|r| r.started) {
+        if !down && links && drag_ended.is_none() {
             if let Some(id) = hit_id {
                 if let Some((link, markup)) = self.link_span_at(id, x, y) {
                     let args = match (
@@ -1053,21 +1069,6 @@ impl UiScript {
         } else {
             editbox::drag_end(&self.lua);
         }
-        // A gesture this press replaced gets its `OnDragStop` first: its handler's
-        // `StopMovingOrSizing` frees the engine's one move slot.
-        if let Some(source) = abandoned {
-            self.fire_drag_stop(source);
-        }
-        if let Some(release) = drag_release.filter(|r| r.started) {
-            self.fire_drag_stop(release.source);
-            if let Some(id) = hit_id {
-                if let Err(e) =
-                    event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new())
-                {
-                    self.push_error(e);
-                }
-            }
-        }
         if let Some(id) = click_id {
             // Shared with `Click()`: gated on the Button being enabled; a CheckButton toggles
             // before `OnClick` fires.
@@ -1085,8 +1086,8 @@ impl UiScript {
         target_id.is_some_and(|id| !self.is_world_frame(id))
     }
 
-    /// Fire `OnDragStop` on a gesture's source, the one place a started drag ends; a source that
-    /// died since the press fires nothing.
+    /// Fire `OnDragStop` on a frame whose started drag ended; a frame that died since the press
+    /// fires nothing.
     pub(super) fn fire_drag_stop(&mut self, source: crate::widget::FrameHandle) {
         let id = {
             let model = self.model_ref();
@@ -1164,4 +1165,25 @@ fn inset_rect(r: Rect, [left, right, top, bottom]: [f32; 4]) -> Rect {
         top: r.top - top,
         bottom: (r.bottom + bottom).min(r.top - top),
     }
+}
+
+/// The frames with a drag record whose track update a move runs, in its order (`0x4945a0`): the
+/// capture's first (`0x494690`), then the walk's, each mouse-enabled frame from the top down to
+/// `hit`, the frame it stops on, or every one when none claims the pointer (`0x4946a0`-`0x4946d5`).
+fn drag_tracked(model: &Model, hit: Option<FrameHandle>) -> Vec<FrameHandle> {
+    let mut frames = Vec::new();
+    if model.drag.is_empty() {
+        return frames;
+    }
+    frames.extend(model.mouse_capture.filter(|c| model.drag.contains_key(c)));
+    let sorted = order::traversal(&model.arena);
+    for fh in order::walk_order(&sorted) {
+        if model.drag.contains_key(&fh) && model.arena.is_mouse_enabled(fh) {
+            frames.push(fh);
+        }
+        if hit == Some(fh) {
+            break;
+        }
+    }
+    frames
 }

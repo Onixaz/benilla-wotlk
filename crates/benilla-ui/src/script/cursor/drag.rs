@@ -7,83 +7,93 @@ use crate::widget::FrameHandle;
 /// or more from the press.
 pub(crate) const DRAG_START_THRESHOLD: f32 = 4.0;
 
-/// A drag armed at a press on a [`Model::drag_registered`] frame, `started` past the threshold.
+/// One frame's drag record, kept on the frame as 12340 keeps it: armed (`[frame+0x11c]`) by a press
+/// of a `RegisterForDrag` button, with that button (`[frame+0x124]`) and the press point
+/// (`[frame+0x128]`, `[frame+0x12c]`), and `started` (`[frame+0x120]`) past the threshold.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DragGesture {
+pub(crate) struct DragRecord {
     pub(crate) button: String,
-    pub(crate) source: FrameHandle,
     pub(crate) start: (f32, f32),
     pub(crate) started: bool,
 }
 
-/// A gesture whose button matched the release; [`Model::drag`] is cleared either way.
-pub(crate) struct DragRelease {
-    /// `OnDragStart` fired; an unstarted release fires nothing and the click proceeds.
-    pub(crate) started: bool,
-    pub(crate) source: FrameHandle,
+/// Whether `button` is one `h` registered for drag (`[frame+0x118]`).
+fn registered(model: &Model, h: FrameHandle, button: &str) -> bool {
+    model
+        .drag_registered
+        .get(&h)
+        .is_some_and(|set| set.iter().any(|b| b.eq_ignore_ascii_case(button)))
 }
 
-/// Arm or clear the gesture on a press, replacing any leftover one; the caller runs
-/// [`abandon_drag`] first so a started gesture still gets its `OnDragStop`.
-pub(crate) fn arm_drag(model: &mut Model, hit: Option<FrameHandle>, button: &str, pos: (f32, f32)) {
-    model.drag = hit
-        .filter(|&h| {
-            model
-                .drag_registered
-                .get(&h)
-                .is_some_and(|set| set.iter().any(|b| b.eq_ignore_ascii_case(button)))
-        })
-        .map(|h| DragGesture {
-            button: button.to_string(),
-            source: h,
-            start: pos,
-            started: false,
-        });
+/// A press on `h` (`0x48fc30`): a registered button arms the frame's record afresh, its start
+/// cleared, whatever the record held (`0x48fc4d`-`0x48fc72`); any other button leaves it.
+pub(crate) fn arm_drag(model: &mut Model, h: FrameHandle, button: &str, pos: (f32, f32)) {
+    if registered(model, h, button) {
+        model.drag.insert(
+            h,
+            DragRecord {
+                button: button.to_string(),
+                start: pos,
+                started: false,
+            },
+        );
+    }
 }
 
-/// Start the armed gesture once the cursor passes the threshold, returning the `OnDragStart`
-/// source id and button once per gesture; a source that died fires nothing.
-pub(crate) fn maybe_start_drag(model: &mut Model, pos: (f32, f32)) -> Option<(u32, String)> {
-    let (source, button) = {
-        let g = model.drag.as_ref()?;
-        if g.started {
-            return None;
+/// The move's track test on each frame it reaches, in `frames`' order (`0x48f959`-`0x48f9b4`): an
+/// armed record not yet started starts once the cursor passes the threshold, returning each
+/// `OnDragStart` frame id and button; a frame that died fires nothing.
+pub(crate) fn maybe_start_drag(
+    model: &mut Model,
+    frames: &[FrameHandle],
+    pos: (f32, f32),
+) -> Vec<(u32, String)> {
+    let mut starts = Vec::new();
+    for &h in frames {
+        let Some(record) = model.drag.get_mut(&h) else {
+            continue;
+        };
+        if record.started {
+            continue;
         }
-        let (sx, sy) = g.start;
+        let (sx, sy) = record.start;
         let dist = ((pos.0 - sx).powi(2) + (pos.1 - sy).powi(2)).sqrt();
         if dist <= DRAG_START_THRESHOLD {
-            return None;
+            continue;
         }
-        (g.source, g.button.clone())
-    };
-    model.drag.as_mut().expect("checked Some above").started = true;
-    // A dragged button un-presses at the threshold, not on leaving its rect: the button class's
-    // `+0x74` override un-presses before firing `OnDragStart`.
-    super::super::button::edge(model, source, crate::widget::ButtonState::on_drag_start);
-    let id = model
-        .arena
-        .frame(source)
-        .is_some()
-        .then(|| model.frame_id(source))?;
-    Some((id, button))
+        record.started = true;
+        let button = record.button.clone();
+        // A dragged button un-presses at the threshold, not on leaving its rect: the button class's
+        // `+0x74` override un-presses before firing `OnDragStart`.
+        super::super::button::edge(model, h, crate::widget::ButtonState::on_drag_start);
+        if model.arena.frame(h).is_some() {
+            starts.push((model.frame_id(h), button));
+        }
+    }
+    starts
 }
 
-/// Drop a gesture whose release will never come, because the pointer left the window or a second
-/// button was pressed; the reference cannot lose one, as the OS captures the pointer. Returns a
-/// started one's source, which must get `OnDragStop` or a frame it is moving follows the cursor.
-pub(crate) fn abandon_drag(model: &mut Model) -> Option<FrameHandle> {
-    model.drag.take().filter(|g| g.started).map(|g| g.source)
+/// A release on `h` (`0x48fce0`): a registered button disarms the frame's record (`0x48fd03`),
+/// whichever button armed it, and answers whether its drag had started (`0x48fcfd`).
+pub(crate) fn end_drag(model: &mut Model, h: FrameHandle, button: &str) -> bool {
+    if !registered(model, h, button) {
+        return false;
+    }
+    model.drag.remove(&h).is_some_and(|r| r.started)
 }
 
-/// Take the gesture whose button matches the release.
-pub(crate) fn take_drag(model: &mut Model, button: &str) -> Option<DragRelease> {
-    let g = model
+/// Drop every record when the pointer leaves the window, whose release will never come; the
+/// reference cannot lose one, as the OS captures the pointer. Returns the started ones' frames,
+/// which must get `OnDragStop` or a frame one is moving follows the cursor.
+pub(crate) fn abandon_drags(model: &mut Model) -> Vec<FrameHandle> {
+    let mut started: Vec<FrameHandle> = model
         .drag
-        .take_if(|g| g.button.eq_ignore_ascii_case(button))?;
-    Some(DragRelease {
-        started: g.started,
-        source: g.source,
-    })
+        .drain()
+        .filter(|(_, r)| r.started)
+        .map(|(h, _)| h)
+        .collect();
+    started.sort_by_key(|h| model.frame_to_id.get(h).copied());
+    started
 }
 
 #[cfg(test)]
@@ -392,8 +402,11 @@ mod tests {
         assert_eq!(s.eval::<i64>("return stops").unwrap(), 1);
     }
 
+    /// A press goes to the capture (`0x495527`), whose record a button it did not register for
+    /// leaves alone (`0x48fc48`): the left drag in flight survives a right press and ends once, at
+    /// the left release (`0x48fd14`).
     #[test]
-    fn a_press_that_replaces_an_in_flight_gesture_stops_it_first() {
+    fn a_press_of_another_button_leaves_the_drag_in_flight() {
         let mut s = drag_script();
         s.run(
             r#"
@@ -414,15 +427,67 @@ mod tests {
         assert_eq!(s.eval::<i64>("return starts").unwrap(), 1);
 
         s.mouse_button(200.0, 200.0, "RightButton", true);
+        s.mouse_button(200.0, 200.0, "RightButton", false);
         assert_eq!(
             s.eval::<i64>("return stops").unwrap(),
-            1,
-            "the left drag the right press displaced was stopped, not forgotten"
+            0,
+            "the right press and release leave the left drag running"
         );
-
-        // Replacing an unstarted press fires nothing, as releasing it would not.
-        s.mouse_button(150.0, 150.0, "LeftButton", true);
-        s.mouse_button(150.0, 150.0, "MiddleButton", true);
+        s.mouse_button(200.0, 200.0, "LeftButton", false);
         assert_eq!(s.eval::<i64>("return stops").unwrap(), 1);
+        assert_eq!(s.eval::<i64>("return starts").unwrap(), 1);
+    }
+
+    /// Each frame keeps its own record (`[frame+0x11c]`, `[frame+0x120]`): the world frame's drag,
+    /// armed by a relative-mode press (`0x51fac0`) and started on a move the walk took down to it
+    /// (`0x4946d5`), stands while a left press arms a frame above it, and ends at its own release
+    /// with `OnDragStop`, `OnReceiveDrag` and no `OnMouseUp` (`0x48fd14`-`0x48fd41`).
+    #[test]
+    fn two_frames_keep_their_drags_apart() {
+        let mut s = drag_script();
+        s.run(
+            r#"
+            seen = {}
+            local function log(f, what) return function(_, b) seen[#seen + 1] = f .. " " .. what .. (b and (" " .. b) or "") end end
+            WorldFrame = CreateFrame("WorldFrame", "WorldFrame") WorldFrame:SetAllPoints()
+            WorldFrame:EnableMouse(true)
+            WorldFrame:RegisterForDrag("RightButton")
+            local a = CreateFrame("Frame", "A")
+            a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(400); a:SetHeight(600); a:EnableMouse(true)
+            a:RegisterForDrag("LeftButton")
+            for _, f in ipairs({ WorldFrame, a }) do
+                local n = f:GetName()
+                for _, what in ipairs({ "OnDragStart", "OnDragStop", "OnReceiveDrag", "OnMouseDown", "OnMouseUp" }) do
+                    f:SetScript(what, log(n, what))
+                end
+            end
+            "#,
+        )
+        .unwrap();
+        s.resolve();
+
+        s.mouse_move(600.0, 300.0);
+        s.world_frame_mouse_button("RightButton", true);
+        s.mouse_move(620.0, 300.0); // the walk reaches the world frame: its drag starts
+        s.mouse_move(100.0, 300.0);
+        s.mouse_button(100.0, 300.0, "LeftButton", true); // A arms its own record
+        s.world_frame_mouse_button("RightButton", false);
+        s.mouse_move(120.0, 300.0); // A's drag starts
+        s.mouse_button(120.0, 300.0, "LeftButton", false);
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(
+            seen,
+            [
+                "WorldFrame OnMouseDown RightButton",
+                "WorldFrame OnDragStart RightButton",
+                "A OnMouseDown LeftButton",
+                "WorldFrame OnDragStop",
+                "WorldFrame OnReceiveDrag",
+                "A OnDragStart LeftButton",
+                "A OnDragStop",
+                "A OnReceiveDrag",
+            ]
+        );
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
 }
