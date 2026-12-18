@@ -849,3 +849,81 @@ fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
         )
     );
 }
+
+/// A path on our rooted body while the vehicle is the mover is refused by its own root
+/// (`0x6eb6a1`), so the move takes its no-path leg: our body faces as it says and is put at the
+/// path's end (`0x73d199`: `0x6ee510` at `0x73d218`, `0x6f11b0` at `0x73d233`), nothing walking it
+/// there, and owes no done off the mover (`0x6eaecb`).
+#[test]
+fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
+    use super::input_characterization_tests as input;
+    use crate::net::ClientCommand;
+    use benilla_protocol::messages::MoveMode;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
+    input::uncovered(&mut rig);
+    rig.run(1);
+    let start = benilla_assets::coords::bevy_to_wow(input::pos(&rig));
+    let end = [start[0] + 50.0, start[1], start[2]];
+    rig.packets(
+        vec![SessionEvent::MoveMode {
+            guid: ME,
+            counter: 4,
+            mode: MoveMode::Root,
+            apply: true,
+        }],
+        3,
+    );
+    rig.packets(vec![control(DEMOLISHER)], 1);
+    rig.packets(vec![charm(DEMOLISHER), farsight(DEMOLISHER)], 3);
+    rx.try_iter().for_each(drop);
+    rig.packets(
+        vec![SessionEvent::MonsterMove {
+            guid: ME,
+            transport: None,
+            seat: -1,
+            start,
+            spline_id: 9,
+            path: vec![start, end],
+            facing: benilla_protocol::MonsterMoveFacing::Angle(1.0),
+            stop: false,
+            duration_ms: 60_000,
+            flying: false,
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            animation: None,
+            cycle: None,
+            spline_flags: 0,
+            waypoints: vec![end],
+        }],
+        1,
+    );
+    for _ in 0..5 {
+        rig.run(1);
+    }
+    let dones = rx
+        .try_iter()
+        .filter(|c| matches!(c, ClientCommand::MoveSplineDone { .. }))
+        .count();
+    let world = rig.app.world_mut();
+    let mut q = world
+        .query_filtered::<(&Transform, Option<&crate::net::Spline>), With<crate::net::SelfPlayer>>(
+        );
+    let (t, spline) = q.single(world).expect("our body");
+    let at = benilla_assets::coords::bevy_to_wow(t.translation);
+    let yaw = t.rotation.to_euler(EulerRot::YXZ).0;
+    assert_eq!(
+        (
+            (at[0] - end[0]).abs() < 0.01 && (at[1] - end[1]).abs() < 0.01,
+            (yaw - 1.0).abs() < 1e-4,
+            spline.is_some(),
+            dones,
+        ),
+        (true, true, false, 0),
+        "at {at:?} facing {yaw}"
+    );
+}

@@ -422,17 +422,16 @@ pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
 /// (`0x6ed85c`-`0x6ed871`), a path run out by `now_ms` carrying `0x400` from its stop
 /// (`0x6eae7c`); then the move replaces or ends its own path (`[movement+0xbc]`), which `build`
 /// builds on its block (`seed` when it has none), under the body's own root, which refuses it
-/// (`0x6eb6a1`). A seat's path, `build` `None`, is on the legacy walk. A path that ends owes no
-/// done off the mover (`0x6eae70`).
+/// (`0x6eb6a1`). A seat's path, `build` `None`, is on the legacy walk. A move that leaves no path
+/// returns the block put at its end, faced as the move says (`0x73d199`: `0x6ee510` at
+/// `0x73d218`, `0x6f11b0` at `0x73d233`), and owes no done off the mover (`0x6eaecb`).
 pub(super) fn our_body_moved(
     player: &mut Player,
     seed: benilla_movement::block::MoveBlock,
     now_ms: u32,
     build: Option<impl FnOnce(&mut crate::net::UnitBody)>,
-) {
-    if player.foreign_mover.is_none() {
-        return;
-    }
+) -> Option<benilla_movement::block::MoveBlock> {
+    player.foreign_mover?;
     let mut ran = player.body_queue.take_server(|_| true);
     player.body_owed.append(&mut ran);
     let (path, mut block) = match player.body_path.take() {
@@ -454,9 +453,7 @@ pub(super) fn our_body_moved(
     if own.pending_root {
         block.flags |= PENDING_ROOT;
     }
-    let Some(build) = build else {
-        return;
-    };
+    let build = build?;
     let mut body = crate::net::UnitBody {
         block,
         path,
@@ -469,6 +466,7 @@ pub(super) fn our_body_moved(
         .path
         .filter(benilla_movement::spline::Path::live)
         .map(|p| (p, block));
+    player.body_path.is_none().then_some(block)
 }
 
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
@@ -2036,7 +2034,8 @@ mod control_tests {
 
     /// Our body's own root refuses a monster move's path on it while a vehicle is the mover, as
     /// the path wrapper refuses one on any rooted unit (`0x6eb6a1`): nothing comes back with the
-    /// reins.
+    /// reins, and the move's no-path leg faces the body as it says and puts it at the path's end
+    /// (`0x73d199`: `0x6ee510` at `0x73d218`, `0x6f11b0` at `0x73d233`).
     #[test]
     fn our_bodys_root_refuses_a_path_off_the_mover() {
         fn bare(
@@ -2064,7 +2063,7 @@ mod control_tests {
                     0,
                     10_000,
                     &[[10.0, 0.0, 0.0]],
-                    benilla_protocol::MonsterMoveFacing::None,
+                    benilla_protocol::MonsterMoveFacing::Angle(1.0),
                     None,
                     None,
                     1000,
@@ -2072,10 +2071,13 @@ mod control_tests {
                     &mut bare,
                 );
             };
-            our_body_moved(&mut p, Default::default(), 1000, Some(build));
-            seen.push(p.body_path.as_ref().map(|(p, _)| p.id));
+            let end = our_body_moved(&mut p, Default::default(), 1000, Some(build));
+            seen.push((
+                p.body_path.as_ref().map(|(p, _)| p.id),
+                end.map(|b| (b.position.x, b.position.y, b.facing)),
+            ));
         }
-        assert_eq!(seen, [Some(8), None]);
+        assert_eq!(seen, [(Some(8), None), (None, Some((10.0, 0.0, 1.0)))]);
     }
 
     /// A monster move on our body while a vehicle is the mover is its own unit's (`0x73c8e0`): it

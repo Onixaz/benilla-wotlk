@@ -582,9 +582,12 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
 
 /// A monster move on our own body while another unit is the mover, on its own path and queue at
 /// its receipt as on any unit (`0x73c8e0` from `0x73f64e`); `seat` names a vehicle seat's path.
+/// A move that leaves no path puts our body at its end, faced as it says, with nothing walking it
+/// and no done owed (`0x73d199`, `0x6f11b0` at `0x73d233`, `0x6eaecb`).
 pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: bool) {
-    // The setter already stored our guid (`0x72910a`) ahead of the re-seat: the move stays on the
-    // legacy walk's spline of our body.
+    // A known gap: after the setter stored our guid (`0x72910a`) and before the re-seat, 12340
+    // builds the move on our body as the mover and syncs it (`0x73d161`, `0x5fbbc0` at
+    // `0x73d18b`); here it reaches only the legacy walk's spline of our body.
     if world
         .get_resource::<Player>()
         .is_some_and(|p| p.foreign_mover.is_none())
@@ -592,16 +595,43 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
         return;
     }
     let now_ms = crate::async_clock::now(world);
-    let _ = world.run_system_cached_with(our_body_move, (now_ms, m, seat));
+    let deck = m.transport.filter(|_| !seat);
+    let Ok(Some((local, pos, yaw))) =
+        world.run_system_cached_with(our_body_move, (now_ms, m, seat))
+    else {
+        return;
+    };
+    let mut q = world.query_filtered::<(
+        Entity,
+        &mut Transform,
+        Option<&mut crate::transport::TransportRider>,
+    ), With<crate::net::SelfPlayer>>();
+    let Ok((e, mut t, rider)) = q.single_mut(world) else {
+        return;
+    };
+    match (deck, rider) {
+        (Some(_), Some(mut r)) => {
+            r.local_pos = [local.position.x, local.position.y, local.position.z];
+            r.local_orientation = local.facing;
+        }
+        _ => {
+            t.translation = pos;
+            t.rotation = Quat::from_rotation_y(yaw);
+        }
+    }
+    world
+        .entity_mut(e)
+        .remove::<(Spline, SplineStopped, crate::net::DisplayFacing)>();
 }
 
-/// Our body's block is its last path's, else seeded where its body stands with its own speeds.
+/// Our body's block is its last path's, else seeded where its body stands with its own speeds;
+/// a move that leaves no path returns the block at its end and its world pose.
 fn our_body_move(
     In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
     mut player: ResMut<Player>,
     world: RideWorld,
     me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
-) {
+) -> Option<(benilla_movement::block::MoveBlock, Vec3, f32)> {
     let seed = me.single().map_or_else(
         |_| Default::default(),
         |(t, speeds)| {
@@ -647,7 +677,12 @@ fn our_body_move(
             &mut source,
         );
     });
-    super::wire_in::our_body_moved(&mut player, seed, now_ms, build);
+    let end = super::wire_in::our_body_moved(&mut player, seed, now_ms, build)?;
+    let d = driven::Driven {
+        block: end,
+        ..Default::default()
+    };
+    Some((end, d.world_pos(&decks), d.world_facing(&decks)))
 }
 
 /// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),

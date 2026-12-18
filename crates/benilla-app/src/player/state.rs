@@ -497,6 +497,16 @@ pub(crate) struct PendingKnockback {
 }
 
 impl Player {
+    /// Whether our own body holds a root or a pending one, from its own modes while another unit
+    /// is the mover: what refuses a path on it (`0x6eb6a1`).
+    pub(crate) fn body_rooted(&self) -> bool {
+        let own = match self.foreign_mover {
+            Some(_) => self.own_modes.unwrap_or_default(),
+            None => self.modes,
+        };
+        own.rooted || own.pending_root
+    }
+
     /// The body's floor normal (`+0x38`), WoW axes: what tilts the avatar (`0x987490`).
     pub(crate) fn floor_normal(&self) -> benilla_movement::math::Vec3 {
         self.driven.block.floor_normal

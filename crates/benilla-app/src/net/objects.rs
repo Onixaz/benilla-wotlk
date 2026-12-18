@@ -1146,7 +1146,11 @@ fn on_object_update_end(In(ev): In<SessionEvent>, mut sc: Scene) {
     }
 }
 
-fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
+fn on_monster_move(
+    In(ev): In<SessionEvent>,
+    mut sc: Scene,
+    player: Option<Res<crate::player::Player>>,
+) {
     if let SessionEvent::MonsterMove {
         guid,
         transport,
@@ -1186,9 +1190,16 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         let bodied = entity.filter(|&e| {
             transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
         });
+        // Our own body away from the mover we drive keeps its root in its own modes; a seat's
+        // path stays the rider's.
+        let aside = entity.is_some_and(|e| !sc.embodied.contains(e)) && !sc.embodied.is_empty();
+        let own_root = player
+            .as_ref()
+            .filter(|_| aside && sc.self_guid.0 == Some(guid) && transport.is_none_or(deck))
+            .map(|p| p.body_rooted());
         // A rooted unit takes no path and keeps its relay state.
         let rooted = root_refuses_path(
-            modes_of(guid, &sc.index, &sc.modes).rooted(),
+            own_root.unwrap_or_else(|| modes_of(guid, &sc.index, &sc.modes).rooted()),
             falling,
             arc.is_some(),
         );
@@ -1233,7 +1244,6 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         }
         // Our own body off the mover flushes its own queue and takes the move on its own path
         // (`0x73c8e0`, `0x73c90b`); a seat's stays on the legacy walk too.
-        let aside = entity.is_some_and(|e| !sc.embodied.contains(e)) && !sc.embodied.is_empty();
         if aside && sc.self_guid.0 == Some(guid) {
             let seat = transport.is_some_and(|t| !deck(t));
             let target = facing_target(&sc, facing);
@@ -2122,9 +2132,9 @@ fn monster_move(
             return;
         }
         // A rooted unit takes no path but a fall or an arc: the only route into the spline
-        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`).
-        // Only the path is refused: the un-nock tail runs on every path, and the rest for a rooted
-        // unit is untraced.
+        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`). The move then puts the
+        // unit at the path's end (`0x73d199`, `0x6f11b0` at `0x73d233`): our body's own move does
+        // that at its receipt; a known gap leaves another unit's deck path where it stands.
         if rooted {
             return;
         }
