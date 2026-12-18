@@ -54,6 +54,10 @@ pub struct M2Model {
     /// arms `animationLookup[0]`'s sequence, not the first; the two coincide on every effect model
     /// checked.
     pub first_seq_span: Option<f32>,
+    /// The loader-idle sequence's bounds sphere `(center, radius)` in Bevy model space (id 0, else
+    /// the first sequence), kept even when [`Self::animations`] is `None`, so static models still
+    /// run the mouse trace's sphere test (`0x81cff0`).
+    pub idle_seq_bounds: Option<(Vec3, f32)>,
     /// Every parsed sequence in file order, listed even when [`Self::animations`] is `None`: the
     /// UI model pane's clock reads them.
     pub sequences: Vec<M2SequenceInfo>,
@@ -426,6 +430,11 @@ impl AssetLoader for M2ModelLoader {
 
         let sequences = parse_m2_animations(&m2);
         let first_seq_span = sequences.first().map(|a| a.duration).filter(|d| *d > 0.0);
+        let idle_seq_bounds = sequences
+            .iter()
+            .find(|a| a.anim_id == 0)
+            .or_else(|| sequences.first())
+            .map(|a| (wow_to_bevy(a.bounds_center), a.bounds_radius));
         let sequence_infos: Vec<M2SequenceInfo> = sequences
             .iter()
             .map(|a| M2SequenceInfo {
@@ -691,6 +700,7 @@ impl AssetLoader for M2ModelLoader {
             inverse_bindposes,
             animations,
             first_seq_span,
+            idle_seq_bounds,
             sequences: sequence_infos,
             attachments,
             markers,

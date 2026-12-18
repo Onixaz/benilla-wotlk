@@ -429,6 +429,18 @@ impl SpellTargeting {
         self.0.as_ref().map(|t| &t.prelude)
     }
 
+    /// The standing targeting spell and, for an item cast, the cast item's guid (`[0xd3f4e4]`).
+    pub(crate) fn active_spell(&self) -> Option<(u32, Option<u64>)> {
+        let t = self.0.as_ref()?;
+        let item = match t.commit {
+            super::cast_send::CastCommit::Item { item_guid, .. } if item_guid != 0 => {
+                Some(item_guid)
+            }
+            _ => None,
+        };
+        Some((t.spell_id, item))
+    }
+
     /// The pending cast when the standing word answers `wants`, so no commit fires on a word its
     /// seam cannot bind.
     fn pending_for(&self, wants: TargetingWants) -> Option<(u32, super::cast_send::CastCommit)> {
