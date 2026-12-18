@@ -580,6 +580,68 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
     player.move_flags = move_flags::FORWARD;
 }
 
+/// A monster move on our own body while another unit is the mover, on its own path and queue at
+/// its receipt as on any unit (`0x73c8e0` from `0x73f64e`); `seat` names a vehicle seat's path.
+pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: bool) {
+    let now_ms = crate::async_clock::now(world);
+    let _ = world.run_system_cached_with(our_body_move, (now_ms, m, seat));
+}
+
+/// Our body's block is its last path's, else seeded where its body stands with its own speeds.
+fn our_body_move(
+    In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
+    mut player: ResMut<Player>,
+    world: RideWorld,
+    me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
+) {
+    let seed = me.single().map_or_else(
+        |_| Default::default(),
+        |(t, speeds)| {
+            let mut b = crate::net::UnitBody::created(
+                bevy_to_wow(t.translation),
+                yaw_of(t.rotation),
+                0,
+                0,
+                0.0,
+                &speeds.map(|s| s.0).unwrap_or_default(),
+                None,
+                now_ms,
+            )
+            .block;
+            b.flags &= !benilla_movement::flags::FALLING;
+            b
+        },
+    );
+    let decks = driven::decks(&world.transports);
+    let target = |g: u64| world.target(g);
+    let mut source = world.facets.source();
+    let build = (!seat).then_some(|body: &mut crate::net::UnitBody| {
+        let mut d = driven::Driven {
+            block: body.block,
+            ..Default::default()
+        };
+        d.take_transport(m.transport.unwrap_or(0), &decks);
+        body.block = d.block;
+        let fallback = m.target.map(|[x, y, z]| MVec3::new(x, y, z));
+        crate::net::body_monster_move(
+            body,
+            m.start,
+            m.spline_id,
+            m.stop,
+            m.flags,
+            m.duration_ms,
+            &m.waypoints,
+            m.facing,
+            m.arc,
+            None,
+            now_ms,
+            |g| target(g).or(fallback),
+            &mut source,
+        );
+    });
+    super::wire_in::our_body_moved(&mut player, seed, build);
+}
+
 /// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),
 /// so the mover setter's gate later in the poll reads it (`0x7290c1`-`0x7290d8`).
 pub(crate) fn seat_ride_at_receipt(world: &mut World) {

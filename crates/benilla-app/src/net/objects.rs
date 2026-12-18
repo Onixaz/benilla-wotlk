@@ -1231,6 +1231,27 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             );
             return;
         }
+        // Our own body off the mover flushes its own queue and takes the move on its own path
+        // (`0x73c8e0`, `0x73c90b`); a seat's stays on the legacy walk too.
+        let aside = entity.is_some_and(|e| !sc.embodied.contains(e)) && !sc.embodied.is_empty();
+        if aside && sc.self_guid.0 == Some(guid) {
+            let seat = transport.is_some_and(|t| !deck(t));
+            let target = facing_target(&sc, facing);
+            let m = super::DrivenMove {
+                transport,
+                start,
+                spline_id,
+                stop,
+                flags: spline_flags,
+                duration_ms,
+                waypoints: waypoints.clone(),
+                facing,
+                target,
+                arc: arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
+            };
+            sc.ui
+                .world(move |world| crate::player::our_body_move_at_receipt(world, m, seat));
+        }
         // Where the unit was drawn before the move, for the trace and a falling path's start.
         let drawn_at = entity
             .and_then(|e| sc.transforms.get(e).ok())
@@ -1343,15 +1364,7 @@ fn driven_move(
     spline_flags: u32,
     waypoints: Vec<[f32; 3]>,
 ) {
-    let target = match facing {
-        MonsterMoveFacing::Target(g) => sc
-            .index
-            .0
-            .get(&g)
-            .and_then(|&te| sc.transforms.get(te).ok())
-            .map(|t| bevy_to_wow(t.translation)),
-        _ => None,
-    };
+    let target = facing_target(sc, facing);
     let walk = monster_move_spline(
         path,
         spline_id,
@@ -1393,6 +1406,18 @@ fn driven_move(
     });
     // Built on the block at receipt, before the next packet is handled (`0x73c8e0`).
     sc.ui.world(crate::player::build_ride_at_receipt);
+}
+
+/// Where the unit a move's facing names stands, WoW axes.
+fn facing_target(sc: &Scene, facing: MonsterMoveFacing) -> Option<[f32; 3]> {
+    let MonsterMoveFacing::Target(g) = facing else {
+        return None;
+    };
+    sc.index
+        .0
+        .get(&g)
+        .and_then(|&te| sc.transforms.get(te).ok())
+        .map(|t| bevy_to_wow(t.translation))
 }
 
 /// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and

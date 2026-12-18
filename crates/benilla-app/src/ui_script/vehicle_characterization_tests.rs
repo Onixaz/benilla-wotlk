@@ -764,3 +764,88 @@ fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
         "{sent:?}"
     );
 }
+
+/// A monster move on our body while the vehicle is the mover is our body's own (`0x73c8e0`): it
+/// flushes our body's queue at its head (`0x73c90b` -> `0x6ed7e0`), so a root waiting under our
+/// body's long path goes to its ack at once, and the stop ends that path rather than leaving it to
+/// hold the queue until it would have run out (`0x6f1421`).
+#[test]
+fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
+    use super::input_characterization_tests as input;
+    use crate::net::ClientCommand;
+    use benilla_protocol::messages::MoveMode;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
+    input::uncovered(&mut rig);
+    rig.run(1);
+    rx.try_iter().for_each(drop);
+    let start = benilla_assets::coords::bevy_to_wow(input::pos(&rig));
+    let end = [start[0] + 50.0, start[1], start[2]];
+    let line = |c: ClientCommand| match c {
+        ClientCommand::MoveModeAck { guid, mode, .. } => Some(format!(
+            "ack {mode:?} {}",
+            if guid == ME { "ours" } else { "theirs" }
+        )),
+        ClientCommand::SetActiveMover { guid } => Some(format!(
+            "set {}",
+            if guid == ME { "ours" } else { "vehicle" }
+        )),
+        ClientCommand::MoveSplineDone { spline_id, .. } => Some(format!("done {spline_id}")),
+        _ => None,
+    };
+    let path = |stop: bool, id: u32| SessionEvent::MonsterMove {
+        guid: ME,
+        transport: None,
+        seat: -1,
+        start,
+        spline_id: id,
+        path: if stop { Vec::new() } else { vec![start, end] },
+        facing: benilla_protocol::MonsterMoveFacing::None,
+        stop,
+        duration_ms: if stop { 0 } else { 60_000 },
+        flying: false,
+        run_mode: true,
+        arc: None,
+        facing_fixed: false,
+        falling: false,
+        animation: None,
+        cycle: None,
+        spline_flags: 0,
+        waypoints: if stop { Vec::new() } else { vec![end] },
+    };
+    rig.packets(
+        vec![
+            control(DEMOLISHER),
+            SessionEvent::MoveMode {
+                guid: ME,
+                counter: 4,
+                mode: MoveMode::Root,
+                apply: true,
+            },
+            path(false, 9),
+        ],
+        1,
+    );
+    rig.packets(vec![charm(DEMOLISHER), farsight(DEMOLISHER)], 1);
+    let mut sent: Vec<String> = Vec::new();
+    for _ in 0..20 {
+        sent.extend(rx.try_iter().filter_map(line));
+        rig.run(1);
+    }
+    sent.extend(rx.try_iter().filter_map(line));
+    let held = sent.clone();
+    rig.packets(vec![path(true, 10)], 1);
+    for _ in 0..5 {
+        rig.run(1);
+    }
+    sent.extend(rx.try_iter().filter_map(line));
+    assert_eq!(
+        (held, sent),
+        (
+            vec!["set vehicle".to_string()],
+            vec!["set vehicle".to_string(), "ack Root ours".to_string()]
+        )
+    );
+}

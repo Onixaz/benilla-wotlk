@@ -423,6 +423,49 @@ pub(super) fn run_body_queue(player: &mut Player, now_ms: u32) {
     player.body_owed.append(&mut ran);
 }
 
+/// A monster move on our own body while another unit is the mover, its own unit's (`0x73c8e0`):
+/// its queue flushes at the head (`0x73c90b` -> `0x6ed7e0`), each server event run on its own
+/// state and owed from its own status, its block halted unless a path without `0x400` runs
+/// (`0x6ed85c`-`0x6ed871`); then the move replaces or ends its own path (`[movement+0xbc]`),
+/// which `build` builds on its block (`seed` when it has none). A seat's path, `build` `None`,
+/// is on the legacy walk. A path that ends owes no done off the mover (`0x6eae70`).
+pub(super) fn our_body_moved(
+    player: &mut Player,
+    seed: benilla_movement::block::MoveBlock,
+    build: Option<impl FnOnce(&mut crate::net::UnitBody)>,
+) {
+    if player.foreign_mover.is_none() {
+        return;
+    }
+    let mut ran = player.body_queue.take_server(|_| true);
+    player.body_owed.append(&mut ran);
+    let (path, mut block) = match player.body_path.take() {
+        Some((p, b)) => (Some(p), b),
+        None => (None, seed),
+    };
+    if path
+        .as_ref()
+        .is_none_or(|p| p.flags & super::controller::SPLINE_TIME_SKIP != 0)
+    {
+        block.halt();
+    }
+    let Some(build) = build else {
+        return;
+    };
+    let mut body = crate::net::UnitBody {
+        block,
+        path,
+        listed: true,
+        ..Default::default()
+    };
+    build(&mut body);
+    let block = body.block;
+    player.body_path = body
+        .path
+        .filter(benilla_movement::spline::Path::live)
+        .map(|p| (p, block));
+}
+
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
 /// passenger tail while seated.
 #[derive(Clone, Copy, Debug)]
@@ -1885,6 +1928,90 @@ mod control_tests {
                 (None, false, 0, false, true),
             ]
         );
+    }
+
+    /// A monster move on our body while a vehicle is the mover is its own unit's (`0x73c8e0`): it
+    /// flushes our body's queue at its head (`0x73c90b` -> `0x6ed7e0`), the server events owed
+    /// from its own status, and replaces or ends our body's own path (`[movement+0xbc]`), so the
+    /// reins bring back the newer path or none, never the one it replaced.
+    #[test]
+    fn a_move_on_our_body_off_the_mover_replaces_its_path_and_flushes_its_queue() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::OwedAck;
+        fn bare(
+            _: &benilla_movement::math::Bounds,
+            _: &benilla_movement::math::Bounds,
+            _: u32,
+            _: &mut Vec<benilla_movement::math::Facet>,
+            _: &mut Vec<u64>,
+        ) -> bool {
+            false
+        }
+        let mut seen = Vec::new();
+        for stop in [false, true] {
+            let (mut world, _rx) = fixture();
+            {
+                let mut p = world.resource_mut::<Player>();
+                p.server_riding = true;
+                p.driven.last_ms = Some(1000);
+                p.driven.path = Some(benilla_movement::spline::Path {
+                    duration_ms: 10_000,
+                    duration_mod: 1.0,
+                    id: 7,
+                    ..Default::default()
+                });
+                p.driven.queue.enqueue(Queued {
+                    time: 10,
+                    event: MoveEvent::Server(OwedAck::Mode {
+                        msg: crate::net::MoveModeMessage {
+                            guid: ME,
+                            counter: 5,
+                            mode: MoveMode::Root,
+                            apply: true,
+                            arrival: 0,
+                        },
+                        flipped: move_flags::ROOT,
+                        before: MoveFlags::empty(),
+                        before2: 0,
+                    }),
+                });
+            }
+            hold(&mut world, VEHICLE, 0x9);
+            crate::vehicle::set_active_mover(&mut world, VEHICLE);
+            {
+                let mut p = world.resource_mut::<Player>();
+                let build = |body: &mut crate::net::UnitBody| {
+                    crate::net::body_monster_move(
+                        body,
+                        [0.0; 3],
+                        8,
+                        stop,
+                        0,
+                        10_000,
+                        &[[10.0, 0.0, 0.0]],
+                        benilla_protocol::MonsterMoveFacing::None,
+                        None,
+                        None,
+                        1000,
+                        |_| None,
+                        &mut bare,
+                    );
+                };
+                our_body_moved(&mut p, Default::default(), Some(build));
+            }
+            let flushed = {
+                let p = world.resource::<Player>();
+                (p.body_owed.len(), p.body_queue.is_empty())
+            };
+            crate::vehicle::set_active_mover(&mut world, ME);
+            let p = world.resource::<Player>();
+            seen.push((
+                flushed,
+                p.driven.path.as_ref().map(|p| p.id),
+                p.server_riding,
+            ));
+        }
+        assert_eq!(seen, [((1, true), Some(8), true), ((1, true), None, false)]);
     }
 
     /// A unit not in view has its update deferred (`0x72d11b`), one slot whose grant for another
