@@ -2,7 +2,7 @@
 //! [`super::Hovered`] or a GameObject into [`super::HoveredObject`], as the reference's pick
 //! finds it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
@@ -18,7 +18,8 @@ use crate::ui_script::PointerOverUi;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::collision::PickOccluder;
 use benilla_world::interact::{
-    ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickParts,
+    ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickMesh,
+    PickParts,
 };
 use benilla_world::view::WorldCamera;
 
@@ -465,6 +466,9 @@ struct UnitCandidate {
     meshes: Vec<AssetId<Mesh>>,
     /// The posed joint palette the meshes skin with.
     palette: Vec<Mat4>,
+    /// The model's billboard batches: world-root cards following a joint or anchor under the
+    /// model, tested with the meshes, as the geometry test walks every batch (`0x81daf0`).
+    cards: bevy::platform::collections::HashSet<Entity>,
 }
 
 /// The box fallback query for units without skinned parts.
@@ -496,6 +500,21 @@ pub(super) struct HitUnits<'w, 's> {
     parts: PosedParts<'w, 's>,
     /// The box fallback: every `CreaturePickPart`, the fallback cube included.
     boxes: BoxParts<'w, 's>,
+    /// A unit model's billboard batches, world roots that follow a joint or anchor under it, with
+    /// their animated material alpha.
+    #[allow(clippy::type_complexity)]
+    cards: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static BillboardCard,
+            Option<&'static benilla_world::doodad_anim::MatAnim>,
+        ),
+        (With<CreaturePickPart>, With<PickMesh>),
+    >,
+    /// The climb from a card's followed entity to its model.
+    card_chain: Query<'w, 's, &'static ChildOf>,
     /// The pick's guid and kind; the kind decides which slot of `Hovered` a hit lands in.
     kinds: Query<'w, 's, (&'static Guid, &'static NetEntity)>,
     /// The mouse focus's unit and the objects by guid; `Option`, as a pick harness holds neither.
@@ -591,6 +610,29 @@ impl HitUnits<'_, '_> {
         let mut primary = Vec::new();
         let mut low_priority = Vec::new();
         let mut faithful = HashSet::new();
+        // Each candidate's model root: `(low priority, index)`, where its cards are filed.
+        let mut at_root: HashMap<Entity, (bool, usize)> = HashMap::new();
+        // The drawn billboard batches, by the unit they climb to. A card at alpha 0 is skipped
+        // (`0x81daf0`), as the skinned parts are.
+        let mut drawn_cards: Vec<(Entity, Entity)> = Vec::new();
+        for (card, follow, mat_anim) in &self.cards {
+            if mat_anim.is_some_and(|m| m.current <= 0.0) {
+                continue;
+            }
+            let Some(mut cur) = follow.follows() else {
+                continue;
+            };
+            for _ in 0..NET_WALK_HOPS {
+                if self.roots.contains(cur) {
+                    drawn_cards.push((card, cur));
+                    break;
+                }
+                match self.card_chain.get(cur) {
+                    Ok(parent) => cur = parent.parent(),
+                    Err(_) => break,
+                }
+            }
+        }
         for (entity, is_self, gt, net, store, children, mount_child, drawn, held) in &self.roots {
             if !state.is_candidate(entity, net.kind, is_self, store) {
                 continue;
@@ -604,9 +646,13 @@ impl HitUnits<'_, '_> {
             let worn = held.map_or(&[][..], |h| h.spawned_slots().as_slice());
             // Membership in `faithful` is decided before the sphere test rejects; the parts are
             // collected below, for the survivors only.
+            // A body whose skinned parts have all parked (hidden at alpha 0 past
+            // `PARK_AFTER_FRAMES`, their `Mesh3d` put down) is still a model while a billboard
+            // batch of it draws: a dead ghost's hood.
             if !children.iter().any(|c| self.parts.contains(c))
                 && worn.iter().all(Option::is_none)
                 && mount_child.is_none()
+                && !drawn_cards.iter().any(|&(_, unit)| unit == entity)
             {
                 continue; // static/cube unit → the box fallback
             }
@@ -671,16 +717,49 @@ impl HitUnits<'_, '_> {
                 };
                 let sk = posed_parts(kids, &self.parts, is_self);
                 // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
-                let Some(palette) = sk.first().and_then(|(_, part)| pose.palette(part.0)) else {
-                    continue;
+                // A model whose every skinned batch is at alpha 0 stays in the list with none: its
+                // billboard batches may still be drawn (a dead ghost's hood, `Ghost.m2`).
+                let palette = match sk.first() {
+                    Some((_, part)) => match pose.palette(part.0) {
+                        Some(palette) => palette,
+                        None => continue,
+                    },
+                    None => Vec::new(),
                 };
+                at_root.insert(root, (is_low, bucket.len()));
                 bucket.push(UnitCandidate {
                     unit: entity,
                     group,
                     sphered,
                     meshes: sk.iter().map(|(m, _)| m.id()).collect(),
                     palette,
+                    cards: default(),
                 });
+            }
+        }
+        // The drawn billboard batches of the models that passed: a card climbs from what it
+        // follows to the nearest candidate model root, so a mount's glow card stays the mount's.
+        if !at_root.is_empty() {
+            for &(card, _) in &drawn_cards {
+                let Some(mut cur) = self.cards.get(card).ok().and_then(|(_, f, _)| f.follows())
+                else {
+                    continue;
+                };
+                for _ in 0..NET_WALK_HOPS {
+                    if let Some(&(is_low, i)) = at_root.get(&cur) {
+                        let bucket = if is_low {
+                            &mut low_priority
+                        } else {
+                            &mut primary
+                        };
+                        bucket[i].cards.insert(card);
+                        break;
+                    }
+                    match self.card_chain.get(cur) {
+                        Ok(parent) => cur = parent.parent(),
+                        Err(_) => break,
+                    }
+                }
             }
         }
         (primary, low_priority, faithful)
@@ -1214,6 +1293,14 @@ pub(super) fn update_hover(
                     offer(t, Pick::Unit(c.unit));
                 }
             }
+            if !c.cards.is_empty() {
+                if let Some((_, hit)) =
+                    benilla_world::interact::cast_pick_ray(ray, &c.cards, &objects.parts, false)
+                        .first()
+                {
+                    offer(hit.distance, Pick::Unit(c.unit));
+                }
+            }
         }
         if let Some((t, unit)) = box_hit {
             offer(t, Pick::Unit(unit));
@@ -1250,10 +1337,19 @@ pub(super) fn update_hover(
             }
         };
         for c in unit_list {
+            let carded = (!c.cards.is_empty())
+                .then(|| {
+                    benilla_world::interact::cast_pick_ray_inflated(ray, &c.cards, &objects.parts)
+                        .into_iter()
+                        .map(|(_, hit)| hit.distance)
+                        .min_by(f32::total_cmp)
+                })
+                .flatten();
             let hit = c
                 .meshes
                 .iter()
                 .filter_map(|id| ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, true))
+                .chain(carded)
                 .min_by(f32::total_cmp);
             if let Some(t) = hit {
                 offer_halo(t, c.sphered, c.unit, c.group, Pick::Unit(c.unit));
@@ -1861,6 +1957,106 @@ mod tests {
             None,
             "the ray through the empty root picks nothing"
         );
+    }
+
+    /// [`skinned_unit`] as a faded Writhing Highborne (`Creature\Ghost\Ghost.m2`): dead, its body
+    /// batch out of the geometry test (`parked`: hidden long enough to put its `Mesh3d` down, else
+    /// still held but skipped), and one billboard card following a joint under it. Death fades the body batches to alpha 0 and holds there (Dead falls back to Death on its last
+    /// frame, `0x826350`), while the hood's billboard batch fades in. Returns the unit and the card.
+    fn faded_ghost(app: &mut App, root: Vec3, card_at: Vec3, parked: bool) -> (Entity, Entity) {
+        use bevy::camera::visibility::SetViewVisibility;
+
+        let unit = skinned_unit(app, root, root);
+        let world = app.world_mut();
+        world.entity_mut(unit).insert(unit_store(2, 0, 0));
+        // The body batch at alpha 0.
+        let body = world
+            .query_filtered::<(Entity, &ChildOf), With<benilla_world::rig_palette::RigPart>>()
+            .iter(world)
+            .find(|(_, c)| c.parent() == unit)
+            .map(|(e, _)| e)
+            .expect("the body part");
+        if parked {
+            world.entity_mut(body).remove::<Mesh3d>();
+        } else {
+            // Skipped as a batch at alpha 0 is (`0x81daf0`).
+            world.entity_mut(body).insert(PickMesh(std::sync::Arc::new(
+                benilla_formats::RenderSubmesh {
+                    hit_skip: true,
+                    ..Default::default()
+                },
+            )));
+        }
+        let joint = world.spawn(ChildOf(unit)).id();
+        // A card facing the camera: the plane WoW x = 0.
+        let geometry = std::sync::Arc::new(benilla_formats::RenderSubmesh {
+            positions: vec![[0.0, -0.5, -0.5], [0.0, 0.5, -0.5], [0.0, 0.0, 0.5]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        });
+        let card = world
+            .spawn((
+                card(0, joint),
+                PickMesh(geometry),
+                CreaturePickPart,
+                GlobalTransform::from_translation(card_at),
+                ViewVisibility::HIDDEN,
+            ))
+            .id();
+        // Drawn this frame.
+        world
+            .get_mut::<ViewVisibility>(card)
+            .expect("just spawned")
+            .set_visible();
+        (unit, card)
+    }
+
+    /// The geometry test walks every batch of the model, billboards included, and skips only a
+    /// batch at alpha 0 (`0x81daf0`): a dead ghost whose body has faded out is picked through its
+    /// hood's billboard card, a card that follows a joint under the unit as a world root, both
+    /// before and after its hidden body parts park.
+    #[test]
+    fn a_faded_ghosts_billboard_card_takes_the_pick() {
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        for parked in [false, true] {
+            let mut app = skinned_app();
+            let (unit, _) = faded_ghost(&mut app, on_ray, on_ray, parked);
+            let hovered = pick_under(app.world_mut(), None);
+            assert_eq!(
+                hovered.target,
+                Some(unit),
+                "the card picks its unit (body parked: {parked})"
+            );
+            assert_eq!(hovered.guid, Some(9));
+        }
+    }
+
+    /// A card not drawn this frame (its alpha at 0) is no more pickable than a mesh batch is
+    /// (`0x81daf0`), so the faded ghost without its hood is no pick at all.
+    #[test]
+    fn an_undrawn_billboard_card_leaves_the_pick() {
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        let mut app = skinned_app();
+        let (_, card) = faded_ghost(&mut app, on_ray, on_ray, true);
+        app.world_mut()
+            .entity_mut(card)
+            .insert(ViewVisibility::HIDDEN);
+        assert_eq!(pick_under(app.world_mut(), None).target, None);
+    }
+
+    /// A card is a batch of its model, so it is tested only for a model that passed the sphere
+    /// test (`0x81cff0`): with the unit's sequence sphere off the ray, its card on the ray is not
+    /// hit.
+    #[test]
+    fn a_billboard_card_is_tested_only_for_a_model_its_sphere_admits() {
+        let mut app = skinned_app();
+        faded_ghost(
+            &mut app,
+            Vec3::new(6.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 2.0),
+            true,
+        );
+        assert_eq!(pick_under(app.world_mut(), None).target, None);
     }
 
     /// One drawn pick box around the origin, the box fallback's geometry for a partless body.
