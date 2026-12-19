@@ -73,6 +73,61 @@ fn sequences_take_consecutive_bands() {
     assert_eq!(m.sequences[0].variation_next, -1);
 }
 
+/// Sequences claiming some 35 days, one keyed at `0xffff8080`: their bands are cut at 2^24 ms, so
+/// every band keeps its place and no key time wraps back among the first sequence's keys.
+#[test]
+fn a_junk_sequence_length_cannot_wrap_the_timeline() {
+    const JUNK: u32 = 3_036_630_667;
+    const CUT: u32 = 1 << 24;
+    let mut m = empty();
+    m.array(
+        h::SEQUENCES,
+        3,
+        &[
+            sequence(0, 100, IN_FILE),
+            sequence(61, JUNK, IN_FILE),
+            sequence(62, JUNK, IN_FILE),
+        ]
+        .concat(),
+    );
+    let t = m.track(
+        1,
+        0xffff,
+        &[
+            &[
+                (0, floats(&[1.0, 0.0, 0.0])),
+                (100, floats(&[2.0, 0.0, 0.0])),
+            ],
+            &[
+                (0, floats(&[5.0, 0.0, 0.0])),
+                (0xffff_8080, floats(&[9.0, 0.0, 0.0])),
+            ],
+            &[(50, floats(&[7.0, 0.0, 0.0]))],
+        ],
+    );
+    let (r, sc) = (m.no_track(), m.no_track());
+    let bone = fixture::bone(-1, 0, [0.0; 3], [&t, &r, &sc]);
+    m.array(h::BONES, 1, &bone);
+    let model = parse(&m).unwrap();
+
+    let bands: Vec<(u32, u32)> = model.sequences.iter().map(|s| (s.start, s.end)).collect();
+    assert_eq!(
+        bands,
+        vec![(0, 100), (101, 101 + CUT), (102 + CUT, 102 + 2 * CUT)]
+    );
+    let keys = &model.bones[0].translation.keys;
+    assert!(
+        keys.windows(2).all(|w| w[0].0 <= w[1].0),
+        "key times stay in order: {keys:?}"
+    );
+    assert_eq!(keys[..2], [(0, [1.0, 0.0, 0.0]), (100, [2.0, 0.0, 0.0])]);
+    assert!(
+        model.dropped.iter().any(|d| d.contains("1 keys past")),
+        "{:?}",
+        model.dropped
+    );
+}
+
 #[test]
 fn a_band_holds_its_end_keys_and_an_empty_one_takes_the_default() {
     let m = parse(&two_sequence_model()).unwrap();
