@@ -309,6 +309,7 @@ pub(super) fn heal_rig_starved(
                 benilla_assets::ModelAnimations,
                 crate::creature_anim::AnimDriver,
                 (
+                    super::IdleSeqBounds,
                     benilla_world::rig_anim::RigPose,
                     benilla_world::rig_anim::KeyBoneAnims,
                     crate::creature_anim::BodyTwist,
@@ -386,6 +387,7 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
             benilla_assets::ModelAnimations,
             crate::creature_anim::AnimDriver,
             (
+                super::IdleSeqBounds,
                 benilla_world::rig_anim::RigPose,
                 benilla_world::rig_anim::KeyBoneAnims,
                 crate::creature_anim::BodyTwist,

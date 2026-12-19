@@ -47,6 +47,9 @@ pub(crate) struct GoTemplate {
     /// instead of taking the default corner.
     /// Placement, not eligibility: a hoverable object can still be corner-seated.
     pub(crate) floating_tooltip: bool,
+    /// Quest required in the active player's quest log for highlight eligibility (`0x70f580`,
+    /// property `0x14` via `0x746190`); `0` is no quest requirement.
+    pub(crate) quest_id: u32,
     /// MEETINGSTONE (type 23) only.
     pub(crate) meeting_stone: Option<MeetingStoneTemplate>,
     /// MO_TRANSPORT (type 15) only: the transport timetable's inputs.
@@ -233,6 +236,10 @@ impl GameObjectTemplates {
         let allow_mounted = allow_mounted_slot(type_id).is_some_and(|slot| data[slot] != 0);
         // Adjacent to the highlight column but a different question: placement.
         let floating_tooltip = floating_tooltip_slot(type_id).is_some_and(|slot| data[slot] != 0);
+        // Property `0x14` (`0x746190`), read by the highlight test (`0x70f580`).
+        let quest_id = quest_id_slot(type_id)
+            .map(|slot| data[slot].max(0) as u32)
+            .unwrap_or(0);
         let meeting_stone = (type_id == 23).then(|| MeetingStoneTemplate {
             min_level: data[0].max(0) as u32,
             max_level: data[1].max(0) as u32,
@@ -299,6 +306,7 @@ impl GameObjectTemplates {
                 allow_mounted,
                 highlight_column,
                 floating_tooltip,
+                quest_id,
                 meeting_stone,
                 mo_transport,
                 text_page,
@@ -341,7 +349,7 @@ impl GameObjectTemplates {
     }
 }
 
-/// The `data[]` slot of a type's floating-tooltip flag, 12340 `GetPropNum(type, 0x13)`.
+/// The `data[]` slot of a type's floating-tooltip flag, 12340 `0x746190` property `0x13`.
 fn floating_tooltip_slot(type_id: u32) -> Option<usize> {
     match type_id {
         // CHEST(3), GENERIC(5), SPELL_FOCUS(8), GOOBER(10).
@@ -349,6 +357,18 @@ fn floating_tooltip_slot(type_id: u32) -> Option<usize> {
         5 => Some(0),
         8 => Some(6),
         10 => Some(18),
+        _ => None,
+    }
+}
+
+/// The `data[]` slot of a type's highlight quest id, 12340 `0x746190` property `0x14` (`0x70f580`).
+fn quest_id_slot(type_id: u32) -> Option<usize> {
+    match type_id {
+        // CHEST(3), GENERIC(5), SPELL_FOCUS(8), GOOBER(10).
+        3 => Some(8),
+        5 => Some(5),
+        8 => Some(4),
+        10 => Some(1),
         _ => None,
     }
 }
@@ -432,6 +452,25 @@ mod tests {
         data[16] = 1;
         t.insert(8099, 2, 0, "Questgiver".into(), &data);
         assert!(!t.templates.get(8099).unwrap().floating_tooltip);
+    }
+
+    #[test]
+    fn quest_id_reads_each_types_12340_slot() {
+        let mut t = GameObjectTemplates::default();
+        for (type_id, slot) in [(3u32, 8usize), (5, 5), (8, 4), (10, 1)] {
+            let mut data = [0i32; 24];
+            data[slot] = 1234;
+            t.insert(9000 + type_id, type_id, 0, format!("type {type_id}"), &data);
+            assert_eq!(
+                t.templates.get(9000 + type_id).unwrap().quest_id,
+                1234,
+                "type {type_id} quest id on data[{slot}]"
+            );
+        }
+        let mut data = [0i32; 24];
+        data[8] = 1234;
+        t.insert(9099, 0, 0, "Door".into(), &data);
+        assert_eq!(t.templates.get(9099).unwrap().quest_id, 0);
     }
 
     #[test]

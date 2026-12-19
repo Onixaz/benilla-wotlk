@@ -30,6 +30,16 @@ mod attach;
 pub(crate) use attach::appear_ramps;
 use attach::{attach_entity_visuals, build_dressup_preview, build_glue_pet, build_glue_preview};
 
+/// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
+/// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
+/// still checks their sequence 0 radius.
+#[derive(Component, Clone, Copy, Debug)]
+#[component(storage = "SparseSet")]
+pub(crate) struct IdleSeqBounds {
+    pub(crate) center: Vec3,
+    pub(crate) radius: f32,
+}
+
 /// Composited body skins by look, built off the main thread.
 mod skin_composite;
 use skin_composite::{
