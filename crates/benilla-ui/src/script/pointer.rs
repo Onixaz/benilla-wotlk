@@ -296,19 +296,7 @@ impl UiScript {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
-        order::hit_test(&sorted, |fh| {
-            // Mouse-enabled, or over one of the frame's hyperlink spans. The chat frame takes no
-            // mouse (`[+0xcc] = 0`); the reference gives each span a mouse-enabled hyperlink-button
-            // child that routes its scripts to the parent, so a chat window hits only over a link
-            // and drags by its tab, not its body.
-            (model.arena.is_mouse_enabled(fh) || link_span_hit(&model, fh, x, y))
-                && model
-                    .resolved
-                    .get(&fh)
-                    .is_some_and(|r| point_in_rect(hit_rect(&model, fh, *r), x, y))
-                && effective_clip(&model, &scroll_sources, fh)
-                    .is_none_or(|c| point_in_rect(c, x, y))
-        })
+        order::hit_test(&sorted, |fh| frame_hits(&model, &scroll_sources, fh, x, y))
     }
 
     /// [`Self::hit_test`] over the frames that take the wheel: the same rect and clip rules, gated
@@ -420,42 +408,78 @@ impl UiScript {
         self.restore_epoch(quiet);
     }
 
-    /// The move's drag tracks in the walk's order (`0x494690`, `0x4946a0`-`0x4946d5`): each frame's
-    /// track tests its own record and fires its `OnDragStart` (`0x48f9b4`) before the walk reaches
-    /// the next, so a handler that hides or mouse-disables a frame further down clears its record
-    /// first; the frames and the walk's stop frame are read again after each handler. Returns the
-    /// stop frame as the walk leaves it and whether a drag started.
-    fn track_drags(&mut self, x: f32, y: f32, mut hit_id: Option<u32>) -> (Option<u32>, bool) {
+    /// The move's track walk (`0x494690`, `0x4946a0`-`0x4946db`): the capture's drag track first,
+    /// then each frame from the top down, whose track tests its own drag record, fires its
+    /// `OnDragStart` (`0x48f9aa`, `0x48f9b4`) and then hit-tests that frame alone (`0x48f9d0`); the
+    /// first hit is the stop frame. A handler's changes are seen from the firing frame on: the walk
+    /// resumes at it (its index kept, `0x4946b0`-`0x4946c2`), so frames above it are not tested
+    /// again in this move. Returns the stop frame and whether a drag started.
+    fn track_drags(&mut self, x: f32, y: f32) -> (Option<u32>, bool) {
         let mut started = false;
-        loop {
-            let start = {
-                let mut model = self.model_mut();
-                if model.drag.is_empty() {
-                    None
-                } else {
-                    let hit = hit_id.and_then(|id| model.id_to_frame.get(&id).copied());
-                    let tracked = drag_tracked(&model, hit);
-                    cursor::start_next_drag(&mut model, &tracked, (x, y))
-                }
-            };
-            let Some((id, button)) = start else {
-                return (hit_id, started);
-            };
+        // The capture's track (`0x494690`), its hit ignored.
+        let capture = {
+            let mut model = self.model_mut();
+            let capture = model.mouse_capture.filter(|c| model.drag.contains_key(c));
+            capture.and_then(|c| cursor::start_next_drag(&mut model, &[c], (x, y)))
+        };
+        if let Some((id, button)) = capture {
             started = true;
-            match self.lua.create_string(&button) {
-                Ok(btn) => {
-                    if let Err(e) = event::fire_widget_handler(
-                        &self.lua,
-                        id,
-                        "OnDragStart",
-                        vec![Value::String(btn)],
-                    ) {
-                        self.push_error(e);
+            self.fire_drag_start(id, &button);
+        }
+        // The walk's place: the frame whose handler last ran and how far down the order it stood.
+        let mut resume: Option<(FrameHandle, usize)> = None;
+        loop {
+            let step = {
+                let mut model = self.model_mut();
+                let sorted = order::traversal(&model.arena);
+                let begin = resume.map_or(0, |(fh, at)| {
+                    order::walk_order(&sorted)
+                        .position(|f| f == fh)
+                        .unwrap_or(at)
+                });
+                let sources = scroll_clip_sources(&model);
+                let mut step = WalkStep::Stop(None);
+                for (at, fh) in order::walk_order(&sorted).enumerate().skip(begin) {
+                    if model.drag.contains_key(&fh) && model.arena.is_mouse_enabled(fh) {
+                        if let Some((id, button)) =
+                            cursor::start_next_drag(&mut model, &[fh], (x, y))
+                        {
+                            step = WalkStep::Fire { fh, at, id, button };
+                            break;
+                        }
+                    }
+                    if frame_hits(&model, &sources, fh, x, y) {
+                        step = WalkStep::Stop(model.frame_to_id.get(&fh).copied());
+                        break;
                     }
                 }
-                Err(e) => self.push_error(e),
+                step
+            };
+            match step {
+                WalkStep::Stop(hit) => return (hit, started),
+                WalkStep::Fire { fh, at, id, button } => {
+                    started = true;
+                    self.fire_drag_start(id, &button);
+                    resume = Some((fh, at));
+                }
             }
-            hit_id = self.hit_test(x, y);
+        }
+    }
+
+    /// A drag record's `OnDragStart(button)` through the frame's script (`0x48f9b4`).
+    fn fire_drag_start(&mut self, id: u32, button: &str) {
+        match self.lua.create_string(button) {
+            Ok(btn) => {
+                if let Err(e) = event::fire_widget_handler(
+                    &self.lua,
+                    id,
+                    "OnDragStart",
+                    vec![Value::String(btn)],
+                ) {
+                    self.push_error(e);
+                }
+            }
+            Err(e) => self.push_error(e),
         }
     }
 
@@ -502,7 +526,6 @@ impl UiScript {
         }
         // A drag-active EditBox extends its selection on every move.
         editbox::drag_update(&self.lua, x, y);
-        let new_id = self.hit_test(x, y);
         let quiet = self.visual_epoch();
         // Drags advance on every move, before the hover test: a drag within one frame crosses no
         // hover boundary.
@@ -532,7 +555,7 @@ impl UiScript {
                 self.push_error(e);
             }
         }
-        let (new_id, drag_started) = self.track_drags(x, y, new_id);
+        let (new_id, drag_started) = self.track_drags(x, y);
         #[allow(clippy::type_complexity)]
         let (leave_id, enter_id, minimap_exit, world_exit, hover_changed): (
             Option<u32>,
@@ -1165,23 +1188,33 @@ fn inset_rect(r: Rect, [left, right, top, bottom]: [f32; 4]) -> Rect {
     }
 }
 
-/// The frames with a drag record whose track update a move runs, in its order (`0x4945a0`): the
-/// capture's first (`0x494690`), then the walk's, each mouse-enabled frame from the top down to
-/// `hit`, the frame it stops on, or every one when none claims the pointer (`0x4946a0`-`0x4946d5`).
-fn drag_tracked(model: &Model, hit: Option<FrameHandle>) -> Vec<FrameHandle> {
-    let mut frames = Vec::new();
-    if model.drag.is_empty() {
-        return frames;
-    }
-    frames.extend(model.mouse_capture.filter(|c| model.drag.contains_key(c)));
-    let sorted = order::traversal(&model.arena);
-    for fh in order::walk_order(&sorted) {
-        if model.drag.contains_key(&fh) && model.arena.is_mouse_enabled(fh) {
-            frames.push(fh);
-        }
-        if hit == Some(fh) {
-            break;
-        }
-    }
-    frames
+/// One step of the move's track walk: a drag record started on `fh`, `at` its place in the walk,
+/// whose handler runs before the walk goes on, or the walk's stop frame.
+enum WalkStep {
+    Fire {
+        fh: FrameHandle,
+        at: usize,
+        id: u32,
+        button: String,
+    },
+    Stop(Option<u32>),
+}
+
+/// A frame's own hit test (`0x48f730`): mouse-enabled, or over one of its hyperlink spans, with the
+/// cursor in its hit rect and clip. The chat frame takes no mouse (`[+0xcc] = 0`); the reference
+/// gives each span a mouse-enabled hyperlink-button child that routes its scripts to the parent, so
+/// a chat window hits only over a link and drags by its tab, not its body.
+fn frame_hits(
+    model: &Model,
+    sources: &crate::widget::HandleMap<FrameHandle, Rect>,
+    fh: FrameHandle,
+    x: f32,
+    y: f32,
+) -> bool {
+    (model.arena.is_mouse_enabled(fh) || link_span_hit(model, fh, x, y))
+        && model
+            .resolved
+            .get(&fh)
+            .is_some_and(|r| point_in_rect(hit_rect(model, fh, *r), x, y))
+        && effective_clip(model, sources, fh).is_none_or(|c| point_in_rect(c, x, y))
 }

@@ -522,4 +522,39 @@ mod tests {
         assert_eq!(seen, ["A"]);
         assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
+
+    /// The walk resumes at the frame whose `OnDragStart` ran (`0x4946b0`-`0x4946c2`, `0x48f9b4`,
+    /// then its own hit test at `0x48f9d0`): a frame that handler shows above it is not tested in
+    /// this move, so the stop frame is the first hit at or below the firing frame
+    /// (`0x4946d7`-`0x4946db`) and the shown frame takes the hover at the next move.
+    #[test]
+    fn a_frame_shown_above_the_firing_frame_waits_for_the_next_move() {
+        let mut s = drag_script();
+        s.run(
+            r#"
+            seen = {}
+            WorldFrame = CreateFrame("WorldFrame", "WorldFrame") WorldFrame:SetAllPoints()
+            WorldFrame:EnableMouse(true)
+            WorldFrame:RegisterForDrag("RightButton")
+            WorldFrame:SetScript("OnDragStart", function() seen[#seen + 1] = "WorldFrame" C:Show() end)
+            WorldFrame:SetScript("OnEnter", function() seen[#seen + 1] = "enter WorldFrame" end)
+            local c = CreateFrame("Frame", "C")
+            c:SetFrameStrata("DIALOG"); c:SetAllPoints(); c:EnableMouse(true); c:Hide()
+            c:SetScript("OnEnter", function() seen[#seen + 1] = "enter C" end)
+            "#,
+        )
+        .unwrap();
+        s.resolve();
+
+        s.mouse_move(100.0, 100.0);
+        s.world_frame_mouse_button("RightButton", true); // the world frame arms
+        s.mouse_move(300.0, 500.0); // past its threshold
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["enter WorldFrame", "WorldFrame"]);
+        assert_eq!(s.hit_test_name(300.0, 500.0).as_deref(), Some("C"));
+        s.mouse_move(301.0, 500.0); // the next move's walk reaches C
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["enter WorldFrame", "WorldFrame", "enter C"]);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
 }
