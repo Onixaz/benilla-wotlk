@@ -692,8 +692,9 @@ type AuraParts<'w, 's> = Query<
     Without<benilla_world::billboard::BillboardCard>,
 >;
 
-/// Drive every unit's aura-alpha ramp and write its parts' render alpha and material;
-/// [`AuraNodes::authoring`] latches the release.
+/// Write every authoring unit's parts' render alpha and material on the batch's sampled colour
+/// alpha (`0x744030` at `0x73dc4e` composed in the scene render's animate, `0x821a20` at
+/// `0x79ac13`); [`AuraNodes::authoring`] latches the release.
 ///
 /// Each part gets the reference's product: the ramped aura alpha × the batch's animated colour
 /// alpha × its appear/despawn ramp, recomputed from state so a rerun cannot compound. A cutout or
@@ -701,14 +702,11 @@ type AuraParts<'w, 's> = Query<
 /// keyed on the instance alpha alone.
 pub(crate) fn apply_aura_alpha(
     time: Res<Time>,
-    mut commands: Commands,
     mut roots: Query<(
         Entity,
         &mut AuraNodes,
-        Option<&benilla_world::model_fade::ModelFade>,
         Option<&crate::entities::mount::MountChild>,
     )>,
-    mount_fades: Query<&benilla_world::model_fade::ModelFade>,
     children_of: Query<&Children>,
     mut parts: AuraParts,
     walk: AlphaWalk,
@@ -721,30 +719,11 @@ pub(crate) fn apply_aura_alpha(
     mut reauthor: ResMut<benilla_world::interior::InteriorReauthor>,
 ) {
     let now = time.elapsed_secs();
-    // A mount whose rider authors an alpha takes the rider's, not its own nodes'.
-    let hosted: bevy::ecs::entity::EntityHashSet =
-        roots.iter().filter_map(|(.., m)| m.map(|m| m.0)).collect();
     // Each authoring unit's anchors and its alpha, for one card pass after the walks; a later
     // unit's walk overwrites an anchor two units share, as successive card passes did.
     let mut card_alpha = bevy::ecs::entity::EntityHashMap::<f32>::default();
-    for (root, mut n, declared, mount) in &mut roots {
-        let alpha = n.tick(now);
-        // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
-        // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
-        if !hosted.contains(&root) && declared.is_none_or(|d| d.0 != alpha) {
-            commands
-                .entity(root)
-                .insert(benilla_world::model_fade::ModelFade(alpha));
-        }
-        // The unit's alpha goes on its mount's model, whose particles and ribbons read it; a
-        // body-only alpha writes the rider's own model and the mount keeps its last (`0x71ac39`).
-        if let Some(m) = mount.filter(|_| !n.body_only) {
-            if mount_fades.get(m.0).map_or(true, |d| d.0 != alpha) {
-                commands
-                    .entity(m.0)
-                    .try_insert(benilla_world::model_fade::ModelFade(alpha));
-            }
-        }
+    for (root, mut n, mount) in &mut roots {
+        let alpha = n.current;
         let translucent = n.translucent();
         if !translucent && !n.authoring {
             continue; // settled opaque: not ours, nothing to release
@@ -1019,10 +998,42 @@ pub(crate) fn play_body_procs(
     }
 }
 
-/// Advance the running flashes and fade returns, touching only the node sets that change.
-pub(crate) fn tick_body_procs(time: Res<Time>, mut nodes: Query<&mut AuraNodes>) {
+/// Advance every unit's aura-alpha ramp and declare its fade on its model root, then the running
+/// flashes and fade returns: the pre-animate fade (`0x744030` at `0x73dc4e`) in the world update,
+/// so the sorted models' pre-animate publishes this frame's alpha and a rate freeze holds clocks.
+pub(crate) fn tick_body_procs(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut nodes: Query<(
+        Entity,
+        &mut AuraNodes,
+        Option<&benilla_world::model_fade::ModelFade>,
+        Option<&crate::entities::mount::MountChild>,
+    )>,
+    mount_fades: Query<&benilla_world::model_fade::ModelFade>,
+) {
     let now = time.elapsed_secs();
-    for mut n in &mut nodes {
+    // A mount whose rider authors an alpha takes the rider's, not its own nodes'.
+    let hosted: bevy::ecs::entity::EntityHashSet =
+        nodes.iter().filter_map(|(.., m)| m.map(|m| m.0)).collect();
+    for (root, mut n, declared, mount) in &mut nodes {
+        let alpha = n.tick(now);
+        // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
+        // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
+        if !hosted.contains(&root) && declared.is_none_or(|d| d.0 != alpha) {
+            commands
+                .entity(root)
+                .insert(benilla_world::model_fade::ModelFade(alpha));
+        }
+        // The unit's alpha goes on its mount's model, whose particles and ribbons read it; a
+        // body-only alpha writes the rider's own model and the mount keeps its last (`0x71ac39`).
+        if let Some(m) = mount.filter(|_| !n.body_only) {
+            if mount_fades.get(m.0).map_or(true, |d| d.0 != alpha) {
+                commands
+                    .entity(m.0)
+                    .try_insert(benilla_world::model_fade::ModelFade(alpha));
+            }
+        }
         if n.flash.is_none() && n.fade_back.is_none() {
             continue;
         }

@@ -477,9 +477,9 @@ mod unit_render_alpha_tests {
     }
 }
 
-/// Publish [`ModelAlpha`] on every streamed object. `PostUpdate`: after every fade writer and the
-/// self feather, before the effect sims that read it ([`crate::particles`], [`crate::ribbons`]).
-/// An object that never faded gets none.
+/// Publish [`ModelAlpha`] on every streamed object in the sorted models' update: after the world
+/// update's fade writers and the self feather, before the effect sims that read it
+/// ([`crate::particles`], [`crate::ribbons`]). An object that never faded gets none.
 #[allow(clippy::type_complexity)] // one query, five optional facets of the same entity
 pub(crate) fn publish_model_alpha(
     time: Res<Time>,
@@ -521,8 +521,8 @@ pub(crate) fn publish_model_alpha(
             appear.copied(),
             despawn.and_then(DespawnFade::armed),
             if is_self { viewer.self_fade } else { 1.0 },
-            // Ticked in `Update` (`apply_aura_alpha`), so fresh here. `self_fade` is the bare zoom
-            // feather, so the self body does not take the aura twice.
+            // Ticked in the world update (`tick_body_procs`), so fresh here. `self_fade` is the
+            // bare zoom feather, so the self body does not take the aura twice.
             declared.map_or(1.0, |d| d.0),
         );
         match current {
@@ -1009,20 +1009,23 @@ pub fn plugin(app: &mut App) {
     // No ordering against the interior classifier or the doodad fade: a live fade owns the channel.
     app.add_systems(
         Update,
-        (
-            arm_appear_fade,
-            apply_despawn_fade,
-            apply_render_fade,
-            retire_unit_appear_fade,
-        )
+        (arm_appear_fade, apply_despawn_fade, retire_unit_appear_fade)
             .chain()
             // The objects' display (`0x4d4b30` at `0x4faa74`).
             .in_set(crate::schedule::WorldWork::Update),
     )
-    // After every `Update` fade writer and the self feather, ahead of the scene's effect sims.
+    // The scene render's animate (`0x821a20` at `0x79ac13`): the ramp's alpha times the batch's
+    // sampled colour alpha, after the advance and the key handlers.
     .add_systems(
         PostUpdate,
-        // Each object's pre-animate in the sorted models' update (`0x744030` at `0x73dc4e`).
+        apply_render_fade
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::doodad_anim::sample_mat_anim),
+    )
+    // Each object's pre-animate in the sorted models' update (`0x744030` at `0x73dc4e`): the
+    // model alpha the emitters read this frame, ahead of the advance's key walk.
+    .add_systems(
+        PostUpdate,
         publish_model_alpha.in_set(crate::schedule::SceneModels),
     );
 }

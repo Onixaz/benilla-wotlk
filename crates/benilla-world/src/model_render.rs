@@ -1024,25 +1024,27 @@ pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
 /// The model-render lane's registrations.
 pub fn plugin(app: &mut App) {
     sort::plugin(app);
-    // Before `ModelVisSet`, so the authority's pick sees this frame's side, and after the fade
-    // resolve. The self feather is unordered: it composes the same marker and can lag one frame
-    // as the eye crosses the surface.
-    app.init_resource::<FarSideTwins>().add_systems(
-        Update,
-        classify_water_side
-            .after(crate::liquid::SubmersionVerdict)
-            .after(crate::model_fade::apply_render_fade)
-            .before(crate::model_render::ModelVisSet)
-            // The world at the camera (`0x7831a0` at `0x4faadf`).
-            .in_set(crate::schedule::WorldWork::Update),
+    // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
+    // its pick sees this frame's side, and after the fade resolve. The self feather is unordered:
+    // it composes the same marker and can lag one frame as the eye crosses the surface. The
+    // liquid verdict is decided in the world update ahead of it.
+    app.configure_sets(
+        PostUpdate,
+        ModelVisSet.in_set(crate::schedule::ModelAlphaSet),
     );
-    // The model-`Visibility` authority, the one writer, after the portal PVS it reads.
+    app.init_resource::<FarSideTwins>().add_systems(
+        PostUpdate,
+        classify_water_side
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::model_fade::apply_render_fade)
+            .before(ModelVisSet),
+    );
+    // The model-`Visibility` authority, the one writer: the portal PVS it reads is decided in the
+    // world update ahead of the scene, and the shade's election of drawn roots reads the verdict.
     app.add_systems(
-        Update,
+        PostUpdate,
         visibility::apply_model_visibility
-            .after(crate::wmo_portal::WmoPvsSet)
             .in_set(ModelVisSet)
-            // The shade's election of drawn roots reads the verdict.
             .before(crate::entity_shade::detect_shade_reclaims),
     );
     // `WOW_VIS_TRACE=<label>` traces one model's placements.
@@ -1080,6 +1082,8 @@ pub fn plugin(app: &mut App) {
             Update,
             park::park_hidden_parts
                 .after(ModelVisSet)
+                // The pooled rigs' upkeep settles ahead of the part's mesh being put down.
+                .after(crate::doodad_anim::reap_parked_rigs)
                 // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         );

@@ -482,7 +482,7 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
     app.add_plugins(MinimalPlugins);
     app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
-    app.add_systems(Update, apply_aura_alpha);
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
 
     let fm = FadeMaterials {
         cutout: cutout.clone(),
@@ -1481,7 +1481,7 @@ fn mounted_unit_with(body_only: bool, mount_alpha: f32) -> (App, [Entity; 4]) {
     app.add_plugins(MinimalPlugins);
     app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
-    app.add_systems(Update, apply_aura_alpha);
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
     let fm = FadeMaterials {
         cutout: cutout.clone(),
         blend,
@@ -1647,7 +1647,7 @@ fn the_mounts_particles_take_the_units_alpha_unless_body_only() {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::interior::InteriorReauthor>();
         app.init_resource::<benilla_world::model_render::FarSideTwins>();
-        app.add_systems(Update, apply_aura_alpha);
+        app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
         let mut nodes = AuraNodes::new(1.0);
         install_kit(
             &mut nodes,

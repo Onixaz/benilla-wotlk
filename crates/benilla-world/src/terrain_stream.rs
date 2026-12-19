@@ -495,12 +495,12 @@ impl Plugin for TerrainPlugin {
             )
             // Ungated, so the density tracker never misses a boot-time config apply.
             .add_systems(
-                Update,
-                // The world at the camera (`0x7831a0` at `0x4faadf`): the detail doodads' pools refill
-                // in the scene render (`0x7b2a80` at `0x79a946`), after the objects' shade samples
-                // the same streamer (`0x7a06a0` at `0x7a1e44`, from `0x4faa74`).
+                PostUpdate,
+                // The scene render's animate (`0x821a20` at `0x79ac13`): the detail doodads'
+                // pools refill (`0x7b2a80` at `0x79a946`), after the shade samples the same
+                // streamer (`0x7a06a0` at `0x7a1e44`).
                 rescatter_clutter
-                    .in_set(crate::schedule::WorldWork::Update)
+                    .in_set(crate::schedule::ModelAlphaSet)
                     .after(crate::entity_shade::update_ground_shade),
             )
             .add_systems(

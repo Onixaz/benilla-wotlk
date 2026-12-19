@@ -54,10 +54,10 @@ pub enum WorldWork {
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
     /// shades, and in `PostUpdate` the doodads' sequences and the shadow's aim.
     Update,
-    /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: the
-    /// materials' animation on the alpha and visibility that update left, and the instruments that
-    /// read the cull; in `PostUpdate`, the sorted models ([`SceneModels`]), the time advance
-    /// (`0x81c9c0` at `0x79ac08`) with the game's key walk, then the bones, then past the transform
+    /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: in
+    /// `PostUpdate`, the sorted models ([`SceneModels`]), the time advance (`0x81c9c0` at
+    /// `0x79ac08`) with the game's key walk, then the animate's batch-alpha lane ([`ModelAlphaSet`])
+    /// sampling, composing and culling the tracks and posing the bones, then past the transform
     /// pass the scene's cull, joints, cards, effects, sky and draws ([`SceneStep`]).
     Scene,
     /// What reads the frame's drawn set: the sprites nothing showed, the camera the static pass
@@ -109,6 +109,12 @@ pub(crate) enum SkyDraw {
     /// The sky models (`0x7f08c0` at `0x7f0c1a`).
     Skybox,
 }
+
+/// The scene render's animate after its time advance and key walk (`0x821a20` at `0x79ac13`):
+/// the batch-alpha sample, the composition that consumes it and the visibility authority's
+/// `A <= 0` cull, ahead of the pose post-passes and the transform propagation.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelAlphaSet;
 
 /// Installs [`WorldLive`] and the boot-order fix below; add it after `DefaultPlugins`, whose
 /// `StatesPlugin` seeds the order the fix moves.

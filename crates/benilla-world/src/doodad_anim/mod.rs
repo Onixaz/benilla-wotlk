@@ -20,7 +20,7 @@ use crate::vis_chain::VisChainOnly;
 
 mod lazy;
 mod mat_anim;
-pub(crate) use lazy::{LazyRig, SkinnedTwin};
+pub(crate) use lazy::{reap_parked_rigs, LazyRig, SkinnedTwin};
 use mat_anim::tick_anim_materials;
 pub use mat_anim::{
     playing_seq, register_entity_uv, register_fx_uv, register_tint, sample_mat_anim, AnimMatPart,
@@ -786,6 +786,15 @@ pub struct DoodadAnimPlugin;
 
 impl Plugin for DoodadAnimPlugin {
     fn build(&self, app: &mut App) {
+        // The animate's batch-alpha lane follows the advance and the key handlers, which run
+        // before the pose post-passes (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
+        app.configure_sets(
+            PostUpdate,
+            crate::schedule::ModelAlphaSet
+                .in_set(crate::schedule::WorldWork::Scene)
+                .after(bevy::app::AnimationSystems)
+                .before(crate::rig_anim::PosePost),
+        );
         app.init_resource::<UvAnimMaterials>();
         app.init_resource::<TintAnimMaterials>();
         // The one `rand()` stream: the reference seeds it once per process before `WinMain`
@@ -821,18 +830,18 @@ impl Plugin for DoodadAnimPlugin {
             // of the fades, the shade and the visibility that write the same tag.
             lazy::reap_parked_rigs
                 .in_set(crate::schedule::WorldWork::Update)
-                .before(crate::model_fade::arm_appear_fade)
-                .before(crate::entity_shade::detect_shade_reclaims),
+                .before(crate::model_fade::arm_appear_fade),
         );
-        // `sample_mat_anim` runs before the fades and the visibility authority, which compose its
-        // value the same frame.
+        // The scene render's animate (`0x821a20` at `0x79ac13`): the batch's colour-alpha and
+        // weight tracks are sampled on the sequence and seek this frame's advance and key
+        // handlers left, then the fades, the unit and aura writers and the visibility authority
+        // compose and cull on that value.
         app.add_systems(
-            Update,
+            PostUpdate,
             sample_mat_anim
-                .before(crate::model_fade::arm_appear_fade)
-                .before(crate::model_render::ModelVisSet)
-                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update),
+                .in_set(crate::schedule::ModelAlphaSet)
+                .before(crate::model_fade::apply_render_fade)
+                .before(crate::model_render::ModelVisSet),
         );
         // The material tick, in the scene render's animate, on the material each part's alpha
         // writers left it and the visibility its draw gate reads.

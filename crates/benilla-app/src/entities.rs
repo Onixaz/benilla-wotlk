@@ -1003,20 +1003,20 @@ impl Plugin for EntitiesPlugin {
             // the sorted models' update, ahead of the scene's animate (`0x79ac13`).
             conform::conform_units.in_set(benilla_world::schedule::SceneModels),
         )
-        // After every steady-state writer of the render-alpha field, before the self-avatar
-        // feather that overrides it. The model visibility it follows is the world's step, so the
-        // unit's alpha and the aura layer after it run there, not in the objects' display.
+        // The scene render's animate (`0x821a20` at `0x79ac13`): the unit's batch alpha, composed
+        // on the visibility authority's verdict and this frame's sampled alpha, ahead of the
+        // self-avatar feather that overrides it.
         .add_systems(
-            Update,
+            PostUpdate,
             apply_unit_mat_alpha
-                .in_set(crate::game_loop::WorldStep::World)
-                .after(benilla_world::interior::classify_entity_interior)
+                .in_set(benilla_world::schedule::ModelAlphaSet)
                 .after(benilla_world::model_render::ModelVisSet)
                 .after(apply_render_fade)
                 .before(crate::player::apply_self_model_fade),
         )
-        // The aura CharProc layer (`crate::aura_visual`), after the steady-state alpha writers so
-        // its override lands, before the self feather, which folds the aura factor in itself.
+        // The aura CharProc layer's state (`crate::aura_visual`): in the world update, before the
+        // advance and the sorted models' pre-animate, so a rate freeze holds its clocks, the
+        // proc-15 fade due fires and the ramp's declared alpha publishes this frame.
         .add_systems(
             Update,
             (
@@ -1024,22 +1024,29 @@ impl Plugin for EntitiesPlugin {
                 // base.
                 crate::aura_visual::refresh_base_alpha,
                 crate::aura_visual::drain_aura_procs,
-                // The kit plays' flash and fade, then this frame's flash colour and fade returns.
+                // The kit plays' flash and fade, then this frame's flash colour, fade returns and
+                // the alpha ramp's declared fade (`0x744030` at `0x73dc4e`), off the one node list.
                 crate::aura_visual::play_body_procs,
                 crate::aura_visual::tick_body_procs,
-                // The unit's pre-animate updates its tint (`0x720db0` at `0x73dc1a`), then its fade
-                // (`0x744030` at `0x73dc4e`), off the one node list.
-                (
-                    crate::aura_visual::apply_aura_tint,
-                    crate::aura_visual::apply_aura_alpha,
-                )
-                    .chain(),
             )
                 .chain()
                 .in_set(crate::game_loop::WorldStep::World)
-                .after(apply_unit_mat_alpha)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
-                .after(EntityVisualsSet)
+                .after(EntityVisualsSet),
+        )
+        // The scene render's animate: the unit's pre-animate tint (`0x720db0` at `0x73dc1a`), then
+        // its fade (`0x744030` at `0x73dc4e`) composed with the batch's sampled alpha, after the
+        // steady-state alpha writers so its override lands, before the self feather that folds
+        // the aura factor in itself.
+        .add_systems(
+            PostUpdate,
+            (
+                crate::aura_visual::apply_aura_tint,
+                crate::aura_visual::apply_aura_alpha,
+            )
+                .chain()
+                .in_set(benilla_world::schedule::ModelAlphaSet)
+                .after(apply_unit_mat_alpha)
                 .before(crate::player::apply_self_model_fade),
         );
     }

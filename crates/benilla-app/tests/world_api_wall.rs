@@ -233,7 +233,6 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("interior::ContainmentAttach", "CLOSE/absorb"),
     ("interior::InteriorLit", "CLOSE/invert"),
     ("interior::InteriorReauthor", "CLOSE/invert"),
-    ("interior::classify_entity_interior", "CLOSE/absorb"),
     ("interior::part_interior_lit", "CLOSE/absorb"),
     ("lighting::GameClock", "CLOSE/absorb"),
     ("lighting::PropProbeSlot", "CLOSE/move-engine"),

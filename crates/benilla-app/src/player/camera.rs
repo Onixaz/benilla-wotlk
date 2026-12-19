@@ -1722,11 +1722,11 @@ pub(super) fn seat_camera(
 }
 
 /// Apply the self-avatar fade ([`CameraControl::self_fade_alpha`]) to the body parts and every
-/// attach model under a joint, through the blend twin's alpha; α 0 hides them. Runs after the
-/// interior classifier and the appear/despawn fades, writes only while fading, and hands the
-/// channel back on the frame the fade ends. Billboard cards (the night-elf eye glow) are world
-/// roots following an anchor in the model: one whose anchor was walked takes the same α, with
-/// `Visibility` left to the card's hidden-owner mirror.
+/// attach model under a joint, through the blend twin's alpha; α 0 hides them. Runs in the scene
+/// animate after the batch-alpha writers and the visibility authority, writes only while fading,
+/// and hands the channel back on the frame the fade ends. Billboard cards (the night-elf eye glow)
+/// are world roots following an anchor in the model: one whose anchor was walked takes the same
+/// α, with `Visibility` left to the card's hidden-owner mirror.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn apply_self_model_fade(
     mut rig: ResMut<CameraControl>,

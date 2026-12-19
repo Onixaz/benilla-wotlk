@@ -146,7 +146,8 @@ pub fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<
 /// Sample every instance: a hosted one on its host's sequence and clip clock, a pinned one on its
 /// spawn clock; frozen ones keep their t = 0 sample. Hidden instances sample too, as the reference
 /// evaluates the tracks every frame regardless of the cull, or a batch born at weight 0 would stay
-/// hidden. Runs before the visibility authority.
+/// hidden. Runs in the scene's animate after the advance and key handlers, before the visibility
+/// authority.
 pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut MatAnim>) {
     let now = time.elapsed_secs();
     // The scene clock in f64: a long-uptime f32 drifts whole milliseconds.

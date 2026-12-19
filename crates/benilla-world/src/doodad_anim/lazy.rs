@@ -119,7 +119,7 @@ fn demote_lazy_rig(commands: &mut Commands, root: Entity, lazy: &LazyRig, parts:
 
 /// Under [`REAP_LOW_WATER`] headroom, demote up to [`REAP_PER_FRAME`] undrawn hosts, oldest
 /// first; only hosts this lane promoted, never the eager lanes.
-pub(super) fn reap_parked_rigs(
+pub(crate) fn reap_parked_rigs(
     time: Res<Time>,
     palettes: Res<RigPalettes>,
     hosts: Query<(Entity, &DoodadAnimHost, &LazyRig), With<RigSkin>>,

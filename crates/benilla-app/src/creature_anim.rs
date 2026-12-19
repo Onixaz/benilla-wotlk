@@ -1719,17 +1719,16 @@ impl Plugin for CreatureAnimPlugin {
                     // change double-swaps the weapon placement for a frame.
                     .before(crate::entities::EntityVisualsSet),
             )
-            // The CharProc 11 freeze marks after the driver; clocks hold only inside the chain. It
-            // reads the aura layer, which runs after the model visibility, so both sit in the world's step.
+            // The CharProc 11 freeze marks after the driver and the aura layer's tick, in the
+            // world step ahead of the advance whose clocks it holds.
             .add_systems(
                 Update,
                 crate::aura_visual::apply_aura_anim_rate
                     .in_set(crate::game_loop::WorldStep::World)
                     .after(drive_animations)
-                    .after(crate::aura_visual::tick_body_procs)
                     // A freeze takes at its effect's start (`0x6f80b0`), ahead of the unit's
                     // pre-animate that reads the same node list for its tint (`0x73dc1a`).
-                    .before(crate::aura_visual::apply_aura_tint),
+                    .after(crate::aura_visual::tick_body_procs),
             )
             .add_systems(
                 PostUpdate,

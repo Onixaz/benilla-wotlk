@@ -16,7 +16,7 @@ use benilla_assets::AdtTile;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
-use crate::interior::{classify_entity_interior, InteriorLit};
+use crate::interior::InteriorLit;
 use crate::mesh_tag::{
     exterior_payload, shade_of, unit_light_of, with_shade, with_unit_light, InteriorProbePayload,
 };
@@ -221,23 +221,20 @@ pub(crate) struct EntityShadePlugin;
 impl Plugin for EntityShadePlugin {
     fn build(&self, app: &mut App) {
         // After the classifier, whose exterior reclaim writes shade byte 0 the same frame this
-        // re-asserts; the detector sits between them to see the reclaim that frame.
+        // re-asserts; the detector sits between them to see the reclaim that frame. The class
+        // runs in the world update ahead of the scene's animate.
         app.init_resource::<ShadeDirtyRoots>().add_systems(
-            Update,
+            PostUpdate,
             (
                 detect_shade_reclaims,
                 update_ground_shade,
                 census_shade_marks,
             )
                 .chain()
-                .after(classify_entity_interior)
-                // A unit's world-object update samples its shade (`0x7a1bc0` at `0x7804e9`, the
-                // sample `0x7a06a0` at `0x7a1e44`) ahead of its pre-animate's tint and fade (`0x73dc1a`,
-                // `0x73dc4e`), each a byte of the one tag: in the visibility authority's set, whose
-                // verdict benilla's own election of drawn roots reads, ahead of every alpha writer.
-                .in_set(crate::model_render::ModelVisSet)
-                // The objects' display (`0x4d4b30` at `0x4faa74`).
-                .in_set(crate::schedule::WorldWork::Update),
+                // The scene render's animate: in the visibility authority's set, whose verdict
+                // benilla's own election of drawn roots reads, ahead of every later alpha writer
+                // (`0x7a06a0` at `0x7a1e44` ahead of `0x73dc1a`/`0x73dc4e`).
+                .in_set(crate::model_render::ModelVisSet),
         );
     }
 }

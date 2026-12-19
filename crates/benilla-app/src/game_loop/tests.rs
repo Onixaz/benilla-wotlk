@@ -391,16 +391,10 @@ const CENSUS: &[(&str, &str)] = &[
     // The rest of it: the characters' ambient (`0x782560`), the scene the render draws.
     ("benilla_app::area::", "World/World"),
     ("benilla_app::aura_visual::", "World/World"),
-    ("benilla_app::entities::apply_unit_mat_alpha", "World/World"),
-    (
-        "benilla_app::player::camera::apply_self_model_fade",
-        "World/World",
-    ),
     ("benilla_world::assets::", "World/World"),
     ("benilla_world::card_store::", "World/World"),
     ("benilla_world::clutter::", "World/World"),
     ("benilla_world::doodad_anim::", "World/World"),
-    ("benilla_world::entity_shade::", "World/World"),
     ("benilla_world::ffx_glow::", "World/World"),
     // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
     ("benilla_world::liquid::", "World/World"),
@@ -408,10 +402,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::model_fade::", "World/World"),
     ("benilla_world::model_render::", "World/World"),
     ("benilla_world::straddle::", "World/World"),
-    (
-        "benilla_world::terrain_stream::rescatter_clutter",
-        "World/World",
-    ),
     (
         "benilla_world::terrain_stream::scope_placement_art",
         "World/World",
@@ -464,15 +454,30 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
     // advance (`0x823f10` at `0x799aab`, `0x81c9c0` at `0x79ac08`).
     ("benilla_world::doodad_anim::", "Post/Scene"),
-    // The world at the camera (`0x7831a0` at `0x4faadf`): the model visibility.
-    ("benilla_world::model_render::", "Post/WorldUpdate"),
+    // The world at the camera (`0x7831a0` at `0x4faadf`): the model render's bound material
+    // realization, before the visibility authority.
+    (
+        "benilla_world::model_render::lazy::realize_bound",
+        "Post/WorldUpdate",
+    ),
     // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
     // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
-    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
-    // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
-    // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the batch alpha's sample, composition
+    // and cull, the joints, the cards and effects on them, the camera-anchored sky, then the
+    // models' draw callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at
+    // `0x4f91d9`).
     ("benilla_app::entities::", "Post/Scene"),
+    (
+        "benilla_app::player::camera::apply_self_model_fade",
+        "Post/Scene",
+    ),
     ("benilla_world::model_fade::", "Post/Scene"),
+    ("benilla_world::model_render::", "Post/Scene"),
+    ("benilla_world::entity_shade::", "Post/Scene"),
+    (
+        "benilla_world::terrain_stream::rescatter_clutter",
+        "Post/Scene",
+    ),
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
     ("benilla_app::quest_markers::", "Post/Scene"),
@@ -1012,11 +1017,7 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_world::sky::apply_sky_visibility",
         ],
         &["benilla_world::weather::weather_tick"],
-        &[
-            "benilla_app::area::follow_character_ambient",
-            "benilla_world::model_render::visibility::apply_model_visibility",
-            "benilla_app::entities::apply_unit_mat_alpha",
-        ],
+        &["benilla_app::area::follow_character_ambient"],
         &["benilla_app::vehicle::shot::send_trajectory_casts"],
         &["benilla_app::net::motion::facing::drive_display_facing"],
         &["benilla_app::ui_notices::world_state_ui_timers"],
@@ -1160,13 +1161,21 @@ fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_read
         assert!(at(reader) < verdict, "{reader} reads the last render's");
     }
     for reader in [
-        "benilla_world::model_render::classify_water_side",
         "benilla_world::straddle::band_instances",
         // The particulate's dispatch is the verdict's own (`0x79b8e0` at `0x790a35`).
         "benilla_world::liquid::drift::configure_drift",
     ] {
         assert!(at(reader) > verdict, "{reader} reads this render's");
     }
+    // The water-side classification moved into the scene's animate, after the world update's
+    // verdict in the paint's tail.
+    let post = frame(&mut app, PostUpdate);
+    assert!(
+        post.order.iter().any(|k| {
+            post.names[&NodeId::System(*k)] == "benilla_world::model_render::classify_water_side"
+        }),
+        "the batch side is classified in the scene's animate"
+    );
 }
 
 /// A game object's state field lands in the values update's handler (`0x711050`), which runs the
@@ -1860,6 +1869,49 @@ fn the_scene_runs_in_its_render_order() {
         (
             "::particles::model::update_model_particles",
             "::target::highlight::apply_highlight",
+        ),
+        // The scene render's animate batch-alpha lane: the advance and the key handlers leave the
+        // sequence and seek the sample reads; every consumer follows the sample, and the
+        // visibility authority culls on the composed value.
+        (
+            "bevy_animation::advance_animations",
+            "::doodad_anim::mat_anim::sample_mat_anim",
+        ),
+        (
+            "::ranged_flex::flex_ranged_props",
+            "::doodad_anim::mat_anim::sample_mat_anim",
+        ),
+        (
+            "::doodad_anim::mat_anim::sample_mat_anim",
+            "::model_fade::apply_render_fade",
+        ),
+        (
+            "::doodad_anim::mat_anim::sample_mat_anim",
+            "::model_render::visibility::apply_model_visibility",
+        ),
+        (
+            "::model_fade::apply_render_fade",
+            "::model_render::classify_water_side",
+        ),
+        (
+            "::model_render::classify_water_side",
+            "::model_render::visibility::apply_model_visibility",
+        ),
+        (
+            "::model_render::visibility::apply_model_visibility",
+            "::entities::apply_unit_mat_alpha",
+        ),
+        (
+            "::model_render::visibility::apply_model_visibility",
+            "::aura_visual::apply_aura_alpha",
+        ),
+        (
+            "::entities::apply_unit_mat_alpha",
+            "::aura_visual::apply_aura_alpha",
+        ),
+        (
+            "::aura_visual::apply_aura_alpha",
+            "::player::camera::apply_self_model_fade",
         ),
     ];
     let mut missing: Vec<String> = order
