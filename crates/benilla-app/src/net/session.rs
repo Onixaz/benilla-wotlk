@@ -773,6 +773,8 @@ fn teleport(
             transport: transport.map(|t| (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation)),
             arrival: arrivals.next(),
         });
+        // Our body made the mover first (`0x72d319`-`0x72d32e`), then its movement ended.
+        commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, guid));
         commands.queue(move |world: &mut World| {
             crate::player::mover_sync::server_moves_mover(world, guid, "teleport");
         });
@@ -804,7 +806,9 @@ fn knock_back(
         commands.queue(move |world: &mut World| {
             crate::player::mover_sync::server_moves_mover(world, guid, "knockback");
         });
-        // Queued on its unit in this step (`0x6ecc80`).
+        // The unit made the mover (`0x72d27b`-`0x72d291`) before its launch is queued on it
+        // (`0x6ecc80` at `0x72d2bb`), in this step.
+        commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, guid));
         commands.queue(crate::player::receive_server_moves);
     }
 }
@@ -1099,6 +1103,56 @@ mod knock_back_tests {
             0,
             "a unit we only watch is not ours to fly"
         );
+    }
+
+    /// The mover global after a knockback, or a teleport, naming our body arrives while `EYE` is
+    /// the mover.
+    fn mover_after(teleported: bool) -> u64 {
+        let mut world = World::new();
+        world.init_resource::<Messages<KnockBackMessage>>();
+        world.init_resource::<Messages<TeleportMessage>>();
+        world.insert_resource(crate::vehicle::MoverGlobal(EYE));
+        world
+            .run_system_once(
+                move |mut knocks: MessageWriter<KnockBackMessage>,
+                      mut teleports: MessageWriter<TeleportMessage>,
+                      mut commands: Commands| {
+                    if teleported {
+                        teleport(
+                            ME,
+                            1,
+                            [0.0; 3],
+                            None,
+                            0.0,
+                            &SelfGuid(Some(ME)),
+                            &mut Default::default(),
+                            &mut teleports,
+                            &mut commands,
+                        );
+                    } else {
+                        knock_back(
+                            ME,
+                            1,
+                            JumpInfo::default(),
+                            &SelfGuid(Some(ME)),
+                            Some(EYE),
+                            &mut Default::default(),
+                            &mut knocks,
+                            &mut commands,
+                        );
+                    }
+                },
+            )
+            .unwrap();
+        world.resource::<crate::vehicle::MoverGlobal>().0
+    }
+
+    /// A knockback or a teleport naming our body while another unit is the mover makes our body
+    /// the mover before its launch or its snap (`0x72d291`, `0x72d32e`).
+    #[test]
+    fn a_launch_or_a_teleport_on_our_body_makes_it_the_mover() {
+        assert_eq!(mover_after(false), ME, "the knockback");
+        assert_eq!(mover_after(true), ME, "the teleport");
     }
 }
 
