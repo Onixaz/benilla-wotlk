@@ -1576,6 +1576,30 @@ fn apply_self_move(
     }
 }
 
+/// The worldport's teardown of every object (`0x4d6750` at `0x403ba7`) and of the movement
+/// (`0x6f0c30` at `0x403b87`): each unit's queued events, the server's held for it and its
+/// paths die with its block, so nothing received before the worldport runs or is acked after it.
+pub(crate) fn movement_destroyed(world: &mut World) {
+    let Some(mut p) = world.get_resource_mut::<Player>() else {
+        return;
+    };
+    let p = &mut *p;
+    p.driven.queue = Default::default();
+    p.body_queue = Default::default();
+    p.body_path = None;
+    p.body_ended = None;
+    p.body_owed.clear();
+    p.undriven_owed.clear();
+    p.held_modes.clear();
+    p.held_speeds.clear();
+    p.held_heights.clear();
+    p.held_teleports.clear();
+    p.held_rides.clear();
+    p.knockback.clear();
+    p.received_at.clear();
+    p.teleport_wait = None;
+}
+
 /// On a `/logout` or a lost session, reset the whole resource to its boot state, so the next login
 /// owes nothing to the ended one. Whole, not by field: `/logout` roots us for the countdown
 /// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists.
@@ -1589,6 +1613,47 @@ pub(super) fn release_on_session_end(
     if logouts.read().next().is_some() | lost.read().any(|m| m.session_over) {
         // vmangos re-sends the modes the new session holds (`Player.cpp:19297-19311`).
         *player = Player::default();
+    }
+}
+
+#[cfg(test)]
+mod worldport_teardown_tests {
+    use super::*;
+    use crate::player::move_queue::{MoveEvent, Queued};
+
+    /// Every unit's queue, path and held server events die at the worldport (`0x6f0c30` at
+    /// `0x403b87`, `0x4d6750` at `0x403ba7`): our body's under a possession as well as the mover's.
+    #[test]
+    fn the_worldport_destroys_every_queue_and_held_event() {
+        let mut world = World::new();
+        let mut p = Player::default();
+        let start = Queued {
+            time: 5,
+            event: MoveEvent::Start { forward: true },
+        };
+        let t = TeleportMessage {
+            guid: 7,
+            counter: 1,
+            position: [0.0; 3],
+            orientation: 0.0,
+            transport: None,
+            arrival: 2,
+        };
+        p.driven.queue.enqueue(start);
+        p.body_queue.enqueue(start);
+        p.body_ended = Some(Default::default());
+        p.body_owed.push(movement_net::OwedAck::Teleport(t));
+        p.undriven_owed.push(movement_net::OwedAck::Teleport(t));
+        p.held_teleports.push(t);
+        p.teleport_wait = Some(t);
+        p.received_at.push((2, 5));
+        world.insert_resource(p);
+        movement_destroyed(&mut world);
+        let p = world.resource::<Player>();
+        assert!(p.driven.queue.is_empty() && p.body_queue.is_empty());
+        assert!(p.body_ended.is_none() && p.teleport_wait.is_none());
+        assert!(p.body_owed.is_empty() && p.undriven_owed.is_empty());
+        assert!(p.held_teleports.is_empty() && p.received_at.is_empty());
     }
 }
 

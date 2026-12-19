@@ -872,6 +872,7 @@ fn worldport(
             crate::ui_threat::unit_disabled(world, guid);
             crate::ui_totem::unit_disabled(world, guid);
         }
+        crate::player::movement_destroyed(world);
     });
     let announced = pending.0.take();
     if let Some(p) = announced {
@@ -1153,6 +1154,58 @@ mod knock_back_tests {
     fn a_launch_or_a_teleport_on_our_body_makes_it_the_mover() {
         assert_eq!(mover_after(false), ME, "the knockback");
         assert_eq!(mover_after(true), ME, "the teleport");
+    }
+}
+
+#[cfg(test)]
+mod worldport_tests {
+    use super::*;
+    use crate::player::move_queue::{MoveEvent, Queued};
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// The worldport destroys every object and the movement with it (`0x4d6750` at `0x403ba7`,
+    /// `0x6f0c30` at `0x403b87`): an event our mover queued before it never runs after it.
+    #[test]
+    fn a_worldport_empties_the_movers_queue() {
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<PendingTransfer>();
+        world.init_resource::<Messages<WorldportMessage>>();
+        world.init_resource::<crate::player::Player>();
+        world
+            .resource_mut::<crate::player::Player>()
+            .driven
+            .queue
+            .enqueue(Queued {
+                time: 5,
+                event: MoveEvent::Start { forward: true },
+            });
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut index: ResMut<GuidIndex>,
+                 mut pending: ResMut<PendingTransfer>,
+                 transports: Query<&crate::transport::Transport>,
+                 mut out: MessageWriter<WorldportMessage>| {
+                    worldport(
+                        571,
+                        [0.0; 3],
+                        0.0,
+                        true,
+                        &mut commands,
+                        &mut index,
+                        &mut pending,
+                        &transports,
+                        &mut out,
+                    );
+                },
+            )
+            .unwrap();
+        assert!(world
+            .resource::<crate::player::Player>()
+            .driven
+            .queue
+            .is_empty());
     }
 }
 
