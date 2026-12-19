@@ -1561,3 +1561,91 @@ fn the_camera_route_sets_the_offset_and_resets_a_key_moved_pitch_on_a_horizontal
         OFFSET + p.mouse_aim_pitch()
     );
 }
+
+/// The rest of `0x5fa790` refuses the mouse's vehicle pitch: a server path without `0x400`
+/// (`0x5fa7ee`-`0x5fa805`), a passenger transition (`0x5fa809` -> `0x74ba40`, the charmer's
+/// transition at `0x74baba`) and an active camera following another unit (`0x5fa85d`-`0x5fa873`).
+/// A vertical move sets the mover's pitch with the gate open and queues none in each closed state.
+#[test]
+fn a_gated_mouse_move_sets_no_vehicle_pitch() {
+    use crate::game_loop::GameLoop;
+    use crate::player::move_queue::MoveEvent;
+    use bevy::prelude::IntoScheduleConfigs;
+    let Some(mut rig) = aim_mouse_rig(0, 0.25) else {
+        return;
+    };
+    rig.app.init_resource::<InputQueue>().add_systems(
+        Update,
+        snapshot_input_queue
+            .in_set(GameLoop::Input)
+            .after(crate::bindings::BindingSet),
+    );
+    let sets = |rig: &mut Rig| -> Vec<f32> {
+        rig.app
+            .world()
+            .resource::<InputQueue>()
+            .0
+            .iter()
+            .filter_map(|(_, e)| match e {
+                MoveEvent::Pitch(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    };
+    let move_vertical = |rig: &mut Rig| {
+        rig.app
+            .world_mut()
+            .write_message(bevy::input::mouse::MouseMotion {
+                delta: Vec2::new(0.0, 20.0),
+            });
+        rig.run(1);
+    };
+    move_vertical(&mut rig);
+    assert_eq!(sets(&mut rig).len(), 1, "the open gate pitches the mover");
+    // A server path on the mover whose flags lack 0x400.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .driven
+        .path = Some(benilla_movement::spline::Path {
+        duration_ms: 60_000,
+        ..Default::default()
+    });
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a path without 0x400 refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .driven
+        .path = None;
+    // Our seat entering: the charmer is in a transition.
+    let me = entity(&rig, ME);
+    rig.app
+        .world_mut()
+        .get_mut::<crate::vehicle::Passenger>(me)
+        .expect("seated")
+        .state = 1;
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a seat transition refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .get_mut::<crate::vehicle::Passenger>(me)
+        .expect("seated")
+        .state = 3;
+    // The active camera follows another unit than the mover.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::far_sight::FarSightCamera>()
+        .0 = Some(ME);
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a camera following another unit refuses the pitch"
+    );
+}

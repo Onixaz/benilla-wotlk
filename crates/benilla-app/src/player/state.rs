@@ -18,7 +18,7 @@ pub(super) const TURN_RATE: f32 = std::f32::consts::PI;
 
 /// The mouse-look pitch clamp, ±89° (on the camera-to-pitch-setter path); the ±π/2 clamp belongs to
 /// the pitch-key integrator, whose keys are unbound by default.
-pub(super) const MOUSELOOK_PITCH_CLAMP: f32 = 1.553_343;
+pub(crate) const MOUSELOOK_PITCH_CLAMP: f32 = 1.553_343;
 
 /// Once steering stops, the rendered body closes on the aim by `gap × turnRate × 8` radians a
 /// frame, clamped to the gap; while steering, only the 90° ceiling moves it.
@@ -753,7 +753,7 @@ impl Player {
     /// A server path on our mover whose flags lack `0x400`, which refuses the camera's body turn
     /// (`0x5fa70a`-`0x5fa721`) and the mover setter's flush (`0x7290c7`-`0x7290d8`). A seat's path
     /// still on the legacy walk keeps no flags to read and holds as one without `0x400` (#1904).
-    pub(super) fn path_holds(&self) -> bool {
+    pub(crate) fn path_holds(&self) -> bool {
         match self.driven.path.as_ref() {
             Some(p) => p.flags & super::controller::SPLINE_TIME_SKIP == 0,
             None => self.server_riding,

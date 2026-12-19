@@ -11,7 +11,7 @@
 
 use crate::creature_anim::move_flags::{MoveFlags, FLYING, SWIMMING};
 use crate::player::move_queue::{MoveEvent, Queued};
-use crate::player::Player;
+use crate::player::{Player, MOUSELOOK_PITCH_CLAMP};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -237,9 +237,9 @@ pub(super) fn held_mouse_pitch(
 }
 
 /// `0x5fbe70` at `0x6025f4` (`0x6025aa`'s clock): the camera route inside the free-look sync: the
-/// sync's camera aim pitch (`0x602469`) plus the row's `MouseLookOffsetPitch` (`0x5fbee8`), set on
-/// every sync the camera may pitch, whether or not the camera moved; the pitch-key started bit
-/// clears (`0x5fbefb`).
+/// sync's camera aim pitch (`0x602469`) clamped to ±89° (`0x602475`-`0x602499`) plus the row's
+/// `MouseLookOffsetPitch` (`0x5fbee8`), set on every sync the camera may pitch, whether or not the
+/// camera moved; the pitch-key started bit clears (`0x5fbefb`).
 pub(super) fn camera_mouse_pitch(
     aim: &mut VehicleAim,
     player: &mut Player,
@@ -251,8 +251,10 @@ pub(super) fn camera_mouse_pitch(
     if !facts.camera_route() {
         return;
     }
-    let pitch = facts.row.mouse_look_offset_pitch + camera_pitch;
+    let camera_aim = camera_pitch.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+    let pitch = facts.row.mouse_look_offset_pitch + camera_aim;
     set_pitch(aim, player, Some(facts.row), pitch, time, angles);
+    player.note_mouse_aim_pitch(camera_aim);
     player.synced.clear_pitch_started();
 }
 
@@ -269,6 +271,7 @@ pub(crate) struct LiveAim<'w, 's> {
             Option<&'static super::Vehicle>,
             Option<&'static crate::net::ObjectStore>,
             Option<&'static super::Passenger>,
+            Option<&'static crate::net::Guid>,
         ),
         With<crate::net::ActiveMover>,
     >,
@@ -276,6 +279,10 @@ pub(crate) struct LiveAim<'w, 's> {
     vehicles: Query<'w, 's, &'static super::Vehicle>,
     tables: Option<Res<'w, super::VehicleTables>>,
     aim: Option<ResMut<'w, VehicleAim>>,
+    passengers: Query<'w, 's, &'static super::Passenger>,
+    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    seat_stop: Option<Res<'w, super::SeatStop>>,
+    far_sight: Option<Res<'w, crate::far_sight::FarSightCamera>>,
 }
 
 impl LiveAim<'_, '_> {
@@ -288,7 +295,7 @@ impl LiveAim<'_, '_> {
         player: &Player,
         turn_bit: bool,
     ) -> (Option<AimFacts>, Option<(f32, f32)>) {
-        let Ok((vehicle, store, seat)) = self.mover.single() else {
+        let Ok((vehicle, store, seat, guid)) = self.mover.single() else {
             return (None, None);
         };
         let Some(tables) = self.tables.as_deref() else {
@@ -315,11 +322,34 @@ impl LiveAim<'_, '_> {
                 && s.0.unit_flags() & super::targeting::UNIT_FLAG_STUNNED == 0
                 && s.0.unit_stand_state() == 0
         });
+        let me = self.self_guid.as_deref().and_then(|g| g.0).unwrap_or(0);
+        let stopped = self.seat_stop.as_deref().is_some_and(|s| s.at.is_some());
+        let prevented = store.is_some_and(|s| {
+            super::control::movement_prevented(
+                guid.map_or(0, |g| g.0),
+                s,
+                |g| {
+                    let e = *self.index.as_deref()?.0.get(&g)?;
+                    self.passengers.get(e).ok().copied()
+                },
+                me,
+                stopped,
+            )
+        });
+        let camera_target = self
+            .far_sight
+            .as_deref()
+            .and_then(|c| c.0)
+            .or_else(|| self.self_guid.as_deref().and_then(|g| g.0));
+        let follows_mover = guid.is_some_and(|g| camera_target == Some(g.0));
         let facts = AimFacts {
             row: AimRow::of(rec),
             syncing,
             held: holds_camera_pitch(rec, flags),
-            may_pitch: camera_may_pitch(Some(rec), flags, player.move_flags2(), alive_and_standing),
+            may_pitch: camera_may_pitch(Some(rec), flags, player.move_flags2(), alive_and_standing)
+                && !player.path_holds()
+                && !prevented
+                && follows_mover,
         };
         (Some(facts), facing)
     }
@@ -353,7 +383,6 @@ impl LiveAim<'_, '_> {
         }
         if let Some(aim) = self.aim.as_deref_mut() {
             camera_mouse_pitch(aim, player, facts, camera_pitch, time, angles);
-            player.note_mouse_aim_pitch(camera_pitch);
         }
     }
 }
@@ -565,6 +594,43 @@ mod tests {
             queued(&p).len(),
             2,
             "no sync, suppressed or gated sets nothing"
+        );
+    }
+
+    /// `0x6023d0` clamps the camera aim to ±89° (`0x602475`-`0x602499`) before `0x5fbe70` adds the
+    /// row's `MouseLookOffsetPitch` (`0x5fbee8`): the offset lands past the clamp, and the aim
+    /// never does.
+    #[test]
+    fn the_camera_route_clamps_the_aim_before_the_rows_offset() {
+        let wide = |flags| VehicleRec {
+            flags,
+            pitch_min: -3.0,
+            pitch_max: 3.0,
+            mouse_look_offset_pitch: 0.25,
+            ..rec()
+        };
+        let row = |rec: &VehicleRec| AimFacts {
+            row: AimRow::of(rec),
+            syncing: true,
+            held: false,
+            may_pitch: true,
+        };
+        let mut aim = VehicleAim::default();
+        let mut p = mover();
+        let rec = wide(0x40);
+        camera_mouse_pitch(&mut aim, &mut p, row(&rec), 2.0, 100, &mut Vec::new());
+        assert_eq!(p.mover_pitch(), MOUSELOOK_PITCH_CLAMP + 0.25);
+        camera_mouse_pitch(&mut aim, &mut p, row(&rec), -2.0, 200, &mut Vec::new());
+        assert_eq!(p.mover_pitch(), -MOUSELOOK_PITCH_CLAMP + 0.25);
+        let plain = VehicleRec {
+            mouse_look_offset_pitch: 0.0,
+            ..wide(0)
+        };
+        camera_mouse_pitch(&mut aim, &mut p, row(&plain), 2.0, 300, &mut Vec::new());
+        assert_eq!(
+            p.mover_pitch(),
+            MOUSELOOK_PITCH_CLAMP,
+            "a record without 0x40 still takes the clamped aim"
         );
     }
 

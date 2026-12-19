@@ -23,9 +23,9 @@ use super::{Passenger, SeatStop, Vehicle, VehicleTables, SEATED};
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MoverGlobal(pub(crate) u64);
 
-/// `0x74ba40`, for the mover: a transition holds it, or its charmer's seat stops it, or nobody
-/// it may move holds it.
-fn movement_prevented(
+/// `0x74ba40`, for the mover: a transition holds it (its own or its charmer's, the latter's state
+/// `0x74baba`), or its charmer's seat stops it, or nobody it may move holds it.
+pub(super) fn movement_prevented(
     mover: u64,
     store: &ObjectStore,
     passenger_of: impl Fn(u64) -> Option<Passenger>,
@@ -36,9 +36,15 @@ fn movement_prevented(
         return true;
     }
     if let Some(charmer) = store.0.unit_charmed_by() {
-        // A charmer seated in a vehicle that stopped its movement (the passenger's flag `0x8`); only our own
-        // seat stops (`0x747fa0`).
-        return charmer == me && stopped && passenger_of(me).is_some_and(|p| p.state == SEATED);
+        let Some(p) = passenger_of(charmer) else {
+            return false;
+        };
+        if p.state != 0 && p.state != SEATED {
+            return true;
+        }
+        // A charmer in a vehicle whose seat stopped its movement (the passenger's flag `0x8`,
+        // `0x74bad3`); only our own seat stops (`0x747fa0`).
+        return charmer == me && stopped && p.state == SEATED;
     }
     // `UNIT_FLAG_POSSESSED` (`0x1000000`) or our own body.
     store.0.unit_flags() & 0x100_0000 == 0 && mover != me
@@ -290,6 +296,17 @@ mod tests {
         };
         assert!(!movement_prevented(CART, &charmed, seated, ME, false));
         assert!(movement_prevented(CART, &charmed, seated, ME, true));
+        let entering = |g: u64| {
+            (g == ME).then_some(Passenger {
+                vehicle: CART,
+                seat: 0,
+                state: 1,
+            })
+        };
+        assert!(
+            movement_prevented(CART, &charmed, entering, ME, false),
+            "a charmer in a transition holds the mover"
+        );
         let free = ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_OBJECT_TYPE,
