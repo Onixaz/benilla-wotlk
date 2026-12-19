@@ -281,10 +281,10 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_party::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
-    // Mouselook's vehicle pitch at the relative move (`0x5fba60` at `0x512ce7` -> `0x5fb3a0` at
-    // `0x5fbb9d`, the camera route `0x5fbbb4` -> `0x6023d0` -> `0x5fbe70` at `0x6025f4`), ahead of
-    // the movement idle whose clamp and look sync read its rig facts (`0x6f0f70`).
-    ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
+    // The mover's vehicle rig facts after the packet stream: the legal facing range (`0x6eaa50`,
+    // read by the key turn clamp `0x6f0f70` and the free-look sync `0x6023d0` through `0x71c1e0`)
+    // and the fixed rendered facing (`0x73dab0`), for the movement idle and the gait.
+    ("benilla_app::vehicle::refresh_vehicle_rig", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
     ("benilla_world::wdl::", "Net"),

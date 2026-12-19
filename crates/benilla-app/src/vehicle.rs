@@ -21,7 +21,7 @@ mod camera;
 mod control;
 pub(crate) mod facing;
 mod override_bar;
-pub(crate) use aim::{MoveFlags2, VehicleAim};
+pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod ride;
@@ -185,12 +185,11 @@ impl Plugin for VehiclePlugin {
                     passenger::advance_transits
                         .in_set(crate::game_loop::WorldStep::Passengers)
                         .after(crate::far_sight::world_update_leg),
-                    // Mouselook's vehicle pitch at the relative move (`0x5fba60` at `0x512ce7` ->
-                    // `0x5fb3a0` at `0x5fbb9d`; the camera route `0x5fbbb4` -> `0x6023d0` ->
-                    // `0x5fbe70` at `0x6025f4`): in the unit feed ahead of the movement idle
-                    // (`0x6f1490`), whose turn clamp reads the facing range (`0x6f0f70`) and whose
-                    // look sync reads the aim's pitch.
-                    drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
+                    // The mover's vehicle rig facts after the packet stream: its legal facing range
+                    // (`0x6eaa50`, read by the key turn clamp `0x6f0f70` and the free-look sync
+                    // `0x6023d0` through `0x71c1e0`) and its fixed rendered facing (`0x73dab0`),
+                    // which the movement idle's gait and the camera read later in the frame.
+                    refresh_vehicle_rig.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's: it
                     // reads the release keys the last frame's render fired (`0x81c9c0` at
@@ -794,7 +793,14 @@ fn request_step(
         VehicleRequest::Pitch { unit, pitch } => {
             if unit == mover && mover != 0 {
                 if let Some(p) = player.as_deref_mut() {
-                    aim::set_pitch(&mut aim, p, mover_rec, pitch, at, &mut angles);
+                    aim::set_pitch(
+                        &mut aim,
+                        p,
+                        mover_rec.map(aim::AimRow::of),
+                        pitch,
+                        at,
+                        &mut angles,
+                    );
                 }
             } else if let Some(e) = index.0.get(&unit).copied().filter(|_| mover != 0) {
                 if let Ok((tf, v, f, motion)) = units.get_mut(e) {
@@ -824,7 +830,14 @@ fn request_step(
             if mover != 0 {
                 if let Some(p) = player.as_deref_mut() {
                     let from = aim.stored.unwrap_or(p.driven.block.pitch);
-                    aim::set_pitch(&mut aim, p, mover_rec, from + delta, at, &mut angles);
+                    aim::set_pitch(
+                        &mut aim,
+                        p,
+                        mover_rec.map(aim::AimRow::of),
+                        from + delta,
+                        at,
+                        &mut angles,
+                    );
                 }
             }
             None
@@ -840,91 +853,45 @@ fn request_step(
     angles
 }
 
-/// Mouselook's vehicle pitch at the relative move (`0x5fba60` at `0x512ce7`): a row holding the
-/// camera's pitch takes the mouse's vertical motion (`0x5fb3a0` at `0x5fbb9d`, clock `0x5fbb94`),
-/// any other the camera's pitch past its offset as the facing syncs (`0x5fbbb4` -> `0x6023d0` ->
-/// `0x5fbe70` at `0x6025f4`, clock `0x6025aa`), and sets the rig facts the movement idle reads
-/// (`0x6f0f70`'s turn clamp, the look sync's pitch gate). The input control's per-frame step's
-/// free-look facing sync (`0x5fabaf`-`0x5fac29`) is behind the joystick gate (`0x5faba2` cmp
-/// `[0xad192c]`, -1; `0x5fabaf` `[ic+4] & 0x6000000`), not taken (no joystick).
+/// The mover's vehicle rig facts after the packet stream: its legal facing range
+/// (`0x6eaa50`) about the deck it rides, which the key turn clamp (`0x6f0f70`) and the free-look
+/// sync (`0x6023d0`, through `0x71c1e0`) read, and whether its rendered facing is fixed
+/// (`0x73dab0`). Mouselook's vehicle pitch itself runs in the relative move (`0x5fba60` at
+/// `0x512ce7`), which reads these facts live.
 #[allow(clippy::type_complexity)] // the mover's facts, one query
-fn drive_vehicle_aim(
-    mut commands: Commands,
-    mover: Query<
-        (
-            Option<&Vehicle>,
-            Option<&crate::net::ObjectStore>,
-            Option<&Passenger>,
-        ),
-        With<crate::net::ActiveMover>,
-    >,
-    player: Option<ResMut<crate::player::Player>>,
+fn refresh_vehicle_rig(
+    mover: Query<(Option<&Vehicle>, Option<&Passenger>), With<crate::net::ActiveMover>>,
+    player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
-    clock: crate::async_clock::AsyncClock,
-    mut aim: ResMut<aim::VehicleAim>,
-    (mut rig, index, vehicles): (
-        Option<ResMut<crate::player::CameraControl>>,
-        Option<Res<GuidIndex>>,
-        Query<&Vehicle>,
-    ),
+    rig: Option<ResMut<crate::player::CameraControl>>,
 ) {
-    // The mouse's motion is the camera's again unless a held aim takes it this frame.
-    let delta = rig.as_deref_mut().map_or(0.0, |r| {
-        r.hold_pitch_for_aim = false;
-        r.vehicle_facing = None;
-        r.vehicle_pitch = None;
-        r.vehicle_fixed_facing = false;
-        std::mem::take(&mut r.aim_pitch_delta)
-    });
-    let Some(mut player) = player else {
+    let Some(mut rig) = rig else {
         return;
     };
-    let Ok((vehicle, store, seat)) = mover.single() else {
+    rig.vehicle_facing = None;
+    rig.vehicle_fixed_facing = false;
+    let Some(player) = player else {
+        return;
+    };
+    let Ok((vehicle, seat)) = mover.single() else {
         return;
     };
     let rec = vehicle.and_then(|v| tables.vehicle(v.id));
-    let mut angles = Vec::new();
-    if let Some(rig) = rig.as_deref_mut() {
-        let in_motion = seat.is_some_and(|p| matches!(p.state, 2 | 5));
-        rig.vehicle_fixed_facing = in_motion || rec.is_some_and(facing::fixed_render_facing);
-    }
-    if let (Some(rec), Some(rig)) = (rec, rig.as_deref_mut()) {
+    let in_motion = seat.is_some_and(|p| matches!(p.state, 2 | 5));
+    rig.vehicle_fixed_facing = in_motion || rec.is_some_and(facing::fixed_render_facing);
+    if let Some(rec) = rec {
         // The limits sit about the vehicle's own facing, relative to any transport it rides.
         let deck = player.transport_yaw();
         rig.vehicle_facing = vehicle
             .and_then(|v| facing::legal_range(rec, v.raw_facing))
             .map(|(min, max)| (min + deck, max + deck));
-        let upright = store.is_some_and(|s| {
-            !s.0.unit_is_dead()
-                && s.0.unit_flags() & targeting::UNIT_FLAG_STUNNED == 0
-                && s.0.unit_stand_state() == 0
-        });
-        let syncing = rig.freelook()
-            && targeting::may_sync_facing(store, seat, index.as_deref(), &vehicles, &tables);
-        let flags = player.move_flags();
-        let held = aim::holds_camera_pitch(rec, flags);
-        // The camera keeps its pitch from the next frame on.
-        rig.hold_pitch_for_aim = held && syncing;
-        let mouse = aim::MouseAim {
-            syncing,
-            can_pitch: aim::camera_may_pitch(Some(rec), flags, player.move_flags2(), upright),
-            held,
-            camera_pitch: player.mouse_aim_pitch(),
-            delta,
-        };
-        aim::mouse_aim(&mut aim, &mut player, rec, &mouse, clock.now(), &mut angles);
-        // The aim owns the mover's pitch: the free look's account leaves it to the mouse route.
-        rig.vehicle_pitch = Some(player.driven.block.pitch);
     }
-    for angle in angles {
-        commands.queue(move |world: &mut World| {
-            crate::ui_script::safe_world::raise(
-                world,
-                "VEHICLE_ANGLE_UPDATE",
-                control::angle_args(angle),
-            )
-        });
-    }
+}
+
+/// `VEHICLE_ANGLE_UPDATE` for a pitch set's own angle report (`0x5fa910`), raised where the set
+/// ran (`0x5fb494`).
+pub(crate) fn raise_angle(world: &mut World, angle: [f32; 2]) {
+    crate::ui_script::safe_world::raise(world, "VEHICLE_ANGLE_UPDATE", control::angle_args(angle));
 }
 
 /// The input control's per-frame step's angle report (`0x4fa33c` -> `0x5fab70`): a mover whose
@@ -950,13 +917,7 @@ fn report_vehicle_aim_angle(
         return;
     };
     let angle = control::angle_update(rec, player.driven.block.pitch);
-    commands.queue(move |world: &mut World| {
-        crate::ui_script::safe_world::raise(
-            world,
-            "VEHICLE_ANGLE_UPDATE",
-            control::angle_args(angle),
-        )
-    });
+    commands.queue(move |world: &mut World| raise_angle(world, angle));
 }
 
 #[cfg(test)]

@@ -707,6 +707,8 @@ fn face_body_to_camera(
     mut cam: Query<&mut super::FlyCam>,
     mover: Query<&ObjectStore, With<Embodied>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
+    mut live: crate::vehicle::LiveAim,
+    mut commands: Commands,
 ) {
     let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
         return;
@@ -728,13 +730,22 @@ fn face_body_to_camera(
     if !(may_turn && turn_bit && standing) {
         return;
     }
+    // The mover's vehicle facts at the sync (`0x6023d0`): its facing clamp (`0x71c1e0`) and its
+    // pitch route (`0x5fbe70` at `0x6025f4`) read the mover now.
+    let (vehicle, facing_range) = live.facts(&player, true);
+    rig.vehicle_facing = facing_range;
     let facing = super::camera::body_facing_from_camera(&mut rig, &mut cam);
     let sync = super::camera::LookSync {
         facing,
         aim_pitch: cam.pitch + rig.smart_pivot.bias(),
         at: clock.now(),
+        held_pitch_delta: 0.0,
     };
-    super::controller::apply_look_sync(&mut player, &rig, &sync, true);
+    let mut angles = crate::vehicle::Angles::new();
+    super::controller::apply_look_sync(&mut player, &sync, true, vehicle, &mut live, &mut angles);
+    for angle in angles {
+        commands.queue(move |world: &mut World| crate::vehicle::raise_angle(world, angle));
+    }
 }
 
 /// The committed stand state is not standing.

@@ -6,11 +6,13 @@
 //! limit, any other into the start-pitch event (`0xe`, `0xf`); the executor queues the stop at the
 //! limit (`0x6ef7a0`, event `0x33`). A set into a record with `0x400` reports its angle at once
 //! (`0x5fa910`); the per-frame report (`0x5fab70` -> `0x5fa910`) reads the pitching mover each
-//! frame.
+//! frame. Mouselook's pitch sets run inside the relative move (`0x5fba60` at `0x512ce7`), each at
+//! that move's own clock (`0x5fbb94`, `0x6025aa`).
 
 use crate::creature_anim::move_flags::{MoveFlags, FLYING, SWIMMING};
 use crate::player::move_queue::{MoveEvent, Queued};
 use crate::player::Player;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_formats::VehicleRec;
@@ -42,8 +44,6 @@ pub(crate) struct VehicleAim {
     /// A pitch was set since the aim preview last looked: the pitch setter's closing mark
     /// (`0x6fbf80`), which the preview reads and clears.
     pub(crate) pitched: bool,
-    /// The camera aim pitch mouselook last pitched the mover from, `None` while it does not.
-    pub(crate) mouse_seen: Option<f32>,
 }
 
 impl VehicleAim {
@@ -53,19 +53,46 @@ impl VehicleAim {
     }
 }
 
-/// The pitch limits a record sets: its own under `flags & 0x40`, else ±π/2.
-pub(super) fn limits(rec: &VehicleRec) -> (f32, f32) {
-    if rec.flags & 0x40 != 0 {
-        (rec.pitch_min, rec.pitch_max)
-    } else {
-        (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2)
+/// The vehicle record's pitch fields a set reads (`0x5fb3a0`: the `0x40` limits and the `0x400`
+/// angle report; `0x5fbe70`: the mouse-look offset at `0x5fbee8`), copied so a relative move keeps
+/// no table borrow across its own writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AimRow {
+    flags: u32,
+    pitch_min: f32,
+    pitch_max: f32,
+    mouse_look_offset_pitch: f32,
+}
+
+impl AimRow {
+    pub(crate) fn of(rec: &VehicleRec) -> Self {
+        Self {
+            flags: rec.flags,
+            pitch_min: rec.pitch_min,
+            pitch_max: rec.pitch_max,
+            mouse_look_offset_pitch: rec.mouse_look_offset_pitch,
+        }
+    }
+
+    /// The pitch limits a record sets: its own under `flags & 0x40`, else ±π/2.
+    fn limits(&self) -> (f32, f32) {
+        if self.flags & 0x40 != 0 {
+            (self.pitch_min, self.pitch_max)
+        } else {
+            (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2)
+        }
+    }
+
+    /// `0x5fa910`'s normalised pitch over the row's limits and the pitch.
+    fn angle_update(&self, pitch: f32) -> [f32; 2] {
+        super::control::angle_update_limits(self.flags, self.pitch_min, self.pitch_max, pitch)
     }
 }
 
-/// The pitch clamped to the record's limits (`0x5fb3bf`: its `0x40` pair at `0x5fb3c5`, else
-/// ±π/2 at `0x5fb3f2`).
-fn clamp(rec: Option<&VehicleRec>, pitch: f32) -> f32 {
-    match rec.map(limits) {
+/// The pitch clamped to the row's limits (`0x5fb3bf`: its `0x40` pair at `0x5fb3c5`, else ±π/2 at
+/// `0x5fb3f2`); no row leaves it as the caller gave it (`0x5fb415`).
+fn clamp(row: Option<AimRow>, pitch: f32) -> f32 {
+    match row.map(|r| r.limits()) {
         Some((min, _)) if pitch < min => min,
         Some((_, max)) if max <= pitch => max,
         _ => pitch,
@@ -97,7 +124,7 @@ impl MoverPose {
 
 /// The `VEHICLE_ANGLE_UPDATE`s a step owes, in order: each the normalised pitch and the pitch, for
 /// the caller to raise at its step.
-pub(super) type Angles = Vec<[f32; 2]>;
+pub(crate) type Angles = Vec<[f32; 2]>;
 
 /// `0x5fb3a0` on the mover: clamp the pitch, then queue the movement event — a full-speed pitcher
 /// the pitch-to-angle target (`0x6ef490`, event `0x36`), any other the pitch set (`0x6ee460`,
@@ -105,12 +132,12 @@ pub(super) type Angles = Vec<[f32; 2]>;
 pub(super) fn set_pitch(
     aim: &mut VehicleAim,
     player: &mut Player,
-    rec: Option<&VehicleRec>,
+    row: Option<AimRow>,
     pitch: f32,
     time: u32,
     angles: &mut Angles,
 ) {
-    let pitch = clamp(rec, pitch);
+    let pitch = clamp(row, pitch);
     // Marked on both arms: the reference's mark closes the function.
     aim.pitched = true;
     if player.move_flags2() & FLAG2_FULL_SPEED_PITCHING != 0 {
@@ -125,8 +152,8 @@ pub(super) fn set_pitch(
         return;
     }
     player.queue_pitch(pitch, time);
-    if let Some(rec) = rec.filter(|r| r.flags & 0x400 != 0) {
-        angles.push(super::control::angle_update(rec, pitch));
+    if let Some(row) = row.filter(|r| r.flags & 0x400 != 0) {
+        angles.push(row.angle_update(pitch));
     }
 }
 
@@ -146,61 +173,188 @@ pub(super) fn set_unit_pitch(
     if unit.flags2 & FLAG2_FULL_SPEED_PITCHING != 0 {
         return None;
     }
-    let pitch = clamp(rec, pitch);
+    let row = rec.map(AimRow::of);
+    let pitch = clamp(row, pitch);
     unit.send(net, opcode::MSG_MOVE_SET_PITCH, unit.flags, pitch);
-    if let (Some(_), Some(mover_rec)) = (rec.filter(|r| r.flags & 0x400 != 0), mover_rec) {
-        angles.push(super::control::angle_update(mover_rec, pitch));
+    if let (Some(_), Some(mover_row)) = (
+        row.filter(|r| r.flags & 0x400 != 0),
+        mover_rec.map(AimRow::of),
+    ) {
+        angles.push(mover_row.angle_update(pitch));
     }
     Some(pitch)
 }
 
-/// The mouse's say in the aim this frame.
-pub(super) struct MouseAim {
-    /// Mouselook syncs the mover's facing to the camera (`0x5fa110`).
-    pub(super) syncing: bool,
-    /// The camera may pitch the mover (`0x5fa790`).
-    pub(super) can_pitch: bool,
-    /// The row aims with the mouse's vertical motion, the camera's pitch held (`0x5fba60`).
-    pub(super) held: bool,
-    /// The camera's aim pitch, for the camera route.
-    pub(super) camera_pitch: f32,
-    /// The held look's pitch motion since the last frame, for the motion route.
-    pub(super) delta: f32,
+/// One relative move's or free-look sync's vehicle aim facts, read live from the mover: the
+/// record's pitch fields and the gates of `0x5fa110`, `0x756f00` and `0x5fa790`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AimFacts {
+    row: AimRow,
+    /// `0x5fa110`: the turn bit and the mover's gates are live for this call.
+    syncing: bool,
+    /// `0x756f00`: the row holds the camera's pitch and takes the mouse's motion.
+    held: bool,
+    /// `0x5fa790`: the camera may pitch the mover.
+    may_pitch: bool,
 }
 
-/// Mouselook's two routes to the pitch setter. A row that holds the camera's pitch takes the
-/// mouse's vertical motion onto the held aim (`0x5fba60`); any other takes the camera's pitch
-/// past the row's `MouseLookOffsetPitch` as it syncs the facing (`0x6023d0`, `0x5fbe70`). This
-/// pitch's sign is the reference's camera pitch negated, as the mover pitch takes it. Each route
-/// queues its pitch set at the clock the sync read (`0x86ae20` at `0x6025aa`).
-pub(super) fn mouse_aim(
+impl AimFacts {
+    /// `0x756f00` at `0x5fbb23`: the camera's pitch stays still and the mouse's motion drives the
+    /// aim.
+    pub(crate) fn holds_pitch(&self) -> bool {
+        self.syncing && self.held
+    }
+
+    /// The suppressed route's gate: `0x756f00` at `0x5fbb23` and `0x5fa790` at `0x5fbb6d`.
+    fn held_route(&self) -> bool {
+        self.holds_pitch() && self.may_pitch
+    }
+
+    /// The camera route's gate: `0x756f00` at `0x6025e1` (not suppressing) and `0x5fa790` at
+    /// `0x5fbe76`.
+    fn camera_route(&self) -> bool {
+        self.syncing && !self.held && self.may_pitch
+    }
+}
+
+/// `0x5fbb3d`-`0x5fbba2`: the suppressed route inside the relative move: the stored aim (else the
+/// mover's pitch) plus the move's pitch delta, set at the move's clock (`0x5fb3a0` at `0x5fbb9d`,
+/// `0x86ae20` at `0x5fbb94`), and the pitch-key started bit cleared (`0x5fbba2`).
+pub(super) fn held_mouse_pitch(
     aim: &mut VehicleAim,
     player: &mut Player,
-    rec: &VehicleRec,
-    mouse: &MouseAim,
+    facts: AimFacts,
+    delta: f32,
     time: u32,
     angles: &mut Angles,
 ) {
-    if !mouse.syncing {
-        aim.mouse_seen = None;
+    if !facts.held_route() {
         return;
     }
-    if !mouse.can_pitch {
+    let from = aim.stored.unwrap_or(player.driven.block.pitch);
+    set_pitch(aim, player, Some(facts.row), from + delta, time, angles);
+    player.synced.clear_pitch_started();
+}
+
+/// `0x5fbe70` at `0x6025f4` (`0x6025aa`'s clock): the camera route inside the free-look sync: the
+/// sync's camera aim pitch (`0x602469`) plus the row's `MouseLookOffsetPitch` (`0x5fbee8`), set on
+/// every sync the camera may pitch, whether or not the camera moved; the pitch-key started bit
+/// clears (`0x5fbefb`).
+pub(super) fn camera_mouse_pitch(
+    aim: &mut VehicleAim,
+    player: &mut Player,
+    facts: AimFacts,
+    camera_pitch: f32,
+    time: u32,
+    angles: &mut Angles,
+) {
+    if !facts.camera_route() {
         return;
     }
-    if mouse.held {
-        if mouse.delta != 0.0 {
-            let from = aim.stored.unwrap_or(player.driven.block.pitch);
-            set_pitch(aim, player, Some(rec), from + mouse.delta, time, angles);
-            player.synced.clear_pitch_started();
+    let pitch = facts.row.mouse_look_offset_pitch + camera_pitch;
+    set_pitch(aim, player, Some(facts.row), pitch, time, angles);
+    player.synced.clear_pitch_started();
+}
+
+/// The active mover's vehicle facts read live at a relative move (`0x5fba60`) or a free-look sync
+/// (`0x6023d0`), so the suppression (`0x756f00`) and pitch gate (`0x5fa790`) are the mover's state
+/// at that call, not a frame earlier.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)] // the mover's three optional components, one query
+pub(crate) struct LiveAim<'w, 's> {
+    mover: Query<
+        'w,
+        's,
+        (
+            Option<&'static super::Vehicle>,
+            Option<&'static crate::net::ObjectStore>,
+            Option<&'static super::Passenger>,
+        ),
+        With<crate::net::ActiveMover>,
+    >,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    vehicles: Query<'w, 's, &'static super::Vehicle>,
+    tables: Option<Res<'w, super::VehicleTables>>,
+    aim: Option<ResMut<'w, VehicleAim>>,
+}
+
+impl LiveAim<'_, '_> {
+    /// The mover's vehicle aim facts and its legal facing range about its deck (`0x6eaa50`, read
+    /// by the sync's clamp `0x71c1e0`) at this call; `turn_bit` is the input control's turn channel
+    /// (`0x5fa110`).
+    #[allow(clippy::type_complexity)] // the facts and the facing range, one read
+    pub(crate) fn facts(
+        &self,
+        player: &Player,
+        turn_bit: bool,
+    ) -> (Option<AimFacts>, Option<(f32, f32)>) {
+        let Ok((vehicle, store, seat)) = self.mover.single() else {
+            return (None, None);
+        };
+        let Some(tables) = self.tables.as_deref() else {
+            return (None, None);
+        };
+        let Some(rec) = vehicle.and_then(|v| tables.vehicle(v.id)) else {
+            return (None, None);
+        };
+        let deck = player.transport_yaw();
+        let facing = vehicle
+            .and_then(|v| super::facing::legal_range(rec, v.raw_facing))
+            .map(|(min, max)| (min + deck, max + deck));
+        let syncing = turn_bit
+            && super::targeting::may_sync_facing(
+                store,
+                seat,
+                self.index.as_deref(),
+                &self.vehicles,
+                tables,
+            );
+        let flags = player.move_flags();
+        let alive_and_standing = store.is_some_and(|s| {
+            !s.0.unit_is_dead()
+                && s.0.unit_flags() & super::targeting::UNIT_FLAG_STUNNED == 0
+                && s.0.unit_stand_state() == 0
+        });
+        let facts = AimFacts {
+            row: AimRow::of(rec),
+            syncing,
+            held: holds_camera_pitch(rec, flags),
+            may_pitch: camera_may_pitch(Some(rec), flags, player.move_flags2(), alive_and_standing),
+        };
+        (Some(facts), facing)
+    }
+
+    /// The suppressed route's set at this move's clock (`0x5fbb3d`-`0x5fbba2`).
+    pub(crate) fn held_pitch(
+        &mut self,
+        facts: AimFacts,
+        player: &mut Player,
+        delta: f32,
+        time: u32,
+        angles: &mut Angles,
+    ) {
+        if let Some(aim) = self.aim.as_deref_mut() {
+            held_mouse_pitch(aim, player, facts, delta, time, angles);
         }
-        return;
     }
-    if aim.mouse_seen != Some(mouse.camera_pitch) {
-        aim.mouse_seen = Some(mouse.camera_pitch);
-        let pitch = rec.mouse_look_offset_pitch + mouse.camera_pitch;
-        set_pitch(aim, player, Some(rec), pitch, time, angles);
-        player.synced.clear_pitch_started();
+
+    /// The camera route's set at this sync's clock (`0x5fbe70` at `0x6025f4`); the sync's aim
+    /// pitch is what mouselook last pitched the mover from.
+    pub(crate) fn sync_pitch(
+        &mut self,
+        facts: AimFacts,
+        player: &mut Player,
+        camera_pitch: f32,
+        time: u32,
+        angles: &mut Angles,
+    ) {
+        if !facts.camera_route() {
+            return;
+        }
+        if let Some(aim) = self.aim.as_deref_mut() {
+            camera_mouse_pitch(aim, player, facts, camera_pitch, time, angles);
+            player.note_mouse_aim_pitch(camera_pitch);
+        }
     }
 }
 
@@ -257,7 +411,14 @@ mod tests {
         let mut aim = VehicleAim::default();
         let mut p = mover();
         let mut angles = Vec::new();
-        set_pitch(&mut aim, &mut p, Some(&rec()), 2.0, 100, &mut angles);
+        set_pitch(
+            &mut aim,
+            &mut p,
+            Some(AimRow::of(&rec())),
+            2.0,
+            100,
+            &mut angles,
+        );
         assert!(aim.pitched, "the preview sees the pitch");
         assert_eq!(p.mover_pitch(), 1.0, "the clamped pitch");
         assert_eq!(queued(&p), [(100, MoveEvent::Pitch(1.0))]);
@@ -267,7 +428,14 @@ mod tests {
             ..rec()
         };
         let mut angles = Vec::new();
-        set_pitch(&mut aim, &mut p, Some(&plain), 0.5, 200, &mut angles);
+        set_pitch(
+            &mut aim,
+            &mut p,
+            Some(AimRow::of(&plain)),
+            0.5,
+            200,
+            &mut angles,
+        );
         assert!(angles.is_empty(), "no 0x400, no immediate angle");
         assert_eq!(
             queued(&p),
@@ -283,21 +451,49 @@ mod tests {
         let mut p = mover();
         p.set_move_flags2(FLAG2_FULL_SPEED_PITCHING);
         let mut angles = Vec::new();
-        set_pitch(&mut aim, &mut p, Some(&rec()), 0.5, 100, &mut angles);
+        set_pitch(
+            &mut aim,
+            &mut p,
+            Some(AimRow::of(&rec())),
+            0.5,
+            100,
+            &mut angles,
+        );
         assert!(angles.is_empty(), "the full-speed arm reports no angle");
         assert_eq!(queued(&p), [(100, MoveEvent::PitchToAngle(0.5))]);
         assert_eq!(aim.stored, Some(0.5));
-        set_pitch(&mut aim, &mut p, Some(&rec()), 0.5, 200, &mut angles);
+        set_pitch(
+            &mut aim,
+            &mut p,
+            Some(AimRow::of(&rec())),
+            0.5,
+            200,
+            &mut angles,
+        );
         assert_eq!(
             queued(&p).len(),
             1,
             "the stored target queues nothing again"
         );
-        set_pitch(&mut aim, &mut p, Some(&rec()), 0.8, 300, &mut angles);
+        set_pitch(
+            &mut aim,
+            &mut p,
+            Some(AimRow::of(&rec())),
+            0.8,
+            300,
+            &mut angles,
+        );
         assert_eq!(queued(&p).last().unwrap().1, MoveEvent::PitchToAngle(0.8));
         assert_eq!(aim.stored, Some(0.8));
         aim.clear_stored();
-        set_pitch(&mut aim, &mut p, Some(&rec()), 0.8, 400, &mut angles);
+        set_pitch(
+            &mut aim,
+            &mut p,
+            Some(AimRow::of(&rec())),
+            0.8,
+            400,
+            &mut angles,
+        );
         assert_eq!(
             queued(&p).len(),
             3,
@@ -305,125 +501,150 @@ mod tests {
         );
     }
 
-    fn mouse(syncing: bool, held: bool, camera_pitch: f32, delta: f32) -> MouseAim {
-        MouseAim {
+    fn facts(syncing: bool, held: bool, may_pitch: bool) -> AimFacts {
+        AimFacts {
+            row: AimRow::of(&VehicleRec {
+                mouse_look_offset_pitch: 0.25,
+                ..rec()
+            }),
             syncing,
-            can_pitch: true,
             held,
-            camera_pitch,
-            delta,
+            may_pitch,
         }
     }
 
-    /// The camera route: the camera's aim pitch past the row's offset, once per change, queued
-    /// at the sync's clock, and a fresh start after mouselook ends.
+    /// The camera route (`0x5fbe70` at `0x6025f4`): the sync's camera aim pitch plus the row's
+    /// offset, queued at the sync's clock on every sync, whether or not the camera moved, and a
+    /// call that does not sync, is suppressed or may not pitch sets nothing.
     #[test]
     fn mouselook_queues_the_vehicle_pitch_by_the_camera_past_its_offset() {
         let mut aim = VehicleAim::default();
         let mut p = mover();
+        let row = facts(true, false, true);
         let rec = VehicleRec {
             mouse_look_offset_pitch: 0.25,
             ..rec()
         };
         let mut angles = Vec::new();
-        mouse_aim(
-            &mut aim,
-            &mut p,
-            &rec,
-            &mouse(true, false, 0.25, 0.0),
-            100,
-            &mut angles,
-        );
+        camera_mouse_pitch(&mut aim, &mut p, row, 0.25, 100, &mut angles);
         assert_eq!(p.mover_pitch(), 0.5);
         assert!(aim.pitched, "the preview sees the pitch");
         assert_eq!(angles, [super::super::control::angle_update(&rec, 0.5)]);
         assert_eq!(queued(&p), [(100, MoveEvent::Pitch(0.5))]);
-        mouse_aim(
-            &mut aim,
-            &mut p,
-            &rec,
-            &mouse(true, false, 0.25, 0.0),
-            200,
-            &mut Vec::new(),
+        camera_mouse_pitch(&mut aim, &mut p, row, 0.25, 200, &mut Vec::new());
+        assert_eq!(
+            queued(&p).len(),
+            2,
+            "a still camera still sets the mover's pitch on the sync"
         );
-        assert_eq!(queued(&p).len(), 1, "a still camera queues nothing more");
-        mouse_aim(
+        camera_mouse_pitch(
             &mut aim,
             &mut p,
-            &rec,
-            &mouse(false, false, 0.25, 0.0),
+            facts(false, false, true),
+            0.5,
             300,
             &mut Vec::new(),
         );
-        assert_eq!(aim.mouse_seen, None, "mouselook ended");
-        mouse_aim(
+        camera_mouse_pitch(
             &mut aim,
             &mut p,
-            &rec,
-            &mouse(true, false, 0.25, 0.0),
+            facts(true, true, true),
+            0.5,
             400,
+            &mut Vec::new(),
+        );
+        camera_mouse_pitch(
+            &mut aim,
+            &mut p,
+            facts(true, false, false),
+            0.5,
+            500,
             &mut Vec::new(),
         );
         assert_eq!(
             queued(&p).len(),
             2,
-            "the next mouselook takes the camera at once"
+            "no sync, suppressed or gated sets nothing"
         );
     }
 
-    /// The motion route: the held aim moves by the mouse's pitch motion from the stored target or
-    /// the mover's pitch, the camera's pitch untouched.
+    /// The motion route (`0x5fbb3d`-`0x5fbba2`): the held aim moves by the move's pitch delta
+    /// from the stored target or the mover's pitch, set at the move's clock.
     #[test]
     fn a_held_camera_pitch_aims_by_the_mouse_motion() {
         let mut aim = VehicleAim::default();
         let mut p = mover();
         p.driven.block.pitch = 0.25;
-        mouse_aim(
-            &mut aim,
-            &mut p,
-            &rec(),
-            &mouse(true, true, 0.9, 0.125),
-            100,
-            &mut Vec::new(),
-        );
+        let held = facts(true, true, true);
+        held_mouse_pitch(&mut aim, &mut p, held, 0.125, 100, &mut Vec::new());
         assert_eq!(p.mover_pitch(), 0.375);
-        mouse_aim(
-            &mut aim,
-            &mut p,
-            &rec(),
-            &mouse(true, true, 0.9, 0.0),
-            200,
-            &mut Vec::new(),
+        // The movement idle runs the set on the block; a still pointer sets that pitch again.
+        p.driven.block.pitch = 0.375;
+        held_mouse_pitch(&mut aim, &mut p, held, 0.0, 200, &mut Vec::new());
+        assert_eq!(
+            queued(&p),
+            [
+                (100, MoveEvent::Pitch(0.375)),
+                (200, MoveEvent::Pitch(0.375))
+            ]
         );
-        assert_eq!(queued(&p), [(100, MoveEvent::Pitch(0.375))]);
         aim.stored = Some(0.5);
-        mouse_aim(
-            &mut aim,
-            &mut p,
-            &rec(),
-            &mouse(true, true, 0.9, 0.125),
-            300,
-            &mut Vec::new(),
-        );
+        held_mouse_pitch(&mut aim, &mut p, held, 0.125, 300, &mut Vec::new());
         assert_eq!(p.mover_pitch(), 0.625, "the held target is the base");
     }
 
-    /// No pitch while mouselook may not pitch the mover, or does not sync its facing.
+    /// No pitch while mouselook may not pitch the mover, does not sync its facing, or the row
+    /// takes the other route.
     #[test]
     fn a_gated_mouse_does_not_pitch() {
         let mut aim = VehicleAim::default();
         let mut p = mover();
-        let gated = MouseAim {
-            can_pitch: false,
-            ..mouse(true, false, 0.5, 0.0)
-        };
-        mouse_aim(&mut aim, &mut p, &rec(), &gated, 100, &mut Vec::new());
-        mouse_aim(
+        held_mouse_pitch(
             &mut aim,
             &mut p,
-            &rec(),
-            &mouse(false, true, 0.0, 0.5),
+            facts(true, true, false),
+            0.5,
+            100,
+            &mut Vec::new(),
+        );
+        held_mouse_pitch(
+            &mut aim,
+            &mut p,
+            facts(false, true, true),
+            0.5,
             200,
+            &mut Vec::new(),
+        );
+        held_mouse_pitch(
+            &mut aim,
+            &mut p,
+            facts(true, false, true),
+            0.5,
+            300,
+            &mut Vec::new(),
+        );
+        camera_mouse_pitch(
+            &mut aim,
+            &mut p,
+            facts(true, false, false),
+            0.5,
+            400,
+            &mut Vec::new(),
+        );
+        camera_mouse_pitch(
+            &mut aim,
+            &mut p,
+            facts(false, false, true),
+            0.5,
+            500,
+            &mut Vec::new(),
+        );
+        camera_mouse_pitch(
+            &mut aim,
+            &mut p,
+            facts(true, true, true),
+            0.5,
+            600,
             &mut Vec::new(),
         );
         assert!(queued(&p).is_empty());

@@ -305,7 +305,8 @@ pub(crate) enum IdleHandler {
     /// control and its teleport snap, the transports (`0x6f14ae`); the cast a move start ends is the
     /// move verb's, in the input pass (`0x5faa40`); the input control's per-frame step's angle
     /// report is the world frame's work (`0x4fa33c` -> `0x5fab70` -> `0x5fac4b`), and mouselook's
-    /// vehicle pitch is the relative move's (`0x5fba60` at `0x512ce7`), ahead in the poll.
+    /// vehicle pitch is the relative move's in the input pass (`0x5fba60` at `0x512ce7`, the UI
+    /// top's mouse-motion filter `0x512cd0` in `0x480410`).
     Movement,
     /// `0x6e2be0`, auto-combat: registered by the combat-mode enter's auto-ranged path
     /// (`0x6e4b3a`), which `0x6d71e0`'s term takes (`autoRangedCombat` on and an auto-ranged spell

@@ -437,7 +437,8 @@ pub(crate) struct Player {
     pub(super) mover_pitch: f32,
     /// The camera pitch the last pitch push carried: the reference pushes only on mouse motion, so
     /// a push here needs the aim to differ, and a still mouse leaves the drunk wobble and the
-    /// stop-swim levelling in place.
+    /// stop-swim levelling in place. The vehicle aim's camera route writes it on every sync
+    /// (`0x5fbe70` at `0x6025f4`).
     pub(super) aim_pitch_seen: f32,
     /// This frame's flag-derived swim speed (yd/s), 0 without swim input: the stroke's playback
     /// numerator, as the reference divides the current speed by the clip's speed. Stale on land.
@@ -522,10 +523,16 @@ impl Player {
         self.auto_forward
     }
 
-    /// The camera's aim pitch as mouselook last pitched the mover with it (the camera pitch plus
-    /// its pivot bias), for the vehicle aim's camera route.
+    /// The camera's aim pitch the last free-look sync pitched the mover to (the camera pitch plus
+    /// its pivot bias), the vehicle aim's camera route included (`0x6023d0`).
+    #[cfg(test)]
     pub(crate) fn mouse_aim_pitch(&self) -> f32 {
         self.aim_pitch_seen
+    }
+
+    /// The vehicle aim's camera route (`0x5fbe70` at `0x6025f4`) pitches the mover at `pitch`.
+    pub(crate) fn note_mouse_aim_pitch(&mut self, pitch: f32) {
+        self.aim_pitch_seen = pitch;
     }
 
     /// Airborne at the last mover step: `AcceptBattlefieldPort`'s falling refusal reads

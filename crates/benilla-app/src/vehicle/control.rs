@@ -47,8 +47,18 @@ fn movement_prevented(
 /// `0x5fa910`: the aim pitch normalised over the record's limits (`flags & 0x40`), else over
 /// ±π/2, and the angle itself.
 pub(super) fn angle_update(rec: &VehicleRec, pitch: f32) -> [f32; 2] {
-    let (min, max) = if rec.flags & 0x40 != 0 {
-        (rec.pitch_min, rec.pitch_max)
+    angle_update_limits(rec.flags, rec.pitch_min, rec.pitch_max, pitch)
+}
+
+/// [`angle_update`] over the copied row fields a move keeps after its table borrow ends.
+pub(super) fn angle_update_limits(
+    flags: u32,
+    pitch_min: f32,
+    pitch_max: f32,
+    pitch: f32,
+) -> [f32; 2] {
+    let (min, max) = if flags & 0x40 != 0 {
+        (pitch_min, pitch_max)
     } else {
         (-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2)
     };

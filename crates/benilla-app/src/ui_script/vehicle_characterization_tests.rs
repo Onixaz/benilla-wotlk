@@ -1235,3 +1235,329 @@ fn a_mouse_aimed_pitch_turns_in_the_same_frames_movement_idle() {
         p.driven.block.pitch
     );
 }
+
+/// The Demolisher in our control, looking, with a row whose `flags` pick mouselook's aim route and
+/// whose `offset` is its `MouseLookOffsetPitch`.
+fn aim_mouse_rig(flags: u32, offset: f32) -> Option<Rig> {
+    let mut rig = demolisher_rig()?;
+    super::input_characterization_tests::uncovered(&mut rig);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+    {
+        let world = rig.app.world_mut();
+        let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+        let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+        rec.flags = 0x40 | flags;
+        rec.pitch_min = -1.0;
+        rec.pitch_max = 1.0;
+        rec.mouse_look_offset_pitch = offset;
+        world
+            .resource_mut::<crate::vehicle::VehicleTables>()
+            .catalog = std::sync::Arc::new(catalog);
+    }
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("MouselookStart()"))
+        .expect("a VM")
+        .expect("the chunk runs");
+    rig.run(2);
+    Some(rig)
+}
+
+/// The input pass's move queue, read after the bindings and before the movement idle drains it.
+#[derive(Resource, Default)]
+struct InputQueue(Vec<(u32, crate::player::move_queue::MoveEvent)>);
+
+fn snapshot_input_queue(mut snap: ResMut<InputQueue>, player: Res<crate::player::Player>) {
+    snap.0 = player.driven.queue.timed();
+}
+
+/// The camera rig's pitch, for the aim route's tests.
+fn cam_pitch(rig: &mut Rig) -> f32 {
+    let world = rig.app.world_mut();
+    let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+    q.single(world).expect("the camera").pitch_for_test()
+}
+
+/// Each relative move sets the mover's pitch at its own clock read (`0x5fbb94` in the suppressed
+/// route, `0x6025aa` in the camera route, `0x5fbe70` at `0x6025f4`), not one summed set in the
+/// poll: two moves around a key whose binding holds 20 ms queue two sets, each at its move's time
+/// and value.
+#[test]
+fn mouse_aim_sets_the_pitch_at_each_moves_own_clock() {
+    use crate::game_loop::GameLoop;
+    use crate::player::move_queue::MoveEvent;
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    use bevy::input::mouse::MouseMotion;
+    use bevy::prelude::IntoScheduleConfigs;
+    use bevy::window::WindowEvent;
+    const HOLD_MS: u32 = 20;
+    const OFFSET: f32 = 0.25;
+    #[derive(Resource, Default)]
+    struct Burst(bool);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut plane: ResMut<ButtonInput<KeyCode>>,
+        mut keys: MessageWriter<KeyboardInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if !std::mem::take(&mut burst.0) {
+            return;
+        }
+        let motion = MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        };
+        let key = KeyboardInput {
+            key_code: KeyCode::F7,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: bevy::input::ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        plane.press(KeyCode::F7);
+        keys.write(key.clone());
+        window.write(WindowEvent::KeyboardInput(key));
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+    }
+    let Some(mut rig) = aim_mouse_rig(0, OFFSET) else {
+        return;
+    };
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::Automatic)
+        .init_resource::<Burst>()
+        .init_resource::<InputQueue>()
+        .add_systems(
+            PreUpdate,
+            deliver.after(crate::loading_screen::input::CoverInput),
+        )
+        .add_systems(
+            Update,
+            snapshot_input_queue
+                .in_set(GameLoop::Input)
+                .after(crate::bindings::BindingSet),
+        );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(&format!(
+            r#"SetBinding("F7", "MOVEFORWARD")
+               hooksecurefunc("MoveForwardStart", function()
+                   local t = debugprofilestop()
+                   while debugprofilestop() - t < {HOLD_MS} do end
+               end)"#
+        ))
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    rig.run(1);
+    let before = cam_pitch(&mut rig);
+    rig.app.world_mut().resource_mut::<Burst>().0 = true;
+    rig.run(1);
+    let pitches: Vec<(u32, f32)> = rig
+        .app
+        .world()
+        .resource::<InputQueue>()
+        .0
+        .iter()
+        .filter_map(|(t, e)| match e {
+            MoveEvent::Pitch(p) => Some((*t, *p)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pitches.len(),
+        2,
+        "one pitch set per move: {:?}",
+        rig.app.world().resource::<InputQueue>().0
+    );
+    let [(t1, p1), (t2, p2)] = pitches[..] else {
+        unreachable!()
+    };
+    let step = p2 - p1;
+    assert!(step < -0.001, "each move turns the aim: {pitches:?}");
+    assert!(
+        (p1 - (OFFSET + before + step)).abs() < 1e-4,
+        "the first move's set is its own step from the start: {pitches:?}, start {before}"
+    );
+    assert!(
+        (p2 - (OFFSET + before + 2.0 * step)).abs() < 1e-4,
+        "the second move's set adds its own step: {pitches:?}, start {before}"
+    );
+    assert!(
+        (HOLD_MS - 1..10_000).contains(&t2.wrapping_sub(t1)),
+        "each move's set at its own clock: {pitches:?}"
+    );
+}
+
+/// The aim route is the mover's state at each move (`0x756f00` at `0x5fbb23` and again at
+/// `0x6025e1`): a move off land takes the camera route, the camera's pitch changing and the mover
+/// set to the row's offset past it, and a move on land takes the suppressed route, the camera's
+/// pitch held and the mover set by the move's delta.
+#[test]
+fn mouse_aim_route_follows_the_movers_flags_on_each_move() {
+    use crate::creature_anim::move_flags::{MoveFlags, SWIMMING};
+    use crate::game_loop::GameLoop;
+    use bevy::prelude::IntoScheduleConfigs;
+    const OFFSET: f32 = 0.5;
+    #[derive(Resource, Default)]
+    struct NextFlags(Option<MoveFlags>);
+    fn flip(mut next: ResMut<NextFlags>, mut player: ResMut<crate::player::Player>) {
+        if let Some(flags) = next.0.take() {
+            player.set_move_flags(flags);
+        }
+    }
+    let Some(mut rig) = aim_mouse_rig(0x4_0000, OFFSET) else {
+        return;
+    };
+    rig.app.init_resource::<NextFlags>().add_systems(
+        Update,
+        flip.in_set(GameLoop::Input)
+            .before(crate::bindings::BindingSet),
+    );
+    // Off land: the camera's pitch turns and the mover follows it past the row's offset.
+    let before = cam_pitch(&mut rig);
+    rig.app.world_mut().resource_mut::<NextFlags>().0 = Some(SWIMMING);
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        });
+    rig.run(1);
+    let cam = cam_pitch(&mut rig);
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        cam < before - 0.001,
+        "a move off land turns the camera's pitch: {before} -> {cam}"
+    );
+    assert!(
+        (p.driven.block.pitch - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the camera route sets the offset past the aim: {} vs {}",
+        p.driven.block.pitch,
+        OFFSET + p.mouse_aim_pitch()
+    );
+    let prev = p.driven.block.pitch;
+    let delta = cam - before;
+    // On land: the camera's pitch stays still and the mover moves by the move's delta.
+    rig.app.world_mut().resource_mut::<NextFlags>().0 = Some(MoveFlags::empty());
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        });
+    rig.run(1);
+    assert!(
+        (cam_pitch(&mut rig) - cam).abs() < 1e-5,
+        "a move on land holds the camera's pitch: {} vs {cam}",
+        cam_pitch(&mut rig)
+    );
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        (p.driven.block.pitch - (prev + delta)).abs() < 1e-4,
+        "the suppressed route sets the mover by the delta: {} vs {}",
+        p.driven.block.pitch,
+        prev + delta
+    );
+}
+
+/// The camera route runs on every syncing move with the row's offset (`0x5fbee8`): a horizontal
+/// move sets the mover back to the camera's aim pitch past the offset even when the camera's
+/// pitch did not change, and a vertical move sets the offset past the new aim, as one pitch set
+/// per move.
+#[test]
+fn the_camera_route_sets_the_offset_and_resets_a_key_moved_pitch_on_a_horizontal_move() {
+    use crate::game_loop::GameLoop;
+    use crate::player::move_queue::MoveEvent;
+    use bevy::prelude::IntoScheduleConfigs;
+    const OFFSET: f32 = 0.25;
+    let Some(mut rig) = aim_mouse_rig(0, OFFSET) else {
+        return;
+    };
+    rig.app.init_resource::<InputQueue>().add_systems(
+        Update,
+        snapshot_input_queue
+            .in_set(GameLoop::Input)
+            .after(crate::bindings::BindingSet),
+    );
+    // The pitch keys moved the mover away from the camera's aim.
+    let aim = cam_pitch(&mut rig);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .driven
+        .block
+        .pitch = 0.5;
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(-30.0, 0.0),
+        });
+    rig.run(1);
+    let pitched = |rig: &Rig| -> Vec<f32> {
+        rig.app
+            .world()
+            .resource::<InputQueue>()
+            .0
+            .iter()
+            .filter_map(|(_, e)| match e {
+                MoveEvent::Pitch(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    };
+    let sets = pitched(&rig);
+    assert_eq!(sets.len(), 1, "one pitch set for the move: {sets:?}");
+    assert!(
+        (cam_pitch(&mut rig) - aim).abs() < 1e-5,
+        "a horizontal move leaves the camera's pitch: {aim} -> {}",
+        cam_pitch(&mut rig)
+    );
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        (sets[0] - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the horizontal move sets the camera's aim pitch plus the offset: {sets:?}, aim {}",
+        p.mouse_aim_pitch()
+    );
+    assert!(
+        (p.driven.block.pitch - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the horizontal move reset the key-moved pitch: {} vs {}",
+        p.driven.block.pitch,
+        OFFSET + p.mouse_aim_pitch()
+    );
+    // A vertical move sets the offset past the camera's new aim pitch.
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        });
+    rig.run(1);
+    let sets = pitched(&rig);
+    assert_eq!(sets.len(), 1, "one pitch set for the move: {sets:?}");
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        p.mouse_aim_pitch() < aim - 0.001,
+        "the camera aim pitched: {aim} -> {}",
+        p.mouse_aim_pitch()
+    );
+    assert!(
+        (p.driven.block.pitch - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the vertical move sets the offset past the aim: {} vs {}",
+        p.driven.block.pitch,
+        OFFSET + p.mouse_aim_pitch()
+    );
+}

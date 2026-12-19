@@ -58,6 +58,7 @@ fn look_frame(
             &mut cam,
             LookConfig::default(),
             pivot,
+            false,
         );
         if let Some(sync) = turned {
             hand.face_yaw = sync.facing;

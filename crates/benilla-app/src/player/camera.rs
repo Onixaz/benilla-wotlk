@@ -713,26 +713,16 @@ pub(crate) struct CameraControl {
     /// Mouse-look is on: the reference's `[cam+0x90] & 1`. Written by [`run_look_session`], read
     /// the same frame for `cameraTerrainTilt`'s hand-off.
     pub(super) freelook: bool,
-    /// The driven vehicle aims with the mouse's vertical motion instead of the camera's pitch
-    /// (`0x5fba60`): while the facing syncs, the look leaves the pitch still and banks its change
-    /// in [`Self::aim_pitch_delta`]. Set each frame by the vehicle aim.
-    pub(crate) hold_pitch_for_aim: bool,
-    /// The pitch the held look would have turned the camera by, for the vehicle aim to take.
-    pub(crate) aim_pitch_delta: f32,
     /// The driven vehicle's legal facings, in world yaw ([`crate::vehicle::facing`]): a key turn
     /// stops at a limit and a synced mouse-look holds the camera's yaw there. Set each frame by
-    /// the vehicle aim.
+    /// the vehicle rig facts and at each relative move.
     pub(crate) vehicle_facing: Option<(f32, f32)>,
     /// The look session has been inside `vehicle_facing` (`m_flags & 0x4`, `0x6023d0`): once set,
     /// dragging past a limit clamps the camera's yaw with the body.
     pub(super) vehicle_facing_latched: bool,
-    /// The driven vehicle's aim pitch, which is its mover pitch: the reference's pitch setter
-    /// writes one field (`0x5fb3a0`), so mouse-look's plain camera-pitch store does not run on a
-    /// vehicle, whose camera route goes through the aim (`0x5fbe70`). Set each frame by the aim.
-    pub(crate) vehicle_pitch: Option<f32>,
     /// The driven vehicle's record fixes its rendered facing (`flags & 0x200` or `0x1000`,
     /// `0x73dab0`): the body turns with its facing at once, with no stationary chase or twist. Set
-    /// each frame by the vehicle aim.
+    /// each frame by the vehicle rig facts.
     pub(crate) vehicle_fixed_facing: bool,
     /// The mouse buttons the world owns, each taken by its own message ([`world_button`]).
     pub(super) world_mouse: WorldMouse,
@@ -803,11 +793,6 @@ impl CameraControl {
     /// press before any drag: the nameplate focus pick holds while it stands (`0x7271db`).
     pub(crate) fn camera_or_select_or_move(&self) -> bool {
         self.world_mouse.held(LookButton::Left)
-    }
-
-    /// Mouse-look is on, the facing syncing to the camera.
-    pub(crate) fn freelook(&self) -> bool {
-        self.freelook
     }
 
     /// A vehicle seat's zoom (`0x74c0e0`): on the enter the preferred distance, raised or lowered
@@ -1479,7 +1464,9 @@ fn engage_in_call(
 
 /// One relative move's turn of the look (`0x5fba60` -> `0x6020b0`): the camera's yaw and pitch,
 /// or the pivot's bias or a vehicle's aim; with the turn channel or both held, the sync it owes
-/// (`0x6023d0` at `0x5fbbb4`).
+/// (`0x6023d0` at `0x5fbbb4`). `hold_pitch` is the suppression test's answer for this move
+/// (`0x756f00` at `0x5fbb23`): the camera's pitch stays still and the move's pitch delta is handed
+/// back in [`LookSync::held_pitch_delta`] for the aim.
 pub(super) fn turn_by_move(
     m: &crate::async_clock::LookMove,
     (active, both_buttons): (LookButton, bool),
@@ -1491,6 +1478,7 @@ pub(super) fn turn_by_move(
         &super::camera_dynamics::SubjectState,
         &super::camera_dynamics::CameraOptions,
     ),
+    hold_pitch: bool,
 ) -> Option<LookSync> {
     let (yaw_rate, pitch_rate) = (look_cfg.yaw_rate(), look_cfg.pitch_rate());
     let delta = m.delta;
@@ -1508,9 +1496,10 @@ pub(super) fn turn_by_move(
     // delta on the pitch bias; `None` means the integrator does not run.
     let d_pitch = -dy * pitch_rate;
     let syncs = active == LookButton::Right || both_buttons;
-    if syncs && rig.hold_pitch_for_aim {
+    let mut held_pitch_delta = 0.0;
+    if syncs && hold_pitch {
         // The vehicle takes the motion as its aim; the camera keeps its pitch.
-        rig.aim_pitch_delta += d_pitch;
+        held_pitch_delta = d_pitch;
     } else if let Some(d_pitch) =
         rig.smart_pivot
             .route_pitch(d_pitch, d_yaw, cam.pitch, subject, rig.clipped, options)
@@ -1521,6 +1510,7 @@ pub(super) fn turn_by_move(
         facing: body_facing_from_camera(rig, cam),
         aim_pitch: cam.pitch + rig.smart_pivot.bias(),
         at: m.at,
+        held_pitch_delta,
     })
 }
 
@@ -1544,13 +1534,15 @@ pub(super) fn body_facing_from_camera(rig: &mut CameraControl, cam: &mut FlyCam)
 }
 
 /// One relative move's free-look sync (`0x6023d0`): the body's facing it hands over, the aim its
-/// pitch set takes (`[cam+0x130] + [cam+0x120]` at `0x602469`) and the clock its handler read
-/// (`0x6025aa`).
+/// pitch set takes (`[cam+0x130] + [cam+0x120]` at `0x602469`), the clock its handler read
+/// (`0x6025aa`) and, when the move's suppression kept the camera's pitch still (`0x5fba60`'s out
+/// parameter), the pitch delta it would have moved by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LookSync {
     pub(super) facing: f32,
     pub(super) aim_pitch: f32,
     pub(super) at: u32,
+    pub(super) held_pitch_delta: f32,
 }
 
 /// Start `button`'s look session: stash the cursor, then lock and hide it until the session ends,

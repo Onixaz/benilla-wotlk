@@ -83,9 +83,11 @@ pub(super) fn control(world: &mut World) {
 /// includes the pivot bias, as the reference passes `[cam+0x130] + [cam+0x120]` (`0x602469`).
 pub(super) fn apply_look_sync(
     player: &mut Player,
-    rig: &CameraControl,
     sync: &camera::LookSync,
     mouse_turns_body: bool,
+    vehicle: Option<crate::vehicle::AimFacts>,
+    live: &mut crate::vehicle::LiveAim,
+    angles: &mut crate::vehicle::Angles,
 ) {
     let turn_gate =
         mouse_turns_body && !player.control_lost && !player.reseat && !player.path_holds();
@@ -101,12 +103,17 @@ pub(super) fn apply_look_sync(
             player.face_yaw = sync.facing;
         }
     }
-    if pitch_gate && sync.aim_pitch != player.aim_pitch_seen {
+    if let Some(facts) = vehicle {
+        // `0x6023d0`'s pitch set (`0x5fbe70` at `0x6025f4`): with a vehicle record the plain
+        // camera-pitch store does not run; the sync sets the aim unless `0x756f00` suppresses it
+        // (`0x6025e1`) or `0x5fa790` refuses.
+        live.sync_pitch(facts, player, sync.aim_pitch, sync.at, angles);
+    } else if pitch_gate && sync.aim_pitch != player.aim_pitch_seen {
         player.aim_pitch_seen = sync.aim_pitch;
         let pitch = sync
             .aim_pitch
             .clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
-        if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
+        if pitch != player.mover_pitch {
             player.queue_pitch(pitch, sync.at);
             player.synced.clear_pitch_started();
         }
@@ -114,10 +121,11 @@ pub(super) fn apply_look_sync(
 }
 
 /// A relative move the input pass takes, handled as it takes it (`0x5fba60` at `0x512ce7`): the
-/// look's turn (`0x6020b0`) and its sync's sets at the move's read (`0x6023d0` at `0x5fbbb4`), so
-/// a binding later in the pass reads the camera this move left. The bit set that first holds a
-/// mouse bit engaged the look inside its call (`0x6047e0` at `0x5fa264`); motion while the cursor
-/// is not held, or with no mouse bit set, moves nothing.
+/// look's turn (`0x6020b0`), the vehicle aim's held route (`0x5fbb3d`-`0x5fbba2`) and its sync's
+/// sets at the move's read (`0x6023d0` at `0x5fbbb4`), so a binding later in the pass reads the
+/// camera this move left. The bit set that first holds a mouse bit engaged the look inside its
+/// call (`0x6047e0` at `0x5fa264`); motion while the cursor is not held, or with no mouse bit set,
+/// moves nothing.
 pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) {
     let _ = world.run_system_cached_with(relative_move, m);
 }
@@ -136,6 +144,8 @@ fn relative_move(
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<Embodied>>,
     mut tests: ResMut<camera::WorldClickTests>,
+    mut live: crate::vehicle::LiveAim,
+    mut commands: Commands,
 ) {
     // The move reaches the handler only in the look's relative mode, which holds the cursor; with
     // any bit of the word set it charges the armed press first (`0x5fba69`, `0x5fbaeb`).
@@ -160,6 +170,13 @@ fn relative_move(
     } else {
         LookButton::Left
     };
+    // The vehicle aim's facts at this move (`0x5fba60`): the suppression test (`0x756f00` at
+    // `0x5fbb23` and again at `0x6025e1`), the camera's pitch gate (`0x5fa790`) and the sync's
+    // facing clamp (`0x71c1e0`) read the mover now, not a frame earlier.
+    let turn_bit = channel == LookButton::Right;
+    let (vehicle, facing) = live.facts(&player, turn_bit);
+    rig.vehicle_facing = facing;
+    let hold_pitch = vehicle.is_some_and(|f| f.holds_pitch());
     // The pivot's fork reads last frame's move word, as the reference's handler does.
     let subject = camera_dynamics::SubjectState {
         move_flags: player.move_flags,
@@ -172,6 +189,7 @@ fn relative_move(
         &mut cam,
         *look_cfg,
         (&subject, &options),
+        hold_pitch,
     );
     let Some(sync) = turned else {
         return;
@@ -197,7 +215,23 @@ fn relative_move(
     };
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
     let turns_body = mover.mouse_may_turn_body(stunned, stand_state);
-    apply_look_sync(&mut player, &rig, &sync, turns_body);
+    let mut angles = crate::vehicle::Angles::new();
+    if let Some(facts) = vehicle {
+        // `0x5fbb3d`-`0x5fbba2`: the suppressed route's pitch set at the move's own clock, ahead of
+        // the sync's sets (`0x6023d0`).
+        live.held_pitch(facts, &mut player, sync.held_pitch_delta, m.at, &mut angles);
+    }
+    apply_look_sync(
+        &mut player,
+        &sync,
+        turns_body,
+        vehicle,
+        &mut live,
+        &mut angles,
+    );
+    for angle in angles {
+        commands.queue(move |world: &mut World| crate::vehicle::raise_angle(world, angle));
+    }
 }
 
 /// What the movement idle's drain and update send once the frame's move is decided, each event
