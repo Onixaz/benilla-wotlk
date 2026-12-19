@@ -1030,13 +1030,22 @@ pub(crate) fn world_mouse_head(world: &mut World, covered: bool) {
     let Some(mut rig) = world.get_resource_mut::<CameraControl>() else {
         return;
     };
-    let wm = &mut rig.world_mouse;
-    wm.age(&buttons);
+    rig.world_mouse.age(&buttons);
     if covered {
-        wm.scripted = false;
-        if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
-            *tests = WorldClickTests::default();
-        }
+        world_enter_in_call(world);
+    } else {
+        publish_turn_or_action(world);
+    }
+}
+
+/// The world enter's clear of the world's buttons (`0x5fac60`): `MouselookStart`'s turn bit drops
+/// and a gesture in flight is cancelled, whose release would click the world we left.
+pub(crate) fn world_enter_in_call(world: &mut World) {
+    if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        rig.world_mouse.scripted = false;
+    }
+    if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
+        *tests = WorldClickTests::default();
     }
     publish_turn_or_action(world);
 }
@@ -1257,6 +1266,22 @@ fn cursor_to_normal(
     if let Some(pos) = stash {
         window.set_cursor_position(Some(pos));
     }
+}
+
+/// A cinematic's or a movie's stop inside its call (`0x51d91f`, `0x5188d2`): the input control's
+/// cursor bit comes back with its mouse-mode update (`0x5fa890` at `0x51d926`, `0x5188d9`), which
+/// shows the cursor unless a mouse bit of the word holds it (`0x5fa8dd`), then the world enter clears
+/// the word (`0x5fac60` at `0x51d932`, `0x5188e5`), whose last mouse bit's normal mode shows it.
+pub(crate) fn cursor_bit_returned_in_call(world: &mut World) {
+    if !super::mover_sync::mouse_bits(world) {
+        let mut q = world.query_filtered::<&mut CursorOptions, With<PrimaryWindow>>();
+        if let Ok(mut opts) = q.single_mut(world) {
+            if !opts.visible {
+                opts.visible = true;
+            }
+        }
+    }
+    super::mover_sync::world_enter_clear(world);
 }
 
 /// The default action at the end of a mouse bit's clear inside its Stop's call (`0x5fa450`): with

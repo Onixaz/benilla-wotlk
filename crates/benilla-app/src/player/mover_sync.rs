@@ -882,6 +882,25 @@ pub(crate) fn last_mouse_bit_cleared(world: &mut World, keep: bool) {
     crate::ui_script::mouse_mode_normal(world);
 }
 
+/// The input control's world enter (`0x5fac60`): the whole word clears, autorun with it (`0x5fa450`
+/// at `0x5fac72`, mask `-1`, `0x5fa506`-`0x5fa524`), and sends nothing; the scripted turn bit and an
+/// armed press go too, and a clear that lets go of the last mouse bit ends the look and returns
+/// the mouse to normal (`0x5fa538`, `0x5fa569`).
+pub(crate) fn world_enter_clear(world: &mut World) {
+    let was_mouse = mouse_bits(world);
+    if let Some(mut state) = world.get_resource_mut::<BindingsState>() {
+        state.clear_held();
+    }
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.autorun = false;
+        player.synced.reset();
+    }
+    super::camera::world_enter_in_call(world);
+    if was_mouse && !mouse_bits(world) {
+        last_mouse_bit_cleared(world, false);
+    }
+}
+
 /// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit: the mouse is in
 /// relative mode while one is held (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
 pub(crate) fn mouse_bits(world: &World) -> bool {

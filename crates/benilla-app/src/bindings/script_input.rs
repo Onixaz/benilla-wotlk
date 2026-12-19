@@ -71,6 +71,12 @@ impl BindingsState {
             .fold(0, |w, b| w | b)
     }
 
+    /// The input control's world enter clears every held bit, the started ones too (`0x5fa450` at
+    /// `0x5fac72`, mask `-1`).
+    pub(crate) fn clear_held(&mut self) {
+        self.held.clear();
+    }
+
     /// Apply one of Lua's binding calls' bit inside its call; a one-shot moves no bit, its engine
     /// half acting in the call ([`crate::script_calls`]).
     pub(crate) fn apply_script_input(&mut self, input: BindingInput) {

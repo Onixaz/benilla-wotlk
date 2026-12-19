@@ -683,10 +683,12 @@ fn feed_ui(world: &mut World, mut published: Local<crate::ui_script::VmMemo<Opti
         );
         true
     });
-    // The end's chat zone update follows its event (`0x51d7d8`, `0x51d915`).
+    // The end's chat zone update follows its event (`0x51d7d8`, `0x51d915`), then the input
+    // control's cursor bit and world enter (`0x51d91f`-`0x51d932`).
     if edge == Some(true) && !playing {
         crate::ui_chat::zone_update_after_cinematic(world);
         crate::ui_script::live::fire_handler_events(world);
+        crate::player::camera::cursor_bit_returned_in_call(world);
     }
 }
 

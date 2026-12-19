@@ -485,6 +485,41 @@ fn a_press_whose_bit_a_stop_cleared_leaves_the_idle_no_look() {
     assert!(!w.resource::<crate::target::WorldFrameRelative>().0);
 }
 
+/// The cinematic's end gives the cursor bit back and shows the cursor (`0x51d91f`, `0x5fa890` at
+/// `0x51d926`): a look that ended under it left the cursor hidden, and the end shows it again.
+#[test]
+fn the_cinematic_end_shows_the_cursor_a_look_left_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::playing_for_test());
+    lua(&mut w, "MouselookStop()");
+    assert!(!cursor(&mut w).visible);
+    w.insert_resource(crate::cinematic::Cinematic::default());
+    cursor_bit_returned_in_call(&mut w);
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible, "the end shows the cursor");
+}
+
+/// A look still on at a movie's or cinematic's stop ends there: the stop's world enter clears the
+/// whole word (`0x5fac60` at `0x51d932`, `0x5188e5`), whose last mouse bit's normal mode frees and
+/// shows the cursor (`0x5fa569`, `0x512de2`).
+#[test]
+fn the_stops_world_enter_ends_a_look_still_on() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    assert!(is_mouselooking(&w));
+    cursor_bit_returned_in_call(&mut w);
+    assert_eq!(w.resource::<CameraControl>().look, None);
+    assert!(!crate::player::mover_sync::mouse_bits(&w));
+    assert!(!is_mouselooking(&w));
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible);
+}
+
 /// The loading cover's world enter clears the whole word.
 #[test]
 fn the_cover_ends_a_scripted_mouselook() {
