@@ -378,7 +378,7 @@ fn key_gate_app() -> App {
             .chain()
             .in_set(bevy::app::AnimationSystems),
     );
-    app.add_systems(Update, (fire_fx_anim_events, advance_fx_anim));
+    app.add_systems(Update, (fire_fx_anim_events, advance_fx_anim).chain());
     app
 }
 
@@ -2059,5 +2059,262 @@ fn a_looping_effect_delivers_its_keys_in_time_order_across_records() {
         fired,
         b"ABABABA".to_vec(),
         "keys fire in time order across records and loops"
+    );
+}
+
+/// An app running the effect key walk and lifecycle over a manual `frame_ms` clock, with one
+/// effect root armed by `arm_effect_rig` from `clips` and attached to a linked unit at slot 0.
+/// Each clip is `(anim_id, duration, looping, events)`.
+fn armed_walk_app(
+    frame_ms: u64,
+    clips: &[(u16, f32, bool, Vec<benilla_assets::ClipEvent>)],
+    preferred: Option<u16>,
+    stage: Option<FxStage>,
+) -> (App, Entity, Entity) {
+    use benilla_assets::{AnimClip, ModelAnimations, ModelJoint, ModelSkeleton, PoseSource};
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    const PATH: &str = "Spells\\WalkEffect.mdx";
+    let mut app = key_gate_app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(frame_ms),
+    ));
+    let handles: Vec<_> = clips
+        .iter()
+        .map(|(_, duration, _, _)| {
+            let mut clip = AnimationClip::default();
+            clip.set_duration(*duration);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(clip)
+        })
+        .collect();
+    let mut graph = AnimationGraph::new();
+    let graph_root = graph.root;
+    let nodes: Vec<_> = handles
+        .into_iter()
+        .map(|h| graph.add_clip(h, 1.0, graph_root))
+        .collect();
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut pose = PoseSource::default();
+    for (i, &node) in nodes.iter().enumerate() {
+        pose.set_node_seq(node, i);
+    }
+    let anim_clips: Vec<AnimClip> = clips
+        .iter()
+        .enumerate()
+        .map(|(i, (anim_id, duration, looping, events))| AnimClip {
+            anim_id: *anim_id,
+            seq_index: i,
+            node: nodes[i],
+            looping: *looping,
+            duration: *duration,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: events.clone().into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        })
+        .collect();
+    let anims = ModelAnimations {
+        graph: graph.clone(),
+        clips: anim_clips,
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut fxdm = crate::entities::display::empty_shell();
+    fxdm.parts = Some(Vec::new());
+    fxdm.animations = Some(anims.clone());
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(PATH.to_string(), fxdm)]),
+    });
+    let mut dm = crate::entities::display::empty_shell();
+    dm.skeleton = ModelSkeleton {
+        joints: vec![ModelJoint {
+            parent: -1,
+            local_translation: Vec3::ZERO,
+            billboard: None,
+            parent_arm: None,
+        }],
+        head_bone: None,
+        spine_bone: None,
+        wheel_bones: [None; 8],
+    };
+    dm.animations = Some(anims);
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+        ))
+        .id();
+    {
+        let mut commands = app.world_mut().commands();
+        let (_pose, armed) = arm_effect_rig(&mut commands, root, &dm, preferred, stage);
+        assert!(armed, "a preferred clip is armed");
+    }
+    app.world_mut().flush();
+    app.world_mut().entity_mut(unit).insert(FxAttached {
+        instances: vec![FxInstance {
+            spell_id: 1,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: stage.unwrap_or(FxStage::State),
+            tag: 0,
+            effect: 1,
+            path: PATH.to_string(),
+            scale: 1.0,
+            attach: None,
+            own_alpha: false,
+            kit_anim: None,
+            root: Some(root),
+            expires: None,
+            decaying: false,
+            precast: None,
+        }],
+    });
+    (app, root, unit)
+}
+
+fn key_at(time: f32, ident: [u8; 4]) -> benilla_assets::ClipEvent {
+    benilla_assets::ClipEvent {
+        time,
+        ident,
+        data: 0,
+        bone: 0,
+        offset: Vec3::ZERO,
+        point: Vec3::ZERO,
+    }
+}
+
+/// The scaled key time multiplies the integer key by the inverse rate at x87's 53-bit precision
+/// and truncates (`0x8310b5`-`0x8310cd`), not as an f32 product: a 6 ms key at rate 1.2 is
+/// 4.9999999 ms and truncates to 4, not the 5 an f32 product rounds to.
+#[test]
+fn a_scaled_key_truncates_the_x87_product_not_a_rounded_f32() {
+    let (mut app, root) = period_fx_app(1.0, 1.2, 1, &[(0.006, *b"$K06")], false);
+    let (fires, _) = period_fires(&mut app, root, 12, &[*b"$K06"]);
+    assert_eq!(
+        fires[0],
+        vec![4],
+        "the 6 ms key fires at 4 ms: {:?}",
+        fires[0]
+    );
+}
+
+/// A Relive-stage clamped sequence re-arms the completed id with a new start on each completion
+/// (`0x7435a0` calls `0x832ab0`, which sets the sequence up at `0x826b00`): the key fires on every
+/// pass, its anchor moving to the completion frame rather than staying at the spawn.
+#[test]
+fn a_relive_clamping_sequence_moves_its_anchor_and_fires_its_key_each_pass() {
+    let (mut app, root, _unit) = armed_walk_app(
+        50,
+        &[(0, 0.1, false, vec![key_at(0.05, *b"$RPR")])],
+        None,
+        Some(FxStage::Relive),
+    );
+    let (fires, _) = period_fires(&mut app, root, 7, &[*b"$RPR"]);
+    assert_eq!(
+        fires[0],
+        vec![50, 150, 250],
+        "the 50 ms key fires every 100 ms pass: {:?}",
+        fires[0]
+    );
+}
+
+/// In a looping birth's completion frame (`0x83238a`-`0x83239e`) the completion reset (`0x82e790`)
+/// drops the keys the event walk queued before the end and re-walks from the end time on the
+/// handover state: a 30 ms birth keyed at 20 and 50 ms hands over to a 1 s Hold keyed at 0 and
+/// 20 ms when the 100 ms frame covers the loop end (window 0..100], so only Hold's 0 ms key fires
+/// in that frame, and its 20 ms key the next.
+#[test]
+fn a_completion_reset_drops_the_queued_keys_and_walks_the_handover_state() {
+    let (mut app, root, _unit) = armed_walk_app(
+        100,
+        &[
+            (
+                0,
+                0.03,
+                true,
+                vec![key_at(0.02, *b"$BEF"), key_at(0.05, *b"$AFT")],
+            ),
+            (
+                super::lifecycle::ANIM_HOLD,
+                1.0,
+                true,
+                vec![key_at(0.0, *b"$HL0"), key_at(0.02, *b"$HL2")],
+            ),
+        ],
+        None,
+        Some(FxStage::State),
+    );
+    let (fires, _) = period_fires(&mut app, root, 4, &[*b"$BEF", *b"$AFT", *b"$HL0", *b"$HL2"]);
+    assert!(
+        fires[0].is_empty() && fires[1].is_empty(),
+        "the birth's queued keys are dropped in the completion frame: {:?}",
+        &fires[..2]
+    );
+    assert_eq!(
+        fires[2],
+        vec![100],
+        "the handover state's 0 ms key fires in the re-walk from the end: {:?}",
+        fires[2]
+    );
+    assert_eq!(
+        fires[3],
+        vec![200],
+        "the handover state's 20 ms key fires on the next frame: {:?}",
+        fires[3]
+    );
+}
+
+/// An effect armed on a preferred sequence other than the first walks the sequence its bone state
+/// is playing (`0x8322f3` reads the sequence word at state `+0x48`, pushed at `0x8323b8`), so the
+/// InFlight clip's key fires and the unplayed first clip's key never does.
+#[test]
+fn an_effect_armed_on_a_later_sequence_walks_that_clip() {
+    let (mut app, root, _unit) = armed_walk_app(
+        50,
+        &[
+            (1, 1.0, true, vec![key_at(0.05, *b"$BAD")]),
+            (7, 1.0, true, vec![key_at(0.05, *b"$PRF")]),
+        ],
+        Some(7),
+        None,
+    );
+    let (fires, _) = period_fires(&mut app, root, 5, &[*b"$BAD", *b"$PRF"]);
+    assert!(fires[0].is_empty(), "the unplayed clip's key never fires");
+    assert_eq!(
+        fires[1],
+        vec![50],
+        "the playing clip's key fires: {:?}",
+        fires[1]
     );
 }
