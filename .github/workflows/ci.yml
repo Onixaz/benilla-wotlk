@@ -1,8 +1,9 @@
 # scripts/gates.sh, the land gates, on Linux for every pull request: a red one is seen before
 # anyone builds it. The chain reads no WoW install, so it runs here as it runs anywhere; the engine
 # boot draws to Xvfb through Mesa's software Vulkan. The data-gated tests and the player build
-# (scripts/check.sh) and a live run happen on the maintainer's machine. A second job checks the census
-# owners against the issues (scripts/census-owners.sh).
+# (scripts/check.sh) and a live run happen on the maintainer's machine. A second job runs clippy on
+# macOS and Windows, whose platform code Linux never builds; a third checks the census owners against
+# the issues (scripts/census-owners.sh).
 name: CI
 
 on:
@@ -47,6 +48,32 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: gates
         run: xvfb-run -a scripts/gates.sh
+
+  # The platform seams: a `cfg(target_os)` block, a target dependency or a `#[link]` builds only on
+  # its own platform, so the Linux gates never compile the macOS or Windows code. Clippy on each
+  # (check only: no tests, no install) fails a change that breaks a platform it was not built on.
+  platform-clippy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: rustup toolchain install && rustc -V
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: clippy
+        shell: bash
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The census rows' owner issues (scripts/census-owners.sh): none closed, and none this pull
   # request closes while it still owns rows.

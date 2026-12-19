@@ -260,7 +260,21 @@ fn feed_music_suppression(
     }
 }
 
-/// The backend output; `mixer` is `None` with no device or under `$WOW_NOSOUND`. Non-Send: the
+/// Why the output opens no device, if it does not. `$WOW_NOSOUND` (a silent unattended run) and
+/// `$WOW_CAPTURE` open none, so they never hold the audio hardware against a session someone is
+/// listening to; nor does a test build, whose clients against the install would play its files
+/// aloud (a movie trigger plays the movie's sound).
+fn silenced() -> Option<String> {
+    if cfg!(test) {
+        return Some("a test build".to_owned());
+    }
+    ["WOW_NOSOUND", "WOW_CAPTURE"]
+        .into_iter()
+        .find(|v| std::env::var_os(v).is_some())
+        .map(|v| format!("${v}"))
+}
+
+/// The backend output; `mixer` is `None` with no device or when [`silenced`]. Non-Send: the
 /// device stream is not `Send` on every platform, so audio systems run on the main thread.
 pub(crate) struct SoundOutput {
     pub(crate) mixer: Option<Mixer>,
@@ -419,11 +433,7 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.add_observer(on_cvar);
-        // `$WOW_NOSOUND` (a silent unattended run) and `$WOW_CAPTURE` open no device at all, so
-        // they never hold the audio hardware against a session someone is listening to.
-        let silent = ["WOW_NOSOUND", "WOW_CAPTURE"]
-            .into_iter()
-            .find(|v| std::env::var_os(v).is_some());
+        let silent = silenced();
         // Before the mixer: the probe's taps are main-track effects, fixed when kira builds it.
         let probe_dir = if silent.is_some() {
             None
@@ -431,9 +441,9 @@ impl Plugin for SoundPlugin {
             probe::output_dir()
         };
         let (drivers, settings) = engine::boot_settings();
-        let mixer = if let Some(var) = silent {
-            info!("${var} set — audio disabled");
-            crate::client_logs::log_sound_init(&format!("Audio disabled (${var})"));
+        let mixer = if let Some(why) = silent {
+            info!("{why} — audio disabled");
+            crate::client_logs::log_sound_init(&format!("Audio disabled ({why})"));
             None
         } else {
             match Mixer::new(probe_dir.as_deref(), drivers.device(settings.driver)) {
@@ -757,4 +767,13 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
         MIX_HEALTH_REPORT.as_secs(),
         20.0 * level.reduction.max(1e-6).log10(),
     );
+}
+
+#[cfg(test)]
+mod silence_tests {
+    /// A test build opens no audio device, whatever the environment says.
+    #[test]
+    fn a_test_build_opens_no_device() {
+        assert_eq!(super::silenced().as_deref(), Some("a test build"));
+    }
 }
