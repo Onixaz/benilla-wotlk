@@ -729,6 +729,53 @@ mod tests {
         assert_eq!(step_params.sample_at(clock, 0.0).gravity, 0.0);
     }
 
+    /// A linear track whose primary slot has no keys still blends its secondary slot from the
+    /// default (`0x82b368` -> `0x82b3b8` stores the default, then `0x82b3c0`-`0x82b3c4` and
+    /// `0x82b3dd` test the track's own interpolation and global-sequence words); a step track
+    /// returns before the blend branch.
+    #[test]
+    fn a_linear_track_blends_from_the_default_when_the_primary_slot_is_keyless() {
+        let slots = slots(&[((0, 1000), true), ((1001, 2001), true)]);
+        let interp = |w: u16| {
+            track(
+                w,
+                &[(0, 10.0), (500, 10.0), (1001, 0.0), (1501, 0.0)],
+                &[(0, 1), (2, 3)],
+            )
+        };
+        let linear = interp(1);
+        let step = interp(0);
+        // Primary slot 1 is keyless (default 0); secondary slot 0 holds 10; factor 0.25 → 2.5.
+        let clock = TrackClock {
+            seq: Some(1),
+            time: 0.1,
+            secondary_seq: Some(0),
+            secondary_time: 0.1,
+            blend: 0.25,
+        };
+        let mut timing = EmitTiming::bake(&linear, &M2ScalarTrack::default(), &slots, &[]);
+        timing.rate[1] = None;
+        assert!((timing.rate_at(clock, 0.0) - 2.5).abs() < 1e-5);
+        let mut step_timing = EmitTiming::bake(&step, &M2ScalarTrack::default(), &slots, &[]);
+        step_timing.rate[1] = None;
+        assert_eq!(
+            step_timing.rate_at(clock, 0.0),
+            0.0,
+            "a step track keeps the default without blending"
+        );
+        let empty = M2ScalarTrack::default();
+        let mut tracks = [&empty; 9];
+        tracks[4] = &linear;
+        let mut params = EmitParams::bake(tracks, &slots, &[]);
+        params.channels[4][1] = None;
+        assert!((params.sample_at(clock, 0.0).gravity - 2.5).abs() < 1e-5);
+        let mut tracks = [&empty; 9];
+        tracks[4] = &step;
+        let mut step_params = EmitParams::bake(tracks, &slots, &[]);
+        step_params.channels[4][1] = None;
+        assert_eq!(step_params.sample_at(clock, 0.0).gravity, 0.0);
+    }
+
     /// A constant parameter set folds to the value the track walk gives at any time and slot; a
     /// keyed channel or one that differs per slot keeps the walk.
     #[test]

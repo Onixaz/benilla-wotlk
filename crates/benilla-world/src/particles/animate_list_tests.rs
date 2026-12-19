@@ -979,3 +979,91 @@ fn a_gated_off_emitters_live_pool_holds_its_last_sampled_params() {
         "the gate back on samples the track again"
     );
 }
+
+/// `model+0x90` is set only after the model's animate pass at full alpha (`0x828f6d` compares
+/// `+0x198` with 1.0, `0x828f7b` stores 1), not on an emitter's first sample: a model still
+/// fading in keeps sampling every parameter and rate track while its enable byte is zero
+/// (`0x82d3e3`-`0x82d3f3` skips the samples only once that byte is set).
+#[test]
+fn a_fading_in_models_gated_off_emitter_keeps_sampling_its_tracks() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let step = |keys: Vec<(f32, f32)>| benilla_formats::ScalarAnim {
+        period: 4.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys,
+    };
+    let mut def = crate::testing::plain_particle_def();
+    def.timing = benilla_formats::EmitTiming::gated_slots(
+        10.0,
+        vec![Some(step(vec![(0.0, 1.0), (0.15, 0.0), (0.7, 1.0)]))],
+    );
+    def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![step(vec![(0.0, 0.0), (0.15, 100.0)])]);
+    let emitter = ModelEmitter {
+        def,
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let spawn = |app: &mut App, alpha: f32| {
+        let host = app
+            .world_mut()
+            .spawn(crate::model_fade::ModelAlpha(alpha))
+            .id();
+        let em = emitter.clone();
+        let e = app
+            .world_mut()
+            .run_system_once(move |mut c: Commands| {
+                spawn_emitter(
+                    &mut c,
+                    &em,
+                    Transform::from_translation(center),
+                    EmitterFrames {
+                        alpha: Some(host),
+                        ..default()
+                    },
+                    EmitClock::Pinned,
+                )
+            })
+            .unwrap()
+            .expect("the emitter spawns");
+        app.world_mut()
+            .entity_mut(e)
+            .insert(GlobalTransform::from_translation(center));
+        (host, e)
+    };
+    let (fading, fading_e) = spawn(&mut app, 0.5);
+    let (opaque, opaque_e) = spawn(&mut app, 1.0);
+    for _ in 0..4 {
+        app.update();
+    }
+    let fastest = |e: Entity| {
+        cloud(&app, e)
+            .particles
+            .iter()
+            .map(|p| p.vel.length())
+            .fold(0.0, f32::max)
+    };
+    assert!(
+        fastest(fading_e) > 10.0,
+        "the fading model samples the gate-off gravity 100, got {}",
+        fastest(fading_e)
+    );
+    assert!(
+        fastest(opaque_e) < 1e-3,
+        "the full-alpha model holds the gravity 0 sampled before 0.15 s, got {}",
+        fastest(opaque_e)
+    );
+}

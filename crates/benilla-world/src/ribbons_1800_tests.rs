@@ -554,3 +554,64 @@ fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
         "the second variation's slot 1 reads its own lit window at 0.1 s"
     );
 }
+
+/// A fixed-slot trail (a worn item or a placed doodad) keeps advancing its clip time
+/// (`0x8307a0`, `0x8307aa`-`0x830905` sample at the ribbon bone's live clip time), so a height
+/// ramp and an enable window closing at t = 0 never freeze it: they read the trail's age,
+/// wrapped by the slot's loop.
+#[test]
+fn a_fixed_slot_ribbon_samples_its_tracks_on_the_trails_age() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = ribbon_test_app();
+    let owner = spawn_ribbon_owner(&mut app, [10.0, 0.0, 0.0], true);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut ribbon = test_ribbon_model(texture);
+    ribbon.def.height_above =
+        benilla_formats::RibbonTrack::one_slot(vec![(0.0, 0.0), (1.0, 2.0)], 2.0, false, true);
+    ribbon.def.height_below = benilla_formats::RibbonTrack::constant(0.0);
+    ribbon.def.visible = Some(benilla_formats::RibbonVisibility::new(
+        std::collections::HashMap::from([(0u16, vec![(0.0, false), (0.2, true)])]),
+    ));
+    let trail = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| {
+            spawn_ribbon(
+                &mut commands,
+                &ribbon,
+                owner,
+                false,
+                1.0,
+                RibbonSeq::Fixed(0),
+                None,
+                None,
+            )
+        })
+        .unwrap()
+        .expect("the trail spawns");
+    app.world_mut()
+        .entity_mut(trail)
+        .insert(GlobalTransform::IDENTITY);
+    for _ in 0..4 {
+        app.update();
+    }
+    let widest = app
+        .world()
+        .get::<RibbonTrail>(trail)
+        .unwrap()
+        .edges
+        .iter()
+        .map(|e| (e.top - e.bottom).length())
+        .fold(0.0, f32::max);
+    assert!(
+        edges(&app, trail) >= 2,
+        "the enable window opens at 0.2 s of the trail's age"
+    );
+    assert!(
+        widest > 0.4,
+        "the height ramp reaches about 0.6 yd at 0.3 s, got {widest}"
+    );
+}

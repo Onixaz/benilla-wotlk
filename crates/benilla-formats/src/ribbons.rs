@@ -605,6 +605,48 @@ mod tests {
         assert_eq!(step.sample_at(clock, 0.0), 10.0, "step tracks never blend");
     }
 
+    /// A linear ribbon track whose primary slot has no keys blends the secondary slot from the
+    /// default (`0x82b368` -> `0x82b3b8` stores the default, then `0x82b3c0`-`0x82b3c4` and
+    /// `0x82b3dd` test the track's own words); a step track returns before the blend branch.
+    #[test]
+    fn a_linear_ribbon_track_blends_from_the_default_when_the_primary_slot_is_keyless() {
+        let slots = vec![
+            SeqSlot {
+                index: 0,
+                band: (0, 1000),
+                looping: true,
+            },
+            SeqSlot {
+                index: 1,
+                band: (1001, 2001),
+                looping: true,
+            },
+        ];
+        let make = |interp: u16| M2Track {
+            interp,
+            gseq: 0xffff,
+            ranges: vec![(0, 1), (2, 3)],
+            keys: vec![(0, 10.0), (500, 10.0), (1001, 0.0), (1501, 0.0)],
+        };
+        let clock = TrackClock {
+            seq: Some(1),
+            time: 0.25,
+            secondary_seq: Some(0),
+            secondary_time: 0.25,
+            blend: 0.25,
+        };
+        let mut linear = RibbonTrack::bake(&make(1), 0.0, &slots, &[], false);
+        linear.per_slot[1] = None;
+        assert!((linear.sample_at(clock, 0.0) - 2.5).abs() < 1e-6);
+        let mut step = RibbonTrack::bake(&make(0), 0.0, &slots, &[], false);
+        step.per_slot[1] = None;
+        assert_eq!(
+            step.sample_at(clock, 0.0),
+            0.0,
+            "step tracks keep the default without blending"
+        );
+    }
+
     /// Smite's impact slash is two ribbons keyed inside the band [3300, 4433]: height 0 to 0.167
     /// and back over 267 ms, alpha 1 to 0 by 467 ms.
     #[test]
