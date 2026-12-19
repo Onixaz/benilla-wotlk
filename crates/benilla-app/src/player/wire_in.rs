@@ -1635,6 +1635,11 @@ pub(crate) fn movement_destroyed(world: &mut World) {
         p.driven.block.release_path();
     }
     p.server_riding = false;
+    // The unit we drove dies with its block (its disable zeroes the mover, `0x7351c8`), and our
+    // body's own state with ours: our create forces its state again (`0x6f1520`) as the mover.
+    p.foreign_mover = None;
+    p.own_modes = None;
+    p.own_flying = None;
     p.body_queue = Default::default();
     p.body_path = None;
     p.body_ended = None;
@@ -3444,6 +3449,39 @@ mod handover_tests {
             [EYE],
             "the eye's forced speed goes to the stream's ack"
         );
+    }
+
+    /// A worldport while we drive another unit gives our next create back the mover: the unit we
+    /// drove dies with its block (`0x6f0c30` at `0x403b87`, its disable zeroing the mover at
+    /// `0x7351c8`), so a change naming our body after the port is ours, acked from our own state
+    /// (`0x732450` finds our unit, `0x717c50` stored it the mover).
+    #[test]
+    fn a_worldport_off_a_driven_unit_makes_our_body_the_mover_again() {
+        let (mut app, me, eye, rx) = harness();
+        control(app.world_mut(), EYE, true);
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.update();
+        assert_eq!(app.world().resource::<Player>().foreign_mover, Some(EYE));
+        movement_destroyed(app.world_mut());
+        app.world_mut().despawn(eye);
+        app.world_mut().entity_mut(me).insert(Embodied);
+        {
+            let p = app.world().resource::<Player>();
+            assert_eq!(p.foreign_mover, None);
+            assert!(p.own_modes.is_none() && p.own_flying.is_none());
+        }
+        rx.try_iter().count();
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 6,
+            mode: MoveMode::CanFly,
+            apply: false,
+            arrival: 0,
+        });
+        app.update();
+        let acks: Vec<_> = mode_acks(&rx).iter().map(|a| (a.0, a.1, a.2)).collect();
+        assert_eq!(acks, [(ME, MoveMode::CanFly, false)]);
     }
 
     /// The heartbeats on the wire as `(flags, pos)`.
