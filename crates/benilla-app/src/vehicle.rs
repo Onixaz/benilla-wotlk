@@ -1163,6 +1163,77 @@ mod tests {
         assert_eq!(heard(&mut w).len(), 6, "the init runs the tail each time");
     }
 
+    /// A transition-anim wait (`flag 0x200`, `0x748073`) on the mover (`0x74ba6d`-`0x74ba7a`) or on
+    /// its charmer (`0x74babf`-`0x74bac6`) holds the sliders bare; a charmer not held in the
+    /// object manager falls to `UNIT_FLAG_POSSESSED` and our own body (`0x74bae1`-`0x74bb03`).
+    #[test]
+    fn a_transition_anim_wait_holds_the_sliders_bare() {
+        let (mut w, me, cart) = world();
+        let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
+        cat.vehicles.get_mut(&36).unwrap().flags = 0x400 | 0x800;
+        w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
+        let store = |charmed_by: u32, flags: u32| {
+            ObjectStore(
+                ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                    (benilla_protocol::field::FIELD_UNIT_CHARMEDBY, charmed_by),
+                    (benilla_protocol::field::FIELD_UNIT_CHARMEDBY + 1, 0),
+                    (benilla_protocol::field::FIELD_UNIT_FLAGS, flags),
+                ])
+                .into_created(ObjectType::Unit),
+            )
+        };
+        w.entity_mut(cart).insert((
+            Vehicle {
+                id: 36,
+                raw_facing: 0.0,
+            },
+            store(ME as u32, 0),
+        ));
+        w.entity_mut(me).insert(Passenger {
+            vehicle: CART,
+            seat: 0,
+            state: SEATED,
+        });
+        let shown = |w: &mut World| {
+            control::update_sliders(w, Some(CART));
+            heard(w)
+        };
+        assert_eq!(
+            shown(&mut w),
+            ["VEHICLE_ANGLE_SHOW 1", "VEHICLE_POWER_SHOW 1"],
+            "a seated charmer enables the sliders"
+        );
+        w.entity_mut(me).insert(TransitWait::for_test(cart));
+        assert_eq!(
+            shown(&mut w),
+            ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"],
+            "the charmer waiting for its vehicle's anim"
+        );
+        w.entity_mut(me).remove::<TransitWait>();
+        w.entity_mut(cart).insert(TransitWait::for_test(cart));
+        assert_eq!(
+            shown(&mut w),
+            ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"],
+            "the mover waiting for its own vehicle's anim"
+        );
+        w.entity_mut(cart).remove::<TransitWait>();
+        const STRANGER: u64 = 0x21;
+        w.entity_mut(cart).insert(store(STRANGER as u32, 0));
+        assert_eq!(
+            shown(&mut w),
+            ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"],
+            "an unheld charmer falls to the mover being another unit"
+        );
+        w.entity_mut(cart)
+            .insert(store(STRANGER as u32, 0x100_0000));
+        assert_eq!(
+            shown(&mut w),
+            ["VEHICLE_ANGLE_SHOW 1", "VEHICLE_POWER_SHOW 1"],
+            "an unheld charmer falls to the possessed mover"
+        );
+    }
+
     /// A held passenger reads its seat on the vehicle and controls the vehicle it charms; an
     /// unheld group member reads the party record's seat id.
     #[test]

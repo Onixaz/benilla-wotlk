@@ -129,6 +129,23 @@ pub(crate) struct TransitWait {
     cue: bool,
 }
 
+#[cfg(test)]
+impl TransitWait {
+    /// A wait on `vehicle`'s transition anim that never ends on its own, for tests of the
+    /// passenger's flag `0x200` (`0x748073`).
+    pub(crate) fn for_test(vehicle: Entity) -> Self {
+        Self {
+            start_s: f64::INFINITY,
+            until_s: None,
+            vehicle,
+            seat: 0,
+            entering: false,
+            key_bone: None,
+            cue: false,
+        }
+    }
+}
+
 /// The longest a transport change waits for the vehicle (`0x748070`).
 const VEHICLE_WAIT_MAX_S: f64 = 3.0;
 

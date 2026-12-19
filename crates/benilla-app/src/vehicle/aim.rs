@@ -277,9 +277,11 @@ pub(crate) struct LiveAim<'w, 's> {
     >,
     index: Option<Res<'w, crate::net::GuidIndex>>,
     vehicles: Query<'w, 's, &'static super::Vehicle>,
+    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     tables: Option<Res<'w, super::VehicleTables>>,
     aim: Option<ResMut<'w, VehicleAim>>,
     passengers: Query<'w, 's, &'static super::Passenger>,
+    waits: Query<'w, 's, (), With<super::TransitWait>>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
     seat_stop: Option<Res<'w, super::SeatStop>>,
     far_sight: Option<Res<'w, crate::far_sight::FarSightCamera>>,
@@ -325,12 +327,16 @@ impl LiveAim<'_, '_> {
         let me = self.self_guid.as_deref().and_then(|g| g.0).unwrap_or(0);
         let stopped = self.seat_stop.as_deref().is_some_and(|s| s.at.is_some());
         let prevented = store.is_some_and(|s| {
+            let entity = |g: u64| self.index.as_deref().and_then(|i| i.0.get(&g).copied());
             super::control::movement_prevented(
                 guid.map_or(0, |g| g.0),
                 s,
+                |g| entity(g).and_then(|e| self.passengers.get(e).ok()).copied(),
+                |g| entity(g).is_some_and(|e| self.waits.contains(e)),
                 |g| {
-                    let e = *self.index.as_deref()?.0.get(&g)?;
-                    self.passengers.get(e).ok().copied()
+                    entity(g)
+                        .and_then(|e| self.stores.get(e).ok())
+                        .is_some_and(|store| store.is_unit())
                 },
                 me,
                 stopped,

@@ -1563,8 +1563,9 @@ fn the_camera_route_sets_the_offset_and_resets_a_key_moved_pitch_on_a_horizontal
 }
 
 /// The rest of `0x5fa790` refuses the mouse's vehicle pitch: a server path without `0x400`
-/// (`0x5fa7ee`-`0x5fa805`), a passenger transition (`0x5fa809` -> `0x74ba40`, the charmer's
-/// transition at `0x74baba`) and an active camera following another unit (`0x5fa85d`-`0x5fa873`).
+/// (`0x5fa7ee`-`0x5fa805`), a passenger transition (`0x5fa809` -> `0x74ba40`: the charmer's
+/// transition at `0x74baba`, the mover's and its charmer's anim wait at `0x74ba7a`/`0x74bac6`)
+/// and an active camera following another unit (`0x5fa85d`-`0x5fa873`).
 /// A vertical move sets the mover's pitch with the gate open and queues none in each closed state.
 #[test]
 fn a_gated_mouse_move_sets_no_vehicle_pitch() {
@@ -1638,6 +1639,35 @@ fn a_gated_mouse_move_sets_no_vehicle_pitch() {
         .get_mut::<crate::vehicle::Passenger>(me)
         .expect("seated")
         .state = 3;
+    // The charmer waits for the vehicle's transition anim (`flag 0x200`, `0x748073`).
+    let demolisher = entity(&rig, DEMOLISHER);
+    rig.app
+        .world_mut()
+        .entity_mut(me)
+        .insert(crate::vehicle::TransitWait::for_test(demolisher));
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a charmer waiting for the anim refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .entity_mut(me)
+        .remove::<crate::vehicle::TransitWait>();
+    // The mover waits for its own vehicle's transition anim (`0x74ba6d`-`0x74ba7a`).
+    rig.app
+        .world_mut()
+        .entity_mut(demolisher)
+        .insert(crate::vehicle::TransitWait::for_test(demolisher));
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a mover waiting for its vehicle's anim refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .entity_mut(demolisher)
+        .remove::<crate::vehicle::TransitWait>();
     // The active camera follows another unit than the mover.
     rig.app
         .world_mut()

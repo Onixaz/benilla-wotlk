@@ -23,30 +23,40 @@ use super::{Passenger, SeatStop, Vehicle, VehicleTables, SEATED};
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MoverGlobal(pub(crate) u64);
 
-/// `0x74ba40`, for the mover: a transition holds it (its own or its charmer's, the latter's state
-/// `0x74baba`), or its charmer's seat stops it, or nobody it may move holds it.
+/// `0x74ba40`, for the mover: its or its charmer's passenger transition (`0x74ba50`-`0x74babd`) or
+/// anim wait (`0x74ba6d`-`0x74ba7a`, `0x74babf`-`0x74bac6`), its charmer's stopped seat
+/// (`0x74bad3`), or nobody it may move holds it (`0x74bae1`-`0x74bb03`).
 pub(super) fn movement_prevented(
     mover: u64,
     store: &ObjectStore,
     passenger_of: impl Fn(u64) -> Option<Passenger>,
+    waiting: impl Fn(u64) -> bool,
+    held_unit: impl Fn(u64) -> bool,
     me: u64,
     stopped: bool,
 ) -> bool {
+    // `0x74ba50`-`0x74ba6c`: the mover's own passenger state in a transition.
     if passenger_of(mover).is_some_and(|p| p.state != 0 && p.state != SEATED) {
         return true;
     }
-    if let Some(charmer) = store.0.unit_charmed_by() {
-        let Some(p) = passenger_of(charmer) else {
-            return false;
-        };
-        if p.state != 0 && p.state != SEATED {
+    // `0x74ba6d`-`0x74ba7a`: the mover waiting for its vehicle's transition anim (`0x748073`).
+    if waiting(mover) {
+        return true;
+    }
+    // `0x74ba80`-`0x74baa7`: the charmer, held as a unit in the object manager.
+    if let Some(charmer) = store.0.unit_charmed_by().filter(|&c| held_unit(c)) {
+        // `0x74bab3`-`0x74babd`: its passenger state in a transition.
+        if passenger_of(charmer).is_some_and(|p| p.state != 0 && p.state != SEATED) {
             return true;
         }
-        // A charmer in a vehicle whose seat stopped its movement (the passenger's flag `0x8`,
-        // `0x74bad3`); only our own seat stops (`0x747fa0`).
-        return charmer == me && stopped && p.state == SEATED;
+        // `0x74babf`-`0x74bac6`: it waiting for its vehicle's transition anim (`0x748073`).
+        if waiting(charmer) {
+            return true;
+        }
+        // `0x74bac8`-`0x74bad9`: it in a vehicle whose seat stopped its movement (`0x747fa0`).
+        return charmer == me && stopped && passenger_of(charmer).is_some_and(|p| p.state != 0);
     }
-    // `UNIT_FLAG_POSSESSED` (`0x1000000`) or our own body.
+    // `0x74bae1`-`0x74bb03`: `UNIT_FLAG_POSSESSED` (`0x1000000`) or our own body.
     store.0.unit_flags() & 0x100_0000 == 0 && mover != me
 }
 
@@ -196,6 +206,7 @@ fn slider_facts(
     index: Res<GuidIndex>,
     units: Query<(&ObjectStore, Option<&Vehicle>)>,
     passengers: Query<&Passenger>,
+    waits: Query<(), With<super::TransitWait>>,
     self_guid: Res<SelfGuid>,
     mover: Option<Res<MoverGlobal>>,
     tables: Res<VehicleTables>,
@@ -204,6 +215,12 @@ fn slider_facts(
 ) -> (bool, bool, Option<[f32; 2]>) {
     let entity = |g: u64| index.0.get(&g).copied();
     let passenger_of = |g: u64| entity(g).and_then(|e| passengers.get(e).ok()).copied();
+    let waiting = |g: u64| entity(g).is_some_and(|e| waits.contains(e));
+    let held_unit = |g: u64| {
+        entity(g)
+            .and_then(|e| units.get(e).ok())
+            .is_some_and(|(store, _)| store.is_unit())
+    };
     let record_of = |g: u64| {
         let (_, v) = units.get(entity(g)?).ok()?;
         tables.vehicle(v?.id)
@@ -219,6 +236,8 @@ fn slider_facts(
                 unit,
                 store,
                 passenger_of,
+                waiting,
+                held_unit,
                 self_guid.0.unwrap_or(0),
                 stop.at.is_some(),
             )
@@ -294,8 +313,14 @@ mod tests {
                 state: SEATED,
             })
         };
-        assert!(!movement_prevented(CART, &charmed, seated, ME, false));
-        assert!(movement_prevented(CART, &charmed, seated, ME, true));
+        let held = |g: u64| g == ME;
+        let no_wait = |_: u64| false;
+        assert!(!movement_prevented(
+            CART, &charmed, seated, no_wait, held, ME, false
+        ));
+        assert!(movement_prevented(
+            CART, &charmed, seated, no_wait, held, ME, true
+        ));
         let entering = |g: u64| {
             (g == ME).then_some(Passenger {
                 vehicle: CART,
@@ -304,8 +329,16 @@ mod tests {
             })
         };
         assert!(
-            movement_prevented(CART, &charmed, entering, ME, false),
+            movement_prevented(CART, &charmed, entering, no_wait, held, ME, false),
             "a charmer in a transition holds the mover"
+        );
+        assert!(
+            movement_prevented(CART, &charmed, |_| None, |g| g == CART, held, ME, false),
+            "a mover waiting for its vehicle's anim holds it"
+        );
+        assert!(
+            movement_prevented(CART, &charmed, seated, |g| g == ME, held, ME, false),
+            "a charmer waiting for its vehicle's anim holds the mover"
         );
         let free = ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[(
@@ -314,13 +347,35 @@ mod tests {
             )])
             .into_created(benilla_protocol::messages::ObjectType::Unit),
         );
+        let unheld = |_: u64| false;
         assert!(
-            movement_prevented(CART, &free, |_| None, ME, false),
+            movement_prevented(CART, &free, |_| None, no_wait, unheld, ME, false),
             "not ours to move"
         );
         assert!(
-            !movement_prevented(ME, &free, |_| None, ME, false),
+            !movement_prevented(ME, &free, |_| None, no_wait, unheld, ME, false),
             "our own body"
+        );
+        assert!(
+            movement_prevented(CART, &charmed, |_| None, no_wait, unheld, ME, false),
+            "an unheld charmer falls to not ours to move"
+        );
+        assert!(
+            !movement_prevented(ME, &charmed, |_| None, no_wait, unheld, ME, false),
+            "an unheld charmer falls to our own body"
+        );
+        let possessed = ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (benilla_protocol::field::FIELD_UNIT_CHARMEDBY, ME as u32),
+                (benilla_protocol::field::FIELD_UNIT_CHARMEDBY + 1, 0),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x100_0000),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Unit),
+        );
+        assert!(
+            !movement_prevented(CART, &possessed, |_| None, no_wait, unheld, ME, false),
+            "an unheld charmer falls to the possessed mover"
         );
     }
 }
