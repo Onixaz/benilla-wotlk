@@ -1337,9 +1337,18 @@ pub(super) fn attach_spell_fx(
     }
 }
 
+/// One event key occurrence in the frame window, its ms time and walk-order tie break.
+#[derive(Clone, Copy)]
+pub(super) struct FiredKey {
+    time_ms: i64,
+    event: u32,
+    order: u32,
+}
+
 /// Fire the event keyframes each instance's clip crossed since last frame, at the host unit, so a
-/// sound authored in the effect's own M2 plays. A key at 0 fires on the first frame the scene
-/// clock advances: the level-up pillar's `$SND(888)` sits at 0.033 s.
+/// sound authored in the effect's own M2 plays. The reference walk shrinks its window top to the
+/// earliest key and re-walks from it (`0x8310f8`-`0x831106`, `0x83241f`-`0x832424`), so every key
+/// in the window fires once in ascending time order across records (`0x830fb0`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn fire_fx_anim_events(
     mut commands: Commands,
@@ -1355,6 +1364,7 @@ pub(super) fn fire_fx_anim_events(
     fx: Option<Res<SpellFx>>,
     mut last: Local<EntityHashMap<i64>>,
     mut seen: Local<Vec<Entity>>,
+    mut pending: Local<Vec<FiredKey>>,
     mut out: MessageWriter<AnimSoundEvent>,
 ) {
     let Some(fx) = fx else { return };
@@ -1415,14 +1425,20 @@ pub(super) fn fire_fx_anim_events(
             } else {
                 0
             };
-            for e in clip.events.iter() {
+            pending.clear();
+            let mut order = 0u32;
+            for (ei, e) in clip.events.iter().enumerate() {
                 let key_ms = (f64::from(e.time) * 1000.0).round_ties_even() as i64;
                 let scaled = (key_ms as f32 * inv) as i64;
+                let event = ei as u32;
                 if !clip.looping {
                     if scaled > prev && scaled <= elapsed {
-                        crate::creature_anim::events::fire_clip_event(
-                            clip, unit, e, &frame, &mut out,
-                        );
+                        pending.push(FiredKey {
+                            time_ms: scaled,
+                            event,
+                            order,
+                        });
+                        order += 1;
                     }
                     continue;
                 }
@@ -1432,9 +1448,20 @@ pub(super) fn fire_fx_anim_events(
                 let m_hi =
                     ((elapsed - start_loop) / d).min((elapsed - scaled - start_loop).div_euclid(d));
                 let m_lo = ((prev - scaled - start_loop).div_euclid(d) + 1).max(0);
-                for _ in m_lo..=m_hi {
-                    crate::creature_anim::events::fire_clip_event(clip, unit, e, &frame, &mut out);
+                for m in m_lo..=m_hi {
+                    pending.push(FiredKey {
+                        time_ms: start_loop + m * d + scaled,
+                        event,
+                        order,
+                    });
+                    order += 1;
                 }
+            }
+            // Every key of the window fires once, earliest first; ties keep event-list order.
+            pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
+            for k in pending.iter() {
+                let e = &clip.events[k.event as usize];
+                crate::creature_anim::events::fire_clip_event(clip, unit, e, &frame, &mut out);
             }
         }
     }

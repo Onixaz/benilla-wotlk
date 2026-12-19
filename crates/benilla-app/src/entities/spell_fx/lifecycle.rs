@@ -175,6 +175,11 @@ pub(crate) fn advance_fx_anim(
             commands.entity(root).try_remove::<FxAnimLife>();
             continue;
         }
+        if time.delta().is_zero() {
+            // A zero scene delta returns before the callback walk (`0x83229c`), keeping the
+            // loop-window latch for the first tick that advances the clock.
+            continue;
+        }
         let FxAnimLife::Birth(armed) = *life else {
             continue; // settled: nothing changes on completion
         };
@@ -204,7 +209,8 @@ pub(crate) fn advance_fx_anim(
             };
             let d = i64::from(period);
             let loops = if previous >= 0 { previous / d } else { 0 };
-            let end = (loops + 1) * d;
+            // The loop end is one ms before the next loop start (`0x832384` subtracts 1).
+            let end = (loops + 1) * d - 1;
             loop_done = end > previous && end <= elapsed;
         }
         if parked {
