@@ -212,7 +212,7 @@ impl UiScript {
         let stop = model.mouseover;
         let sorted = order::traversal(&model.arena);
         let mut walked = Vec::new();
-        for fh in order::walk_order(&sorted) {
+        for fh in order::walk_order(&sorted, &model.arena) {
             let landed = stop == Some(fh);
             let minimap = model
                 .arena
@@ -296,7 +296,9 @@ impl UiScript {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
-        order::hit_test(&sorted, |fh| frame_hits(&model, &scroll_sources, fh, x, y))
+        order::hit_test(&sorted, &model.arena, order::EventList::Mouse, |fh| {
+            frame_hits(&model, &scroll_sources, fh, x, y)
+        })
     }
 
     /// [`Self::hit_test`] over the frames that take the wheel: the same rect and clip rules, gated
@@ -305,16 +307,10 @@ impl UiScript {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
-        let fh = order::hit_test(&sorted, |fh| {
+        let fh = order::hit_test(&sorted, &model.arena, order::EventList::Wheel, |fh| {
             // The wheel flag alone: the wheel index is separate from the mouse's, so the wheel
             // passes a frame that only takes the mouse, as a scroll pane's chrome does.
-            model.arena.is_mouse_wheel_enabled(fh)
-                && model
-                    .resolved
-                    .get(&fh)
-                    .is_some_and(|r| point_in_rect(hit_rect(&model, fh, *r), x, y))
-                && effective_clip(&model, &scroll_sources, fh)
-                    .is_none_or(|c| point_in_rect(c, x, y))
+            model.arena.is_mouse_wheel_enabled(fh) && rect_hits(&model, &scroll_sources, fh, x, y)
         })?;
         model.frame_to_id.get(&fh).copied()
     }
@@ -434,15 +430,17 @@ impl UiScript {
             let step = {
                 let mut model = self.model_mut();
                 let sources = scroll_clip_sources(&model);
-                // The firing frame's own hit test after its handler (`0x48f9d0`), shown or not.
+                // The firing frame's own hit test after its handler (`0x48f9d0`), shown or not
+                // and whatever its mouse flag.
                 if let Some((fh, _)) = fired {
-                    if frame_hits(&model, &sources, fh, x, y) {
+                    if rect_hits(&model, &sources, fh, x, y) {
                         return (model.frame_to_id.get(&fh).copied(), true);
                     }
                 }
                 let sorted = order::traversal(&model.arena);
+                let walk: Vec<FrameHandle> = order::walk_order(&sorted, &model.arena).collect();
                 let mut step = WalkStep::Stop(None);
-                for fh in order::walk_order(&sorted) {
+                for fh in walk {
                     let Some(place) = order::WalkPlace::of(&model.arena, fh) else {
                         continue;
                     };
@@ -507,20 +505,16 @@ impl UiScript {
     /// and while a frame moves or sizes only advances it with no hit test (`0x494633` ->
     /// `0x49465e` -> `0x494663`).
     pub(crate) fn mouse_walk(&mut self, x: f32, y: f32, repick: bool) -> Option<u32> {
-        let (still, moving_or_sizing, current_hover) = {
+        // The focus as the move starts (`0x4945d7`), which the walk's stop frame is compared with.
+        let (still, moving_or_sizing, current_hover, start_focus) = {
             let model = self.model_ref();
-            let current = model.mouseover.and_then(|h| {
-                model
-                    .arena
-                    .frame(h)
-                    .is_some()
-                    .then(|| model.frame_to_id.get(&h).copied())
-                    .flatten()
-            });
+            let start = model.mouseover.filter(|&h| model.arena.frame(h).is_some());
+            let current = start.and_then(|h| model.frame_to_id.get(&h).copied());
             (
                 model.cursor_walked && model.cursor_pos == (x, y) && model.color_drag.is_none(),
                 model.moving.is_some() || model.sizing.is_some(),
                 current,
+                start,
             )
         };
         // A move to a new place replaces the kept event, its button none (`0x47fec2`, `0x49462c`).
@@ -585,18 +579,13 @@ impl UiScript {
         ) = {
             let mut model = self.model_mut();
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
-            if new_handle == model.mouseover {
+            // Against the focus the move started with, whatever a drag start's handler did to it
+            // since (`0x4946e5`-`0x4946ea`); a changed one runs that focus's exit (`0x494704`).
+            if new_handle == start_focus {
                 (None, None, None, false, false)
             } else {
-                let old_id = model.mouseover.and_then(|h| {
-                    model
-                        .arena
-                        .frame(h)
-                        .is_some()
-                        .then(|| model.frame_to_id.get(&h).copied())
-                        .flatten()
-                });
-                let old_handle = model.mouseover;
+                let old_handle = start_focus.filter(|&h| model.arena.frame(h).is_some());
+                let old_id = old_handle.and_then(|h| model.frame_to_id.get(&h).copied());
                 // A Minimap losing the focus hides `GameTooltip` in its cursor exit (`0x494704` ->
                 // `0x57d580`, the hide at `0x57d58c`), whoever owns it; its blip masks stay.
                 let minimap_exit = old_handle
@@ -1219,10 +1208,11 @@ enum WalkStep {
     Stop(Option<u32>),
 }
 
-/// A frame's own hit test (`0x48f730`): mouse-enabled, or over one of its hyperlink spans, with the
-/// cursor in its hit rect and clip. The chat frame takes no mouse (`[+0xcc] = 0`); the reference
-/// gives each span a mouse-enabled hyperlink-button child that routes its scripts to the parent, so
-/// a chat window hits only over a link and drags by its tab, not its body.
+/// A frame the walk reaches and its own hit test (`0x48f730`): in the mouse list, or over one of its
+/// hyperlink spans, with the cursor in its hit rect and clip. The chat frame takes no mouse
+/// (`[+0xcc] = 0`); the reference gives each span a mouse-enabled hyperlink-button child that routes
+/// its scripts to the parent, so a chat window hits only over a link and drags by its tab, not its
+/// body.
 fn frame_hits(
     model: &Model,
     sources: &crate::widget::HandleMap<FrameHandle, Rect>,
@@ -1231,9 +1221,21 @@ fn frame_hits(
     y: f32,
 ) -> bool {
     (model.arena.is_mouse_enabled(fh) || link_span_hit(model, fh, x, y))
-        && model
-            .resolved
-            .get(&fh)
-            .is_some_and(|r| point_in_rect(hit_rect(model, fh, *r), x, y))
+        && rect_hits(model, sources, fh, x, y)
+}
+
+/// The hit test alone (`0x48f730`): the laid-out rect (`0x48f736`) and the clip, never the mouse
+/// flag.
+fn rect_hits(
+    model: &Model,
+    sources: &crate::widget::HandleMap<FrameHandle, Rect>,
+    fh: FrameHandle,
+    x: f32,
+    y: f32,
+) -> bool {
+    model
+        .resolved
+        .get(&fh)
+        .is_some_and(|r| point_in_rect(hit_rect(model, fh, *r), x, y))
         && effective_clip(model, sources, fh).is_none_or(|c| point_in_rect(c, x, y))
 }

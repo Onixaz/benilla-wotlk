@@ -633,4 +633,45 @@ mod tests {
         assert_eq!(seen, ["WorldFrame", "enter D1"]);
         assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
+    /// A frame linked before the firing frame in its plane, its mouse off, has it turned on by the
+    /// handler: the mouse list takes it at the tail of its level (`0x48f6d0` -> `0x495670`), behind
+    /// the firing frame though drawn below it, so the walk reaches it and it takes the hover.
+    #[test]
+    fn a_drag_start_that_turns_on_an_earlier_linked_frames_mouse_walks_it() {
+        let s = resume_script(
+            r#"local e = cover("E", "DIALOG"); e:EnableMouse(false)
+            WorldFrame:SetFrameStrata("DIALOG")
+            cover("D1", "LOW")"#,
+            "E:EnableMouse(true)",
+        );
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["WorldFrame", "enter E"]);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// The firing frame turns its own mouse off with the cursor still on it: its hit test after the
+    /// handler reads the rect alone (`0x48f9d0` -> `0x48f730`), so it is still the stop frame, the
+    /// focus the move started with (`0x4946e5`), and nothing enters. Its leave ran inside the call
+    /// (`0x4959e0`) and the repick it armed (`0x4959c2`) gives the hover to the frame below.
+    #[test]
+    fn a_drag_start_that_turns_off_its_own_mouse_still_stops_the_walk() {
+        let mut s = resume_script(
+            r#"WorldFrame:SetFrameStrata("DIALOG"); WorldFrame:SetAllPoints()
+            WorldFrame:SetScript("OnLeave", function() seen[#seen + 1] = "leave WorldFrame" end)
+            cover("D1", "BACKGROUND")"#,
+            "self:EnableMouse(false)",
+        );
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["WorldFrame", "leave WorldFrame"]);
+        assert_eq!(
+            s.eval::<Option<String>>("local f = GetMouseFocus() return f and f:GetName()")
+                .unwrap(),
+            None
+        );
+        assert!(s.hover_repick_armed());
+        s.tick(0.016);
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["WorldFrame", "leave WorldFrame", "enter D1"]);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
 }
