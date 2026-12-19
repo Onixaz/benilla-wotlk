@@ -799,10 +799,20 @@ impl UiScript {
         };
         if ended {
             self.fire_drag_stop(h);
-            // The drop goes to the mouse focus (`0x48fd2c`), the world frame's in relative mode
-            // (`0x512d7d`).
-            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new()) {
-                self.push_error(e);
+            // The drop goes to the mouse focus as the release reads it (`[root+0x78]` at
+            // `0x48fd16`-`0x48fd2c`), none with none.
+            let focus = {
+                let model = self.model_ref();
+                model
+                    .mouseover
+                    .and_then(|f| model.frame_to_id.get(&f).copied())
+            };
+            if let Some(focus) = focus {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, focus, "OnReceiveDrag", Vec::new())
+                {
+                    self.push_error(e);
+                }
             }
             return;
         }
