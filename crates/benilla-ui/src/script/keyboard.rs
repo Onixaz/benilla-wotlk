@@ -28,13 +28,14 @@ enum Channel {
 }
 
 /// The walk order: keyboard-enabled, effectively-visible frames, strata TOOLTIP down to WORLD, then
-/// level descending, ties oldest registration first as the inserter keeps them.
+/// level descending, ties in the key list's registration order (`0x495670` puts each new frame
+/// after its level's others), which a turn-on while shown moves to the tail.
 fn walk_order(model: &Model) -> Vec<FrameHandle> {
-    let mut candidates: Vec<(FrameHandle, u8, u16, u32)> = model
+    let mut candidates: Vec<(FrameHandle, u8, u16, u64)> = model
         .arena
         .iter_frames()
         .filter(|(_, f)| f.effective_visible && f.keyboard_enabled)
-        .map(|(h, f)| (h, f.strata as u8, f.level, f.insertion_seq))
+        .map(|(h, f)| (h, f.strata as u8, f.level, f.key_seq))
         .collect();
     candidates.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)));
     candidates.into_iter().map(|(h, ..)| h).collect()

@@ -434,10 +434,18 @@ impl WidgetArena {
         }
     }
 
-    /// `EnableKeyboard`: the char and key bits the key walk filters on.
+    /// `EnableKeyboard` (`0x4a0f27`): turning it on for a shown frame registers it at the tail of
+    /// its level in its strata's char and key lists (`0x48f6d0`), a new [`super::Frame::key_seq`].
     pub fn set_keyboard_enabled(&mut self, h: FrameHandle, enabled: bool) {
-        if let Some(f) = self.frame_mut(h) {
-            f.keyboard_enabled = enabled;
+        let stamp = self.next_mouse;
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        let joins = enabled && !f.keyboard_enabled && f.effective_visible;
+        f.keyboard_enabled = enabled;
+        if joins {
+            f.key_seq = stamp;
+            self.next_mouse += 1;
         }
     }
 

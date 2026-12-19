@@ -260,6 +260,9 @@ pub struct Frame {
     pub mouse_seq: u64,
     /// The place in its strata's wheel list, kept as [`Self::mouse_seq`] for `EnableMouseWheel`.
     pub wheel_seq: u64,
+    /// The place in its strata's char and key lists, kept as [`Self::mouse_seq`] for
+    /// `EnableKeyboard`, which registers both (`0x4a0f2b`, `0x4a0f36`).
+    pub key_seq: u64,
     /// The creation stamp: the order of the client's frame registry, which each frame joins at its
     /// tail when constructed (`0x494f90`) and level compaction walks.
     pub created_seq: u32,
@@ -513,6 +516,7 @@ impl WidgetArena {
             f.insertion_seq = seq;
             f.mouse_seq = mouse;
             f.wheel_seq = mouse;
+            f.key_seq = mouse;
             self.next_insertion += 1;
             self.next_mouse += 1;
         }
@@ -631,6 +635,7 @@ impl WidgetArena {
             insertion_seq,
             mouse_seq,
             wheel_seq: mouse_seq,
+            key_seq: mouse_seq,
             created_seq,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
