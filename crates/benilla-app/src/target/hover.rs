@@ -382,7 +382,7 @@ impl TargetHoverState<'_, '_> {
     }
 }
 
-/// Signed `UNIT_FIELD_HEALTH > 0` (`0x4f62a4`, `0x72080d`, `0x717b68`).
+/// Signed `UNIT_FIELD_HEALTH > 0` (`0x4f62a4`, `0x72080d`, `0x717b69`).
 fn unit_has_health(store: &ObjectStore) -> bool {
     store.0.unit_health().unwrap_or(0) as i32 > 0
 }
