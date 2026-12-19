@@ -35,6 +35,8 @@ struct MergeKey {
     additive: bool,
     two_sided: bool,
     skinned: bool,
+    /// Batches the mouse trace skips (`0x81daf0`) never merge with pickable ones.
+    hit_skip: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -70,6 +72,7 @@ fn merge_key(part: &EntityPart) -> Option<MergeKey> {
         additive: part.additive,
         two_sided: part.two_sided,
         skinned: part.skinned_mesh.is_some(),
+        hit_skip: part.geometry.hit_skip,
     })
 }
 
@@ -359,6 +362,14 @@ mod tests {
     fn a_static_and_a_skinned_batch_never_share_a_group() {
         let mut parts = vec![part(1, 0), part(1, 1)];
         parts[1].skinned_mesh = None;
+        let groups = group_parts(&parts, |_| true);
+        assert_eq!(groups.len(), 2);
+    }
+
+    #[test]
+    fn a_hit_skip_and_a_pickable_batch_never_share_a_group() {
+        let mut parts = vec![part(1, 0), part(1, 1)];
+        Arc::make_mut(&mut parts[1].geometry).hit_skip = true;
         let groups = group_parts(&parts, |_| true);
         assert_eq!(groups.len(), 2);
     }

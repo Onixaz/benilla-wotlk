@@ -682,13 +682,23 @@ pub(super) fn attach_entity_visuals(
                 }
                 _ => None,
             };
-            // The sequence clock, rigged or not.
+            // The sequence clock, rigged or not. Static models with no `ModelAnimations` (or no
+            // clips) keep their loader-idle sequence bounds for the mouse trace's sphere test
+            // (`0x81cff0`).
             if matches!(
                 net.kind,
                 EntityKind::Unit | EntityKind::Player | EntityKind::GameObject | EntityKind::Corpse
             ) {
-                if let Some(anims) = dm.and_then(|d| d.animations.as_ref()) {
+                let anims = dm.and_then(|d| d.animations.as_ref());
+                if let Some(anims) = anims {
                     arm_sequence_clock(&mut commands, entity, anims, net.kind, go_state_machine);
+                }
+                if anims.and_then(ModelAnimations::idle_clip).is_none() {
+                    if let Some((center, radius)) = dm.and_then(|d| d.idle_seq_bounds) {
+                        commands
+                            .entity(entity)
+                            .insert(super::IdleSeqBounds { center, radius });
+                    }
                 }
             }
             // The attachment points and event markers that held items and other riders hang from.

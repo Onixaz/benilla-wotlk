@@ -138,10 +138,6 @@ pub(crate) struct Hovered {
     pub(crate) corpse: Option<Entity>,
     /// The hovered corpse's guid, which `CMSG_LOOT` and `CMSG_RECLAIM_CORPSE` carry.
     pub(crate) corpse_guid: Option<u64>,
-    /// The selectable grader refused the winning pick: both slots are empty but [`Self::distance`]
-    /// holds the hit, so a chest behind the unit does not inherit the mouseover. To
-    /// [`click::select_on_click`] it is an object hit, which clears no selection.
-    pub(crate) refused: bool,
 }
 
 impl Hovered {
@@ -298,10 +294,10 @@ impl PressPick {
         self.occlusion = PickOcclusion::default();
     }
 
-    /// Whether the press named an object (a unit, a corpse, a refused unit or a GameObject), the
-    /// default action's object leg (`0x4f79a7`), not terrain or nothing.
+    /// Whether the press named an object (a unit, a corpse or a GameObject), the default action's
+    /// object leg (`0x4f79a7`), not terrain or nothing.
     pub(crate) fn over_object(&self) -> bool {
-        self.hovered.any().is_some() || self.hovered.refused || self.object.target.is_some()
+        self.hovered.any().is_some() || self.object.target.is_some()
     }
 }
 
@@ -314,7 +310,7 @@ pub(crate) fn world_pick(
     use benilla_ui::script::WorldPick;
     if go_is_nearest(hovered, object) {
         WorldPick::GameObject
-    } else if hovered.any().is_some() || hovered.refused {
+    } else if hovered.any().is_some() {
         WorldPick::Object
     } else if occlusion.distance.is_finite() {
         WorldPick::Terrain
@@ -353,10 +349,10 @@ pub(crate) fn latch_press_pick(
 
 /// Whether the pick is a GameObject, so a click acts on it. The reference makes one pick over all
 /// objects and so does [`hover::update_hover`], which fills one of the two readings; given both, as
-/// a caller's own pair can be, the GameObject acts only when strictly nearer, and a corpse or a
-/// refused pick holds the ground as a unit does.
+/// a caller's own pair can be, the GameObject acts only when strictly nearer, and a corpse holds
+/// the ground as a unit does.
 pub(crate) fn go_is_nearest(character: &Hovered, go: &HoveredObject) -> bool {
-    match (character.any().is_some() || character.refused, go.target) {
+    match (character.any().is_some(), go.target) {
         (true, Some(_)) => go.distance < character.distance,
         (false, Some(_)) => true,
         _ => false,
@@ -625,15 +621,6 @@ mod tests {
         assert!(!go_is_nearest(&corpse(true, 4.0), &obj(true, 10.0)));
         assert!(!go_is_nearest(&corpse(true, 5.0), &obj(true, 5.0)));
         assert!(go_is_nearest(&corpse(true, 10.0), &obj(true, 4.0)));
-        // So does a pick the selectable grader refused, and then nothing is hovered at all.
-        let refused = |d: f32| Hovered {
-            refused: true,
-            distance: d,
-            ..Hovered::default()
-        };
-        assert!(!go_is_nearest(&refused(4.0), &obj(true, 10.0)));
-        assert!(!go_is_nearest(&refused(5.0), &obj(true, 5.0)));
-        assert!(go_is_nearest(&refused(10.0), &obj(true, 4.0)));
     }
 
     /// A drag blanks the live hover for its whole length, and a click at its end must still act on
