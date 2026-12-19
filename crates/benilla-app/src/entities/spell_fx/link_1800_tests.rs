@@ -2012,3 +2012,52 @@ fn a_looping_birth_ends_its_loop_on_the_rounded_period_not_the_float_wrap() {
         "the 33 ms loop end lands in the (30, 33] ms frame"
     );
 }
+
+/// A looping birth's loop end is one ms before its next loop start (`0x832384` subtracts 1 from
+/// the loop boundary): a 100 ms birth at rate 1 hands over at 99 ms on 1 ms frames, not at 100.
+#[test]
+fn a_looping_birth_hands_over_one_ms_before_its_next_loop_start() {
+    let (mut app, root) = period_fx_app(0.1, 1.0, 1, &[(0.05, *b"$KEY")], true);
+    let (fires, handover) = period_fires(&mut app, root, 150, &[*b"$KEY"]);
+    assert_eq!(handover, Some(99), "the first loop ends at 99 ms");
+    assert_eq!(
+        fires[0].first().copied(),
+        Some(50),
+        "the 50 ms key fires first"
+    );
+}
+
+/// A looping effect delivers its keys in ascending time order across records: the reference
+/// shrinks the window top to the earliest key (`0x8310f8`-`0x831106`) and re-walks from it
+/// (`0x83241f`-`0x832424`), so a 30 ms loop keyed at 5 ms and 15 ms fires A, B, A, B, ... on
+/// one 100 ms frame rather than every A before every B.
+#[test]
+fn a_looping_effect_delivers_its_keys_in_time_order_across_records() {
+    let (mut app, _root) = period_fx_app(
+        0.03,
+        1.0,
+        100,
+        &[(0.005, *b"$EA5"), (0.015, *b"$EB5")],
+        false,
+    );
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fired = Vec::new();
+    for _ in 0..3 {
+        app.update();
+        for ev in cursor.read(app.world().resource::<Messages<AnimSoundEvent>>()) {
+            if ev.ident == *b"$EA5" {
+                fired.push(b'A');
+            } else if ev.ident == *b"$EB5" {
+                fired.push(b'B');
+            }
+        }
+    }
+    assert_eq!(
+        fired,
+        b"ABABABA".to_vec(),
+        "keys fire in time order across records and loops"
+    );
+}

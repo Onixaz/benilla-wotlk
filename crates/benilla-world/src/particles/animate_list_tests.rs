@@ -1130,17 +1130,46 @@ fn a_draining_cloud_whose_host_despawned_does_not_arm_it() {
 #[test]
 fn a_child_cloud_keeps_the_values_its_emitter_was_built_with() {
     let mut app = sim_app();
+    app.insert_resource(Assets::<benilla_assets::M2Model>::default())
+        .add_systems(Update, wire_child_emitters);
     let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
     let texture = app
         .world_mut()
         .resource_mut::<Assets<Image>>()
         .add(Image::default());
+    // The child's gravity track opens at 30 and drops to 0 at 50 ms; a sampled track would read
+    // 0 on the first frame (age 0.1 s), while the built value is 30.
+    let mut child_def = crate::testing::plain_particle_def();
+    child_def.timing = benilla_formats::EmitTiming::constant(100.0);
+    child_def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
+            period: 4.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 30.0), (0.05, 0.0)],
+        }]);
+    let child = ModelEmitter {
+        def: child_def,
+        texture: Some(texture.clone()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let model = app
+        .world_mut()
+        .resource_mut::<Assets<benilla_assets::M2Model>>()
+        .add(recursion_model(vec![child]));
     let parent = ModelEmitter {
         def: crate::testing::plain_particle_def(),
         texture: Some(texture),
         bone_pivot: [0.0; 3],
         billboard: None,
-        recursion: None,
+        recursion: Some(model),
         geometry: None,
         owner_reach: 0.0,
         water_bound: (Vec3::ZERO, 0.0),
@@ -1162,23 +1191,6 @@ fn a_child_cloud_keeps_the_values_its_emitter_was_built_with() {
     app.world_mut()
         .entity_mut(e)
         .insert(GlobalTransform::from_translation(center));
-    // The child's gravity track opens at 0 and jumps to 100 at 50 ms; a sampled track would
-    // read 100 on the first frame (age 0.1 s), while the built value is 0.
-    let mut child_def = crate::testing::plain_particle_def();
-    child_def.timing = benilla_formats::EmitTiming::constant(100.0);
-    child_def.params =
-        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
-            period: 4.0,
-            step: true,
-            wrap: true,
-            gseq: false,
-            keys: vec![(0.0, 0.0), (0.05, 100.0)],
-        }]);
-    app.world_mut()
-        .get_mut::<ParticleEmitter>(e)
-        .unwrap()
-        .children
-        .push(ChildEmitter::bare(child_def));
     for _ in 0..4 {
         app.update();
     }
@@ -1187,13 +1199,15 @@ fn a_child_cloud_keeps_the_values_its_emitter_was_built_with() {
         !child.particles.is_empty(),
         "the child cloud births from its built rate"
     );
-    for p in &child.particles {
-        assert!(
-            p.vel.length() < 1e-3,
-            "the child holds its built gravity 0, not the track's 100: {:?}",
-            p.vel
-        );
-    }
+    let max = child
+        .particles
+        .iter()
+        .map(|p| p.vel.length())
+        .fold(0.0, f32::max);
+    assert!(
+        max > 1.0,
+        "the child integrates with its built gravity 30, not the track's later 0 or the default 0, got {max}"
+    );
 }
 
 /// A child emitter never reads the host model's full-alpha marker (`0x82d3ec` tests `+0x90` of
@@ -1203,6 +1217,8 @@ fn a_child_cloud_keeps_the_values_its_emitter_was_built_with() {
 #[test]
 fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
     let mut app = sim_app();
+    app.insert_resource(Assets::<benilla_assets::M2Model>::default())
+        .add_systems(Update, wire_child_emitters);
     let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
     let texture = app
         .world_mut()
@@ -1216,12 +1232,44 @@ fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
             crate::model_fade::ModelAnimatedFullAlpha,
         ))
         .id();
+    let gate_off = benilla_formats::ScalarAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, 0.0)],
+    };
+    let mut child_def = crate::testing::plain_particle_def();
+    child_def.timing = benilla_formats::EmitTiming::gated_slots(100.0, vec![Some(gate_off)]);
+    child_def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 10.0)],
+        }]);
+    let child = ModelEmitter {
+        def: child_def,
+        texture: Some(texture.clone()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let model = app
+        .world_mut()
+        .resource_mut::<Assets<benilla_assets::M2Model>>()
+        .add(recursion_model(vec![child]));
     let parent = ModelEmitter {
         def: crate::testing::plain_particle_def(),
         texture: Some(texture),
         bone_pivot: [0.0; 3],
         billboard: None,
-        recursion: None,
+        recursion: Some(model),
         geometry: None,
         owner_reach: 0.0,
         water_bound: (Vec3::ZERO, 0.0),
@@ -1246,28 +1294,6 @@ fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
     app.world_mut()
         .entity_mut(e)
         .insert(GlobalTransform::from_translation(center));
-    let gate_off = benilla_formats::ScalarAnim {
-        period: 0.0,
-        step: true,
-        wrap: true,
-        gseq: false,
-        keys: vec![(0.0, 0.0)],
-    };
-    let mut child_def = crate::testing::plain_particle_def();
-    child_def.timing = benilla_formats::EmitTiming::gated_slots(100.0, vec![Some(gate_off)]);
-    child_def.params =
-        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
-            period: 0.0,
-            step: true,
-            wrap: true,
-            gseq: false,
-            keys: vec![(0.0, 10.0)],
-        }]);
-    app.world_mut()
-        .get_mut::<ParticleEmitter>(e)
-        .unwrap()
-        .children
-        .push(ChildEmitter::bare(child_def));
     for _ in 0..4 {
         app.update();
     }

@@ -622,6 +622,54 @@ mod tests {
         assert_eq!(walk.events[0].data, 42);
     }
 
+    /// An event record tagged with a global sequence reads key set 0 (`0x83102b`-`0x831037`), while
+    /// an untagged record reads the key set of the sequence being walked.
+    #[test]
+    fn global_sequence_event_reads_key_set_zero_others_their_sequence_set() {
+        let mut m = Model::new();
+        m.array(h::GLOBAL_SEQUENCES, 1, &1000u32.to_le_bytes());
+        m.array(
+            h::SEQUENCES,
+            2,
+            &[sequence(0, 1000, 0x20), sequence(4, 500, 0x20)].concat(),
+        );
+        let (t, r, s) = (m.no_track(), m.no_track(), m.no_track());
+        let bone = fixture::bone(-1, 0, [0.0; 3], [&t, &r, &s]);
+        m.array(h::BONES, 1, &bone);
+        let event = |ident: &[u8; 4], track: Vec<u8>| {
+            let mut e = ident.to_vec();
+            e.extend_from_slice(&0u32.to_le_bytes());
+            e.extend_from_slice(&[0; 4]);
+            e.extend(floats(&[0.0; 3]));
+            e.extend(track);
+            e
+        };
+        // Sequence 1's band starts at 1001 ms: the global-sequence event's set 0 holds the absolute
+        // 1100 ms (its set 1 would read 50 ms if the walked sequence's set were used); the plain
+        // event's set 1 holds the band-relative 200 ms.
+        let gseq = event(b"$GSQ", m.track_base(0, &[&[1100], &[50]]));
+        let plain = event(b"$PLN", m.track_base(0xffff, &[&[250], &[200]]));
+        m.array(h::EVENTS, 2, &[gseq, plain].concat());
+        let model = m.parse(&fixture::empty_skin()).unwrap();
+        let clips = parse_m2_animations(&model);
+        assert_eq!(clips.len(), 2);
+        let seq1 = &clips[1];
+        let time = |ident: &[u8; 4]| {
+            seq1.events
+                .iter()
+                .find(|e| &e.ident == ident)
+                .map(|e| e.time)
+        };
+        assert!(
+            (time(b"$GSQ").unwrap() - 0.099).abs() < 1e-6,
+            "the global-sequence event reads set 0"
+        );
+        assert!(
+            (time(b"$PLN").unwrap() - 0.2).abs() < 1e-6,
+            "the plain event reads sequence 1's set"
+        );
+    }
+
     /// An attachment's visibility track steps its byte: nonzero shows, zero hides, and a keyless
     /// track or an unknown id shows (`0x82e550` -> `0x82e5b8`, read at `0x828f50`).
     #[test]
