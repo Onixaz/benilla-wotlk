@@ -269,6 +269,8 @@ pub(crate) struct Owners<'w, 's> {
     links: crate::scene_list::ModelLinks<'w, 's>,
     /// Models that have animated at full alpha (`0x828f7b` sets `model+0x90`).
     full_alpha: Query<'w, 's, &'static crate::model_fade::ModelAnimatedFullAlpha>,
+    /// Every live entity, so a host that despawned is never armed.
+    live: Query<'w, 's, Entity>,
 }
 
 impl Owners<'_, '_> {
@@ -285,6 +287,11 @@ impl Owners<'_, '_> {
     /// Has this model already animated at full alpha (`model+0x90`)? A despawned model reads false.
     fn animated_full_alpha(&self, model: Entity) -> bool {
         self.full_alpha.contains(model)
+    }
+
+    /// Is this host model still alive? A despawned model runs no animate pass (`0x828f7b`).
+    fn model_alive(&self, model: Entity) -> bool {
+        self.live.contains(model)
     }
 }
 
@@ -808,7 +815,10 @@ pub(super) fn simulate_particles(
                 // byte is zero (`0x82d3e3`-`0x82d3f3`).
                 let host_model = (*alpha_src).or(*anchor).or(*link_root).or(*owner);
                 let model_host = host_model.unwrap_or(entity);
-                if *alpha >= 1.0 && !owners.animated_full_alpha(model_host) {
+                if owners.model_alive(model_host)
+                    && *alpha >= 1.0
+                    && !owners.animated_full_alpha(model_host)
+                {
                     scratch.armed.borrow_local_mut().push(model_host);
                 }
                 let model_armed = owners.animated_full_alpha(model_host);
@@ -1321,9 +1331,10 @@ pub(super) fn simulate_particles(
         commands.entity(e).despawn();
     }
     for e in scratch.armed.drain() {
+        // `try_insert`: the host may carry a same-frame despawn already queued.
         commands
             .entity(e)
-            .insert(crate::model_fade::ModelAnimatedFullAlpha);
+            .try_insert(crate::model_fade::ModelAnimatedFullAlpha);
     }
     // Index every walked job by `(entity, thread_slot, item_idx)` and sort the 16-byte keys
     // instead of moving 600-byte job structs; the per-thread Vecs keep their allocations.
