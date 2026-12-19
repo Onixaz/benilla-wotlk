@@ -2232,7 +2232,7 @@ pub(super) fn poll_macos_mouse_delta(
     _pin_to_main_thread: bevy::ecs::system::NonSendMarker,
     rig: Res<CameraControl>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    mut motion: ResMut<AccumulatedMouseMotion>,
+    mut motion: ResMut<bevy::input::mouse::AccumulatedMouseMotion>,
 ) {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {

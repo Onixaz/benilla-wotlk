@@ -475,9 +475,12 @@ impl Plugin for PlayerUiPlugin {
                         .in_set(crate::game_loop::RenderStep::UiBatches),
                     // Every layer's quads packed once its paint has run (`0x4a8720`): the UI's
                     // (`0x495410`), then those over it.
+                    // The fading screen's layer (z 10.0) is one of those paints, named because
+                    // only the software cursor, absent on macOS, chains it into `LayerPaints`.
                     rebuild_ui_mesh
                         .after(UiQuadAppend)
                         .after(crate::screen_layer::LayerPaints)
+                        .after(crate::cinematic::FadeLayer)
                         .in_set(crate::game_loop::RenderStep::Layers),
                 ),
             )
