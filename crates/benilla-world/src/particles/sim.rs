@@ -267,6 +267,8 @@ pub(crate) struct Owners<'w, 's> {
     rides: crate::ride_frame::RideFrames<'w, 's>,
     /// The model roots' scene animate list membership written by the frame's culls.
     links: crate::scene_list::ModelLinks<'w, 's>,
+    /// Models that have animated at full alpha (`0x828f7b` sets `model+0x90`).
+    full_alpha: Query<'w, 's, &'static crate::model_fade::ModelAnimatedFullAlpha>,
 }
 
 impl Owners<'_, '_> {
@@ -278,6 +280,11 @@ impl Owners<'_, '_> {
     /// Is the owner's model undrawn (last propagate's verdict)? An unreadable owner is not hidden.
     fn hidden(&self, owner: Entity) -> bool {
         matches!(self.visibility.get(owner), Ok(v) if !v.get())
+    }
+
+    /// Has this model already animated at full alpha (`model+0x90`)? A despawned model reads false.
+    fn animated_full_alpha(&self, model: Entity) -> bool {
+        self.full_alpha.contains(model)
     }
 }
 
@@ -569,7 +576,6 @@ pub(super) fn simulate_particles(
                     gate_prev,
                     params_now,
                     rate_now,
-                    params_sampled,
                     age,
                     host,
                     seq,
@@ -788,6 +794,24 @@ pub(super) fn simulate_particles(
                     scratch.despawns.borrow_local_mut().push(entity);
                     return;
                 }
+                // The draw alpha this cloud's particles take: the model's render alpha (`+0x178`
+                // into model `+0x198` at `0x82f26e`, clamped into `emitter+0x130` at `0x830c05`),
+                // the distance fade, or the model frame's pane alpha on a UI pane.
+                *alpha = super::emitter_alpha(
+                    alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
+                    fade.map_or(1.0, |f| f.distance_alpha(cam_pos)),
+                    *pane_alpha,
+                );
+                // The model's animate pass arms `model+0x90` once it runs at full alpha
+                // (`0x828f6d` compares `+0x198` with 1.0, `0x828f7b` stores 1), per model, not per
+                // emitter: its emitters and child clouds hold every track sample while the enable
+                // byte is zero (`0x82d3e3`-`0x82d3f3`).
+                let host_model = (*alpha_src).or(*anchor).or(*link_root).or(*owner);
+                let model_host = host_model.unwrap_or(entity);
+                if *alpha >= 1.0 && !owners.animated_full_alpha(model_host) {
+                    scratch.armed.borrow_local_mut().push(model_host);
+                }
+                let model_armed = owners.animated_full_alpha(model_host);
                 // Dormant: the reference's effect pass skips an inactive emitter (`0x830c2f`,
                 // `+0x85` clear): nothing live, not draining and not emitting at this clock, which
                 // must run every frame.
@@ -798,14 +822,6 @@ pub(super) fn simulate_particles(
                 {
                     return;
                 }
-                // The draw alpha this cloud's particles take: the model's render alpha (`+0x178`
-                // into model `+0x198` at `0x82f26e`, clamped into `emitter+0x130` at `0x830c05`),
-                // the distance fade, or the model frame's pane alpha on a UI pane.
-                *alpha = super::emitter_alpha(
-                    alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
-                    fade.map_or(1.0, |f| f.distance_alpha(cam_pos)),
-                    *pane_alpha,
-                );
                 // The model's live translation, or the last known while the pool drains.
                 match *anchor {
                     Some(a) => {
@@ -905,16 +921,16 @@ pub(super) fn simulate_particles(
                 // Every track samples per frame on the current sequence's clock: a hosted emitter's
                 // host's playing sequence and clip time, else its slot on the spawn-age clock. Births
                 // read the frame's values (Frost Nova's radius grows with its ring). A zero enable
-                // byte after the first animate holds every sampled track (`0x82d3e3`-`0x82d3f3`).
+                // byte once the model has animated at full alpha holds every sampled track
+                // (`0x82d3e3`-`0x82d3f3`).
                 let gate_on = def.timing.emitting(clock_seq, elapsed_s, gseq_now);
-                let (now, base_rate) = if *params_sampled && !gate_on {
+                let (now, base_rate) = if model_armed && !gate_on {
                     (*params_now, *rate_now)
                 } else {
                     let now = def.params.sample_at(clock, gseq_now);
                     let rate = def.timing.rate_at(clock, gseq_now);
                     *params_now = now;
                     *rate_now = rate;
-                    *params_sampled = true;
                     (now, rate)
                 };
 
@@ -1044,7 +1060,7 @@ pub(super) fn simulate_particles(
                     // A child cloud is its own fresh instance: its gseq cursor is its own age.
                     let c_gate = child.def.timing.emitting(None, *age, f64::from(*age));
                     let c_emitting = !*draining && c_gate;
-                    let (c_now, c_rate_base) = if child.params_sampled && !c_gate {
+                    let (c_now, c_rate_base) = if model_armed && !c_gate {
                         (child.params_now, child.rate_now)
                     } else {
                         let clock = benilla_formats::TrackClock::primary(None, *age);
@@ -1052,7 +1068,6 @@ pub(super) fn simulate_particles(
                         let rate = child.def.timing.rate_at(clock, f64::from(*age));
                         child.params_now = now;
                         child.rate_now = rate;
-                        child.params_sampled = true;
                         (now, rate)
                     };
                     let c_rate = vary_rate(&child.def, c_rate_base, &mut child.rng);
@@ -1304,6 +1319,11 @@ pub(super) fn simulate_particles(
     }
     for e in scratch.despawns.drain() {
         commands.entity(e).despawn();
+    }
+    for e in scratch.armed.drain() {
+        commands
+            .entity(e)
+            .insert(crate::model_fade::ModelAnimatedFullAlpha);
     }
     // Index every walked job by `(entity, thread_slot, item_idx)` and sort the 16-byte keys
     // instead of moving 600-byte job structs; the per-thread Vecs keep their allocations.
@@ -1596,6 +1616,8 @@ pub(super) struct WalkScratch {
     hides: bevy::utils::Parallel<Vec<Entity>>,
     /// Emitters, and their instances, freed or drained empty this frame.
     despawns: bevy::utils::Parallel<Vec<Entity>>,
+    /// Host models that completed an animate at full alpha this frame (`0x828f7b`).
+    armed: bevy::utils::Parallel<Vec<Entity>>,
     /// The drawn pools, with their draws.
     walked: bevy::utils::Parallel<Vec<(ExpandJob, CommitJob)>>,
     /// Reusable entity-sorted `(entity, thread_idx, item_idx)` keys indexing [`Self::walked`].

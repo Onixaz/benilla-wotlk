@@ -240,6 +240,14 @@ pub const TEARDOWN_MIN_ALPHA: f32 = 0.01;
 #[component(storage = "SparseSet")]
 pub struct ModelAlpha(pub f32);
 
+/// Set on a model once it has completed an animate pass at full opacity: `0x828f6d` compares its
+/// alpha `+0x198` with 1.0, and `0x828f7b` then stores 1 at `model+0x90`. The emitter animate's
+/// `0x82d3ec` reads that byte to hold every track sample while the enable byte is zero
+/// (`0x82d3e3`-`0x82d3f3`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub struct ModelAnimatedFullAlpha;
+
 /// A fade the game declares on an instance root (an aura's ramp, stealth, a ghost form); the engine
 /// folds it into the composed alpha and owns the write. Absent reads `1.0`.
 #[derive(Component, Clone, Copy, Debug)]

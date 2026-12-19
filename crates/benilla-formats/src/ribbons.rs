@@ -53,11 +53,19 @@ pub struct RibbonTrack<V> {
     per_slot: Vec<Option<KeyAnim<V>>>,
     /// The value an unkeyed set or track holds.
     default: V,
+    /// The track blends a secondary slot: its interpolation word is non-zero and its
+    /// global-sequence word is unset (`0x82b3c0`-`0x82b3c4`, `0x82b3dd`), both per track and
+    /// checked even when the primary slot has no keys (`0x82b368` -> `0x82b3b8` -> `0x82b3ca`).
+    blendable: bool,
 }
 
 impl<V: Copy> RibbonTrack<V> {
     /// A single-key constant track (the parse fallback and test shape).
     pub fn constant(v: V) -> Self {
+        Self::flat(v, false)
+    }
+
+    fn flat(v: V, blendable: bool) -> Self {
         Self {
             per_slot: vec![Some(KeyAnim {
                 period: 0.0,
@@ -67,6 +75,7 @@ impl<V: Copy> RibbonTrack<V> {
                 keys: vec![(0.0, v)],
             })],
             default: v,
+            blendable,
         }
     }
 
@@ -82,6 +91,7 @@ impl<V: Copy> RibbonTrack<V> {
                 keys,
             })],
             default,
+            blendable: !step,
         }
     }
 
@@ -100,41 +110,45 @@ impl<V: Copy + PartialEq + Lerp> RibbonTrack<V> {
     /// Bake `t` against every file sequence slot; `step_only` forces step sampling (the u16 slot
     /// and u8 visibility tracks never interpolate, `0x82bb50`/`0x82b270`).
     fn bake(t: &M2Track<V>, default: V, slots: &[SeqSlot], gseq: &[u32], step_only: bool) -> Self {
-        if t.keys.is_empty() {
-            return Self::constant(default);
-        }
         let mut track = t.clone();
         if step_only {
             track.interp = 0;
+        }
+        let blendable = track.interp != 0 && track.gseq == 0xffff;
+        if track.keys.is_empty() {
+            return Self::flat(default, blendable);
         }
         let per_slot = slots
             .iter()
             .map(|&slot| bake_track(&track, gseq, Some(slot), |v| v, |_| false, |_| false))
             .collect();
-        Self { per_slot, default }
+        Self {
+            per_slot,
+            default,
+            blendable,
+        }
     }
 
     /// The track's value at `clock`: slot `clock.seq` at `clock.time` (slot 0 past the slots),
-    /// blending the secondary slot when the track is a linear sequence track.
+    /// blending the secondary slot when the track is a linear sequence track
+    /// (`0x82b3c0`-`0x82b3c4`, `0x82b3dd`; a keyless primary slot blends from the default,
+    /// `0x82b368` -> `0x82b3b8` -> `0x82b3ca`).
     pub fn sample_at(&self, clock: TrackClock, gseq_now: f64) -> V {
-        let at = |seq: Option<usize>, t: f32| -> (V, bool) {
+        let at = |seq: Option<usize>, t: f32| -> V {
             let slot = match seq {
                 Some(i) if i < self.per_slot.len() => i,
                 _ => 0,
             };
             match self.per_slot.get(slot).and_then(Option::as_ref) {
-                Some(a) => (
-                    a.sample_or(a.clock(t, gseq_now), self.default),
-                    !a.step && !a.gseq,
-                ),
-                None => (self.default, false),
+                Some(a) => a.sample_or(a.clock(t, gseq_now), self.default),
+                None => self.default,
             }
         };
-        let (primary, blendable) = at(clock.seq, clock.time);
-        if clock.blend == 0.0 || !blendable {
+        let primary = at(clock.seq, clock.time);
+        if clock.blend == 0.0 || !self.blendable {
             return primary;
         }
-        let (secondary, _) = at(clock.secondary_seq, clock.secondary_time);
+        let secondary = at(clock.secondary_seq, clock.secondary_time);
         Lerp::lerp(primary, secondary, clock.blend)
     }
 }
@@ -265,8 +279,8 @@ impl RibbonVisibility {
 }
 
 /// The `+0x98` gate track as a [`RibbonVisibility`]; `None` when keyless or on everywhere. An
-/// out-of-range slot clamps to slot 0 (`0x82b284`-`0x82b289`), and a global-sequence track is
-/// kept on its own clock (`0x82b2e9`-`0x82b32c` / `0x8284d0`).
+/// out-of-range slot clamps to slot 0 (`0x82b284`-`0x82b289`), and a global-sequence track reads
+/// the model's global-sequence time array (`0x8284d0`, at `0x828500`-`0x828511`).
 fn visibility_by_slot(
     vis: &M2Track<f32>,
     slots: &[SeqSlot],
@@ -571,7 +585,7 @@ mod tests {
     }
 
     /// A linear sequence track mixes its secondary slot by the clock's blend factor
-    /// (`0x82b347`-`0x82b447`); a step track keeps the primary value.
+    /// (`0x82b3ca`-`0x82b447`); a step track keeps the primary value.
     #[test]
     fn a_linear_ribbon_track_blends_the_secondary_slot() {
         let slots = vec![

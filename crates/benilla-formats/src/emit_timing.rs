@@ -48,6 +48,10 @@ pub struct EmitTiming {
     enabled: Vec<Option<ScalarAnim>>,
     /// Per file slot: the band loops when sequence flags bit 0 is clear.
     looping: Vec<bool>,
+    /// The rate track blends a secondary slot: its interpolation word is non-zero and its
+    /// global-sequence word is unset (`0x82b3c0`-`0x82b3c4`, `0x82b3dd`), both per track and
+    /// checked even when the primary slot has no keys (`0x82b368` -> `0x82b3b8` -> `0x82b3ca`).
+    rate_blends: bool,
 }
 
 impl EmitTiming {
@@ -69,6 +73,7 @@ impl EmitTiming {
             rate: per_slot(rate),
             enabled: per_slot(enabled),
             looping: slots.iter().map(|s| s.looping).collect(),
+            rate_blends: rate.interp != 0 && rate.gseq == 0xffff,
         }
     }
 
@@ -95,25 +100,24 @@ impl EmitTiming {
     }
 
     /// The rate track sampled on a bone state clock: a linear sequence track blends the secondary
-    /// slot (`0x82b3ca`-`0x82b447`), a step or gseq track does not.
+    /// slot (`0x82b3ca`-`0x82b447`), a step or gseq track does not (`0x82b3c0`-`0x82b3e3`).
     pub fn rate_at(&self, clock: TrackClock, gseq_now: f64) -> f32 {
-        let pick = |seq: Option<usize>, t: f32| -> (f32, Option<&ScalarAnim>) {
+        let pick = |seq: Option<usize>, t: f32| -> f32 {
             let slot = match seq {
                 Some(s) if s < self.looping.len() => s,
                 _ => 0,
             };
             match self.rate.get(slot).and_then(|o| o.as_ref()) {
-                Some(a) => (a.sample_or(a.clock(t, gseq_now), 0.0), Some(a)),
-                None => (0.0, None),
+                Some(a) => a.sample_or(a.clock(t, gseq_now), 0.0),
+                None => 0.0,
             }
         };
-        let (primary, anim) = pick(clock.seq, clock.time);
-        let value = match anim {
-            Some(a) if clock.blend != 0.0 && !a.step && !a.gseq => {
-                let (secondary, _) = pick(clock.secondary_seq, clock.secondary_time);
-                primary + (secondary - primary) * clock.blend
-            }
-            _ => primary,
+        let primary = pick(clock.seq, clock.time);
+        let value = if clock.blend != 0.0 && self.rate_blends {
+            let secondary = pick(clock.secondary_seq, clock.secondary_time);
+            primary + (secondary - primary) * clock.blend
+        } else {
+            primary
         };
         value.max(0.0)
     }
@@ -188,6 +192,7 @@ impl EmitTiming {
             })],
             enabled: vec![None],
             looping: vec![true],
+            rate_blends: false,
         }
     }
 
@@ -209,6 +214,7 @@ impl EmitTiming {
                 .collect(),
             enabled,
             looping: vec![true; slots],
+            rate_blends: false,
         }
     }
 }
@@ -231,6 +237,8 @@ impl EmitParams {
                 })
                 .collect()
         };
+        let mut blendable = [false; 9];
+        blendable[4] = gravity.iter().any(|a| !a.step && !a.gseq);
         Self {
             channels: [
                 ch(d.emission_speed),
@@ -243,6 +251,7 @@ impl EmitParams {
                 ch(d.area_width),
                 ch(d.z_source),
             ],
+            blendable,
             fixed: None,
         }
         .folded()
@@ -299,6 +308,10 @@ impl Default for ParamsNow {
 pub struct EmitParams {
     /// Per channel in [`ParamsNow`] field order, per slot; `None` holds the channel default.
     channels: [Vec<Option<ScalarAnim>>; 9],
+    /// Per channel, in the same order: the track blends a secondary slot (interpolation word
+    /// non-zero, global-sequence word unset: `0x82b3c0`-`0x82b3c4`, `0x82b3dd`), read from the
+    /// track even when the primary slot has no keys (`0x82b368` -> `0x82b3b8` -> `0x82b3ca`).
+    blendable: [bool; 9],
     /// Every channel's value when none varies with time or slot, so [`Self::sample`] reads it
     /// without walking the tracks.
     fixed: Option<ParamsNow>,
@@ -314,6 +327,7 @@ impl EmitParams {
                     .map(|&s| bake_track(t, gseq, Some(s), |v| v, |_| false, |_| false))
                     .collect()
             }),
+            blendable: tracks.map(|t| t.interp != 0 && t.gseq == 0xffff),
             fixed: None,
         }
         .folded()
@@ -381,23 +395,22 @@ impl EmitParams {
         let d = ParamsNow::default();
         let at = |i: usize, default: f32| -> f32 {
             let ch = &self.channels[i];
-            let pick = |seq: Option<usize>, t: f32| -> (f32, Option<&ScalarAnim>) {
+            let pick = |seq: Option<usize>, t: f32| -> f32 {
                 let slot = match seq {
                     Some(s) if s < ch.len() => s,
                     _ => 0,
                 };
                 match ch.get(slot).and_then(|o| o.as_ref()) {
-                    Some(a) => (a.sample_or(a.clock(t, gseq_now), default), Some(a)),
-                    None => (default, None),
+                    Some(a) => a.sample_or(a.clock(t, gseq_now), default),
+                    None => default,
                 }
             };
-            let (primary, anim) = pick(clock.seq, clock.time);
-            match anim {
-                Some(a) if clock.blend != 0.0 && !a.step && !a.gseq => {
-                    let (secondary, _) = pick(clock.secondary_seq, clock.secondary_time);
-                    primary + (secondary - primary) * clock.blend
-                }
-                _ => primary,
+            let primary = pick(clock.seq, clock.time);
+            if clock.blend != 0.0 && self.blendable[i] {
+                let secondary = pick(clock.secondary_seq, clock.secondary_time);
+                primary + (secondary - primary) * clock.blend
+            } else {
+                primary
             }
         };
         ParamsNow {
@@ -450,6 +463,7 @@ impl EmitParams {
                 ch(now.area_width),
                 ch(now.z_source),
             ],
+            blendable: [false; 9],
             fixed: None,
         }
         .folded()

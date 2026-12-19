@@ -1066,4 +1066,16 @@ fn a_fading_in_models_gated_off_emitter_keeps_sampling_its_tracks() {
         "the full-alpha model holds the gravity 0 sampled before 0.15 s, got {}",
         fastest(opaque_e)
     );
+    assert!(
+        app.world()
+            .get::<crate::model_fade::ModelAnimatedFullAlpha>(fading)
+            .is_none(),
+        "a model below full alpha never arms the hold"
+    );
+    assert!(
+        app.world()
+            .get::<crate::model_fade::ModelAnimatedFullAlpha>(opaque)
+            .is_some(),
+        "a full-alpha model arms the hold after its animate pass"
+    );
 }

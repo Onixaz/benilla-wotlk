@@ -82,8 +82,8 @@ pub struct RibbonTrail {
     /// Committed edges, newest last; the live head is added only at draw.
     edges: VecDeque<Edge>,
     accumulator: f32,
-    /// Seconds since spawn: the clip clock the keyed tracks sample, as an effect's ribbons spawn at
-    /// its clip start (a persistent trail's tracks are constant).
+    /// Seconds since spawn: the clip clock a fixed-slot trail's keyed tracks sample, as an
+    /// effect's ribbons spawn at its clip start.
     age: f32,
     texture: Handle<Image>,
     /// The owner-last draw-order rung its model's quad clouds take, added to the sort key.
@@ -377,12 +377,13 @@ pub(crate) fn simulate_ribbons(
         };
 
         // The ribbon's tracks sample its own bone state (`0x830785`-`0x83078f`): the host bone's
-        // slot and clip time for a Host trail, a fixed slot at t = 0 for an item or doodad trail.
+        // slot and clip time for a Host trail, the fixed slot on the trail's age (wrapped by the
+        // slot's loop) for an item or doodad trail, whose bone state keeps advancing its time.
         *age += dt;
         let gseq_now = f64::from(*age);
         let (clock, host_missing) = match *seq {
             RibbonSeq::Fixed(slot) => (
-                benilla_formats::TrackClock::primary(Some(slot as usize), 0.0),
+                benilla_formats::TrackClock::primary(Some(slot as usize), *age),
                 false,
             ),
             RibbonSeq::Host(h) => match hosts.get(h) {
@@ -404,7 +405,7 @@ pub(crate) fn simulate_ribbons(
         // each frame `values[k0]`; nothing else writes it and the reference only reads it. A clear
         // byte skips the ribbon's whole draw, not just commits.
         let lit = def.visible.as_ref().is_none_or(|vis| match *seq {
-            RibbonSeq::Fixed(slot) => vis.at_slot(Some(slot as usize), 0.0, gseq_now),
+            RibbonSeq::Fixed(slot) => vis.at_slot(Some(slot as usize), *age, gseq_now),
             // No clock yet: the host is still being built. The reference arms a sequence as the
             // M2 goes live, so this holds dark rather than invent a lit frame.
             RibbonSeq::Host(_) => !host_missing && vis.at_slot(clock.seq, clock.time, gseq_now),
