@@ -104,6 +104,35 @@ mod tests {
         assert!(player.driven.queue.is_empty());
     }
 
+    /// A transport boarded before its arm keeps its rider: the carry finds it by its create's
+    /// anchor, as 12340 rides the flagged object whatever its template (`0x74b3f0` at `0x6ec43d`).
+    #[test]
+    fn an_unarmed_transport_keeps_its_rider() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let boat = world
+            .spawn((
+                crate::net::Guid(0x1fc0_0000_0000_0012),
+                Transform::from_xyz(10.0, 0.0, 0.0),
+                crate::transport::TransportAnchor {
+                    progress_ms: 0,
+                    at: std::time::Instant::now(),
+                },
+            ))
+            .id();
+        let (mut player, mut cam) = rider(0.5, 0.5);
+        player.ride.as_mut().unwrap().entity = boat;
+        world.insert_resource(player);
+        world
+            .run_system_once(move |mut p: ResMut<Player>, t: TransportQuery| {
+                carry(&mut p, &mut cam, &t);
+            })
+            .unwrap();
+        let player = world.resource::<Player>();
+        assert!(player.ride.is_some(), "kept aboard");
+        assert_eq!(player.pos, Vec3::new(11.0, 2.0, 3.0));
+    }
+
     /// A deck streamed out drops the ride.
     #[test]
     fn a_deck_gone_drops_the_ride() {

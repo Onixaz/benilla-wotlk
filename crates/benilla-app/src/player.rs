@@ -205,8 +205,10 @@ pub(super) type BodyQuery<'w, 's> = Query<
     (With<Embodied>, Without<FlyCam>),
 >;
 
-/// The armed transports, for the deck carry ([`ride`]) and its hull test. `ColliderAabb` is for
-/// the ride trace:
+/// The transports, armed or still waiting on their arm, for the board, the deck carry ([`ride`])
+/// and its hull test: 12340 boards any object flagged a transport whatever its template (`0x74b3f0`
+/// at `0x6ec43d`, the flag read `0x712f20`), so an anchored one (a type 11 or 15 create with its
+/// clock) counts from its create, at its create pose until its arm ticks it. `ColliderAabb` is for the ride trace:
 /// avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the deck in `Update`, so
 /// the broad-phase box lags its deck by a frame.
 pub(super) type TransportQuery<'w, 's> = Query<
@@ -220,7 +222,10 @@ pub(super) type TransportQuery<'w, 's> = Query<
         Entity,
     ),
     (
-        With<crate::transport::Transport>,
+        Or<(
+            With<crate::transport::Transport>,
+            With<crate::transport::TransportAnchor>,
+        )>,
         Without<Embodied>,
         Without<FlyCam>,
     ),

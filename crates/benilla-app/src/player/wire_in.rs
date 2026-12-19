@@ -3166,6 +3166,51 @@ mod handover_tests {
         assert_eq!(ride.local_pos, wow_to_bevy([1.0, 2.0, 3.0]));
     }
 
+    /// A teleport onto a boat whose template answer is not in yet boards it: 12340 boards the object
+    /// the server flags a transport whatever its template (`0x74b3f0` at `0x6ec43d`), so the
+    /// unarmed boat, in view with its create's clock, is boarded at its create pose.
+    #[test]
+    fn a_teleport_onto_an_unarmed_transport_boards_it() {
+        const BOAT: u64 = 0x1FC0_0000_0000_000A;
+        let (mut app, ..) = harness();
+        app.world_mut().resource_mut::<Player>().active = true;
+        let boat = app
+            .world_mut()
+            .spawn((
+                Guid(BOAT),
+                Transform::from_xyz(100.0, 0.0, 100.0),
+                crate::transport::TransportAnchor {
+                    progress_ms: 0,
+                    at: std::time::Instant::now(),
+                },
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(BOAT, boat);
+        let t = TeleportMessage {
+            guid: ME,
+            counter: 6,
+            position: [50.0, 60.0, 70.0],
+            orientation: 0.0,
+            transport: Some((BOAT, [1.0, 2.0, 3.0], 0.5)),
+            arrival: 0,
+        };
+        app.world_mut().write_message(t);
+        app.update();
+        app.update();
+        let p = app.world().resource::<Player>();
+        assert_eq!(p.teleport_wait, None, "in view: no wait");
+        let ride = p.ride.as_ref().expect("boarded, and kept by the carry");
+        assert_eq!((ride.guid, ride.entity), (BOAT, boat));
+        assert_eq!(
+            p.pos,
+            Vec3::new(100.0, 0.0, 100.0) + wow_to_bevy([1.0, 2.0, 3.0]),
+            "aboard at the deck-local pose, not the world one"
+        );
+    }
+
     /// A seated passenger's near teleport names its vehicle in the tail: any object in view ends
     /// the wait (`0x4d4db0` with mask 1, `0x71c61b`), so it snaps at its handler with no transport
     /// of ours for the guid.
