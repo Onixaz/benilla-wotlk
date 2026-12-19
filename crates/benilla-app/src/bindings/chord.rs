@@ -217,16 +217,18 @@ const EXTRA_BUTTONS: &[&str] = &[
 ];
 
 /// Token to base input: the inverse of [`key_token`], the mouse buttons and the wheel pair.
-/// BUTTON4 is winit's `Forward` and BUTTON5 its `Back`, so the 1.12 default `BUTTON4
-/// TOGGLEAUTORUN` sits on `Forward`; which physical button the reference calls BUTTON4 is untraced.
+/// BUTTON4 is winit's `Back` and BUTTON5 its `Forward`: the reference turns `WM_XBUTTON*` with
+/// `XBUTTON1`, the rear thumb button, into button bit `0x08` and `XBUTTON2` into `0x10`
+/// (`0x869542`), named BUTTON4 and BUTTON5 (`0x55e3c0`), Button4 and Button5 in the UI
+/// (`0x96f530`); winit maps them (and X11's buttons 8 and 9) to `Back` and `Forward`.
 fn token_key(t: &str) -> Option<BindKey> {
     use KeyCode::*;
     if let Some(b) = match t {
         "BUTTON1" => Some(MouseButton::Left),
         "BUTTON2" => Some(MouseButton::Right),
         "BUTTON3" => Some(MouseButton::Middle),
-        "BUTTON4" => Some(MouseButton::Forward),
-        "BUTTON5" => Some(MouseButton::Back),
+        "BUTTON4" => Some(MouseButton::Back),
+        "BUTTON5" => Some(MouseButton::Forward),
         _ => EXTRA_BUTTONS
             .iter()
             .position(|n| *n == t)
@@ -568,6 +570,15 @@ mod tests {
             Some(Chord {
                 alt: false,
                 ctrl: false,
+                shift: false,
+                key: BindKey::Mouse(MouseButton::Back)
+            })
+        );
+        assert_eq!(
+            Chord::parse("CTRL-BUTTON5"),
+            Some(Chord {
+                alt: false,
+                ctrl: true,
                 shift: false,
                 key: BindKey::Mouse(MouseButton::Forward)
             })

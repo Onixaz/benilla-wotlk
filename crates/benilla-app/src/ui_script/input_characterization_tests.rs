@@ -2381,8 +2381,9 @@ fn a_button_press_ahead_of_a_relative_move_starts_its_move_first() {
         if !std::mem::take(&mut burst.0) {
             return;
         }
+        // `BUTTON4`, the rear thumb button: winit's `Back`.
         let press = MouseButtonInput {
-            button: MouseButton::Forward,
+            button: MouseButton::Back,
             state: bevy::input::ButtonState::Pressed,
             window: Entity::PLACEHOLDER,
         };
