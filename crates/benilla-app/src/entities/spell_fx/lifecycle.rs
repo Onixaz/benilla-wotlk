@@ -7,10 +7,10 @@
 //! stays on the birth; stages 3/4 re-arm the completed id forever. The reap plays `Decay` out; the
 //! destructor plays nothing.
 //!
-//! Deviation: `Hold` is one repeating play where the reference re-arms it each pass with variation
-//! -1, a weighted random pick, because at most one `Spells\` model authors several variations.
+//! Deviation: a re-arm plays the id's first clip where the reference passes variation -1 and
+//! picks a weighted variation (`0x826e60`), because at most one `Spells\` model authors several.
 
-use benilla_assets::ModelAnimations;
+use benilla_assets::{AnimRng, ModelAnimations};
 use bevy::animation::{graph::AnimationNodeIndex, RepeatAnimation};
 use bevy::prelude::*;
 
@@ -57,8 +57,9 @@ impl FxAnimLife {
     }
 }
 
-/// A Relive-stage effect (stages 3/4 or kit flag `0x20`): its completion re-arms the completed
-/// id with a new start at scene now (`0x7435a0`, `0x7449c0`, `0x744920`).
+/// A Relive-stage effect (stages 3/4 or kit flag `0x20`) or a `Hold` leg: its completion re-arms
+/// the completed id with a new start at scene now (`0x7435a0`, `0x744920`); `0x7449c0` installs
+/// `0x744920` as Hold's completion callback (`0x744a24`-`0x744a2c`).
 #[derive(Component)]
 pub(crate) struct FxRelive;
 
@@ -73,11 +74,13 @@ pub(crate) struct FxDecay;
 pub(crate) struct FxBirthSeen(i64);
 
 /// The scene ms a kit effect's played time was zero (`0x82f467` stores the sequence start in
-/// scene ms) and the clip node it anchors, so `scene ms - start` is the played wall clock.
+/// scene ms), the clip node it anchors, and the replay count drawn at the arm (`0x826b1e`-
+/// `0x826b56`), so `scene ms - start` is the played wall clock.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct FxClipStart {
     pub(super) scene_ms: i64,
     pub(super) node: AnimationNodeIndex,
+    pub(super) repeats: u32,
 }
 
 /// `1 / rate`, the reference's inverse playback speed, zero when the player is stopped
@@ -108,11 +111,19 @@ pub(super) fn zero_span(authored_secs: f32, rate: f32) -> bool {
     scaled_ms(authored_secs, rate) == 0
 }
 
-/// A clamped sequence's wall-clock end offset in ms: `0x826b00` stores `trunc(|inv|·ms)` past
-/// the sequence start as the end time, tested at `0x83234f`-`0x83235c`.
-pub(super) fn clamped_ms(authored_secs: f32, rate: f32) -> u32 {
+/// A clamped sequence's wall-clock end offset in ms: `0x826b00` keeps `1/speed` in x87
+/// (`0x826ba2`-`0x826ba4`), multiplies it by the authored ms times the drawn repeat count
+/// (`0x826b1e`-`0x826b56`, `0x826bed`-`0x826c1a`) and truncates past the sequence start, tested
+/// at `0x83234f`-`0x83235c`.
+pub(super) fn clamped_ms(authored_secs: f32, rate: f32, repeats: u32) -> u32 {
     let authored_ms = (authored_secs * 1000.0).round() as u32;
-    (inv_speed(rate).abs() * authored_ms as f32) as u32
+    let inv = if rate.abs() > 1e-5 {
+        1.0 / f64::from(rate)
+    } else {
+        0.0
+    };
+    let duration = authored_ms.wrapping_mul(repeats);
+    (inv.abs() * f64::from(duration)).trunc() as u32
 }
 
 /// The scene clock in whole ms an `Update` reader sees: the `Time` elapsed before this frame's
@@ -146,7 +157,8 @@ fn played_ms(
 }
 
 /// The clip's [`FxClipStart`], inserting it on first sight or when the playing clip changes,
-/// anchored on the player's played time.
+/// anchored on the player's played time, with the replay count drawn at the arm.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn clip_start(
     commands: &mut Commands,
     root: Entity,
@@ -155,16 +167,19 @@ pub(super) fn clip_start(
     clip: &benilla_assets::AnimClip,
     rate: f32,
     now_ms: i64,
-) -> i64 {
+    rng: &mut AnimRng,
+) -> (i64, u32) {
     if let Some(start) = stored.filter(|s| s.node == clip.node) {
-        return start.scene_ms;
+        return (start.scene_ms, start.repeats);
     }
+    let repeats = rng.replay_count(clip.replay);
     let start = now_ms - played_ms(player, clip, clip.node, rate);
     commands.entity(root).try_insert(FxClipStart {
         scene_ms: start,
         node: clip.node,
+        repeats,
     });
-    start
+    (start, repeats)
 }
 
 /// Run each instance's completion callback, the `Hold` handover or the reap's `Decay`. The
@@ -176,6 +191,7 @@ pub(super) fn clip_start(
 pub(crate) fn advance_fx_anim(
     mut commands: Commands,
     time: Res<Time>,
+    mut rng: ResMut<AnimRng>,
     mut instances: Query<(
         Entity,
         &mut FxAnimLife,
@@ -213,7 +229,16 @@ pub(crate) fn advance_fx_anim(
         };
         let looping = clip.looping;
         let now_ms = scene_ms(&time);
-        let start_ms = clip_start(&mut commands, root, start, &player, clip, rate, now_ms);
+        let (start_ms, repeats) = clip_start(
+            &mut commands,
+            root,
+            start,
+            &player,
+            clip,
+            rate,
+            now_ms,
+            &mut rng,
+        );
         let elapsed = now_ms - start_ms;
         let finished = if looping {
             let period = scaled_ms(clip.duration, rate);
@@ -244,7 +269,7 @@ pub(crate) fn advance_fx_anim(
                 continue;
             }
             // A clamped sequence fires once its end is at or past now (`0x83234f`-`0x83235c`).
-            i64::from(clamped_ms(clip.duration, rate)) <= elapsed
+            i64::from(clamped_ms(clip.duration, rate, repeats)) <= elapsed
         };
         if parked {
             // The callback walk skips a child its parent's attachment pass skips (`0x8324b0` at
@@ -263,6 +288,7 @@ pub(crate) fn advance_fx_anim(
             commands.entity(root).try_insert(FxClipStart {
                 scene_ms: now_ms,
                 node: armed,
+                repeats: rng.replay_count(clip.replay),
             });
             match seen.as_mut() {
                 Some(s) => s.0 = 0,
@@ -272,9 +298,9 @@ pub(crate) fn advance_fx_anim(
             }
             continue;
         }
-        // Arm `Hold` if the model authors it and keep it running (the reference's deadline
-        // `node+0x58` is set only at stage 3); otherwise stay parked on the birth. `0x7449c0`
-        // sets Hold at time 0, speed 1, scene now.
+        // Arm `Hold` if the model authors it (the reference's deadline `node+0x58` is set only at
+        // stage 3); otherwise stay parked on the birth. `0x7449c0` sets Hold at time 0, speed 1,
+        // scene now and installs `0x744920` as its completion, which re-arms the completed id.
         match anims.find(ANIM_HOLD) {
             Some(hold) => {
                 player.stop(armed);
@@ -282,12 +308,19 @@ pub(crate) fn advance_fx_anim(
                 active.set_repeat(RepeatAnimation::Forever);
                 active.set_speed(1.0);
                 *life = FxAnimLife::Settled(hold.node);
-                commands.entity(root).try_insert(FxClipStart {
-                    scene_ms: now_ms,
-                    node: hold.node,
-                });
-                if let Some(s) = seen.as_mut() {
-                    s.0 = 0;
+                commands.entity(root).try_insert((
+                    FxRelive,
+                    FxClipStart {
+                        scene_ms: now_ms,
+                        node: hold.node,
+                        repeats: rng.replay_count(hold.replay),
+                    },
+                ));
+                match seen.as_mut() {
+                    Some(s) => s.0 = 0,
+                    None => {
+                        commands.entity(root).try_insert(FxBirthSeen(0));
+                    }
                 }
                 trace_leg("hold", root, ANIM_HOLD);
             }

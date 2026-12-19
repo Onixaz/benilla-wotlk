@@ -117,7 +117,8 @@ fn key_window_app() -> App {
     app.init_asset::<AnimationClip>()
         .init_asset::<AnimationGraph>()
         .init_asset::<benilla_assets::WmoModel>()
-        .init_resource::<benilla_world::view::ViewDistance>();
+        .init_resource::<benilla_world::view::ViewDistance>()
+        .init_resource::<benilla_assets::AnimRng>();
     app.add_message::<AnimSoundEvent>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(100),

@@ -2340,6 +2340,33 @@ fn a_no_hold_looping_birth_drops_keys_before_every_loop_end() {
     );
 }
 
+/// A looping effect with no lifecycle stage (`0x832053`-`0x832058` only skips the callback, not
+/// the `0x82e790` reset) keyed at 97 ms in a 100 ms loop on 16 ms frames: every pass drops the
+/// key before its loop end, like the no-Hold birth.
+#[test]
+fn a_stageless_looping_effect_drops_keys_before_every_loop_end() {
+    let (mut app, _root) = period_fx_app(0.1, 1.0, 16, &[(0.097, *b"$NST")], false);
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fired = Vec::new();
+    for _ in 0..30 {
+        app.update();
+        fired.extend(
+            cursor
+                .read(app.world().resource::<Messages<AnimSoundEvent>>())
+                .filter(|ev| ev.ident == *b"$NST")
+                .map(|_| 1),
+        );
+    }
+    assert!(
+        fired.is_empty(),
+        "every pass drops the key before its loop end: {} fired",
+        fired.len()
+    );
+}
+
 /// A 30 ms looping State birth with no Hold keyed at 20 and 25 ms on one 100 ms frame: the
 /// re-walk from the first loop end re-runs the completion at each later loop end with the walk
 /// start at the last key time (`0x83241f`-`0x832424`, `0x832364`-`0x832384`), so 12340 delivers
@@ -2440,11 +2467,7 @@ fn a_clamped_sequence_ends_on_the_x87_inverse_rate_not_a_rounded_f32() {
         .expect("armed")
         .set_speed(0.1);
     let (_, handover) = period_fires(&mut app, root, 4, &[]);
-    assert_eq!(
-        handover,
-        Some(9999),
-        "the 0.1-rate clamped end is 9999 ms"
-    );
+    assert_eq!(handover, Some(9999), "the 0.1-rate clamped end is 9999 ms");
 }
 
 /// A 0.5 s clamped Relive sequence with replay range (2, 2) on 50 ms frames: `0x826b1e`-
