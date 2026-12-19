@@ -317,7 +317,7 @@ impl UiWalk {
     /// loss releases first.
     pub(crate) fn lowest_held_button(&self) -> Option<MouseButton> {
         let word = self.script.mouse_buttons_held();
-        let bit = word & word.wrapping_neg();
+        let bit = word.isolate_lowest_one();
         [
             (0x1, MouseButton::Left),
             (0x2, MouseButton::Middle),
