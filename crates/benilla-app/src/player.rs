@@ -428,13 +428,13 @@ impl Plugin for PlayerPlugin {
         // The self-avatar fade shares the `MeshTag` and material channel with the interior
         // classifier and the appear and despawn fades, and writes `Visibility` for the
         // first-person hide, so in the scene's animate it runs after the batch-alpha writers and
-        // the model-visibility set; off in capture mode, like the `control` whose alpha it reads.
+        // ahead of the model-visibility authority, which skips the composed product; off in
+        // capture mode, like the `control` whose alpha it reads.
         .add_systems(
             PostUpdate,
             apply_self_model_fade
-                .in_set(benilla_world::schedule::ModelAlphaSet)
-                .after(benilla_world::model_fade::apply_render_fade)
-                .after(benilla_world::model_render::ModelVisSet)
+                .in_set(benilla_world::schedule::ModelAlphaComposeSet)
+                .after(crate::aura_visual::apply_aura_alpha)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         );
         #[cfg(target_os = "macos")]

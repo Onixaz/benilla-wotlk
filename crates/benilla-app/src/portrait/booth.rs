@@ -115,6 +115,7 @@ impl BoothInstance {
             bake_blend: None,
             zfill: twins.zfill.clone(),
             always_transparent: false,
+            instance_alpha: 1.0,
         })
     }
 }

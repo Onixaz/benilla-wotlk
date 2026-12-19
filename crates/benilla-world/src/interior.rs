@@ -1484,6 +1484,7 @@ mod tests {
                     bake_blend: Some(bake_blend.clone()),
                     zfill: None,
                     always_transparent: false,
+                    instance_alpha: 1.0,
                 },
                 crate::model_fade::RenderFade {
                     started: 0.0,

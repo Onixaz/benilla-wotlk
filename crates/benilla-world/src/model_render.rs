@@ -1025,27 +1025,35 @@ pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
 pub fn plugin(app: &mut App) {
     sort::plugin(app);
     // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
-    // its pick sees this frame's side, and after the fade resolve. The self feather is unordered:
-    // it composes the same marker and can lag one frame as the eye crosses the surface. The
-    // liquid verdict is decided in the world update ahead of it.
+    // its pick sees this frame's side, after the fade resolve, and after the batch's sampled
+    // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`).
+    // The self feather composes the same marker and can lag one frame as the eye crosses the
+    // surface; the liquid verdict is decided in the world update ahead of it.
     app.configure_sets(
         PostUpdate,
-        ModelVisSet.in_set(crate::schedule::ModelAlphaSet),
+        ModelVisSet
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::schedule::ModelAlphaComposeSet),
+    )
+    .configure_sets(
+        PostUpdate,
+        crate::schedule::ModelAlphaComposeSet
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::doodad_anim::sample_mat_anim),
     );
     app.init_resource::<FarSideTwins>().add_systems(
         PostUpdate,
         classify_water_side
             .in_set(crate::schedule::ModelAlphaSet)
-            .after(crate::model_fade::apply_render_fade)
+            .after(crate::schedule::ModelAlphaComposeSet)
             .before(ModelVisSet),
     );
-    // The model-`Visibility` authority, the one writer: the portal PVS it reads is decided in the
-    // world update ahead of the scene, and the shade's election of drawn roots reads the verdict.
+    // The model-`Visibility` authority, the one writer, after the batch-alpha writers: it skips
+    // a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`); the portal PVS it
+    // reads is decided in the world update ahead of the scene.
     app.add_systems(
         PostUpdate,
-        visibility::apply_model_visibility
-            .in_set(ModelVisSet)
-            .before(crate::entity_shade::detect_shade_reclaims),
+        visibility::apply_model_visibility.in_set(ModelVisSet),
     );
     // `WOW_VIS_TRACE=<label>` traces one model's placements.
     if let Some(trace) = visibility::VisTrace::from_env() {
@@ -1076,12 +1084,12 @@ pub fn plugin(app: &mut App) {
             .before(bevy::asset::AssetEventSystems)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
-    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's propagated verdict.
+    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's propagated verdict (the
+    // authority runs in the scene animate's `PostUpdate`, after this world update).
     if park::enabled() {
         app.add_systems(
             Update,
             park::park_hidden_parts
-                .after(ModelVisSet)
                 // The pooled rigs' upkeep settles ahead of the part's mesh being put down.
                 .after(crate::doodad_anim::reap_parked_rigs)
                 // The world at the camera (`0x7831a0` at `0x4faadf`).
@@ -1161,8 +1169,8 @@ pub struct ModelPart {
 #[component(storage = "SparseSet")]
 pub struct EntityPathWhy(pub &'static str);
 
-/// The model-`Visibility` authority's set, and the ground shade that reads its verdict; the
-/// first-person self hide runs after it and wins.
+/// The model-`Visibility` authority's set: the batch-alpha writers compose before it, and it
+/// skips a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelVisSet;
 

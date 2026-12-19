@@ -395,6 +395,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::card_store::", "World/World"),
     ("benilla_world::clutter::", "World/World"),
     ("benilla_world::doodad_anim::", "World/World"),
+    ("benilla_world::entity_shade::", "World/World"),
     ("benilla_world::ffx_glow::", "World/World"),
     // The viewer's liquid, at the scene render's head (`0x790920` at `0x79a888`).
     ("benilla_world::liquid::", "World/World"),
@@ -473,7 +474,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_world::model_fade::", "Post/Scene"),
     ("benilla_world::model_render::", "Post/Scene"),
-    ("benilla_world::entity_shade::", "Post/Scene"),
     (
         "benilla_world::terrain_stream::rescatter_clutter",
         "Post/Scene",
@@ -1678,9 +1678,15 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::wmo_portal::interior::track_current_interior",
             "::wmo_portal::compute_wmo_pvs",
         ),
+        // The objects' shade sample (`0x7a06a0` at `0x7a1e44`) runs in the world update, ahead
+        // of the scene render's visibility authority.
         (
-            "::model_render::visibility::apply_model_visibility",
             "::entity_shade::update_ground_shade",
+            "::model_render::visibility::apply_model_visibility",
+        ),
+        (
+            "::entity_shade::update_ground_shade",
+            "bevy_animation::advance_animations",
         ),
         (
             "::aura_visual::apply_aura_alpha",
@@ -1870,9 +1876,23 @@ fn the_scene_runs_in_its_render_order() {
             "::particles::model::update_model_particles",
             "::target::highlight::apply_highlight",
         ),
+        // The unit's pre-animate tint and the scene render's head refill run ahead of the advance
+        // (`0x720db0` at `0x73dc1a`, `0x7b2a80` at `0x79a946`).
+        (
+            "::aura_visual::apply_aura_tint",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "::terrain_stream::rescatter_clutter",
+            "::entities::conform::conform_units",
+        ),
+        (
+            "::terrain_stream::rescatter_clutter",
+            "bevy_animation::advance_animations",
+        ),
         // The scene render's animate batch-alpha lane: the advance and the key handlers leave the
         // sequence and seek the sample reads; every consumer follows the sample, and the
-        // visibility authority culls on the composed value.
+        // visibility authority skips on the composed product (`0x821ea3`-`0x821efd`).
         (
             "bevy_animation::advance_animations",
             "::doodad_anim::mat_anim::sample_mat_anim",
@@ -1894,16 +1914,12 @@ fn the_scene_runs_in_its_render_order() {
             "::model_render::classify_water_side",
         ),
         (
-            "::model_render::classify_water_side",
-            "::model_render::visibility::apply_model_visibility",
-        ),
-        (
-            "::model_render::visibility::apply_model_visibility",
+            "::model_fade::apply_render_fade",
             "::entities::apply_unit_mat_alpha",
         ),
         (
+            "::model_render::classify_water_side",
             "::model_render::visibility::apply_model_visibility",
-            "::aura_visual::apply_aura_alpha",
         ),
         (
             "::entities::apply_unit_mat_alpha",
@@ -1912,6 +1928,10 @@ fn the_scene_runs_in_its_render_order() {
         (
             "::aura_visual::apply_aura_alpha",
             "::player::camera::apply_self_model_fade",
+        ),
+        (
+            "::player::camera::apply_self_model_fade",
+            "::model_render::visibility::apply_model_visibility",
         ),
     ];
     let mut missing: Vec<String> = order

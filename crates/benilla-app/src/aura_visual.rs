@@ -679,7 +679,7 @@ type AuraParts<'w, 's> = Query<
     'w,
     's,
     (
-        &'static FadeMaterials,
+        &'static mut FadeMaterials,
         &'static mut MeshTag,
         &'static mut MeshMaterial3d<WowModelMaterial>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
@@ -694,7 +694,8 @@ type AuraParts<'w, 's> = Query<
 
 /// Write every authoring unit's parts' render alpha and material on the batch's sampled colour
 /// alpha (`0x744030` at `0x73dc4e` composed in the scene render's animate, `0x821a20` at
-/// `0x79ac13`); [`AuraNodes::authoring`] latches the release.
+/// `0x79ac13`), leaving the aura alpha on `FadeMaterials::instance_alpha` for the visibility
+/// authority's product skip; [`AuraNodes::authoring`] latches the release.
 ///
 /// Each part gets the reference's product: the ramped aura alpha × the batch's animated colour
 /// alpha × its appear/despawn ramp, recomputed from state so a rerun cannot compound. A cutout or
@@ -715,6 +716,7 @@ pub(crate) fn apply_aura_alpha(
         &benilla_world::billboard::BillboardCard,
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
+        Option<&mut FadeMaterials>,
     )>,
     mut reauthor: ResMut<benilla_world::interior::InteriorReauthor>,
 ) {
@@ -762,9 +764,10 @@ fn author_cards(
         &benilla_world::billboard::BillboardCard,
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
+        Option<&mut FadeMaterials>,
     )>,
 ) {
-    for (card, mut tag, anim) in cards.iter_mut() {
+    for (card, mut tag, anim, fm) in cards.iter_mut() {
         let Some(&alpha) = card.follows().and_then(|a| card_alpha.get(&a)) else {
             continue;
         };
@@ -774,6 +777,11 @@ fn author_cards(
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored * alpha);
         if tag.0 != bits {
             tag.0 = bits;
+        }
+        if let Some(mut fm) = fm {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
         }
     }
 }
@@ -817,10 +825,13 @@ fn author_descendants(
         walked.insert(entity);
     }
     let part = alpha.and_then(|a| parts.get_mut(entity).ok().map(|p| (a, p)));
-    if let Some((alpha, (fm, mut tag, mut mat, anim, lit, fade, pending, far_side))) = part {
+    if let Some((alpha, (mut fm, mut tag, mut mat, anim, lit, fade, pending, far_side))) = part {
         // A part awaiting its appear-fade stays invisible until the ramp arms; writing it would
         // flash it at the aura alpha.
         if !pending {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
             // Recomputed from state, never read back from the tag, so the write is idempotent.
             let ramp = fade.map_or(1.0, |f| {
                 let t = if f.duration > 0.0 {

@@ -112,9 +112,16 @@ pub(crate) enum SkyDraw {
 
 /// The scene render's animate after its time advance and key walk (`0x821a20` at `0x79ac13`):
 /// the batch-alpha sample, the composition that consumes it and the visibility authority's
-/// `A <= 0` cull, ahead of the pose post-passes and the transform propagation.
+/// skip below the full-alpha floor (`0x821ea3`-`0x821efd`), ahead of the pose post-passes and the
+/// transform propagation.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelAlphaSet;
+
+/// The batch-alpha writers inside [`ModelAlphaSet`]: the appear/despawn ramp, the unit lane, the
+/// aura layer and the self feather, each composing this frame's sampled alpha into the part before
+/// the water-side classification and the visibility authority.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelAlphaComposeSet;
 
 /// Installs [`WorldLive`] and the boot-order fix below; add it after `DefaultPlugins`, whose
 /// `StatesPlugin` seeds the order the fix moves.

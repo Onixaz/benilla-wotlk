@@ -14,7 +14,6 @@ use bevy::prelude::*;
 
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_world::model_fade::apply_render_fade;
 use benilla_world::scene_list::MapLinkOrder;
 use benilla_world::schedule::WorldStage;
 
@@ -1003,15 +1002,14 @@ impl Plugin for EntitiesPlugin {
             // the sorted models' update, ahead of the scene's animate (`0x79ac13`).
             conform::conform_units.in_set(benilla_world::schedule::SceneModels),
         )
-        // The scene render's animate (`0x821a20` at `0x79ac13`): the unit's batch alpha, composed
-        // on the visibility authority's verdict and this frame's sampled alpha, ahead of the
-        // self-avatar feather that overrides it.
+        // The scene render's animate (`0x821a20` at `0x79ac13`): the unit's batch alpha on the
+        // colour alpha × weight the animate sampled, before the aura layer, the self feather and
+        // the visibility authority's skip of the composed product (`0x821ea3`-`0x821efd`).
         .add_systems(
             PostUpdate,
             apply_unit_mat_alpha
-                .in_set(benilla_world::schedule::ModelAlphaSet)
-                .after(benilla_world::model_render::ModelVisSet)
-                .after(apply_render_fade)
+                .in_set(benilla_world::schedule::ModelAlphaComposeSet)
+                .after(benilla_world::model_fade::apply_render_fade)
                 .before(crate::player::apply_self_model_fade),
         )
         // The aura CharProc layer's state (`crate::aura_visual`): in the world update, before the
@@ -1034,18 +1032,20 @@ impl Plugin for EntitiesPlugin {
                 // A missile's targeting kit plays and clears its procs in the visuals set.
                 .after(EntityVisualsSet),
         )
-        // The scene render's animate: the unit's pre-animate tint (`0x720db0` at `0x73dc1a`), then
-        // its fade (`0x744030` at `0x73dc4e`) composed with the batch's sampled alpha, after the
-        // steady-state alpha writers so its override lands, before the self feather that folds
-        // the aura factor in itself.
+        // The unit's pre-animate tint (`0x720db0` at `0x73dc1a`, inside `0x73dab0`), from the
+        // sorted models' update (`0x793450` at `0x79ab2f`) ahead of the time advance (`0x81c9c0`
+        // at `0x79ac08`).
         .add_systems(
             PostUpdate,
-            (
-                crate::aura_visual::apply_aura_tint,
-                crate::aura_visual::apply_aura_alpha,
-            )
-                .chain()
-                .in_set(benilla_world::schedule::ModelAlphaSet)
+            crate::aura_visual::apply_aura_tint.in_set(crate::creature_anim::UnitPreAnimate),
+        )
+        // The scene render's animate: the aura layer's fade (`0x744030` at `0x73dc4e`) composed
+        // with the batch's sampled colour alpha, after the unit lane's tag write and before the
+        // self feather that folds the aura factor in itself and the visibility authority.
+        .add_systems(
+            PostUpdate,
+            crate::aura_visual::apply_aura_alpha
+                .in_set(benilla_world::schedule::ModelAlphaComposeSet)
                 .after(apply_unit_mat_alpha)
                 .before(crate::player::apply_self_model_fade),
         );
@@ -1559,9 +1559,10 @@ fn update_display_models(
 }
 
 /// Write a unit part's animated colour alpha into its `MeshTag` alpha field, the dimming factor of
-/// the per-batch `A = instanceAlpha × colourAlpha × weight`; the `A ≤ 0` cull is the `Visibility`
-/// authority's. Written verbatim, never multiplied in, after the interior classifier; a part under
-/// an appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
+/// the per-batch `A = instanceAlpha × colourAlpha × weight`; the `Visibility` authority skips the
+/// batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers compose it. Written
+/// verbatim, never multiplied in, after the interior classifier; a part under an appear or despawn
+/// fade is `apply_render_fade`'s, which folds the factor in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     mut parts: Query<

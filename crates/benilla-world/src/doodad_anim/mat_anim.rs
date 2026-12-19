@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use benilla_assets::ModelAnimations;
 
 /// Per-submesh animated material alpha: the batch's per-sequence colour-alpha and weight loops,
-/// sampled into [`Self::current`]. The visibility authority multiplies that into the render-alpha
-/// `MeshTag` and hides the batch at 0, the reference's `A ≤ 0` cull.
+/// sampled into [`Self::current`]. The visibility authority multiplies that with the instance
+/// alpha into the render-alpha `MeshTag` and skips the batch below the reference's 0.0001 floor
+/// (`0x821ea3`-`0x821efd`, `0x9e8cd0`).
 #[derive(Component)]
 // Sparse: only alpha-animated batches carry it, and a column would split every part layout in two.
 #[component(storage = "SparseSet")]

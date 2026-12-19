@@ -16,7 +16,7 @@ use benilla_assets::AdtTile;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
-use crate::interior::InteriorLit;
+use crate::interior::{classify_entity_interior, InteriorLit};
 use crate::mesh_tag::{
     exterior_payload, shade_of, unit_light_of, with_shade, with_unit_light, InteriorProbePayload,
 };
@@ -221,20 +221,23 @@ pub(crate) struct EntityShadePlugin;
 impl Plugin for EntityShadePlugin {
     fn build(&self, app: &mut App) {
         // After the classifier, whose exterior reclaim writes shade byte 0 the same frame this
-        // re-asserts; the detector sits between them to see the reclaim that frame. The class
-        // runs in the world update ahead of the scene's animate.
+        // re-asserts; the detector sits between them to see the reclaim that frame. A unit's
+        // world-object update samples its shade (`0x7a06a0` at `0x7a1e44`, inside `0x780240` at
+        // `0x7804e9`) ahead of the scene render (`0x79a870`), the sorted models (`0x793450` at
+        // `0x79ab2f`) and the time advance (`0x81c9c0` at `0x79ac08`), reading the root's last
+        // visibility election (`crate::exterior_cull::apply_exterior_cull`).
         app.init_resource::<ShadeDirtyRoots>().add_systems(
-            PostUpdate,
+            Update,
             (
                 detect_shade_reclaims,
                 update_ground_shade,
                 census_shade_marks,
             )
                 .chain()
-                // The scene render's animate: in the visibility authority's set, whose verdict
-                // benilla's own election of drawn roots reads, ahead of every later alpha writer
-                // (`0x7a06a0` at `0x7a1e44` ahead of `0x73dc1a`/`0x73dc4e`).
-                .in_set(crate::model_render::ModelVisSet),
+                .after(classify_entity_interior)
+                .after(crate::model_fade::apply_despawn_fade)
+                // The objects' display (`0x4d4b30` at `0x4faa74`).
+                .in_set(crate::schedule::WorldWork::Update),
         );
     }
 }

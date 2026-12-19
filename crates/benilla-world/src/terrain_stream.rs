@@ -496,12 +496,14 @@ impl Plugin for TerrainPlugin {
             // Ungated, so the density tracker never misses a boot-time config apply.
             .add_systems(
                 PostUpdate,
-                // The scene render's animate (`0x821a20` at `0x79ac13`): the detail doodads'
-                // pools refill (`0x7b2a80` at `0x79a946`), after the shade samples the same
-                // streamer (`0x7a06a0` at `0x7a1e44`).
+                // The scene render's head (`0x79a870`): the detail doodads' pools refill
+                // (`0x7b2a80` at `0x79a946`), ahead of the sort-table cull (`0x79a790` at
+                // `0x79aa56`), the sorted models (`0x793450` at `0x79ab2f`) and the time advance
+                // (`0x81c9c0` at `0x79ac08`); the shade sample runs in the world update ahead
+                // (`0x7a06a0` at `0x7a1e44`).
                 rescatter_clutter
-                    .in_set(crate::schedule::ModelAlphaSet)
-                    .after(crate::entity_shade::update_ground_shade),
+                    .in_set(crate::schedule::WorldWork::Scene)
+                    .before(crate::schedule::SceneModels),
             )
             .add_systems(
                 Update,

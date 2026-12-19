@@ -1723,8 +1723,8 @@ pub(super) fn seat_camera(
 
 /// Apply the self-avatar fade ([`CameraControl::self_fade_alpha`]) to the body parts and every
 /// attach model under a joint, through the blend twin's alpha; α 0 hides them. Runs in the scene
-/// animate after the batch-alpha writers and the visibility authority, writes only while fading,
-/// and hands the channel back on the frame the fade ends. Billboard cards (the night-elf eye glow)
+/// animate after the batch-alpha writers and ahead of the visibility authority, writes only while
+/// fading, and hands the channel back on the frame the fade ends. Billboard cards (the night-elf eye glow)
 /// are world roots following an anchor in the model: one whose anchor was walked takes the same
 /// α, with `Visibility` left to the card's hidden-owner mirror.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -1734,12 +1734,13 @@ pub(crate) fn apply_self_model_fade(
     children_of: Query<&Children>,
     mut parts: Query<
         (
-            &FadeMaterials,
+            &mut FadeMaterials,
             &mut MeshTag,
             &mut MeshMaterial3d<WowModelMaterial>,
             &mut Visibility,
             Option<&benilla_world::interior::InteriorLit>,
             Has<benilla_world::model_render::FarSideOfWater>,
+            Option<&benilla_world::doodad_anim::MatAnim>,
         ),
         (
             Without<RenderFade>,
@@ -1753,7 +1754,7 @@ pub(crate) fn apply_self_model_fade(
         &benilla_world::billboard::BillboardCard,
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
-        Option<&FadeMaterials>,
+        Option<&mut FadeMaterials>,
         Option<&mut MeshMaterial3d<WowModelMaterial>>,
         Option<&benilla_world::interior::InteriorLit>,
         Has<benilla_world::model_render::FarSideOfWater>,
@@ -1833,14 +1834,19 @@ pub(crate) fn apply_self_model_fade(
         }
         // The blend twin too: an additive card fades by alpha alone (`wow_model.wgsl`), an opaque
         // one only through the twin. `Visibility` is the card's hidden-owner mirror's.
-        if let (Some(fm), Some(mut mat)) = (fm, mat) {
-            let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
-                far_side,
-                &far_twins,
-            );
-            if mat.0 != *want {
-                mat.0 = want.clone();
+        if let Some(mut fm) = fm {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
+            if let Some(mut mat) = mat {
+                let want = benilla_world::model_render::far_resolved(
+                    fm.material_for(lit, alpha < 1.0),
+                    far_side,
+                    &far_twins,
+                );
+                if mat.0 != *want {
+                    mat.0 = want.clone();
+                }
             }
         }
     }
@@ -1857,12 +1863,13 @@ fn apply_self_fade_to_descendants(
     children_of: &Query<&Children>,
     parts: &mut Query<
         (
-            &FadeMaterials,
+            &mut FadeMaterials,
             &mut MeshTag,
             &mut MeshMaterial3d<WowModelMaterial>,
             &mut Visibility,
             Option<&benilla_world::interior::InteriorLit>,
             Has<benilla_world::model_render::FarSideOfWater>,
+            Option<&benilla_world::doodad_anim::MatAnim>,
         ),
         (
             Without<RenderFade>,
@@ -1875,14 +1882,20 @@ fn apply_self_fade_to_descendants(
     walked: &mut EntityHashSet,
 ) {
     walked.insert(entity);
-    if let Ok((fm, mut tag, mut mat, mut vis, lit, far_side)) = parts.get_mut(entity) {
+    if let Ok((mut fm, mut tag, mut mat, mut vis, lit, far_side, anim)) = parts.get_mut(entity) {
+        // The batch's colour-alpha × weight factor multiplies in, as in the reference's product
+        // `A = fade × colourAlpha × weight` (`0x821ea3`-`0x821efd`).
+        let authored = anim.map_or(1.0, |a| a.current);
         if alpha >= 1.0 {
             // The release edge: un-hide, restore the alpha and hand the material back. The alpha
             // restore is ours: the classifier's writes carry the tag's alpha through.
+            if fm.instance_alpha != 1.0 {
+                fm.instance_alpha = 1.0;
+            }
             if *vis != Visibility::Inherited {
                 *vis = Visibility::Inherited;
             }
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, 1.0);
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored);
             if tag.0 != bits {
                 tag.0 = bits;
             }
@@ -1901,16 +1914,22 @@ fn apply_self_fade_to_descendants(
             }
         } else if alpha <= 0.0 {
             // First-person: hide outright. Leave tag/material to the classifier (not drawn anyway).
+            if fm.instance_alpha != 0.0 {
+                fm.instance_alpha = 0.0;
+            }
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
         } else {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
             if *vis != Visibility::Inherited {
                 *vis = Visibility::Inherited;
             }
             // Feathering: the blend twin, with the alpha in the tag's alpha field (`with_alpha`
             // keeps the ground-shade byte, so a shadowed avatar does not flash lit).
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * authored);
             if tag.0 != bits {
                 tag.0 = bits;
             }

@@ -195,15 +195,15 @@ pub fn admit_stored_cards(
     }
 }
 
-/// Registers the admission pass on this frame's camera pose and ahead of the model-visibility
-/// authority, so a card spawned this frame takes its fade alpha and verdict before it can draw.
+/// Registers the admission pass on this frame's camera pose in the world update, ahead of the
+/// scene animate's visibility authority (`PostUpdate`), so a card spawned this frame takes its
+/// fade alpha and verdict before it can draw.
 pub(crate) fn plugin(app: &mut App) {
     if enabled() {
         app.add_systems(
             Update,
             admit_stored_cards
                 .after(crate::view::publish_camera_pose)
-                .before(crate::model_render::ModelVisSet)
                 // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         );

@@ -1,6 +1,7 @@
 //! The one model `Visibility` authority: dev toggles, the far-clip wall, the distance fade, the
-//! portal PVS and the exterior window gate compose in one system. The first-person self-avatar
-//! hide runs after [`super::ModelVisSet`] and wins on the self body.
+//! portal PVS and the exterior window gate compose in one system, after the batch-alpha writers:
+//! it skips a batch whose full alpha (model instance alpha × colour alpha × weight) is below the
+//! reference's floor (`0x821ea3`-`0x821efd`, `0x9e8cd0`).
 
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::MeshTag;
@@ -8,7 +9,9 @@ use bevy::prelude::*;
 
 use super::{blend_index, kind_index, ModelKind, ModelPart};
 use crate::dev_state::DebugState;
-use crate::model_fade::{doodad_fade_alpha, DoodadFade};
+use crate::model_fade::{
+    doodad_fade_alpha, DoodadFade, FadeMaterials, PendingAppearFade, RenderFade,
+};
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance};
@@ -34,26 +37,40 @@ type PartRow = (
     (
         Option<&'static super::M2BatchSort>,
         Option<&'static ChildOf>,
+        Option<&'static FadeMaterials>,
+        Option<&'static RenderFade>,
+        Option<&'static PendingAppearFade>,
     ),
 );
 
-#[allow(clippy::type_complexity)]
-pub(super) fn apply_model_visibility(
-    debug: Res<DebugState>,
-    view: Res<ViewDistance>,
-    cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    instances: Query<&WmoPortalInstance>,
-    windows: Res<crate::wmo_portal::ExteriorWindows>,
+/// The batch's full alpha below which the reference skips it (`0x9e8cd0` compared at
+/// `0x821ef0`-`0x821efd`); an equal value draws.
+const MIN_DRAW_ALPHA: f32 = 0.0001;
+
+/// The read-only inputs [`apply_model_visibility`] shares across its parallel part walk.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct VisInputs<'w> {
+    time: Res<'w, Time>,
+    debug: Res<'w, DebugState>,
+    view: Res<'w, ViewDistance>,
+    windows: Res<'w, crate::wmo_portal::ExteriorWindows>,
     // The camera's own building is not exterior scene: the reference draws it through the interior
     // portal walk, never the per-window exterior populate.
-    claim: Res<crate::wmo_portal::CameraInteriorClaim>,
+    claim: Res<'w, crate::wmo_portal::CameraInteriorClaim>,
+    // `projectedTextures`, and the effect roots that draw their projected batches regardless.
+    projected: Res<'w, crate::view::ProjectedTextures>,
+}
+
+#[allow(clippy::type_complexity)]
+pub(super) fn apply_model_visibility(
+    inputs: VisInputs,
+    cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
+    instances: Query<&WmoPortalInstance>,
     // Read-only: this system owns the `DoodadFade` handle pick, and the far side composes into it.
     far_twins: Res<super::FarSideTwins>,
     // Billboard card owners (a model root or a rig joint): a card is a world root, so nothing
     // else carries its owner's hide to it.
     card_owners: Query<&InheritedVisibility>,
-    // `projectedTextures`, and the effect roots that draw their projected batches regardless.
-    projected: Res<crate::view::ProjectedTextures>,
     forced_roots: Query<(), With<super::ForcedProjection>>,
     // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` state) are judged
     // every frame. Static parked parts (~18k in a city) are already `Visibility::Hidden` and need
@@ -102,14 +119,15 @@ pub(super) fn apply_model_visibility(
         Without<ModelPart>,
     >,
 ) {
-    let m = &debug.models;
+    let m = &inputs.debug.models;
+    let now = inputs.time.elapsed_secs();
     let cam_view = cam.iter().next();
     let cam_t = cam_view.as_ref().map(|(t, _)| t);
     let cam_pos = cam_t.map(|t| t.translation());
     let cam_fwd = cam_t.map(|t| Vec3::from(t.forward()));
-    let gate = crate::exterior_cull::ExteriorGate::build(&windows, cam_view);
+    let gate = crate::exterior_cull::ExteriorGate::build(&inputs.windows, cam_view);
     // The placement the camera stands in, exempt from its own window gate.
-    let own_instance = claim.0.map(|c| c.room.instance);
+    let own_instance = inputs.claim.0.map(|c| c.room.instance);
     // Parallel over the resident model submeshes (~29k in a city); every write is change-gated.
     let judge = |(
         part,
@@ -124,7 +142,7 @@ pub(super) fn apply_model_visibility(
         exterior,
         far_side,
         card,
-        (batch_sort, parent),
+        (batch_sort, parent, fade_mats, render_fade, pending_appear),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>| {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
         // and material twin swaps on the ~20k hidden/parked parts in a city.
@@ -138,16 +156,24 @@ pub(super) fn apply_model_visibility(
             hide(&mut vis);
             return;
         }
-        // The animated colour-alpha × transparency-weight factor, into the tag below and the cull
-        // here: the reference skips a batch whose alpha is ≤ 0.
+        // The batch's full alpha is the instance alpha times the colour-alpha × weight tracks,
+        // and the reference skips it below 0.0001 (`0x821ea3`-`0x821efd`, the constant `0x9e8cd0`;
+        // an equal value draws). A pending appear ramp holds the part at 0; an armed one runs its
+        // `RenderFade` curve; the unit, aura and self writers leave theirs in `instance_alpha`.
         let mat_factor = mat_anim.map_or(1.0, |m| m.current);
-        if mat_factor <= 0.0 {
+        let instance = if pending_appear.is_some() {
+            0.0
+        } else {
+            fade_mats.map_or(1.0, |f| f.instance_alpha)
+                * render_fade.map_or(1.0, |f| f.alpha_now(now))
+        };
+        if mat_factor <= 0.0 || instance <= 0.0 {
             hide(&mut vis);
             return;
         }
         // A projected batch draws only under `projectedTextures` or a forcing model
         // (the world's projected-texture callback, `0x77f500`).
-        let projection_off = !projected.0
+        let projection_off = !inputs.projected.0
             && batch_sort.is_some_and(|s| s.key.projected)
             && part.kind != ModelKind::GameObject
             && !parent.is_some_and(|p| forced_roots.contains(p.parent()));
@@ -186,7 +212,7 @@ pub(super) fn apply_model_visibility(
                     None => (xf.translation(), 0.0),
                 },
             };
-            if !crate::view::within_farclip(view.farclip, c, fwd, center, radius) {
+            if !crate::view::within_farclip(inputs.view.farclip, c, fwd, center, radius) {
                 hide(&mut vis);
                 return;
             }
@@ -209,7 +235,8 @@ pub(super) fn apply_model_visibility(
             }
             _ => 1.0,
         };
-        if fade_alpha <= 0.0 {
+        let alpha = fade_alpha * instance * mat_factor;
+        if alpha < MIN_DRAW_ALPHA {
             hide(&mut vis);
             return;
         }
@@ -245,7 +272,6 @@ pub(super) fn apply_model_visibility(
         if let Some(mut tag) = tag {
             let mut bits = tag.0;
             if fade.is_some() || mat_anim.is_some_and(|m| !m.composes_unit_tag()) {
-                let alpha = fade_alpha * mat_factor;
                 // `with_alpha` keeps a visible card dimmed to 0 off the `MeshTag == 0` opaque
                 // sentinel.
                 bits = crate::mesh_tag::with_alpha(bits, alpha);
@@ -264,9 +290,10 @@ pub(super) fn apply_model_visibility(
                 // where an opaque batch draws alpha-blended by the pass's blend table (`0x81fe90`):
                 // a steady doodad whose batch alpha sits below 1 (`BF2_OilSlick_02`'s constant 0.2)
                 // blends at rest.
-                // The base material's blend mode above AlphaKey is transparent at every alpha
-                // (`0x821f32`-`0x821f4c`-`0x821f68`).
-                let blended = f.always_transparent || is_partial_alpha(fade_alpha * mat_factor);
+                // The transparent pick reads the full product `A` (`0x821f4c`-`0x821f68`), and a
+                // base material blending above AlphaKey is transparent at every alpha
+                // (`0x821f32`-`0x821f4c`).
+                let blended = f.always_transparent || is_partial_alpha(alpha);
                 let base = if blended { &f.blend } else { &f.cutout };
                 // A feathering doodad beyond the water plane takes its pick's far twin
                 // (`sky_order::FAR_SIDE_BIAS`); an opaque draw settles by depth. A twin not
@@ -283,12 +310,12 @@ pub(super) fn apply_model_visibility(
         }
     };
     active_parts.par_iter_mut().for_each(&judge);
-    let static_key = (cam_pos, cam_fwd, view.farclip);
+    let static_key = (cam_pos, cam_fwd, inputs.view.farclip);
     let static_dirty = *last_static_key != Some(static_key)
-        || windows.is_changed()
-        || debug.is_changed()
-        || projected.is_changed()
-        || claim.is_changed()
+        || inputs.windows.is_changed()
+        || inputs.debug.is_changed()
+        || inputs.projected.is_changed()
+        || inputs.claim.is_changed()
         || !changed_instances.is_empty();
     if static_dirty {
         *last_static_key = Some(static_key);
@@ -456,6 +483,7 @@ mod tests {
     fn a_card_follows_its_owners_verdict() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -521,6 +549,7 @@ mod tests {
     fn a_doodad_is_judged_where_it_stands() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -559,6 +588,7 @@ mod tests {
     fn a_no_fade_doodad_is_opaque_through_its_band_and_hidden_past_its_far_edge() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -632,6 +662,7 @@ mod tests {
     fn a_parked_doodad_is_judged_where_it_moves() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -682,6 +713,7 @@ mod tests {
     fn a_partial_alpha_batch_blends_at_rest() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -758,6 +790,7 @@ mod tests {
     fn a_base_transparent_batch_blends_at_full_alpha() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -814,6 +847,7 @@ mod tests {
     fn a_wmo_pool_rides_the_map_objects_toggle() {
         let mut app = App::new();
         app.init_resource::<DebugState>()
+            .init_resource::<Time>()
             .init_resource::<ViewDistance>()
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
@@ -866,6 +900,173 @@ mod tests {
             *app.world().entity(pool).get::<Visibility>().unwrap(),
             Visibility::Inherited,
             "the doodad toggle is a different bit and must not touch a building's water"
+        );
+    }
+
+    fn constant_alpha(v: f32) -> crate::doodad_anim::MatAnim {
+        let anim = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+            color: Some(benilla_formats::ScalarAnim {
+                period: 0.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, v)],
+            }),
+            weight: None,
+        }])
+        .map(std::sync::Arc::new)
+        .unwrap();
+        crate::doodad_anim::MatAnim::new(anim, 0.0, true)
+    }
+
+    fn visibility_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<DebugState>()
+            .init_resource::<Time>()
+            .init_resource::<ViewDistance>()
+            .init_resource::<crate::view::ProjectedTextures>()
+            .init_resource::<crate::wmo_portal::ExteriorWindows>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<super::super::FarSideTwins>()
+            .add_systems(Update, apply_model_visibility);
+        app
+    }
+
+    fn part_bundle() -> (ModelPart, GlobalTransform, Visibility) {
+        (
+            ModelPart {
+                kind: ModelKind::Creature,
+                blend: ModelBlend::Opaque,
+            },
+            GlobalTransform::IDENTITY,
+            Visibility::Inherited,
+        )
+    }
+
+    fn fade_materials(instance_alpha: f32) -> FadeMaterials {
+        FadeMaterials {
+            cutout: Handle::default(),
+            blend: Handle::default(),
+            bake_blend: None,
+            zfill: None,
+            always_transparent: false,
+            instance_alpha,
+        }
+    }
+
+    /// The reference skips a batch on its full product `A = model alpha × colourAlpha × weight`
+    /// below 0.0001 (`0x821ea3`-`0x821efd`, `0x9e8cd0`); an equal value draws.
+    #[test]
+    fn a_batch_below_the_full_alpha_floor_is_skipped_and_at_it_draws() {
+        let mut app = visibility_app();
+        let part = app
+            .world_mut()
+            .spawn((part_bundle(), constant_alpha(0.00005)))
+            .id();
+        let vis = |app: &App| *app.world().entity(part).get::<Visibility>().unwrap();
+        app.update();
+        assert_eq!(vis(&app), Visibility::Hidden, "0.00005 is below the floor");
+        for (v, want, why) in [
+            (0.0001, Visibility::Inherited, "equal to the floor draws"),
+            (0.00009, Visibility::Hidden, "a hair below still skips"),
+            (0.5, Visibility::Inherited, "visible alpha draws"),
+        ] {
+            app.world_mut()
+                .get_mut::<crate::doodad_anim::MatAnim>(part)
+                .unwrap()
+                .current = v;
+            app.update();
+            assert_eq!(vis(&app), want, "{why} ({v})");
+        }
+    }
+
+    /// The skip reads the full product: the writers' instance alpha (`FadeMaterials`, the armed
+    /// `RenderFade` ramp, a pending appear ramp held at 0) times the colour-alpha × weight track.
+    #[test]
+    fn the_skip_reads_the_composed_instance_alpha_of_this_frame() {
+        let mut app = visibility_app();
+        let spawn = |app: &mut App,
+                     fm: FadeMaterials,
+                     anim: Option<crate::doodad_anim::MatAnim>,
+                     fade: Option<RenderFade>,
+                     pending: bool| {
+            let mut e = app.world_mut().spawn(part_bundle());
+            e.insert(fm);
+            if let Some(anim) = anim {
+                e.insert(anim);
+            }
+            if let Some(fade) = fade {
+                e.insert(fade);
+            }
+            if pending {
+                e.insert(PendingAppearFade {
+                    since: 0.0,
+                    arrived: 0.0,
+                });
+            }
+            e.id()
+        };
+        let zero_aura = spawn(&mut app, fade_materials(0.0), None, None, false);
+        let edge = spawn(
+            &mut app,
+            fade_materials(0.5),
+            Some(constant_alpha(0.0002)),
+            None,
+            false,
+        );
+        let below = spawn(
+            &mut app,
+            fade_materials(0.5),
+            Some(constant_alpha(0.0001)),
+            None,
+            false,
+        );
+        let pending = spawn(&mut app, fade_materials(1.0), None, None, true);
+        let ramping = spawn(
+            &mut app,
+            fade_materials(1.0),
+            None,
+            Some(RenderFade {
+                started: 0.0,
+                duration: 2.0,
+                from: 0.0,
+                to: 1.0,
+                curve: crate::model_fade::FadeCurve::Cubic,
+            }),
+            false,
+        );
+        app.update();
+        let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        assert_eq!(vis(&app, zero_aura), Visibility::Hidden, "instance 0");
+        assert_eq!(
+            vis(&app, edge),
+            Visibility::Inherited,
+            "0.5 × 0.0002 = 0.0001 draws"
+        );
+        assert_eq!(
+            vis(&app, below),
+            Visibility::Hidden,
+            "0.5 × 0.0001 = 0.00005 skips"
+        );
+        assert_eq!(
+            vis(&app, pending),
+            Visibility::Hidden,
+            "a pending appear ramp holds the part at 0"
+        );
+        assert_eq!(
+            vis(&app, ramping),
+            Visibility::Hidden,
+            "a ramp at 0 hides the part"
+        );
+        app.world_mut()
+            .get_mut::<RenderFade>(ramping)
+            .unwrap()
+            .started = -1.0;
+        app.update();
+        assert_eq!(
+            vis(&app, ramping),
+            Visibility::Inherited,
+            "the half-way ramp (0.125) draws"
         );
     }
 }

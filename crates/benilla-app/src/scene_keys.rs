@@ -141,7 +141,9 @@ enum Model {
 /// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`):
 /// rebuilt by each frame's culls, which head-link every model they set (`0x823f10` at
 /// `0x823f3b`-`0x823f4b`) and unlink a stopped one (`0x823f5c`-`0x823f7c`), and drained by the
-/// animate at the frame's end (`0x821c09`-`0x821c28`). The vector holds this frame's linked
+/// animate at the frame's end (`0x821c09`-`0x821c28`), each drained model's lighting set up there
+/// (`0x831af0` at `0x821c20`; not ported: Bevy lights the parts and propagates their transforms).
+/// The vector holds this frame's linked
 /// models in walk order from the head (the reverse of set order); the next frame's culls clear
 /// and rebuild it.
 #[derive(Resource, Default)]

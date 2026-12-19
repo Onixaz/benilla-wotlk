@@ -764,7 +764,7 @@ pub fn spawn_model_entities(
         }
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
-        // which the visibility authority composes into the tag and the A ≤ 0 cull.
+        // which the visibility authority composes into the tag and the full-alpha floor skip.
         if sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
             || sub.rgb_anim.as_ref().is_some_and(|a| a.period > 0.0)
             || seq_owner.is_some()

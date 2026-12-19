@@ -193,6 +193,16 @@ pub enum FadeCurve {
 }
 
 impl RenderFade {
+    /// This fade's alpha at `now`, the ramp the writers compose into the part's render alpha.
+    pub fn alpha_now(&self, now: f32) -> f32 {
+        let t = if self.duration > 0.0 {
+            (now - self.started) / self.duration
+        } else {
+            1.0
+        };
+        self.alpha_at(t)
+    }
+
     /// This fade's alpha at fractional age `t`, by its own curve.
     pub fn alpha_at(&self, t: f32) -> f32 {
         match self.curve {
@@ -773,6 +783,11 @@ pub struct FadeMaterials {
     /// The batch's base material blends above AlphaKey (`0x821f32`-`0x821f4c`), so it draws the
     /// blend twin at every alpha.
     pub always_transparent: bool,
+    /// The part's composed instance alpha this frame (the unit's aura ramp, the self feather or
+    /// the vehicle fade the writers last set), which the visibility authority multiplies with the
+    /// distance fade and the batch's colour alpha for the reference's product
+    /// `A = model alpha × colourAlpha × weight` (`0x821ea3`-`0x821efd`). `1.0` when nothing faded.
+    pub instance_alpha: f32,
 }
 
 impl FadeMaterials {
@@ -869,6 +884,7 @@ impl PartFade {
                 bake_blend: set.bake_blend.cloned(),
                 zfill: set.zfill.cloned(),
                 always_transparent: set.always_transparent,
+                instance_alpha: 1.0,
             });
         }
         match self {
@@ -1034,9 +1050,7 @@ pub fn plugin(app: &mut App) {
     // sampled colour alpha, after the advance and the key handlers.
     .add_systems(
         PostUpdate,
-        apply_render_fade
-            .in_set(crate::schedule::ModelAlphaSet)
-            .after(crate::doodad_anim::sample_mat_anim),
+        apply_render_fade.in_set(crate::schedule::ModelAlphaComposeSet),
     )
     // Each object's pre-animate in the sorted models' update (`0x744030` at `0x73dc4e`): the
     // model alpha the emitters read this frame, ahead of the advance's key walk.
@@ -1276,6 +1290,7 @@ mod tests {
             bake_blend: Some(bake_blend.clone()),
             zfill: None,
             always_transparent: false,
+            instance_alpha: 1.0,
         };
 
         // Unclassified (a WMO-display part): the exterior pair.
@@ -1319,6 +1334,7 @@ mod tests {
             bake_blend: None,
             zfill: None,
             always_transparent: true,
+            instance_alpha: 1.0,
         };
         assert_eq!(*fm.material_for(None, false), blend);
         let set = FadeSet {
@@ -1635,6 +1651,7 @@ mod tests {
             bake_blend: None,
             zfill: None,
             always_transparent: false,
+            instance_alpha: 1.0,
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);

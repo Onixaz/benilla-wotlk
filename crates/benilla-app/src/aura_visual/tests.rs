@@ -466,6 +466,69 @@ fn an_unmodelled_proc_only_kit_arms_nothing() {
 
 // ── The render authoring ─────────────────────────────────────────────────────────────────────────
 
+/// A unit whose aura alpha is 0 and whose batch's colour alpha is 1 is skipped by the visibility
+/// authority on the same update (`0x821ea3`-`0x821efd`), not left drawn at alpha 0.
+#[test]
+fn a_zero_aura_alpha_hides_the_batch_on_the_same_update() {
+    use benilla_formats::ModelBlend;
+    use benilla_world::model_render::{ModelKind, ModelPart};
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<benilla_assets::materials::WowModelMaterial>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+        .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+        .init_resource::<benilla_world::rig_palette::RigPalettes>()
+        .init_resource::<benilla_world::dev_state::DebugState>()
+        .init_resource::<benilla_world::view::ProjectedTextures>()
+        .init_resource::<benilla_world::view::Viewer>()
+        .init_resource::<benilla_world::art_scope::ArtScopeState>()
+        .init_resource::<benilla_world::art_scope::ArtCensus>()
+        .init_resource::<benilla_world::straddle::WaterClips>()
+        .add_message::<benilla_world::world_map::MapChange>()
+        .init_resource::<benilla_world::interior::InteriorReauthor>();
+    benilla_world::particles::add_particle_sim(&mut app);
+    app.add_plugins(benilla_world::doodad_anim::DoodadAnimPlugin);
+    benilla_world::model_fade::plugin(&mut app);
+    benilla_world::model_render::plugin(&mut app);
+    app.add_systems(
+        PostUpdate,
+        apply_aura_alpha
+            .in_set(benilla_world::schedule::ModelAlphaComposeSet)
+            .after(benilla_world::model_fade::apply_render_fade),
+    );
+    let cutout: Handle<benilla_assets::materials::WowModelMaterial> =
+        bevy::asset::uuid_handle!("c0000000-0000-4000-8000-00000000a900");
+    let root = app.world_mut().spawn(AuraNodes::steady(0.0)).id();
+    let part = app
+        .world_mut()
+        .spawn((
+            ModelPart {
+                kind: ModelKind::Creature,
+                blend: ModelBlend::Opaque,
+            },
+            GlobalTransform::IDENTITY,
+            Visibility::Inherited,
+            MeshTag(0),
+            MeshMaterial3d(cutout.clone()),
+            FadeMaterials {
+                cutout,
+                blend: Handle::default(),
+                bake_blend: None,
+                zfill: None,
+                always_transparent: false,
+                instance_alpha: 1.0,
+            },
+            ChildOf(root),
+        ))
+        .id();
+    app.update();
+    assert_eq!(
+        *app.world().entity(part).get::<Visibility>().unwrap(),
+        Visibility::Hidden,
+        "aura alpha 0 skips the batch on the same update"
+    );
+}
+
 /// The author writes the alpha down the whole tree (the reference's alpha is per unit object) and
 /// moves each part to its blend twin, as a cutout batch ignores alpha; at opaque it releases.
 #[test]
@@ -490,6 +553,7 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
         bake_blend: None,
         zfill: None,
         always_transparent: false,
+        instance_alpha: 1.0,
     };
     // root → body part, and root → joint → held weapon (the depth the walk must reach).
     let mut nodes = AuraNodes::new(1.0);
@@ -1489,6 +1553,7 @@ fn mounted_unit_with(body_only: bool, mount_alpha: f32) -> (App, [Entity; 4]) {
         bake_blend: None,
         zfill: None,
         always_transparent: false,
+        instance_alpha: 1.0,
     };
     let mut nodes = AuraNodes::new(1.0);
     install_kit(

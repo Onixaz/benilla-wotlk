@@ -665,15 +665,15 @@ fn gate_doodad_anim(
         // A prop on a mover tests the sphere where its host is now, not the host-relative one.
         let live = mover.map(|m| m.sphere(&worlds.get(entity).copied().unwrap_or_default()));
         let fade = live.as_ref().unwrap_or(&host.fade);
-        let drawn = if host.meshes.is_empty() {
-            // Meshless: a 0-batch model is admitted on its fade sphere like its emitters,
-            // through the same `in_draw_set`.
-            world_cam.is_some_and(|(cam_tf, frustum, _)| {
-                let in_f = in_frustum(frustum, fade);
-                if !in_f && mover.is_none() {
-                    gate_cache.frustum_out.insert(entity);
-                    return false;
-                }
+        // The draw set from this frame's own inputs: the cull's frustum and the placement's fade
+        // sphere, never the visibility authority's verdict, which lands in the scene's animate
+        // after the time advance (so its `Visibility` is the previous frame's here).
+        let drawn = if let Some((cam_tf, frustum, _)) = world_cam {
+            let in_f = in_frustum(frustum, fade);
+            if !in_f && mover.is_none() {
+                gate_cache.frustum_out.insert(entity);
+                false
+            } else {
                 fade.in_draw_set(
                     cam_tf.translation(),
                     Vec3::from(cam_tf.forward()),
@@ -682,23 +682,17 @@ fn gate_doodad_anim(
                     fade.exterior_admitted(&exterior_gate, camera_instance),
                     scene.room_admits(fade),
                 )
-            })
-        } else {
-            // Meshed: check the 6-plane frustum first (pure math on the fade sphere) so out-of-view
-            // doodads skip per-mesh ECS `Visibility` lookups.
-            let in_f = world_cam.is_none_or(|(_, frustum, _)| in_frustum(frustum, fade));
-            if !in_f && mover.is_none() {
-                gate_cache.frustum_out.insert(entity);
             }
-            in_f && host
-                .meshes
+        } else if host.meshes.is_empty() {
+            false
+        } else {
+            // No world camera (a rig harness): the parts' visibility stands in for the draw set.
+            host.meshes
                 .iter()
                 .any(|&e| vis.get(e).is_ok_and(|v| *v != Visibility::Hidden))
         };
         // The lazy-rig promote, retried every frame the host stays drawn so a full table is only
-        // a delay. It needs a second drawn frame (`host.drawn`): on its first, a spawned part's
-        // `Visibility` is still the `Inherited` default the fade and cull authorities have not
-        // judged, so every far doodad of a new tile reads drawn.
+        // a delay. It waits for a second drawn frame (`host.drawn`), a one-frame settle after spawn.
         if drawn && !has_rig && host.drawn {
             if let Some(lazy) = lazy {
                 lazy::promote_lazy_rig(
@@ -830,7 +824,8 @@ impl Plugin for DoodadAnimPlugin {
             // of the fades, the shade and the visibility that write the same tag.
             lazy::reap_parked_rigs
                 .in_set(crate::schedule::WorldWork::Update)
-                .before(crate::model_fade::arm_appear_fade),
+                .before(crate::model_fade::arm_appear_fade)
+                .before(crate::entity_shade::detect_shade_reclaims),
         );
         // The scene render's animate (`0x821a20` at `0x79ac13`): the batch's colour-alpha and
         // weight tracks are sampled on the sequence and seek this frame's advance and key
@@ -1906,10 +1901,10 @@ mod tests {
                 ))
                 .id()
         };
-        // Host-relative point behind the camera, the boat ahead of it.
-        let ahead = mover(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 0.0, -500.0));
+        // Host-relative point behind the camera, the boat ahead of it (inside its fade band).
+        let ahead = mover(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 0.0, -50.0));
         // Host-relative point ahead, the boat behind.
-        let behind = mover(Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, 500.0));
+        let behind = mover(Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, 50.0));
         app.update();
         let world = app.world();
         assert!(
@@ -1920,6 +1915,86 @@ mod tests {
             world.entity(behind).contains::<AnimParked>(),
             "the boat is behind the camera ⇒ its prop parks"
         );
+    }
+
+    /// A mover prop's animate edge follows this frame's own draw set (the frustum and the
+    /// placement's fade sphere), never a stale `Visibility` the authority writes after the
+    /// advance: a hidden mesh ahead still animates, and a visible mesh past its fade parks.
+    #[test]
+    fn a_mover_props_animation_reads_this_frames_draw_set_not_a_stale_visibility() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::rig_palette::RigPalettes>();
+        app.init_asset::<SkinnedMeshInverseBindposes>();
+        app.add_systems(Update, gate_doodad_anim);
+
+        // Looking down -Z from the origin.
+        let seat =
+            Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y);
+        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
+            far: 5000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(seat).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            crate::view::WorldCamera,
+            GlobalTransform::from(seat),
+            seat,
+            frustum,
+            projection,
+        ));
+        let mut mover = |root: Vec3, vis: Visibility, active: bool, drawn: bool| {
+            let mesh = app.world_mut().spawn(vis).id();
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost {
+                        meshes: vec![mesh],
+                        fade: crate::particles::EmitterFade::sphere(2.0, Vec3::ZERO),
+                        clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                        armed_at: 0.0,
+                        window_hi: f32::INFINITY,
+                        anim_id: Some(0),
+                        linked: false,
+                        active,
+                        drawn,
+                        parked_at: 0.0,
+                        fade_out: None,
+                    },
+                    MoverGate {
+                        center: Vec3::ZERO,
+                        radius: 2.0,
+                    },
+                    GlobalTransform::from_translation(root),
+                ))
+                .id()
+        };
+        // The boat 30 yd ahead inside the fade band, its mesh's visibility hidden last frame.
+        let ahead = mover(Vec3::new(0.0, 0.0, -30.0), Visibility::Hidden, false, false);
+        // The boat 500 yd ahead (in the frustum, past the 100 yd band), its mesh visible last frame.
+        let far = mover(
+            Vec3::new(0.0, 0.0, -500.0),
+            Visibility::Inherited,
+            true,
+            true,
+        );
+        app.update();
+        let world = app.world();
+        let host = |e: Entity| world.entity(e).get::<DoodadAnimHost>().unwrap();
+        assert!(
+            host(ahead).drawn && host(ahead).active,
+            "this frame's draw set admits the near boat"
+        );
+        assert!(!world.entity(ahead).contains::<AnimParked>());
+        assert!(
+            !host(far).drawn && !host(far).active,
+            "past its fade band the boat parks"
+        );
+        assert!(world.entity(far).contains::<AnimParked>());
     }
 
     /// The live sphere scales with the root: a prop on a doubled host doubles its radius.
