@@ -9,9 +9,8 @@
 //! keyboard frame in a higher stratum pre-empts it and one in a lower stratum does not. A key no
 //! frame consumes falls through to the editbox routing, focus acquisition included.
 //!
-//! `OnKeyUp` is stored and gates key-downs but never fires: the host feeds no key-up, so the
-//! reference's key-up gate (`OnKeyUp` alone) and its sticky per-code target (`[root+code*4+0x84]`,
-//! the last frame to consume that code's down) are not built.
+//! A key-up goes only to the frame that took that key's press (`0x494490`), which runs `OnKeyUp`
+//! ([`key_up`]).
 
 use mlua::Lua;
 
@@ -126,7 +125,7 @@ fn walk(lua: &Lua, channel: Channel, arg: &str) -> bool {
     false
 }
 
-/// Record the frame a key's press went to, or forget it (`m_keydownCapture[key]`).
+/// Record the frame a key's press went to, or forget it (`0x4943c0`).
 fn capture(lua: &Lua, key: &str, frame: Option<FrameHandle>) {
     let mut model = crate::script::model_mut_of(lua);
     match frame {

@@ -412,7 +412,7 @@ pub(crate) struct Model {
     pub(crate) logging_combat: bool,
     /// The glue core's slots and request queue; empty in an in-game VM.
     pub(crate) glue: super::glue_core::GlueCore,
-    /// The frame each held key's press went to (`m_keydownCapture`, `0x4943c0`), which its release
+    /// The frame each held key's press went to (`0x4943c0`), which its release
     /// goes to alone (`0x494490`); by key name.
     pub(crate) key_capture: std::collections::HashMap<String, FrameHandle>,
     /// The app's movie player, which the MovieFrame verbs open and close movies through.

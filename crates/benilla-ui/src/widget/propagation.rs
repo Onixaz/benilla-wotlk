@@ -434,7 +434,7 @@ impl WidgetArena {
         }
     }
 
-    /// `EnableKeyboard` (`0x4a0f27`): turning it on for a shown frame registers it at the tail of
+    /// `EnableKeyboard` (`0x4a0ec0`, its turn-on arm at `0x4a0f27`): turning it on for a shown frame registers it at the tail of
     /// its level in its strata's char and key lists (`0x48f6d0`), a new [`super::Frame::key_seq`].
     pub fn set_keyboard_enabled(&mut self, h: FrameHandle, enabled: bool) {
         let stamp = self.next_mouse;
