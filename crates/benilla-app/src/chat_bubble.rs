@@ -9,8 +9,8 @@
 //! - Anchor: unit z + height × model scale + 0.7, bottom-seated, growing upward. The height is the
 //!   Stand sequence box's Z extent from the model header, not the posed attachment the overhead
 //!   name reads, latched once per chat line.
-//! - Stacking: the bubbles sit in show-time order, newest first (`0x56cde0`), and take frame levels
-//!   2, 3, 4… along it (`0x56d215`), so the oldest speaker's card stacks on top.
+//! - Stacking: the live list sits in show-time order, oldest at the head (`0x56cde0`), and takes
+//!   frame levels 2, 3, 4… from the head (`0x56d215`), so the newest speaker's card stacks on top.
 //!
 //! Only say, party, yell, monster say/yell and the party leader's line bubble: the reference's
 //! bubble filter (`0x720010`) admits types 1, 2, 6, 12, 14 and 51.
@@ -85,9 +85,9 @@ const Z_EDGE: u64 = 1;
 const Z_TAIL: u64 = 2;
 const Z_TEXT: u64 = 3;
 
-/// The z base for the bubble at `rank`, newest first: the reference's per-frame
-/// `SetFrameLevel(2 + i)` walk (`0x56d215`), one level per bubble, under the V-plates' 10 while
-/// there are at most eight.
+/// The z base for the bubble at `rank` from the head, oldest first: the reference's per-frame
+/// `SetFrameLevel(2 + i)` walk (`0x56d1ef`-`0x56d224` -> `0x56d215`), one level per bubble, under
+/// the V-plates' 10 while there are at most eight.
 fn level_z(rank: usize) -> u64 {
     let level = (rank as u64).min(overlay_z::BUBBLE_MAX_LEVEL);
     overlay_z::BUBBLE + level * overlay_z::BUBBLE_STRIDE
@@ -256,9 +256,10 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() else {
         return;
     };
-    let seq = bubbles.next_seq;
-    bubbles.next_seq = seq.wrapping_add(1);
-    // Replace, never queue: the fresh bubble fades in from 0.
+    // Replace, never queue: the old bubble leaves the list and the fresh one is linked at the tail
+    // (`0x56ced5`), its relink flag ordering it at the next world step.
+    bubbles.order.retain(|&g| g != sender_guid);
+    bubbles.order.push(sender_guid);
     bubbles.live.insert(
         sender_guid,
         Bubble {
@@ -272,7 +273,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
             duration: duration_secs(words, is_self),
             lift,
             alpha: 0.0,
-            seq,
+            relink: true,
         },
     );
 }
@@ -291,17 +292,22 @@ struct Bubble {
     lift: f32,
     /// Fade alpha 0..1, ramped toward the eligibility verdict.
     alpha: f32,
-    /// The spawn's sequence, which breaks a show-time tie as the newer bubble first (`0x56ce12`).
-    seq: u64,
+    /// The creation's relink flag (`0x56c981`, bit `0x8`): the world step re-inserts it in sorted
+    /// order once (`0x56d199`-`0x56d1b1`).
+    relink: bool,
 }
 
 /// The live bubbles by speaker guid, at most one per unit, and the world step's frame-level order.
 #[derive(Resource, Default)]
 struct Bubbles {
     live: HashMap<u64, Bubble>,
-    next_seq: u64,
-    /// The live guids newest first, as `0x56d050`'s `0x56cde0` walk leaves them.
+    /// The live guids in the reference's list order, oldest show time at the head as `0x56cde0`
+    /// leaves it; the frame-level walk takes it from there (`0x56d215`).
     order: Vec<u64>,
+    /// The camera position the last world step compared against (`0xbeafc0`-`0xbeafc8`), and
+    /// whether one has been stored (`0xbeafbc`).
+    seen_camera: bool,
+    last_camera: Option<Vec3>,
 }
 
 /// Units with a live bubble this frame, whose overhead name is suppressed (`+0xc3c` ≠ 0,
@@ -348,7 +354,8 @@ fn load_bubble_art(
 
 /// The chat bubbles' world step (`0x4fa057` -> `0x56d050`), in the world frame's work after its
 /// `OnUpdate`: ramp each bubble's fade against its lifetime and the 25 yd re-test, drop the dead
-/// ones, publish [`BubblesActive`], and order the live set newest first for the frame levels.
+/// ones, publish [`BubblesActive`], and re-insert the relinked bubbles when the camera moved or
+/// one is new (`0x56d071`-`0x56d1b1`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn update_bubbles(
     mut bubbles: ResMut<Bubbles>,
@@ -356,8 +363,25 @@ fn update_bubbles(
     vplates: Res<VPlates>,
     units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
     self_q: Query<&Transform, (With<Embodied>, crate::portrait::NotBooth)>,
+    camera: Query<&Transform, With<WorldCamera>>,
     time: Res<Time>,
 ) {
+    // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
+    // world step counts as a move (the stored flag starts clear).
+    let cam_pos = camera.single().ok().map(|t| t.translation);
+    let cam_moved = match cam_pos {
+        Some(p) => {
+            let moved = !bubbles.seen_camera || bubbles.last_camera != Some(p);
+            bubbles.seen_camera = true;
+            bubbles.last_camera = Some(p);
+            moved
+        }
+        None => {
+            let moved = !bubbles.seen_camera;
+            bubbles.seen_camera = true;
+            moved
+        }
+    };
     active.0.clear();
     let now = time.elapsed_secs();
     let step = time.delta_secs() / FADE_SECS;
@@ -403,19 +427,46 @@ fn update_bubbles(
     for g in dead {
         bubbles.live.remove(&g);
     }
-    bubbles.order = order_live(&bubbles.live);
+    let Bubbles { live, order, .. } = &mut *bubbles;
+    order_step(live, order, cam_moved);
 }
 
-/// The live guids in show-time order, newest first: `0x56cde0` inserts a fresh bubble ahead of the
-/// first one no newer than it (`0x56ce10`-`0x56ce12`), so the frame-level walk (`0x56d215`) gives
-/// the newest bubble level 2 and each older one the next.
-fn order_live(live: &HashMap<u64, Bubble>) -> Vec<u64> {
-    let mut order: Vec<u64> = live.keys().copied().collect();
-    order.sort_by(|a, b| {
-        let (ba, bb) = (&live[a], &live[b]);
-        bb.born.total_cmp(&ba.born).then(bb.seq.cmp(&ba.seq))
-    });
-    order
+/// The world step's ordering (`0x56d130`-`0x56d1e9`): every live bubble flagged for a relink
+/// (`0x56d199`) or every bubble when the camera moved (`0x56d1a2`) leaves the list into the
+/// temporary one in its walk order, and the sorted insert (`0x56cde0`) puts each back ahead of the
+/// first live bubble shown no earlier than it (`0x56ce10`-`0x56ce12`), so a tie turns over on
+/// each camera move.
+fn order_step(live: &mut HashMap<u64, Bubble>, order: &mut Vec<u64>, cam_moved: bool) {
+    let old = std::mem::take(order);
+    let mut kept = Vec::with_capacity(old.len());
+    let mut temp = Vec::new();
+    for guid in old {
+        let Some(b) = live.get_mut(&guid) else {
+            continue;
+        };
+        let relink = std::mem::take(&mut b.relink);
+        if cam_moved || relink {
+            temp.push(guid);
+        } else {
+            kept.push(guid);
+        }
+    }
+    for guid in temp {
+        insert_sorted(&mut kept, live, guid);
+    }
+    *order = kept;
+}
+
+/// `0x56cde0`: `guid` goes ahead of the first bubble whose show time is not earlier than its own
+/// (`0x56ce10` computes that bubble's time less the new one's, `0x56ce12` takes a non-negative
+/// one); appended when none is.
+fn insert_sorted(order: &mut Vec<u64>, live: &HashMap<u64, Bubble>, guid: u64) {
+    let born = live[&guid].born;
+    let at = order
+        .iter()
+        .position(|&g| live[&g].born >= born)
+        .unwrap_or(order.len());
+    order.insert(at, guid);
 }
 
 /// The bubbles' render step (`0x56c340` at the paint's render): project each live bubble's anchor
@@ -875,35 +926,109 @@ mod tests {
         }
     }
 
-    /// Show time newest first, the later spawn breaking a tie (`0x56ce10`-`0x56ce12`).
+    fn bubble_at(born: f32, relink: bool) -> Bubble {
+        Bubble {
+            text: String::new(),
+            color: [0.0; 3],
+            born,
+            duration: 1.0,
+            lift: 0.0,
+            alpha: 1.0,
+            relink,
+        }
+    }
+
+    /// Show time oldest first, a tie with the later insertion ahead of its equal
+    /// (`0x56ce10`-`0x56ce12`): the head gets frame level 2 and each later one the next
+    /// (`0x56d215`), so the newest speaker draws last, on top.
     #[test]
-    fn the_order_is_newest_first() {
-        let at = |guid: u64, born: f32, seq: u64| {
-            (
-                guid,
-                Bubble {
-                    text: String::new(),
-                    color: [0.0; 3],
-                    born,
-                    duration: 1.0,
-                    lift: 0.0,
-                    alpha: 1.0,
-                    seq,
-                },
-            )
-        };
-        let live: HashMap<u64, Bubble> =
-            [at(7, 2.0, 0), at(3, 4.0, 1), at(9, 1.0, 2), at(2, 4.0, 3)]
-                .into_iter()
-                .collect();
-        let order = order_live(&live);
+    fn the_order_is_oldest_first_with_the_newer_equal_line_ahead() {
+        let live: HashMap<u64, Bubble> = [(7, 2.0), (3, 4.0), (9, 1.0), (2, 4.0)]
+            .into_iter()
+            .map(|(guid, born)| (guid, bubble_at(born, false)))
+            .collect();
+        let mut order = Vec::new();
+        for guid in [7, 3, 9, 2] {
+            insert_sorted(&mut order, &live, guid);
+        }
         assert_eq!(
             order,
-            vec![2, 3, 7, 9],
-            "newest first; the same-time pair puts the later spawn ahead"
+            vec![9, 7, 2, 3],
+            "oldest at the head; the same-time pair puts the later insertion ahead"
         );
-        // The rank the draw uses is the frame level: the oldest speaker draws last, on top.
+        // The rank the draw uses is the frame level: the newest speaker draws last, on top.
         assert!(level_z(0) < level_z(order.len() - 1));
+    }
+
+    /// A camera move re-inserts every bubble in its list walk order (`0x56d199`-`0x56d1a2`):
+    /// the sorted insert puts each ahead of its equal, so two tied bubbles turn over on each move.
+    #[test]
+    fn a_camera_move_reinserts_and_flips_tied_bubbles() {
+        let mut live: HashMap<u64, Bubble> = [(8, 1.0), (7, 1.0)]
+            .into_iter()
+            .map(|(guid, born)| (guid, bubble_at(born, false)))
+            .collect();
+        // The later spawn (7) went ahead of its equal (8).
+        let mut order = vec![7, 8];
+        order_step(&mut live, &mut order, false);
+        assert_eq!(order, vec![7, 8], "no camera move, no camera relink");
+        order_step(&mut live, &mut order, true);
+        assert_eq!(
+            order,
+            vec![8, 7],
+            "re-inserting 7 then 8 ahead of its equal flips the tie"
+        );
+        order_step(&mut live, &mut order, true);
+        assert_eq!(order, vec![7, 8], "and the next move flips it back");
+    }
+
+    /// A fresh bubble is linked at the tail (`0x56ced5`) with its relink flag set (`0x56c981`):
+    /// the next world step moves it into show-time order.
+    #[test]
+    fn a_fresh_bubble_relinks_from_the_tail_into_show_time_order() {
+        let mut live: HashMap<u64, Bubble> = [(8, 2.0), (7, 1.0)]
+            .into_iter()
+            .map(|(guid, born)| (guid, bubble_at(born, false)))
+            .collect();
+        // 7 was inserted after 8 as a fresh bubble would be linked, its relink flag still set.
+        live.get_mut(&7).unwrap().relink = true;
+        let mut order = vec![8, 7];
+        order_step(&mut live, &mut order, false);
+        assert_eq!(order, vec![7, 8], "the flagged bubble moves ahead of 8");
+        assert!(!live[&7].relink, "its relink flag clears as it goes");
+    }
+
+    /// Two speakers' lines a moment apart: the world step leaves the bubbles in show-time order,
+    /// oldest at the head (`0x56cde0` inserts ahead of the first node shown no earlier,
+    /// `0x56ce10`-`0x56ce12`), and the walk gives the head the lowest level (`0x56d215`), so the
+    /// newer line's card stacks on top.
+    #[test]
+    fn the_newer_lines_bubble_stacks_on_top() {
+        let (mut app, _) = bubble_app();
+        app.world_mut().spawn((
+            NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: None,
+                scale: 1.0,
+            },
+            Guid(8),
+            Transform::from_xyz(0.0, 0.0, 5.0),
+        ));
+        say(&mut app, 8);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        say(&mut app, 7);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        app.update();
+        let order = app.world().resource::<Bubbles>().order.clone();
+        let rank = |g: u64| order.iter().position(|&o| o == g).expect("live");
+        assert!(
+            level_z(rank(8)) < level_z(rank(7)),
+            "the older line (8) under the newer (7): {order:?}"
+        );
     }
 
     /// 16 px at 1024-wide 4:3 (width/64), damped past the plate knee.
