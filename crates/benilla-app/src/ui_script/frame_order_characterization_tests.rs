@@ -1521,3 +1521,60 @@ fn the_nameplate_focus_against_the_world_frames_on_update() {
         ["wf nil".to_string(), format!("child {}", guid_text(PAL)),]
     );
 }
+
+/// What the bubbles' render read of the active set, each frame, just ahead of its draw.
+#[derive(Resource, Default)]
+struct BubbleAtDraw(Vec<bool>);
+
+fn read_bubble_at_draw(
+    active: Res<crate::chat_bubble::BubblesActive>,
+    speaker: Res<BubbleSpeaker>,
+    mut seen: ResMut<BubbleAtDraw>,
+) {
+    seen.0.push(active.0.contains(&speaker.0));
+}
+
+/// The chat bubbles' world step (`0x4fa057` -> `0x56d050`) is done in the world frame's slot of
+/// the walk, so the paint's bubble render (`0x56c340`) after the walk draws the set this frame's
+/// step left: a line's first frame is already live ahead of the draw.
+#[test]
+fn the_bubbles_render_reads_the_world_steps_set_of_the_same_frame() {
+    const SPEAKER: u64 = 0xF130_0000_0B00_0012;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    let me = world
+        .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+        .single(world)
+        .expect("our body")
+        .translation;
+    let speaker = world
+        .spawn((
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: None,
+                scale: 1.0,
+            },
+            crate::net::Guid(SPEAKER),
+            Transform::from_translation(me + Vec3::new(0.0, 0.0, 4.0)),
+        ))
+        .id();
+    rig.app
+        .insert_resource(BubbleSpeaker(speaker))
+        .init_resource::<BubbleAtDraw>()
+        .add_systems(
+            PostUpdate,
+            read_bubble_at_draw.before(crate::chat_bubble::BubbleSet),
+        );
+    rig.run(1);
+    rig.app.world_mut().resource_mut::<BubbleAtDraw>().0.clear();
+    crate::chat_bubble::spawn_bubble(
+        rig.app.world_mut(),
+        SPEAKER,
+        crate::ui_chat::ChatEventKind::Say,
+        "well met",
+    );
+    rig.run(1);
+    assert_eq!(rig.app.world().resource::<BubbleAtDraw>().0, [true]);
+}

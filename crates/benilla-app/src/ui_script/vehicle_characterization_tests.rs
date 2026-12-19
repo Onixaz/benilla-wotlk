@@ -982,3 +982,70 @@ fn a_pitching_movers_angle_against_the_frames_on_updates() {
         ]
     );
 }
+
+/// The Demolisher in our control with a Lua log of `WorldFrame`'s hooked `OnUpdate` ("wf"), a
+/// `WorldFrame` child's ("wfchild") and each `VEHICLE_ANGLE_UPDATE` with its first argument.
+fn aiming_demolisher() -> Option<Rig> {
+    let mut rig = demolisher_rig()?;
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"CHARZ_AIM = {}
+               WorldFrame:HookScript("OnUpdate", function() CHARZ_AIM[#CHARZ_AIM + 1] = "wf" end)
+               local child = CreateFrame("Frame", nil, WorldFrame)
+               child:SetScript("OnUpdate", function() CHARZ_AIM[#CHARZ_AIM + 1] = "wfchild" end)
+               local e = CreateFrame("Frame")
+               e:RegisterEvent("VEHICLE_ANGLE_UPDATE")
+               e:SetScript("OnEvent", function(_, _, a)
+                   CHARZ_AIM[#CHARZ_AIM + 1] = string.format("angle %.4f", a)
+               end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    Some(rig)
+}
+
+/// One frame's log from [`aiming_demolisher`].
+fn aim_frame(rig: &mut Rig) -> Vec<String> {
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("local t = CHARZ_AIM; CHARZ_AIM = {}; return t")
+    })
+    .expect("a VM")
+    .expect("the log")
+}
+
+/// The held aim's angle report (`0x5fa910`, from the input control's per-frame step at `0x4fa33c`
+/// -> `0x5fac4b`) is the world frame's work: after its own `OnUpdate` (`0x4fa052`) and ahead of its
+/// children's (stratum WORLD, `0x4fad83`).
+#[test]
+fn a_held_aims_angle_comes_between_the_world_frame_and_its_child() {
+    let Some(mut rig) = aiming_demolisher() else {
+        return;
+    };
+    aim_frame(&mut rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("VehicleAimUpStart()"))
+        .expect("a VM")
+        .expect("the key");
+    let shape = |f: Vec<String>| -> Vec<String> {
+        f.into_iter()
+            .map(|l| {
+                if l.starts_with("angle") {
+                    "angle".into()
+                } else {
+                    l
+                }
+            })
+            .collect()
+    };
+    let frames = [shape(aim_frame(&mut rig)), shape(aim_frame(&mut rig))];
+    assert_eq!(
+        frames,
+        [["wf", "angle", "wfchild"], ["wf", "angle", "wfchild"]],
+    );
+}
