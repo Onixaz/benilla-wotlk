@@ -1481,10 +1481,22 @@ fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
     );
 }
 
+/// What the plate focus resource held as the world frame's work began, ahead of the focus pick.
+#[derive(Resource, Default)]
+struct PlateHoverAtWork(Vec<Option<Entity>>);
+
+fn read_plate_hover_at_work(
+    hover: Option<Res<crate::vplates::PlateHover>>,
+    mut seen: ResMut<PlateHoverAtWork>,
+) {
+    seen.0.push(hover.and_then(|h| h.0));
+}
+
 /// The nameplate focus pick (`0x4fa0e3`, `0x4fa0ee`) runs in the world frame's slot after its
 /// `OnUpdate` (`0x4fa052`) and before the frames later in the walk: with the pointer on a plate
-/// whose unit has no world geometry, the hooked `OnUpdate` reads no mouseover and a `WorldFrame`
-/// child's reads the plate's unit in the same frame.
+/// whose unit has no world geometry, the world frame's work starts with no plate focus (the pick
+/// is not earlier), the hooked `OnUpdate` reads no mouseover, the pick sets the focus, and a
+/// `WorldFrame` child's `OnUpdate` reads the plate's unit in the same frame.
 #[test]
 fn the_nameplate_focus_against_the_world_frames_on_update() {
     const PAL: u64 = 0x51;
@@ -1504,6 +1516,12 @@ fn the_nameplate_focus_against_the_world_frames_on_update() {
                CHARZ_FOCUS[#CHARZ_FOCUS + 1] = "child " .. tostring(UnitGUID("mouseover"))
            end)"#,
     );
+    rig.app
+        .insert_resource(PlateHoverAtWork::default())
+        .add_systems(
+            crate::game_loop::WorldFrameWork,
+            read_plate_hover_at_work.before(crate::target::WorldPick),
+        );
     super::live::with_live_world(rig.app.world_mut(), |s| {
         crate::vplates::test_plate::walk(s, &[PAL]);
         s.resolve();
@@ -1519,6 +1537,19 @@ fn the_nameplate_focus_against_the_world_frames_on_update() {
     assert_eq!(
         log,
         ["wf nil".to_string(), format!("child {}", guid_text(PAL)),]
+    );
+    assert_eq!(
+        rig.app.world().resource::<PlateHoverAtWork>().0,
+        [None],
+        "the world frame's work begins before the pick sets the plate focus"
+    );
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::vplates::PlateHover>()
+            .0
+            .is_some(),
+        "and the pick runs later in the world frame's work"
     );
 }
 
