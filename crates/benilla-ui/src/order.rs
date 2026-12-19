@@ -395,6 +395,29 @@ pub fn walk_order(sorted: &[(ZTarget, ZKey)]) -> impl Iterator<Item = FrameHandl
         })
 }
 
+/// A frame's place in [`walk_order`]: its `(strata, level)` plane, then its link within the plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkPlace {
+    plane: (Strata, u16),
+    link: u64,
+}
+
+impl WalkPlace {
+    /// Where `fh` stands now, whether shown or not.
+    pub fn of(arena: &WidgetArena, fh: FrameHandle) -> Option<WalkPlace> {
+        arena.frame(fh).map(|f| WalkPlace {
+            plane: (f.strata, f.level),
+            link: f.link_seq,
+        })
+    }
+
+    /// Whether a frame at `self` comes later in the walk than one at `other`: a lower plane, or a
+    /// later link in the same plane.
+    pub fn after(self, other: WalkPlace) -> bool {
+        self.plane < other.plane || (self.plane == other.plane && self.link > other.link)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

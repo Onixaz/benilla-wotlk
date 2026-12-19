@@ -557,4 +557,80 @@ mod tests {
         assert_eq!(seen, ["enter WorldFrame", "WorldFrame", "enter C"]);
         assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
+
+    /// A walk for the resume tests: a small world frame at the top left whose `OnDragStart` runs
+    /// `handler`, and frames named in `below` covering the screen, each logging its `OnEnter`.
+    fn resume_script(setup: &str, handler: &str) -> UiScript {
+        let mut s = drag_script();
+        s.run(&format!(
+            r#"
+            seen = {{}}
+            WorldFrame = CreateFrame("WorldFrame", "WorldFrame")
+            WorldFrame:SetPoint("TOPLEFT", 0, 0); WorldFrame:SetWidth(100); WorldFrame:SetHeight(100)
+            WorldFrame:EnableMouse(true)
+            WorldFrame:RegisterForDrag("RightButton")
+            local function cover(name, strata)
+                local f = CreateFrame("Frame", name)
+                f:SetFrameStrata(strata); f:SetAllPoints(); f:EnableMouse(true)
+                f:SetScript("OnEnter", function() seen[#seen + 1] = "enter " .. name end)
+                return f
+            end
+            {setup}
+            WorldFrame:SetScript("OnDragStart", function(self) seen[#seen + 1] = "WorldFrame" {handler} end)
+            "#
+        ))
+        .unwrap();
+        s.resolve();
+        s.mouse_move(50.0, 550.0);
+        s.world_frame_mouse_button("RightButton", true); // the world frame arms
+        s.mouse_move(400.0, 300.0); // past its threshold, off it, onto the covers
+        s
+    }
+
+    /// The firing frame hides itself and its shown child, which stood ahead of it in the walk: the
+    /// cursor moves back by both (`0x49573f`-`0x495749`), so the walk goes on with the frame just
+    /// below the firing frame, which takes the hover.
+    #[test]
+    fn a_drag_start_that_hides_its_frame_goes_on_with_the_frame_below() {
+        let s = resume_script(
+            r#"WorldFrame:SetFrameStrata("DIALOG")
+            local k = CreateFrame("Frame", "K", WorldFrame); k:SetWidth(10); k:SetHeight(10); k:SetPoint("TOPLEFT")
+            cover("D1", "MEDIUM"); cover("D2", "LOW")"#,
+            "self:Hide()",
+        );
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["WorldFrame", "enter D1"]);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// The firing frame moves to a lower strata, unlinked from its list behind the cursor and
+    /// linked into one the walk has yet to reach (`0x493f30`, `0x4960d0`), so the frames between
+    /// its two places are still walked and the first of them takes the hover.
+    #[test]
+    fn a_drag_start_that_lowers_its_frame_still_walks_the_frames_between() {
+        let s = resume_script(
+            r#"WorldFrame:SetFrameStrata("DIALOG")
+            cover("D1", "MEDIUM"); cover("D2", "BACKGROUND")"#,
+            r#"self:SetFrameStrata("LOW")"#,
+        );
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["WorldFrame", "enter D1"]);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// The firing frame moves to a higher strata, and a frame there the walk has passed takes the
+    /// mouse: both stand behind the cursor (`0x4956eb`-`0x4956f5`), so neither is walked again and
+    /// the frame below the firing frame's old place takes the hover.
+    #[test]
+    fn a_drag_start_that_raises_its_frame_walks_no_frame_twice() {
+        let s = resume_script(
+            r#"WorldFrame:SetFrameStrata("MEDIUM")
+            local e = cover("E", "HIGH"); e:EnableMouse(false)
+            cover("D1", "LOW")"#,
+            r#"E:EnableMouse(true) self:SetFrameStrata("TOOLTIP")"#,
+        );
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["WorldFrame", "enter D1"]);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
 }

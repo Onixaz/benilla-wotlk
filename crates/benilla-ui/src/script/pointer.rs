@@ -411,9 +411,11 @@ impl UiScript {
     /// The move's track walk (`0x494690`, `0x4946a0`-`0x4946db`): the capture's drag track first,
     /// then each frame from the top down, whose track tests its own drag record, fires its
     /// `OnDragStart` (`0x48f9aa`, `0x48f9b4`) and then hit-tests that frame alone (`0x48f9d0`); the
-    /// first hit is the stop frame. A handler's changes are seen from the firing frame on: the walk
-    /// resumes at it (its index kept, `0x4946b0`-`0x4946c2`), so frames above it are not tested
-    /// again in this move. Returns the stop frame and whether a drag started.
+    /// first hit is the stop frame. Each strata list's cursor is past the firing frame before its
+    /// track runs (`0x4946c2`) and moves with every frame a handler links or unlinks ahead of it
+    /// (`0x4956eb`-`0x4956f5`, `0x49573f`-`0x495749`), so the walk goes on with the first frame
+    /// placed after the firing frame's place before its handler. Returns the stop frame and whether
+    /// a drag started.
     fn track_drags(&mut self, x: f32, y: f32) -> (Option<u32>, bool) {
         let mut started = false;
         // The capture's track (`0x494690`), its hit ignored.
@@ -426,25 +428,37 @@ impl UiScript {
             started = true;
             self.fire_drag_start(id, &button);
         }
-        // The walk's place: the frame whose handler last ran and how far down the order it stood.
-        let mut resume: Option<(FrameHandle, usize)> = None;
+        // The firing frame and its place in the walk before its handler ran.
+        let mut fired: Option<(FrameHandle, order::WalkPlace)> = None;
         loop {
             let step = {
                 let mut model = self.model_mut();
-                let sorted = order::traversal(&model.arena);
-                let begin = resume.map_or(0, |(fh, at)| {
-                    order::walk_order(&sorted)
-                        .position(|f| f == fh)
-                        .unwrap_or(at)
-                });
                 let sources = scroll_clip_sources(&model);
+                // The firing frame's own hit test after its handler (`0x48f9d0`), shown or not.
+                if let Some((fh, _)) = fired {
+                    if frame_hits(&model, &sources, fh, x, y) {
+                        return (model.frame_to_id.get(&fh).copied(), true);
+                    }
+                }
+                let sorted = order::traversal(&model.arena);
                 let mut step = WalkStep::Stop(None);
-                for (at, fh) in order::walk_order(&sorted).enumerate().skip(begin) {
+                for fh in order::walk_order(&sorted) {
+                    let Some(place) = order::WalkPlace::of(&model.arena, fh) else {
+                        continue;
+                    };
+                    if fired.is_some_and(|(_, at)| !place.after(at)) {
+                        continue;
+                    }
                     if model.drag.contains_key(&fh) && model.arena.is_mouse_enabled(fh) {
                         if let Some((id, button)) =
                             cursor::start_next_drag(&mut model, &[fh], (x, y))
                         {
-                            step = WalkStep::Fire { fh, at, id, button };
+                            step = WalkStep::Fire {
+                                fh,
+                                place,
+                                id,
+                                button,
+                            };
                             break;
                         }
                     }
@@ -457,10 +471,15 @@ impl UiScript {
             };
             match step {
                 WalkStep::Stop(hit) => return (hit, started),
-                WalkStep::Fire { fh, at, id, button } => {
+                WalkStep::Fire {
+                    fh,
+                    place,
+                    id,
+                    button,
+                } => {
                     started = true;
                     self.fire_drag_start(id, &button);
-                    resume = Some((fh, at));
+                    fired = Some((fh, place));
                 }
             }
         }
@@ -1188,12 +1207,12 @@ fn inset_rect(r: Rect, [left, right, top, bottom]: [f32; 4]) -> Rect {
     }
 }
 
-/// One step of the move's track walk: a drag record started on `fh`, `at` its place in the walk,
-/// whose handler runs before the walk goes on, or the walk's stop frame.
+/// One step of the move's track walk: a drag record started on `fh`, at `place` in the walk, whose
+/// handler runs before the walk goes on, or the walk's stop frame.
 enum WalkStep {
     Fire {
         fh: FrameHandle,
-        at: usize,
+        place: order::WalkPlace,
         id: u32,
         button: String,
     },

@@ -254,6 +254,9 @@ pub struct Frame {
     /// The link position in the `(strata, level)` bucket, re-stamped at the tail on each relink.
     /// Drawing puts the later-linked frame on top; the hit test probes the earlier-linked first.
     pub insertion_seq: u32,
+    /// The link stamp never renumbered: within a bucket it orders as [`Self::insertion_seq`], so a
+    /// place in the walk taken before a handler compares with the order after it.
+    pub link_seq: u64,
     /// The creation stamp: the order of the client's frame registry, which each frame joins at its
     /// tail when constructed (`0x494f90`) and level compaction walks.
     pub created_seq: u32,
@@ -290,6 +293,7 @@ pub struct WidgetArena {
     /// [`Self::names`] holds only the first.
     shared_names: std::collections::HashSet<String>,
     next_insertion: u32,
+    next_link: u64,
     next_created: u32,
     /// Each stratum's level bound, indexed by [`Strata::index`]: one past the highest level a frame
     /// linked into since the last compaction, which alone lowers it.
@@ -356,6 +360,7 @@ impl WidgetArena {
             names: HashMap::new(),
             shared_names: Default::default(),
             next_insertion: 0,
+            next_link: 0,
             next_created: 0,
             top_level: [0; Strata::ALL.len()],
             minimap_created: 0,
@@ -500,10 +505,12 @@ impl WidgetArena {
             }
             self.next_insertion = order.len() as u32;
         }
-        let seq = self.next_insertion;
+        let (seq, link) = (self.next_insertion, self.next_link);
         if let Some(f) = self.frame_mut(h) {
             f.insertion_seq = seq;
+            f.link_seq = link;
             self.next_insertion += 1;
+            self.next_link += 1;
         }
         self.sync_glance(h);
         self.link_epoch = self.link_epoch.wrapping_add(1);
@@ -561,6 +568,8 @@ impl WidgetArena {
 
         let insertion_seq = self.next_insertion;
         self.next_insertion += 1;
+        let link_seq = self.next_link;
+        self.next_link += 1;
         let created_seq = self.next_created;
         self.next_created += 1;
 
@@ -616,6 +625,7 @@ impl WidgetArena {
             ignore_parent_scale: false,
             wow_id: 0,
             insertion_seq,
+            link_seq,
             created_seq,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
