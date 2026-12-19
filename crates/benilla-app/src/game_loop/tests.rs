@@ -281,7 +281,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_party::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
-    ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
     ("benilla_world::wdl::", "Net"),
@@ -761,9 +760,10 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
 ];
 
 /// The world frame's own update ([`WorldFrameWork`], run in its walk slot inside the tick), in its
-/// order (`0x4fa0c8`, `0x4fa1e5`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa34a`, `0x4fa34f`, `0x4fa354`,
-/// `0x4fa360`), by a suffix of each system's name.
+/// order (`0x4fa057`, `0x4fa0c8`, `0x4fa1e5`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa33c`,
+/// `0x4fa34a`, `0x4fa34f`, `0x4fa354`, `0x4fa360`), by a suffix of each system's name.
 const WORLD_FRAME_WORK: &[&str] = &[
+    "::chat_bubble::update_bubbles",
     "::spell::targeting::pick::publish_unit_pick",
     "::target::hover::pick_focus_frame_unit",
     "::target::hover::update_pick_occlusion",
@@ -773,6 +773,7 @@ const WORLD_FRAME_WORK: &[&str] = &[
     "::target::reticle::update_reticle",
     "::cursor::write_world_cursor",
     "::ui_tooltip::drive_mouseover_tooltip",
+    "::vehicle::drive_vehicle_aim",
     "::ui_session::update_interact_target",
     "::death::resolve_corpse_position",
     "::death::update_corpse_distance",
@@ -2041,9 +2042,9 @@ fn the_render_runs_in_its_sub_order() {
         ),
         (
             "::combat_text::float_combat_text",
-            "::chat_bubble::drive_bubbles",
+            "::chat_bubble::draw_bubbles",
         ),
-        ("::chat_bubble::drive_bubbles", "::ui_models::compose_tiles"),
+        ("::chat_bubble::draw_bubbles", "::ui_models::compose_tiles"),
         // The movie's timing in its frame's render callback, as the batches render (`0x95f340`
         // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
         (

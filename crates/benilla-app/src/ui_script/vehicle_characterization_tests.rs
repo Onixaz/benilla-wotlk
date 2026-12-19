@@ -939,9 +939,9 @@ fn pitch_frame(rig: &mut Rig) -> String {
     .expect("the log")
 }
 
-/// The Demolisher in our control, its aim's up key held (`VehicleAimUpStart`): the order of each
-/// frame's angle report against the world frame's own `OnUpdate` (`0x4fa052`) and a `UIParent`
-/// child's, later in the walk.
+/// The Demolisher in our control, its aim's up key held (`VehicleAimUpStart`): each frame's angle
+/// report (`0x5fa910`, the input control's step at `0x4fa33c` -> `0x5fac4b`) comes after the world
+/// frame's own `OnUpdate` (`0x4fa052`) and ahead of a `UIParent` child's, later in the walk.
 #[test]
 fn a_pitching_movers_angle_against_the_frames_on_updates() {
     let Some(mut rig) = demolisher_rig() else {
@@ -977,8 +977,8 @@ fn a_pitching_movers_angle_against_the_frames_on_updates() {
     assert_eq!(
         frames,
         [
-            "VEHICLE_ANGLE_UPDATE, WorldFrame, child",
-            "VEHICLE_ANGLE_UPDATE, WorldFrame, child",
+            "WorldFrame, VEHICLE_ANGLE_UPDATE, child",
+            "WorldFrame, VEHICLE_ANGLE_UPDATE, child",
         ]
     );
 }

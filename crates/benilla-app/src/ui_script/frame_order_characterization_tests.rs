@@ -1428,9 +1428,9 @@ fn read_bubble_active(
     seen.0.push(active.0.contains(&speaker.0));
 }
 
-/// The chat bubbles' world step (`0x4fa057` -> `0x56d050`) runs after the world frame's own
-/// `OnUpdate` (`0x4fa052`): today it runs in the render, after the world frame's slot, so a read
-/// there sees the active set the previous frame's render left `[false, true]` as a bubble spawns.
+/// The chat bubbles' world step (`0x4fa057` -> `0x56d050`) runs in the world frame's work after
+/// its own `OnUpdate` (`0x4fa052`), so a read there sees the active set this frame's step wrote
+/// `[true, true]` over two frames.
 #[test]
 fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
     const SPEAKER: u64 = 0xF130_0000_0B00_0011;
@@ -1476,8 +1476,8 @@ fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
     rig.run(2);
     assert_eq!(
         rig.app.world().resource::<BubbleAtWorldFrame>().0,
-        [false, true],
-        "the world frame's slot sees the previous frame's render"
+        [true, true],
+        "the world frame's slot after its OnUpdate sees this frame's step"
     );
 }
 

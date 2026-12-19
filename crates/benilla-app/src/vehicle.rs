@@ -185,9 +185,6 @@ impl Plugin for VehiclePlugin {
                     passenger::advance_transits
                         .in_set(crate::game_loop::WorldStep::Passengers)
                         .after(crate::far_sight::world_update_leg),
-                    // Where the mover's pitch turns each frame (`0x5fab70`, the world frame's step,
-                    // here in the unit feed: #1685).
-                    drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's: it
                     // reads the release keys the last frame's render fired (`0x81c9c0` at
@@ -219,6 +216,15 @@ impl Plugin for VehiclePlugin {
                         // poll, ahead of its passengers' walk (`0x74b130` at `0x4fa7ae`).
                         .after(crate::entities::DisplaySwapSet),
                 ),
+            )
+            // The input control's per-frame step's vehicle aim (`0x4fa33c` -> `0x5fab70`, its angle
+            // report `0x5fac4b`): in the world frame's work after the object track (`0x4fa329`) and
+            // ahead of the interact target (`0x4fa34a`).
+            .add_systems(
+                crate::game_loop::WorldFrameWork,
+                drive_vehicle_aim
+                    .after(crate::ui_tooltip::MouseoverTrackSet)
+                    .before(crate::ui_session::update_interact_target),
             )
             // The aim preview's strip and decal, after the frame's stream clear.
             .add_systems(
@@ -828,7 +834,8 @@ fn request_step(
 }
 
 /// Turn the mover's pitch under its keys or toward its target, at its pitch rate; each angle the
-/// turn reports raises once the step's writes apply (`0x5fab70`).
+/// turn reports raises once the step's writes apply (`0x5fa910`, the per-frame report at
+/// `0x5fac4b` in `0x5fab70`).
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn drive_vehicle_aim(
     mut commands: Commands,
