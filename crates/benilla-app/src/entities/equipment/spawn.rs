@@ -23,6 +23,7 @@ fn item_fade_set(part: &super::super::EntityPart) -> FadeSet<'_> {
         blend: part.fade_blend.as_ref(),
         bake_blend: part.material_interior_bake_blend.as_ref(),
         zfill: part.zfill.as_ref(),
+        always_transparent: part.geometry.always_transparent,
     }
 }
 

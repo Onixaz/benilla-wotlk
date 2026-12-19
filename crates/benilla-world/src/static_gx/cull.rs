@@ -124,7 +124,7 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
     for b in &f.batches {
         let mut e = commands.spawn((
             Mesh3d(b.stat_mesh.clone()),
-            MeshMaterial3d(if alpha < 1.0 {
+            MeshMaterial3d(if alpha < 1.0 || b.geometry.always_transparent {
                 b.blend.clone()
             } else {
                 b.cutout.clone()
@@ -146,6 +146,7 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
                 no_fade: f.no_fade,
                 cutout: b.cutout.clone(),
                 blend: b.blend.clone(),
+                always_transparent: b.geometry.always_transparent,
             },
             crate::exterior_cull::ExteriorScene,
             // The placement's own identity: the pick names it alike whichever lane draws it.

@@ -31,6 +31,9 @@ pub struct DoodadFade {
     pub(crate) cutout: Handle<WowModelMaterial>,
     /// Its `AlphaMode::Blend` twin, drawn only while feathering.
     pub(crate) blend: Handle<WowModelMaterial>,
+    /// The base material blends above AlphaKey (`0x821f32`-`0x821f4c`), so the batch is
+    /// transparent on `0x821a20` at every alpha.
+    pub(crate) always_transparent: bool,
 }
 
 /// The default fade sizes' four bounds (`0xadf350`); a larger doodad is level 4.
@@ -767,6 +770,9 @@ pub struct FadeMaterials {
     /// z-writing, colour-masked child draws first, so the model blends as one layer. `None` where
     /// the material disables z-write or z-test, the reference's own gate.
     pub zfill: Option<Handle<WowModelMaterial>>,
+    /// The batch's base material blends above AlphaKey (`0x821f32`-`0x821f4c`), so it draws the
+    /// blend twin at every alpha.
+    pub always_transparent: bool,
 }
 
 impl FadeMaterials {
@@ -777,6 +783,7 @@ impl FadeMaterials {
         lit: Option<&'a crate::interior::InteriorLit>,
         feathering: bool,
     ) -> &'a Handle<WowModelMaterial> {
+        let feathering = feathering || self.always_transparent;
         match (feathering, lit) {
             (true, Some(l)) if l.is_bake() => self.bake_blend.as_ref().unwrap_or(&self.blend),
             (true, _) => &self.blend,
@@ -806,6 +813,8 @@ pub struct FadeSet<'a> {
     pub blend: Option<&'a Handle<WowModelMaterial>>,
     pub bake_blend: Option<&'a Handle<WowModelMaterial>>,
     pub zfill: Option<&'a Handle<WowModelMaterial>>,
+    /// The batch's base material blends above AlphaKey (`0x821f32`-`0x821f4c`).
+    pub always_transparent: bool,
 }
 
 /// One batch's appear-fade membership, which every batch spawn (billboard cards included) resolves
@@ -835,7 +844,13 @@ impl PartFade {
     /// [`apply_render_fade`].
     pub fn seed(self, set: &FadeSet<'_>, now: f32) -> (Handle<WowModelMaterial>, f32) {
         match self {
-            Self::Steady => (set.steady.clone(), 1.0),
+            Self::Steady => (
+                match set.blend {
+                    Some(blend) if set.always_transparent => blend.clone(),
+                    _ => set.steady.clone(),
+                },
+                1.0,
+            ),
             Self::Pending { .. } => (set.blend.cloned().unwrap_or_default(), 0.0),
             Self::Live(started) => (
                 set.blend.cloned().unwrap_or_default(),
@@ -853,6 +868,7 @@ impl PartFade {
                 blend: blend.clone(),
                 bake_blend: set.bake_blend.cloned(),
                 zfill: set.zfill.cloned(),
+                always_transparent: set.always_transparent,
             });
         }
         match self {
@@ -1259,6 +1275,7 @@ mod tests {
             blend: blend.clone(),
             bake_blend: Some(bake_blend.clone()),
             zfill: None,
+            always_transparent: false,
         };
 
         // Unclassified (a WMO-display part): the exterior pair.
@@ -1286,6 +1303,42 @@ mod tests {
             ..fm.clone()
         };
         assert_eq!(*no_twin.material_for(Some(&lit), true), blend);
+    }
+
+    /// A batch whose base material blends above AlphaKey draws the blend twin at every alpha
+    /// (`0x821f32`-`0x821f4c`-`0x821f68`), spawn included.
+    #[test]
+    fn a_base_transparent_part_keeps_its_blend_twin_at_full_alpha() {
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-000000000011");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b1000000-0000-4000-8000-000000000012");
+        let fm = FadeMaterials {
+            cutout: cutout.clone(),
+            blend: blend.clone(),
+            bake_blend: None,
+            zfill: None,
+            always_transparent: true,
+        };
+        assert_eq!(*fm.material_for(None, false), blend);
+        let set = FadeSet {
+            steady: &cutout,
+            blend: Some(&blend),
+            bake_blend: None,
+            zfill: None,
+            always_transparent: true,
+        };
+        assert_eq!(PartFade::Steady.seed(&set, 0.0).0, blend);
+        let steady = FadeMaterials {
+            always_transparent: false,
+            ..fm
+        };
+        assert_eq!(*steady.material_for(None, false), cutout);
+        let set = FadeSet {
+            always_transparent: false,
+            ..set
+        };
+        assert_eq!(PartFade::Steady.seed(&set, 0.0).0, cutout);
     }
 
     /// The default fade sizes' bounds pick the level, inclusive above.
@@ -1581,6 +1634,7 @@ mod tests {
             blend: Handle::default(),
             bake_blend: None,
             zfill: None,
+            always_transparent: false,
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);

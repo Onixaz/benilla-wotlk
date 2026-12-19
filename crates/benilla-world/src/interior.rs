@@ -736,7 +736,7 @@ fn write_anchor_parts(
     let mut written = 0;
     for part in lit_parts.into_iter().flat_map(LitParts::iter) {
         if let Ok((mut lit, mut material, mut tag, fm, ramping, pending)) = parts.get_mut(part) {
-            let fade = fm.filter(|_| ramping || pending);
+            let fade = fm.filter(|fm| ramping || pending || fm.always_transparent);
             written += usize::from(write_part_law(
                 law,
                 fog,
@@ -1483,6 +1483,7 @@ mod tests {
                     blend: exterior_blend.clone(),
                     bake_blend: Some(bake_blend.clone()),
                     zfill: None,
+                    always_transparent: false,
                 },
                 crate::model_fade::RenderFade {
                     started: 0.0,

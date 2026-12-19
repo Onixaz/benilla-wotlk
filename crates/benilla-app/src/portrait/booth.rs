@@ -114,6 +114,7 @@ impl BoothInstance {
             // A booth is never interior-classified: its light is the scene's own rig.
             bake_blend: None,
             zfill: twins.zfill.clone(),
+            always_transparent: false,
         })
     }
 }

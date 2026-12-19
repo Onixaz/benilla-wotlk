@@ -264,7 +264,9 @@ pub(super) fn apply_model_visibility(
                 // where an opaque batch draws alpha-blended by the pass's blend table (`0x81fe90`):
                 // a steady doodad whose batch alpha sits below 1 (`BF2_OilSlick_02`'s constant 0.2)
                 // blends at rest.
-                let blended = is_partial_alpha(fade_alpha * mat_factor);
+                // The base material's blend mode above AlphaKey is transparent at every alpha
+                // (`0x821f32`-`0x821f4c`-`0x821f68`).
+                let blended = f.always_transparent || is_partial_alpha(fade_alpha * mat_factor);
                 let base = if blended { &f.blend } else { &f.cutout };
                 // A feathering doodad beyond the water plane takes its pick's far twin
                 // (`sky_order::FAR_SIDE_BIAS`); an opaque draw settles by depth. A twin not
@@ -589,6 +591,7 @@ mod tests {
                     no_fade: true,
                     cutout: Handle::default(),
                     blend: Handle::default(),
+                    always_transparent: false,
                 },
             ))
             .id();
@@ -723,6 +726,7 @@ mod tests {
                     no_fade: false,
                     cutout: cutout.clone(),
                     blend: blend.clone(),
+                    always_transparent: false,
                 },
             ))
             .id();
@@ -746,6 +750,62 @@ mod tests {
             cutout,
             "full alpha keeps the authored material"
         );
+    }
+
+    /// A batch whose base material blends above AlphaKey is transparent at every alpha
+    /// (`0x821f32`-`0x821f4c`-`0x821f68`): it draws its blend twin even at full fade.
+    #[test]
+    fn a_base_transparent_batch_blends_at_full_alpha() {
+        let mut app = App::new();
+        app.init_resource::<DebugState>()
+            .init_resource::<ViewDistance>()
+            .init_resource::<crate::view::ProjectedTextures>()
+            .init_resource::<crate::wmo_portal::ExteriorWindows>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<super::super::FarSideTwins>()
+            .add_systems(Update, apply_model_visibility);
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000b1");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b0000000-0000-4000-8000-0000000000b2");
+        let part = app
+            .world_mut()
+            .spawn((
+                ModelPart {
+                    kind: ModelKind::Doodad,
+                    blend: ModelBlend::AlphaTest,
+                },
+                GlobalTransform::IDENTITY,
+                Visibility::Inherited,
+                MeshTag(0),
+                MeshMaterial3d(cutout.clone()),
+                DoodadFade {
+                    size: 1.0,
+                    local_center: Vec3::ZERO,
+                    sphere: None,
+                    no_fade: false,
+                    cutout: cutout.clone(),
+                    blend: blend.clone(),
+                    always_transparent: true,
+                },
+            ))
+            .id();
+        let material = |app: &App| {
+            app.world()
+                .entity(part)
+                .get::<MeshMaterial3d<WowModelMaterial>>()
+                .unwrap()
+                .0
+                .clone()
+        };
+        app.update();
+        assert_eq!(material(&app), blend, "transparent at alpha 1");
+        app.world_mut()
+            .get_mut::<DoodadFade>(part)
+            .unwrap()
+            .always_transparent = false;
+        app.update();
+        assert_eq!(material(&app), cutout, "an opaque base keeps the cutout");
     }
 
     /// The reference's WMO liquid drain gates on the "Map objects" bit (`ModelKind::Wmo`), not the

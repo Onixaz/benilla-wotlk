@@ -1022,6 +1022,7 @@ fn warm_quad(colors: bool, skinned: bool, uv2: bool) -> RenderSubmesh {
         },
         hit_test: false,
         hit_skip: false,
+        always_transparent: false,
     }
 }
 

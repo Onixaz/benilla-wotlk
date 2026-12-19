@@ -306,8 +306,11 @@ pub fn spawn_model_entities(
                 // A projected batch stays an entity, for the `projectedTextures` gate.
                 || sub.geometry.sort.is_some_and(|s| s.projected),
             interior_prop: interior_probe,
+            // A batch the base material makes transparent at every alpha stays on the entity
+            // path, where its blend twin draws it in the transparent pass (`0x821f4c`).
             order_free: matches!(sub.blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-                && !sub.additive,
+                && !sub.additive
+                && !sub.geometry.always_transparent,
             // An infinite size is WMO group geometry, which never fades.
             never_fade: !fade.size.is_finite(),
         };
@@ -660,6 +663,7 @@ pub fn spawn_model_entities(
                         no_fade: fade.no_fade,
                         cutout,
                         blend,
+                        always_transparent: sub.geometry.always_transparent,
                     },
                     probe: probe_slot.is_some(),
                     anim_mat: sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
@@ -789,6 +793,7 @@ pub fn spawn_model_entities(
                 no_fade: fade.no_fade,
                 cutout,
                 blend,
+                always_transparent: sub.geometry.always_transparent,
             });
         }
         // A following card despawns with its owner and must stay a world root: keep it out.

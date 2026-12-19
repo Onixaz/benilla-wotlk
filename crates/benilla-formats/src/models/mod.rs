@@ -134,6 +134,7 @@ fn remap_submesh(
             sort: None,
             hit_test: false,
             hit_skip: false,
+            always_transparent: false,
         },
         globals,
     )

@@ -217,12 +217,13 @@ fn insert_pick_marker(
 
 impl<'a> PartMaterials<'a> {
     /// This batch's [`FadeSet`], the handles the appear and despawn ramps feather through.
-    pub(super) fn fade_set(&self) -> FadeSet<'a> {
+    pub(super) fn fade_set(&self, always_transparent: bool) -> FadeSet<'a> {
         FadeSet {
             steady: self.steady,
             blend: self.fade_blend,
             bake_blend: self.bake_blend,
             zfill: self.zfill,
+            always_transparent,
         }
     }
 }
@@ -287,7 +288,7 @@ pub(super) fn spawn_part(
         Some(o) => o.borrow(),
         None => part_materials(part, dress.char_mats),
     };
-    let set = mats.fade_set();
+    let set = mats.fade_set(part.geometry.always_transparent);
     // A fresh part spawns on its blend twin at alpha ≈0 and a joiner at the ramp's current alpha,
     // so neither flashes for a frame before `apply_render_fade` ramps `α = t³`.
     let effective = PartFade::resolve(dress.fade, &set);
@@ -404,7 +405,7 @@ fn spawn_billboard_part(
         Some(o) => o.borrow(),
         None => part_materials(part, dress.char_mats),
     };
-    let set = mats.fade_set();
+    let set = mats.fade_set(part.geometry.always_transparent);
     let anchor = commands
         .spawn((
             Transform::default(),

@@ -246,6 +246,7 @@ mod tests {
                 no_fade: false,
                 cutout: Handle::default(),
                 blend: Handle::default(),
+                always_transparent: false,
             },
             probe: false,
             anim_mat: false,

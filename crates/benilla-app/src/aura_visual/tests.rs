@@ -489,6 +489,7 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
         blend: blend.clone(),
         bake_blend: None,
         zfill: None,
+        always_transparent: false,
     };
     // root → body part, and root → joint → held weapon (the depth the walk must reach).
     let mut nodes = AuraNodes::new(1.0);
@@ -1487,6 +1488,7 @@ fn mounted_unit_with(body_only: bool, mount_alpha: f32) -> (App, [Entity; 4]) {
         blend,
         bake_blend: None,
         zfill: None,
+        always_transparent: false,
     };
     let mut nodes = AuraNodes::new(1.0);
     install_kit(

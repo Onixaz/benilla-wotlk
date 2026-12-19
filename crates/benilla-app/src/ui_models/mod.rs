@@ -1631,6 +1631,7 @@ fn build_tile(
             blend: blend_mat,
             bake_blend: None,
             zfill: zfill_mat,
+            always_transparent: sub.geometry.always_transparent,
         });
     }
 
@@ -1772,6 +1773,7 @@ mod tests {
             blend: blend.clone(),
             bake_blend: None,
             zfill: None,
+            always_transparent: false,
         };
         let mut tag = MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0));
         let mut vis = Visibility::Inherited;

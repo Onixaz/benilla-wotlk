@@ -322,6 +322,19 @@ pub fn parse_m2_render_submeshes(
             .map(|t| resolve_texture(t, dir, skins))
             .unwrap_or((None, None, None, false));
         let material = model.materials.get(batch.material_index as usize);
+        // A layered batch's transparent pick reads the material its layer count below its own
+        // (`0x821f32`-`0x821f47`); a base blending above AlphaKey is transparent at every alpha
+        // (`0x821f4c`-`0x821f68`).
+        let base_material = if batch.material_layer == 0 {
+            material
+        } else {
+            batch
+                .material_index
+                .checked_sub(batch.material_layer)
+                .and_then(|i| model.materials.get(i as usize))
+                .or(material)
+        };
+        let always_transparent = base_material.is_some_and(|m| m.blend_mode.bits() > 1);
         // The one-stage modulate on the first UV set, and an opaque batch's `Combiners_Opaque`,
         // are the plain textured draw; any other effect rides a [`Combiner`].
         let plain = !effect.stage0_t2
@@ -586,6 +599,7 @@ pub fn parse_m2_render_submeshes(
             sub.combiner = combiner.clone();
             sub.hit_test = hit_test;
             sub.hit_skip = hit_skip;
+            sub.always_transparent = always_transparent;
             sub.sort = Some(BatchSort {
                 model_depth: model.global_flags & 0x10 != 0,
                 priority_plane: batch.priority_plane(),
