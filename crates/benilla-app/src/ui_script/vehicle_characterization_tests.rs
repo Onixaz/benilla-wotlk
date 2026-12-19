@@ -927,3 +927,58 @@ fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
         "at {at:?} facing {yaw}"
     );
 }
+
+/// The order of one frame's `OnUpdate`s and a pitching mover's angle report: the world frame's
+/// hooked `OnUpdate`, a `UIParent` child's, and `VEHICLE_ANGLE_UPDATE`.
+fn pitch_frame(rig: &mut Rig) -> String {
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("local t = table.concat(CHARZ_PITCH, ', '); CHARZ_PITCH = {}; return t")
+    })
+    .expect("a VM")
+    .expect("the log")
+}
+
+/// The Demolisher in our control, its aim's up key held (`VehicleAimUpStart`): the order of each
+/// frame's angle report against the world frame's own `OnUpdate` (`0x4fa052`) and a `UIParent`
+/// child's, later in the walk.
+#[test]
+fn a_pitching_movers_angle_against_the_frames_on_updates() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"CHARZ_PITCH = {}
+               WorldFrame:HookScript("OnUpdate", function()
+                   CHARZ_PITCH[#CHARZ_PITCH + 1] = "WorldFrame"
+               end)
+               local child = CreateFrame("Frame", nil, UIParent)
+               child:SetScript("OnUpdate", function()
+                   CHARZ_PITCH[#CHARZ_PITCH + 1] = "child"
+               end)
+               local e = CreateFrame("Frame")
+               e:RegisterEvent("VEHICLE_ANGLE_UPDATE")
+               e:SetScript("OnEvent", function(_, ev) CHARZ_PITCH[#CHARZ_PITCH + 1] = ev end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    pitch_frame(&mut rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("VehicleAimUpStart()"))
+        .expect("a VM")
+        .expect("the key");
+    let frames = [pitch_frame(&mut rig), pitch_frame(&mut rig)];
+    assert_eq!(
+        frames,
+        [
+            "VEHICLE_ANGLE_UPDATE, WorldFrame, child",
+            "VEHICLE_ANGLE_UPDATE, WorldFrame, child",
+        ]
+    );
+}

@@ -922,6 +922,64 @@ fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
     );
 }
 
+/// The tap, and how many commands stood on it each time the UI idle's unique signals went out.
+#[derive(Resource)]
+struct TapAtFlush(Receiver<ClientCommand>, Vec<usize>);
+
+fn count_at_flush(mut tap: ResMut<TapAtFlush>) {
+    let n = tap.0.len();
+    tap.1.push(n);
+}
+
+/// A held move key's start goes out in the movement idle, ahead of the UI idle's unique signals in
+/// the same frame: the key's call only queues the start on the mover (`0x5faf70` -> `0x72e5d0`),
+/// the movement idle at 2.0 (`0x6f1490`, registered at `0x4015d3`) sends it from its update
+/// (`0x6ef860` at `0x6f0b58`), and the UI idle at 0.0 (`0x52af40`) sends the signals after it
+/// (`0x52b247` -> `0x614760`). The input control's per-frame step (`0x5fab70`) reads no key, so the
+/// held key sends no second start.
+#[test]
+fn a_held_keys_move_start_goes_out_ahead_of_the_ui_idles_signals() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    rig.app
+        .insert_resource(TapAtFlush(rx.clone(), Vec::new()))
+        .add_systems(
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+            count_at_flush.after(super::live::flush_unique_signals),
+        );
+    rig.run(1);
+    rx.try_iter().count();
+    let frame = |rig: &mut Rig| {
+        rig.app.world_mut().resource_mut::<TapAtFlush>().1.clear();
+        rig.run(1);
+        let at_flush = rig.app.world().resource::<TapAtFlush>().1.clone();
+        let moves: Vec<usize> = rx
+            .try_iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c, ClientCommand::Move { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        (moves, at_flush)
+    };
+    key_code(&mut rig, KeyCode::F6, true);
+    let (pressed, at_flush) = frame(&mut rig);
+    assert_eq!(at_flush.len(), 1, "one UI idle a frame");
+    assert!(
+        pressed.len() == 1 && pressed[0] < at_flush[0],
+        "the start is on the tap when the signals go out: moves at {pressed:?}, {} commands at \
+         the flush",
+        at_flush[0]
+    );
+    let (held, _) = frame(&mut rig);
+    assert!(
+        held.is_empty(),
+        "the held key starts nothing again: {held:?}"
+    );
+    key_code(&mut rig, KeyCode::F6, false);
+    rig.run(1);
+}
+
 /// The mouse speed each frame's movement idle read, captured just ahead of our control.
 #[derive(Resource, Default)]
 struct ControlSpeeds(Vec<f32>);
@@ -1351,4 +1409,115 @@ fn a_due_area_trigger_claim_goes_out_before_the_frames_packet_answers() {
         })
         .collect();
     assert_eq!(sent, ["claim 101", "time sync 9"]);
+}
+
+/// The speaker whose bubble the world frame's work watches for.
+#[derive(Resource)]
+struct BubbleSpeaker(Entity);
+
+/// What the world frame's work read of the chat bubbles' active set, each frame after its
+/// `OnUpdate`.
+#[derive(Resource, Default)]
+struct BubbleAtWorldFrame(Vec<bool>);
+
+fn read_bubble_active(
+    active: Res<crate::chat_bubble::BubblesActive>,
+    speaker: Res<BubbleSpeaker>,
+    mut seen: ResMut<BubbleAtWorldFrame>,
+) {
+    seen.0.push(active.0.contains(&speaker.0));
+}
+
+/// The chat bubbles' world step (`0x4fa057` -> `0x56d050`) runs after the world frame's own
+/// `OnUpdate` (`0x4fa052`): today it runs in the render, after the world frame's slot, so a read
+/// there sees the active set the previous frame's render left `[false, true]` as a bubble spawns.
+#[test]
+fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
+    const SPEAKER: u64 = 0xF130_0000_0B00_0011;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    let me = world
+        .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+        .single(world)
+        .expect("our body")
+        .translation;
+    let speaker = world
+        .spawn((
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: None,
+                scale: 1.0,
+            },
+            crate::net::Guid(SPEAKER),
+            Transform::from_translation(me + Vec3::new(5.0, 0.0, 0.0)),
+        ))
+        .id();
+    rig.app
+        .insert_resource(BubbleSpeaker(speaker))
+        .init_resource::<BubbleAtWorldFrame>()
+        .add_systems(
+            crate::game_loop::WorldFrameWork,
+            read_bubble_active.after(crate::target::WorldPick),
+        );
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<BubbleAtWorldFrame>()
+        .0
+        .clear();
+    crate::chat_bubble::spawn_bubble(
+        rig.app.world_mut(),
+        SPEAKER,
+        crate::ui_chat::ChatEventKind::Say,
+        "hello there",
+    );
+    rig.run(2);
+    assert_eq!(
+        rig.app.world().resource::<BubbleAtWorldFrame>().0,
+        [false, true],
+        "the world frame's slot sees the previous frame's render"
+    );
+}
+
+/// The nameplate focus pick (`0x4fa0e3`, `0x4fa0ee`) runs in the world frame's slot after its
+/// `OnUpdate` (`0x4fa052`) and before the frames later in the walk: with the pointer on a plate
+/// whose unit has no world geometry, the hooked `OnUpdate` reads no mouseover and a `WorldFrame`
+/// child's reads the plate's unit in the same frame.
+#[test]
+fn the_nameplate_focus_against_the_world_frames_on_update() {
+    const PAL: u64 = 0x51;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![npc_create(PAL, 0)], 2);
+    lua(
+        &mut rig,
+        r#"CHARZ_FOCUS = {}
+           WorldFrame:EnableMouse(true)
+           WorldFrame:HookScript("OnUpdate", function()
+               CHARZ_FOCUS[#CHARZ_FOCUS + 1] = "wf " .. tostring(UnitGUID("mouseover"))
+           end)
+           local child = CreateFrame("Frame", nil, WorldFrame)
+           child:SetScript("OnUpdate", function()
+               CHARZ_FOCUS[#CHARZ_FOCUS + 1] = "child " .. tostring(UnitGUID("mouseover"))
+           end)"#,
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        crate::vplates::test_plate::walk(s, &[PAL]);
+        s.resolve();
+        s.mouse_move(500.0, 384.0);
+    })
+    .expect("a VM");
+    rig.run(1);
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("local t = CHARZ_FOCUS CHARZ_FOCUS = {} return t")
+    })
+    .expect("a VM")
+    .expect("the log");
+    assert_eq!(
+        log,
+        ["wf nil".to_string(), format!("child {}", guid_text(PAL)),]
+    );
 }
