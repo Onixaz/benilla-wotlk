@@ -738,7 +738,10 @@ pub(crate) fn run_input_pass(
             } else if deactivated {
                 crate::player::mover_sync::deactivate_sync(world);
             } else {
-                // The reload's clear syncs at the last input event's time, as the key's Stop would.
+                // The reload's clear syncs at the last input event's time, as the key's Stop would,
+                // and lets go of the armed press as the clear of the last mouse bit does
+                // (`0x5fa695`).
+                crate::player::camera::forget_armed_presses(world);
                 crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
             }
             p = inputs.get_mut(world);

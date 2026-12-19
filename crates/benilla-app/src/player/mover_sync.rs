@@ -850,12 +850,15 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
 
 /// A binding function's bit clear inside its call (`0x5fa450`): `TurnOrActionStop` drops the turn
 /// bit whoever set it, the bit clears, and a mouse bit's clear ends in the world frame's default
-/// action ([`super::camera::default_action_in_call`], `0x4f7880` at `0x5fa68d`).
+/// action ([`super::camera::default_action_in_call`], `0x4f7880` at `0x5fa68d`) only when that bit
+/// was set: a clear of a bit not set returns at once (`0x5fa45d`-`0x5fa463`), and the default
+/// action waits on a mouse bit set before the clear (`[ebp-0x14]`, read at `0x5fa656`).
 pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
     use benilla_ui::script::{BindingInput, HeldInput};
     let BindingInput::Stop(held, keep) = input else {
         return;
     };
+    let was_set = mouse_word(world) & held.bit() != 0;
     let was_mouse = mouse_bits(world);
     if held == HeldInput::TurnOrAction {
         super::camera::turn_bit_cleared_in_call(world);
@@ -866,10 +869,12 @@ pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
     if was_mouse && !mouse_bits(world) {
         last_mouse_bit_cleared(world, keep);
     }
-    if matches!(
-        held,
-        HeldInput::TurnOrAction | HeldInput::CameraOrSelectOrMove
-    ) {
+    if was_set
+        && matches!(
+            held,
+            HeldInput::TurnOrAction | HeldInput::CameraOrSelectOrMove
+        )
+    {
         super::camera::default_action_in_call(world);
     }
 }
@@ -908,13 +913,18 @@ pub(crate) fn world_enter_clear(world: &mut World) {
 /// Either mouse bit of the word, the bindings' or `MouselookStart`'s turn bit: the mouse is in
 /// relative mode while one is held (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
 pub(crate) fn mouse_bits(world: &World) -> bool {
+    mouse_word(world) & 0x3 != 0
+}
+
+/// The word as its clear tests it: the bindings' bits, with the turn bit a `MouselookStart` set.
+fn mouse_word(world: &World) -> u32 {
     let word = world
         .get_resource::<BindingsState>()
         .map_or(0, BindingsState::control_word);
     let scripted = world
         .get_resource::<CameraControl>()
         .is_some_and(|r| r.world_mouse.scripted());
-    word & 0x3 != 0 || scripted
+    word | u32::from(scripted)
 }
 
 /// The bit set's free-look enable, the word first holding a mouse bit (`0x5fa242`-`0x5fa264`):
