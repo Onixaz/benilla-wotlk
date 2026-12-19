@@ -54,11 +54,12 @@ pub(super) struct Deck {
     pub(super) hull: Option<crate::transport::TransportHull>,
 }
 
-/// The transports in the world this frame.
+/// The transports in the world this frame: the objects flagged one (`0x712f20`).
 pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
     transports
         .iter()
-        .map(|(t, guid, aabb, hull, entity)| Deck {
+        .filter(|(.., store)| super::is_transport(store))
+        .map(|(t, guid, aabb, hull, entity, _)| Deck {
             guid: guid.0,
             entity,
             yaw: t.rotation.to_euler(EulerRot::YXZ).0,
@@ -1172,6 +1173,30 @@ mod tests {
     use super::{deck_matrix, Asked, Deck, Driven, Intent, MVec3, MoveBlock, PlayerUnit, Unit};
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
+
+    /// The deck list the step boards from holds only objects flagged a transport: the step's
+    /// board runs `0x6ec7b0` -> `0x6ec400` (`0x6ec827`), which refuses any other at `0x6ec43d`.
+    #[test]
+    fn the_deck_list_holds_only_flagged_transports() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        for (guid, flags) in [
+            (0x1fc0_0000_0000_0001_u64, 0x28),
+            (0x1fc0_0000_0000_0002, 0x20),
+        ] {
+            world.spawn((
+                crate::net::Guid(guid),
+                Transform::default(),
+                super::super::go_store(flags),
+            ));
+        }
+        let guids = world
+            .run_system_once(|t: super::super::TransportQuery| {
+                super::decks(&t).iter().map(|d| d.guid).collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
 
     /// A hover revoke starts the fall and latches it far at once (`0x6e9934`, `0x6e994c`).
     #[test]

@@ -205,12 +205,10 @@ pub(super) type BodyQuery<'w, 's> = Query<
     (With<Embodied>, Without<FlyCam>),
 >;
 
-/// The transports, armed or still waiting on their arm, for the board, the deck carry ([`ride`])
-/// and its hull test: 12340 boards any object flagged a transport whatever its template (`0x74b3f0`
-/// at `0x6ec43d`, the flag read `0x712f20`), so an anchored one (a type 11 or 15 create with its
-/// clock) counts from its create, at its create pose until its arm ticks it. `ColliderAabb` is for the ride trace:
-/// avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the deck in `Update`, so
-/// the broad-phase box lags its deck by a frame.
+/// The streamed objects a ride, the board and the deck carry ([`ride`]) resolve by guid or
+/// entity; [`is_transport`] picks the ones the board and the deck list take. `ColliderAabb` is for
+/// the ride trace: avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the
+/// deck in `Update`, so the broad-phase box lags its deck by a frame.
 pub(super) type TransportQuery<'w, 's> = Query<
     'w,
     's,
@@ -220,16 +218,28 @@ pub(super) type TransportQuery<'w, 's> = Query<
         Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
         Entity,
+        &'static crate::net::ObjectStore,
     ),
-    (
-        Or<(
-            With<crate::transport::Transport>,
-            With<crate::transport::TransportAnchor>,
-        )>,
-        Without<Embodied>,
-        Without<FlyCam>,
-    ),
+    (Without<Embodied>, Without<FlyCam>),
 >;
+
+/// An object the board takes (`0x74b3f0` at `0x6ec43d`): a game object whose `GAMEOBJECT_FLAGS`
+/// carries `0x8` (`0x712f20`), from its create, whatever its template or arm.
+pub(super) fn is_transport(store: &crate::net::ObjectStore) -> bool {
+    use benilla_protocol::messages::ObjectType;
+    store.0.object_type() == Some(ObjectType::GameObject) && store.0.gameobject_flags() & 0x8 != 0
+}
+
+/// A game object's descriptor with `GAMEOBJECT_FLAGS` set to `flags`, for the board's tests.
+#[cfg(test)]
+pub(crate) fn go_store(flags: u32) -> crate::net::ObjectStore {
+    use benilla_protocol::field::{FIELD_GAMEOBJECT_FLAGS, FIELD_OBJECT_TYPE};
+    use benilla_protocol::messages::{ObjectFields, ObjectType};
+    crate::net::ObjectStore(
+        ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x21), (FIELD_GAMEOBJECT_FLAGS, flags)])
+            .into_created(ObjectType::GameObject),
+    )
+}
 
 /// The controller's ordering handle, for anything that writes the aim or the camera rig before
 /// `control` reads them (`capture::probe_look`, `capture::probe_cam`).

@@ -104,8 +104,8 @@ mod tests {
         assert!(player.driven.queue.is_empty());
     }
 
-    /// A transport boarded before its arm keeps its rider: the carry finds it by its create's
-    /// anchor, as 12340 rides the flagged object whatever its template (`0x74b3f0` at `0x6ec43d`).
+    /// A rider on a flagged transport with no arm or clock keeps its ride: the carry follows the
+    /// object it boarded, whatever its template (`0x74b3f0` at `0x6ec43d`, `0x712f20`).
     #[test]
     fn an_unarmed_transport_keeps_its_rider() {
         use bevy::ecs::system::RunSystemOnce;
@@ -114,10 +114,7 @@ mod tests {
             .spawn((
                 crate::net::Guid(0x1fc0_0000_0000_0012),
                 Transform::from_xyz(10.0, 0.0, 0.0),
-                crate::transport::TransportAnchor {
-                    progress_ms: 0,
-                    at: std::time::Instant::now(),
-                },
+                super::super::go_store(0x8),
             ))
             .id();
         let (mut player, mut cam) = rider(0.5, 0.5);

@@ -1380,15 +1380,16 @@ fn apply_teleport(
         .as_ref()
         .and_then(|r| transports.get(r.entity).ok())
         .map(|(boat, ..)| *boat);
-    // A tail naming a transport we are not on boards it (`0x6ecfba` in `0x6ecf80`).
+    // A tail naming a transport we are not on boards it (`0x6ecfba` in `0x6ecf80`), an object
+    // not flagged one is refused (`0x6ec447`).
     let board = t
         .transport
         .filter(|_| deck.is_none())
         .and_then(|(guid, local, yaw)| {
             transports
                 .iter()
-                .find(|(_, g, ..)| g.0 == guid)
-                .map(|(boat, _, _, _, entity)| (*boat, entity, guid, local, yaw))
+                .find(|(_, g, .., store)| g.0 == guid && super::is_transport(store))
+                .map(|(boat, _, _, _, entity, _)| (*boat, entity, guid, local, yaw))
         });
     match (deck, boat, board) {
         (Some((_, local, local_yaw)), Some(boat), _) => {
@@ -1422,14 +1423,16 @@ fn set_collision_height(world: &mut World, guid: u64, height: f32) {
 }
 
 /// Puts us aboard the deck our create named, at its deck-local pose (`0x6f1520` copies the
-/// transport guid and the local position into the block); a deck not streamed leaves us where the
-/// world pose put us.
+/// transport guid and the local position into the block); a deck not streamed, or an object not
+/// flagged a transport (`0x74b3f0` at `0x9872e3`), leaves us where the world pose put us.
 fn seat_on_create_deck(
     player: &mut Player,
     transports: &super::TransportQuery,
     t: benilla_protocol::TransportPose,
 ) {
-    let Some((boat, guid, _, _, entity)) = transports.iter().find(|(_, g, ..)| g.0 == t.guid)
+    let Some((boat, guid, _, _, entity, _)) = transports
+        .iter()
+        .find(|(_, g, .., store)| g.0 == t.guid && super::is_transport(store))
     else {
         return;
     };
@@ -2955,6 +2958,45 @@ mod teleport_tests {
         assert!((ride.boat_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
     }
 
+    /// The create's deck seats us only on an object flagged a transport (`0x74b3f0` at
+    /// `0x9872e3`, the flag read `0x712f20`); an unflagged one leaves the world pose.
+    #[test]
+    fn a_create_seats_us_only_on_a_flagged_transport() {
+        use bevy::ecs::system::RunSystemOnce;
+        const DECK: u64 = 0x1fc0_0000_0000_0007;
+        for (flags, aboard) in [(0x8, true), (0x0, false)] {
+            let mut world = World::new();
+            world.spawn((
+                crate::net::Guid(DECK),
+                Transform::from_xyz(10.0, 5.0, -3.0),
+                super::super::go_store(flags),
+            ));
+            world.insert_resource(Player::default());
+            let t = benilla_protocol::TransportPose {
+                guid: DECK,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: 2.0,
+                    y: 0.0,
+                    z: 1.5,
+                },
+                orientation: 0.0,
+                seat: -1,
+            };
+            world
+                .run_system_once(
+                    move |mut p: ResMut<Player>, q: super::super::TransportQuery| {
+                        seat_on_create_deck(&mut p, &q, t);
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                world.resource::<Player>().ride.is_some(),
+                aboard,
+                "flags {flags:#x}"
+            );
+        }
+    }
+
     #[test]
     fn a_teleport_naming_our_deck_keeps_us_aboard() {
         let mut player = Player {
@@ -3152,6 +3194,7 @@ mod handover_tests {
                 Guid(BOAT),
                 Transform::from_xyz(100.0, 0.0, 100.0),
                 crate::transport::Transport::parked(),
+                super::super::go_store(0x8),
             ))
             .id();
         app.world_mut()
@@ -3166,12 +3209,60 @@ mod handover_tests {
         assert_eq!(ride.local_pos, wow_to_bevy([1.0, 2.0, 3.0]));
     }
 
-    /// A teleport onto a boat whose template answer is not in yet boards it: 12340 boards the object
-    /// the server flags a transport whatever its template (`0x74b3f0` at `0x6ec43d`), so the
-    /// unarmed boat, in view with its create's clock, is boarded at its create pose.
+    /// A teleport whose tail names a game object, in view with no arm, clock or template: the
+    /// board takes it when its `GAMEOBJECT_FLAGS` carries `0x8` (`0x74b3f0` at `0x6ec43d`, the
+    /// flag read `0x712f20`), and refuses it at `0x6ec447` when not, so the snap is the world pose.
     #[test]
-    fn a_teleport_onto_an_unarmed_transport_boards_it() {
+    fn a_teleport_boards_the_object_its_flags_name_a_transport() {
         const BOAT: u64 = 0x1FC0_0000_0000_000A;
+        for (flags, boards) in [(0x8 | 0x20, true), (0x20, false)] {
+            let (mut app, ..) = harness();
+            app.world_mut().resource_mut::<Player>().active = true;
+            let boat = app
+                .world_mut()
+                .spawn((
+                    Guid(BOAT),
+                    Transform::from_xyz(100.0, 0.0, 100.0),
+                    super::super::go_store(flags),
+                ))
+                .id();
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(BOAT, boat);
+            let t = TeleportMessage {
+                guid: ME,
+                counter: 6,
+                position: [50.0, 60.0, 70.0],
+                orientation: 0.0,
+                transport: Some((BOAT, [1.0, 2.0, 3.0], 0.5)),
+                arrival: 0,
+            };
+            app.world_mut().write_message(t);
+            app.update();
+            app.update();
+            let p = app.world().resource::<Player>();
+            assert_eq!(p.teleport_wait, None, "in view: no wait");
+            if boards {
+                let ride = p.ride.as_ref().expect("boarded, and kept by the carry");
+                assert_eq!((ride.guid, ride.entity), (BOAT, boat));
+                assert_eq!(
+                    p.pos,
+                    Vec3::new(100.0, 0.0, 100.0) + wow_to_bevy([1.0, 2.0, 3.0]),
+                    "aboard at the deck-local pose, not the world one"
+                );
+            } else {
+                assert!(p.ride.is_none(), "an unflagged object is refused");
+                assert_eq!(p.pos, wow_to_bevy([50.0, 60.0, 70.0]), "the world pose");
+            }
+        }
+    }
+
+    /// An armed type-15 boat the server does not flag a transport is refused by the board
+    /// (`0x6ec447`): the arm is benilla's tick, not the flag `0x712f20` reads.
+    #[test]
+    fn a_teleport_refuses_an_armed_boat_without_the_flag() {
+        const BOAT: u64 = 0x1FC0_0000_0000_000B;
         let (mut app, ..) = harness();
         app.world_mut().resource_mut::<Player>().active = true;
         let boat = app
@@ -3179,36 +3270,26 @@ mod handover_tests {
             .spawn((
                 Guid(BOAT),
                 Transform::from_xyz(100.0, 0.0, 100.0),
-                crate::transport::TransportAnchor {
-                    progress_ms: 0,
-                    at: std::time::Instant::now(),
-                },
+                crate::transport::Transport::parked(),
+                super::super::go_store(0),
             ))
             .id();
         app.world_mut()
             .resource_mut::<GuidIndex>()
             .0
             .insert(BOAT, boat);
-        let t = TeleportMessage {
+        app.world_mut().write_message(TeleportMessage {
             guid: ME,
-            counter: 6,
+            counter: 7,
             position: [50.0, 60.0, 70.0],
             orientation: 0.0,
             transport: Some((BOAT, [1.0, 2.0, 3.0], 0.5)),
             arrival: 0,
-        };
-        app.world_mut().write_message(t);
-        app.update();
+        });
         app.update();
         let p = app.world().resource::<Player>();
-        assert_eq!(p.teleport_wait, None, "in view: no wait");
-        let ride = p.ride.as_ref().expect("boarded, and kept by the carry");
-        assert_eq!((ride.guid, ride.entity), (BOAT, boat));
-        assert_eq!(
-            p.pos,
-            Vec3::new(100.0, 0.0, 100.0) + wow_to_bevy([1.0, 2.0, 3.0]),
-            "aboard at the deck-local pose, not the world one"
-        );
+        assert!(p.ride.is_none());
+        assert_eq!(p.pos, wow_to_bevy([50.0, 60.0, 70.0]));
     }
 
     /// A seated passenger's near teleport names its vehicle in the tail: any object in view ends
