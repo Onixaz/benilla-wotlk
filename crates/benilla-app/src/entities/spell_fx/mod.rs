@@ -15,6 +15,7 @@ mod lifecycle;
 
 use std::collections::HashMap;
 
+use bevy::animation::graph::AnimationNodeIndex;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
@@ -31,7 +32,8 @@ use benilla_world::vis_chain::VisChainOnly;
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 pub(super) use lifecycle::advance_fx_anim;
 use lifecycle::{
-    clip_start, decay_span, inv_speed, scaled_ms, scene_ms, FxAnimLife, FxClipStart, FxDecay,
+    clamped_ms, clip_start, decay_span, inv_speed, scaled_ms, scene_ms, FxAnimLife, FxClipStart,
+    FxDecay, FxRelive, ANIM_HOLD,
 };
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then
@@ -490,6 +492,9 @@ pub(super) fn arm_effect_rig(
             // The lifecycle watcher, on a kit effect only.
             if stage.is_some() {
                 commands.entity(root).insert(life);
+            }
+            if stage == Some(FxStage::Relive) {
+                commands.entity(root).insert(FxRelive);
             }
             armed = true;
         }
@@ -1345,16 +1350,109 @@ pub(super) struct FiredKey {
     order: u32,
 }
 
+/// One root's last walked anchor and window top: the scene ms anchor, its playing clip node, and
+/// the elapsed ms the event walk reached.
+#[derive(Clone, Copy)]
+pub(super) struct FxWalk {
+    scene_ms: i64,
+    node: AnimationNodeIndex,
+    elapsed: i64,
+}
+
+/// Which completion callback a root's frame runs (`0x8323dc` -> `0x82e790`).
+#[derive(Clone, Copy)]
+enum FxCallback {
+    /// A State birth hands over to Hold (`0x7449c0`) or parks.
+    State,
+    /// A Relive stage re-arms the completed id (`0x7435a0`, `0x744920`).
+    Relive,
+}
+
+/// Collect `clip`'s key occurrences in the window `(prev, elapsed]`, earliest first, with ties
+/// keeping event-list order. A key sits at `offset + trunc(key ms × inverse rate)` for loop starts
+/// offset stepping by the rounded period (`0x8310a6`-`0x8310d6`, `0x831255`-`0x831286`); the clamped
+/// leg walks offset 0 once (`0x830ff3`).
+fn collect_keys(
+    clip: &benilla_assets::AnimClip,
+    period: i64,
+    inv: f32,
+    prev: i64,
+    elapsed: i64,
+    pending: &mut Vec<FiredKey>,
+) {
+    pending.clear();
+    let mut order = 0u32;
+    let start_loop = if clip.looping && prev >= 0 && period > 0 {
+        (prev / period) * period
+    } else {
+        0
+    };
+    for (ei, e) in clip.events.iter().enumerate() {
+        let key_ms = (f64::from(e.time) * 1000.0).round_ties_even() as i64;
+        // `0x8310b5`-`0x8310cd` multiplies the integer key ms by the inverse rate at 53-bit
+        // precision and truncates to whole ms.
+        let scaled = (key_ms as f64 * f64::from(inv)).trunc() as i64;
+        let event = ei as u32;
+        if !clip.looping {
+            if scaled > prev && scaled <= elapsed {
+                pending.push(FiredKey {
+                    time_ms: scaled,
+                    event,
+                    order,
+                });
+                order += 1;
+            }
+            continue;
+        }
+        if period <= 0 || elapsed < start_loop {
+            continue;
+        }
+        let m_hi = ((elapsed - start_loop) / period)
+            .min((elapsed - scaled - start_loop).div_euclid(period));
+        let m_lo = ((prev - scaled - start_loop).div_euclid(period) + 1).max(0);
+        for m in m_lo..=m_hi {
+            pending.push(FiredKey {
+                time_ms: start_loop + m * period + scaled,
+                event,
+                order,
+            });
+            order += 1;
+        }
+    }
+    pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
+}
+
+/// Deliver `keys` of `clip` on `unit` in the frame's authored space.
+fn deliver_keys(
+    clip: &benilla_assets::AnimClip,
+    unit: Entity,
+    frame: &crate::creature_anim::EventFrame<'_>,
+    keys: &[FiredKey],
+    out: &mut MessageWriter<AnimSoundEvent>,
+) {
+    for k in keys {
+        let e = &clip.events[k.event as usize];
+        crate::creature_anim::events::fire_clip_event(clip, unit, e, frame, out);
+    }
+}
+
 /// Fire the event keyframes each instance's clip crossed since last frame, at the host unit, so a
 /// sound authored in the effect's own M2 plays. The reference walk shrinks its window top to the
 /// earliest key and re-walks from it (`0x8310f8`-`0x831106`, `0x83241f`-`0x832424`), so every key
-/// in the window fires once in ascending time order across records (`0x830fb0`).
+/// in the window fires once in ascending time order across records (`0x830fb0`). In a completion
+/// frame `0x82e790` clears the queued keys when the end differs from the walk top and the re-walk
+/// starts at the end on the post-callback state (`0x8323a7`-`0x8323bf`, `0x83240a`-`0x832424`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn fire_fx_anim_events(
     mut commands: Commands,
     time: Res<Time>,
     units: Query<(Entity, &FxAttached)>,
-    players: Query<(&AnimationPlayer, Option<&FxClipStart>)>,
+    players: Query<(
+        &AnimationPlayer,
+        Option<&FxClipStart>,
+        Option<&FxAnimLife>,
+        Has<FxRelive>,
+    )>,
     // An attached child skipped by the parent's attachment pass (its parent outside the animate
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
@@ -1362,7 +1460,7 @@ pub(super) fn fire_fx_anim_events(
     globals: Query<&GlobalTransform>,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
-    mut last: Local<EntityHashMap<i64>>,
+    mut last: Local<EntityHashMap<FxWalk>>,
     mut seen: Local<Vec<Entity>>,
     mut pending: Local<Vec<FiredKey>>,
     mut out: MessageWriter<AnimSoundEvent>,
@@ -1374,18 +1472,38 @@ pub(super) fn fire_fx_anim_events(
     for (unit, att) in &units {
         for inst in &att.instances {
             let Some(root) = inst.root else { continue };
-            let Some(clip) = fx
+            let Some(anims) = fx
                 .models
                 .get(&inst.path)
                 .and_then(|dm| dm.animations.as_ref())
-                .and_then(|a| a.clips.first())
-                .filter(|c| !c.events.is_empty())
             else {
                 continue;
             };
-            let Ok((player, start)) = players.get(root) else {
+            // A model with no event keys anywhere has no key walk to run, completion included.
+            if anims.clips.iter().all(|c| c.events.is_empty()) {
+                continue;
+            }
+            let Ok((player, start, life, relive)) = players.get(root) else {
                 continue;
             };
+            // The reference walks the sequence the bone state is playing (`0x8322f3` reads the
+            // sequence word at state `+0x48`, pushed as the walk's sequence at `0x8323b8`), not
+            // the file-order first clip.
+            let clip = life
+                .map(|l| l.armed())
+                .and_then(|node| {
+                    anims
+                        .clips
+                        .iter()
+                        .find(|c| c.node == node && player.animation(node).is_some())
+                })
+                .or_else(|| {
+                    anims
+                        .clips
+                        .iter()
+                        .find(|c| player.animation(c.node).is_some())
+                });
+            let Some(clip) = clip else { continue };
             let Some(active) = player.animation(clip.node) else {
                 continue;
             };
@@ -1396,12 +1514,25 @@ pub(super) fn fire_fx_anim_events(
             let start_ms = clip_start(&mut commands, root, start, player, clip, rate, now_ms);
             let elapsed = now_ms - start_ms;
             seen.push(root);
+            let stored = last.get(&root).copied();
             if parked.get(root).is_ok() || period == 0 {
                 // Held: keep the scanner at the current phase so the next animate scans one frame.
-                last.insert(root, elapsed);
+                last.insert(
+                    root,
+                    FxWalk {
+                        scene_ms: start_ms,
+                        node: clip.node,
+                        elapsed,
+                    },
+                );
                 continue;
             }
-            let prev = last.insert(root, elapsed).unwrap_or(elapsed - delta_ms);
+            // An anchor change is a re-arm: the previous window ended at the new anchor (elapsed 0).
+            let prev = match stored {
+                Some(w) if w.scene_ms == start_ms && w.node == clip.node => w.elapsed,
+                Some(_) => 0,
+                None => elapsed - delta_ms,
+            };
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
             let Ok(root_world) = globals.get(root) else {
@@ -1414,55 +1545,112 @@ pub(super) fn fire_fx_anim_events(
                     .ok()
                     .and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
             };
-            // The reference walk (`0x830fb0`): a key sits at `offset + trunc(track ms × inverse
-            // rate)` for loop starts offset stepping by the rounded period (`0x8323b3` passes it,
-            // `0x8323bf` calls the walk), fired in the frame's window `(prev, elapsed]`
-            // (`0x8310dc`-`0x8310f2`); the clamped leg walks offset 0 once (`0x83234f`-`0x832362`).
             let d = i64::from(period);
             let inv = inv_speed(rate);
-            let start_loop = if clip.looping && prev >= 0 {
-                (prev / d) * d
-            } else {
-                0
+            let callback = match life {
+                Some(FxAnimLife::Birth(_)) => Some(FxCallback::State),
+                Some(FxAnimLife::Settled(_)) if relive => Some(FxCallback::Relive),
+                _ => None,
             };
-            pending.clear();
-            let mut order = 0u32;
-            for (ei, e) in clip.events.iter().enumerate() {
-                let key_ms = (f64::from(e.time) * 1000.0).round_ties_even() as i64;
-                let scaled = (key_ms as f32 * inv) as i64;
-                let event = ei as u32;
-                if !clip.looping {
-                    if scaled > prev && scaled <= elapsed {
-                        pending.push(FiredKey {
-                            time_ms: scaled,
-                            event,
-                            order,
-                        });
-                        order += 1;
+            collect_keys(clip, d, inv, prev, elapsed, &mut pending);
+            if let Some(callback) = callback {
+                let end_rel = if clip.looping {
+                    let loops = if prev >= 0 { prev / d } else { 0 };
+                    (loops + 1) * d - 1
+                } else {
+                    i64::from(clamped_ms(clip.duration, rate))
+                };
+                let finished = if clip.looping {
+                    end_rel > prev && end_rel <= elapsed
+                } else {
+                    end_rel <= elapsed
+                };
+                if finished {
+                    // `0x82e790` compares the completion end with the walk's returned top (the
+                    // earliest key in the window, or now): a different end clears the queued keys
+                    // and moves the walk to the end, and the re-walk starts there.
+                    let walk_top = pending.first().map_or(elapsed, |k| k.time_ms);
+                    if end_rel == walk_top {
+                        let n = pending.iter().take_while(|k| k.time_ms == end_rel).count();
+                        deliver_keys(clip, unit, &frame, &pending[..n], &mut out);
+                    }
+                    match (callback, anims.find(ANIM_HOLD)) {
+                        (FxCallback::State, Some(hold)) => {
+                            // The handover callback arms Hold at time 0, speed 1, scene now, so
+                            // the re-walk spans (end, now] on the new start (`0x7449c0`).
+                            let prev_new = end_rel - elapsed;
+                            let hold_period = scaled_ms(hold.duration, 1.0);
+                            collect_keys(
+                                hold,
+                                i64::from(hold_period),
+                                inv_speed(1.0),
+                                prev_new,
+                                0,
+                                &mut pending,
+                            );
+                            deliver_keys(hold, unit, &frame, &pending, &mut out);
+                            last.insert(
+                                root,
+                                FxWalk {
+                                    scene_ms: now_ms,
+                                    node: hold.node,
+                                    elapsed: 0,
+                                },
+                            );
+                        }
+                        (FxCallback::State, None) => {
+                            if clip.looping {
+                                // A looping birth with no Hold keeps its state; the re-walk spans
+                                // (end, now] from the end time.
+                                collect_keys(clip, d, inv, end_rel, elapsed, &mut pending);
+                                deliver_keys(clip, unit, &frame, &pending, &mut out);
+                            } else {
+                                pending.clear();
+                            }
+                            last.insert(
+                                root,
+                                FxWalk {
+                                    scene_ms: start_ms,
+                                    node: clip.node,
+                                    elapsed,
+                                },
+                            );
+                        }
+                        (FxCallback::Relive, _) => {
+                            // Relive re-arms the completed id at time 0, speed 1, scene now.
+                            let prev_new = end_rel - elapsed;
+                            let new_period = scaled_ms(clip.duration, 1.0);
+                            collect_keys(
+                                clip,
+                                i64::from(new_period),
+                                inv_speed(1.0),
+                                prev_new,
+                                0,
+                                &mut pending,
+                            );
+                            deliver_keys(clip, unit, &frame, &pending, &mut out);
+                            last.insert(
+                                root,
+                                FxWalk {
+                                    scene_ms: now_ms,
+                                    node: clip.node,
+                                    elapsed: 0,
+                                },
+                            );
+                        }
                     }
                     continue;
                 }
-                if elapsed < start_loop {
-                    continue;
-                }
-                let m_hi =
-                    ((elapsed - start_loop) / d).min((elapsed - scaled - start_loop).div_euclid(d));
-                let m_lo = ((prev - scaled - start_loop).div_euclid(d) + 1).max(0);
-                for m in m_lo..=m_hi {
-                    pending.push(FiredKey {
-                        time_ms: start_loop + m * d + scaled,
-                        event,
-                        order,
-                    });
-                    order += 1;
-                }
             }
-            // Every key of the window fires once, earliest first; ties keep event-list order.
-            pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
-            for k in pending.iter() {
-                let e = &clip.events[k.event as usize];
-                crate::creature_anim::events::fire_clip_event(clip, unit, e, &frame, &mut out);
-            }
+            deliver_keys(clip, unit, &frame, &pending, &mut out);
+            last.insert(
+                root,
+                FxWalk {
+                    scene_ms: start_ms,
+                    node: clip.node,
+                    elapsed,
+                },
+            );
         }
     }
     if last.len() > seen.len() {

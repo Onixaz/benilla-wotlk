@@ -50,12 +50,17 @@ impl FxAnimLife {
         }
     }
 
-    fn armed(&self) -> AnimationNodeIndex {
+    pub(super) fn armed(&self) -> AnimationNodeIndex {
         match self {
             Self::Birth(n) | Self::Settled(n) => *n,
         }
     }
 }
+
+/// A Relive-stage effect (stages 3/4 or kit flag `0x20`): its completion re-arms the completed
+/// id with a new start at scene now (`0x7435a0`, `0x7449c0`, `0x744920`).
+#[derive(Component)]
+pub(crate) struct FxRelive;
 
 /// Marks a reaped instance that plays its `Decay` out; its expiry is already set to the decay span.
 #[derive(Component)]
@@ -68,9 +73,12 @@ pub(crate) struct FxDecay;
 pub(crate) struct FxBirthSeen(i64);
 
 /// The scene ms a kit effect's played time was zero (`0x82f467` stores the sequence start in
-/// scene ms), so `scene ms - start` is the played wall clock.
+/// scene ms) and the clip node it anchors, so `scene ms - start` is the played wall clock.
 #[derive(Component, Clone, Copy)]
-pub(crate) struct FxClipStart(i64);
+pub(crate) struct FxClipStart {
+    pub(super) scene_ms: i64,
+    pub(super) node: AnimationNodeIndex,
+}
 
 /// `1 / rate`, the reference's inverse playback speed, zero when the player is stopped
 /// (`0x82710f`-`0x827115`).
@@ -98,6 +106,13 @@ pub(super) fn scaled_ms(authored_secs: f32, rate: f32) -> u32 {
 /// (`0x832341`-`0x832343`).
 pub(super) fn zero_span(authored_secs: f32, rate: f32) -> bool {
     scaled_ms(authored_secs, rate) == 0
+}
+
+/// A clamped sequence's wall-clock end offset in ms: `0x826b00` stores `trunc(|inv|·ms)` past
+/// the sequence start as the end time, tested at `0x83234f`-`0x83235c`.
+pub(super) fn clamped_ms(authored_secs: f32, rate: f32) -> u32 {
+    let authored_ms = (authored_secs * 1000.0).round() as u32;
+    (inv_speed(rate).abs() * authored_ms as f32) as u32
 }
 
 /// The scene clock in whole ms an `Update` reader sees: the `Time` elapsed before this frame's
@@ -130,7 +145,8 @@ fn played_ms(
     }
 }
 
-/// The clip's [`FxClipStart`], inserting it on first sight anchored on the player's played time.
+/// The clip's [`FxClipStart`], inserting it on first sight or when the playing clip changes,
+/// anchored on the player's played time.
 pub(super) fn clip_start(
     commands: &mut Commands,
     root: Entity,
@@ -140,11 +156,14 @@ pub(super) fn clip_start(
     rate: f32,
     now_ms: i64,
 ) -> i64 {
-    if let Some(start) = stored {
-        return start.0;
+    if let Some(start) = stored.filter(|s| s.node == clip.node) {
+        return start.scene_ms;
     }
     let start = now_ms - played_ms(player, clip, clip.node, rate);
-    commands.entity(root).try_insert(FxClipStart(start));
+    commands.entity(root).try_insert(FxClipStart {
+        scene_ms: start,
+        node: clip.node,
+    });
     start
 }
 
@@ -164,11 +183,14 @@ pub(crate) fn advance_fx_anim(
         &ModelAnimations,
         Has<FxDecay>,
         Has<benilla_world::rig_anim::AnimParked>,
+        Has<FxRelive>,
         Option<&mut FxBirthSeen>,
         Option<&FxClipStart>,
     )>,
 ) {
-    for (root, mut life, mut player, anims, decaying, parked, mut seen, start) in &mut instances {
+    for (root, mut life, mut player, anims, decaying, parked, relive, mut seen, start) in
+        &mut instances
+    {
         if decaying {
             arm_decay(&mut player, life.armed(), anims);
             // The expiry clock owns the despawn now, and nothing may re-arm over the decay.
@@ -180,21 +202,26 @@ pub(crate) fn advance_fx_anim(
             // loop-window latch for the first tick that advances the clock.
             continue;
         }
-        let FxAnimLife::Birth(armed) = *life else {
-            continue; // settled: nothing changes on completion
+        // Only a State birth and a Relive stage run a completion callback here.
+        if !matches!(*life, FxAnimLife::Birth(_)) && !relive {
+            continue;
+        }
+        let armed = life.armed();
+        let rate = player.animation(armed).map_or(1.0, |a| a.speed());
+        let Some(clip) = anims.clips.iter().find(|c| c.node == armed) else {
+            continue;
         };
-        let (completions, rate) = player
-            .animation(armed)
-            .map_or((0, 1.0), |a| (a.completions(), a.speed()));
-        let clip = anims.clips.iter().find(|c| c.node == armed);
-        let looping = clip.is_some_and(|c| c.looping);
-        let period = clip.map_or(0, |c| scaled_ms(c.duration, rate));
-        let mut loop_done = false;
-        if looping && period > 0 {
-            let clip = clip.expect("a looping clip has a period");
-            let now_ms = scene_ms(&time);
-            let start_ms = clip_start(&mut commands, root, start, &player, clip, rate, now_ms);
-            let elapsed = now_ms - start_ms;
+        let looping = clip.looping;
+        let now_ms = scene_ms(&time);
+        let start_ms = clip_start(&mut commands, root, start, &player, clip, rate, now_ms);
+        let elapsed = now_ms - start_ms;
+        let finished = if looping {
+            let period = scaled_ms(clip.duration, rate);
+            if period == 0 {
+                // A sequence whose speed-scaled duration rounds to zero runs no completion (`0x832341`-`0x832343`).
+                continue;
+            }
+            let d = i64::from(period);
             let previous = match seen.as_mut() {
                 Some(s) => {
                     let prev = s.0;
@@ -207,35 +234,61 @@ pub(crate) fn advance_fx_anim(
                     prev
                 }
             };
-            let d = i64::from(period);
             let loops = if previous >= 0 { previous / d } else { 0 };
             // The loop end is one ms before the next loop start (`0x832384` subtracts 1).
             let end = (loops + 1) * d - 1;
-            loop_done = end > previous && end <= elapsed;
-        }
+            end > previous && end <= elapsed
+        } else {
+            if zero_span(clip.duration, rate) {
+                // A sequence whose speed-scaled duration rounds to zero runs no completion (`0x832341`-`0x832343`).
+                continue;
+            }
+            // A clamped sequence fires once its end is at or past now (`0x83234f`-`0x83235c`).
+            i64::from(clamped_ms(clip.duration, rate)) <= elapsed
+        };
         if parked {
             // The callback walk skips a child its parent's attachment pass skips (`0x8324b0` at
             // `0x8324c2`); the scene time advance (`0x81c9f1`-`0x81c9fd`, call `0x81c9f4`) is the
             // only caller, so a hidden birth only moves the latch.
             continue;
         }
-        if clip.is_some_and(|c| zero_span(c.duration, rate)) {
-            // A sequence whose speed-scaled duration rounds to zero runs no completion (`0x832341`-`0x832343`).
-            continue;
-        }
-        // The clamped branch fires once its end is at or past now (`0x83234f`-`0x83235c`); the
-        // looping branch only when a loop end falls in the last frame window (`0x83238a`-`0x832397`).
-        let finished = if looping { loop_done } else { completions >= 1 };
         if !finished {
             continue;
         }
+        if relive {
+            // `0x7435a0` and `0x744920` re-arm the completed id at time 0, speed 1, scene now, so
+            // the sequence start moves to this frame (`0x832ab0` -> `0x826b00`).
+            let active = player.start(armed);
+            active.set_speed(1.0);
+            commands.entity(root).try_insert(FxClipStart {
+                scene_ms: now_ms,
+                node: armed,
+            });
+            match seen.as_mut() {
+                Some(s) => s.0 = 0,
+                None => {
+                    commands.entity(root).try_insert(FxBirthSeen(0));
+                }
+            }
+            continue;
+        }
         // Arm `Hold` if the model authors it and keep it running (the reference's deadline
-        // `node+0x58` is set only at stage 3); otherwise stay parked on the birth.
+        // `node+0x58` is set only at stage 3); otherwise stay parked on the birth. `0x7449c0`
+        // sets Hold at time 0, speed 1, scene now.
         match anims.find(ANIM_HOLD) {
             Some(hold) => {
                 player.stop(armed);
-                player.play(hold.node).set_repeat(RepeatAnimation::Forever);
+                let active = player.start(hold.node);
+                active.set_repeat(RepeatAnimation::Forever);
+                active.set_speed(1.0);
                 *life = FxAnimLife::Settled(hold.node);
+                commands.entity(root).try_insert(FxClipStart {
+                    scene_ms: now_ms,
+                    node: hold.node,
+                });
+                if let Some(s) = seen.as_mut() {
+                    s.0 = 0;
+                }
                 trace_leg("hold", root, ANIM_HOLD);
             }
             None => {
