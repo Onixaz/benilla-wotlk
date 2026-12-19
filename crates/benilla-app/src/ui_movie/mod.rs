@@ -115,7 +115,10 @@ fn screen_width(resolution: Option<&str>, window_width: Option<u32>) -> u32 {
 /// (`0x523611`-`0x523632` -> `0x51d710`), whose `PLAY_MOVIE` (`0x51d797`) the input control's world
 /// enter follows (`0x51d7a6`).
 fn on_trigger_movie(In(ev): In<SessionEvent>, world: &mut World) {
-    let played = crate::net::handlers::step(world, start_movie, ev);
+    let SessionEvent::TriggerMovie { movie_id } = ev else {
+        return;
+    };
+    let played = crate::net::handlers::step(world, start_movie, movie_id);
     if played == Some(true) {
         crate::player::mover_sync::world_enter_clear(world);
     }
@@ -123,7 +126,7 @@ fn on_trigger_movie(In(ev): In<SessionEvent>, world: &mut World) {
 
 /// [`on_trigger_movie`]'s start and `PLAY_MOVIE`: whether the movie played.
 fn start_movie(
-    In(ev): In<SessionEvent>,
+    In(movie_id): In<u32>,
     mut playing: ResMut<MoviePlaying>,
     movies: Res<Movies>,
     cvars: Option<Res<crate::cvars::Cvars>>,
@@ -131,9 +134,6 @@ fn start_movie(
     player: Query<(), With<SelfPlayer>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) -> bool {
-    let SessionEvent::TriggerMovie { movie_id } = ev else {
-        return false;
-    };
     let resolution = cvars.as_deref().and_then(|c| c.get("gxResolution"));
     let window_width = window.single().ok().map(|w| w.resolution.physical_width());
     if !playing.start(movie_id, &movies.0, screen_width(resolution, window_width))

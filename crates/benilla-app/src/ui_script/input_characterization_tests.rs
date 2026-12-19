@@ -2769,8 +2769,9 @@ fn motion_after_the_release_that_ends_the_look_turns_nothing() {
             }
         }
         rig.run(1);
+        // `MouselookStart`'s bit set, which engages the look in its call (`0x6047e0` at `0x5fa264`).
         if scripted {
-            crate::player::camera::mouselook_in_call(rig.app.world_mut(), true);
+            crate::player::mover_sync::mouselook(rig.app.world_mut(), true);
         }
         rig.app.world_mut().resource_mut::<Burst>().0 = Some((true, after));
         rig.run(2);
