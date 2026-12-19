@@ -662,6 +662,12 @@ impl UiScript {
             .is_some_and(|r| point_in_rect(*r, x, y))
     }
 
+    /// The event layer's button word, as `IsMouseButtonDown` reads it: left `0x1`, middle `0x2`,
+    /// right `0x4`, then `Button4` and `Button5`.
+    pub fn mouse_buttons_held(&self) -> u32 {
+        self.model_ref().mouse_buttons_down
+    }
+
     /// The event layer's button word (`0xb41834`), which `IsMouseButtonDown` reads (`0x47d1d0` at
     /// `0x5148d9`): a press sets its bit as its message is dispatched (`0x47fe54`), a release
     /// clears it (`0x47ff38`), whatever the handlers then do with the message.
