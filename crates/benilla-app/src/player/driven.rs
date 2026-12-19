@@ -293,8 +293,8 @@ pub(super) enum Case {
     Ran,
     /// It changed nothing to send.
     Not,
-    /// A pitch set sank a still water walker into liquid and started its fall: a heartbeat goes
-    /// in the set's place.
+    /// A fall started where the event sends none of its own: a pitch set sank a still water
+    /// walker into liquid, or the activation's fall began; a heartbeat goes in its place.
     Sank,
 }
 
@@ -366,6 +366,13 @@ pub(super) fn run_case(
         E::Fly { on: false } => {
             b.stop_flying();
             true
+        }
+        // `0x6efc78`: a fall tried, and a heartbeat sent once it starts (`0x6efcbc`).
+        E::FallTry => {
+            if b.start_falling_unless_free() {
+                return Case::Sank;
+            }
+            false
         }
         E::Server(_) => false,
     };
@@ -1206,6 +1213,32 @@ mod tests {
         let (ran, _) = super::run_queue_over(&mut dry, 100, &|_| false);
         assert!(ran.is_empty(), "nothing goes: {ran:?}");
         assert_eq!(dry.driven.block.flags & mf::FALLING, 0);
+    }
+
+    /// The activation's fall (`0x6eccf0`, event 9) tries a fall at its time (`0x98b710` at
+    /// `0x6efc7a`) and, once one starts, sends a heartbeat (`0x71f0c0` at `0x6efcbc`); a body
+    /// already falling, swimming or flying starts none and sends nothing; under a root it is
+    /// dropped (`0x6ef967`, its type 9 mapped to the drop by the table read at `0x6ef977`).
+    #[test]
+    fn the_activation_s_fall_starts_a_fall_and_sends_a_heartbeat() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let fall = |flags| {
+            let mut player = crate::player::Player::default();
+            player.driven.block.flags = flags;
+            player.driven.queue.enqueue(Queued {
+                time: 100,
+                event: MoveEvent::FallTry,
+            });
+            let (ran, _) = super::run_queue(&mut player, 100);
+            (
+                ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+                player.driven.block.flags & mf::FALLING,
+            )
+        };
+        let beat = super::super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat);
+        assert_eq!(fall(0), (vec![beat], mf::FALLING));
+        assert_eq!(fall(mf::FLYING), (vec![], 0));
+        assert_eq!(fall(mf::ROOT), (vec![], 0));
     }
 
     /// A clock read behind the last update's runs nothing and keeps the last update's time, where a

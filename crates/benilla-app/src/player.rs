@@ -96,7 +96,7 @@ pub(crate) use server_ride::{
 pub(crate) use wire_in::{body_acks_before_the_return, receive_server_moves};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
-    mover_outgoing, mover_stored, replay_deferred_control,
+    mover_activated, mover_outgoing, mover_stored, replay_deferred_control,
 };
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.

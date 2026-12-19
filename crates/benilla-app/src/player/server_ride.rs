@@ -471,7 +471,7 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
 
 /// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`);
 /// returns the sync it owes.
-fn send_done(
+pub(super) fn send_done(
     net: &NetCommands,
     p: &mut Player,
     id: u32,

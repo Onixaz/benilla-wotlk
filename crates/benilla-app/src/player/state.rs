@@ -331,6 +331,10 @@ pub(crate) struct Player {
     /// (`[movement+0x44]`): its own across the mover setter and back, which its queue's events run
     /// on as its update takes them (`0x6ef860` from `0x6f147f`).
     pub(super) body_block: Option<benilla_movement::block::MoveBlock>,
+    /// Our own body's path once it ended while another unit is the mover: a unit we do not move
+    /// keeps it marked `0x400` (`0x6eae7c`, the return at `0x6eaecb`), and the incoming mover's
+    /// activation stops it and owes its done (`0x6ee8e8` -> `0x6eaf36`).
+    pub(super) body_ended: Option<benilla_movement::spline::Path>,
     /// Events with no mover driven to run them (before control is taken, or detached), acked from
     /// the parked status at the movement idle.
     pub(super) undriven_owed: Vec<super::movement_net::OwedAck>,
