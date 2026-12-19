@@ -7,8 +7,8 @@
 //! stays on the birth; stages 3/4 re-arm the completed id forever. The reap plays `Decay` out; the
 //! destructor plays nothing.
 //!
-//! Deviation: a re-arm plays the id's first clip where the reference passes variation -1 and
-//! picks a weighted variation (`0x826e60`), because at most one `Spells\` model authors several.
+//! A re-arm plays the id's first clip; the reference passes variation -1 and picks one by weight
+//! (`0x826e60`): #1986.
 
 use benilla_assets::{AnimRng, ModelAnimations};
 use bevy::animation::{graph::AnimationNodeIndex, RepeatAnimation};

@@ -2028,12 +2028,11 @@ fn a_looping_birth_hands_over_one_ms_before_its_next_loop_start() {
     );
 }
 
-/// A looping effect delivers its keys in ascending time order across records: the reference
-/// shrinks the window top to the earliest key (`0x8310f8`-`0x831106`) and re-walks from it
-/// (`0x83241f`-`0x832424`), so a 30 ms loop keyed at 5 ms and 15 ms fires A, B, A, B, ... on
-/// one 100 ms frame rather than every A before every B.
+/// Every loop end drops the keys queued before it and re-walks from the end: `0x82e790`
+/// (called at `0x8323dc`) clears the queue and moves the top to the end (`0x82e7c8`-`0x82e7e8`),
+/// so a 30 ms loop keyed at 5 ms and 15 ms fires only the 5 ms key after each end on one 100 ms frame.
 #[test]
-fn a_looping_effect_delivers_its_keys_in_time_order_across_records() {
+fn a_loop_end_drops_the_keys_queued_before_it() {
     let (mut app, _root) = period_fx_app(
         0.03,
         1.0,
@@ -2058,8 +2057,8 @@ fn a_looping_effect_delivers_its_keys_in_time_order_across_records() {
     }
     assert_eq!(
         fired,
-        b"ABABABA".to_vec(),
-        "keys fire in time order across records and loops"
+        b"AAA".to_vec(),
+        "each loop end drops the queued keys and only the 5 ms key fires after it"
     );
 }
 
