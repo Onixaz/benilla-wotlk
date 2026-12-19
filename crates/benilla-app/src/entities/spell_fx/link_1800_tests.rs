@@ -1796,3 +1796,219 @@ fn a_looping_effects_keys_follow_the_rounded_ms_period() {
         "the next loop end is 33 ms later, not 33.333: {fires:?}"
     );
 }
+
+/// A looping effect on a unit with its event keys and, when `hold`, a `Hold` clip to hand over
+/// to: the birth clip of `secs` plays at `rate`, frames step `frame_ms`. Returns the app and the
+/// effect root.
+fn period_fx_app(
+    secs: f32,
+    rate: f32,
+    frame_ms: u64,
+    keys: &[(f32, [u8; 4])],
+    hold: bool,
+) -> (App, Entity) {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    const PATH: &str = "Spells\\PeriodWalk.mdx";
+    let mut app = key_gate_app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(frame_ms),
+    ));
+    let clip_handle = |app: &mut App, secs: f32| {
+        let mut c = AnimationClip::default();
+        c.set_duration(secs);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    let birth_clip = clip_handle(&mut app, secs);
+    let hold_clip = clip_handle(&mut app, 1.0);
+    let mut graph = AnimationGraph::new();
+    let graph_root = graph.root;
+    let birth_node = graph.add_clip(birth_clip, 1.0, graph_root);
+    let hold_node = graph.add_clip(hold_clip, 1.0, graph_root);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let fx_clip = |anim_id: u16, node, duration: f32, events: Vec<benilla_assets::ClipEvent>| {
+        benilla_assets::AnimClip {
+            anim_id,
+            seq_index: 0,
+            node,
+            looping: true,
+            duration,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: events.into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        }
+    };
+    let events = keys
+        .iter()
+        .map(|&(time, ident)| benilla_assets::ClipEvent {
+            time,
+            ident,
+            data: 0,
+            bone: 0,
+            offset: Vec3::ZERO,
+            point: Vec3::ZERO,
+        })
+        .collect();
+    let mut clips = vec![fx_clip(0, birth_node, secs, events)];
+    if hold {
+        clips.push(fx_clip(
+            super::lifecycle::ANIM_HOLD,
+            hold_node,
+            1.0,
+            Vec::new(),
+        ));
+    }
+    let mut pose = benilla_assets::PoseSource::default();
+    pose.set_node_seq(birth_node, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips,
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut dm = crate::entities::display::empty_shell();
+    dm.parts = Some(Vec::new());
+    dm.animations = Some(anims.clone());
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(PATH.to_string(), dm)]),
+    });
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(birth_node).set_speed(rate).repeat();
+    let mut root = app.world_mut().spawn((
+        Transform::default(),
+        GlobalTransform::default(),
+        Visibility::default(),
+        benilla_world::model_fade::ParentModel(unit),
+        benilla_world::scene_list::AttachedSlot(0),
+        player,
+        AnimationGraphHandle(graph),
+        anims,
+    ));
+    if hold {
+        root.insert(FxAnimLife::Birth(birth_node));
+    }
+    let root = root.id();
+    app.world_mut().entity_mut(unit).insert(FxAttached {
+        instances: vec![FxInstance {
+            spell_id: 1,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: FxStage::State,
+            tag: 0,
+            effect: 1,
+            path: PATH.to_string(),
+            scale: 1.0,
+            attach: None,
+            own_alpha: false,
+            kit_anim: None,
+            root: Some(root),
+            expires: None,
+            decaying: false,
+            precast: None,
+        }],
+    });
+    (app, root)
+}
+
+/// The scene ms of each frame in `frames` that fired key `ident`, and of the first frame the
+/// root's birth handed over (`None` if it never did).
+fn period_fires(
+    app: &mut App,
+    root: Entity,
+    frames: usize,
+    idents: &[[u8; 4]],
+) -> (Vec<Vec<u128>>, Option<u128>) {
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fires = vec![Vec::new(); idents.len()];
+    let mut handover = None;
+    for _ in 0..frames {
+        app.update();
+        let t = app.world().resource::<Time>();
+        let ms = t.elapsed().saturating_sub(t.delta()).as_millis();
+        for ev in cursor.read(app.world().resource::<Messages<AnimSoundEvent>>()) {
+            if let Some(i) = idents.iter().position(|id| *id == ev.ident) {
+                fires[i].push(ms);
+            }
+        }
+        if handover.is_none()
+            && matches!(
+                app.world().get::<FxAnimLife>(root),
+                Some(FxAnimLife::Settled(_))
+            )
+        {
+            handover = Some(ms);
+        }
+    }
+    (fires, handover)
+}
+
+/// A looping effect's key sits at `trunc(track ms × inverse rate)` past each loop start
+/// (`0x8310b5`-`0x8310cd` multiply by the inverse rate under a truncating control word): a 20 ms
+/// key at rate 3 fires 6 ms (not 6.667 rounded to 7) after the clip's 0 ms key, every 33 ms.
+#[test]
+fn a_looping_effects_scaled_key_truncates_to_whole_ms_past_each_loop_start() {
+    let (mut app, root) = period_fx_app(0.1, 3.0, 1, &[(0.0, *b"$K00"), (0.02, *b"$K20")], false);
+    let (fires, _) = period_fires(&mut app, root, 140, &[*b"$K00", *b"$K20"]);
+    let (k00, k20) = (&fires[0], &fires[1]);
+    assert!(k00.len() >= 3 && k20.len() >= 3, "{k00:?} {k20:?}");
+    for w in k20.windows(2) {
+        assert_eq!(
+            w[1] - w[0],
+            33,
+            "the scaled key repeats on the 33 ms period: {k20:?}"
+        );
+    }
+    // Loop starts are where the 0 ms key fires, a 33 ms period apart.
+    for &t in k20 {
+        assert_eq!(
+            (t + 33 - 6 - k00[0] % 33) % 33,
+            0,
+            "the 20 ms key fires 6 ms past a loop start: k00 {k00:?} k20 {k20:?}"
+        );
+    }
+}
+
+/// A looping birth's loop end comes from the rounded integer-ms period (`0x83233b` rounds the
+/// 0.1 s birth at rate 3 to 33 ms, `0x832364`-`0x832384` place the end on it): on 3 ms frames it
+/// hands over in the frame ending at 33 ms, not the one past the float clip's 33.333 ms wrap.
+#[test]
+fn a_looping_birth_ends_its_loop_on_the_rounded_period_not_the_float_wrap() {
+    let (mut app, root) = period_fx_app(0.1, 3.0, 3, &[], true);
+    let (_, handover) = period_fires(&mut app, root, 30, &[]);
+    assert_eq!(
+        handover,
+        Some(33),
+        "the 33 ms loop end lands in the (30, 33] ms frame"
+    );
+}

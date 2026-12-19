@@ -1286,3 +1286,222 @@ fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
         "the child integrates with its built gravity 10, got {max}"
     );
 }
+
+/// A recursion model holding only `emitters`, as the loader hands it to [`wire_child_emitters`].
+fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
+    benilla_assets::M2Model {
+        submeshes: Vec::new(),
+        bounds: None,
+        collision: None,
+        hull: Default::default(),
+        emitters,
+        ribbons: Vec::new(),
+        lights: Vec::new(),
+        skeleton: benilla_assets::ModelSkeleton {
+            joints: Vec::new(),
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        },
+        inverse_bindposes: Handle::default(),
+        animations: None,
+        first_seq_span: None,
+        sequences: Vec::new(),
+        attachments: Vec::new(),
+        attachment_visibility: Default::default(),
+        markers: Vec::new(),
+        portrait_camera: None,
+        camera0: None,
+        pane_camera: None,
+        cameras: Vec::new(),
+        string_anchors: None,
+        cch_marker: None,
+        global_flags: 0,
+    }
+}
+
+/// A child cloud wired from a resolved recursion model falls on the gravity its emitter was
+/// built with: the model's load reads each track's first value (`0x833c6b`-`0x833c7b` for
+/// gravity) and, never placed in the scene (`0x97aeb0` creates it, `0x97ae00` binds up to 4 of
+/// its emitters), nothing samples its tracks again, so the track's later 0 never takes effect.
+#[test]
+fn a_wired_child_cloud_falls_on_the_gravity_its_emitter_was_built_with() {
+    let mut app = sim_app();
+    app.insert_resource(Assets::<benilla_assets::M2Model>::default())
+        .add_systems(Update, wire_child_emitters);
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let mut child_def = crate::testing::plain_particle_def();
+    child_def.timing = benilla_formats::EmitTiming::constant(100.0);
+    // Built at gravity 50; the parent's age (0.1 s on) would sample the later 0.
+    child_def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
+            period: 4.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 50.0), (0.05, 0.0)],
+        }]);
+    let child = ModelEmitter {
+        def: child_def,
+        texture: Some(texture.clone()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let model = app
+        .world_mut()
+        .resource_mut::<Assets<benilla_assets::M2Model>>()
+        .add(recursion_model(vec![child]));
+    let parent = ModelEmitter {
+        def: crate::testing::plain_particle_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: Some(model),
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &parent,
+                Transform::from_translation(center),
+                EmitterFrames::default(),
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    for _ in 0..5 {
+        app.update();
+    }
+    let children = &cloud(&app, e).children;
+    assert_eq!(
+        children.len(),
+        1,
+        "the recursion model's emitter is wired as a child"
+    );
+    assert!(
+        !children[0].particles.is_empty(),
+        "the child cloud births at its built rate"
+    );
+    let fastest = children[0]
+        .particles
+        .iter()
+        .map(|p| p.vel.length())
+        .fold(0.0, f32::max);
+    assert!(
+        fastest > 1.0,
+        "the child integrates its built gravity 50, not the track's later 0: {fastest}"
+    );
+}
+
+/// A child cloud's emitter emits with its own enable track keyed off and its host model armed at
+/// full alpha: `0x97ae8d` sets its emit flag 0x1, which only an animated model's pass clears
+/// (`0x830a51`-`0x830a63`), and the full-alpha hold (`0x82d3ec`) reads `+0x90` of the model being
+/// animated, never the recursion model `0x97aeb0` creates.
+#[test]
+fn a_wired_child_cloud_emits_with_its_enable_track_off_under_an_armed_host() {
+    let mut app = sim_app();
+    app.insert_resource(Assets::<benilla_assets::M2Model>::default())
+        .add_systems(Update, wire_child_emitters);
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let host = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            crate::model_fade::ModelAlpha(1.0),
+            crate::model_fade::ModelAnimatedFullAlpha,
+        ))
+        .id();
+    let off = benilla_formats::ScalarAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, 0.0)],
+    };
+    let mut child_def = crate::testing::plain_particle_def();
+    child_def.timing = benilla_formats::EmitTiming::gated_slots(100.0, vec![Some(off)]);
+    let child = ModelEmitter {
+        def: child_def,
+        texture: Some(texture.clone()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let model = app
+        .world_mut()
+        .resource_mut::<Assets<benilla_assets::M2Model>>()
+        .add(recursion_model(vec![child]));
+    let parent = ModelEmitter {
+        def: crate::testing::plain_particle_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: Some(model),
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &parent,
+                Transform::from_translation(center),
+                EmitterFrames {
+                    alpha: Some(host),
+                    ..default()
+                },
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    for _ in 0..5 {
+        app.update();
+    }
+    let children = &cloud(&app, e).children;
+    assert_eq!(
+        children.len(),
+        1,
+        "the recursion model's emitter is wired as a child"
+    );
+    assert!(
+        !cloud(&app, e).particles.is_empty(),
+        "the parent cloud emits under the armed host"
+    );
+    assert!(
+        !children[0].particles.is_empty(),
+        "the child emits at its built rate: its flag 0x1 stays set and no host hold reaches it"
+    );
+}
