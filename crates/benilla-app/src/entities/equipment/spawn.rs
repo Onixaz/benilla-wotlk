@@ -2443,4 +2443,133 @@ mod tests {
             "…and a sheath swap elsewhere leaves that link alone"
         );
     }
+
+    /// A flexing ranged prop's ribbons read the item model's own bone state (`0x830785`-`0x83078f`
+    /// indexes the item model's bone-state array), so its trail follows the sequence its player
+    /// plays (BowPull/BowRelease) as its emitters do; a resting item stays on the Stand slot.
+    #[test]
+    fn a_flexing_ranged_props_ribbons_sample_the_items_own_sequence() {
+        fn attach(slot_idx: usize, attach: u16) -> (App, Entity) {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins);
+            app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            app.init_resource::<Assets<Mesh>>();
+            app.init_resource::<Assets<bevy::image::Image>>();
+            let mut displays = ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            );
+            let mut dm = empty_display();
+            let mut p = part(false);
+            p.skinned_mesh = Some(skinned_handle());
+            dm.parts = Some(vec![p]);
+            dm.skeleton = benilla_assets::ModelSkeleton {
+                joints: vec![benilla_assets::ModelJoint {
+                    parent: -1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                }],
+                spine_bone: None,
+                head_bone: None,
+                wheel_bones: [None; 8],
+            };
+            dm.inverse_bindposes = Some(Handle::default());
+            dm.animations = Some(benilla_assets::ModelAnimations {
+                graph: Handle::default(),
+                clips: Vec::new(),
+                hand_close: [None, None],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: {
+                    let mut v = vec![0xffffu16; 162];
+                    v[0] = 0;
+                    v[crate::ranged_flex::BOW_RELEASE as usize] = 1;
+                    v
+                },
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: Default::default(),
+            });
+            let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
+            dm.ribbons = vec![benilla_assets::ModelRibbon {
+                def: benilla_formats::RibbonEmitterDef {
+                    bone: 0,
+                    position: [0.0; 3],
+                    texture: None,
+                    blend: benilla_formats::ParticleBlend::Add,
+                    blend_mode: None,
+                    color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
+                    alpha: track(1.0),
+                    height_above: track(1.0),
+                    height_below: track(1.0),
+                    edges_per_second: 10.0,
+                    edge_lifetime: 0.5,
+                    gravity: 0.0,
+                    tile_rows: 1,
+                    tile_cols: 1,
+                    tex_slot: track(0.0),
+                    visible: None,
+                },
+                texture: Some(Handle::default()),
+                bone_pivot: [0.0; 3],
+                owner_reach: 0.0,
+                water_bound: (Vec3::ZERO, 0.0),
+            }];
+            displays.models.insert((7, ItemModelKind::Weapon), dm);
+            app.insert_resource(displays);
+
+            let bones = BoneAttach {
+                points: HashMap::from([(attach, (3u16, Vec3::ZERO))]),
+                markers: HashMap::new(),
+            };
+            let mut items = HeldItems::default();
+            items.slots[slot_idx] = Some(HeldSlot {
+                display: 7,
+                kind: ItemModelKind::Weapon,
+                attach,
+                visual: NO_GLOW,
+            });
+            let wearer = app
+                .world_mut()
+                .spawn((items, bones, Transform::default()))
+                .id();
+            let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+            app.world_mut().entity_mut(wearer).insert(pose);
+            app.add_systems(Update, attach_held_items);
+            app.update();
+            (app, wearer)
+        }
+
+        let (mut app, wearer) = attach(2, attach_id::HAND_RIGHT);
+        let prop = app
+            .world_mut()
+            .query::<(Entity, &crate::ranged_flex::RangedProp)>()
+            .iter(app.world())
+            .find(|(_, p)| p.owner == wearer)
+            .map(|(e, _)| e)
+            .expect("the ranged prop is marked");
+        let hosts: Vec<Option<Entity>> = app
+            .world_mut()
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(app.world())
+            .map(|t| t.seq_host())
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![Some(prop)],
+            "the flexing prop's ribbon reads the prop's own playing sequence"
+        );
+
+        let (mut app, _) = attach(0, attach_id::HAND_RIGHT);
+        let hosts: Vec<Option<Entity>> = app
+            .world_mut()
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(app.world())
+            .map(|t| t.seq_host())
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![None],
+            "a resting item's ribbon stays on the fixed Stand slot"
+        );
+    }
 }

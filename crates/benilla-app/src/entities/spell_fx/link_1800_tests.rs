@@ -1555,3 +1555,247 @@ fn a_sub_millisecond_speed_scaled_birth_still_fires_its_event_keys() {
         "a 0.75 ms scaled birth rounds to 1 ms and fires its key"
     );
 }
+
+/// A looping birth's completion divides the scene clock by the rounded integer-ms scaled period
+/// (`0x83233b` rounds `0.1 s / 3` to 33 ms, `0x832364`-`0x832384` divides elapsed ms by it): the
+/// float clip wraps at 33.333 ms, so the first loop ends a frame later without the integer period.
+#[test]
+fn a_looping_birth_hands_over_on_its_rounded_ms_period() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    let mut app = key_gate_app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(33),
+    ));
+    let clip_handle = |app: &mut App, secs: f32| {
+        let mut c = AnimationClip::default();
+        c.set_duration(secs);
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(c)
+    };
+    let birth_clip = clip_handle(&mut app, 0.1);
+    let hold_clip = clip_handle(&mut app, 1.0);
+    let mut graph = AnimationGraph::new();
+    let root = graph.root;
+    let birth_node = graph.add_clip(birth_clip, 1.0, root);
+    let hold_node = graph.add_clip(hold_clip, 1.0, root);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let fx_clip = |anim_id: u16, node, looping: bool, duration: f32| benilla_assets::AnimClip {
+        anim_id,
+        seq_index: 0,
+        node,
+        looping,
+        duration,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        arm_nodes: None,
+        upper_node: None,
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: false,
+    };
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![
+            fx_clip(0, birth_node, true, 0.1),
+            fx_clip(super::lifecycle::ANIM_HOLD, hold_node, true, 1.0),
+        ],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(birth_node).set_speed(3.0).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+            FxAnimLife::Birth(birth_node),
+        ))
+        .id();
+    let mut handover_ms = None;
+    for _ in 0..10 {
+        app.update();
+        if matches!(
+            app.world().get::<FxAnimLife>(root),
+            Some(FxAnimLife::Settled(_))
+        ) {
+            let t = app.world().resource::<Time>();
+            handover_ms = Some(t.elapsed().saturating_sub(t.delta()).as_millis());
+            break;
+        }
+    }
+    assert_eq!(
+        handover_ms,
+        Some(33),
+        "0.1 s at rate 3 loops every 33 ms: the handover lands on the first 33 ms frame"
+    );
+}
+
+/// A looping effect's event walk advances its keys by the rounded integer-ms period
+/// (`0x83233b`, passed to the walk at `0x8323b3`): a key at 0 fires every 33 ms for a 0.1 s clip
+/// at rate 3, not every 33.333 ms as the float clip wraps.
+#[test]
+fn a_looping_effects_keys_follow_the_rounded_ms_period() {
+    use bevy::animation::graph::AnimationGraph;
+    use bevy::animation::AnimationClip;
+
+    const PATH: &str = "Spells\\PeriodKey.mdx";
+    let mut app = key_gate_app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(33),
+    ));
+    let mut clip = AnimationClip::default();
+    clip.set_duration(0.1);
+    let clip = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationClip>>()
+        .add(clip);
+    let (graph, node) = AnimationGraph::from_clip(clip);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut pose = benilla_assets::PoseSource::default();
+    pose.set_node_seq(node, 0);
+    let anims = benilla_assets::ModelAnimations {
+        graph: graph.clone(),
+        clips: vec![benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node,
+            looping: true,
+            duration: 0.1,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![benilla_assets::ClipEvent {
+                time: 0.0,
+                ident: *b"$PRD",
+                data: 0,
+                bone: 0,
+                offset: Vec3::ZERO,
+                point: Vec3::ZERO,
+            }]
+            .into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        }],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let mut dm = crate::entities::display::empty_shell();
+    dm.parts = Some(Vec::new());
+    dm.animations = Some(anims.clone());
+    app.insert_resource(SpellFx {
+        models: HashMap::from([(PATH.to_string(), dm)]),
+    });
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_world::scene_list::SceneAnimLinked(true),
+            attachment_track(true),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    let mut player = AnimationPlayer::default();
+    player.play(node).set_speed(3.0).repeat();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            benilla_world::scene_list::AttachedSlot(0),
+            player,
+            AnimationGraphHandle(graph),
+            anims,
+        ))
+        .id();
+    app.world_mut().entity_mut(unit).insert(FxAttached {
+        instances: vec![FxInstance {
+            spell_id: 1,
+            persistent: true,
+            class: FxClass::AuraState,
+            stage: FxStage::State,
+            tag: 0,
+            effect: 1,
+            path: PATH.to_string(),
+            scale: 1.0,
+            attach: None,
+            own_alpha: false,
+            kit_anim: None,
+            root: Some(root),
+            expires: None,
+            decaying: false,
+            precast: None,
+        }],
+    });
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fires = Vec::new();
+    for _ in 0..8 {
+        app.update();
+        let n = cursor
+            .read(app.world().resource::<Messages<AnimSoundEvent>>())
+            .filter(|ev| &ev.ident == b"$PRD")
+            .count();
+        if n > 0 {
+            let t = app.world().resource::<Time>();
+            fires.push(t.elapsed().saturating_sub(t.delta()).as_millis());
+        }
+    }
+    assert!(
+        fires.len() >= 2,
+        "the 0 s key fires once a loop: {fires:?}"
+    );
+    assert_eq!(fires[0], 33, "the first loop end is at 33 ms: {fires:?}");
+    assert_eq!(
+        fires[1] - fires[0],
+        33,
+        "the next loop end is 33 ms later, not 33.333: {fires:?}"
+    );
+}

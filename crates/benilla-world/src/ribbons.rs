@@ -119,6 +119,15 @@ impl RibbonTrail {
     pub fn shape(&self) -> (ParticleBlend, usize) {
         (self.def.blend, self.edges.len())
     }
+
+    /// The host entity whose playing sequence clocks a [`RibbonSeq::Host`] trail; `None` for a
+    /// fixed slot ([`RibbonSeq::Fixed`]).
+    pub fn seq_host(&self) -> Option<Entity> {
+        match self.seq {
+            RibbonSeq::Host(h) => Some(h),
+            RibbonSeq::Fixed(_) => None,
+        }
+    }
 }
 
 /// What decides a trail's `+0xc0` enable gate: the reference's per-ribbon `block+0xbc` byte,

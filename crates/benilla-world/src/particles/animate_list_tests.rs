@@ -1122,3 +1122,168 @@ fn a_draining_cloud_whose_host_despawned_does_not_arm_it() {
         "the orphaned pool drains in place"
     );
 }
+
+/// A recursion model's emitters are never animated by the scene (`0x97aeb0` creates the model
+/// through the scene, `0x97ae00` takes up to 4 of its emitters and sets their flag 0x1): the
+/// child cloud keeps the values its emitter was built with (`0x833c02`-`0x833c9d` reads each
+/// track's first value), so its track's later key never takes effect on the parent's age.
+#[test]
+fn a_child_cloud_keeps_the_values_its_emitter_was_built_with() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let parent = ModelEmitter {
+        def: crate::testing::plain_particle_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &parent,
+                Transform::from_translation(center),
+                EmitterFrames::default(),
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    // The child's gravity track opens at 0 and jumps to 100 at 50 ms; a sampled track would
+    // read 100 on the first frame (age 0.1 s), while the built value is 0.
+    let mut child_def = crate::testing::plain_particle_def();
+    child_def.timing = benilla_formats::EmitTiming::constant(100.0);
+    child_def.params = benilla_formats::EmitParams::gravity_slots(vec![
+        benilla_formats::ScalarAnim {
+            period: 4.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 0.0), (0.05, 100.0)],
+        },
+    ]);
+    app.world_mut()
+        .get_mut::<ParticleEmitter>(e)
+        .unwrap()
+        .children
+        .push(ChildEmitter::bare(child_def));
+    for _ in 0..4 {
+        app.update();
+    }
+    let child = &cloud(&app, e).children[0];
+    assert!(
+        !child.particles.is_empty(),
+        "the child cloud births from its built rate"
+    );
+    for p in &child.particles {
+        assert!(
+            p.vel.length() < 1e-3,
+            "the child holds its built gravity 0, not the track's 100: {:?}",
+            p.vel
+        );
+    }
+}
+
+/// A child emitter never reads the host model's full-alpha marker (`0x82d3ec` tests `+0x90` of
+/// the model being animated, and the recursion model at `0x97aeb0` never animates, so its
+/// `+0x90` stays 0): with the host armed and the child's gate off, the child still emits at its
+/// built rate and gravity rather than holding zeroed defaults.
+#[test]
+fn a_child_cloud_never_reads_the_hosts_full_alpha_hold() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let texture = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    let host = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            crate::model_fade::ModelAlpha(1.0),
+            crate::model_fade::ModelAnimatedFullAlpha,
+        ))
+        .id();
+    let parent = ModelEmitter {
+        def: crate::testing::plain_particle_def(),
+        texture: Some(texture),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut c: Commands| {
+            spawn_emitter(
+                &mut c,
+                &parent,
+                Transform::from_translation(center),
+                EmitterFrames {
+                    alpha: Some(host),
+                    ..default()
+                },
+                EmitClock::Pinned,
+            )
+        })
+        .unwrap()
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::from_translation(center));
+    let gate_off = benilla_formats::ScalarAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, 0.0)],
+    };
+    let mut child_def = crate::testing::plain_particle_def();
+    child_def.timing = benilla_formats::EmitTiming::gated_slots(100.0, vec![Some(gate_off)]);
+    child_def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 10.0)],
+        }]);
+    app.world_mut()
+        .get_mut::<ParticleEmitter>(e)
+        .unwrap()
+        .children
+        .push(ChildEmitter::bare(child_def));
+    for _ in 0..4 {
+        app.update();
+    }
+    let child = &cloud(&app, e).children[0];
+    assert!(
+        !child.particles.is_empty(),
+        "an armed host's full-alpha marker never holds a child cloud's built rate"
+    );
+    let max = child
+        .particles
+        .iter()
+        .map(|p| p.vel.length())
+        .fold(0.0, f32::max);
+    assert!(
+        max > 1.0,
+        "the child integrates with its built gravity 10, got {max}"
+    );
+}
