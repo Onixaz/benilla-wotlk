@@ -362,7 +362,8 @@ fn key_gate_app() -> App {
     app.init_asset::<AnimationClip>()
         .init_asset::<AnimationGraph>()
         .init_asset::<benilla_assets::WmoModel>()
-        .init_resource::<benilla_world::view::ViewDistance>();
+        .init_resource::<benilla_world::view::ViewDistance>()
+        .init_resource::<benilla_assets::AnimRng>();
     app.add_message::<AnimSoundEvent>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(100),
@@ -2316,5 +2317,168 @@ fn an_effect_armed_on_a_later_sequence_walks_that_clip() {
         vec![50],
         "the playing clip's key fires: {:?}",
         fires[1]
+    );
+}
+
+/// A no-Hold looping State birth keyed at 97 ms in a 100 ms loop on 16 ms frames: the loop end
+/// lands in every frame window with the key before it, and the completion reset (`0x82e790`
+/// clears the queued keys at `0x82e7c8`-`0x82e7e8`, called from `0x8323c4`-`0x8323dc` without
+/// looking at the callback pointer) drops the key in every pass, not only the first.
+#[test]
+fn a_no_hold_looping_birth_drops_keys_before_every_loop_end() {
+    let (mut app, root, _unit) = armed_walk_app(
+        16,
+        &[(0, 0.1, true, vec![key_at(0.097, *b"$DRP")])],
+        None,
+        Some(FxStage::State),
+    );
+    let (fires, _) = period_fires(&mut app, root, 30, &[*b"$DRP"]);
+    assert!(
+        fires[0].is_empty(),
+        "every pass drops the key before its loop end: {:?}",
+        fires[0]
+    );
+}
+
+/// A 30 ms looping State birth with no Hold keyed at 20 and 25 ms on one 100 ms frame: the
+/// re-walk from the first loop end re-runs the completion at each later loop end with the walk
+/// start at the last key time (`0x83241f`-`0x832424`, `0x832364`-`0x832384`), so 12340 delivers
+/// only the 20 ms key at 50 and 80 ms; the 25 ms key at 55 and 85 ms is cleared at 59 and 89.
+#[test]
+fn a_looping_effects_later_loop_ends_in_the_same_frame_drop_keys() {
+    let (mut app, _root, _unit) = armed_walk_app(
+        100,
+        &[(
+            0,
+            0.03,
+            true,
+            vec![key_at(0.02, *b"$K20"), key_at(0.025, *b"$K25")],
+        )],
+        None,
+        Some(FxStage::State),
+    );
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AnimSoundEvent>>()
+        .get_cursor_current();
+    let mut fired = Vec::new();
+    for _ in 0..3 {
+        app.update();
+        for ev in cursor.read(app.world().resource::<Messages<AnimSoundEvent>>()) {
+            if ev.ident == *b"$K20" {
+                fired.push(*b"$K20");
+            } else if ev.ident == *b"$K25" {
+                fired.push(*b"$K25");
+            }
+        }
+    }
+    assert_eq!(
+        fired,
+        vec![*b"$K20", *b"$K20"],
+        "only the 20 ms key fires, at 50 and 80 ms: {:?}",
+        fired
+    );
+}
+
+/// A 1 ms State birth hands over to a 1 s looping Hold keyed at 0 ms on 16 ms frames: `0x7449c0`
+/// installs `0x744920` as Hold's completion callback (`0x744a24`-`0x744a2c`), which re-arms the
+/// completed id at time 0, speed 1, scene now (`0x74499d`-`0x7449b3`, `0x826b00`); each pass is
+/// anchored on its completion frame, 16, 1024 and 2032 ms, not every 1000 ms from the handover.
+#[test]
+fn a_hold_sequence_rearms_at_each_loop_end_like_relive() {
+    let (mut app, root, _unit) = armed_walk_app(
+        16,
+        &[
+            (0, 0.001, false, Vec::new()),
+            (
+                super::lifecycle::ANIM_HOLD,
+                1.0,
+                true,
+                vec![key_at(0.0, *b"$HLD")],
+            ),
+        ],
+        None,
+        Some(FxStage::State),
+    );
+    let (fires, _) = period_fires(&mut app, root, 135, &[*b"$HLD"]);
+    assert_eq!(
+        fires[0],
+        vec![16, 1024, 2032],
+        "Hold re-arms on each completion frame: {:?}",
+        fires[0]
+    );
+}
+
+/// A 1 s clamped State birth at rate 0.1 on 9999 ms frames: `0x826b00` keeps the inverse speed
+/// in the x87 register (`0x826ba2`-`0x826ba4`) and truncates the product (`0x826bed`-`0x826c1a`),
+/// so 1/0.1f = 9.99999985 gives a 9999 ms end and the handover lands on the 9999 ms frame, not
+/// the 10000 ms an f32 reciprocal produces (the next frame, 19998 ms).
+#[test]
+fn a_clamped_sequence_ends_on_the_x87_inverse_rate_not_a_rounded_f32() {
+    let (mut app, root, _unit) = armed_walk_app(
+        9999,
+        &[
+            (0, 1.0, false, Vec::new()),
+            (super::lifecycle::ANIM_HOLD, 1.0, true, Vec::new()),
+        ],
+        None,
+        Some(FxStage::State),
+    );
+    app.world_mut()
+        .resource_mut::<bevy::time::Time<bevy::time::Virtual>>()
+        .set_max_delta(std::time::Duration::from_secs(20));
+    let node = app
+        .world()
+        .get::<benilla_assets::ModelAnimations>(root)
+        .expect("anims")
+        .clips[0]
+        .node;
+    app.world_mut()
+        .get_mut::<AnimationPlayer>(root)
+        .expect("player")
+        .animation_mut(node)
+        .expect("armed")
+        .set_speed(0.1);
+    let (_, handover) = period_fires(&mut app, root, 4, &[]);
+    assert_eq!(
+        handover,
+        Some(9999),
+        "the 0.1-rate clamped end is 9999 ms"
+    );
+}
+
+/// A 0.5 s clamped Relive sequence with replay range (2, 2) on 50 ms frames: `0x826b1e`-
+/// `0x826b56` repeats the sequence twice and `0x826bed`-`0x826c1a` multiplies the inverse rate by
+/// repeats times duration, so each pass ends at 1000 ms, not 500: the key at 100 ms fires at 100
+/// and 1100 ms, not also at 600 ms.
+#[test]
+fn a_clamped_replayed_sequence_ends_at_the_repeated_duration() {
+    let (mut app, root, _unit) = armed_walk_app(
+        50,
+        &[(0, 0.5, false, vec![key_at(0.1, *b"$RPL")])],
+        None,
+        Some(FxStage::Relive),
+    );
+    app.world_mut()
+        .get_mut::<benilla_assets::ModelAnimations>(root)
+        .expect("anims")
+        .clips[0]
+        .replay = (2, 2);
+    app.world_mut()
+        .resource_mut::<SpellFx>()
+        .models
+        .get_mut("Spells\\WalkEffect.mdx")
+        .expect("model")
+        .animations
+        .as_mut()
+        .expect("anims")
+        .clips[0]
+        .replay = (2, 2);
+    let (fires, _) = period_fires(&mut app, root, 30, &[*b"$RPL"]);
+    assert_eq!(
+        fires[0],
+        vec![100, 1100],
+        "the replayed clamped sequence ends every 1000 ms: {:?}",
+        fires[0]
     );
 }
