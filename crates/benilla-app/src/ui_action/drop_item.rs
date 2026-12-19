@@ -13,11 +13,6 @@ use crate::spell::{CastCommit, TargetedBind};
 use crate::target::WorldDropClick;
 use crate::ui_action::{show_in_turn, UiError};
 
-/// The two payload legs of a press, each with the step that fires what it raised: the world
-/// click's select reads the cursor they leave.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct DropSet;
-
 /// The feed validator's three gates (`0x80dcf0`), in order: is this a pet I can feed? The food is
 /// not checked here; the server judges the diet (`SPELL_FAILED_WRONG_PET_FOOD`).
 fn feedable_pet(

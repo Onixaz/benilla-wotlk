@@ -66,6 +66,8 @@ impl Parked {
 pub(crate) struct ParkedObjects {
     by_guid: HashMap<u64, (Parked, Instant)>,
     fifo: HashMap<ParkType, VecDeque<(u64, Instant)>>,
+    /// The objects this update revived, linked at the list's tail (`0x4d6ba7`).
+    reenabled: Vec<u64>,
 }
 
 impl ParkedObjects {
@@ -77,9 +79,19 @@ impl ParkedObjects {
         self.by_guid.insert(guid, (parked, now));
     }
 
-    /// Takes the guid's parked state for a revive.
+    /// Takes the guid's parked state for a revive, listing it for the update's end.
     pub(super) fn take(&mut self, guid: u64) -> Option<Parked> {
-        self.by_guid.remove(&guid).map(|(p, _)| p)
+        let parked = self.by_guid.remove(&guid).map(|(p, _)| p)?;
+        // Linked only when not already on the list (`0x4d6b92` before `0x4d6ba7`).
+        if !self.reenabled.contains(&guid) {
+            self.reenabled.push(guid);
+        }
+        Some(parked)
+    }
+
+    /// The objects this update revived, in revive order, emptying the list (`0x4d7190`).
+    pub(super) fn take_reenabled(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.reenabled)
     }
 
     pub(super) fn contains(&self, guid: u64) -> bool {
@@ -269,6 +281,21 @@ mod tests {
         p.expire_oldest(t0 + Duration::from_secs(130), PARK_EXPIRE);
         assert!(!p.contains(1) && !p.contains(3), "each type's oldest went");
         assert!(p.contains(2), "one per type per sweep");
+    }
+
+    /// A guid revived twice in one update is linked once, at its first revive's place.
+    #[test]
+    fn a_guid_revived_twice_in_one_update_is_listed_once() {
+        let mut p = ParkedObjects::default();
+        let now = Instant::now();
+        p.park(7, unit(), now);
+        p.park(9, unit(), now);
+        assert!(p.take(7).is_some());
+        p.park(7, unit(), now);
+        assert!(p.take(9).is_some());
+        assert!(p.take(7).is_some());
+        // The second revive finds 7 linked already and leaves it in its first place (`0x4d6b92`).
+        assert_eq!(p.take_reenabled(), vec![7, 9]);
     }
 
     /// A revive takes the guid out; a later re-park is timed from its own park, not the first.

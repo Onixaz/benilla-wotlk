@@ -184,6 +184,24 @@ pub(super) fn apply_zoom_scroll(
     (seat_min, max): (f32, f32),
     floor: Option<f32>,
 ) {
+    let min = zoom_target(scroll, rig, (seat_min, max), floor);
+    // Re-clamp every frame, so lowering the max-distance slider pulls the camera in.
+    rig.target_distance = rig.target_distance.max(min).min(max);
+    // A vehicle zoom toggle glides at its own speed, which spans its duration, until it lands.
+    let max_step = rig.zoom_glide.unwrap_or(CAM_MOVE_SPEED) * dt;
+    rig.distance += (rig.target_distance - rig.distance).clamp(-max_step, max_step);
+    if rig.distance == rig.target_distance {
+        rig.zoom_glide = None;
+    }
+}
+
+/// The target's move for `scroll` notches, within the bounds; the floor it bounds by.
+fn zoom_target(
+    scroll: f32,
+    rig: &mut CameraControl,
+    (seat_min, max): (f32, f32),
+    floor: Option<f32>,
+) -> f32 {
     let (min, step) = match floor {
         Some(f) => (f, CAM_ZOOM_STEP * 0.2),
         None => (seat_min, CAM_ZOOM_STEP),
@@ -192,13 +210,24 @@ pub(super) fn apply_zoom_scroll(
         rig.target_distance = (rig.target_distance - scroll * step).max(min).min(max);
         rig.zoom_glide = None;
     }
-    // Re-clamp every frame, so lowering the max-distance slider pulls the camera in.
-    rig.target_distance = rig.target_distance.max(min).min(max);
-    // A vehicle zoom toggle glides at its own speed, which spans its duration, until it lands.
-    let max_step = rig.zoom_glide.unwrap_or(CAM_MOVE_SPEED) * dt;
-    rig.distance += (rig.target_distance - rig.distance).clamp(-max_step, max_step);
-    if rig.distance == rig.target_distance {
-        rig.zoom_glide = None;
+    min
+}
+
+/// `CameraZoomIn`/`CameraZoomOut`'s motion inside the call (`0x5ff950` at `0x60182d` in
+/// `0x6017e0`): the target moves by `scroll` notches, in-positive, and the glide to it runs from
+/// the frame's camera update.
+pub(crate) fn zoom_in_call(world: &mut World, scroll: f32) {
+    let Some(bounds) = world.get_resource::<ZoomLimit>().map(|z| {
+        let seat = world.get_resource::<VehicleSeatZoom>();
+        (
+            seat.map_or_else(|| z.bounds(&VehicleSeatZoom::default()), |s| z.bounds(s)),
+            z.barber_floor,
+        )
+    }) else {
+        return;
+    };
+    if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        zoom_target(scroll, &mut rig, bounds.0, bounds.1);
     }
 }
 

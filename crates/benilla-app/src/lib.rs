@@ -40,6 +40,7 @@ mod area_poi;
 mod area_trigger;
 #[cfg(feature = "dev")]
 mod asset_churn;
+mod async_clock;
 mod aura_visual;
 mod auto_combat;
 mod bindings;

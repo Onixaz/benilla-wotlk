@@ -72,16 +72,14 @@ impl SheathSwap {
 /// arming gives it the arm outright.
 const SHEATH_OVERLAY_WEIGHT: f32 = 8.0;
 
-/// A sheath state change, the client's one sheath-state setter (`newState, bInstant, bFireEvent`),
-/// which `drive_animations` executes. Of its 24 call sites only the manual `ToggleSheath` passes
-/// `bInstant = 0`: every other change snaps.
+/// A sheath state change through the client's one sheath-state setter with `bInstant = 1`, which
+/// `drive_animations` executes: a snap. The manual toggle, the one call site passing
+/// `bInstant = 0`, sets inside its call instead ([`super::AnimDriver::toggle_sheath_to`]).
 #[derive(Message, Clone, Copy)]
 pub(crate) struct SheathRequest {
     pub(crate) entity: Entity,
     /// The requested state: 0 stowed, 1 melee drawn, 2 ranged drawn.
     pub(crate) state: u8,
-    /// Play the draw/stow ceremony (the manual toggle's `bInstant = 0`); everything else snaps.
-    pub(crate) ceremony: bool,
 }
 
 /// The state a Z press asks for next, or `None` where the reference makes no call (`ToggleSheath`,

@@ -68,6 +68,14 @@ const VERDICTS: &[(&str, Verdict)] = &[
         ),
     ),
     (
+        "WindowEvent",
+        Open(
+            "read only for the arrival order of the keys, button edges, wheel messages and relative \
+             moves (`bindings.rs`), which come from their own channels the cover swallows: an \
+             order entry with no message left behind it takes nothing",
+        ),
+    ),
+    (
         "CursorLeft",
         Open(
             "the cover READS it rather than taking it: a `None` in the window's \

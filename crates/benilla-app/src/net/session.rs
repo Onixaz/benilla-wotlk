@@ -13,12 +13,12 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 
 use super::{
-    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ClientControlMessage,
-    ControlFlag, DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex,
-    HomeBind, KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage,
-    LoginStageMessage, NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer,
-    Proficiencies, RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime,
-    ServerWallClock, TeleportMessage, WorldAuthMessage, WorldportMessage,
+    CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ControlFlag,
+    DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex, HomeBind,
+    KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage,
+    NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer, Proficiencies,
+    RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime, ServerWallClock,
+    TeleportMessage, WorldAuthMessage, WorldportMessage,
 };
 
 /// Registers the session handlers.
@@ -43,8 +43,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::KickReason, on_kick_reason)
         .net_handler(K::Teleport, on_mover_edge)
         .net_handler(K::KnockBack, on_mover_edge)
-        .net_handler(K::ClientControl, on_mover_edge)
-        .net_handler(K::ClientControl, on_control_flag)
+        .net_handler(K::ClientControl, on_control_update)
         .net_handler(K::Worldport, on_worldport)
         .net_handler(K::TransferPending, on_transfer)
         .net_handler(K::TransferAborted, on_transfer)
@@ -85,7 +84,6 @@ pub(crate) struct Edges<'w> {
     roster_failed: MessageWriter<'w, RosterFailedMessage>,
     login_failures: MessageWriter<'w, LoginFailedMessage>,
     disconnects: MessageWriter<'w, DisconnectedMessage>,
-    client_control: MessageWriter<'w, ClientControlMessage>,
     transfer: ResMut<'w, PendingTransfer>,
     transfers_pending: MessageWriter<'w, crate::net::TransferPendingMessage>,
 }
@@ -284,12 +282,11 @@ fn disconnected_edge(
     }
 }
 
-/// Teleport, knockback and client control, forwarded unjudged to the controller, which applies
-/// and answers them.
+/// Teleport and knockback, forwarded unjudged to the controller, which applies and answers them.
 fn on_mover_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
-    b: Bridge,
+    mut b: Bridge,
     movers: Query<&super::Guid, With<super::ActiveMover>>,
     mut arrivals: ResMut<super::ForcedMoveArrivals>,
 ) {
@@ -307,7 +304,9 @@ fn on_mover_edge(
             transport,
             orientation,
             &b.self_guid,
+            &mut arrivals,
             &mut e.teleports,
+            &mut b.commands,
         ),
         SessionEvent::KnockBack {
             guid,
@@ -321,11 +320,8 @@ fn on_mover_edge(
             movers.single().ok().map(|g| g.0),
             &mut arrivals,
             &mut e.knockbacks,
+            &mut b.commands,
         ),
-        SessionEvent::ClientControl { mover, allow_move } => {
-            e.client_control
-                .write(ClientControlMessage { mover, allow_move });
-        }
         _ => {}
     }
 }
@@ -333,7 +329,7 @@ fn on_mover_edge(
 /// The control update's UI half: only for our own unit (`0x71c98b`) it writes the control flag and,
 /// on a change, fires `PLAYER_CONTROL_GAINED` or `PLAYER_CONTROL_LOST`, then runs the usable
 /// update (`0x520fe0`).
-fn on_control_flag(
+pub(crate) fn control_flag_half(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
     mut flag: ResMut<ControlFlag>,
@@ -355,6 +351,14 @@ fn on_control_flag(
     ui.world(crate::ui_action::usable_cache::step(
         crate::ui_action::usable_cache::Pass::Full,
     ));
+}
+
+/// `SMSG_CLIENT_CONTROL_UPDATE` (`0x72d0b0`): the update in its handler's step, or deferred for a
+/// unit not in view.
+fn on_control_update(In(ev): In<SessionEvent>, world: &mut World) {
+    if let SessionEvent::ClientControl { mover, allow_move } = ev {
+        crate::player::control_update(world, mover, allow_move);
+    }
 }
 
 /// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
@@ -746,7 +750,9 @@ fn disconnected(
 }
 
 /// `MSG_MOVE_TELEPORT_ACK`: only our own is forwarded to the controller, whose ack resumes our
-/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`).
+/// movement. The pose is deck-local when a transport is named, else the world's (`0x6eca00`). Its
+/// receipt ends the movement under way (`0x72aec0` at `0x72d33b`), in this handler's step.
+#[allow(clippy::too_many_arguments)]
 fn teleport(
     guid: u64,
     counter: u32,
@@ -754,7 +760,9 @@ fn teleport(
     transport: Option<benilla_protocol::TransportPose>,
     orientation: f32,
     self_guid: &SelfGuid,
+    arrivals: &mut super::ForcedMoveArrivals,
     teleports: &mut MessageWriter<TeleportMessage>,
+    commands: &mut Commands,
 ) {
     if self_guid.0 == Some(guid) {
         teleports.write(TeleportMessage {
@@ -763,13 +771,21 @@ fn teleport(
             position,
             orientation,
             transport: transport.map(|t| (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation)),
+            arrival: arrivals.next(),
         });
+        // Our body made the mover first (`0x72d319`-`0x72d32e`), then its movement ended.
+        commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, guid));
+        commands.queue(move |world: &mut World| {
+            crate::player::mover_sync::server_moves_mover(world, guid, "teleport");
+        });
+        commands.queue(crate::player::receive_server_moves);
     }
 }
 
 /// `SMSG_MOVE_KNOCK_BACK`: a ballistic launch our controller flies and acks, for our body or the
 /// unit we drive (`0x72d1b0`); AzerothCore names a possessed unit when it is our mover. Observers
-/// get `MSG_MOVE_KNOCK_BACK`, so one naming any other unit is dropped.
+/// get `MSG_MOVE_KNOCK_BACK`, so one naming any other unit is dropped. Its receipt ends the
+/// movement under way (`0x72d1be`-`0x72d236`), in this handler's step.
 fn knock_back(
     guid: u64,
     counter: u32,
@@ -778,6 +794,7 @@ fn knock_back(
     active_mover: Option<u64>,
     arrivals: &mut super::ForcedMoveArrivals,
     knockbacks: &mut MessageWriter<KnockBackMessage>,
+    commands: &mut Commands,
 ) {
     if self_guid.0 == Some(guid) || active_mover == Some(guid) {
         knockbacks.write(KnockBackMessage {
@@ -786,6 +803,13 @@ fn knock_back(
             launch,
             arrival: arrivals.next(),
         });
+        commands.queue(move |world: &mut World| {
+            crate::player::mover_sync::server_moves_mover(world, guid, "knockback");
+        });
+        // The unit made the mover (`0x72d27b`-`0x72d291`) before its launch is queued on it
+        // (`0x6ecc80` at `0x72d2bb`), in this step.
+        commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, guid));
+        commands.queue(crate::player::receive_server_moves);
     }
 }
 
@@ -841,13 +865,16 @@ fn worldport(
         disabled.push(*guid);
         false
     });
-    // Each object left behind is disabled, which clears its unit's threat list (`0x73509e`) and
-    // destroys a totem slot its unit holds (`0x73574a`).
+    // Each object left behind is disabled, which clears its unit's threat list (`0x73509e`),
+    // destroys a totem slot its unit holds (`0x73574a`) and zeroes the mover global naming it
+    // (`0x7351c8`).
     commands.queue(move |world: &mut World| {
         for guid in disabled {
             crate::ui_threat::unit_disabled(world, guid);
             crate::ui_totem::unit_disabled(world, guid);
+            crate::vehicle::mover_disabled(world, guid);
         }
+        crate::player::movement_destroyed(world);
     });
     let announced = pending.0.take();
     if let Some(p) = announced {
@@ -1051,17 +1078,20 @@ mod knock_back_tests {
         let mut world = World::new();
         world.init_resource::<Messages<KnockBackMessage>>();
         world
-            .run_system_once(move |mut out: MessageWriter<KnockBackMessage>| {
-                knock_back(
-                    guid,
-                    1,
-                    JumpInfo::default(),
-                    &SelfGuid(Some(ME)),
-                    active_mover,
-                    &mut Default::default(),
-                    &mut out,
-                );
-            })
+            .run_system_once(
+                move |mut out: MessageWriter<KnockBackMessage>, mut commands: Commands| {
+                    knock_back(
+                        guid,
+                        1,
+                        JumpInfo::default(),
+                        &SelfGuid(Some(ME)),
+                        active_mover,
+                        &mut Default::default(),
+                        &mut out,
+                        &mut commands,
+                    );
+                },
+            )
             .unwrap();
         world.resource::<Messages<KnockBackMessage>>().len()
     }
@@ -1076,6 +1106,144 @@ mod knock_back_tests {
             0,
             "a unit we only watch is not ours to fly"
         );
+    }
+
+    /// The mover global after a knockback, or a teleport, naming our body arrives while `EYE` is
+    /// the mover.
+    fn mover_after(teleported: bool) -> u64 {
+        let mut world = World::new();
+        world.init_resource::<Messages<KnockBackMessage>>();
+        world.init_resource::<Messages<TeleportMessage>>();
+        world.insert_resource(crate::vehicle::MoverGlobal(EYE));
+        world
+            .run_system_once(
+                move |mut knocks: MessageWriter<KnockBackMessage>,
+                      mut teleports: MessageWriter<TeleportMessage>,
+                      mut commands: Commands| {
+                    if teleported {
+                        teleport(
+                            ME,
+                            1,
+                            [0.0; 3],
+                            None,
+                            0.0,
+                            &SelfGuid(Some(ME)),
+                            &mut Default::default(),
+                            &mut teleports,
+                            &mut commands,
+                        );
+                    } else {
+                        knock_back(
+                            ME,
+                            1,
+                            JumpInfo::default(),
+                            &SelfGuid(Some(ME)),
+                            Some(EYE),
+                            &mut Default::default(),
+                            &mut knocks,
+                            &mut commands,
+                        );
+                    }
+                },
+            )
+            .unwrap();
+        world.resource::<crate::vehicle::MoverGlobal>().0
+    }
+
+    /// A knockback or a teleport naming our body while another unit is the mover makes our body
+    /// the mover before its launch or its snap (`0x72d291`, `0x72d32e`).
+    #[test]
+    fn a_launch_or_a_teleport_on_our_body_makes_it_the_mover() {
+        assert_eq!(mover_after(false), ME, "the knockback");
+        assert_eq!(mover_after(true), ME, "the teleport");
+    }
+}
+
+#[cfg(test)]
+mod worldport_tests {
+    use super::*;
+    use crate::player::move_queue::{MoveEvent, Queued};
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// The worldport destroys every object and the movement with it (`0x4d6750` at `0x403ba7`,
+    /// `0x6f0c30` at `0x403b87`): an event our mover queued before it never runs after it.
+    #[test]
+    fn a_worldport_empties_the_movers_queue() {
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<PendingTransfer>();
+        world.init_resource::<Messages<WorldportMessage>>();
+        world.init_resource::<crate::player::Player>();
+        world
+            .resource_mut::<crate::player::Player>()
+            .driven
+            .queue
+            .enqueue(Queued {
+                time: 5,
+                event: MoveEvent::Start { forward: true },
+            });
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut index: ResMut<GuidIndex>,
+                 mut pending: ResMut<PendingTransfer>,
+                 transports: Query<&crate::transport::Transport>,
+                 mut out: MessageWriter<WorldportMessage>| {
+                    worldport(
+                        571,
+                        [0.0; 3],
+                        0.0,
+                        true,
+                        &mut commands,
+                        &mut index,
+                        &mut pending,
+                        &transports,
+                        &mut out,
+                    );
+                },
+            )
+            .unwrap();
+        assert!(world
+            .resource::<crate::player::Player>()
+            .driven
+            .queue
+            .is_empty());
+    }
+
+    /// The mover's object is disabled with every other at the worldport, which zeroes the mover
+    /// global (`0x7351c8`); our player's create on the new map stores it again (`0x717c50`).
+    #[test]
+    fn a_worldport_zeroes_the_mover_global() {
+        const EYE: u64 = 0xF130_006F_5F29_221A;
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<PendingTransfer>();
+        world.init_resource::<Messages<WorldportMessage>>();
+        world.insert_resource(crate::vehicle::MoverGlobal(EYE));
+        let e = world.spawn_empty().id();
+        world.resource_mut::<GuidIndex>().0.insert(EYE, e);
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut index: ResMut<GuidIndex>,
+                 mut pending: ResMut<PendingTransfer>,
+                 transports: Query<&crate::transport::Transport>,
+                 mut out: MessageWriter<WorldportMessage>| {
+                    worldport(
+                        571,
+                        [0.0; 3],
+                        0.0,
+                        true,
+                        &mut commands,
+                        &mut index,
+                        &mut pending,
+                        &transports,
+                        &mut out,
+                    );
+                },
+            )
+            .unwrap();
+        assert_eq!(world.resource::<crate::vehicle::MoverGlobal>().0, 0);
     }
 }
 

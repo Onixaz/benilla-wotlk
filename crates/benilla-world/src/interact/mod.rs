@@ -53,13 +53,6 @@ pub struct WorldClick;
 #[derive(Message, Clone, Copy)]
 pub struct WorldRightClick;
 
-/// The right button's press in the world (off the UI, or any press while a look holds the hidden
-/// cursor), sent before the click test starts, as the reference's world-frame mouse-down, where
-/// ground targeting's right-click cancel and the repair-mode reset hang. It consumes nothing, so
-/// the turn and the release's context click still run.
-#[derive(Message, Clone, Copy)]
-pub struct WorldRightPress;
-
 /// The world's pick sources as one `SystemParam`: the entity pick geometry ([`PickParts`]) and
 /// every lane that draws without entities ([`PickSource`]). Use this, not [`PickParts`] alone,
 /// which still returns hits but misses most of the static world.
@@ -189,13 +182,12 @@ impl DoodadOccluders<'_, '_> {
     }
 }
 
-/// Registers the three world click messages.
+/// Registers the two world click messages.
 pub struct InteractPlugin;
 
 impl Plugin for InteractPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<WorldClick>()
-            .add_message::<WorldRightClick>()
-            .add_message::<WorldRightPress>();
+            .add_message::<WorldRightClick>();
     }
 }

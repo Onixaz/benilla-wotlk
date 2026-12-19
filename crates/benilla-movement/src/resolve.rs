@@ -9,6 +9,20 @@ use crate::gather::Gather;
 use crate::lists::{FacetLists, List};
 use crate::math::{Facet, Vec3};
 
+/// What the executor answered (`0x6ef860`, read at `0x6f0b5d`-`0x6f0b72`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Executed {
+    /// 0: nothing keeps the unit moving; the update ends and takes it off the movers list
+    /// (`0x6eaf50` at `0x6f0b78`).
+    Unlisted,
+    /// 1: the update goes on to its next piece (`0x6f0b62`).
+    Listed,
+    /// 2: a due command waits (the passenger's `0x200` at `0x6ef8bc`); the update ends with the
+    /// unit listed and, for the active mover, the span not moved pushes the heartbeat's deadline
+    /// (`0x6f0b9d`-`0x6f0ba6`).
+    Stopped,
+}
+
 /// The unit's side of a move: the calls the layer makes out of itself. Each is a client function
 /// that reaches past movement (the object manager, the network, the unit's state machine).
 pub trait Unit {
@@ -76,9 +90,16 @@ pub trait Unit {
         None
     }
 
-    /// Runs the commands queued up to `time` (`0x6ef860`); false ends the unit's update.
-    fn run_commands(&mut self, _b: &mut MoveBlock, _time: u32) -> bool {
-        true
+    /// Runs the commands queued up to `time` (`0x6ef860`), which answers how the update goes on.
+    fn run_commands(&mut self, _b: &mut MoveBlock, _time: u32) -> Executed {
+        Executed::Listed
+    }
+
+    /// Whether the commands just run stopped for the caller, which takes the step a send made
+    /// (the mover sync a send runs, `0x5fbbc0` at `0x741659`) and goes on from them
+    /// ([`Resolve::run_span`]); read once, it clears.
+    fn yields(&mut self) -> bool {
+        false
     }
 
     /// Whether [`Self::applied`] wants each move's block before and after, for a trace.

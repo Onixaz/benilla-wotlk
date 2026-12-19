@@ -145,12 +145,12 @@ struct Goal {
     /// Last frame's position.
     last_pos: Vec3,
     held: bool,
-    /// The swim pitch the sky arm sets, applied on the walk's first frame.
-    pitch: Option<f32>,
     /// `0xca11d4`: frames in a row of losing ground or not moving.
     stuck: u8,
     /// The ground or melee point in the world, for the destination ring.
     marker: Option<Vec3>,
+    /// `0xca11f0`: the clock at the arm (`0x7274b4`) or the last walk (`0x731a41`).
+    walked_at: u32,
 }
 
 impl Goal {
@@ -171,6 +171,14 @@ impl Approach {
         self.goal = None;
     }
 
+    /// The object or enemy the walk heads for: the tracked guid the clear reads (`0x72731a`).
+    pub(crate) fn tracked(&self) -> Option<u64> {
+        match self.goal.as_ref()?.toward {
+            Toward::Object { guid, .. } | Toward::Melee { guid, .. } => Some(guid),
+            _ => None,
+        }
+    }
+
     /// The point a ground or melee walk heads for, the destination ring's anchor (`0x7275c0`).
     pub(crate) fn marker(&self) -> Option<Vec3> {
         self.goal.as_ref().and_then(|g| g.marker)
@@ -184,21 +192,8 @@ impl Approach {
     }
 
     /// Our own attack round ends any auto-move but the facing turn (`0x75699a`, `0x7569a3`).
-    /// Our own attack round's cancel (`0x7569b6`); whether it ended a follow, whose
-    /// `AUTOFOLLOW_END` the caller fires.
-    pub(crate) fn end_on_own_round(&mut self, follow: &mut FollowState) -> bool {
-        if self.facing() {
-            return false;
-        }
-        if self.active() {
-            info!("approach: ended by our own attack round");
-            self.stop();
-        }
-        if follow.guid.is_some() {
-            info!("follow: ended by our own attack round");
-            return follow.stop();
-        }
-        false
+    pub(crate) fn ends_on_own_round(&self, follow: &FollowState) -> bool {
+        !self.facing() && (self.active() || follow.guid.is_some())
     }
 
     #[cfg(test)]
@@ -229,6 +224,7 @@ pub(crate) struct AutoMove<'w, 's> {
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     stand: MessageWriter<'w, super::StandStateRequest>,
     transports: Query<'w, 's, &'static Transform>,
+    clock: crate::async_clock::AsyncClock<'w>,
     /// The arm's `AUTOFOLLOW_END`, raised at the system's step.
     commands: Commands<'w, 's>,
 }
@@ -286,7 +282,18 @@ impl AutoMove<'_, '_> {
         self.arm(Toward::Ground(anchor), at, GROUND_STOP).is_ok()
     }
 
-    /// The right-click on the sky, along the press's ray.
+    /// The sky arm's gates (`0x72f049`-`0x72f0a2`), `None` when one refuses, then the pitch it sets
+    /// along the press's ray swimming or flying (`0x72f0ce`), ahead of the arm.
+    pub(crate) fn sky_arm_gate(&self, ray: Vec3) -> Option<Option<f32>> {
+        let dir = ray.normalize_or_zero();
+        if dir == Vec3::ZERO || !self.can_auto_interact() {
+            return None;
+        }
+        Some((self.player.swimming || self.player.flying).then(|| sky_pitch(dir.y)))
+    }
+
+    /// The right-click on the sky, along the press's ray: the walk's arm (`0x727400` at
+    /// `0x72f1dc`), after [`Self::sky_arm_gate`] and the pitch it set.
     pub(crate) fn walk_toward_sky(&mut self, ray: Vec3) -> bool {
         let dir = ray.normalize_or_zero();
         if dir == Vec3::ZERO || !self.can_auto_interact() {
@@ -294,14 +301,7 @@ impl AutoMove<'_, '_> {
         }
         let facing = follow::bearing_to(Vec3::new(dir.x, 0.0, dir.z));
         let at = self.player.pos;
-        if self.arm(Toward::Sky(facing), at, 0.0).is_err() {
-            return false;
-        }
-        // Swimming or flying the arm pitches along the ray (`0x72f0ce`).
-        if let Some(goal) = self.approach.goal.as_mut() {
-            goal.pitch = (self.player.swimming || self.player.flying).then(|| sky_pitch(dir.y));
-        }
-        true
+        self.arm(Toward::Sky(facing), at, 0.0).is_ok()
     }
 
     /// The reference's melee walk, for an attack on an enemy out of melee: to where it stands,
@@ -366,15 +366,27 @@ impl AutoMove<'_, '_> {
             aligned: false,
             last_pos: self.player.pos,
             held: false,
-            pitch: None,
             stuck: 0,
             marker: matches!(toward, Toward::Ground(_) | Toward::Melee { .. }).then_some(at),
+            // The arm stores the clock it reads for the walk's first step (`0x7274aa`, `0x7274b4`).
+            walked_at: self.clock.now(),
         });
         if !standing {
             self.stand.write(super::StandStateRequest { state: 0 });
         }
         Ok(())
     }
+}
+
+/// The sky arm's pitch, swimming or flying (`0x72f0ce`), before its arm: a pitch set at the arm's
+/// own clock read (`0x86ae20` at `0x72f158`, `0x72ead0` at `0x72f160`), which closes the loot
+/// (`0x523640` at `0x72eb53`). The caller runs it as a step of its click.
+pub(crate) fn sky_arm_pitch(world: &mut World, pitch: f32) {
+    let now = crate::async_clock::now(world);
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.queue_pitch(pitch, now);
+    }
+    crate::ui_loot::close_on_move_start_now(world);
 }
 
 /// The swim pitch the sky walk takes from its ray.
@@ -435,13 +447,15 @@ pub(super) fn bearing_or(face_yaw: f32, delta: Vec3) -> f32 {
 }
 
 /// One turn step, the rate latched by the first (`0x731650`): whether the facing still has to turn.
-/// A facing-limited vehicle clamps its target bearing into the legal range (`0x6ef3d0`).
+/// A facing-limited vehicle clamps its target bearing into the legal range (`0x6ef3d0`). The step
+/// is a facing set at the walk's clock read `now` (`0x731600`: `0x72ea50` at `0x73163a`).
 pub(super) fn steer_turn(
     player: &mut Player,
     bearing: f32,
     latched: &mut Option<f32>,
     dt: f32,
     facing_range: Option<(f32, f32)>,
+    now: u32,
 ) -> bool {
     let bearing = facing_range
         .and_then(|r| crate::vehicle::facing::clamp(bearing, r))
@@ -451,15 +465,18 @@ pub(super) fn steer_turn(
         return false;
     }
     let rate = *latched.get_or_insert_with(|| turn_rate(remaining));
-    player.face_yaw = follow::steer(player.face_yaw, bearing, rate, dt);
+    let facing = follow::steer(player.face_yaw, bearing, rate, dt);
+    player.queue_facing(facing, now);
     true
 }
 
-/// A frame's pitch: still moving, which the not-moving test waits for, and over 22.5° off its aim.
+/// A frame's pitch: still moving, which the not-moving test waits for, and over 22.5° off its aim;
+/// and whether it made a pitch set, which closes the loot (`0x72ead0` -> `0x523640` at `0x72eb53`).
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub(super) struct PitchStep {
     pub(super) pitching: bool,
     pub(super) overshoot: bool,
+    pub(super) set: bool,
 }
 
 /// The elevation to a goal (`0x71b580`): straight up or down with no ground between.
@@ -471,8 +488,10 @@ fn elevation(delta: Vec3) -> f32 {
     dir.y.asin()
 }
 
-/// The walk's pitch afloat: π rad/s to the elevation, level at the surface (`0x72f1f0`).
-pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32) -> PitchStep {
+/// The walk's pitch afloat: π rad/s to the elevation, level at the surface (`0x72f1f0`), each step a
+/// pitch set at the walk's clock read `now` (`0x72f1f0` -> `0x72ed40` at `0x72f289` and `0x72f316`,
+/// -> `0x72ead0` at `0x72ed6b`).
+pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32, now: u32) -> PitchStep {
     if !(player.swimming || player.flying) || delta.length_squared() <= STUCK * STUCK {
         return PitchStep::default();
     }
@@ -483,8 +502,11 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32) -> PitchSte
                 < PITCH_DEADZONE
     });
     if delta.y > 0.0 && at_surface {
-        player.mover_pitch = 0.0;
-        return PitchStep::default();
+        let set = player.mover_pitch != 0.0;
+        if set {
+            player.queue_pitch(0.0, now);
+        }
+        return PitchStep { set, ..default() };
     }
     let want = elevation(delta);
     let pitch = player.mover_pitch;
@@ -497,10 +519,11 @@ pub(super) fn steer_pitch(player: &mut Player, delta: Vec3, dt: f32) -> PitchSte
     } else {
         want.min(pitch + step)
     };
-    player.mover_pitch = next;
+    player.queue_pitch(next, now);
     PitchStep {
         pitching: true,
         overshoot: (next - want).abs() > FRAC_PI_8,
+        set: true,
     }
 }
 
@@ -512,9 +535,18 @@ pub(super) fn takes_flight(player: &Player, delta: Vec3) -> bool {
         && delta.normalize_or_zero().y.abs() > FRAC_PI_4.cos()
 }
 
+/// The walk's clock read and its step, in seconds: the clock now less the last walk's or the
+/// arm's read, unsigned, uncapped, and stored back (`0x731a17`, `0x731a1e`, `0x731a3b`, `0x731a41`).
+pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut u32) -> (u32, f32) {
+    let now = clock.now();
+    let step = now.wrapping_sub(std::mem::replace(walked_at, now));
+    (now, step as f32 * 0.001)
+}
+
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(
-    time: Res<Time>,
+    mut commands: Commands,
+    clock: crate::async_clock::AsyncClock,
     mut approach: ResMut<Approach>,
     mut player: ResMut<Player>,
     mover: Query<&UnitSpeeds, With<Embodied>>,
@@ -526,7 +558,7 @@ pub(super) fn steer_approach(
     if !approach.active() {
         return;
     }
-    // The start edges ended it after the binding pass ([`follow::end_auto_move_on_start`]).
+    // A key's move start ended it inside its call ([`super::mover_sync::resync_mover`]).
     if input.level_cancels(&player) {
         info!("approach: cancelled by the player's own movement input");
         approach.stop();
@@ -540,9 +572,6 @@ pub(super) fn steer_approach(
         return;
     };
     let toward = goal.toward;
-    if let Some(pitch) = goal.pitch.take() {
-        player.mover_pitch = pitch;
-    }
     let target = match toward {
         Toward::Object { verb, guid } => {
             let Some((tf, store, kind)) = index.0.get(&guid).and_then(|e| targets.get(*e).ok())
@@ -605,7 +634,7 @@ pub(super) fn steer_approach(
             }
         }
     }
-    let dt = super::mover::move_step(&time).as_secs_f32();
+    let (now, dt) = walk_step(&clock, &mut goal.walked_at);
     let bearing = match (toward, delta) {
         (Toward::Sky(facing) | Toward::Face(facing), _) => facing,
         (_, Some(d)) => bearing_or(player.face_yaw, d),
@@ -617,6 +646,7 @@ pub(super) fn steer_approach(
         &mut goal.turn_rate,
         dt,
         rig.as_deref().and_then(|r| r.vehicle_facing),
+        now,
     );
     if !turning {
         // The facing walk ends once lined up, never holding forward.
@@ -630,7 +660,12 @@ pub(super) fn steer_approach(
         player.auto_turning = turning;
         return;
     }
-    let pitch = delta.map_or_else(PitchStep::default, |d| steer_pitch(&mut player, d, dt));
+    let pitch = delta.map_or_else(PitchStep::default, |d| steer_pitch(&mut player, d, dt, now));
+    if pitch.set {
+        commands.queue(|world: &mut World| {
+            crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now)
+        });
+    }
     player.auto_turning = turning || pitch.pitching;
     // Holding forward on a row with the stuck flag, a frame that covers nothing counts.
     if goal.held
@@ -669,12 +704,16 @@ pub(super) fn steer_approach(
     if let Some(delta) = delta.filter(|d| !pitch.pitching && takes_flight(&player, *d)) {
         super::move_trace::auto_move("take-off", player.pos, player.pos + delta);
         info!("approach: taking flight for a steep goal");
-        player.auto_take_off = true;
+        // The auto-move queues the flight start at the clock it read (`0x86ae20` at `0x731a17`)
+        // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
+        super::flight::queue_edge(&mut player, true, now);
         player.auto_forward = goal.held;
         return;
     }
     // Rooted, or a pitch far off its aim, lets go of forward, which spares the stuck test.
     let hold = !player.modes.rooted && !(pitch.pitching && pitch.overshoot);
+    // The walk's start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`) syncs in
+    // [`super::mover_sync::sync_tracking_bits`].
     goal.held = hold;
     player.auto_forward = hold;
 }
@@ -791,7 +830,8 @@ mod tests {
 
     const ME: u64 = 0x1;
     const VENDOR: u64 = 0xF00D;
-    const DT: f32 = 1.0 / 60.0;
+    /// A whole-millisecond frame, as the walk's clock counts.
+    const DT: f32 = 0.016;
     /// Talk's stop at the default combat reach.
     const STOP: f32 = 2.75;
 
@@ -816,9 +856,9 @@ mod tests {
             .add_systems(
                 Update,
                 (
-                    follow::end_auto_move_on_start,
                     follow::steer_follow,
                     steer_approach,
+                    super::super::mover_sync::sync_tracking_bits,
                 )
                     .chain(),
             );
@@ -853,7 +893,7 @@ mod tests {
     fn frame(app: &mut App, walks: bool) {
         app.world_mut()
             .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f32(DT));
+            .advance_by(std::time::Duration::from_millis(16));
         app.update();
         let mut player = app.world_mut().resource_mut::<Player>();
         if walks && player.auto_forward {
@@ -906,7 +946,10 @@ mod tests {
     fn the_arm_ends_a_follow_and_refuses_past_80_yards() {
         let near = Vec3::new(14.0, 0.0, 0.0);
         let mut app = world(near, 0);
-        app.world_mut().resource_mut::<FollowState>().start(0xBEEF);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(0xBEEF, now);
         assert_eq!(
             start(
                 &mut app,
@@ -992,10 +1035,8 @@ mod tests {
             Ok(())
         );
         frame(&mut app, true);
-        // Autorun's on edge, `BUTTON4`'s default binding.
-        app.world_mut()
-            .resource_mut::<crate::bindings::BindingsState>()
-            .fire_for_test(crate::bindings::Input::ToggleAutoRun);
+        // Autorun's on edge, `BUTTON4`'s default binding: its sync's move start clears the tracking.
+        super::super::mover_sync::end_auto_move(app.world_mut());
         frame(&mut app, true);
         let approach = app.world().resource::<Approach>();
         assert!(!approach.active() && approach.arrived.is_none());
@@ -1319,11 +1360,13 @@ mod tests {
             .run_system_once(move |mut auto: AutoMove| auto.face(at))
             .unwrap());
         let end = |app: &mut App| {
-            app.world_mut()
-                .run_system_once(|mut a: ResMut<Approach>, mut f: ResMut<FollowState>| {
-                    a.end_on_own_round(&mut f);
-                })
-                .unwrap();
+            let world = app.world_mut();
+            if world
+                .resource::<Approach>()
+                .ends_on_own_round(world.resource::<FollowState>())
+            {
+                super::super::mover_sync::drop_auto_move(world, true);
+            }
         };
         end(&mut app);
         assert!(app.world().resource::<Approach>().facing());
@@ -1335,7 +1378,10 @@ mod tests {
         end(&mut app);
         assert!(!app.world().resource::<Approach>().active());
 
-        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(VENDOR, now);
         end(&mut app);
         assert!(app.world().resource::<FollowState>().guid.is_none());
     }
@@ -1344,7 +1390,10 @@ mod tests {
     #[test]
     fn a_face_turns_to_the_enemy_ends_a_follow_and_never_walks() {
         let mut app = world(Vec3::new(14.0, 0.0, 0.0), 0);
-        app.world_mut().resource_mut::<FollowState>().start(0xBEEF);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(0xBEEF, now);
         let enemy = Vec3::new(3.0, 0.0, 0.0);
         assert!(app
             .world_mut()
@@ -1394,7 +1443,8 @@ mod tests {
         assert!(left <= 0.5, "{left}");
     }
 
-    /// Swimming or flying, the sky walk pitches along its ray (`0x72f0ce`); on foot it stays level.
+    /// Swimming or flying, the sky arm pitches along its ray past its gates and before its arm
+    /// (`0x72f0ce`, `0x72f160` ahead of `0x72f1dc`); on foot it sets no pitch.
     #[test]
     fn a_swimming_or_flying_sky_walk_pitches_along_the_ray() {
         for (swimming, flying, want) in [
@@ -1408,15 +1458,23 @@ mod tests {
                 player.swimming = swimming;
                 player.flying = flying;
             }
-            assert!(app
+            let ray = Vec3::new(1.0, 1.0, 0.0);
+            let gate = app
                 .world_mut()
-                .run_system_once(|mut auto: AutoMove| {
-                    auto.walk_toward_sky(Vec3::new(1.0, 1.0, 0.0))
-                })
-                .unwrap());
-            frame(&mut app, false);
+                .run_system_once(move |auto: AutoMove| auto.sky_arm_gate(ray))
+                .unwrap();
+            assert_eq!(gate.map(|p| p.is_some()), Some(swimming || flying));
+            // The pitch set first (`0x72ead0` at `0x72f160`), with no walk armed yet.
+            if let Some(Some(pitch)) = gate {
+                sky_arm_pitch(app.world_mut(), pitch);
+            }
+            assert!(!app.world().resource::<Approach>().active());
             let pitch = app.world().resource::<Player>().mover_pitch;
             assert!((pitch - want).abs() < 1e-5, "{pitch}");
+            assert!(app
+                .world_mut()
+                .run_system_once(move |mut auto: AutoMove| auto.walk_toward_sky(ray))
+                .unwrap());
         }
     }
 
@@ -1434,7 +1492,7 @@ mod tests {
                 flying,
                 ..Player::default()
             };
-            let step = steer_pitch(&mut player, delta, 0.1);
+            let step = steer_pitch(&mut player, delta, 0.1, 0);
             assert_eq!(step.pitching, stepped);
             let want = if stepped { PI * 0.1 } else { 0.0 };
             assert!((player.mover_pitch - want).abs() < 1e-5);
@@ -1445,9 +1503,9 @@ mod tests {
             mover_pitch: FRAC_PI_4 - 0.01,
             ..Player::default()
         };
-        assert!(steer_pitch(&mut player, delta, 0.1).pitching);
+        assert!(steer_pitch(&mut player, delta, 0.1, 0).pitching);
         assert!((player.mover_pitch - FRAC_PI_4).abs() < 1e-5);
-        assert!(!steer_pitch(&mut player, delta, 0.1).pitching);
+        assert!(!steer_pitch(&mut player, delta, 0.1, 0).pitching);
     }
 
     /// More than 22.5° off its aim forward waits; the not-moving test waits while it pitches.
@@ -1484,11 +1542,17 @@ mod tests {
             collision_height: crate::entities::CollisionHeight(h),
             ..Player::default()
         };
-        let step = steer_pitch(&mut player, Vec3::new(0.0, 8.0, -8.0), 0.1);
-        assert_eq!(step, PitchStep::default());
+        let step = steer_pitch(&mut player, Vec3::new(0.0, 8.0, -8.0), 0.1, 0);
+        assert_eq!(
+            step,
+            PitchStep {
+                set: true,
+                ..default()
+            }
+        );
         assert_eq!(player.mover_pitch, 0.0);
         // A goal below dives as anywhere else.
-        assert!(steer_pitch(&mut player, Vec3::new(0.0, -8.0, -8.0), 0.1).pitching);
+        assert!(steer_pitch(&mut player, Vec3::new(0.0, -8.0, -8.0), 0.1, 0).pitching);
     }
 
     /// A mover that may fly takes off for a goal over 45° and `sqrt 2` yd off (`0x731d91`).
@@ -1512,7 +1576,7 @@ mod tests {
         assert!(!takes_flight(&player, steep), "already flying");
     }
 
-    /// The take-off frame asks the controller's flight edge and keeps what forward held.
+    /// The take-off frame queues the flight start and keeps what forward held.
     #[test]
     fn a_can_fly_walk_asks_for_flight_at_a_high_ledge() {
         let at = Vec3::new(0.0, 30.0, -5.0);
@@ -1523,7 +1587,10 @@ mod tests {
             Ok(())
         );
         frame(&mut app, false);
-        assert!(app.world().resource::<Player>().auto_take_off);
+        let queued = app.world_mut().resource_mut::<Player>().driven.queue.take();
+        assert!(queued
+            .iter()
+            .any(|q| q.event == super::super::move_queue::MoveEvent::Fly { on: true }));
     }
 
     /// Nothing ends a walk or a follow for a goal straight overhead.
@@ -1548,7 +1615,10 @@ mod tests {
             }
         );
         app.world_mut().resource_mut::<Approach>().stop();
-        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
+        let now = crate::async_clock::now(app.world());
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(VENDOR, now);
         app.world_mut().resource_mut::<Player>().pos = Vec3::ZERO;
         frame(&mut app, true);
         assert!(app.world().resource::<FollowState>().guid.is_some());
@@ -1556,8 +1626,46 @@ mod tests {
 
     fn follow_world(at: Vec3) -> App {
         let mut app = world(at, 0);
-        app.world_mut().resource_mut::<FollowState>().start(VENDOR);
+        app.world_mut()
+            .resource_mut::<FollowState>()
+            .start(VENDOR, 0);
         app
+    }
+
+    /// The walk steps on the clock since the arm's read, not the frame's delta (`0x7274b4`,
+    /// `0x731a17`, `0x731a1e`, `0x731a41`): a frame of 16 ms that lands 66 ms past the arm turns
+    /// 66 ms at 800 °/s, and the next frame turns its own 16 ms.
+    #[test]
+    fn a_walk_steps_on_the_clock_since_its_last_read() {
+        let mut app = follow_world(Vec3::new(10.0, 0.0, 0.0));
+        let mut time = app.world_mut().resource_mut::<Time>();
+        time.advance_by(std::time::Duration::from_millis(50));
+        time.advance_by(std::time::Duration::from_millis(16));
+        app.update();
+        let first = app.world().resource::<Player>().face_yaw.abs();
+        let want = 800f32.to_radians() * 0.066;
+        assert!((first - want).abs() < 1e-4, "{first} vs {want}");
+        frame(&mut app, false);
+        let second = app.world().resource::<Player>().face_yaw.abs() - first;
+        let want = 800f32.to_radians() * 0.016;
+        assert!((second - want).abs() < 1e-4, "{second} vs {want}");
+    }
+
+    /// The walk's turn is a facing set queued at the walk's own clock read (`0x731600`: `0x72ea50`
+    /// at `0x73163a`, onto `0x6ec090`; `0x86ae20` at `0x731a17`), not a facing the next control
+    /// picks up: the queue holds it first, at that read, with the facing it set.
+    #[test]
+    fn a_walks_turn_is_a_facing_set_queued_at_the_walks_read() {
+        let mut app = follow_world(Vec3::new(10.0, 0.0, 0.0));
+        frame(&mut app, false);
+        let now = crate::async_clock::now(app.world());
+        let player = app.world().resource::<Player>();
+        let local = player.face_yaw;
+        assert_ne!(local, 0.0, "the walk turned");
+        assert_eq!(
+            player.driven.queue.timed()[0],
+            (now, super::super::move_queue::MoveEvent::Facing(local))
+        );
     }
 
     /// The follow stops at a flat 3 yd at any speed, whose stop never scales.
@@ -1662,7 +1770,7 @@ mod tests {
         let mut latched = None;
         let range = Some((-0.5, 0.5));
         for _ in 0..20 {
-            steer_turn(&mut player, 2.0, &mut latched, 0.05, range);
+            steer_turn(&mut player, 2.0, &mut latched, 0.05, range, 0);
         }
         assert!(
             (player.face_yaw - 0.5).abs() < 1e-3,
@@ -1670,7 +1778,7 @@ mod tests {
             player.face_yaw
         );
         assert!(
-            !steer_turn(&mut player, 2.0, &mut latched, 0.05, range),
+            !steer_turn(&mut player, 2.0, &mut latched, 0.05, range, 0),
             "no further turn past limit"
         );
     }

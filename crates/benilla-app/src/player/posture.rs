@@ -8,18 +8,16 @@ use bevy::prelude::*;
 
 use super::{move_trace, state, BodyQuery, ClientCommand, NetCommands, Player, StandStateRequest};
 
-/// Runs this frame's stand-state decision and sheath toggle, and returns the committed stand
+/// Runs this frame's stand-state decision, and returns the committed stand
 /// state: the local commit over the server's echoed byte, which the pose and sheath guard read.
 pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
-    binds: &crate::bindings::BindingsState,
     net: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
     asks: &mut MessageReader<StandStateRequest>,
     server: &mut MessageReader<super::ServerStandState>,
-    barber: &mut crate::ui_barber::BarberStand,
-    view: &mut dyn crate::ui_barber::BarberRestore,
+    commands: &mut Commands,
     moving: bool,
     turned: bool,
 ) -> u8 {
@@ -45,24 +43,26 @@ pub(super) fn update(
     // `SMSG_STANDSTATE_UPDATE`'s handler committed its state in its turn ([`server_stand_state`]);
     // its weapon stow runs here, with the body, before the volunteered logic below.
     if let Some(s) = server.read().last().map(|m| m.state) {
-        let stand_now = player.stand_pending.unwrap_or(stand_byte);
-        apply_locally(player, s, stand_now, body, sheath);
+        stow(s, body, sheath);
     }
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
     // The queued asks (the `/sit` family): the last writer wins, on the single commit below. The X
     // key's toggle commits inside its call ([`sit_or_stand`]).
     let mut request_stand = asks.read().last().map(|r| r.state);
-    // Movement stands us up, volunteered, as the server never does: translation, a keyboard turn
-    // and jump reach the stand wrapper from any nonzero state; a left-drag orbit does not, nor a
+    // Movement stands us up, volunteered, as the server never does: translation and a keyboard turn
+    // reach the stand wrapper from any nonzero state (a key's and a jump's inside their call,
+    // [`super::mover_sync`]); a left-drag orbit does not, nor a
     // right-drag turn (the reference skips its stand arm while the button is held), though a
     // release within 200 ms is a right-click, whose action stands you. A knockback's move event
-    // stands us too (through the stand wrapper's state read), read off the latch
-    // [`super::wire_in::apply_server_moves`] armed this frame, as the mover runs later.
-    let knocked_out_of_it = !player.knockback.is_empty();
-    if (moving || turned || knocked_out_of_it || binds.fired(crate::bindings::Input::Jump))
-        && stand_state != 0
-        && request_stand.is_none()
-    {
+    // stands us too (through the stand wrapper's state read), read off its queued event, as the
+    // mover runs later.
+    let knocked_out_of_it = !player.knockback.is_empty()
+        || player
+            .driven
+            .queue
+            .server()
+            .any(|a| matches!(a, super::movement_net::OwedAck::Knock(_)));
+    if (moving || turned || knocked_out_of_it) && stand_state != 0 && request_stand.is_none() {
         request_stand = Some(0);
     }
     // The reference stand-state setter's gate ([`state::stand_state_refused`]), silent and before
@@ -81,148 +81,129 @@ pub(super) fn update(
         request_stand = None;
     }
     if let Some(s) = request_stand {
-        commit(
-            player,
-            s,
-            stand_state,
-            reads_dead,
-            body,
-            net,
-            sheath,
-            barber,
-            view,
-        );
+        commit(player, s, stand_state, body, net, sheath, commands);
     }
-    let stand_now = player.stand_pending.unwrap_or(stand_byte);
-    // The sheath toggle (Z) cycles the anim layer's committed sheath state through its one setter
-    // ([`crate::creature_anim::SheathRequest`]), which sends `CMSG_SETSHEATHED`; only it plays the
-    // ceremony (`bInstant = 0` in `ToggleSheath`). No body model yet drops the press.
-    if binds.fired(crate::bindings::Input::ToggleSheath) {
-        if let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() {
-            // Of `ToggleSheath`'s 12 silent guards: dead, in combat, any nonzero stand state,
-            // mid-ceremony (clip 89/90) and mounted; its stunned and channeling guards are not
-            // tested here.
-            let dead = store.is_some_and(|s| s.0.unit_is_dead());
-            let mounted = store.is_some_and(|s| s.0.unit_mount_display_id() != 0);
-            let refused =
-                dead || mounted || engaged || stand_now != 0 || drv.sheath_ceremony_active();
-            if refused {
-                debug!(
-                    "sheath toggle refused (dead {dead}, mounted {mounted}, engaged {engaged}, \
-                     stand {stand_now}, mid-ceremony {})",
-                    drv.sheath_ceremony_active()
-                );
-            } else {
-                // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all.
-                let w = wielded.copied().unwrap_or_default();
-                // The weapon getter's held read: a disarmed hand is not worn.
-                let worn = (
-                    w.armed_main().is_some() || w.armed_off().is_some(),
-                    w.ranged.is_some(),
-                );
-                let next =
-                    crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn);
-                if let Some(state) = next {
-                    sheath.write(crate::creature_anim::SheathRequest {
-                        entity: e,
-                        state,
-                        ceremony: true,
-                    });
-                }
-            }
-        }
-    }
-
-    stand_now
+    player.stand_pending.unwrap_or(stand_byte)
 }
 
-/// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]).
-/// 12340 calls the setter in each caller's turn with no compare; #1712 moves them.
-#[allow(clippy::too_many_arguments)]
+/// `ToggleSheath` inside its call (`0x6e23a0`, called at `0x51a6d1`): past its silent guards, the
+/// next state through the one sheath setter (`0x736d30`), which commits it and sends
+/// `CMSG_SETSHEATHED` there; the draw/stow it starts plays in the display update. Of the 12
+/// guards: dead, in combat, any nonzero stand state, mid-ceremony (clip 89/90) and mounted; its
+/// stunned and channeling guards are not tested here.
+pub(crate) fn toggle_sheath(world: &mut World) {
+    let Ok(Some((body, state))) = world.run_system_cached(toggle_sheath_pick) else {
+        return;
+    };
+    if let Some(mut drv) = world.get_mut::<crate::creature_anim::AnimDriver>(body) {
+        drv.toggle_sheath_to(state);
+    }
+    if let Some(net) = world.get_resource::<NetCommands>() {
+        let _ = net.0.send(ClientCommand::SetSheathed {
+            state: u32::from(state),
+        });
+    }
+}
+
+/// [`toggle_sheath`]'s guards and pick: our body and the state it sets, `None` where the toggle
+/// makes no call.
+fn toggle_sheath_pick(player: Option<Res<Player>>, body: BodyQuery) -> Option<(Entity, u8)> {
+    let player = player?;
+    let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
+        return None;
+    };
+    let stand_now = player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
+    let dead = store.is_some_and(|s| s.0.unit_is_dead());
+    let mounted = store.is_some_and(|s| s.0.unit_mount_display_id() != 0);
+    if dead || mounted || engaged || stand_now != 0 || drv.sheath_ceremony_active() {
+        debug!(
+            "sheath toggle refused (dead {dead}, mounted {mounted}, engaged {engaged}, \
+             stand {stand_now}, mid-ceremony {})",
+            drv.sheath_ceremony_active()
+        );
+        return None;
+    }
+    // Melee, ranged, stowed, skipping what is not worn; `None` makes no call at all. The weapon
+    // getter's held read: a disarmed hand is not worn.
+    let w = wielded.copied().unwrap_or_default();
+    let worn = (
+        w.armed_main().is_some() || w.armed_off().is_some(),
+        w.ranged.is_some(),
+    );
+    crate::creature_anim::toggle_sheath_next(drv.sheath_state().unwrap_or(0), worn)
+        .map(|state| (e, state))
+}
+
+/// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]);
+/// a change of the client copy queues the local apply's tail ([`changed_tail`]) on the step's
+/// commands. 12340 calls the setter in each caller's turn with no compare; #1712 moves them.
 fn commit(
     player: &mut Player,
     s: u8,
     stand_state: u8,
-    reads_dead: bool,
     body: &BodyQuery,
     net: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
-    barber: &mut crate::ui_barber::BarberStand,
-    view: &mut dyn crate::ui_barber::BarberRestore,
+    commands: &mut Commands,
 ) {
     if s == stand_state {
         return;
     }
-    send_and_apply(
-        player,
-        s,
-        stand_state,
-        reads_dead,
-        body,
-        net,
-        sheath,
-        barber,
-        view,
-    );
+    if send_and_apply(player, s, stand_state, body, net, sheath) {
+        commands.queue(move |world: &mut World| changed_tail(world, s));
+    }
 }
 
 /// The stand-state setter past its gate (`0x6dcb40`), which compares nothing to the current state:
-/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`); the local apply's barber leg
-/// (`0x6e2bb6`) runs only on a change of the client copy (`0x6e2b50`, `je 0x6e2bbb`).
-#[allow(clippy::too_many_arguments)]
+/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`). Whether the client copy changed
+/// (`0x6e2b50`), which owes the local apply's tail ([`changed_tail`]).
 fn send_and_apply(
     player: &mut Player,
     s: u8,
     stand_state: u8,
-    reads_dead: bool,
     body: &BodyQuery,
     net: &NetCommands,
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
-    barber: &mut crate::ui_barber::BarberStand,
-    view: &mut dyn crate::ui_barber::BarberRestore,
-) {
+) -> bool {
     move_trace::posture("commit", s, stand_state, player.move_flags());
     // The reference sends, then calls the local apply.
     let _ = net.0.send(ClientCommand::StandStateChange {
         state: u32::from(s),
     });
-    let changed = apply_locally(player, s, stand_state, body, sheath);
-    let closed = changed && barber.stand_state_set(s, view, player.facing());
-    if closed && s != 0 && !state::stand_state_refused(reads_dead, player.move_flags(), 0) {
-        move_trace::posture("commit", 0, s, player.move_flags());
-        let _ = net.0.send(ClientCommand::StandStateChange { state: 0 });
-        apply_locally(player, 0, s, body, sheath);
-    }
+    apply_locally(player, s, stand_state, body, sheath)
 }
 
 /// The stand-state setter (`0x6dcb40`) inside its caller's call, with the `World` lent: its gate,
-/// then [`commit`]. The UI idle's sit leg calls it (`0x52b31b`), so the change leaves in that
-/// idle's turn.
-pub(crate) fn change_stand_state(world: &mut World, s: u8) {
-    let _ = world.run_system_cached_with(change_stand_state_now, Some(s));
+/// the send and the local apply, then the apply's tail ([`changed_tail`]). The UI idle's sit leg
+/// calls it (`0x52b31b`), so the change leaves in that idle's turn.
+pub(crate) fn set_stand(world: &mut World, s: u8) {
+    if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, Some(s)) {
+        changed_tail(world, s);
+    }
 }
 
 /// `SitStandOrDescendStart`'s stand toggle inside its call (`0x51b1d0`): skipped while flying
 /// (`0x51b207`), else the setter to sitting from an echoed stand byte of 0 (`0x51b216`,
 /// `0x51b223`), else to standing (`0x51b22f`).
 pub(crate) fn sit_or_stand(world: &mut World) {
-    let _ = world.run_system_cached_with(change_stand_state_now, None);
+    if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, None) {
+        changed_tail(world, s);
+    }
 }
 
 /// The setter to `s` (`0x6dcb40`), or with `None` the stand toggle's pick off the echoed
 /// `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local prediction; the setter sends with no
-/// compare to the current state, so two sits before the echo send twice.
-fn change_stand_state_now(
+/// compare to the current state, so two sits before the echo send twice. The state set when the
+/// client copy changed, whose tail is the caller's.
+fn set_stand_now(
     In(s): In<Option<u8>>,
     player: Option<ResMut<Player>>,
     body: BodyQuery,
     net: Option<Res<NetCommands>>,
     mut sheath: MessageWriter<crate::creature_anim::SheathRequest>,
-    mut barber: crate::ui_barber::BarberStand,
-    mut view: crate::ui_barber::BarberViewRestore,
-) {
+) -> Option<u8> {
     let (Some(mut player), Some(net)) = (player, net) else {
-        return;
+        return None;
     };
     let (stand_byte, reads_dead) = body
         .single()
@@ -243,32 +224,22 @@ fn change_stand_state_now(
             .move_flags()
             .intersects(crate::creature_anim::move_flags::FLYING) =>
         {
-            return
+            return None
         }
         None => u8::from(stand_byte == 0),
     };
     if state::stand_state_refused(reads_dead, player.move_flags(), s) {
         move_trace::posture("REFUSED", s, stand_state, player.move_flags());
-        return;
+        return None;
     }
-    send_and_apply(
-        &mut player,
-        s,
-        stand_state,
-        reads_dead,
-        &body,
-        &net,
-        &mut sheath,
-        &mut barber,
-        &mut view,
-    );
+    send_and_apply(&mut player, s, stand_state, &body, &net, &mut sheath).then_some(s)
 }
 
 /// The stand state's local apply, as the reference's, reached from the stand-state setter after its
 /// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
-/// (`[player+0x1d68]`); any call stows a drawn weapon for a state but 0 or 2. Not built: its loot
-/// release and attack stop on a sit, movement re-run on a stand, and follow-camera re-acquire each
-/// call. Returns whether the state changed, the compare that gates the side effects (`0x6e2b50`).
+/// (`[player+0x1d68]`) and owes [`changed_tail`]; any call stows a drawn weapon for a state but 0
+/// or 2 (`0x73f0ba`). Returns whether the state changed, the compare that gates the tail
+/// (`0x6e2b50`).
 fn apply_locally(
     player: &mut Player,
     s: u8,
@@ -277,38 +248,64 @@ fn apply_locally(
     sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
 ) -> bool {
     let changed = predict(&mut player.stand_pending, s, stand_now);
+    stow(s, body, sheath);
+    changed
+}
+
+/// A stand state but 0 or 2 stows a drawn weapon.
+fn stow(s: u8, body: &BodyQuery, sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>) {
     if s != 0 && s != 2 {
         if let Ok((e, _, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,
                     state: 0,
-                    ceremony: false,
                 });
             }
         }
     }
-    changed
 }
 
 /// `SMSG_STANDSTATE_UPDATE`'s local apply in its handler (`0x73f57a`), ungated and with no packet
-/// back: the prediction over `echoed`, then the setter's barber leg (`0x6e2bb6`), whose close
-/// stands us up (`0x52ea5f`) through the posture queue. The weapon stow waits for [`update`].
-pub(super) fn server_stand_state(
-    player: &mut Player,
-    s: u8,
-    echoed: u8,
-    barber: &mut crate::ui_barber::BarberStand,
-    asks: &mut MessageWriter<StandStateRequest>,
-    view: &mut dyn crate::ui_barber::BarberRestore,
-) {
+/// back: the prediction over `echoed`. Whether it changed, which owes [`changed_tail`] in the
+/// handler's step. The weapon stow waits for [`update`].
+pub(super) fn server_stand_state(player: &mut Player, s: u8, echoed: u8) -> bool {
     let stand_now = player.committed_stand_state(echoed);
     move_trace::posture("server", s, stand_now, player.move_flags());
-    if predict(&mut player.stand_pending, s, stand_now)
-        && barber.stand_state_set(s, view, player.facing())
-        && s != 0
-    {
-        asks.write(StandStateRequest { state: 0 });
+    predict(&mut player.stand_pending, s, stand_now)
+}
+
+/// The local apply's tail past its compare (`0x6e2b30`), with the `World` lent, each step's raises
+/// fired as it returns: a change to standing syncs the mover (`0x6e2b71`); any other closes an
+/// open loot (`0x71b6b0` at `0x6e2b7a`, `0x523640` at `0x6e2b89`) and tears a melee down
+/// (`0x71af90` at `0x6e2b93` -> `0x6e1660`); then, past a chair's height (`0x6e2ba3`), the
+/// barber shop's close (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`).
+pub(crate) fn changed_tail(world: &mut World, s: u8) {
+    if s == 0 {
+        super::mover_sync::sync_at_site(world, true);
+    } else {
+        crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now);
+        if crate::auto_combat::attack_target_set(world) {
+            crate::auto_combat::teardown_ours(world);
+        }
+    }
+    // The barber close skips a chair's height itself (`0x6e2ba3`), and restores the view to our
+    // facing (`0x52ea2f`).
+    let facing = world.get_resource::<Player>().map_or(0.0, Player::facing);
+    let closed = crate::script_calls::in_call_step(world, |world| {
+        world
+            .run_system_cached_with(
+                |In((s, facing)): In<(u8, f32)>,
+                 mut barber: crate::ui_barber::BarberStand,
+                 mut view: crate::ui_barber::BarberViewRestore| {
+                    barber.stand_state_set(s, &mut view, facing)
+                },
+                (s, facing),
+            )
+            .unwrap_or(false)
+    });
+    if closed {
+        set_stand(world, 0);
     }
 }
 

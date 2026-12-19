@@ -194,6 +194,9 @@ impl Audit {
                 self.sent.remove(guid);
                 self.poses.remove(guid);
             }
+            // The port arms the new world's load (`0x403dcb`), whose movement destroy drops every
+            // change still queued or held unacked (`0x6f0c30` at `0x403b87`): none is owed after.
+            SessionEvent::Worldport { .. } => self.owed.clear(),
             _ => {}
         }
     }
@@ -400,6 +403,7 @@ mod tests {
             fall_time: 0,
             jump: None,
             transport: None,
+            time: None,
         }
     }
 
@@ -514,6 +518,28 @@ mod tests {
         a.outbound(&mv(MoveFlags::empty(), [0.0; 3]), ME, later);
         assert_eq!(a.counts.get(&Rule::MissingAck), Some(&1));
         assert!(a.owed.is_empty());
+    }
+
+    /// A change still unacked when the port arrives dies with the movement at the load
+    /// (`0x403dcb` -> `0x403b70`, `0x6f0c30` at `0x403b87`): a seated passenger's unroot in the
+    /// port's batch owes nothing on the new map.
+    #[test]
+    fn a_port_drops_the_changes_still_owed() {
+        let t0 = Instant::now();
+        let mut a = audit();
+        a.inbound(&grant(ME, 6, MoveMode::Root, false), t0);
+        a.inbound(
+            &SessionEvent::Worldport {
+                map_id: 0,
+                position: [0.0; 3],
+                orientation: 0.0,
+                needs_ack: true,
+            },
+            t0,
+        );
+        let later = t0 + ACK_DEADLINE + Duration::from_secs(1);
+        a.outbound(&mv(MoveFlags::empty(), [0.0; 3]), ME, later);
+        assert_eq!(a.total, 0);
     }
 
     /// An ack for a change the server never sent.

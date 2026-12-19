@@ -34,10 +34,14 @@ mod transit;
 pub(crate) use shot::add_send_for_tests;
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
-pub(crate) use control::{init_active_mover, mover_disabled, set_active_mover, MoverGlobal};
+pub(crate) use control::{
+    init_unit_system, mover_disabled, set_active_mover, take_own_mover, MoverGlobal,
+};
 #[cfg(test)]
 pub(crate) use passenger::Transit;
-pub(crate) use passenger::{party_seat_events, Passenger, TransitionCue, SEATED};
+pub(crate) use passenger::{
+    flush_transit_wait, party_seat_events, Passenger, TransitWait, TransitionCue, SEATED,
+};
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
 use bevy::prelude::*;
@@ -309,10 +313,10 @@ fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut command
     }
 }
 
-/// A login starts the unit system with no mover (`0x742b1e`).
+/// A login starts the unit system (`0x742220`).
 fn on_login(In(ev): In<SessionEvent>, mut commands: Commands) {
     if let SessionEvent::Connected { .. } = ev {
-        commands.queue(control::clear_mover);
+        commands.queue(init_unit_system);
     }
 }
 
@@ -1171,8 +1175,8 @@ mod tests {
         assert!(heard(&mut w).is_empty(), "the same guid");
         set_active_mover(&mut w, 0);
         assert_eq!(heard(&mut w), ["VEHICLE_ANGLE_SHOW", "VEHICLE_POWER_SHOW"]);
-        init_active_mover(&mut w, ME);
-        init_active_mover(&mut w, ME);
+        take_own_mover(&mut w, ME);
+        take_own_mover(&mut w, ME);
         assert_eq!(heard(&mut w).len(), 6, "the init runs the tail each time");
     }
 

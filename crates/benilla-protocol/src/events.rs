@@ -304,6 +304,9 @@ pub enum SessionEvent {
     ObjectsRemoved(Vec<u64>),
     /// `NEAR_OBJECTS`: guids back in range, which revive from the staging table (`0x4d6f40`).
     ObjectsNear(Vec<u64>),
+    /// The end of one `SMSG_UPDATE_OBJECT`, after all its blocks: the objects it revived run their
+    /// re-enable handlers in revive order (`0x4d7202`).
+    ObjectUpdateEnd,
     /// `SMSG_DESTROY_OBJECT`: the reference frees it at once, no fade; a respawn is a fresh create.
     ObjectDestroyed(u64),
     /// `SMSG_DESTROY_OBJECT` with its `onDeath` byte set, just ahead of that guid's

@@ -1161,37 +1161,38 @@ fn drive_unit(
     let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
 
     // ── Sheath state: the committed cache (`[+0xd40]`), not the descriptor byte, adopting the byte
-    // whenever it changes. Every sheath-state set snaps except the manual toggle's ceremony, which
+    // whenever it changes. Every sheath-state set snaps except the manual toggle's, whose ceremony
     // carries the draw/stow sound.
-    let sheath_frame_start = drv.sheath_cur;
+    // A toggle since the last update left from the state it set off.
+    let sheath_frame_start = drv.sheath_animate_from.or(drv.sheath_cur);
     let sheath_byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
     if drv.sheath_cur.is_none() || drv.sheath_byte != Some(sheath_byte) {
         drv.commit_sheath(sheath_byte);
         drv.sheath_byte = Some(sheath_byte);
     }
-    // The setter: a no-op when unchanged (`newState == CUR`), else commit, volunteer
-    // `CMSG_SETSHEATHED` for the local player, and for the manual toggle play the ceremony, per-arm
-    // masked overlays by each item's stow family (hip 90, back 89).
+    // The setter: a no-op when unchanged (`newState == CUR`), else commit and volunteer
+    // `CMSG_SETSHEATHED` for the local player, a snap.
     if let Some(req) = pending_sheath.get(&entity) {
         if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, net) {
-            debug!(
-                "sheath: unit {entity} {cur} -> {} (request, ceremony {})",
-                req.state, req.ceremony
-            );
-            if req.ceremony {
-                start_sheath_ceremony(
-                    commands,
-                    entity,
-                    &mut drv,
-                    &mut player,
-                    anims,
-                    wielded,
-                    cur,
-                    req.state,
-                    catalog,
-                );
-            }
+            debug!("sheath: unit {entity} {cur} -> {} (request)", req.state);
         }
+    }
+    // The manual toggle's draw/stow, set in its call: per-arm masked overlays by each item's stow
+    // family (hip 90, back 89), as the setter's animate starts them (`0x736b60`).
+    if let Some(old) = drv.take_sheath_animate() {
+        let new = drv.sheath_cur.unwrap_or(0);
+        debug!("sheath: unit {entity} {old} -> {new} (toggle)");
+        start_sheath_ceremony(
+            commands,
+            entity,
+            &mut drv,
+            &mut player,
+            anims,
+            wielded,
+            old,
+            new,
+            catalog,
+        );
     }
     // Ceremony upkeep: each arm's weapon moves at its clip's `$SHL`/`$SHR` event, and a finished
     // stow runs phase 2, the on-finish draw.

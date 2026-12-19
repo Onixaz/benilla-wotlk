@@ -111,9 +111,8 @@ pub(crate) enum PaintStep {
 /// movement idle's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
-    /// The loot's close on a move start, seen by the controller in the movement idle (`0x6f1490`
-    /// at `0x47f15b`) where 12340 closes inside the move start (`0x72e653`, #1807), then its
-    /// takes' pickup sounds (`0x58907f` in `0x588f90`).
+    /// The pickup sounds of the loot takes made outside a window step (`0x58907f` in
+    /// `0x588f90`).
     Idle,
     /// The cursor's park on the arrow under the loading cover and with no VM (the glue screens),
     /// where 12340 writes the mode only inside calls: the glue's arrow from the cursor init
@@ -824,14 +823,28 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
                     .any(in_loop)
             });
             if !placed {
-                engine.push(key);
+                engine.push((key, system.name().to_string()));
             }
         }
+        // avian's unordered collider constructors share only the mesh cache: its tuple's order.
+        // Matched by system name, which needs Bevy's `debug` feature (workspace `Cargo.toml`);
+        // `avians_collider_constructors_run_in_their_tuples_order` fails if the edge is lost.
+        let named = |suffix: &str| {
+            engine
+                .iter()
+                .find(|(_, name)| name.ends_with(suffix))
+                .map(|(k, _)| *k)
+        };
+        let colliders = named("::init_collider_constructors")
+            .zip(named("::init_collider_constructor_hierarchies"));
         let edges = flat.graph_mut();
-        for &e in &engine {
+        for &(e, _) in &engine {
             for &l in &inside {
                 edges.add_edge(l, e);
             }
+        }
+        if let Some((single, hierarchy)) = colliders {
+            edges.add_edge(single, hierarchy);
         }
         Ok(())
     }
@@ -1087,15 +1100,13 @@ fn map_sets(app: &mut App) {
     app.configure_sets(
         Update,
         (
-            // The input pass: the UI's press, inside it the bindings (`0x563150`), the world click
-            // (its press `0x51fb00`, its release's action `0x4f7880` at `0x5fa68d`), the pointer's
-            // owner and the drops on a unit.
+            // The input pass: the UI's press, inside it each message's UI handlers, the world
+            // frame's (its press `0x51fb00`) and its binding (`0x563150`), whose Stop runs the
+            // release's action (`0x4f7880` at `0x5fa68d`), and the pointer's owner.
             (
                 UiPress,
                 crate::bindings::BindingSet,
-                crate::player::WorldClickSet,
                 crate::ui_script::PointerArbiter,
-                crate::ui_action::drop_item::DropSet,
                 Probe::Act,
             )
                 .in_set(GameLoop::Input),

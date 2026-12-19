@@ -93,6 +93,9 @@ pub enum HostAsk {
     ChatLine { chat_type: u8, text: String },
     /// Whether the active player's object is held (`0x4d3790` -> `0x4d4db0`): `Done` when it is, `Declined` when not.
     ActivePlayer,
+    /// The input control word's autorun bit as `ToggleAutoRun` reads it (`0x5fc198`): `Done` when
+    /// set, `Declined` when clear.
+    Autorun,
     /// `SendChatMessage`'s body past its argument reads: the language skill, the group gates, the AFK clear and the send (`0x50d2a5`-`0x50d695`).
     ChatSend(super::ChatSend),
     /// `SendAddonMessage`'s send (`0x500560`).
@@ -260,6 +263,10 @@ pub enum ScriptCall {
     /// ends a cast its movement interrupts. `unless_afloat`: `JumpOrAscendStart`'s, skipped while
     /// swimming or flying (`0x5fbfed`).
     CancelByMovement { unless_afloat: bool },
+    /// A binding verb's mover sync inside its call, after its bit changed (`0x5fbbc0`): at
+    /// `0x5fc234` after a move Start's abort, `0x5fc281` after a Stop, `0x5fbfe2` and `0x5fc122` ahead of
+    /// the jump's and the descent's abort, `0x5fc1ea` after autorun's toggle.
+    MoverResync,
     /// `CastSpell(index, "spell" [, onSelf])` (`0x541250`), `CastSpellByName(name [, unit])`
     /// (`0x540310`) and `CastSpellByID(id [, unit])` (`0x53e060`), aimed at `at`. `via_book`: the
     /// book's dispatcher `0x53bc40`, whose cancel forks a re-press runs into; a `!name` and

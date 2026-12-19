@@ -16,9 +16,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::creature_anim::{move_flags, wrap_pi, BodyTwist, MovementState};
-use crate::net::{ClientCommand, Embodied, NetCommands, TeleportMessage, WorldportMessage};
-use crate::ui_script::InspectMode;
-use benilla_assets::coords::wow_to_bevy;
+use crate::net::{ClientCommand, Embodied, NetCommands, WorldportMessage};
 use benilla_assets::AssetSet;
 use benilla_world::schedule::WorldStage;
 
@@ -39,6 +37,8 @@ mod camera_water;
 pub(crate) mod camera_view;
 mod driven;
 mod drunk;
+#[cfg(test)]
+pub(crate) use drunk::wobble_mover;
 mod embody;
 mod facet_probe;
 mod flight;
@@ -50,7 +50,9 @@ mod input;
 pub(crate) mod land;
 mod move_trace;
 pub(crate) use move_trace::{path_json, status_json, unit_applies_on, unit_apply};
+pub(crate) mod move_queue;
 mod movement_net;
+pub(crate) mod mover_sync;
 mod posture;
 // `pub(crate)`: a remote mover's dead-reckon (`crate::net::motion::remote`) steps through the same
 // walk resolve, as the reference runs every mover through one controller.
@@ -74,29 +76,35 @@ pub(crate) use camera_saved::{
     restore_from_cvars as restore_camera_from_cvars, save_to_cvars as save_camera_to_cvars,
 };
 use controller::control;
+pub(crate) use controller::take_relative_move;
 
-/// The world mouse latch and the click tests' settle, in the press pass.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
-pub(crate) use camera::FlyCam;
 pub(crate) use camera::{
-    clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, VehicleChase, VehicleFade,
+    clamp_pivot, head_height, pivot_ceiling, CameraControl, CameraPivot, FlyCam, VehicleChase,
+    VehicleFade,
 };
 use camera::{model_pivot_height, run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
-pub(crate) use posture::{change_stand_state, sit_or_stand};
+pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
+pub(crate) use server_ride::{
+    build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
+};
+pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
+pub(crate) use wire_in::{
+    clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
+    mover_activated, mover_outgoing, mover_stored, replay_deferred_control,
+};
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
 // Click to Move: `crate::target`'s dispatchers start it and run the verb it owes on arrival.
 pub(crate) use approach::{
-    can_auto_interact, talk_stop, Approach, ApproachVerb, AutoMove, Refused, Subject,
-    RANGE_STOP_FRACTION,
+    can_auto_interact, sky_arm_pitch, talk_stop, Approach, ApproachVerb, AutoMove, Refused,
+    Subject, RANGE_STOP_FRACTION,
 };
 use state::{
     MoveSpeed, PlayerRide, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO, STATIONARY_CHASE_GAP_SECS,
@@ -197,10 +205,10 @@ pub(super) type BodyQuery<'w, 's> = Query<
     (With<Embodied>, Without<FlyCam>),
 >;
 
-/// The armed transports, for the deck carry ([`ride`]) and its hull test. `ColliderAabb` is for
-/// the ride trace:
-/// avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the deck in `Update`, so
-/// the broad-phase box lags its deck by a frame.
+/// The streamed objects a ride, the board and the deck carry ([`ride`]) resolve by guid or
+/// entity; [`is_transport`] picks the ones the board and the deck list take. `ColliderAabb` is for
+/// the ride trace: avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the
+/// deck in `Update`, so the broad-phase box lags its deck by a frame.
 pub(super) type TransportQuery<'w, 's> = Query<
     'w,
     's,
@@ -210,13 +218,28 @@ pub(super) type TransportQuery<'w, 's> = Query<
         Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
         Entity,
+        &'static crate::net::ObjectStore,
     ),
-    (
-        With<crate::transport::Transport>,
-        Without<Embodied>,
-        Without<FlyCam>,
-    ),
+    (Without<Embodied>, Without<FlyCam>),
 >;
+
+/// An object the board takes (`0x74b3f0` at `0x6ec43d`): a game object whose `GAMEOBJECT_FLAGS`
+/// carries `0x8` (`0x712f20`), from its create, whatever its template or arm.
+pub(super) fn is_transport(store: &crate::net::ObjectStore) -> bool {
+    use benilla_protocol::messages::ObjectType;
+    store.0.object_type() == Some(ObjectType::GameObject) && store.0.gameobject_flags() & 0x8 != 0
+}
+
+/// A game object's descriptor with `GAMEOBJECT_FLAGS` set to `flags`, for the board's tests.
+#[cfg(test)]
+pub(crate) fn go_store(flags: u32) -> crate::net::ObjectStore {
+    use benilla_protocol::field::{FIELD_GAMEOBJECT_FLAGS, FIELD_OBJECT_TYPE};
+    use benilla_protocol::messages::{ObjectFields, ObjectType};
+    crate::net::ObjectStore(
+        ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x21), (FIELD_GAMEOBJECT_FLAGS, flags)])
+            .into_created(ObjectType::GameObject),
+    )
+}
 
 /// The controller's ordering handle, for anything that writes the aim or the camera rig before
 /// `control` reads them (`capture::probe_look`, `capture::probe_cam`).
@@ -344,16 +367,6 @@ impl Plugin for PlayerPlugin {
                 .before(control)
                 .in_set(crate::char_select::InWorldGated),
         )
-        // A server spline driving us (Charge, knockback, taxi) is mirrored into `Player` before
-        // `control` reads `pos`; gated as `control` is.
-        .add_systems(
-            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-            server_ride::drive_self_ride
-                .in_set(WorldStage::Input)
-                .before(control)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
-        )
         // A session end (a `/logout` or a lost session) drops `active`, re-arming the take-control
         // latch for the next login: the game's destroy drops the movement's state (`0x4065e6` in
         // `0x406510`), here off the session's end in the poll, with the handlers' data ahead of
@@ -389,55 +402,17 @@ impl Plugin for PlayerPlugin {
                 // Off in capture mode, where the camera is pinned.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         )
-        // Which mouse buttons the world owns, decoded in the press pass ahead of its readers: the
-        // click tests' settle, `/follow`'s both-button cancel, the look session and the camera's
-        // command word. The settle runs there too, before the frame's `OnUpdate` scripts, as
-        // 12340's input pass settles a world click (`0x480410`) before the paint's walk
-        // (`0x495320`).
-        .add_systems(
-            Update,
-            camera::latch_world_mouse
-                .in_set(WorldClickSet)
-                .in_set(crate::ui_script::UiPress)
-                .after(crate::ui_script::PointerArbiter)
-                .after(crate::bindings::BindingSet)
-                .in_set(crate::char_select::InWorldGated),
-        )
-        // The world mouse's script edges end after the idle handlers that read them (the movement,
-        // the world frame's walk); ungated, so none outlives the session.
-        .add_systems(
-            Update,
-            camera::end_world_mouse_edges
-                .in_set(crate::game_loop::GameLoop::Idle)
-                .after(crate::game_loop::run_idle),
-        )
-        // The world's right mouse-down, off that latch in the input pass, as the world frame's
-        // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
-        // binding (`0x4f6c76`); off in capture mode, like `control`.
-        .add_systems(
-            Update,
-            camera::send_world_right_press
-                .in_set(crate::ui_script::UiPress)
-                .after(WorldClickSet)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
-        )
-        // The player's own movement start ends `/follow` and Click to Move after the binding pass,
-        // off its latched edges, ahead of `control`; 12340 clears in the verb's mover sync
-        // (`0x5fc234` -> `0x5fbbc0`, `0x5faf70` -> `0x72e5d0`, the clear at `0x72e606`), and #1694
-        // moves this leg into that call.
-        .add_systems(
-            Update,
-            follow::end_auto_move_on_start
-                .in_set(crate::ui_script::UiPress)
-                .after(camera::latch_world_mouse)
-                .in_set(crate::char_select::InWorldGated),
-        )
-        // `/follow` and Click to Move walk in the world frame's idle (`0x7317a0` at `0x6deb8c`),
-        // behind every 0.0 handler; the next frame's `control` reads their steering.
+        // The world frame's idle's display update (`0x6deb30`): with no walk on, the drunk
+        // wobble's sets; with one, `/follow` and Click to Move walk instead (`0x7317a0` at
+        // `0x6deb8c`), behind every 0.0 handler. The next frame's `control` reads both.
         .add_systems(
             crate::game_loop::IdleWork(crate::game_loop::IdleHandler::WorldFrame),
-            (follow::steer_follow, approach::steer_approach)
+            (
+                drunk::wobble_mover,
+                follow::steer_follow,
+                approach::steer_approach,
+                mover_sync::sync_tracking_bits,
+            )
                 .chain()
                 .in_set(crate::char_select::InWorldGated),
         )

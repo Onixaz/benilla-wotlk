@@ -419,17 +419,33 @@ impl WidgetArena {
 
     // ── Frame flags ──────────────────────────────────────────────────────────────────────────────
 
-    /// `EnableMouse`.
+    /// `EnableMouse` (`0x48f6a0`): turning it on for a shown frame registers it at the tail of
+    /// its level in its strata's mouse list (`0x48f6d0`), a new [`super::Frame::mouse_seq`].
     pub fn set_mouse_enabled(&mut self, h: FrameHandle, enabled: bool) {
-        if let Some(f) = self.frame_mut(h) {
-            f.mouse_enabled = enabled;
+        let stamp = self.next_mouse;
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        let joins = enabled && !f.mouse_enabled && f.effective_visible;
+        f.mouse_enabled = enabled;
+        if joins {
+            f.mouse_seq = stamp;
+            self.next_mouse += 1;
         }
     }
 
-    /// `EnableKeyboard`: the char and key bits the key walk filters on.
+    /// `EnableKeyboard` (`0x4a0ec0`, its turn-on arm at `0x4a0f27`): turning it on for a shown frame registers it at the tail of
+    /// its level in its strata's char and key lists (`0x48f6d0`), a new [`super::Frame::key_seq`].
     pub fn set_keyboard_enabled(&mut self, h: FrameHandle, enabled: bool) {
-        if let Some(f) = self.frame_mut(h) {
-            f.keyboard_enabled = enabled;
+        let stamp = self.next_mouse;
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        let joins = enabled && !f.keyboard_enabled && f.effective_visible;
+        f.keyboard_enabled = enabled;
+        if joins {
+            f.key_seq = stamp;
+            self.next_mouse += 1;
         }
     }
 
@@ -438,10 +454,18 @@ impl WidgetArena {
         self.frame(h).is_some_and(|f| f.keyboard_enabled)
     }
 
-    /// `EnableMouseWheel`, the wheel's own bit, separate from the mouse's.
+    /// `EnableMouseWheel`, the wheel's own bit and list, separate from the mouse's: turning it on
+    /// for a shown frame registers it at its level's tail there (`0x48f6d0`).
     pub fn set_mouse_wheel_enabled(&mut self, h: FrameHandle, enabled: bool) {
-        if let Some(f) = self.frame_mut(h) {
-            f.mouse_wheel_enabled = enabled;
+        let stamp = self.next_mouse;
+        let Some(f) = self.frame_mut(h) else {
+            return;
+        };
+        let joins = enabled && !f.mouse_wheel_enabled && f.effective_visible;
+        f.mouse_wheel_enabled = enabled;
+        if joins {
+            f.wheel_seq = stamp;
+            self.next_mouse += 1;
         }
     }
 
