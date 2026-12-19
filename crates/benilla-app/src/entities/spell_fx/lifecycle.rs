@@ -61,32 +61,102 @@ impl FxAnimLife {
 #[derive(Component)]
 pub(crate) struct FxDecay;
 
-/// Completions the birth clip had at the last `advance_fx_anim` run, so a looping birth fires
-/// only on a loop end inside this frame's window (`0x83238a`-`0x832397`).
+/// The last frame's played wall clock in scene ms for a looping birth, so its completion fires
+/// only when a loop end falls in the frame's window (`0x83238a`-`0x832397`); updated while the
+/// root is parked too, since the reference's window is the last frame (`0x832299`).
 #[derive(Component, Default)]
-pub(crate) struct FxBirthSeen(u32);
+pub(crate) struct FxBirthSeen(i64);
 
-/// Whether a sequence's wall-clock length in ms rounds to zero at `rate` (`0x8322f0`-`0x83233e`: `fistp` at `0x83233b` uses the default round-to-nearest-ties-to-even control word; inverse zero at `0x82710f`-`0x827115`).
-pub(super) fn zero_span(authored_secs: f32, rate: f32) -> bool {
-    let inv = if rate.abs() <= 1e-5 { 0.0 } else { 1.0 / rate };
-    let speed = inv.abs();
+/// The scene ms a kit effect's played time was zero (`0x82f467` stores the sequence start in
+/// scene ms), so `scene ms - start` is the played wall clock.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct FxClipStart(i64);
+
+/// `1 / rate`, the reference's inverse playback speed, zero when the player is stopped
+/// (`0x82710f`-`0x827115`).
+pub(super) fn inv_speed(rate: f32) -> f32 {
+    if rate.abs() <= 1e-5 {
+        0.0
+    } else {
+        1.0 / rate
+    }
+}
+
+/// A sequence's speed-scaled wall-clock length in whole ms (`0x8322f0`-`0x83233e`): the authored
+/// ms, or `|inv|·ms` rounded to nearest even at `0x83233b` past the 1.0 compare.
+pub(super) fn scaled_ms(authored_secs: f32, rate: f32) -> u32 {
+    let speed = inv_speed(rate).abs();
     let authored_ms = (authored_secs * 1000.0).round() as u32;
-    let span = if (speed - 1.0).abs() >= 2.3841858e-7 {
+    if (speed - 1.0).abs() >= 2.3841858e-7 {
         (speed * authored_ms as f32).round_ties_even() as u32
     } else {
         authored_ms
+    }
+}
+
+/// Whether a sequence's wall-clock length in ms rounds to zero at `rate`
+/// (`0x832341`-`0x832343`).
+pub(super) fn zero_span(authored_secs: f32, rate: f32) -> bool {
+    scaled_ms(authored_secs, rate) == 0
+}
+
+/// The scene clock in whole ms an `Update` reader sees: the `Time` elapsed before this frame's
+/// `PostUpdate` animation step, which is the work the players have played.
+pub(super) fn scene_ms(time: &Time) -> i64 {
+    time.elapsed().saturating_sub(time.delta()).as_millis() as i64
+}
+
+/// The wall time in ms `player` has played for `clip` (`completions·duration + seek`, over the
+/// playback rate), anchored as [`FxClipStart`] on first sight.
+fn played_ms(
+    player: &AnimationPlayer,
+    clip: &benilla_assets::AnimClip,
+    node: AnimationNodeIndex,
+    rate: f32,
+) -> i64 {
+    let Some(active) = player.animation(node) else {
+        return 0;
     };
-    span == 0
+    let total = if clip.looping {
+        active.completions() as f32 * clip.duration + active.seek_time()
+    } else {
+        active.seek_time()
+    };
+    let wall = total * inv_speed(rate);
+    if wall.is_finite() && wall > 0.0 {
+        (f64::from(wall) * 1000.0).round_ties_even() as i64
+    } else {
+        0
+    }
+}
+
+/// The clip's [`FxClipStart`], inserting it on first sight anchored on the player's played time.
+pub(super) fn clip_start(
+    commands: &mut Commands,
+    root: Entity,
+    stored: Option<&FxClipStart>,
+    player: &AnimationPlayer,
+    clip: &benilla_assets::AnimClip,
+    rate: f32,
+    now_ms: i64,
+) -> i64 {
+    if let Some(start) = stored {
+        return start.0;
+    }
+    let start = now_ms - played_ms(player, clip, clip.node, rate);
+    commands.entity(root).try_insert(FxClipStart(start));
+    start
 }
 
 /// Run each instance's completion callback, the `Hold` handover or the reap's `Decay`. The
-/// reference drains them at the end of the scene tick; run in `Update`, after `PreUpdate` advances
-/// the players, this fires in the frame the span ends. A clamped sequence fires once its end time
-/// is at or past now (`0x83234f`-`0x83235c`); a looping one only when a loop end falls in the last
-/// frame window (`0x83238a`-`0x832397`).
+/// reference drains them at the end of the scene tick; a clamped sequence fires once its end time
+/// is at or past now (`0x83234f`-`0x83235c`), and a looping one only when a loop end falls in the
+/// last frame window, dividing elapsed scene ms by the rounded period (`0x832364`-`0x832384`,
+/// `0x83238a`-`0x832397`).
 #[allow(clippy::type_complexity)] // one Bevy system's full query
 pub(crate) fn advance_fx_anim(
     mut commands: Commands,
+    time: Res<Time>,
     mut instances: Query<(
         Entity,
         &mut FxAnimLife,
@@ -95,9 +165,10 @@ pub(crate) fn advance_fx_anim(
         Has<FxDecay>,
         Has<benilla_world::rig_anim::AnimParked>,
         Option<&mut FxBirthSeen>,
+        Option<&FxClipStart>,
     )>,
 ) {
-    for (root, mut life, mut player, anims, decaying, parked, mut seen) in &mut instances {
+    for (root, mut life, mut player, anims, decaying, parked, mut seen, start) in &mut instances {
         if decaying {
             arm_decay(&mut player, life.armed(), anims);
             // The expiry clock owns the despawn now, and nothing may re-arm over the decay.
@@ -110,36 +181,45 @@ pub(crate) fn advance_fx_anim(
         let (completions, rate) = player
             .animation(armed)
             .map_or((0, 1.0), |a| (a.completions(), a.speed()));
-        let prev = match seen.as_mut() {
-            Some(s) => {
-                let prev = s.0;
-                s.0 = completions;
-                prev
-            }
-            None => {
-                commands.entity(root).insert(FxBirthSeen(completions));
-                completions
-            }
-        };
+        let clip = anims.clips.iter().find(|c| c.node == armed);
+        let looping = clip.is_some_and(|c| c.looping);
+        let period = clip.map_or(0, |c| scaled_ms(c.duration, rate));
+        let mut loop_done = false;
+        if looping && period > 0 {
+            let clip = clip.expect("a looping clip has a period");
+            let now_ms = scene_ms(&time);
+            let start_ms = clip_start(&mut commands, root, start, &player, clip, rate, now_ms);
+            let elapsed = now_ms - start_ms;
+            let previous = match seen.as_mut() {
+                Some(s) => {
+                    let prev = s.0;
+                    s.0 = elapsed;
+                    prev
+                }
+                None => {
+                    let prev = elapsed - time.delta().as_millis() as i64;
+                    commands.entity(root).try_insert(FxBirthSeen(elapsed));
+                    prev
+                }
+            };
+            let d = i64::from(period);
+            let loops = if previous >= 0 { previous / d } else { 0 };
+            let end = (loops + 1) * d;
+            loop_done = end > previous && end <= elapsed;
+        }
         if parked {
             // The callback walk skips a child its parent's attachment pass skips (`0x8324b0` at
             // `0x8324c2`); the scene time advance (`0x81c9f1`-`0x81c9fd`, call `0x81c9f4`) is the
             // only caller, so a hidden birth only moves the latch.
             continue;
         }
-        let clip = anims.clips.iter().find(|c| c.node == armed);
         if clip.is_some_and(|c| zero_span(c.duration, rate)) {
             // A sequence whose speed-scaled duration rounds to zero runs no completion (`0x832341`-`0x832343`).
             continue;
         }
         // The clamped branch fires once its end is at or past now (`0x83234f`-`0x83235c`); the
         // looping branch only when a loop end falls in the last frame window (`0x83238a`-`0x832397`).
-        let looping = clip.is_some_and(|c| c.looping);
-        let finished = if looping {
-            completions > prev
-        } else {
-            completions >= 1
-        };
+        let finished = if looping { loop_done } else { completions >= 1 };
         if !finished {
             continue;
         }

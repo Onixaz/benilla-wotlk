@@ -264,39 +264,10 @@ pub(crate) fn scan_events(
     if clip.events.is_empty() || cur == prev {
         return;
     }
-    let traced = benilla_assets::trace::enabled_for("aev");
     let mut fire = |lo: f32, hi: f32| {
         for e in clip.events.iter() {
             if e.time > lo && e.time <= hi {
-                let pos = frame.point(e);
-                if traced {
-                    benilla_assets::trace::line(
-                        "aev",
-                        &format!(
-                            "{} unit={entity} anim={} key={:.3}s data={} clip={:.3}s{} \
-                             bone={} at=[{:.2},{:.2},{:.2}] off={:.2}",
-                            String::from_utf8_lossy(&e.ident),
-                            clip.anim_id,
-                            e.time,
-                            e.data,
-                            clip.duration,
-                            if clip.looping { " loop" } else { "" },
-                            e.bone,
-                            pos.x,
-                            pos.y,
-                            pos.z,
-                            // Distance from the model's origin; 0 is the model-root fallback.
-                            pos.distance(frame.world.translation()),
-                        ),
-                    );
-                }
-                out.write(AnimSoundEvent {
-                    entity,
-                    ident: e.ident,
-                    data: e.data,
-                    anim_id: clip.anim_id,
-                    pos: Some(pos),
-                });
+                fire_clip_event(clip, entity, e, frame, out);
             }
         }
     };
@@ -306,6 +277,46 @@ pub(crate) fn scan_events(
         fire(prev, clip.duration + 1.0);
         fire(-1.0, cur);
     }
+}
+
+/// Fire one clip event key on `entity` at its frame's world point, tracing it under the `aev`
+/// tag (`WOW_MOVE_TRACE`, `WOW_MOVE_TRACE_TAGS=aev`).
+pub(crate) fn fire_clip_event(
+    clip: &AnimClip,
+    entity: Entity,
+    e: &benilla_assets::ClipEvent,
+    frame: &EventFrame<'_>,
+    out: &mut MessageWriter<AnimSoundEvent>,
+) {
+    let pos = frame.point(e);
+    if benilla_assets::trace::enabled_for("aev") {
+        benilla_assets::trace::line(
+            "aev",
+            &format!(
+                "{} unit={entity} anim={} key={:.3}s data={} clip={:.3}s{} \
+                 bone={} at=[{:.2},{:.2},{:.2}] off={:.2}",
+                String::from_utf8_lossy(&e.ident),
+                clip.anim_id,
+                e.time,
+                e.data,
+                clip.duration,
+                if clip.looping { " loop" } else { "" },
+                e.bone,
+                pos.x,
+                pos.y,
+                pos.z,
+                // Distance from the model's origin; 0 is the model-root fallback.
+                pos.distance(frame.world.translation()),
+            ),
+        );
+    }
+    out.write(AnimSoundEvent {
+        entity,
+        ident: e.ident,
+        data: e.data,
+        anim_id: clip.anim_id,
+        pos: Some(pos),
+    });
 }
 
 #[cfg(test)]

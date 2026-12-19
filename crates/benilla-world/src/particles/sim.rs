@@ -811,8 +811,9 @@ pub(super) fn simulate_particles(
                 );
                 // The model's animate pass arms `model+0x90` once it runs at full alpha
                 // (`0x828f6d` compares `+0x198` with 1.0, `0x828f7b` stores 1), per model, not per
-                // emitter: its emitters and child clouds hold every track sample while the enable
-                // byte is zero (`0x82d3e3`-`0x82d3f3`).
+                // emitter: its own emitters hold every track sample while the enable byte is zero
+                // (`0x82d3e3`-`0x82d3f3`). A child cloud belongs to the recursion model its emitter
+                // created (`0x97aeb0` -> `0x97ae00`), which never joins the animate list.
                 let host_model = (*alpha_src).or(*anchor).or(*link_root).or(*owner);
                 let model_host = host_model.unwrap_or(entity);
                 if owners.model_alive(model_host)
@@ -1064,22 +1065,13 @@ pub(super) fn simulate_particles(
                     particles.push(rolls.particle(def, now.lifespan, pos, vel, age, phase));
                 }
 
-                // 2b. Children drive off the post-birth pool on their own tracks, slot 0 on
-                //     the parent's age; a draining parent stops driving them.
+                // 2b. Children drive off the post-birth pool with the values their emitters were
+                //     built with: their recursion model never animates (`0x97aeb0` creates it
+                //     through the scene, `0x97ae00` takes up to 4 emitters and sets flag 0x1), so
+                //     no track is ever sampled for them. A draining parent stops driving them.
                 for child in children.iter_mut() {
-                    // A child cloud is its own fresh instance: its gseq cursor is its own age.
-                    let c_gate = child.def.timing.emitting(None, *age, f64::from(*age));
-                    let c_emitting = !*draining && c_gate;
-                    let (c_now, c_rate_base) = if model_armed && !c_gate {
-                        (child.params_now, child.rate_now)
-                    } else {
-                        let clock = benilla_formats::TrackClock::primary(None, *age);
-                        let now = child.def.params.sample_at(clock, f64::from(*age));
-                        let rate = child.def.timing.rate_at(clock, f64::from(*age));
-                        child.params_now = now;
-                        child.rate_now = rate;
-                        (now, rate)
-                    };
+                    let c_emitting = !*draining;
+                    let (c_now, c_rate_base) = (child.built_params, child.built_rate);
                     let c_rate = vary_rate(&child.def, c_rate_base, &mut child.rng);
                     drive_child(
                         child,

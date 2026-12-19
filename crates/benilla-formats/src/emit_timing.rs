@@ -131,6 +131,18 @@ impl EmitTiming {
             .fold(0.0, f32::max)
     }
 
+    /// The rate the emitter is built with: the first authored key in sequence slot 0, floored at
+    /// 0 as the load-time setter does (`0x833bf3`-`0x833c00`); a recursion model's emitters keep
+    /// it since their model never animates.
+    pub fn built_rate(&self) -> f32 {
+        self.rate
+            .first()
+            .and_then(|o| o.as_ref())
+            .and_then(|a| a.keys.first())
+            .map_or(0.0, |&(_, v)| v)
+            .max(0.0)
+    }
+
     /// The first burst on slot `seq` as `(seconds in, particle count)`, on a 60 Hz grid: the
     /// reference fires `ftol(rate)` particles on the rising edge of `enabled != 0 && rate > 0`.
     /// `None` is a shipped shape: `Spells\\Strike_Impact_Chest.m2`'s gold flare turns its gate off
@@ -412,6 +424,32 @@ impl EmitParams {
             } else {
                 primary
             }
+        };
+        ParamsNow {
+            emission_speed: at(0, d.emission_speed),
+            speed_variation: at(1, d.speed_variation),
+            vertical_range: at(2, d.vertical_range),
+            horizontal_range: at(3, d.horizontal_range),
+            gravity: at(4, d.gravity),
+            lifespan: at(5, d.lifespan),
+            area_length: at(6, d.area_length),
+            area_width: at(7, d.area_width),
+            z_source: at(8, d.z_source),
+        }
+    }
+
+    /// The parameter values the emitter is built with: each channel's first authored value in
+    /// sequence slot 0, or the loader default when it keys nothing (`0x833c02`-`0x833cdd` reads
+    /// the tracks' first values at model load). A recursion model's emitters keep them, since the
+    /// model never animates.
+    pub fn built(&self) -> ParamsNow {
+        let d = ParamsNow::default();
+        let at = |i: usize, default: f32| -> f32 {
+            self.channels[i]
+                .first()
+                .and_then(|o| o.as_ref())
+                .and_then(|a| a.keys.first())
+                .map_or(default, |&(_, v)| v)
         };
         ParamsNow {
             emission_speed: at(0, d.emission_speed),

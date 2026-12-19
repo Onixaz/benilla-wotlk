@@ -291,8 +291,10 @@ struct ChildEmitter {
     particles: Vec<Particle>,
     accumulator: f32,
     gate_prev: bool,
-    params_now: ParamsNow,
-    rate_now: f32,
+    /// The values the emitter was built with (`0x833c02`-`0x833cdd`, `0x833bf3`-`0x833c00`); its
+    /// recursion model never animates, so they never change.
+    built_params: ParamsNow,
+    built_rate: f32,
     rng: u32,
     /// As [`ParticleEmitter`]'s.
     gpu_template: Option<Option<Box<buffer::GpuPool>>>,
@@ -319,14 +321,16 @@ pub(crate) type EffectWrite = (
 #[cfg(test)]
 impl ChildEmitter {
     fn bare(def: ParticleEmitterDef) -> Self {
+        let built_params = def.params.built();
+        let built_rate = def.timing.built_rate();
         Self {
             def,
             texture: Handle::default(),
             particles: Vec::new(),
             accumulator: 0.0,
             gate_prev: false,
-            params_now: ParamsNow::default(),
-            rate_now: 0.0,
+            built_params,
+            built_rate,
             rng: 7,
             gpu_template: None,
         }
@@ -798,14 +802,16 @@ pub(crate) fn wire_child_emitters(
                 if em.def.params.peak_lifespan() <= 0.0 || em.def.timing.peak_rate() <= 0.0 {
                     return None;
                 }
+                let built_params = em.def.params.built();
+                let built_rate = em.def.timing.built_rate();
                 Some(ChildEmitter {
                     def: em.def.clone(),
                     texture,
                     particles: Vec::new(),
                     accumulator: 0.0,
                     gate_prev: false,
-                    params_now: ParamsNow::default(),
-                    rate_now: 0.0,
+                    built_params,
+                    built_rate,
                     rng: {
                         rng_seed = rng_seed.wrapping_mul(0x9E37_79B9) | 1;
                         rng_seed

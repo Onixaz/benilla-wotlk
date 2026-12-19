@@ -1788,10 +1788,7 @@ fn a_looping_effects_keys_follow_the_rounded_ms_period() {
             fires.push(t.elapsed().saturating_sub(t.delta()).as_millis());
         }
     }
-    assert!(
-        fires.len() >= 2,
-        "the 0 s key fires once a loop: {fires:?}"
-    );
+    assert!(fires.len() >= 2, "the 0 s key fires once a loop: {fires:?}");
     assert_eq!(fires[0], 33, "the first loop end is at 33 ms: {fires:?}");
     assert_eq!(
         fires[1] - fires[0],

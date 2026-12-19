@@ -757,7 +757,13 @@ fn spawn_slot(
     }
     // The item's own M2 point lights (a held torch's glow), riding `root` like the emitters.
     spawn_carried_lights(commands, &dm.lights, root, |_| None);
-    // The ribbons ride the item root in Stand, where a thrown weapon's flight trail is keyed dark.
+    // The ribbons sample the item model's own bone state (`0x830785`-`0x83078f`): a flexing prop's
+    // the sequence its player plays (BowPull/BowRelease), a resting item's Stand slot 0.
+    let ribbon_seq = if flexes {
+        benilla_world::ribbons::RibbonSeq::Host(root)
+    } else {
+        benilla_world::ribbons::RibbonSeq::Fixed(0)
+    };
     for rb in &dm.ribbons {
         benilla_world::ribbons::spawn_ribbon_linked(
             commands,
@@ -765,8 +771,7 @@ fn spawn_slot(
             root,
             false,
             ctx.scale,
-            // Stand, the sequence a worn item rests in.
-            benilla_world::ribbons::RibbonSeq::Fixed(0),
+            ribbon_seq,
             // The item root, chained to the wearer, for its alpha.
             Some(root),
             // No fade sphere: a carried item follows its wearer's residency.

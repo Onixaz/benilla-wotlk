@@ -1166,15 +1166,14 @@ fn a_child_cloud_keeps_the_values_its_emitter_was_built_with() {
     // read 100 on the first frame (age 0.1 s), while the built value is 0.
     let mut child_def = crate::testing::plain_particle_def();
     child_def.timing = benilla_formats::EmitTiming::constant(100.0);
-    child_def.params = benilla_formats::EmitParams::gravity_slots(vec![
-        benilla_formats::ScalarAnim {
+    child_def.params =
+        benilla_formats::EmitParams::gravity_slots(vec![benilla_formats::ScalarAnim {
             period: 4.0,
             step: true,
             wrap: true,
             gseq: false,
             keys: vec![(0.0, 0.0), (0.05, 100.0)],
-        },
-    ]);
+        }]);
     app.world_mut()
         .get_mut::<ParticleEmitter>(e)
         .unwrap()

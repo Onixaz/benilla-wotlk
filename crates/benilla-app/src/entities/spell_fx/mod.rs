@@ -20,7 +20,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::spell_visual::FxSlot;
 use crate::creature_anim::{
-    scan_events, AnimSoundEvent, EffectListClear, FxClass, FxStage, SpellKitFx, UnitEffectClear,
+    AnimSoundEvent, EffectListClear, FxClass, FxStage, SpellKitFx, UnitEffectClear,
 };
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
@@ -30,7 +30,9 @@ use benilla_world::vis_chain::VisChainOnly;
 
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 pub(super) use lifecycle::advance_fx_anim;
-use lifecycle::{decay_span, zero_span, FxAnimLife, FxDecay};
+use lifecycle::{
+    clip_start, decay_span, inv_speed, scaled_ms, scene_ms, FxAnimLife, FxClipStart, FxDecay,
+};
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then
 /// the unit root.
@@ -1335,12 +1337,15 @@ pub(super) fn attach_spell_fx(
     }
 }
 
-/// Fire the event keyframes each instance's clip crossed since last frame ([`scan_events`]), at the
-/// host unit, so a sound authored in the effect's own M2 plays. An instance is born at t = 0, so
-/// first sight fires `[0, cur]`: the level-up pillar's `$SND(888)` sits at 0.033 s.
+/// Fire the event keyframes each instance's clip crossed since last frame, at the host unit, so a
+/// sound authored in the effect's own M2 plays. A key at 0 fires on the first frame the scene
+/// clock advances: the level-up pillar's `$SND(888)` sits at 0.033 s.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn fire_fx_anim_events(
+    mut commands: Commands,
+    time: Res<Time>,
     units: Query<(Entity, &FxAttached)>,
-    players: Query<&AnimationPlayer>,
+    players: Query<(&AnimationPlayer, Option<&FxClipStart>)>,
     // An attached child skipped by the parent's attachment pass (its parent outside the animate
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
@@ -1348,11 +1353,13 @@ pub(super) fn fire_fx_anim_events(
     globals: Query<&GlobalTransform>,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
-    mut last: Local<EntityHashMap<f32>>,
+    mut last: Local<EntityHashMap<i64>>,
     mut seen: Local<Vec<Entity>>,
     mut out: MessageWriter<AnimSoundEvent>,
 ) {
     let Some(fx) = fx else { return };
+    let now_ms = scene_ms(&time);
+    let delta_ms = time.delta().as_millis() as i64;
     seen.clear();
     for (unit, att) in &units {
         for inst in &att.instances {
@@ -1366,21 +1373,25 @@ pub(super) fn fire_fx_anim_events(
             else {
                 continue;
             };
-            let Ok(player) = players.get(root) else {
+            let Ok((player, start)) = players.get(root) else {
                 continue;
             };
             let Some(active) = player.animation(clip.node) else {
                 continue;
             };
-            let cur = active.seek_time();
+            let rate = active.speed();
+            // The loop period is the rounded speed-scaled duration (`0x83233b`), the walk's
+            // `period` argument at `0x8323b3`; zero skips the pass (`0x832341`-`0x832343`).
+            let period = scaled_ms(clip.duration, rate);
+            let start_ms = clip_start(&mut commands, root, start, player, clip, rate, now_ms);
+            let elapsed = now_ms - start_ms;
             seen.push(root);
-            // A sequence whose speed-scaled duration rounds to zero runs no event pass (`0x832341`-`0x832343`).
-            if parked.get(root).is_ok() || zero_span(clip.duration, active.speed()) {
+            if parked.get(root).is_ok() || period == 0 {
                 // Held: keep the scanner at the current phase so the next animate scans one frame.
-                last.insert(root, cur);
+                last.insert(root, elapsed);
                 continue;
             }
-            let prev = last.insert(root, cur).unwrap_or(-1.0);
+            let prev = last.insert(root, elapsed).unwrap_or(elapsed - delta_ms);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
             let Ok(root_world) = globals.get(root) else {
@@ -1393,7 +1404,38 @@ pub(super) fn fire_fx_anim_events(
                     .ok()
                     .and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
             };
-            scan_events(clip, unit, prev, cur, &frame, &mut out);
+            // The reference walk (`0x830fb0`): a key sits at `offset + trunc(track ms × inverse
+            // rate)` for loop starts offset stepping by the rounded period (`0x8323b3` passes it,
+            // `0x8323bf` calls the walk), fired in the frame's window `(prev, elapsed]`
+            // (`0x8310dc`-`0x8310f2`); the clamped leg walks offset 0 once (`0x83234f`-`0x832362`).
+            let d = i64::from(period);
+            let inv = inv_speed(rate);
+            let start_loop = if clip.looping && prev >= 0 {
+                (prev / d) * d
+            } else {
+                0
+            };
+            for e in clip.events.iter() {
+                let key_ms = (f64::from(e.time) * 1000.0).round_ties_even() as i64;
+                let scaled = (key_ms as f32 * inv) as i64;
+                if !clip.looping {
+                    if scaled > prev && scaled <= elapsed {
+                        crate::creature_anim::events::fire_clip_event(
+                            clip, unit, e, &frame, &mut out,
+                        );
+                    }
+                    continue;
+                }
+                if elapsed < start_loop {
+                    continue;
+                }
+                let m_hi =
+                    ((elapsed - start_loop) / d).min((elapsed - scaled - start_loop).div_euclid(d));
+                let m_lo = ((prev - scaled - start_loop).div_euclid(d) + 1).max(0);
+                for _ in m_lo..=m_hi {
+                    crate::creature_anim::events::fire_clip_event(clip, unit, e, &frame, &mut out);
+                }
+            }
         }
     }
     if last.len() > seen.len() {
