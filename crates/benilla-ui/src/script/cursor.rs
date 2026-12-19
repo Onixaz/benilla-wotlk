@@ -16,7 +16,7 @@ pub(crate) mod money;
 mod pet;
 
 pub(crate) use bar::use_action_places;
-pub(crate) use drag::{abandon_drags, arm_drag, end_drag, maybe_start_drag, DragRecord};
+pub(crate) use drag::{abandon_drags, arm_drag, end_drag, start_next_drag, DragRecord};
 pub(crate) use pet::toggle_cursor_fork;
 
 /// Sentinel bag id for the player's equipped slots, whose `slot` is a 1-based inventory slot id

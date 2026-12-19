@@ -420,6 +420,45 @@ impl UiScript {
         self.restore_epoch(quiet);
     }
 
+    /// The move's drag tracks in the walk's order (`0x494690`, `0x4946a0`-`0x4946d5`): each frame's
+    /// track tests its own record and fires its `OnDragStart` (`0x48f9b4`) before the walk reaches
+    /// the next, so a handler that hides or mouse-disables a frame further down clears its record
+    /// first; the frames and the walk's stop frame are read again after each handler. Returns the
+    /// stop frame as the walk leaves it and whether a drag started.
+    fn track_drags(&mut self, x: f32, y: f32, mut hit_id: Option<u32>) -> (Option<u32>, bool) {
+        let mut started = false;
+        loop {
+            let start = {
+                let mut model = self.model_mut();
+                if model.drag.is_empty() {
+                    None
+                } else {
+                    let hit = hit_id.and_then(|id| model.id_to_frame.get(&id).copied());
+                    let tracked = drag_tracked(&model, hit);
+                    cursor::start_next_drag(&mut model, &tracked, (x, y))
+                }
+            };
+            let Some((id, button)) = start else {
+                return (hit_id, started);
+            };
+            started = true;
+            match self.lua.create_string(&button) {
+                Ok(btn) => {
+                    if let Err(e) = event::fire_widget_handler(
+                        &self.lua,
+                        id,
+                        "OnDragStart",
+                        vec![Value::String(btn)],
+                    ) {
+                        self.push_error(e);
+                    }
+                }
+                Err(e) => self.push_error(e),
+            }
+            hit_id = self.hit_test(x, y);
+        }
+    }
+
     /// [`Self::mouse_move`], or with `repick` the layer update's walk at the saved event
     /// (`0x4953f8`). Returns at once on an unmoved cursor (`0x4945fb`–`0x494619` -> `0x494663`),
     /// and while a frame moves or sizes only advances it with no hit test (`0x494633` ->
@@ -465,48 +504,47 @@ impl UiScript {
         editbox::drag_update(&self.lua, x, y);
         let new_id = self.hit_test(x, y);
         let quiet = self.visual_epoch();
+        // Drags advance on every move, before the hover test: a drag within one frame crosses no
+        // hover boundary.
+        let (slider_change, color_change) = {
+            let mut model = self.model_mut();
+            model.cursor_pos = (x, y);
+            model.cursor_walked = true;
+            // The colour picker fires on every move, not only on a change: it has no change gate.
+            (
+                super::slider::drag_move(&mut model, x, y),
+                super::colorselect::drag_move(&mut model, x, y),
+            )
+        };
+        // A thumb drag fires `OnValueChanged`.
+        if let Some((id, value)) = slider_change {
+            if let Err(e) = event::fire_widget_handler(
+                &self.lua,
+                id,
+                "OnValueChanged",
+                vec![Value::Number(f64::from(value))],
+            ) {
+                self.push_error(e);
+            }
+        }
+        if let Some((id, r, g, b)) = color_change {
+            if let Err(e) = super::colorselect::fire_by_id(&self.lua, id, r, g, b) {
+                self.push_error(e);
+            }
+        }
+        let (new_id, drag_started) = self.track_drags(x, y, new_id);
         #[allow(clippy::type_complexity)]
-        let (
-            leave_id,
-            drag_start,
-            enter_id,
-            slider_change,
-            color_change,
-            minimap_exit,
-            world_exit,
-            hover_changed,
-        ): (
+        let (leave_id, enter_id, minimap_exit, world_exit, hover_changed): (
             Option<u32>,
-            Vec<(u32, String)>,
             Option<u32>,
-            Option<(u32, f32)>,
-            Option<(u32, f64, f64, f64)>,
             Option<FrameHandle>,
             bool,
             bool,
         ) = {
             let mut model = self.model_mut();
-            model.cursor_pos = (x, y);
-            model.cursor_walked = true;
-            // Drags advance on every move, before the hover test: a drag within one frame crosses
-            // no hover boundary.
-            let slider_change = super::slider::drag_move(&mut model, x, y);
-            // The colour picker fires on every move, not only on a change: it has no change gate.
-            let color_change = super::colorselect::drag_move(&mut model, x, y);
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
-            let tracked = drag_tracked(&model, new_handle);
-            let drag_start = cursor::maybe_start_drag(&mut model, &tracked, (x, y));
             if new_handle == model.mouseover {
-                (
-                    None,
-                    drag_start,
-                    None,
-                    slider_change,
-                    color_change,
-                    None,
-                    false,
-                    false,
-                )
+                (None, None, None, false, false)
             } else {
                 let old_id = model.mouseover.and_then(|h| {
                     model
@@ -546,52 +584,11 @@ impl UiScript {
                 // `[root+0x78]` before either notify (`0x4946f1`).
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
-                (
-                    old_id,
-                    drag_start,
-                    enter_id,
-                    slider_change,
-                    color_change,
-                    minimap_exit,
-                    world_exit,
-                    true,
-                )
+                (old_id, enter_id, minimap_exit, world_exit, true)
             }
         };
-        if !hover_changed
-            && slider_change.is_none()
-            && color_change.is_none()
-            && drag_start.is_empty()
-        {
+        if !hover_changed && slider_change.is_none() && color_change.is_none() && !drag_started {
             self.restore_epoch(quiet);
-        }
-        // A thumb drag fires `OnValueChanged`, outside the borrow.
-        if let Some((id, value)) = slider_change {
-            if let Err(e) = event::fire_widget_handler(
-                &self.lua,
-                id,
-                "OnValueChanged",
-                vec![Value::Number(f64::from(value))],
-            ) {
-                self.push_error(e);
-            }
-        }
-        if let Some((id, r, g, b)) = color_change {
-            if let Err(e) = super::colorselect::fire_by_id(&self.lua, id, r, g, b) {
-                self.push_error(e);
-            }
-        }
-        for (id, button) in drag_start {
-            let btn = match self.lua.create_string(&button) {
-                Ok(s) => Value::String(s),
-                Err(e) => {
-                    self.push_error(e);
-                    return new_id;
-                }
-            };
-            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnDragStart", vec![btn]) {
-                self.push_error(e);
-            }
         }
         // The walk's track updates, ahead of the old focus's exit (`0x4946d5` before `0x494704`).
         self.minimap_track();

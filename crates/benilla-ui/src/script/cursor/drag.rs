@@ -40,15 +40,15 @@ pub(crate) fn arm_drag(model: &mut Model, h: FrameHandle, button: &str, pos: (f3
     }
 }
 
-/// The move's track test on each frame it reaches, in `frames`' order (`0x48f959`-`0x48f9b4`): an
-/// armed record not yet started starts once the cursor passes the threshold, returning each
-/// `OnDragStart` frame id and button; a frame that died fires nothing.
-pub(crate) fn maybe_start_drag(
+/// The move's track test on the frames it reaches, in `frames`' order (`0x48f959`-`0x48f9b4`): the
+/// first armed record not yet started that the cursor has carried past the threshold starts, and
+/// its `OnDragStart` frame id and button come back for the caller to fire before the walk reaches
+/// the next frame; a frame that died fires nothing and the test goes on.
+pub(crate) fn start_next_drag(
     model: &mut Model,
     frames: &[FrameHandle],
     pos: (f32, f32),
-) -> Vec<(u32, String)> {
-    let mut starts = Vec::new();
+) -> Option<(u32, String)> {
     for &h in frames {
         let Some(record) = model.drag.get_mut(&h) else {
             continue;
@@ -67,10 +67,10 @@ pub(crate) fn maybe_start_drag(
         // `+0x74` override un-presses before firing `OnDragStart`.
         super::super::button::edge(model, h, crate::widget::ButtonState::on_drag_start);
         if model.arena.frame(h).is_some() {
-            starts.push((model.frame_id(h), button));
+            return Some((model.frame_id(h), button));
         }
     }
-    starts
+    None
 }
 
 /// A release on `h` (`0x48fce0`): a registered button disarms the frame's record (`0x48fd03`),
@@ -488,6 +488,38 @@ mod tests {
                 "A OnReceiveDrag",
             ]
         );
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// Each frame's track fires its `OnDragStart` before the walk reaches the next (`0x494690`,
+    /// `0x48f9b4`, `0x4946a0`-`0x4946d5`): the capture's handler mouse-disables a frame further
+    /// down, which clears its record, so that frame's drag never starts in the same move.
+    #[test]
+    fn a_drag_start_handler_that_disables_a_lower_frame_stops_its_start() {
+        let mut s = drag_script();
+        s.run(
+            r#"
+            seen = {}
+            WorldFrame = CreateFrame("WorldFrame", "WorldFrame") WorldFrame:SetAllPoints()
+            WorldFrame:EnableMouse(true)
+            WorldFrame:RegisterForDrag("RightButton")
+            local a = CreateFrame("Frame", "A")
+            a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(200); a:SetHeight(200); a:EnableMouse(true)
+            a:RegisterForDrag("LeftButton")
+            a:SetScript("OnDragStart", function() seen[#seen + 1] = "A" WorldFrame:EnableMouse(false) end)
+            WorldFrame:SetScript("OnDragStart", function() seen[#seen + 1] = "WorldFrame" end)
+            "#,
+        )
+        .unwrap();
+        s.resolve();
+
+        s.mouse_move(100.0, 100.0);
+        s.world_frame_mouse_button("RightButton", true); // the world frame arms
+        s.mouse_move(102.0, 100.0); // under its threshold
+        s.mouse_button(102.0, 100.0, "LeftButton", true); // A arms and takes the capture
+        s.mouse_move(100.0, 500.0); // past both thresholds, onto the world frame
+        let seen: Vec<String> = s.eval("return seen").unwrap();
+        assert_eq!(seen, ["A"]);
         assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
 }
