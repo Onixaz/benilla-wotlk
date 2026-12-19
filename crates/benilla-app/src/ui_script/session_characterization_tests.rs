@@ -221,7 +221,9 @@ fn a_movie_plays_in_the_trigger_s_turn() {
     let seen = rig.packets(vec![SessionEvent::TriggerMovie { movie_id: 14 }], 1);
     assert_eq!(
         lines(&seen),
-        ["PLAY_MOVIE INTERFACE\\CINEMATICS\\WOW_WRATHGATE_800 100"],
+        // The file for the screen's width (`0x518700`), the rig's 1024-wide window with
+        // `gxResolution` unpicked.
+        ["PLAY_MOVIE INTERFACE\\CINEMATICS\\WOW_WRATHGATE_1024 100"],
         "in the trigger's frame"
     );
     assert!(sent(&rx).is_empty());
