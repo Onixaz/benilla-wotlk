@@ -865,12 +865,14 @@ fn worldport(
         disabled.push(*guid);
         false
     });
-    // Each object left behind is disabled, which clears its unit's threat list (`0x73509e`) and
-    // destroys a totem slot its unit holds (`0x73574a`).
+    // Each object left behind is disabled, which clears its unit's threat list (`0x73509e`),
+    // destroys a totem slot its unit holds (`0x73574a`) and zeroes the mover global naming it
+    // (`0x7351c8`).
     commands.queue(move |world: &mut World| {
         for guid in disabled {
             crate::ui_threat::unit_disabled(world, guid);
             crate::ui_totem::unit_disabled(world, guid);
+            crate::vehicle::mover_disabled(world, guid);
         }
         crate::player::movement_destroyed(world);
     });
@@ -1206,6 +1208,42 @@ mod worldport_tests {
             .driven
             .queue
             .is_empty());
+    }
+
+    /// The mover's object is disabled with every other at the worldport, which zeroes the mover
+    /// global (`0x7351c8`); our player's create on the new map stores it again (`0x717c50`).
+    #[test]
+    fn a_worldport_zeroes_the_mover_global() {
+        const EYE: u64 = 0xF130_006F_5F29_221A;
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<PendingTransfer>();
+        world.init_resource::<Messages<WorldportMessage>>();
+        world.insert_resource(crate::vehicle::MoverGlobal(EYE));
+        let e = world.spawn_empty().id();
+        world.resource_mut::<GuidIndex>().0.insert(EYE, e);
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut index: ResMut<GuidIndex>,
+                 mut pending: ResMut<PendingTransfer>,
+                 transports: Query<&crate::transport::Transport>,
+                 mut out: MessageWriter<WorldportMessage>| {
+                    worldport(
+                        571,
+                        [0.0; 3],
+                        0.0,
+                        true,
+                        &mut commands,
+                        &mut index,
+                        &mut pending,
+                        &transports,
+                        &mut out,
+                    );
+                },
+            )
+            .unwrap();
+        assert_eq!(world.resource::<crate::vehicle::MoverGlobal>().0, 0);
     }
 }
 

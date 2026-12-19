@@ -32,15 +32,25 @@ const LOGIN_PITCH: f32 = -0.45;
 /// (`0x6ed871` -> `0x6e9980`), whose stops send nothing (`send` 0 at `0x6e99bc`, `0x6e99f0`,
 /// `0x6e9a32`). The setter's sync, gated at `0x7291a2`, takes the held keys up for the next mover
 /// (`0x5fbbc0` at `0x729205`).
-pub(super) fn flush_outgoing(world: &mut World) {
-    flush_queue(world, true);
+pub(super) fn flush_outgoing(world: &mut World, unit: Option<u64>) {
+    flush_queue(world, true, unit);
 }
 
-/// The queue's flush (`0x6ed7e0`) on the body we drive: each queued event in order
-/// ([`flush_events`]), then the halt (`0x6ed871` -> `0x6e9980`), which the outgoing mover's flush
-/// always runs (`halt_always`, `0x6ee920` pushes 1) and the incoming one's only when no path
-/// without `0x400` holds the body (`0x6ed85c`-`0x6ed86d`, `0x6ee870` pushes 0).
-fn flush_queue(world: &mut World, halt_always: bool) {
+/// The queue's flush (`0x6ed7e0`) on the body we drive, the unit `unit`: its passenger record's
+/// wait on its vehicle ended, the held change run ([`crate::vehicle::flush_transit_wait`],
+/// `0x6ed7f9`-`0x6ed829`); each queued event in order ([`flush_events`]); then the halt
+/// (`0x6ed871` -> `0x6e9980`), which the outgoing mover's flush always runs (`halt_always`,
+/// `0x6ee920` pushes 1) and the incoming one's only when no path without `0x400` holds the body
+/// (`0x6ed85c`-`0x6ed86d`, `0x6ee870` pushes 0). The blend bits' clear ahead of it (`0x6ed7f3`)
+/// is #1973.
+fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
+    if let Some(e) = unit.and_then(|g| {
+        world
+            .get_resource::<crate::net::GuidIndex>()
+            .and_then(|i| i.0.get(&g).copied())
+    }) {
+        crate::vehicle::flush_transit_wait(world, e);
+    }
     let decks = world
         .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
         .unwrap_or_default();
@@ -83,6 +93,11 @@ fn flush_events(
                 .block
                 .set_run_mode(run),
             MoveEvent::Server(ack) => {
+                // A teleport still waiting on its transport is applied as the flush runs its
+                // event (`0x6ed0f0`), which does not wait (`0x71c600` is the executor's alone).
+                if let movement_net::OwedAck::Teleport(t) = ack {
+                    let _ = world.run_system_cached_with(snap_flushed_teleport, t);
+                }
                 let asked = {
                     let mut player = world.resource_mut::<Player>();
                     let time = player.driven.last_ms.unwrap_or(q.time);
@@ -103,6 +118,29 @@ fn flush_events(
             }
             _ => {}
         }
+    }
+}
+
+/// The snap of a flushed teleport that waited on its transport ([`flush_events`]).
+fn snap_flushed_teleport(
+    In(t): In<TeleportMessage>,
+    clock: crate::async_clock::AsyncClock,
+    mut player: ResMut<Player>,
+    mut cameras: Query<&mut FlyCam, With<Camera>>,
+    transports: super::TransportQuery,
+) {
+    if player.teleport_wait != Some(t) {
+        return;
+    }
+    player.teleport_wait = None;
+    if let Ok(mut cam) = cameras.single_mut() {
+        apply_teleport(
+            &mut player,
+            &mut cam,
+            &t,
+            &transports,
+            clock.frame().elapsed_secs(),
+        );
     }
 }
 
@@ -294,7 +332,7 @@ pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     if player.foreign_mover.or(self_guid) != Some(old) || path_holds {
         return;
     }
-    flush_outgoing(world);
+    flush_outgoing(world, Some(old));
     if self_guid == Some(old) {
         send_not_active_mover(&net, &mut world.resource_mut::<Player>(), old);
     }
@@ -357,7 +395,7 @@ pub(crate) fn mover_activated(world: &mut World, guid: u64) {
             player.driven.block.flags |= 0x200;
         }
     }
-    flush_queue(world, false);
+    flush_queue(world, false, Some(guid));
     let at = world
         .resource::<Player>()
         .driven
@@ -788,6 +826,7 @@ pub(super) fn apply_server_moves(
     self_creates: &mut MessageReader<SelfCreateMover>,
     self_guid: Option<u64>,
     transports: &super::TransportQuery,
+    present: &dyn Fn(u64) -> bool,
     self_pose: Option<(Vec3, f32)>,
     driven: Option<(u64, MoveFlags, u16)>,
     own_body: Option<OwnBody>,
@@ -797,7 +836,7 @@ pub(super) fn apply_server_moves(
     // executor that runs its event (`0x6ef8c2`-`0x6ef8d3`).
     if let Some(t) = player
         .teleport_wait
-        .filter(|t| !awaits_transport(t, transports))
+        .filter(|t| !awaits_transport(t, present))
     {
         player.teleport_wait = None;
         apply_teleport(player, cam, &t, transports, time.elapsed_secs());
@@ -1219,6 +1258,7 @@ fn receive(
         MessageReader<KnockBackMessage>,
     ),
     transports: super::TransportQuery,
+    index: Option<Res<crate::net::GuidIndex>>,
     self_guid: Res<crate::net::SelfGuid>,
     driven: Query<&crate::net::Guid, With<super::Embodied>>,
     own_body: Query<
@@ -1246,6 +1286,7 @@ fn receive(
             &mut knock_msgs,
         ),
         &transports,
+        &|g| index.as_ref().is_some_and(|i| i.0.contains_key(&g)),
         self_guid.0,
         driven.single().ok().map(|g| g.0),
         own_body.single().is_ok(),
@@ -1268,6 +1309,7 @@ pub(super) fn receive_messages(
         &mut MessageReader<KnockBackMessage>,
     ),
     transports: &super::TransportQuery,
+    present: &dyn Fn(u64) -> bool,
     self_guid: Option<u64>,
     driven: Option<u64>,
     own_body: bool,
@@ -1277,7 +1319,7 @@ pub(super) fn receive_messages(
         p.received_at.push((t.arrival, now_ms));
         // One onto a transport not in view waits for it, as its event waits in the executor
         // (`0x71c600` at `0x6ef8cc`).
-        if awaits_transport(t, transports) {
+        if awaits_transport(t, present) {
             p.teleport_wait = Some(*t);
         } else {
             apply_teleport(p, cam, t, transports, time.elapsed_secs());
@@ -1311,10 +1353,10 @@ pub(super) fn receive_messages(
     }
 }
 
-/// Whether `t`'s tail names a transport not in view (`0x71c600`: a guid, and no object for it).
-fn awaits_transport(t: &TeleportMessage, transports: &super::TransportQuery) -> bool {
-    t.transport
-        .is_some_and(|(guid, ..)| !transports.iter().any(|(_, g, ..)| g.0 == guid))
+/// Whether `t`'s tail names a transport not in view (`0x71c600`: a guid, and no object of any
+/// kind for it, `0x4d4db0` with mask 1 at `0x71c61b`); `present` answers that lookup.
+fn awaits_transport(t: &TeleportMessage, present: &dyn Fn(u64) -> bool) -> bool {
+    t.transport.is_some_and(|(guid, ..)| !present(guid))
 }
 
 /// Same-map teleport at its handler's step: the snap, aboard a deck its tail names or onto the
@@ -1585,6 +1627,11 @@ pub(crate) fn movement_destroyed(world: &mut World) {
     };
     let p = &mut *p;
     p.driven.queue = Default::default();
+    // The mover's path goes with its block: nothing walks it or owes its done on the new map.
+    if p.driven.path.take().is_some() {
+        p.driven.block.release_path();
+    }
+    p.server_riding = false;
     p.body_queue = Default::default();
     p.body_path = None;
     p.body_ended = None;
@@ -1640,6 +1687,8 @@ mod worldport_teardown_tests {
             arrival: 2,
         };
         p.driven.queue.enqueue(start);
+        p.driven.path = Some(Default::default());
+        p.server_riding = true;
         p.body_queue.enqueue(start);
         p.body_ended = Some(Default::default());
         p.body_owed.push(movement_net::OwedAck::Teleport(t));
@@ -1651,6 +1700,7 @@ mod worldport_teardown_tests {
         movement_destroyed(&mut world);
         let p = world.resource::<Player>();
         assert!(p.driven.queue.is_empty() && p.body_queue.is_empty());
+        assert!(p.driven.path.is_none() && !p.server_riding && !p.path_holds());
         assert!(p.body_ended.is_none() && p.teleport_wait.is_none());
         assert!(p.body_owed.is_empty() && p.undriven_owed.is_empty());
         assert!(p.held_teleports.is_empty() && p.received_at.is_empty());
@@ -2079,6 +2129,51 @@ mod control_tests {
             sends(&rx),
             [format!("set {ME:#x}")],
             "a vehicle's halt and flush send nothing, nor a hand-over"
+        );
+    }
+
+    /// A teleport still waiting on its transport when our player is handed off is snapped as the
+    /// flush runs its event and acks it (`0x6ed0f0` at `0x6ed84e`): the flush has no transport wait,
+    /// which is the executor's alone (`0x71c600` at `0x6ef8cc`).
+    #[test]
+    fn a_flushed_teleport_that_waited_on_its_transport_snaps_before_its_ack() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let (mut world, rx) = fixture();
+        world.init_resource::<Time>();
+        world.spawn((
+            Camera::default(),
+            FlyCam {
+                yaw: 0.0,
+                pitch: 0.0,
+                speed: 0.0,
+            },
+        ));
+        hold(&mut world, VEHICLE, 0x9);
+        let t = TeleportMessage {
+            guid: ME,
+            counter: 6,
+            position: [50.0, 60.0, 70.0],
+            orientation: 0.0,
+            transport: Some((0x1FC0_0000_0000_0009, [1.0, 2.0, 3.0], 0.0)),
+            arrival: 0,
+        };
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.teleport_wait = Some(t);
+            p.driven.queue.enqueue(Queued {
+                time: 10,
+                event: MoveEvent::Server(movement_net::OwedAck::Teleport(t)),
+            });
+        }
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        let p = world.resource::<Player>();
+        assert_eq!(p.teleport_wait, None, "snapped at the flush");
+        assert!(p.teleported);
+        assert_eq!(p.pos, wow_to_bevy([50.0, 60.0, 70.0]));
+        let sent = sends(&rx);
+        assert!(
+            sent.iter().any(|s| s.starts_with("TeleportAck")),
+            "{sent:?}"
         );
     }
 
@@ -2940,6 +3035,7 @@ mod handover_tests {
             MessageReader<SelfCreateMover>,
         ),
         transports: crate::player::TransportQuery,
+        index: Res<GuidIndex>,
         body: Query<
             (
                 &Transform,
@@ -2969,6 +3065,7 @@ mod handover_tests {
             cam,
             (&mut r.0, &mut r.2, &mut r.3, &mut r.4),
             &transports,
+            &|g| index.0.contains_key(&g),
             Some(ME),
             driven.map(|(_, g, ..)| g.0),
             own_body.is_some(),
@@ -2984,6 +3081,7 @@ mod handover_tests {
             &mut r.6,
             Some(ME),
             &transports,
+            &|g| index.0.contains_key(&g),
             driven.map(|(t, ..)| (t.translation, t.rotation.to_euler(EulerRot::YXZ).0)),
             driven.map(|(_, g, m, m2)| {
                 (
@@ -3056,12 +3154,45 @@ mod handover_tests {
                 crate::transport::Transport::parked(),
             ))
             .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(BOAT, boat);
         app.update();
         let p = app.world().resource::<Player>();
         assert_eq!(p.teleport_wait, None);
         let ride = p.ride.as_ref().expect("boarded");
         assert_eq!((ride.guid, ride.entity), (BOAT, boat));
         assert_eq!(ride.local_pos, wow_to_bevy([1.0, 2.0, 3.0]));
+    }
+
+    /// A seated passenger's near teleport names its vehicle in the tail: any object in view ends
+    /// the wait (`0x4d4db0` with mask 1, `0x71c61b`), so it snaps at its handler with no transport
+    /// of ours for the guid.
+    #[test]
+    fn a_teleport_naming_a_unit_in_view_snaps_at_once() {
+        const VEHICLE: u64 = 0xF150_0081_2609_08CA;
+        let (mut app, ..) = harness();
+        app.world_mut().resource_mut::<Player>().active = true;
+        let e = app.world_mut().spawn(Guid(VEHICLE)).id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(VEHICLE, e);
+        let t = TeleportMessage {
+            guid: ME,
+            counter: 5,
+            position: [50.0, 60.0, 70.0],
+            orientation: 0.0,
+            transport: Some((VEHICLE, [0.0, 0.0, 1.0], 0.0)),
+            arrival: 0,
+        };
+        app.world_mut().write_message(t);
+        app.update();
+        let p = app.world().resource::<Player>();
+        assert_eq!(p.teleport_wait, None, "no wait");
+        assert!(p.teleported);
+        assert_eq!(p.pos, wow_to_bevy([50.0, 60.0, 70.0]));
     }
 
     /// A grant the mover setter takes (`0x729010`), ahead of the frame: our player handed over

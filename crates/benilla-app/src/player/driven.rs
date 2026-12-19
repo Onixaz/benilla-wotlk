@@ -131,6 +131,8 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) target: &'a dyn Fn(u64) -> Option<MVec3>,
     /// Whether liquid stands at a world point, the unit's object's query (`0x77f1e0`).
     pub(super) liquid: &'a dyn Fn(Vec3) -> bool,
+    /// Whether an object of any kind holds a guid (`0x4d4db0` with mask 1, `0x71c61b`).
+    pub(super) present: &'a dyn Fn(u64) -> bool,
     /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
     /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
     pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
@@ -227,7 +229,7 @@ impl PlayerUnit<'_> {
                 ..
             }) = head
             {
-                if t.transport.is_some_and(|(g, ..)| self.deck(g).is_none()) {
+                if t.transport.is_some_and(|(g, ..)| !(self.present)(g)) {
                     self.waited = true;
                     return;
                 }
@@ -526,17 +528,19 @@ pub(super) fn run_queue_over(
     time: u32,
     liquid: &dyn Fn(Vec3) -> bool,
 ) -> (Vec<super::movement_net::Outgoing>, bool) {
-    let (ran, stopped, _) = run_queue_among(player, time, liquid, &[]);
+    let (ran, stopped, _) = run_queue_among(player, time, liquid, &[], &|_| false);
     (ran, stopped)
 }
 
-/// [`run_queue_over`] among `decks`, with whether the executor waited (`0x6f081c`).
+/// [`run_queue_over`] among `decks` and the objects `present` holds, with whether the executor
+/// waited (`0x6f081c`).
 #[cfg(test)]
 pub(super) fn run_queue_among(
     player: &mut super::Player,
     time: u32,
     liquid: &dyn Fn(Vec3) -> bool,
     decks: &[Deck],
+    present: &dyn Fn(u64) -> bool,
 ) -> (Vec<super::movement_net::Outgoing>, bool, bool) {
     let flags2 = player.modes.flags2;
     let p = player;
@@ -549,6 +553,7 @@ pub(super) fn run_queue_among(
         path: &mut d.path,
         target: &|_| None,
         liquid,
+        present,
         events: Some(&mut d.queue),
         waiting: false,
         waited: false,
@@ -591,6 +596,8 @@ pub(super) fn flush_server(
         target: &|_| None,
         // The flush runs the server's events alone, never a pitch set.
         liquid: &|_| false,
+        // Nor the executor's wait.
+        present: &|_| true,
         events: None,
         waiting: false,
         waited: false,
@@ -890,6 +897,7 @@ impl Driven {
         world: &mut dyn FacetSource,
         target: &dyn Fn(u64) -> Option<MVec3>,
         liquid: &dyn Fn(Vec3) -> bool,
+        present: &dyn Fn(u64) -> bool,
         send: super::movement_net::SendMemory<'_>,
     ) -> bool {
         let now = run.now_ms;
@@ -932,6 +940,7 @@ impl Driven {
             path,
             target,
             liquid,
+            present,
             events: run.events.then_some(queue),
             waiting: run.waiting,
             waited: false,
@@ -1290,7 +1299,8 @@ mod tests {
         ] {
             player.driven.queue.enqueue(Queued { time: 100, event });
         }
-        let (ran, stopped, waited) = super::run_queue_among(&mut player, 100, &|_| false, &[]);
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[], &|_| false);
         assert!(ran.is_empty() && !stopped && waited, "it waits: {ran:?}");
         assert_eq!(player.driven.queue.events().count(), 2, "the queue whole");
         let boat = super::Deck {
@@ -1301,7 +1311,8 @@ mod tests {
             world_box: None,
             hull: None,
         };
-        let (ran, stopped, waited) = super::run_queue_among(&mut player, 120, &|_| false, &[boat]);
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 120, &|_| false, &[boat], &|g| g == BOAT);
         assert_eq!(
             ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
             [Sent::Ack(OwedAck::Teleport(t))]
@@ -1312,6 +1323,35 @@ mod tests {
             1,
             "the start behind it"
         );
+    }
+
+    /// The wait asks for any object with the tail's guid (`0x4d4db0` with mask 1, `0x71c61b`): a
+    /// vehicle in view, no deck of ours, lets a seated passenger's teleport run and ack at once.
+    #[test]
+    fn a_teleport_naming_a_vehicle_in_view_runs_at_once() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        const VEHICLE: u64 = 0xF150_0081_2609_08CA;
+        let mut player = crate::player::Player::default();
+        let t = crate::net::TeleportMessage {
+            guid: 7,
+            counter: 3,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: Some((VEHICLE, [0.0, 0.0, 1.0], 0.0)),
+            arrival: 0,
+        };
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::Server(OwedAck::Teleport(t)),
+        });
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[], &|g| g == VEHICLE);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [Sent::Ack(OwedAck::Teleport(t))]
+        );
+        assert!(stopped && !waited);
     }
 
     /// A clock read behind the last update's runs nothing and keeps the last update's time, where a
@@ -1350,9 +1390,15 @@ mod tests {
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
-        assert!(p
-            .driven
-            .step(&mut behind, &[], &mut none, &|_| None, &|_| false, send));
+        assert!(p.driven.step(
+            &mut behind,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            &|_| true,
+            send
+        ));
         assert_eq!(behind.asked.skipped, 0, "no time given up");
         assert_eq!(p.driven.last_ms, Some(1000), "the last update's time kept");
         assert_eq!(p.driven.queue.events().count(), 1, "the event waits");
@@ -1408,6 +1454,7 @@ mod tests {
                 &mut none,
                 &|_| None,
                 &|_| false,
+                &|_| true,
                 super::super::movement_net::SendMemory {
                     angles: &mut p.reported_angles,
                     turn: &mut p.deferred_turn,
@@ -1470,6 +1517,7 @@ mod tests {
             path: &mut path,
             target: &|_| None,
             liquid: &|_| false,
+            present: &|_| true,
             events: None,
             waiting: false,
             waited: false,
