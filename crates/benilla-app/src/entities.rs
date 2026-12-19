@@ -1591,6 +1591,9 @@ fn apply_unit_mat_alpha(
 }
 
 #[cfg(test)]
+mod alpha_1819_tests;
+
+#[cfg(test)]
 mod world_unit_tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
