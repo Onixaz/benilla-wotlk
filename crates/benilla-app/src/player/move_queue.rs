@@ -132,6 +132,11 @@ impl MoveQueue {
             .is_some_and(|q| (time.wrapping_sub(q.time) as i32) >= 0)
     }
 
+    /// The head, when it is due at `time`, left queued.
+    pub(crate) fn due_head(&self, time: u32) -> Option<&Queued> {
+        self.events.first().filter(|_| self.due(time))
+    }
+
     /// The head, when it is due at `time` (`0x6ef894`-`0x6ef89a`).
     pub(crate) fn pop_due(&mut self, time: u32) -> Option<Queued> {
         self.due(time).then(|| self.events.remove(0))

@@ -793,6 +793,15 @@ pub(super) fn apply_server_moves(
     own_body: Option<OwnBody>,
 ) -> Vec<movement_net::OwedAck> {
     let creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
+    // A teleport that waited on its transport lands once the transport is in view, ahead of the
+    // executor that runs its event (`0x6ef8c2`-`0x6ef8d3`).
+    if let Some(t) = player
+        .teleport_wait
+        .filter(|t| !awaits_transport(t, transports))
+    {
+        player.teleport_wait = None;
+        apply_teleport(player, cam, &t, transports, time.elapsed_secs());
+    }
     // Cross-map worldport: snap, bump `CurrentMap` for the terrain streamer, ack if required.
     for w in worldports.read() {
         player.teleported = true;
@@ -1266,7 +1275,13 @@ pub(super) fn receive_messages(
     let p = player;
     for t in teleports.read() {
         p.received_at.push((t.arrival, now_ms));
-        apply_teleport(p, cam, t, transports, time.elapsed_secs());
+        // One onto a transport not in view waits for it, as its event waits in the executor
+        // (`0x71c600` at `0x6ef8cc`).
+        if awaits_transport(t, transports) {
+            p.teleport_wait = Some(*t);
+        } else {
+            apply_teleport(p, cam, t, transports, time.elapsed_secs());
+        }
         p.held_teleports.push(*t);
     }
     for m in mode_msgs.read() {
@@ -1294,6 +1309,12 @@ pub(super) fn receive_messages(
             event: super::move_queue::MoveEvent::Server(ack),
         });
     }
+}
+
+/// Whether `t`'s tail names a transport not in view (`0x71c600`: a guid, and no object for it).
+fn awaits_transport(t: &TeleportMessage, transports: &super::TransportQuery) -> bool {
+    t.transport
+        .is_some_and(|(guid, ..)| !transports.iter().any(|(_, g, ..)| g.0 == guid))
 }
 
 /// Same-map teleport at its handler's step: the snap, aboard a deck its tail names or onto the
@@ -2936,6 +2957,46 @@ mod handover_tests {
         });
         app.update();
         assert!(app.world().resource::<Player>().teleported);
+    }
+
+    /// A teleport onto a transport not in view lands when the transport comes into view, as its
+    /// event waits in the executor until then (`0x71c600` at `0x6ef8cc`); its ack waits with it.
+    #[test]
+    fn a_teleport_onto_a_transport_not_in_view_lands_once_it_is() {
+        const BOAT: u64 = 0x1FC0_0000_0000_0009;
+        let (mut app, ..) = harness();
+        app.world_mut().resource_mut::<Player>().active = true;
+        let before = app.world().resource::<Player>().pos;
+        let t = TeleportMessage {
+            guid: ME,
+            counter: 4,
+            position: [50.0, 60.0, 70.0],
+            orientation: 0.0,
+            transport: Some((BOAT, [1.0, 2.0, 3.0], 0.5)),
+            arrival: 0,
+        };
+        app.world_mut().write_message(t);
+        app.update();
+        {
+            let p = app.world().resource::<Player>();
+            assert_eq!(p.teleport_wait, Some(t), "it waits");
+            assert_eq!(p.pos, before, "no snap");
+            assert!(p.ride.is_none());
+        }
+        let boat = app
+            .world_mut()
+            .spawn((
+                Guid(BOAT),
+                Transform::from_xyz(100.0, 0.0, 100.0),
+                crate::transport::Transport::parked(),
+            ))
+            .id();
+        app.update();
+        let p = app.world().resource::<Player>();
+        assert_eq!(p.teleport_wait, None);
+        let ride = p.ride.as_ref().expect("boarded");
+        assert_eq!((ride.guid, ride.entity), (BOAT, boat));
+        assert_eq!(ride.local_pos, wow_to_bevy([1.0, 2.0, 3.0]));
     }
 
     /// A grant the mover setter takes (`0x729010`), ahead of the frame: our player handed over

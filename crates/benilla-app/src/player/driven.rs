@@ -219,6 +219,19 @@ impl PlayerUnit<'_> {
                 self.waited = true;
                 return;
             }
+            // A teleport whose tail names a transport not in view waits the same way, the queue
+            // whole (`0x6ef8c2`-`0x6ef8d3`, `0x71c600`).
+            let head = self.events.as_deref().and_then(|q| q.due_head(time));
+            if let Some(super::move_queue::Queued {
+                event: E::Server(super::movement_net::OwedAck::Teleport(t)),
+                ..
+            }) = head
+            {
+                if t.transport.is_some_and(|(g, ..)| self.deck(g).is_none()) {
+                    self.waited = true;
+                    return;
+                }
+            }
             let Some(e) = self.events.as_deref_mut().and_then(|q| q.pop_due(time)) else {
                 return;
             };
@@ -513,6 +526,18 @@ pub(super) fn run_queue_over(
     time: u32,
     liquid: &dyn Fn(Vec3) -> bool,
 ) -> (Vec<super::movement_net::Outgoing>, bool) {
+    let (ran, stopped, _) = run_queue_among(player, time, liquid, &[]);
+    (ran, stopped)
+}
+
+/// [`run_queue_over`] among `decks`, with whether the executor waited (`0x6f081c`).
+#[cfg(test)]
+pub(super) fn run_queue_among(
+    player: &mut super::Player,
+    time: u32,
+    liquid: &dyn Fn(Vec3) -> bool,
+    decks: &[Deck],
+) -> (Vec<super::movement_net::Outgoing>, bool, bool) {
     let flags2 = player.modes.flags2;
     let p = player;
     let d = &mut p.driven;
@@ -520,7 +545,7 @@ pub(super) fn run_queue_over(
     let mut unit = PlayerUnit {
         asked: &mut asked,
         deadline: &mut d.deadline,
-        decks: &[],
+        decks,
         path: &mut d.path,
         target: &|_| None,
         liquid,
@@ -537,8 +562,9 @@ pub(super) fn run_queue_over(
         seat_tail: None,
     };
     unit.run_events(&mut d.block, time);
+    let waited = unit.waited;
     let stopped = asked.sync_at.is_some();
-    (asked.ran, stopped)
+    (asked.ran, stopped, waited)
 }
 
 /// One server's event as the outgoing mover's flush runs it (`0x6ed0f0` at `0x6ed84e`): applied
@@ -1239,6 +1265,53 @@ mod tests {
         assert_eq!(fall(0), (vec![beat], mf::FALLING));
         assert_eq!(fall(mf::FLYING), (vec![], 0));
         assert_eq!(fall(mf::ROOT), (vec![], 0));
+    }
+
+    /// A teleport whose tail names a transport not in view stops the executor at its event with
+    /// the queue whole (`0x71c600` at `0x6ef8cc`, `0x6ef8d3` -> `0x6f081c`), the events behind it
+    /// too; with the transport in view it runs and acks, and stops for its sync (`0x7415ce`).
+    #[test]
+    fn a_teleport_onto_a_transport_not_in_view_waits_for_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        const BOAT: u64 = 0x1FC0_0000_0000_0001;
+        let mut player = crate::player::Player::default();
+        let t = crate::net::TeleportMessage {
+            guid: 7,
+            counter: 2,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: Some((BOAT, [1.0, 0.0, 0.0], 0.0)),
+            arrival: 0,
+        };
+        for event in [
+            MoveEvent::Server(OwedAck::Teleport(t)),
+            MoveEvent::Start { forward: true },
+        ] {
+            player.driven.queue.enqueue(Queued { time: 100, event });
+        }
+        let (ran, stopped, waited) = super::run_queue_among(&mut player, 100, &|_| false, &[]);
+        assert!(ran.is_empty() && !stopped && waited, "it waits: {ran:?}");
+        assert_eq!(player.driven.queue.events().count(), 2, "the queue whole");
+        let boat = super::Deck {
+            guid: BOAT,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: super::deck_matrix(&Transform::IDENTITY),
+            world_box: None,
+            hull: None,
+        };
+        let (ran, stopped, waited) = super::run_queue_among(&mut player, 120, &|_| false, &[boat]);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [Sent::Ack(OwedAck::Teleport(t))]
+        );
+        assert!(stopped && !waited, "the ack's sync stops it");
+        assert_eq!(
+            player.driven.queue.events().count(),
+            1,
+            "the start behind it"
+        );
     }
 
     /// A clock read behind the last update's runs nothing and keeps the last update's time, where a

@@ -283,6 +283,9 @@ pub(crate) struct Player {
     pub(super) auto_as_move: bool,
     /// A teleport landed: the frame's auto-move ends and the loot closes (`0x72aec0(1, 0)`).
     pub(super) teleported: bool,
+    /// A teleport whose tail names a transport not in view: applied once it is, as the executor
+    /// runs its event then (`0x71c600` at `0x6ef8cc`).
+    pub(super) teleport_wait: Option<crate::net::TeleportMessage>,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
     /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
