@@ -732,9 +732,7 @@ pub(crate) fn run_input_pass(
         if covered || resync || deactivated {
             crate::ui_script::safe_world::release(p);
             if covered {
-                // The mask `-1` takes autorun's bit too (`0x5fa506`-`0x5fa524`).
                 if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
-                    player.autorun = false;
                     player.synced.reset();
                 }
             } else if deactivated {
@@ -747,9 +745,7 @@ pub(crate) fn run_input_pass(
         }
         if let Some(s) = script.as_mut() {
             // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
-            s.set_control_word(
-                p.state.control_word() | if autorun && !covered { 0x1000 } else { 0 },
-            );
+            s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
         }
         crate::ui_script::safe_world::release(p);
         crate::player::camera::world_mouse_head(world, covered);
@@ -2933,22 +2929,6 @@ mod tests {
             "ele",
             "the clear's normal mode repicks the frame under the still pointer"
         );
-    }
-
-    /// The world enter's mask `-1` takes autorun's bit with the rest (`0x5fa450` at `0x5fac72`,
-    /// `0x5fa506`-`0x5fa524`): the run does not outlive the loading cover.
-    #[test]
-    fn the_world_enter_clear_ends_autorun() {
-        let mut app = vm_harness(with_addon(ORDER_BINDINGS));
-        app.init_resource::<crate::player::Player>();
-        app.world_mut()
-            .resource_mut::<crate::player::Player>()
-            .autorun = true;
-        app.update();
-        assert!(app.world().resource::<crate::player::Player>().autorun);
-        app.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
-        app.update();
-        assert!(!app.world().resource::<crate::player::Player>().autorun);
     }
 
     /// Each message is matched to the window's post of it: a key no window posted (a probe's) does

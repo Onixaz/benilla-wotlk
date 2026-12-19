@@ -228,6 +228,8 @@ mod tests {
             benilla_ui::script::HeldInput::MoveForward,
         ));
         world.insert_resource(binds);
+        world.init_resource::<crate::player::Player>();
+        world.resource_mut::<crate::player::Player>().autorun = true;
         let cursor = bevy::window::CursorOptions {
             visible: false,
             ..Default::default()
@@ -278,6 +280,10 @@ mod tests {
         on_trigger_movie_for_test(&mut world, 2);
         assert!(world.resource::<MoviePlaying>().is_playing());
         assert_eq!(word_and_cursor(&mut world).0, 0);
+        assert!(
+            !world.resource::<crate::player::Player>().autorun,
+            "the mask `-1` takes autorun's bit (`0x5fa506`-`0x5fa524`)"
+        );
     }
 
     fn on_trigger_movie_for_test(world: &mut World, movie_id: u32) {
