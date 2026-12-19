@@ -72,16 +72,18 @@ pub(super) fn apply_model_visibility(
     // else carries its owner's hide to it.
     card_owners: Query<&InheritedVisibility>,
     forced_roots: Query<(), With<super::ForcedProjection>>,
-    // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` state) are judged
-    // every frame. Static parked parts (~18k in a city) are already `Visibility::Hidden` and need
-    // re-judging only when camera, farclip, portal PVS, exterior windows, or debug toggles move,
-    // or when the part itself moved.
+    // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` / `RenderFade`
+    // state) are judged every frame: the reference reads the model alpha every frame
+    // (`0x821ea3`-`0x821efd`). Static parked parts (~18k in a city) are already `Visibility::Hidden`
+    // and need re-judging only when camera, farclip, portal PVS, exterior windows, or debug
+    // toggles move, or when the part itself moved or its instance alpha changed.
     mut active_parts: Query<
         PartRow,
         Or<(
             Without<super::park::ParkedMesh>,
             With<crate::doodad_anim::MatAnim>,
             With<crate::billboard::BillboardCard>,
+            With<RenderFade>,
         )>,
     >,
     mut parked_static: Query<
@@ -90,6 +92,7 @@ pub(super) fn apply_model_visibility(
             With<super::park::ParkedMesh>,
             Without<crate::doodad_anim::MatAnim>,
             Without<crate::billboard::BillboardCard>,
+            Without<RenderFade>,
         ),
     >,
     // Parked static parts that moved this frame: a doodad riding a transport parks while the ship
@@ -100,9 +103,27 @@ pub(super) fn apply_model_visibility(
             With<super::park::ParkedMesh>,
             Without<crate::doodad_anim::MatAnim>,
             Without<crate::billboard::BillboardCard>,
+            Without<RenderFade>,
             Changed<GlobalTransform>,
         ),
     >,
+    // Parked static parts whose instance alpha moved this frame (the aura and self writers rewrite
+    // `FadeMaterials::instance_alpha`): they are re-judged on it under a still camera, as
+    // `0x821ea3`-`0x821efd` reads the model alpha every frame.
+    changed_fade_parts: Query<
+        Entity,
+        (
+            With<super::park::ParkedMesh>,
+            Without<crate::doodad_anim::MatAnim>,
+            Without<crate::billboard::BillboardCard>,
+            Without<RenderFade>,
+            Changed<FadeMaterials>,
+        ),
+    >,
+    // A ramp or pending appear fade dropped from a parked part leaves its alpha inputs changed
+    // without a component write to read.
+    mut removed_render_fade: RemovedComponents<RenderFade>,
+    mut removed_pending_appear: RemovedComponents<PendingAppearFade>,
     changed_instances: Query<(), Changed<WmoPortalInstance>>,
     mut last_static_key: Local<Option<(Option<Vec3>, Option<Vec3>, f32)>>,
     // A building's MLIQ surfaces: a `WmoGroupVis` but no `ModelPart`, so none of the submesh
@@ -322,6 +343,21 @@ pub(super) fn apply_model_visibility(
         parked_static.par_iter_mut().for_each(&judge);
     } else {
         for e in &moved_parked {
+            if let Ok(row) = parked_static.get_mut(e) {
+                judge(row);
+            }
+        }
+        for e in &changed_fade_parts {
+            if let Ok(row) = parked_static.get_mut(e) {
+                judge(row);
+            }
+        }
+        for e in removed_render_fade.read() {
+            if let Ok(row) = parked_static.get_mut(e) {
+                judge(row);
+            }
+        }
+        for e in removed_pending_appear.read() {
             if let Ok(row) = parked_static.get_mut(e) {
                 judge(row);
             }
@@ -919,7 +955,7 @@ mod tests {
         crate::doodad_anim::MatAnim::new(anim, 0.0, true)
     }
 
-    fn visibility_app() -> App {
+    fn visibility_base() -> App {
         let mut app = App::new();
         app.init_resource::<DebugState>()
             .init_resource::<Time>()
@@ -927,8 +963,13 @@ mod tests {
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
-            .init_resource::<super::super::FarSideTwins>()
-            .add_systems(Update, apply_model_visibility);
+            .init_resource::<super::super::FarSideTwins>();
+        app
+    }
+
+    fn visibility_app() -> App {
+        let mut app = visibility_base();
+        app.add_systems(Update, apply_model_visibility);
         app
     }
 
@@ -1067,6 +1108,120 @@ mod tests {
             vis(&app, ramping),
             Visibility::Inherited,
             "the half-way ramp (0.125) draws"
+        );
+    }
+
+    /// A parked pending part (hidden under the loading cover past the park hysteresis) arms its
+    /// appear fade under a still camera and shows once the ramp clears the floor: the reference
+    /// reads the model alpha every frame (`0x821ea3`-`0x821efd`), so the part cannot stay stuck
+    /// hidden until the camera moves.
+    #[test]
+    fn a_parked_pending_part_shows_when_its_appear_fade_arms_under_a_still_camera() {
+        let mut app = visibility_base();
+        app.init_resource::<crate::view::Viewer>()
+            .add_systems(Update, crate::model_fade::arm_appear_fade)
+            .add_systems(
+                PostUpdate,
+                (crate::model_fade::apply_render_fade, apply_model_visibility).chain(),
+            );
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        app.world_mut()
+            .resource_mut::<crate::view::Viewer>()
+            .world_covered = true;
+        let part = app
+            .world_mut()
+            .spawn((
+                part_bundle(),
+                fade_materials(1.0),
+                PendingAppearFade {
+                    since: 0.0,
+                    arrived: 0.0,
+                },
+                super::super::park::ParkedMesh(Handle::default()),
+                MeshTag(0),
+                MeshMaterial3d::<WowModelMaterial>(Handle::default()),
+            ))
+            .id();
+        let vis = |app: &App| *app.world().entity(part).get::<Visibility>().unwrap();
+        // Parked hidden under the cover: past the 30-frame hysteresis, still pending.
+        for frame in 0..31 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_to(std::time::Duration::from_secs_f32(0.1 * (frame + 1) as f32));
+            app.update();
+            assert_eq!(vis(&app), Visibility::Hidden, "frame {frame}: waiting");
+            assert!(
+                app.world().entity(part).contains::<PendingAppearFade>(),
+                "frame {frame}: still pending under the cover"
+            );
+        }
+        // The cover lifts: the fade arms with a still camera and still root.
+        app.world_mut()
+            .resource_mut::<crate::view::Viewer>()
+            .world_covered = false;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_to(std::time::Duration::from_secs_f32(3.3));
+        app.update();
+        assert!(
+            app.world().entity(part).contains::<RenderFade>(),
+            "the pending fade armed"
+        );
+        assert_eq!(
+            vis(&app),
+            Visibility::Hidden,
+            "the ramp starts at 0, below the floor"
+        );
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_to(std::time::Duration::from_secs_f32(3.5));
+        app.update();
+        assert_eq!(
+            vis(&app),
+            Visibility::Inherited,
+            "the armed ramp's alpha (0.1³ · 1.0 > 0.0001) shows the parked part"
+        );
+    }
+
+    /// A parked part whose `FadeMaterials::instance_alpha` rises (the aura or self fade release)
+    /// is re-judged that frame under a still camera: the reference reads the model alpha every
+    /// frame (`0x821ea3`-`0x821efd`), so it draws the frame its alpha rises.
+    #[test]
+    fn a_parked_part_whose_instance_alpha_rises_shows_under_a_still_camera() {
+        let mut app = visibility_app();
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        let part = app
+            .world_mut()
+            .spawn((
+                part_bundle(),
+                fade_materials(0.0),
+                super::super::park::ParkedMesh(Handle::default()),
+            ))
+            .id();
+        let vis = |app: &App| *app.world().entity(part).get::<Visibility>().unwrap();
+        app.update();
+        assert_eq!(
+            vis(&app),
+            Visibility::Hidden,
+            "instance alpha 0 hides the parked part"
+        );
+        app.world_mut()
+            .get_mut::<FadeMaterials>(part)
+            .unwrap()
+            .instance_alpha = 1.0;
+        app.update();
+        assert_eq!(
+            vis(&app),
+            Visibility::Inherited,
+            "the instance alpha release shows the parked part under a still camera"
         );
     }
 }
