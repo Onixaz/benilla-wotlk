@@ -277,9 +277,9 @@ pub(crate) enum PostPaint {
 /// world step (`0x4fa057` -> `0x56d050`), the nameplate focus (`0x4fa0c8`-`0x4fa0ee`), the mouse
 /// hit test (`0x4fa13a` -> `0x4f9da0`) on the focus the last walk's mouse move left (`0x4953f8`),
 /// the cursor's mode on its verdict (`0x4fa314`, `0x4fa31e`), the object track (`0x4fa329` ->
-/// `0x4f5980`), the input control's step's vehicle aim (`0x4fa33c` -> `0x5fab70`, its angle report
-/// `0x5fac4b`), the interact target (`0x4fa34a`), the corpse distance (`0x4fa34f`), the spirit
-/// healer's (`0x4fa354`) and the pending mail's countdown (`0x4fa360`).
+/// `0x4f5980`), the input control's step's angle report (`0x4fa33c` -> `0x5fab70` -> `0x5fac4b`),
+/// the interact target (`0x4fa34a`), the corpse distance (`0x4fa34f`), the spirit healer's
+/// (`0x4fa354`) and the pending mail's countdown (`0x4fa360`).
 #[derive(ScheduleLabel, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WorldFrameWork;
 
@@ -303,8 +303,9 @@ pub(crate) enum IdleHandler {
     /// `0x6f1490`, the movement idle: registered at 2.0 by the movement init (`0x4015d3`, from the
     /// game init at `0x405662`), unregistered by the game's destroy (`0x4065f7`). Our player's
     /// control and its teleport snap, the transports (`0x6f14ae`); the cast a move start ends is the
-    /// move verb's, in the input pass (`0x5faa40`), and the input control's per-frame step is the
-    /// world frame's work (`0x4fa33c` -> `0x5fab70`).
+    /// move verb's, in the input pass (`0x5faa40`); the input control's per-frame step's angle
+    /// report is the world frame's work (`0x4fa33c` -> `0x5fab70` -> `0x5fac4b`), and mouselook's
+    /// vehicle pitch is the relative move's (`0x5fba60` at `0x512ce7`), ahead in the poll.
     Movement,
     /// `0x6e2be0`, auto-combat: registered by the combat-mode enter's auto-ranged path
     /// (`0x6e4b3a`), which `0x6d71e0`'s term takes (`autoRangedCombat` on and an auto-ranged spell

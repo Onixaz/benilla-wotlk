@@ -281,6 +281,10 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_party::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
+    // Mouselook's vehicle pitch at the relative move (`0x5fba60` at `0x512ce7` -> `0x5fb3a0` at
+    // `0x5fbb9d`, the camera route `0x5fbbb4` -> `0x6023d0` -> `0x5fbe70` at `0x6025f4`), ahead of
+    // the movement idle whose clamp and look sync read its rig facts (`0x6f0f70`).
+    ("benilla_app::vehicle::drive_vehicle_aim", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
     ("benilla_world::wdl::", "Net"),
@@ -773,7 +777,7 @@ const WORLD_FRAME_WORK: &[&str] = &[
     "::target::reticle::update_reticle",
     "::cursor::write_world_cursor",
     "::ui_tooltip::drive_mouseover_tooltip",
-    "::vehicle::drive_vehicle_aim",
+    "::vehicle::report_vehicle_aim_angle",
     "::ui_session::update_interact_target",
     "::death::resolve_corpse_position",
     "::death::update_corpse_distance",

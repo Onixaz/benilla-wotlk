@@ -185,6 +185,12 @@ impl Plugin for VehiclePlugin {
                     passenger::advance_transits
                         .in_set(crate::game_loop::WorldStep::Passengers)
                         .after(crate::far_sight::world_update_leg),
+                    // Mouselook's vehicle pitch at the relative move (`0x5fba60` at `0x512ce7` ->
+                    // `0x5fb3a0` at `0x5fbb9d`; the camera route `0x5fbbb4` -> `0x6023d0` ->
+                    // `0x5fbe70` at `0x6025f4`): in the unit feed ahead of the movement idle
+                    // (`0x6f1490`), whose turn clamp reads the facing range (`0x6f0f70`) and whose
+                    // look sync reads the aim's pitch.
+                    drive_vehicle_aim.in_set(crate::ui_unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's: it
                     // reads the release keys the last frame's render fired (`0x81c9c0` at
@@ -217,12 +223,14 @@ impl Plugin for VehiclePlugin {
                         .after(crate::entities::DisplaySwapSet),
                 ),
             )
-            // The input control's per-frame step's vehicle aim (`0x4fa33c` -> `0x5fab70`, its angle
-            // report `0x5fac4b`): in the world frame's work after the object track (`0x4fa329`) and
-            // ahead of the interact target (`0x4fa34a`).
+            // The input control's per-frame step's angle report (`0x4fa33c` -> `0x5fab70`, its
+            // pitching mover report at `0x5fac4b`): in the world frame's work after the object
+            // track (`0x4fa329`) and ahead of the interact target (`0x4fa34a`). The step's
+            // free-look facing sync (`0x5fabaf`-`0x5fac29`) is behind the joystick gate
+            // (`0x5faba2`, `0x5fabaf`), not taken (no joystick).
             .add_systems(
                 crate::game_loop::WorldFrameWork,
-                drive_vehicle_aim
+                report_vehicle_aim_angle
                     .after(crate::ui_tooltip::MouseoverTrackSet)
                     .before(crate::ui_session::update_interact_target),
             )
@@ -832,10 +840,13 @@ fn request_step(
     angles
 }
 
-/// The input control's per-frame step (`0x4fa33c` -> `0x5fab70`): the free-look sync's pitch
-/// (`0x5fabaf`-`0x5fac2e`, the setter `0x5fb3a0` queueing the movement event), and the angle
-/// report (`0x5fac35`-`0x5fac4b`) on every frame the mover's movement flags hold `0xc0`
-/// (pitching), reading the mover's pitch through `+0x14c`; `0x5fa910` needs a vehicle record alone.
+/// Mouselook's vehicle pitch at the relative move (`0x5fba60` at `0x512ce7`): a row holding the
+/// camera's pitch takes the mouse's vertical motion (`0x5fb3a0` at `0x5fbb9d`, clock `0x5fbb94`),
+/// any other the camera's pitch past its offset as the facing syncs (`0x5fbbb4` -> `0x6023d0` ->
+/// `0x5fbe70` at `0x6025f4`, clock `0x6025aa`), and sets the rig facts the movement idle reads
+/// (`0x6f0f70`'s turn clamp, the look sync's pitch gate). The input control's per-frame step's
+/// free-look facing sync (`0x5fabaf`-`0x5fac29`) is behind the joystick gate (`0x5faba2` cmp
+/// `[0xad192c]`, -1; `0x5fabaf` `[ic+4] & 0x6000000`), not taken (no joystick).
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn drive_vehicle_aim(
     mut commands: Commands,
@@ -905,14 +916,6 @@ fn drive_vehicle_aim(
         // The aim owns the mover's pitch: the free look's account leaves it to the mouse route.
         rig.vehicle_pitch = Some(player.driven.block.pitch);
     }
-    // `0x5fac2f`-`0x5fac4b`: a pitching mover reports its pitch every frame, no `0x400` gate.
-    if let Some(rec) = rec.filter(|_| {
-        player.driven.block.flags
-            & (benilla_movement::flags::PITCH_UP | benilla_movement::flags::PITCH_DOWN)
-            != 0
-    }) {
-        angles.push(control::angle_update(rec, player.driven.block.pitch));
-    }
     for angle in angles {
         commands.queue(move |world: &mut World| {
             crate::ui_script::safe_world::raise(
@@ -922,6 +925,38 @@ fn drive_vehicle_aim(
             )
         });
     }
+}
+
+/// The input control's per-frame step's angle report (`0x4fa33c` -> `0x5fab70`): a mover whose
+/// movement flags hold `0xc0` (pitching) reports its pitch (`0x5fac35`-`0x5fac4b`) reading the
+/// mover's pitch through `+0x14c`, with `0x5fa910` needing only a vehicle record.
+fn report_vehicle_aim_angle(
+    mut commands: Commands,
+    mover: Query<Option<&Vehicle>, With<crate::net::ActiveMover>>,
+    player: Option<Res<crate::player::Player>>,
+    tables: Res<VehicleTables>,
+) {
+    let Some(player) = player else {
+        return;
+    };
+    let Ok(vehicle) = mover.single() else {
+        return;
+    };
+    let Some(rec) = vehicle.and_then(|v| tables.vehicle(v.id)).filter(|_| {
+        player.driven.block.flags
+            & (benilla_movement::flags::PITCH_UP | benilla_movement::flags::PITCH_DOWN)
+            != 0
+    }) else {
+        return;
+    };
+    let angle = control::angle_update(rec, player.driven.block.pitch);
+    commands.queue(move |world: &mut World| {
+        crate::ui_script::safe_world::raise(
+            world,
+            "VEHICLE_ANGLE_UPDATE",
+            control::angle_args(angle),
+        )
+    });
 }
 
 #[cfg(test)]

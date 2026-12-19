@@ -1167,3 +1167,71 @@ fn the_aim_pitch_turns_in_the_movement_layer_and_reports_every_frame() {
         prev = pitch;
     }
 }
+
+/// Mouselook's vehicle pitch is the relative move's (`0x5fba60` at `0x512ce7` -> `0x5fb3a0` at
+/// `0x5fbb9d`; the camera route `0x5fbbb4` -> `0x6023d0` -> `0x5fbe70` at `0x6025f4`), set ahead of
+/// the movement idle (`0x6f1490`) so the pitch event it queues at the move's clock runs in that
+/// frame's movement idle: one frame with vertical mouse motion applies the mover's pitch.
+#[test]
+fn a_mouse_aimed_pitch_turns_in_the_same_frames_movement_idle() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    super::input_characterization_tests::uncovered(&mut rig);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+    {
+        let world = rig.app.world_mut();
+        let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+        let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+        rec.flags = 0x40;
+        rec.pitch_min = -1.0;
+        rec.pitch_max = 1.0;
+        rec.mouse_look_offset_pitch = 0.0;
+        world
+            .resource_mut::<crate::vehicle::VehicleTables>()
+            .catalog = std::sync::Arc::new(catalog);
+    }
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("MouselookStart()"))
+        .expect("a VM")
+        .expect("the chunk runs");
+    // A look session is up and the aim's first camera pitch is seen.
+    rig.run(2);
+    let pitch = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::player::Player>()
+            .driven
+            .block
+            .pitch
+    };
+    assert_eq!(pitch(&rig), 0.0, "no motion, no pitch yet");
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 100.0),
+        });
+    rig.run(1);
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        (p.driven.block.pitch - p.mouse_aim_pitch()).abs() < 1e-5 && p.mouse_aim_pitch() < -0.1,
+        "the move's pitch set ran in this frame's movement idle: aim {}, block {}",
+        p.mouse_aim_pitch(),
+        p.driven.block.pitch
+    );
+}
