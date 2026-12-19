@@ -35,7 +35,7 @@ pub(crate) use shot::add_send_for_tests;
 pub(crate) use shot::{LocalTrajectoryGos, TrajectoryCast, TrajectoryCasts};
 
 pub(crate) use control::{
-    init_unit_system, mover_disabled, set_active_mover, take_own_mover, MoverGlobal,
+    init_unit_system, mover_disabled, report_angle, set_active_mover, take_own_mover, MoverGlobal,
 };
 #[cfg(test)]
 pub(crate) use passenger::Transit;
@@ -457,6 +457,7 @@ pub(crate) struct VehicleLive<'w, 's> {
     names: Option<Res<'w, crate::names::NameCache>>,
     tables: Option<Res<'w, VehicleTables>>,
     aim: Option<ResMut<'w, aim::VehicleAim>>,
+    player: Option<Res<'w, crate::player::Player>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
 }
 
@@ -520,8 +521,9 @@ impl VehicleLive<'_, '_> {
         AimUnit { guid, pitch, rec }
     }
 
+    /// The mover's movement pitch (`[mover]`'s vtable `+0x14c`).
     fn pitch(&self) -> f32 {
-        self.aim.as_ref().map_or(0.0, |a| a.pitch)
+        self.player.as_deref().map_or(0.0, |p| p.driven.block.pitch)
     }
 
     /// `VehicleAimSetNormPower`'s write.
@@ -679,7 +681,8 @@ impl VehicleRead for VehicleLive<'_, '_> {
 /// One vehicle verb's request inside its call: its send, its pitch or its key; a pitch's angle
 /// update raised in turn (`0x5fb3f3`).
 pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
-    let Ok(angles) = world.run_system_cached_with(request_step, request) else {
+    let at = crate::player::mover_sync::input_time(world);
+    let Ok(angles) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
     };
     if !angles.is_empty() {
@@ -696,7 +699,7 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
 /// (`0x5d46f0`, flag `0x2000000`). Otherwise the plain request.
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn request_step(
-    In(request): In<VehicleRequest>,
+    In((request, at)): In<(VehicleRequest, u32)>,
     net: Option<Res<crate::net::NetCommands>>,
     me: Query<Option<&Passenger>, With<crate::net::SelfPlayer>>,
     mut units: Query<
@@ -709,7 +712,7 @@ fn request_step(
         With<ObjectStore>,
     >,
     (index, global): (Res<GuidIndex>, Option<Res<MoverGlobal>>),
-    player: Option<Res<crate::player::Player>>,
+    mut player: Option<ResMut<crate::player::Player>>,
     tables: Res<VehicleTables>,
     time: Res<Time<Real>>,
     mut stop: ResMut<SeatStop>,
@@ -731,14 +734,6 @@ fn request_step(
         (g, v.copied())
     });
     let mover_rec = mover_vehicle.and_then(|v| tables.vehicle(v.id));
-    // The mover's status, its second word the one it keeps (`0x987153`).
-    let pose = player.as_deref().map(|p| aim::MoverPose {
-        guid: mover,
-        flags: p.move_flags(),
-        flags2: p.move_flags2(),
-        pos: benilla_assets::coords::bevy_to_wow(p.pos),
-        orientation: p.facing().rem_euclid(std::f32::consts::TAU),
-    });
     let seated = me.single().ok().flatten().copied();
     let controlled = mover != 0 && seated.is_some_and(|p| p.vehicle == mover);
     // The controlled vehicle's report: the mover's pose, our seat stopped first.
@@ -789,8 +784,10 @@ fn request_step(
         // The mover's pitch, at our aim; or the aim unit's own, the vehicle the mover sits in a
         // control seat of, which `VehicleAimRequestNormAngle` asks (`0x5fb8c0`).
         VehicleRequest::Pitch { unit, pitch } => {
-            if let Some(pose) = pose.as_ref().filter(|_| unit == mover && mover != 0) {
-                aim::set_pitch(&mut aim, pose, mover_rec, pitch, net, &mut angles);
+            if unit == mover && mover != 0 {
+                if let Some(p) = player.as_deref_mut() {
+                    aim::set_pitch(&mut aim, p, mover_rec, pitch, at, &mut angles);
+                }
             } else if let Some(e) = index.0.get(&unit).copied().filter(|_| mover != 0) {
                 if let Ok((tf, v, f, motion)) = units.get_mut(e) {
                     let rec = v.and_then(|v| tables.vehicle(v.id));
@@ -816,9 +813,11 @@ fn request_step(
         }
         // `0x5fb4b0`: the held aim, else the mover's pitch, plus the step.
         VehicleRequest::AimChange(delta) => {
-            if let Some(pose) = pose.as_ref().filter(|_| mover != 0) {
-                let from = aim.held.unwrap_or(aim.pitch);
-                aim::set_pitch(&mut aim, pose, mover_rec, from + delta, net, &mut angles);
+            if mover != 0 {
+                if let Some(p) = player.as_deref_mut() {
+                    let from = aim.stored.unwrap_or(p.driven.block.pitch);
+                    aim::set_pitch(&mut aim, p, mover_rec, from + delta, at, &mut angles);
+                }
             }
             None
         }
@@ -833,26 +832,24 @@ fn request_step(
     angles
 }
 
-/// Turn the mover's pitch under its keys or toward its target, at its pitch rate; each angle the
-/// turn reports raises once the step's writes apply (`0x5fa910`, the per-frame report at
-/// `0x5fac4b` in `0x5fab70`).
+/// The input control's per-frame step (`0x4fa33c` -> `0x5fab70`): the free-look sync's pitch
+/// (`0x5fabaf`-`0x5fac2e`, the setter `0x5fb3a0` queueing the movement event), and the angle
+/// report (`0x5fac35`-`0x5fac4b`) on every frame the mover's movement flags hold `0xc0`
+/// (pitching), reading the mover's pitch through `+0x14c`; `0x5fa910` needs a vehicle record alone.
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn drive_vehicle_aim(
     mut commands: Commands,
-    net: Option<Res<crate::net::NetCommands>>,
     mover: Query<
         (
-            &crate::net::Guid,
             Option<&Vehicle>,
-            Option<&crate::net::UnitSpeeds>,
             Option<&crate::net::ObjectStore>,
             Option<&Passenger>,
         ),
         With<crate::net::ActiveMover>,
     >,
-    player: Option<Res<crate::player::Player>>,
+    player: Option<ResMut<crate::player::Player>>,
     tables: Res<VehicleTables>,
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut aim: ResMut<aim::VehicleAim>,
     (mut rig, index, vehicles): (
         Option<ResMut<crate::player::CameraControl>>,
@@ -868,24 +865,13 @@ fn drive_vehicle_aim(
         r.vehicle_fixed_facing = false;
         std::mem::take(&mut r.aim_pitch_delta)
     });
-    let (Some(net), Some(player)) = (net, player) else {
+    let Some(mut player) = player else {
         return;
     };
-    let Ok((guid, vehicle, speeds, store, seat)) = mover.single() else {
+    let Ok((vehicle, store, seat)) = mover.single() else {
         return;
-    };
-    let pose = aim::MoverPose {
-        guid: guid.0,
-        flags: player.move_flags(),
-        flags2: player.move_flags2(),
-        pos: benilla_assets::coords::bevy_to_wow(player.pos),
-        orientation: player.facing().rem_euclid(std::f32::consts::TAU),
     };
     let rec = vehicle.and_then(|v| tables.vehicle(v.id));
-    // Without `0x40` the keys pitch the block (`0x6f1367`): the aim starts from where it stands.
-    if rec.is_some_and(|r| r.flags & 0x40 == 0) && aim.turning == 0 {
-        aim.pitch = player.mover_pitch();
-    }
     let mut angles = Vec::new();
     if let Some(rig) = rig.as_deref_mut() {
         let in_motion = seat.is_some_and(|p| matches!(p.state, 2 | 5));
@@ -904,32 +890,28 @@ fn drive_vehicle_aim(
         });
         let syncing = rig.freelook()
             && targeting::may_sync_facing(store, seat, index.as_deref(), &vehicles, &tables);
-        let held = aim::holds_camera_pitch(rec, pose.flags);
+        let flags = player.move_flags();
+        let held = aim::holds_camera_pitch(rec, flags);
         // The camera keeps its pitch from the next frame on.
         rig.hold_pitch_for_aim = held && syncing;
         let mouse = aim::MouseAim {
             syncing,
-            can_pitch: aim::camera_may_pitch(Some(rec), pose.flags, pose.flags2, upright),
+            can_pitch: aim::camera_may_pitch(Some(rec), flags, player.move_flags2(), upright),
             held,
             camera_pitch: player.mouse_aim_pitch(),
             delta,
         };
-        aim::mouse_aim(&mut aim, &pose, rec, &mouse, &net, &mut angles);
+        aim::mouse_aim(&mut aim, &mut player, rec, &mouse, clock.now(), &mut angles);
+        // The aim owns the mover's pitch: the free look's account leaves it to the mouse route.
+        rig.vehicle_pitch = Some(player.driven.block.pitch);
     }
-    if aim.target.is_some() || aim.keys != [false, false] || aim.turning != 0 {
-        let rate = speeds.map_or(std::f32::consts::PI, |s| s.0.pitch_rate);
-        aim::drive(
-            &mut aim,
-            &pose,
-            rec,
-            rate,
-            time.delta_secs(),
-            &net,
-            &mut angles,
-        );
-    }
-    if let (Some(_), Some(rig)) = (rec, rig.as_deref_mut()) {
-        rig.vehicle_pitch = Some(aim.pitch);
+    // `0x5fac2f`-`0x5fac4b`: a pitching mover reports its pitch every frame, no `0x400` gate.
+    if let Some(rec) = rec.filter(|_| {
+        player.driven.block.flags
+            & (benilla_movement::flags::PITCH_UP | benilla_movement::flags::PITCH_DOWN)
+            != 0
+    }) {
+        angles.push(control::angle_update(rec, player.driven.block.pitch));
     }
     for angle in angles {
         commands.queue(move |world: &mut World| {

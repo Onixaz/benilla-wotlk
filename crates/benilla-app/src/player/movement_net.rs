@@ -248,7 +248,7 @@ impl SendMemory<'_> {
             {
                 return self.deferred_axis(out, flags2, Axis::Turn, kind, st, time);
             }
-            MoveEvent::StartPitch { .. } | MoveEvent::StopPitch
+            MoveEvent::StartPitch { .. } | MoveEvent::StopPitch | MoveEvent::StopPitchAtAngle
                 if flags2 & FULL_SPEED_PITCHING != 0 =>
             {
                 return self.deferred_axis(out, flags2, Axis::Pitch, kind, st, time);

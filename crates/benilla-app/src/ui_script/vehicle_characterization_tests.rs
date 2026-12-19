@@ -939,6 +939,16 @@ fn pitch_frame(rig: &mut Rig) -> String {
     .expect("the log")
 }
 
+/// The Demolisher's create block grants `ALWAYS_ALLOW_PITCHING` (`0x20`), which the movement
+/// layer's pitch start needs on land (`0x989220`).
+fn grant_always_allow_pitching(rig: &mut Rig) {
+    let e = entity(rig, DEMOLISHER);
+    rig.app
+        .world_mut()
+        .entity_mut(e)
+        .insert(crate::vehicle::MoveFlags2(0x20));
+}
+
 /// The Demolisher in our control, its aim's up key held (`VehicleAimUpStart`): each frame's angle
 /// report (`0x5fa910`, the input control's step at `0x4fa33c` -> `0x5fac4b`) comes after the world
 /// frame's own `OnUpdate` (`0x4fa052`) and ahead of a `UIParent` child's, later in the walk.
@@ -948,6 +958,7 @@ fn a_pitching_movers_angle_against_the_frames_on_updates() {
         return;
     };
     ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    grant_always_allow_pitching(&mut rig);
     rig.packets(
         vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
         3,
@@ -988,6 +999,7 @@ fn a_pitching_movers_angle_against_the_frames_on_updates() {
 fn aiming_demolisher() -> Option<Rig> {
     let mut rig = demolisher_rig()?;
     ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    grant_always_allow_pitching(&mut rig);
     rig.packets(
         vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
         3,
@@ -1048,4 +1060,110 @@ fn a_held_aims_angle_comes_between_the_world_frame_and_its_child() {
         frames,
         [["wf", "angle", "wfchild"], ["wf", "angle", "wfchild"]],
     );
+}
+
+/// The aim's pitch is the mover's movement pitch: the key's press queues the pitch-to-angle event
+/// (`0x6f1310` -> `0x6ef490`, event `0x36`), the movement idle turns it and queues the stop at the
+/// limit (`0x6ef7a0`, event `0x33`), and the input control's per-frame step (`0x5fac35`-`0x5fac4b`)
+/// reports the pitch every pitching frame for any vehicle record, with no `0x400` gate.
+#[test]
+fn the_aim_pitch_turns_in_the_movement_layer_and_reports_every_frame() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    grant_always_allow_pitching(&mut rig);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+    {
+        let world = rig.app.world_mut();
+        let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+        let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+        rec.flags = 0x40;
+        rec.pitch_min = -1.0;
+        rec.pitch_max = 1.0;
+        world
+            .resource_mut::<crate::vehicle::VehicleTables>()
+            .catalog = std::sync::Arc::new(catalog);
+        let p = &mut *world.resource_mut::<crate::player::Player>();
+        // A headless rig streams no terrain, so the settle hold never releases on its own.
+        p.settling = false;
+        p.driven.block.pitch_rate = std::f32::consts::PI;
+        p.driven.block.pitch = 0.0;
+    }
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"CHARZ_MOVE = {}
+               local e = CreateFrame("Frame")
+               e:RegisterEvent("VEHICLE_ANGLE_UPDATE")
+               e:SetScript("OnEvent", function(_, _, norm, a)
+                   CHARZ_MOVE[#CHARZ_MOVE + 1] = string.format("%.3f %.3f", norm, a)
+               end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    rig.run(1);
+    rig.take();
+    let _ = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("CHARZ_MOVE = {} return CHARZ_MOVE")
+    });
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("VehicleAimUpStart()"))
+        .expect("a VM")
+        .expect("the key");
+    {
+        let world = rig.app.world();
+        let p = world.resource::<crate::player::Player>();
+        assert_eq!(
+            p.driven.queue.timed().last().map(|q| q.1),
+            Some(crate::player::move_queue::MoveEvent::PitchToAngle(1.0)),
+            "the key queues the pitch-to-angle target at the record's limit"
+        );
+        assert_eq!(
+            p.driven.block.flags & benilla_movement::flags::PITCH_UP,
+            0,
+            "nothing turns until the movement idle runs the event"
+        );
+        assert_eq!(p.driven.block.pitch, 0.0);
+    }
+    let frame_log = |rig: &mut Rig| -> (Vec<String>, f32, u32) {
+        rig.run(1);
+        let angles = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<Vec<String>>("local t = CHARZ_MOVE CHARZ_MOVE = {} return t")
+        })
+        .expect("a VM")
+        .expect("the log");
+        let world = rig.app.world();
+        let p = world.resource::<crate::player::Player>();
+        (angles, p.driven.block.pitch, p.driven.block.flags)
+    };
+    // The frame the event runs starts the pitch; it may move nothing until the next span.
+    let (angles, mut prev, flags) = frame_log(&mut rig);
+    assert_ne!(flags & benilla_movement::flags::PITCH_UP, 0);
+    let norm = (prev + 1.0) / 2.0;
+    assert_eq!(
+        angles,
+        [format!("{norm:.3} {prev:.3}")],
+        "one report for the record with no 0x400"
+    );
+    for _ in 0..2 {
+        let (angles, pitch, _) = frame_log(&mut rig);
+        let norm = (pitch + 1.0) / 2.0;
+        assert_eq!(
+            angles,
+            [format!("{norm:.3} {pitch:.3}")],
+            "one report for the record with no 0x400 each pitching frame"
+        );
+        assert!(
+            pitch > prev,
+            "the movement layer turned the pitch: {prev} -> {pitch}"
+        );
+        prev = pitch;
+    }
 }

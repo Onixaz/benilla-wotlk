@@ -108,6 +108,7 @@ pub(super) fn apply_look_sync(
             .clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
         if rig.vehicle_pitch.is_none() && pitch != player.mover_pitch {
             player.queue_pitch(pitch, sync.at);
+            player.synced.clear_pitch_started();
         }
     }
 }
@@ -247,7 +248,9 @@ struct Drive {
 /// queues runs in the same pass (`0x6ef870`).
 fn drive_update(world: &mut World, drive: &mut Drive) {
     loop {
-        match world.run_system_cached_with(update_piece, drive) {
+        let more = world.run_system_cached_with(update_piece, drive);
+        report_pitch_stops(world, &mut drive.run.asked);
+        match more {
             Ok(false) => {}
             _ => return,
         }
@@ -266,6 +269,20 @@ fn drive_update(world: &mut World, drive: &mut Drive) {
             mover_sync::halted(world);
         }
         mover_sync::sync_at(world, true, time);
+    }
+}
+
+/// Each pitch stop the executor ran raised the input control's stop callback (`0x5fb510`): the
+/// stored full-speed target clears and `VEHICLE_ANGLE_UPDATE` reports the mover's pitch then.
+fn report_pitch_stops(world: &mut World, asked: &mut driven::Asked) {
+    if asked.angle_reports.is_empty() {
+        return;
+    }
+    for pitch in std::mem::take(&mut asked.angle_reports) {
+        if let Some(mut aim) = world.get_resource_mut::<crate::vehicle::VehicleAim>() {
+            aim.clear_stored();
+        }
+        crate::vehicle::report_angle(world, pitch);
     }
 }
 
@@ -793,19 +810,6 @@ fn control_body(
         swim::status_edge(&mut commands, was_swimming, swimming);
         let flying = player.flying;
 
-        // A vehicle seat's aim set the pitch and sent it in its own step (`0x5fb3a0`); the block
-        // takes it as it is.
-        if let Some(pitch) = rig.vehicle_pitch {
-            player.mover_pitch = pitch;
-            let b = &mut player.driven.block;
-            if b.pitch != pitch {
-                b.pitch = pitch;
-                use benilla_movement::flags::{FLYING, SWIMMING};
-                if b.flags & (SWIMMING | FLYING) != 0 {
-                    b.update_anchors(false);
-                }
-            }
-        }
         // The body on 12340's movement layer: this frame's verbs, then the update (`0x6f09f0`).
         let held = player.settling;
         let now_ms = idle_ms;

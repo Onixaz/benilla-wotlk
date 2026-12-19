@@ -12,6 +12,7 @@ use benilla_formats::VehicleRec;
 use benilla_ui::script::ScriptValue;
 
 use crate::net::{GuidIndex, ObjectStore, SelfGuid};
+use crate::player::Player;
 use crate::ui_script::safe_world::raise;
 
 use super::aim::VehicleAim;
@@ -66,6 +67,33 @@ pub(super) fn angle_args([norm, angle]: [f32; 2]) -> Vec<ScriptValue> {
         ScriptValue::Number(f64::from(norm)),
         ScriptValue::Number(f64::from(angle)),
     ]
+}
+
+/// `0x5fa910`: the active mover's vehicle record, if it has one, as `VEHICLE_ANGLE_UPDATE` at
+/// `pitch`; the record's `0x40` picks its own limits (`0x5fa94d`) and no `0x400` gate applies.
+pub(crate) fn report_angle(world: &mut World, pitch: f32) {
+    let Some(mover) = world.get_resource::<MoverGlobal>().map(|m| m.0) else {
+        return;
+    };
+    if mover == 0 {
+        return;
+    }
+    let Some(e) = world
+        .get_resource::<GuidIndex>()
+        .and_then(|i| i.0.get(&mover).copied())
+    else {
+        return;
+    };
+    let Some(id) = world.get::<Vehicle>(e).map(|v| v.id) else {
+        return;
+    };
+    let Some(args) = world
+        .get_resource::<VehicleTables>()
+        .and_then(|t| t.vehicle(id).map(|r| angle_args(angle_update(r, pitch))))
+    else {
+        return;
+    };
+    raise(world, "VEHICLE_ANGLE_UPDATE", args);
 }
 
 /// The mover setter (`0x729010`): a guid other than the global's is stored and the tail runs.
@@ -156,7 +184,7 @@ fn slider_facts(
     mover: Option<Res<MoverGlobal>>,
     tables: Res<VehicleTables>,
     stop: Res<SeatStop>,
-    aim: Res<VehicleAim>,
+    player: Option<Res<Player>>,
 ) -> (bool, bool, Option<[f32; 2]>) {
     let entity = |g: u64| index.0.get(&g).copied();
     let passenger_of = |g: u64| entity(g).and_then(|e| passengers.get(e).ok()).copied();
@@ -180,10 +208,12 @@ fn slider_facts(
             )
         });
     let shown = |flag: u32| enable && rec.is_some_and(|r| r.flags & flag != 0);
-    // `0x5fa910` reads the active mover's own record, with the unit's pitch.
+    // `0x5fa910` reads the active mover's own record, with the mover's pitch
+    // (`0x74c62b`-`0x74c640`).
+    let pitch = player.as_deref().map_or(0.0, |p| p.driven.block.pitch);
     let angle = mover
         .and_then(|m| record_of(m.0))
-        .map(|r| angle_update(r, aim.pitch));
+        .map(|r| angle_update(r, pitch));
     (shown(0x400), shown(0x800), angle)
 }
 

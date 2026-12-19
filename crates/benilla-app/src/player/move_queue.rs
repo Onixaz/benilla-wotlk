@@ -24,6 +24,10 @@ pub(crate) enum MoveEvent {
     StartPitch { up: bool },
     /// The pitch stop (`0x6eeca0`).
     StopPitch,
+    /// The pitch-to-angle target (`0x6ef490`, event `0x36`): turn to the pitch, then stop there.
+    PitchToAngle(f32),
+    /// The pitch stop at the angle target (`0x6ef7a0`, event `0x33`).
+    StopPitchAtAngle,
     /// The ascent or descent start (`0x6ef2a0`).
     StartAscend { up: bool },
     /// The ascent and descent stop (`0x6ef310`).
@@ -48,6 +52,8 @@ impl MoveEvent {
     /// The message the executor's case sends for it (`0x6ef860`); a server's event sends its ack.
     pub(crate) fn kind(self) -> Option<MoveKind> {
         Some(match self {
+            // The pitch-to-angle event picks its direction when it runs (`0x6ef7a0`).
+            Self::PitchToAngle(_) => return None,
             Self::Start { forward: true } => MoveKind::StartForward,
             Self::Start { forward: false } => MoveKind::StartBackward,
             Self::Stop => MoveKind::Stop,
@@ -59,7 +65,7 @@ impl MoveEvent {
             Self::StopTurn => MoveKind::StopTurn,
             Self::StartPitch { up: true } => MoveKind::StartPitchUp,
             Self::StartPitch { up: false } => MoveKind::StartPitchDown,
-            Self::StopPitch => MoveKind::StopPitch,
+            Self::StopPitch | Self::StopPitchAtAngle => MoveKind::StopPitch,
             Self::StartAscend { up: true } => MoveKind::StartAscend,
             Self::StartAscend { up: false } => MoveKind::StartDescend,
             Self::StopAscend => MoveKind::StopAscend,
@@ -135,6 +141,33 @@ impl MoveQueue {
     /// `q` back at the head, where the executor stopped on it.
     pub(crate) fn push_front(&mut self, q: Queued) {
         self.events.insert(0, q);
+    }
+
+    /// `0x6eb590`: unlink the first stop-pitch-at-angle event (`0x33`), if one waits.
+    pub(crate) fn unlink_stop_pitch_at_angle(&mut self) {
+        if let Some(i) = self
+            .events
+            .iter()
+            .position(|q| matches!(q.event, MoveEvent::StopPitchAtAngle))
+        {
+            self.events.remove(i);
+        }
+    }
+
+    /// `0x6ec170`: give the first stop-pitch-at-angle event (`0x33`) the new time and re-enqueue
+    /// it; `false` when none waits.
+    pub(crate) fn requeue_stop_pitch_at_angle(&mut self, time: u32) -> bool {
+        let Some(i) = self
+            .events
+            .iter()
+            .position(|q| matches!(q.event, MoveEvent::StopPitchAtAngle))
+        else {
+            return false;
+        };
+        let mut q = self.events.remove(i);
+        q.time = time;
+        self.enqueue(q);
+        true
     }
 
     /// The server's events the `keep` test takes, in queue order, the rest left queued.
@@ -249,5 +282,22 @@ mod tests {
                 MoveEvent::Jump
             ]
         );
+    }
+
+    /// The stop-pitch-at-angle event requeues to its new time, or unlinks for a plain pitch start
+    /// or stop (`0x6ec170`, `0x6eb590`).
+    #[test]
+    fn the_stop_pitch_at_angle_requeues_and_unlinks() {
+        let mut q = MoveQueue::default();
+        q.enqueue(at(100, MoveEvent::StopPitchAtAngle));
+        q.enqueue(at(200, MoveEvent::Stop));
+        assert!(q.requeue_stop_pitch_at_angle(300));
+        assert_eq!(
+            q.timed(),
+            [(200, MoveEvent::Stop), (300, MoveEvent::StopPitchAtAngle)]
+        );
+        q.unlink_stop_pitch_at_angle();
+        assert_eq!(q.timed(), [(200, MoveEvent::Stop)]);
+        assert!(!q.requeue_stop_pitch_at_angle(400));
     }
 }

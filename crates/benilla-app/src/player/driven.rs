@@ -118,6 +118,9 @@ pub(super) struct Asked {
     /// Messages of [`Self::ran`] already sent ahead of a mover sync, and whether a jump was one.
     pub(super) sent_early: bool,
     pub(super) jumped_early: bool,
+    /// The mover's pitches at each pitch stop's input-control callback (`0x5fb510` at `0x6f0039`),
+    /// in execution order: each clears the stored target and raises `VEHICLE_ANGLE_UPDATE`.
+    pub(super) angle_reports: Vec<f32>,
 }
 
 /// The unit's side of the player's move.
@@ -250,6 +253,33 @@ impl PlayerUnit<'_> {
                 }
                 continue;
             }
+            // `0x6ef860`'s pitch-to-angle case (`0x36`): the stop at the angle is queued or
+            // re-timed first (`0x6ef7a0`), then the pitch starts upward or downward and sends
+            // its start message.
+            if let E::PitchToAngle(target) = e.event {
+                let (stop_time, up) = b.pitch_to_angle_stop(time, target);
+                if let Some(q) = self.events.as_deref_mut() {
+                    if !q.requeue_stop_pitch_at_angle(stop_time) {
+                        q.enqueue(super::move_queue::Queued {
+                            time: stop_time,
+                            event: E::StopPitchAtAngle,
+                        });
+                    }
+                }
+                b.start_pitch(up);
+                let st = self.status(b, time);
+                let sent = self.send.send_queued_event(
+                    &mut self.asked.ran,
+                    self.flags2,
+                    E::StartPitch { up },
+                    st,
+                    time,
+                );
+                if sent {
+                    *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+                }
+                continue;
+            }
             let before = b.flags;
             let mut sent = false;
             let decks = self.decks;
@@ -278,6 +308,11 @@ impl PlayerUnit<'_> {
             }
             if !sent && b.flags & MOVES != 0 && before & MOVES == 0 {
                 *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+            }
+            // `0x6f0001`-`0x6f0039`: a pitch stop, wherever it came from, runs the input
+            // control's stop callback (`0x5fb510`) once the message went.
+            if matches!(e.event, E::StopPitch | E::StopPitchAtAngle) {
+                self.asked.angle_reports.push(b.pitch);
             }
             if ran && matches!(e.event, E::Fly { .. }) {
                 self.asked.sync_at = Some(time);
@@ -338,7 +373,7 @@ pub(super) fn run_case(
             b.start_pitch(up);
             true
         }
-        E::StopPitch => {
+        E::StopPitch | E::StopPitchAtAngle => {
             b.stop_pitch();
             true
         }
@@ -367,7 +402,7 @@ pub(super) fn run_case(
             b.stop_flying();
             true
         }
-        E::Server(_) => false,
+        E::Server(_) | E::PitchToAngle(_) => false,
     };
     if ran {
         Case::Ran
@@ -1206,6 +1241,92 @@ mod tests {
         let (ran, _) = super::run_queue_over(&mut dry, 100, &|_| false);
         assert!(ran.is_empty(), "nothing goes: {ran:?}");
         assert_eq!(dry.driven.block.flags & mf::FALLING, 0);
+    }
+
+    /// The pitch-to-angle event (`0x6ef490`, event `0x36`) runs in the movement update: it queues
+    /// the stop at the angle (`0x6ef7a0`, event `0x33`), starts the pitch upward, and the span
+    /// plots the pitch until the stop event clears the flags, sends `STOP_PITCH` and reports the
+    /// stop's pitch for the input control's stop callback (`0x5fb510`).
+    #[test]
+    fn a_pitch_to_angle_event_turns_the_pitch_and_stops_at_its_time() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use crate::net::MoveKind;
+        let mut player = crate::player::Player::default();
+        player.driven.block.flags2 = 0x20;
+        player.driven.block.pitch_rate = 2.0;
+        player.driven.queue.enqueue(Queued {
+            time: 1000,
+            event: MoveEvent::PitchToAngle(1.0),
+        });
+        let run = |now_ms| super::Run {
+            now_ms,
+            held: false,
+            mover: benilla_movement::query::Mover {
+                locally_controlled: true,
+                active_mover: true,
+                ghost: false,
+            },
+            asked: Asked::default(),
+            events: true,
+            waiting: false,
+            packet_offset: 0,
+            flags2: 0x20,
+            seat_tail: None,
+            stage: super::Stage::Start,
+        };
+        let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
+        let p = &mut player;
+        let mut first = run(1000);
+        let send = super::super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        };
+        assert!(p
+            .driven
+            .step(&mut first, &[], &mut none, &|_| None, &|_| false, send));
+        assert_ne!(p.driven.block.flags & mf::PITCH_UP, 0, "the turn started");
+        assert_eq!(
+            p.driven.queue.timed(),
+            [(1500, MoveEvent::StopPitchAtAngle)],
+            "1 rad at 2 rad/s stops at 1000 + 500 ms"
+        );
+        assert_eq!(
+            first.asked.ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [super::super::movement_net::Sent::Move(
+                MoveKind::StartPitchUp
+            )]
+        );
+        // The frame cap moves 250 ms at a time (`0x6f0a12`): the next update turns half the way,
+        // keeping the flags; the one after reaches the stop event and runs it.
+        let mut second = run(1250);
+        let send = super::super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        };
+        assert!(p
+            .driven
+            .step(&mut second, &[], &mut none, &|_| None, &|_| false, send));
+        assert_ne!(p.driven.block.flags & mf::PITCH_UP, 0, "still turning");
+        assert_eq!(p.driven.block.pitch, 0.5);
+        assert!(second.asked.angle_reports.is_empty());
+        let mut third = run(1500);
+        let send = super::super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        };
+        assert!(p
+            .driven
+            .step(&mut third, &[], &mut none, &|_| None, &|_| false, send));
+        assert_eq!(p.driven.block.flags & (mf::PITCH_UP | mf::PITCH_DOWN), 0);
+        assert_eq!(p.driven.block.pitch, 1.0);
+        assert_eq!(third.asked.angle_reports, [1.0]);
+        assert_eq!(
+            third.asked.ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [super::super::movement_net::Sent::Move(MoveKind::StopPitch)]
+        );
     }
 
     /// A clock read behind the last update's runs nothing and keeps the last update's time, where a

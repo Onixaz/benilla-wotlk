@@ -179,7 +179,7 @@ pub(super) fn aim_from<'a>(
     AimFrom {
         missile,
         vehicle,
-        pitch: aim.pitch,
+        pitch: player.mover_pitch(),
         power: aim.power,
         launch: to_wow(launch),
         facing: player.facing(),
