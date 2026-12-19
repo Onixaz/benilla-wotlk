@@ -1032,20 +1032,21 @@ pub(crate) fn world_mouse_head(world: &mut World, covered: bool) {
     };
     rig.world_mouse.age(&buttons);
     if covered {
+        // The cover's bulk clear is bound to the cover, not to 12340's world enter (#1913).
+        if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
+            *tests = WorldClickTests::default();
+        }
         world_enter_in_call(world);
     } else {
         publish_turn_or_action(world);
     }
 }
 
-/// The world enter's clear of the world's buttons (`0x5fac60`): `MouselookStart`'s turn bit drops
-/// and a gesture in flight is cancelled, whose release would click the world we left.
+/// The world enter's clear of `MouselookStart`'s turn bit, one bit of the word (`0x5fa450` at
+/// `0x5fac72`, mask `-1`); the armed press is the clear's to settle ([`default_action_at`]).
 pub(crate) fn world_enter_in_call(world: &mut World) {
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         rig.world_mouse.scripted = false;
-    }
-    if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
-        *tests = WorldClickTests::default();
     }
     publish_turn_or_action(world);
 }
@@ -1292,6 +1293,15 @@ pub(crate) fn cursor_bit_returned_in_call(world: &mut World) {
 /// `0x5278c0`). The legs run in the reference's order: a drop's, the right click's object or walk,
 /// then the left click's select and the cast commits it binds.
 pub(crate) fn default_action_in_call(world: &mut World) {
+    let now = world
+        .get_resource::<crate::async_clock::InputEventTime>()
+        .map_or(0, |t| t.0);
+    default_action_at(world, now);
+}
+
+/// [`default_action_in_call`] at the clear's own time: the world enter's clear asks the drag test
+/// at the clock it read (`0x86ae20` at `0x5fac64`, passed to `0x5fa450` at `0x5fac72`).
+pub(crate) fn default_action_at(world: &mut World, now: u32) {
     let word = world
         .get_resource::<crate::bindings::BindingsState>()
         .map_or(0, crate::bindings::BindingsState::control_word);
@@ -1301,9 +1311,6 @@ pub(crate) fn default_action_in_call(world: &mut World) {
     if (word | u32::from(scripted)) & 0x3 != 0 {
         return;
     }
-    let now = world
-        .get_resource::<crate::async_clock::InputEventTime>()
-        .map_or(0, |t| t.0);
     let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() else {
         return;
     };

@@ -882,11 +882,14 @@ pub(crate) fn last_mouse_bit_cleared(world: &mut World, keep: bool) {
     crate::ui_script::mouse_mode_normal(world);
 }
 
-/// The input control's world enter (`0x5fac60`): the whole word clears, autorun with it (`0x5fa450`
-/// at `0x5fac72`, mask `-1`, `0x5fa506`-`0x5fa524`), and sends nothing; the scripted turn bit and an
-/// armed press go too, and a clear that lets go of the last mouse bit ends the look and returns
-/// the mouse to normal (`0x5fa538`, `0x5fa569`).
+/// The input control's world enter (`0x5fac60`): the whole word clears at the clock it read
+/// (`0x86ae20` at `0x5fac64`), autorun with it (`0x5fa450` at `0x5fac72`, mask `-1`,
+/// `0x5fa506`-`0x5fa524`), and sends nothing; a clear that lets go of the last mouse bit ends the
+/// look, returns the mouse to normal (`0x5fa538`, `0x5fa569`) and runs the world frame's default
+/// action for an armed press that is no drag at that time (`0x5f9600` at `0x5fa668`, `0x4f7880` at
+/// `0x5fa68d`); an empty word clears nothing (`0x5fa463`).
 pub(crate) fn world_enter_clear(world: &mut World) {
+    let now = crate::async_clock::now(world);
     let was_mouse = mouse_bits(world);
     if let Some(mut state) = world.get_resource_mut::<BindingsState>() {
         state.clear_held();
@@ -898,6 +901,7 @@ pub(crate) fn world_enter_clear(world: &mut World) {
     super::camera::world_enter_in_call(world);
     if was_mouse && !mouse_bits(world) {
         last_mouse_bit_cleared(world, false);
+        super::camera::default_action_at(world, now);
     }
 }
 

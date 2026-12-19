@@ -520,6 +520,34 @@ fn the_stops_world_enter_ends_a_look_still_on() {
     assert!(c.visible);
 }
 
+/// A left press held at a movie's or cinematic's stop, `ms` after it: the clicks the stop's world
+/// enter and the later release settled as.
+fn press_held_through_a_stop(ms: u64) -> usize {
+    let mut w = world(false);
+    let mut time = Time::<()>::default();
+    w.insert_resource(time);
+    frame(&mut w, 0.0);
+    press(&mut w, MouseButton::Left);
+    frame(&mut w, 0.0);
+    time.advance_by(std::time::Duration::from_millis(ms));
+    w.insert_resource(time);
+    cursor_bit_returned_in_call(&mut w);
+    assert!(!crate::player::mover_sync::mouse_bits(&w));
+    release(&mut w, MouseButton::Left);
+    frame(&mut w, 0.0);
+    w.resource::<Messages<WorldClick>>().len()
+}
+
+/// The world enter's clear settles a held press as the release's would: with the last mouse bit
+/// gone, the press no drag at the clear's own clock is the world frame's default action
+/// (`0x86ae20` at `0x5fac64`, `0x5f9600` at `0x5fa668`, `0x4f7880` at `0x5fa68d`), and the arm
+/// clears (`0x5fa695`), so the release clicks nothing more.
+#[test]
+fn the_stops_world_enter_clicks_a_press_still_held() {
+    assert_eq!(press_held_through_a_stop(100), 1, "a short press selects");
+    assert_eq!(press_held_through_a_stop(900), 0, "800 ms is a drag");
+}
+
 /// The loading cover's world enter clears the whole word.
 #[test]
 fn the_cover_ends_a_scripted_mouselook() {
