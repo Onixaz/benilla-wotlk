@@ -1079,3 +1079,46 @@ fn a_fading_in_models_gated_off_emitter_keeps_sampling_its_tracks() {
         "a full-alpha model arms the hold after its animate pass"
     );
 }
+
+/// A draining cloud whose host model was despawned does not arm the dead model: `0x828f7b`
+/// stores the full-alpha byte on a model during its own animate pass, so a gone model never
+/// gets one and the orphan lives out its pool.
+#[test]
+fn a_draining_cloud_whose_host_despawned_does_not_arm_it() {
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let host = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            crate::model_fade::ModelAlpha(1.0),
+        ))
+        .id();
+    let e = spawn_framed(
+        &mut app,
+        EmitterFrames {
+            owner: Some((host, [0.0; 3])),
+            anchor: Some(host),
+            alpha: Some(host),
+            link_root: Some(host),
+            on_owner_loss: OwnerLoss::Drain,
+            ..default()
+        },
+        center,
+        Some(EmitterFade::sphere(1.0, center)),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, _) = pool(&app, e);
+    assert!(live > 0, "the cloud emits on its host");
+    app.world_mut().entity_mut(host).despawn();
+    for _ in 0..4 {
+        app.update();
+    }
+    let (draining, _) = pool(&app, e);
+    assert!(
+        draining > 0 && app.world().get_entity(e).is_ok(),
+        "the orphaned pool drains in place"
+    );
+}
