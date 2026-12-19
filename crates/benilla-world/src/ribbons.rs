@@ -127,7 +127,7 @@ impl RibbonTrail {
 pub enum RibbonSeq {
     /// The sequence this entity plays, re-read each frame, since a trap springs or a door opens.
     Host(Entity),
-    /// A fixed `AnimationData.dbc` id for life, such as a worn item's `Stand` (0).
+    /// A fixed file sequence slot for life, such as a worn item's `Stand` (0).
     Fixed(u16),
 }
 
@@ -376,34 +376,38 @@ pub(crate) fn simulate_ribbons(
             (None, _) => true,
         };
 
+        // The ribbon's tracks sample its own bone state (`0x830785`-`0x83078f`): the host bone's
+        // slot and clip time for a Host trail, a fixed slot at t = 0 for an item or doodad trail.
+        *age += dt;
+        let gseq_now = f64::from(*age);
+        let (clock, host_missing) = match *seq {
+            RibbonSeq::Fixed(slot) => (
+                benilla_formats::TrackClock::primary(Some(slot as usize), 0.0),
+                false,
+            ),
+            RibbonSeq::Host(h) => match hosts.get(h) {
+                Ok(host) => (
+                    crate::scene_list::AttachmentPose::from_host(host)
+                        .bone_play(def.bone, shared_now),
+                    false,
+                ),
+                Err(_) => (benilla_formats::TrackClock::default(), true),
+            },
+        };
         // Heights sample at commit, since the reference stores each edge's vertex pair; colour
         // and alpha sample per frame.
-        *age += dt;
-        let ms = *age * 1000.0;
-        let h_above = def.height_above.sample_ms(ms).max(0.0);
-        let h_below = def.height_below.sample_ms(ms).max(0.0);
+        let h_above = def.height_above.sample_at(clock, gseq_now).max(0.0);
+        let h_below = def.height_below.sample_at(clock, gseq_now).max(0.0);
 
         // The `+0xc0` enable gate, sampled live against the host's sequence. The per-ribbon byte
         // `block+0xbc` is the sampled `visibilityTrack`: 0 from the ctor, 1 from the loader, then
         // each frame `values[k0]`; nothing else writes it and the reference only reads it. A clear
         // byte skips the ribbon's whole draw, not just commits.
         let lit = def.visible.as_ref().is_none_or(|vis| match *seq {
-            RibbonSeq::Fixed(a) => vis.at(a, 0.0),
-            RibbonSeq::Host(h) => match hosts.get(h) {
-                // The ribbon bone state's sequence and time (`0x830785`-`0x8307a0`); a slot with no clip row reads as `Stand` (0).
-                Ok(host) => {
-                    let anims = host.1;
-                    let (slot, t) = crate::scene_list::AttachmentPose::from_host(host)
-                        .bone_play(def.bone, shared_now);
-                    let anim = slot
-                        .and_then(|slot| anims.clips.iter().find(|c| c.seq_index == slot))
-                        .map_or(0, |c| c.anim_id);
-                    vis.at(anim, t)
-                }
-                // No clock yet: the host is still being built. The reference arms a sequence as the
-                // M2 goes live, so this holds dark rather than invent a lit frame.
-                Err(_) => false,
-            },
+            RibbonSeq::Fixed(slot) => vis.at_slot(Some(slot as usize), 0.0, gseq_now),
+            // No clock yet: the host is still being built. The reference arms a sequence as the
+            // M2 goes live, so this holds dark rather than invent a lit frame.
+            RibbonSeq::Host(_) => !host_missing && vis.at_slot(clock.seq, clock.time, gseq_now),
         });
         let head = lit.then_some(head).flatten();
 
@@ -469,7 +473,7 @@ pub(crate) fn simulate_ribbons(
             continue;
         }
         let (rows, cols) = (def.tile_rows.max(1), def.tile_cols.max(1));
-        let cell = def.tex_slot.min(rows * cols - 1);
+        let cell = (def.tex_slot.sample_at(clock, gseq_now) as u16).min(rows * cols - 1);
         let (u0, u1) = (
             f32::from(cell % cols) / f32::from(cols),
             f32::from(cell % cols + 1) / f32::from(cols),
@@ -479,8 +483,13 @@ pub(crate) fn simulate_ribbons(
             f32::from(cell / cols + 1) / f32::from(rows),
         );
         // Raw authored RGB and alpha: the effect shader decodes gamma once, texture included.
-        let rgb = def.color.sample_ms(ms);
-        let rgba = [rgb[0], rgb[1], rgb[2], def.alpha.sample_ms(ms).max(0.0)];
+        let rgb = def.color.sample_at(clock, gseq_now);
+        let rgba = [
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            def.alpha.sample_at(clock, gseq_now).max(0.0),
+        ];
         // The sort anchor: the live head, or a draining trail's newest edge. The draw fold maps
         // stored to world (`= A · T · S`); the head is already world.
         let out = |p: Vec3| to_world.map_or(p, |a| a.transform_point3(p));

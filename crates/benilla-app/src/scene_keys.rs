@@ -546,8 +546,8 @@ fn slot_shown(
     if tracks.0.is_empty() {
         return true;
     }
-    let (seq, elapsed) = pose.bone_play(tracks.0.bone(slot), shared_now);
-    tracks.0.shown(slot, seq, elapsed, shared_now)
+    let clock = pose.bone_play(tracks.0.bone(slot), shared_now);
+    tracks.0.shown(slot, clock.seq, clock.time, shared_now)
 }
 
 pub(crate) fn plugin(app: &mut App) {

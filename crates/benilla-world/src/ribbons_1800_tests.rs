@@ -45,10 +45,7 @@ fn ribbon_test_app() -> App {
 
 /// A ribbon model that emits ten edges a second for ten seconds, with its texture resident.
 fn test_ribbon_model(texture: Handle<Image>) -> ModelRibbon {
-    let track = |v: f32| benilla_formats::ValueTrack {
-        keys: vec![(0, v)],
-        interp: 0,
-    };
+    let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
     ModelRibbon {
         def: benilla_formats::RibbonEmitterDef {
             bone: 0,
@@ -56,10 +53,7 @@ fn test_ribbon_model(texture: Handle<Image>) -> ModelRibbon {
             texture: None,
             blend: ParticleBlend::Add,
             blend_mode: None,
-            color: benilla_formats::ValueTrack {
-                keys: vec![(0, [1.0, 1.0, 1.0])],
-                interp: 0,
-            },
+            color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
             alpha: track(1.0),
             height_above: track(1.0),
             height_below: track(1.0),
@@ -68,7 +62,7 @@ fn test_ribbon_model(texture: Handle<Image>) -> ModelRibbon {
             gravity: 0.0,
             tile_rows: 1,
             tile_cols: 1,
-            tex_slot: 0,
+            tex_slot: track(0.0),
             visible: None,
         },
         texture: Some(texture),
@@ -330,13 +324,12 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
         .add(Image::default());
     let mut ribbon = test_ribbon_model(texture);
     ribbon.def.bone = 1;
-    // The gait (id 4) shows only in [0.4, 0.6) s; the overlay (id 5) and Stand stay dark, so only
-    // the gait's slot at the gait's own time lights the trail.
+    // The gait (slot 0) shows only in [0.4, 0.6) s; the overlay (slot 1) stays dark, so only the
+    // gait's slot at the gait's own time lights the trail.
     ribbon.def.visible = Some(benilla_formats::RibbonVisibility::new(
         std::collections::HashMap::from([
-            (0u16, vec![(0.0, false)]),
-            (4u16, vec![(0.0, false), (0.4, true), (0.6, false)]),
-            (5u16, vec![(0.0, false)]),
+            (0u16, vec![(0.0, false), (0.4, true), (0.6, false)]),
+            (1u16, vec![(0.0, false)]),
         ]),
     ));
     let trail = app
@@ -430,14 +423,9 @@ fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
     let mut ribbon = test_ribbon_model(texture);
     ribbon.def.bone = 1;
     // Old age sampling reads 0.2-0.6 of the ramp over the first 0.3 s; the bone's 0.9 s reads 1.8.
-    ribbon.def.height_above = benilla_formats::ValueTrack {
-        keys: vec![(0, 0.0), (1000, 2.0)],
-        interp: 1,
-    };
-    ribbon.def.height_below = benilla_formats::ValueTrack {
-        keys: vec![(0, 0.0)],
-        interp: 0,
-    };
+    ribbon.def.height_above =
+        benilla_formats::RibbonTrack::one_slot(vec![(0.0, 0.0), (1.0, 2.0)], 4.0, false, true);
+    ribbon.def.height_below = benilla_formats::RibbonTrack::constant(0.0);
     let trail = app
         .world_mut()
         .run_system_once(move |mut commands: Commands| {

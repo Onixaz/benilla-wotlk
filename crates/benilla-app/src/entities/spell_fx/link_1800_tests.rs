@@ -52,20 +52,14 @@ fn fx_app() -> App {
 
 /// A trail that commits ten edges a second, each living half a second.
 fn ribbon_def() -> benilla_formats::RibbonEmitterDef {
-    let track = |v: f32| benilla_formats::ValueTrack {
-        keys: vec![(0, v)],
-        interp: 0,
-    };
+    let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
     benilla_formats::RibbonEmitterDef {
         bone: 0,
         position: [0.0; 3],
         texture: None,
         blend: benilla_formats::ParticleBlend::Add,
         blend_mode: None,
-        color: benilla_formats::ValueTrack {
-            keys: vec![(0, [1.0, 1.0, 1.0])],
-            interp: 0,
-        },
+        color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
         alpha: track(1.0),
         height_above: track(1.0),
         height_below: track(1.0),
@@ -74,7 +68,7 @@ fn ribbon_def() -> benilla_formats::RibbonEmitterDef {
         gravity: 0.0,
         tile_rows: 1,
         tile_cols: 1,
-        tex_slot: 0,
+        tex_slot: track(0.0),
         visible: None,
     }
 }

@@ -567,6 +567,9 @@ pub(super) fn simulate_particles(
                     inherit_accum,
                     inherit_vel,
                     gate_prev,
+                    params_now,
+                    rate_now,
+                    params_sampled,
                     age,
                     host,
                     seq,
@@ -749,24 +752,25 @@ pub(super) fn simulate_particles(
                 let water_gt = (*anchor).and_then(|e| owners.transforms.get(e).ok().copied());
                 let water_bound = *water_bound;
                 *age += dt;
-                // The tracks sample the emitter's own bone state (array at model+0x94, stride 0xac, indexed at `0x82d377`/`0x82d37d`).
-                let (clock_seq, elapsed_s) = match *host {
+                // The tracks sample the emitter's own bone state (array at model+0x94, stride 0xac, indexed at `0x82d377`/`0x82d37d`): primary slot/time, plus the secondary slot/time and blend factor the float tracks mix by (`0x82b3ca`-`0x82b447`).
+                let clock = match *host {
                     Some(h) => match hosts.get(h) {
                         Ok(host) => {
-                            let (s, t) = crate::scene_list::AttachmentPose::from_host(host)
+                            let clock = crate::scene_list::AttachmentPose::from_host(host)
                                 .bone_play(def.bone, shared_now);
-                            match s {
+                            match clock.seq {
                                 Some(s) => {
                                     *seq = Some(s);
-                                    (Some(s), t)
+                                    clock
                                 }
-                                None => (*seq, 0.0),
+                                None => benilla_formats::TrackClock::primary(*seq, 0.0),
                             }
                         }
-                        Err(_) => (*seq, 0.0),
+                        Err(_) => benilla_formats::TrackClock::primary(*seq, 0.0),
                     },
-                    None => (*seq, *age),
+                    None => benilla_formats::TrackClock::primary(*seq, *age),
                 };
+                let (clock_seq, elapsed_s) = (clock.seq, clock.time);
                 // The global-sequence cursor: the spawn age is `sceneNow − attach`.
                 let gseq_now = f64::from(*age);
                 // `anchored` is world mode (file flag `0x10` clear); see [`Particle`].
@@ -900,8 +904,19 @@ pub(super) fn simulate_particles(
 
                 // Every track samples per frame on the current sequence's clock: a hosted emitter's
                 // host's playing sequence and clip time, else its slot on the spawn-age clock. Births
-                // read the frame's values (Frost Nova's radius grows with its ring).
-                let now = def.params.sample(clock_seq, elapsed_s, gseq_now);
+                // read the frame's values (Frost Nova's radius grows with its ring). A zero enable
+                // byte after the first animate holds every sampled track (`0x82d3e3`-`0x82d3f3`).
+                let gate_on = def.timing.emitting(clock_seq, elapsed_s, gseq_now);
+                let (now, base_rate) = if *params_sampled && !gate_on {
+                    (*params_now, *rate_now)
+                } else {
+                    let now = def.params.sample_at(clock, gseq_now);
+                    let rate = def.timing.rate_at(clock, gseq_now);
+                    *params_now = now;
+                    *rate_now = rate;
+                    *params_sampled = true;
+                    (now, rate)
+                };
 
                 // 1. Integrate the live pool ([`integrate_particle`]): up is WoW +Z in model mode and Bevy
                 //    +Y in world mode; gravity is read live each frame, as the reference does.
@@ -932,8 +947,8 @@ pub(super) fn simulate_particles(
                 //    (file +0x1dc) gates new births only. The reference's one particle distance
                 //    mechanism is this emission LOD: × clamp(1 − (camDist − 50)·0.02, 0.25, 1), then ×
                 //    `particleDensity`.
-                let emitting = !*draining && def.timing.emitting(clock_seq, elapsed_s, gseq_now);
-                let rate = vary_rate(def, def.timing.rate(clock_seq, elapsed_s, gseq_now), rng);
+                let emitting = !*draining && gate_on;
+                let rate = vary_rate(def, base_rate, rng);
                 let dist_lod = (1.0 - (placement.translation.distance(e_cam_pos) - 50.0) * 0.02)
                     .clamp(0.25, 1.0);
                 let burst = accumulate_emission(
@@ -1027,14 +1042,20 @@ pub(super) fn simulate_particles(
                 //     the parent's age; a draining parent stops driving them.
                 for child in children.iter_mut() {
                     // A child cloud is its own fresh instance: its gseq cursor is its own age.
-                    let c_emitting =
-                        !*draining && child.def.timing.emitting(None, *age, f64::from(*age));
-                    let c_rate = vary_rate(
-                        &child.def,
-                        child.def.timing.rate(None, *age, f64::from(*age)),
-                        &mut child.rng,
-                    );
-                    let c_now = child.def.params.sample(None, *age, f64::from(*age));
+                    let c_gate = child.def.timing.emitting(None, *age, f64::from(*age));
+                    let c_emitting = !*draining && c_gate;
+                    let (c_now, c_rate_base) = if child.params_sampled && !c_gate {
+                        (child.params_now, child.rate_now)
+                    } else {
+                        let clock = benilla_formats::TrackClock::primary(None, *age);
+                        let now = child.def.params.sample_at(clock, f64::from(*age));
+                        let rate = child.def.timing.rate_at(clock, f64::from(*age));
+                        child.params_now = now;
+                        child.rate_now = rate;
+                        child.params_sampled = true;
+                        (now, rate)
+                    };
+                    let c_rate = vary_rate(&child.def, c_rate_base, &mut child.rng);
                     drive_child(
                         child,
                         &c_now,

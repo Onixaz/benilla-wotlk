@@ -787,11 +787,12 @@ fn an_emitter_on_a_bone_outside_the_overlay_keeps_the_gaits_sequence() {
     );
 }
 
-/// A constant looping scalar track for test-built emission params.
-fn scalar_const(v: f32) -> benilla_formats::ScalarAnim {
+/// A constant linear looping scalar track for test-built emission params; linear tracks blend
+/// the secondary slot (`0x82b340` returns before the blend branch only for a step track).
+fn scalar_linear(v: f32) -> benilla_formats::ScalarAnim {
     benilla_formats::ScalarAnim {
         period: 0.0,
-        step: true,
+        step: false,
         wrap: true,
         gseq: false,
         keys: vec![(0.0, v)],
@@ -859,7 +860,7 @@ fn an_emitters_float_params_blend_the_secondary_sequence() {
         .add(Image::default());
     let mut def = crate::testing::plain_particle_def();
     def.params =
-        benilla_formats::EmitParams::gravity_slots(vec![scalar_const(0.0), scalar_const(10.0)]);
+        benilla_formats::EmitParams::gravity_slots(vec![scalar_linear(0.0), scalar_linear(10.0)]);
     let emitter = ModelEmitter {
         def,
         texture: Some(texture),

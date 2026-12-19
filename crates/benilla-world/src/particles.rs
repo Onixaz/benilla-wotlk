@@ -6,7 +6,7 @@
 //! by normalized age, each particle varying its life, size and spin by its own birth rolls.
 
 use benilla_assets::ModelEmitter;
-use benilla_formats::ParticleEmitterDef;
+use benilla_formats::{ParamsNow, ParticleEmitterDef};
 use bevy::prelude::*;
 
 #[cfg(test)]
@@ -226,6 +226,12 @@ pub struct ParticleEmitter {
     /// Last frame's `enabled && rate > 0`: a burst emitter (file flag `0x8000`) births its one
     /// `ftol(rate)` puff on the rising edge (the reference's `block+0x168`).
     gate_prev: bool,
+    /// The last sampled parameter tracks and base rate, held while the enable track is zero after
+    /// the first animate (`0x82d3e3`-`0x82d3f3` skips every track sample past `model+0x90`).
+    params_now: ParamsNow,
+    rate_now: f32,
+    /// Whether the emitter's tracks have sampled once (`model+0x90`), arming the hold.
+    params_sampled: bool,
     /// Seconds since spawn, the clip clock of a pinned lane's rate track.
     age: f32,
     /// The entity whose live `AnimationPlayer` picks the sequence and clip time the tracks sample.
@@ -286,6 +292,9 @@ struct ChildEmitter {
     particles: Vec<Particle>,
     accumulator: f32,
     gate_prev: bool,
+    params_now: ParamsNow,
+    rate_now: f32,
+    params_sampled: bool,
     rng: u32,
     /// As [`ParticleEmitter`]'s.
     gpu_template: Option<Option<Box<buffer::GpuPool>>>,
@@ -318,6 +327,9 @@ impl ChildEmitter {
             particles: Vec::new(),
             accumulator: 0.0,
             gate_prev: false,
+            params_now: ParamsNow::default(),
+            rate_now: 0.0,
+            params_sampled: false,
             rng: 7,
             gpu_template: None,
         }
@@ -709,6 +721,9 @@ pub fn spawn_emitter(
             inherit_accum: 0.0,
             inherit_vel: Vec3::ZERO,
             gate_prev: false,
+            params_now: ParamsNow::default(),
+            rate_now: 0.0,
+            params_sampled: false,
             age: 0.0,
             host,
             seq,
@@ -793,6 +808,9 @@ pub(crate) fn wire_child_emitters(
                     particles: Vec::new(),
                     accumulator: 0.0,
                     gate_prev: false,
+                    params_now: ParamsNow::default(),
+                    rate_now: 0.0,
+                    params_sampled: false,
                     rng: {
                         rng_seed = rng_seed.wrapping_mul(0x9E37_79B9) | 1;
                         rng_seed

@@ -6,6 +6,35 @@ use benilla_m2::M2ScalarTrack;
 
 use crate::models::{bake_track, ScalarAnim, SeqSlot};
 
+/// One bone state's live sampling clock: the primary sequence slot and clip time, the secondary
+/// slot and clip time, and the blend factor (`0x82b280`, `0x82b3ca`-`0x82b447`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrackClock {
+    /// The primary sequence's file slot; `None` clamps to slot 0.
+    pub seq: Option<usize>,
+    /// The primary sequence's clip time in seconds.
+    pub time: f32,
+    /// The secondary sequence's file slot; `None` clamps to slot 0.
+    pub secondary_seq: Option<usize>,
+    /// The secondary sequence's clip time in seconds.
+    pub secondary_time: f32,
+    /// The secondary blend factor; zero when the bone state has no secondary.
+    pub blend: f32,
+}
+
+impl TrackClock {
+    /// A clock with only a primary slot and clip time, no secondary blend.
+    pub fn primary(seq: Option<usize>, time: f32) -> Self {
+        Self {
+            seq,
+            time,
+            secondary_seq: None,
+            secondary_time: 0.0,
+            blend: 0.0,
+        }
+    }
+}
+
 /// The spawn rate and enabled gate per file sequence slot. The reference's animate kernel samples
 /// both through the playing sequence's key window every frame, and the rate is 0 while the gate is
 /// off. A looping slot wraps its band, a clamped one holds its tail, a gseq-tagged track runs on
@@ -62,11 +91,31 @@ impl EmitTiming {
     /// Particles per second `elapsed` seconds into slot `seq`, floored at 0 as a track tail can go
     /// negative; `shared_now` drives a gseq-tagged rate.
     pub fn rate(&self, seq: Option<usize>, elapsed: f32, shared_now: f64) -> f32 {
-        self.rate
-            .get(self.idx(seq))
-            .and_then(|o| o.as_ref())
-            .map_or(0.0, |a| a.sample_or(a.clock(elapsed, shared_now), 0.0))
-            .max(0.0)
+        self.rate_at(TrackClock::primary(seq, elapsed), shared_now)
+    }
+
+    /// The rate track sampled on a bone state clock: a linear sequence track blends the secondary
+    /// slot (`0x82b3ca`-`0x82b447`), a step or gseq track does not.
+    pub fn rate_at(&self, clock: TrackClock, gseq_now: f64) -> f32 {
+        let pick = |seq: Option<usize>, t: f32| -> (f32, Option<&ScalarAnim>) {
+            let slot = match seq {
+                Some(s) if s < self.looping.len() => s,
+                _ => 0,
+            };
+            match self.rate.get(slot).and_then(|o| o.as_ref()) {
+                Some(a) => (a.sample_or(a.clock(t, gseq_now), 0.0), Some(a)),
+                None => (0.0, None),
+            }
+        };
+        let (primary, anim) = pick(clock.seq, clock.time);
+        let value = match anim {
+            Some(a) if clock.blend != 0.0 && !a.step && !a.gseq => {
+                let (secondary, _) = pick(clock.secondary_seq, clock.secondary_time);
+                primary + (secondary - primary) * clock.blend
+            }
+            _ => primary,
+        };
+        value.max(0.0)
     }
 
     /// The rate's peak over every slot, for the spawn cull: a burst emitter's first key is 0.
@@ -320,19 +369,36 @@ impl EmitParams {
 
     /// Every channel `elapsed` seconds into slot `seq`, resolved as [`EmitTiming`] resolves it.
     pub fn sample(&self, seq: Option<usize>, elapsed: f32, shared_now: f64) -> ParamsNow {
+        self.sample_at(TrackClock::primary(seq, elapsed), shared_now)
+    }
+
+    /// Every channel on a bone state clock: each linear sequence track blends the secondary slot
+    /// by the blend factor (`0x82b3ca`-`0x82b447`); a step or gseq track stays on the primary.
+    pub fn sample_at(&self, clock: TrackClock, gseq_now: f64) -> ParamsNow {
         if let Some(fixed) = self.fixed {
             return fixed;
         }
         let d = ParamsNow::default();
         let at = |i: usize, default: f32| -> f32 {
             let ch = &self.channels[i];
-            let slot = match seq {
-                Some(s) if s < ch.len() => s,
-                _ => 0,
+            let pick = |seq: Option<usize>, t: f32| -> (f32, Option<&ScalarAnim>) {
+                let slot = match seq {
+                    Some(s) if s < ch.len() => s,
+                    _ => 0,
+                };
+                match ch.get(slot).and_then(|o| o.as_ref()) {
+                    Some(a) => (a.sample_or(a.clock(t, gseq_now), default), Some(a)),
+                    None => (default, None),
+                }
             };
-            ch.get(slot).and_then(|o| o.as_ref()).map_or(default, |a| {
-                a.sample_or(a.clock(elapsed, shared_now), default)
-            })
+            let (primary, anim) = pick(clock.seq, clock.time);
+            match anim {
+                Some(a) if clock.blend != 0.0 && !a.step && !a.gseq => {
+                    let (secondary, _) = pick(clock.secondary_seq, clock.secondary_time);
+                    primary + (secondary - primary) * clock.blend
+                }
+                _ => primary,
+            }
         };
         ParamsNow {
             emission_speed: at(0, d.emission_speed),
@@ -621,6 +687,46 @@ mod tests {
             None,
             "and it is not a constant-rate emitter"
         );
+    }
+
+    /// A linear emission track blends the bone state's secondary slot (`0x82b3ca`-`0x82b447`);
+    /// a step track returns before the blend branch.
+    #[test]
+    fn linear_emit_tracks_blend_the_secondary_slot_and_step_tracks_do_not() {
+        let slots = slots(&[((0, 1000), true), ((1001, 2001), true)]);
+        let interp = |w: u16| {
+            track(
+                w,
+                &[(0, 10.0), (500, 10.0), (1001, 0.0), (1501, 0.0)],
+                &[(0, 1), (2, 3)],
+            )
+        };
+        let linear = interp(1);
+        let step = interp(0);
+        let clock = TrackClock {
+            seq: Some(1),
+            time: 0.1,
+            secondary_seq: Some(0),
+            secondary_time: 0.1,
+            blend: 0.25,
+        };
+        let timing = EmitTiming::bake(&linear, &M2ScalarTrack::default(), &slots, &[]);
+        assert!((timing.rate_at(clock, 0.0) - 2.5).abs() < 1e-5);
+        let step_timing = EmitTiming::bake(&step, &M2ScalarTrack::default(), &slots, &[]);
+        assert_eq!(
+            step_timing.rate_at(clock, 0.0),
+            0.0,
+            "a step track keeps the primary slot"
+        );
+        let empty = M2ScalarTrack::default();
+        let mut tracks = [&empty; 9];
+        tracks[4] = &linear;
+        let params = EmitParams::bake(tracks, &slots, &[]);
+        assert!((params.sample_at(clock, 0.0).gravity - 2.5).abs() < 1e-5);
+        let mut tracks = [&empty; 9];
+        tracks[4] = &step;
+        let step_params = EmitParams::bake(tracks, &slots, &[]);
+        assert_eq!(step_params.sample_at(clock, 0.0).gravity, 0.0);
     }
 
     /// A constant parameter set folds to the value the track walk gives at any time and slot; a

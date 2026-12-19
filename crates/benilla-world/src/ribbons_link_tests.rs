@@ -48,10 +48,7 @@ fn sim_app() -> App {
 
 /// A trail that commits ten edges a second, each living half a second.
 fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
-    let track = |v: f32| benilla_formats::ValueTrack {
-        keys: vec![(0, v)],
-        interp: 0,
-    };
+    let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
     ModelRibbon {
         def: benilla_formats::RibbonEmitterDef {
             bone: 0,
@@ -59,10 +56,7 @@ fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
             texture: None,
             blend: ParticleBlend::Add,
             blend_mode: None,
-            color: benilla_formats::ValueTrack {
-                keys: vec![(0, [1.0, 1.0, 1.0])],
-                interp: 0,
-            },
+            color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
             alpha: track(1.0),
             height_above: track(1.0),
             height_below: track(1.0),
@@ -71,7 +65,7 @@ fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
             gravity: 0.0,
             tile_rows: 1,
             tile_cols: 1,
-            tex_slot: 0,
+            tex_slot: track(0.0),
             visible: None,
         },
         texture: Some(texture),

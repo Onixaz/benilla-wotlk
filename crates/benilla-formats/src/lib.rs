@@ -333,7 +333,7 @@ pub use spell_visual::{
     WEAPON_EFFECT_TAGS, WORLD_EFFECT_TAG,
 };
 mod emit_timing;
-pub use emit_timing::{EmitParams, EmitTiming, ParamsNow};
+pub use emit_timing::{EmitParams, EmitTiming, ParamsNow, TrackClock};
 mod particles;
 mod power_display;
 pub use particles::{
@@ -343,7 +343,7 @@ pub use particles::{
 };
 pub use power_display::{load_power_displays, PowerDisplay, PowerDisplayCatalog};
 mod ribbons;
-pub use ribbons::{parse_m2_ribbon_emitters, RibbonEmitterDef, RibbonVisibility};
+pub use ribbons::{parse_m2_ribbon_emitters, RibbonEmitterDef, RibbonTrack, RibbonVisibility};
 mod value_track;
 pub use value_track::{TrackValue, ValueTrack};
 mod models;
