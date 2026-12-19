@@ -925,8 +925,6 @@ impl LookButton {
 pub(super) struct WorldMouse {
     /// Held by the world right now, indexed by [`LookButton`].
     held: [bool; 2],
-    /// Took its down edge from the world this frame, same index.
-    down: [bool; 2],
     /// `MouselookStart` holds the TurnOrAction channel.
     scripted: bool,
 }
@@ -934,10 +932,6 @@ pub(super) struct WorldMouse {
 impl WorldMouse {
     pub(super) fn held(&self, b: LookButton) -> bool {
         self.held[b as usize]
-    }
-
-    pub(super) fn down(&self, b: LookButton) -> bool {
-        self.down[b as usize]
     }
 
     /// `MouselookStart` holds the TurnOrAction channel.
@@ -975,23 +969,20 @@ impl WorldMouse {
         self.turn() && self.held(LookButton::Left)
     }
 
-    /// The pass's head: last pass's down edges age out, and a release the window never posted
-    /// lets go of its button.
+    /// The pass's head: a release the window never posted lets go of its button.
     fn age(&mut self, buttons: &ButtonInput<MouseButton>) {
         for b in [LookButton::Right, LookButton::Left] {
             let i = b as usize;
-            self.down[i] = false;
             self.held[i] &= buttons.pressed(b.button());
         }
     }
 
-    /// One button message: a down the world `owned` sets its channel's edge and held bit, an up
-    /// clears the held bit, and the right button's up ends a scripted channel too.
+    /// One button message: a down the world `owned` sets its channel's held bit, an up clears it,
+    /// and the right button's up ends a scripted channel too.
     fn take(&mut self, b: LookButton, down: bool, owned: bool) {
         let i = b as usize;
         if down {
             if owned {
-                self.down[i] = true;
                 self.held[i] = true;
             }
         } else {
@@ -1026,8 +1017,8 @@ impl WorldMouse {
     }
 }
 
-/// The pass's head for the world's buttons, ahead of its messages: last pass's down edges age out,
-/// a release the window never posted lets go of its button (the planes are bevy's), and the world
+/// The pass's head for the world's buttons, ahead of its messages: a release the window never
+/// posted lets go of its button (the planes are bevy's), and the world
 /// enter behind the loading cover clears the whole word (`0x5fac60`) and cancels a gesture in
 /// flight, whose release would click the world we left. A window deactivate clears none of it (the
 /// reference's deactivate keeps the low bits): the session outlives the focus, and only the OS
@@ -1387,11 +1378,11 @@ pub(crate) struct CameraPivot {
 }
 
 /// The mouse-look session at the movement idle: cursor focus, then the hand-off between the
-/// buttons and the end of a look whose channel went down. Orbit and select are independent: the
-/// bit set engages a primary's session inside its binding's call ([`engage_look_in_call`]), its
-/// click test armed there too ([`arm_click_in_call`]), and each relative move turns the view as the
-/// input pass takes it (`0x5fba60`). A session lasts while its [`WorldMouse::channel`] is held, so a
-/// `MouselookStart` runs the right button's session.
+/// buttons and the end of a look whose channel went down. A look engages only in the bit set, inside
+/// its binding's call (`0x6047e0` at `0x5fa264`, [`engage_look_in_call`]), so none exists without a
+/// mouse bit; its click test is armed there too ([`arm_click_in_call`]), and each relative move
+/// turns the view as the input pass takes it (`0x5fba60`). A session lasts while its
+/// [`WorldMouse::channel`] is held, so a `MouselookStart` runs the right button's session.
 pub(super) fn run_look_session(
     both_buttons: bool,
     // The bindings' word ([`WorldMouse::holds`]).
@@ -1399,7 +1390,6 @@ pub(super) fn run_look_session(
     rig: &mut CameraControl,
     window: &mut Window,
     cursor_opts: &mut CursorOptions,
-    inspect_enabled: bool,
     // The primary window has the OS focus.
     focused: bool,
 ) {
@@ -1419,15 +1409,6 @@ pub(super) fn run_look_session(
             } else {
                 disengage_look(rig, window, cursor_opts);
             }
-        }
-    } else {
-        // A world press whose binding set no bit engaged nothing in its call; `WorldMouse` has
-        // already dropped a press over the UI, the dev overlay or outside the viewport.
-        if rig.world_mouse.down(LookButton::Right) || rig.world_mouse.turn() {
-            engage_look(rig, LookButton::Right, focused, window, cursor_opts);
-        } else if rig.world_mouse.down(LookButton::Left) && !inspect_enabled {
-            // While the inspector is armed, left belongs to it.
-            engage_look(rig, LookButton::Left, focused, window, cursor_opts);
         }
     }
     // Freelook is right-held mouse-look or a both-button run, which steers like it; a left-drag
@@ -2809,14 +2790,10 @@ mod tests {
         // Pressed in the world: claimed, and it survives the UI arriving under the locked cursor.
         buttons.press(MouseButton::Right);
         rig.world_mouse.update(&buttons, true);
-        assert!(rig.world_mouse.down(LookButton::Right));
+        assert!(rig.world_mouse.held(LookButton::Right));
         buttons.clear();
         rig.world_mouse.update(&buttons, false);
         assert!(rig.world_mouse.held(LookButton::Right));
-        assert!(
-            !rig.world_mouse.down(LookButton::Right),
-            "the edge is one frame"
-        );
 
         // The chord's second button joins the gesture the world already holds…
         buttons.press(MouseButton::Left);
@@ -2887,7 +2864,7 @@ mod tests {
                 world
                     .resource::<CameraControl>()
                     .world_mouse
-                    .down(LookButton::Right),
+                    .held(LookButton::Right),
             )
         };
 

@@ -346,7 +346,6 @@ fn control_body(
     ),
     mut speed_ui: (
         Res<MoveSpeed>,
-        Res<InspectMode>,
         Res<crate::ui_script::UiKeyboardCapture>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
         Res<crate::bindings::BindingsState>,
@@ -407,10 +406,10 @@ fn control_body(
     let (mut window, mut cursor_opts) = window.into_inner();
     let (zoom_bounds, zoom_floor) = (pointer.0.bounds(&pointer.4), pointer.0.barber_floor);
     let vehicle_zoom = pointer.4.ask;
-    let (move_speed, inspect, ui_capture) = (&speed_ui.0, &speed_ui.1, &speed_ui.2);
-    let binds = &speed_ui.3;
-    let self_guid = speed_ui.4 .0;
-    let scoped = &speed_ui.5;
+    let (move_speed, ui_capture) = (&speed_ui.0, &speed_ui.1);
+    let binds = &speed_ui.2;
+    let self_guid = speed_ui.3 .0;
+    let scoped = &speed_ui.4;
     let dt = super::mover::move_step(time).as_secs_f32();
     // Free fly reads no keys while an EditBox is `typing` (not the per-key `consumed`, a binding's
     // concern); `binds` applied that gate when it latched, and the dev chords ignore it.
@@ -478,7 +477,6 @@ fn control_body(
         &mut rig,
         &mut window,
         &mut opts_shadow,
-        inspect.enabled,
         focused,
     );
     // The look's end is the freelook disable with its keep flag (`0x604850`): the sticky stop keeps
@@ -522,14 +520,14 @@ fn control_body(
         &net.0,
         &mut net.1,
         &mut net.3,
-        &mut speed_ui.6,
+        &mut speed_ui.5,
         self_guid,
         transports,
         body.single()
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),
         // The second word: the create block's, with the swim-to-fly bit its own grants keep.
-        speed_ui.7.single().ok().map(|(g, m, m2, swim_fly, ..)| {
+        speed_ui.6.single().ok().map(|(g, m, m2, swim_fly, ..)| {
             let swim_fly = if swim_fly {
                 benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY
             } else {
@@ -915,7 +913,7 @@ fn control_body(
             asked: driven::Asked::default(),
             events: true,
             // The mover's passenger record waits on its vehicle's transition anim (`0x748073`).
-            waiting: speed_ui.7.single().is_ok_and(|(.., waiting)| waiting),
+            waiting: speed_ui.6.single().is_ok_and(|(.., waiting)| waiting),
             packet_offset,
             flags2: p.driven.block.flags2,
             seat_tail: p.seat_tail,

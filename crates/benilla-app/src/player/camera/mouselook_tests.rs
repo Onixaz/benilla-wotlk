@@ -64,7 +64,7 @@ fn look_frame(
         }
     }
     let word = binds.control_word();
-    run_look_session(both, word, &mut rig, &mut window, &mut opts, false, focused);
+    run_look_session(both, word, &mut rig, &mut window, &mut opts, focused);
 }
 
 /// A world with the camera, the window, a VM and nothing held; `over_ui` says where the cursor is.
@@ -464,6 +464,25 @@ fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
     let c = cursor(&mut w);
     assert_eq!(c.grab_mode, CursorGrabMode::None);
     assert!(!c.visible, "the cinematic keeps the cursor hidden");
+}
+
+/// A look engages only in the bit set (`0x6047e0` at `0x5fa264`): a right press whose bit a
+/// `MouselookStop` cleared in the same pass leaves the movement idle no look to engage, so the
+/// cursor stays free and the world frame out of relative mode.
+#[test]
+fn a_press_whose_bit_a_stop_cleared_leaves_the_idle_no_look() {
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    head(&mut w);
+    press(&mut w, MouseButton::Right);
+    assert_eq!(w.resource::<CameraControl>().look, Some(LookButton::Right));
+    lua(&mut w, "MouselookStop()");
+    w.run_system_once(look_frame).unwrap();
+    assert_eq!(w.resource::<CameraControl>().look, None);
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible);
+    assert!(!w.resource::<crate::target::WorldFrameRelative>().0);
 }
 
 /// The loading cover's world enter clears the whole word.
