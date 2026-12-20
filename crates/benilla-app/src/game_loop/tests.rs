@@ -1566,13 +1566,25 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
             "{suffix} is still in the paint"
         );
     }
-    let mut list = IdleList::default();
-    list.register(IdleHandler::ZoneSounds);
-    list.register(IdleHandler::WaterSounds);
+    // The world entry registers the zone sounds' idle then the water sounds' at 0.0; the later
+    // equal-priority registration runs first (`0x4c9bd7`, `0x4d2747`, `0x4804f0`).
+    let mut world = bevy::prelude::World::new();
+    world.init_resource::<IdleList>();
+    world.insert_resource(crate::run_mode::CaptureMode);
+    world.insert_resource(bevy::prelude::State::new(
+        crate::char_select::ClientState::InWorld,
+    ));
+    world.insert_resource(crate::ui_script::PendingEntryUiLoad);
+    crate::ui_script::run_pending_entry_load(&mut world);
     assert_eq!(
-        list.order(),
-        [IdleHandler::WaterSounds, IdleHandler::ZoneSounds],
-        "the later equal-priority registration runs first"
+        world.resource::<IdleList>().order(),
+        [
+            IdleHandler::Movement,
+            IdleHandler::Client,
+            IdleHandler::WaterSounds,
+            IdleHandler::ZoneSounds,
+        ],
+        "the world entry registers zone sounds then water sounds; the later one runs first"
     );
 }
 
@@ -3124,11 +3136,13 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
     // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), and the
     // sound idles' shutdown unregisters the zone sounds then the water sounds (`0x4c9bf6`,
     // `0x4d276f`).
-    list.unregister(Client);
-    list.unregister(Movement);
-    list.unregister(ZoneSounds);
-    list.unregister(WaterSounds);
-    assert_eq!(list.order(), [Console, Ui, Glue, WorldFrame]);
+    let mut world = bevy::prelude::World::new();
+    world.insert_resource(list);
+    crate::ui_script::destroy_game_head(&mut world);
+    assert_eq!(
+        world.resource::<IdleList>().order(),
+        [Console, Ui, Glue, WorldFrame]
+    );
 }
 
 #[derive(Resource, Default)]

@@ -578,14 +578,14 @@ pub(crate) use lifecycle::{
     WorldLeaveSweepMessage,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
-#[cfg(test)]
-pub(crate) use lifecycle::load_ingame_ui_on_world_entry;
 pub(crate) use lifecycle::shutdown_on_exit;
 #[cfg(test)]
 pub(crate) use lifecycle::{
     finish_ui_load, initialize_game, install_boot_vm, is_emote_token_line, seat_from_roster,
     shutdown_ui_state,
 };
+#[cfg(test)]
+pub(crate) use lifecycle::{load_ingame_ui_on_world_entry, run_pending_entry_load};
 
 /// The world update's frame-time ring (`0x7831a0`), which `GetFramerate` reads at the call.
 #[derive(Resource, Default)]

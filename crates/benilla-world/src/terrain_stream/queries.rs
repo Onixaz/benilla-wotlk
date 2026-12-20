@@ -129,7 +129,9 @@ impl AreaAtPosition<'_, '_> {
     /// One call is a tile lookup and chunk scan, one column test per placed WMO plus a group
     /// down-ray for each owning the column, and no allocation; the map dungeon leg adds one row lookup.
     pub fn area_at(&self, pos: Vec3) -> Option<u32> {
-        // `0x77fa06`: a single-WMO map reports its Map.dbc area table id (`0x77fa35`).
+        // `0x77fa06`-`0x77fa3c`: a single-WMO map reads its Map.dbc row's area id (`0x77fa35`); a
+        // row out of range (`0x77fa1c`, `0x77fa24` -> `0x77fa33`) or absent reads `[0x18]` from a
+        // null row there (12340 null read), while a zero id falls through (`0x77fa3a`).
         if self.streamer.is_wmo_only_map() {
             if let (Some(map), Some(maps)) = (self.current_map.as_ref(), self.maps.as_ref()) {
                 let id = maps.0.area_table_id(map.0);
@@ -190,8 +192,8 @@ impl AreaAtPosition<'_, '_> {
                 return Some(row.area_table_id);
             }
         }
-        // `0x77fb71`: the terrain fallback (`0x7a0490`).
-        area_id_under(&self.streamer, &self.adt_tiles, pos).filter(|&id| id != 0)
+        // `0x77fb71`: the terrain fallback (`0x7a0490`); a zero chunk area is no area.
+        area_id_under(&self.streamer, &self.adt_tiles, pos)
     }
 }
 
@@ -448,6 +450,7 @@ mod tests {
         let wow = [100.0, 50.0, 10.0];
         let mut w = area_world();
         seed_area(&mut w, wow, 12);
+        flatten_seeded_ground(&mut w);
         assert_eq!(area_at(&mut w, wow), Some(12), "the terrain chunk's area");
         assert_eq!(
             area_at(&mut w, [3000.0, 3000.0, 10.0]),
@@ -494,15 +497,26 @@ mod tests {
             Some(12),
             "the nearest group's zero area falls to the terrain"
         );
+        // A floor buried under the flat ground at z 0 loses the terrain race (`0x77fb05`-
+        // `0x77fb10`): the strictly nearer terrain answers, never the buried group's area.
+        spawn(&mut w, wmo_floor(59, 1934, [100.0, 50.0], -5.0), 1);
+        assert_eq!(
+            area_at(&mut w, [100.0, 50.0, 0.0]),
+            Some(12),
+            "the terrain drops the buried floor"
+        );
     }
 
-    /// `0x77fa06`-`0x77fa41`: on a single-WMO map the `Map.dbc` area table id answers first.
+    /// `0x77fa06`-`0x77fa41`: on a single-WMO map the `Map.dbc` area table id answers first; a
+    /// terrain map and a single-WMO map whose Map area is zero fall through to the position query.
     #[test]
     fn a_single_wmo_maps_area_comes_from_the_map_table() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("chain");
         let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let wow = [100.0, 50.0, 10.0];
         let mut w = area_world();
+        seed_area(&mut w, wow, 12);
         {
             let mut streamer = w.remove_resource::<TerrainStreamer>().expect("streamer");
             streamer.global_wmo = true;
@@ -511,9 +525,34 @@ mod tests {
         w.insert_resource(MapCatalogRes(maps));
         w.insert_resource(crate::world_map::CurrentMap(13));
         assert_eq!(
-            area_at(&mut w, [0.0, 0.0, 0.0]),
+            area_at(&mut w, wow),
             Some(3817),
             "Dire Maul's Map.dbc area table id"
+        );
+        // `0x77fa06`: a terrain map reads the position query's terrain even when its Map.dbc row
+        // names an area (Warsong Gulch, 489).
+        w.resource_mut::<TerrainStreamer>().global_wmo = false;
+        w.insert_resource(crate::world_map::CurrentMap(489));
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "a terrain map reads its chunk"
+        );
+        // `0x77fa38`: a single-WMO map whose Map.dbc row names no area falls through.
+        w.resource_mut::<TerrainStreamer>().global_wmo = true;
+        w.insert_resource(crate::world_map::CurrentMap(571));
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "a zero Map area falls through to the position query"
+        );
+        // `0x77fa1c`/`0x77fa24`/`0x77fa33`: a map id absent from Map.dbc means no Map area and
+        // falls through (12340 reads `[0x18]` through the null row).
+        w.insert_resource(crate::world_map::CurrentMap(0x00ff_ffff));
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "an unknown map id falls through"
         );
     }
 

@@ -310,7 +310,7 @@ fn resolve_zone(
     let areas = areas?;
     // The area under the player's feet at this step, from the live terrain and WMO placements.
     let leaf = area.area_at(pos)?;
-    // An unknown id keeps the last state, as the resolver does for areaId 0.
+    // `0x78f05a`/`0x78f066` range and `0x78f07c` null row: an unknown AreaTable id keeps the last state.
     let leaf_row = areas.0.get(leaf)?;
     let zone = if leaf_row.zone_id == 0 {
         leaf

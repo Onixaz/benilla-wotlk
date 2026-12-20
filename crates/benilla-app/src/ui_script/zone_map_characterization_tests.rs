@@ -263,30 +263,35 @@ fn the_zone_events_fire_ahead_of_the_frames_on_update() {
 }
 
 /// The zone update runs on 12340's ten-call client idle cadence (`0x6d7bb0`-`0x6d7bb8`): the
-/// counter runs from 0 to 9 without resolving and resolves on the tenth call, subtracting ten.
+/// counter runs from 0 to 9 without resolving and resolves on the tenth call, subtracting ten
+/// (`0x6d7bcd`) so the very next call counts up again and the next change waits ten calls.
 #[test]
 fn the_zone_update_runs_on_every_tenth_client_idle_call() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let events = &["ZONE_CHANGED_NEW_AREA"];
-    let reset = |rig: &mut Rig| {
-        rig.app
-            .world_mut()
-            .resource_mut::<crate::area::ZoneUpdateCounter>()
-            .0 = 0;
-    };
-    stand_in(&mut rig, 12);
-    reset(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
     rig.run(10);
     rig.take();
-    stand_in(&mut rig, 1519);
-    reset(&mut rig);
-    rig.run(9);
+    // The tenth call resolved 12 and subtracted ten, leaving the counter at 0.
+    ground_at(&mut rig, here, 1519);
+    rig.run(1);
     assert_eq!(
         pin(&rig.take(), events, &[]),
         Vec::<String>::new(),
-        "nine calls resolve nothing"
+        "the call after the tenth resolves nothing: the counter subtracted ten"
+    );
+    rig.run(8);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        Vec::<String>::new(),
+        "eight more calls resolve nothing"
     );
     rig.run(1);
     assert_eq!(
@@ -294,13 +299,12 @@ fn the_zone_update_runs_on_every_tenth_client_idle_call() {
         ["ZONE_CHANGED_NEW_AREA"],
         "the tenth call announces the change"
     );
-    stand_in(&mut rig, 12);
-    reset(&mut rig);
+    ground_at(&mut rig, here, 12);
     rig.run(9);
     assert_eq!(
         pin(&rig.take(), events, &[]),
         Vec::<String>::new(),
-        "the counter ran down by ten and starts again"
+        "nine calls resolve nothing"
     );
     rig.run(1);
     assert_eq!(
