@@ -14,11 +14,32 @@ const EVENTS: &[&str] = &[
     "TICK",
 ];
 
-/// Put our player in `area` (the terrain lookup's answer, where the lookup writes it).
+/// Put our player in `area`: seed the resident terrain tile under the player's feet, where the
+/// zone update's live area query reads it, and the resource its other readers keep.
 fn stand_in(rig: &mut Rig, area: u32) {
+    let world = rig.app.world_mut();
+    let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
+    let mut streamer = world
+        .remove_resource::<benilla_world::terrain_stream::TerrainStreamer>()
+        .expect("streamer");
+    let mut tiles = world
+        .remove_resource::<bevy::prelude::Assets<benilla_assets::AdtTile>>()
+        .expect("tiles");
+    benilla_world::terrain_stream::seed_test_area(&mut streamer, &mut tiles, wow, area);
+    world.insert_resource(streamer);
+    world.insert_resource(tiles);
+    world.insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
+    // Tests that move the player settle the new area on the next frame's client idle call.
+    world.resource_mut::<crate::area::ZoneUpdateCounter>().0 = 9;
+}
+
+/// Bring the client idle's ten-call zone-update counter to its last call before the next one runs
+/// the update (`0x6d7bb5`-`0x6d7bb8`).
+fn due_next_zone_update(rig: &mut Rig) {
     rig.app
         .world_mut()
-        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
 }
 
 /// The zone feedback selects the player's map while no zone is cached (`0x5204cd`, `0x5204f9`),
@@ -31,6 +52,7 @@ fn the_first_zone_selects_the_players_map() {
     rig.run(2);
     rig.take();
     stand_in(&mut rig, 12);
+    due_next_zone_update(&mut rig);
     rig.run(1);
     let seen = rig.take();
     // The selection's update, then the stock map's own selection inside the zone event.
@@ -44,7 +66,8 @@ fn the_first_zone_selects_the_players_map() {
     );
     // A later zone selects nothing itself: the cached zone is set (`0x5204cd`).
     stand_in(&mut rig, 1519);
-    rig.run(3);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
     let seen = rig.take();
     assert_eq!(
         pin(&seen, EVENTS, &["zone"]),
@@ -56,7 +79,8 @@ fn the_first_zone_selects_the_players_map() {
     // With the cached zone zeroed the next feedback selects again, the old texts still standing.
     *rig.app.world_mut().resource_mut::<crate::area::ZoneIds>() = Default::default();
     stand_in(&mut rig, 12);
-    rig.run(3);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
     let seen = rig.take();
     assert_eq!(
         pin(&seen, EVENTS, &["zone"]),
@@ -68,37 +92,23 @@ fn the_first_zone_selects_the_players_map() {
     );
 }
 
-/// The area's late write, for [`the_first_selection_reads_the_zone_its_feedback_wrote`].
-#[derive(bevy::prelude::Resource, Default)]
-struct LateArea(Option<u32>);
-
-/// The first selection keys on the zone the feedback wrote in the same pass (`0x5204e4`, then
-/// `0x5204f9` whose lookup reads it at `0x547850`): an area the world update resolves after the
-/// layer update still selects its zone's map, not the bare continent.
+/// The zone update reads the live area at the player's feet at its step (`0x78f020` at
+/// `0x6d7c1a` -> `0x77fa00`): the stale `CurrentArea` resource is ignored, and the first
+/// selection keys on the zone the feedback wrote in the same pass (`0x5204e4`, then `0x5204f9`
+/// whose lookup reads it at `0x547850`).
 #[test]
-fn the_first_selection_reads_the_zone_its_feedback_wrote() {
-    use bevy::prelude::*;
+fn the_zone_update_reads_the_live_area_and_selects_its_map() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
-    // The area lands where the world update writes it: after the layer update's Lua, ahead of the
-    // render's zone events in `PostUpdate`.
-    rig.app.init_resource::<LateArea>().add_systems(
-        Update,
-        (|mut late: ResMut<LateArea>,
-          mut area: ResMut<benilla_world::terrain_stream::CurrentArea>| {
-            if let Some(id) = late.0.take() {
-                area.0 = Some(id);
-            }
-        })
-        .after(crate::ui_script::UiDrain),
-    );
-    rig.app
-        .world_mut()
-        .insert_resource(benilla_world::terrain_stream::CurrentArea(None));
     rig.run(2);
     rig.take();
-    rig.app.world_mut().resource_mut::<LateArea>().0 = Some(12);
+    stand_in(&mut rig, 12);
+    *rig.app
+        .world_mut()
+        .resource_mut::<benilla_world::terrain_stream::CurrentArea>() =
+        benilla_world::terrain_stream::CurrentArea(Some(1519));
+    due_next_zone_update(&mut rig);
     rig.run(1);
     let seen = rig.take();
     assert_eq!(
@@ -111,14 +121,17 @@ fn the_first_selection_reads_the_zone_its_feedback_wrote() {
     );
 }
 
-/// The zone event's place in its frame, against an `OnUpdate`.
+/// The zone event's place in its frame, against an `OnUpdate`: the update runs in the client
+/// idle (`0x403340` at `0x403352`), ahead of the paint's layer update (`0x47f163` -> `0x495320`),
+/// so the event fires before the frame's `OnUpdate`.
 #[test]
 fn a_zone_event_against_the_frames_on_update() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     stand_in(&mut rig, 12);
-    rig.run(3);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
             r#"local f = CreateFrame("Frame")
@@ -130,12 +143,13 @@ fn a_zone_event_against_the_frames_on_update() {
     rig.run(1);
     rig.take();
     stand_in(&mut rig, 1519);
+    due_next_zone_update(&mut rig);
     rig.run(1);
     let seen = rig.take();
     // The stock map's own selection runs inside the zone event, ahead of the observer.
     assert_eq!(
         pin(&seen, EVENTS, &[]),
-        vec!["TICK", "WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA"]
+        vec!["WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA", "TICK"]
     );
 }
 
@@ -184,11 +198,11 @@ fn spawn_inn_under_us(rig: &mut Rig) {
         });
 }
 
-/// Characterization of today (#1683): all three zone events come after the frame's `OnUpdate`,
-/// which runs in the paint (`0x47f163` -> `0x495320`) while the resolver still sits in the
-/// render's head.
+/// All three zone events fire ahead of the frame's `OnUpdate`: the zone update runs from the
+/// client idle (`0x403340` at `0x403352`), ahead of the paint's layer update (`0x47f163` ->
+/// `0x495320`).
 #[test]
-fn the_zone_events_follow_the_frames_on_update() {
+fn the_zone_events_fire_ahead_of_the_frames_on_update() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -200,7 +214,8 @@ fn the_zone_events_follow_the_frames_on_update() {
         "ZONE_CHANGED_INDOORS",
     ];
     stand_in(&mut rig, 12);
-    rig.run(3);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
             r#"local f = CreateFrame("Frame")
@@ -214,53 +229,84 @@ fn the_zone_events_follow_the_frames_on_update() {
 
     // A zone hop: ZONE_CHANGED_NEW_AREA.
     stand_in(&mut rig, 1519);
+    due_next_zone_update(&mut rig);
     rig.run(1);
     assert_eq!(
         pin(&rig.take(), events, &[]),
-        vec!["TICK", "WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA"]
+        vec!["WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA", "TICK"]
     );
     // Back to Elwynn, then a subzone in it: ZONE_CHANGED.
     stand_in(&mut rig, 12);
+    due_next_zone_update(&mut rig);
     rig.run(1);
     rig.take();
     stand_in(&mut rig, 9);
+    due_next_zone_update(&mut rig);
     rig.run(1);
-    assert_eq!(pin(&rig.take(), events, &[]), vec!["TICK", "ZONE_CHANGED"]);
-    // Entering the Goldshire inn's WMO row indoors: ZONE_CHANGED_INDOORS.
+    assert_eq!(pin(&rig.take(), events, &[]), vec!["ZONE_CHANGED", "TICK"]);
+    // Entering the Goldshire inn's WMO row indoors: ZONE_CHANGED_INDOORS. The interior claim
+    // lands in the world update of the first frame; the next frame's zone update sees it.
     spawn_inn_under_us(&mut rig);
     stand_in(&mut rig, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(1);
+    rig.take();
+    due_next_zone_update(&mut rig);
     rig.run(1);
     assert_eq!(
         pin(&rig.take(), events, &[]),
-        vec!["TICK", "ZONE_CHANGED_INDOORS"]
+        vec!["ZONE_CHANGED_INDOORS", "TICK"]
     );
 }
 
-/// Characterization of today (#1683): the zone update sits in the render's head and runs on
-/// every frame, not on 12340's every-10th client idle call (`0x6d7bb8`), so a change is announced
-/// the very next frame.
+/// The zone update runs on 12340's ten-call client idle cadence (`0x6d7bb0`-`0x6d7bb8`): the
+/// counter runs from 0 to 9 without resolving and resolves on the tenth call, subtracting ten.
 #[test]
-fn the_zone_update_announces_a_change_on_the_next_frame() {
+fn the_zone_update_runs_on_every_tenth_client_idle_call() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let events = &["ZONE_CHANGED_NEW_AREA"];
+    let reset = |rig: &mut Rig| {
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::area::ZoneUpdateCounter>()
+            .0 = 0;
+    };
     stand_in(&mut rig, 12);
-    rig.run(3);
+    reset(&mut rig);
+    rig.run(10);
     rig.take();
     stand_in(&mut rig, 1519);
+    reset(&mut rig);
+    rig.run(9);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        Vec::<String>::new(),
+        "nine calls resolve nothing"
+    );
     rig.run(1);
     assert_eq!(
         pin(&rig.take(), events, &[]),
         ["ZONE_CHANGED_NEW_AREA"],
-        "the next frame announces the change"
+        "the tenth call announces the change"
     );
     stand_in(&mut rig, 12);
+    reset(&mut rig);
+    rig.run(9);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        Vec::<String>::new(),
+        "the counter ran down by ten and starts again"
+    );
     rig.run(1);
     assert_eq!(
         pin(&rig.take(), events, &[]),
         ["ZONE_CHANGED_NEW_AREA"],
-        "and the following frame the next change"
+        "and the next change waits for the next tenth call"
     );
 }
 
@@ -694,8 +740,6 @@ fn a_reload_reads_the_map_at_its_world_entry() {
             vec![
                 "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
                 "PLAYER_ENTERING_WORLD | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
-                "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
-                "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
                 "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=7".to_string(),
             ]
         ]

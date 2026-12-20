@@ -226,7 +226,7 @@ pub fn seed_test_area(
         impassable: false,
         liquids: Vec::new(),
         liquid_grids: Vec::new(),
-        mcvt: Vec::new(),
+        mcvt: vec![0.0; 145],
         base_z: 0.0,
         flags: 0,
         doodad_refs: Vec::new(),

@@ -1373,8 +1373,23 @@ fn mount_and_dismount() {
     );
 }
 
-/// The area lookup is the client's own (the terrain under the player), so the scenario sets its
-/// answer where the lookup writes it.
+/// Seed the terrain tile under the player's feet with `area`, the zone update's live source.
+fn place_in_area(rig: &mut Rig, area: u32) {
+    let world = rig.app.world_mut();
+    let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
+    let mut streamer = world
+        .remove_resource::<benilla_world::terrain_stream::TerrainStreamer>()
+        .expect("streamer");
+    let mut tiles = world
+        .remove_resource::<bevy::prelude::Assets<benilla_assets::AdtTile>>()
+        .expect("tiles");
+    benilla_world::terrain_stream::seed_test_area(&mut streamer, &mut tiles, wow, area);
+    world.insert_resource(streamer);
+    world.insert_resource(tiles);
+    world.insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
+}
+
+/// The area lookup is the client's own (the terrain under the player).
 #[test]
 fn zone_change() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -1388,10 +1403,12 @@ fn zone_change() {
     let verbs = &["zone"];
     rig.take();
     let area = |rig: &mut Rig, id: u32| {
+        place_in_area(rig, id);
         rig.app
             .world_mut()
-            .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(id)));
-        rig.run(3);
+            .resource_mut::<crate::area::ZoneUpdateCounter>()
+            .0 = 9;
+        rig.run(1);
         rig.take()
     };
     let elwynn = area(&mut rig, 12);
@@ -1419,10 +1436,12 @@ fn no_zone_event_fires_without_our_player() {
     ];
     let verbs = &["zone"];
     rig.packets(vec![SessionEvent::ObjectDestroyed(ME)], 2);
+    place_in_area(&mut rig, 12);
     rig.app
         .world_mut()
-        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(12)));
-    rig.run(3);
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
     let alone = rig.take();
     // A unit of the server's that we steer (the Eye of Acherus' case) is the active mover.
     let eye = SessionEvent::ObjectCreate {
@@ -1448,7 +1467,11 @@ fn no_zone_event_fires_without_our_player() {
         .world_mut()
         .resource_mut::<crate::player::Player>()
         .foreign_mover = Some(PET);
-    rig.run(3);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
     let moved = rig.take();
     assert_eq!(pin(&alone, events, verbs), Vec::<String>::new());
     assert_eq!(

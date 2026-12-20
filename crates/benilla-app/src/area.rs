@@ -215,9 +215,10 @@ fn territory_visible(realm_pvp: bool, zone_flags: u32) -> bool {
     realm_pvp || zone_flags & 0x10 != 0
 }
 
-/// The zone events' runner, in the idle pass (`0x47f15b`).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ZoneEventsSet;
+/// The client's zone-update call counter (`0x6d7bb5`): incremented every client idle call; the
+/// work runs at 10 and subtracts 10 (`0x6d7bb8`).
+#[derive(Resource, Default, Debug)]
+pub(crate) struct ZoneUpdateCounter(pub(crate) u32);
 
 /// What one resolve leaves for the zone feedback's turn.
 struct ZoneStep {
@@ -238,8 +239,36 @@ struct ZoneFeedback {
 /// The zone update (`0x6d7bb0`) and its feedback (`0x5204c0`), with the `World` lent to each raise:
 /// the map's first selection (`0x5204f9`), the texts, the chat's zone update (`0x520680`), the zone
 /// event (`0x5206a6`), then the usable update (`0x5206d9`). 12340 runs it from the client idle
-/// (`0x403352`); it stays in the render until the area resolves there (#1683).
+/// (`0x403352`), after the game time's tick (`0x40334a`).
 fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<()>>) {
+    // `0x6d7bb5`-`0x6d7bb8`: every tenth call counts the counter down by ten; the rest return.
+    {
+        let mut counter = world.resource_mut::<ZoneUpdateCounter>();
+        counter.0 += 1;
+        if counter.0 < 10 {
+            return;
+        }
+        counter.0 -= 10;
+    }
+    // `0x6d7be2` then `0x6d7c01`: the active mover, else the active player; neither returns 1.
+    let has_mover = world
+        .query_filtered::<(), With<crate::net::ActiveMover>>()
+        .iter(world)
+        .next()
+        .is_some();
+    let has_player = world
+        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next()
+        .is_some();
+    if !has_mover && !has_player {
+        return;
+    }
+    // The unit's world position (`[worldObject+0x6c]`): the driven body's feet, moved by the
+    // movement idle ahead of this one.
+    let Some(pos) = world.get_resource::<crate::player::Player>().map(|p| p.pos) else {
+        return;
+    };
     // A new VM is a new session: the ids and the text cache start zeroed (`0x52928a`).
     let Some(fresh_vm) = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -247,7 +276,7 @@ fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<
     else {
         return;
     };
-    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, fresh_vm) else {
+    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, (fresh_vm, pos)) else {
         return;
     };
     if step.select_map.is_some() {
@@ -272,12 +301,12 @@ fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<
 /// Resolves the ids, the place, the texts and the PvP info, and elects the zone event; `None`
 /// where the zone update does not run.
 fn resolve_zone(
-    In(fresh_vm): In<bool>,
+    In((fresh_vm, pos)): In<(bool, Vec3)>,
     world: benilla_world::world_point::WorldPoint,
+    area: benilla_world::terrain_stream::AreaAtPosition,
     areas: Option<Res<AreaTableRes>>,
     factions: Option<Res<Factions>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    movers: Query<(), With<crate::net::ActiveMover>>,
     roster: Option<Res<crate::char_select::Roster>>,
     mut cache: Local<ZoneCache>,
     mut place: ResMut<PlayerPlace>,
@@ -289,11 +318,8 @@ fn resolve_zone(
         *ids = ZoneIds::default();
     }
     let areas = areas?;
-    // The zone update skips with neither the active mover (`0x6d7be2`) nor the active player (`0x6d7c01`) held (`0x6d7c0b`).
-    if movers.is_empty() && self_store.is_empty() {
-        return None;
-    }
-    let leaf = world.area()?;
+    // The area under the player's feet at this step, from the live terrain and WMO placements.
+    let leaf = area.area_at(pos)?;
     // An unknown id keeps the last state, as the resolver does for areaId 0.
     let leaf_row = areas.0.get(leaf)?;
     let zone = if leaf_row.zone_id == 0 {
@@ -501,17 +527,16 @@ impl Plugin for AreaPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerPlace>()
             .init_resource::<ZoneIds>()
+            .init_resource::<ZoneUpdateCounter>()
             .add_systems(
                 Startup,
                 (load_area_table, load_area_groups).after(AssetSet::Open),
             )
             .add_systems(
-                PostUpdate,
-                // After the leaf authority: leaf, indoor bit and names must come from one frame, as
-                // in the client's single-pass resolve, or a stale leaf fires a spurious splash.
-                feed_zone_events
-                    .in_set(crate::ui_script::UiPaint)
-                    .in_set(ZoneEventsSet),
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Client),
+                // The client idle (`0x403340`): after the game time's tick (`0x40334a`), the zone
+                // update (`0x6d7bb0` at `0x403352`).
+                feed_zone_events.after(crate::minimap::tick_game_clock),
             )
             .add_systems(
                 Update,

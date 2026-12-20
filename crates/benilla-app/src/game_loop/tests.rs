@@ -551,7 +551,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::zfill::", "Render/World"),
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
     // #1796), and the font engine's build.
-    ("benilla_app::area::feed_zone_events", "Render/Ahead"),
     ("benilla_app::ui_text::", "Render/Ahead"),
     ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
     // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
@@ -751,7 +750,10 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::ui_script::lifecycle::run_pending_entry_load",
         IdleHandler::Glue,
     ),
+    // The client idle (`0x403340`): the game time's tick at `0x40334a`, the zone update at
+    // `0x403352`.
     ("::minimap::tick_game_clock", IdleHandler::Client),
+    ("::area::feed_zone_events", IdleHandler::Client),
     ("::console::console_idle", IdleHandler::Console),
     (
         "::ui_script::lifecycle::run_pending_reload",

@@ -1534,7 +1534,7 @@ fn sync_game_clock(world: &mut World) {
 /// the clock runs on to the packet clock's time is ticked on its own (`0x76d974`-`0x76d98b`,
 /// `0x76dac0`-`0x76daca`), the minutes counted within a day (`0x76da48`-`0x76da61`), then the
 /// packet's time is copied over the clock (`0x76dad9`). The first minute is a set's.
-fn tick_game_clock(world: &mut World) {
+pub(crate) fn tick_game_clock(world: &mut World) {
     let Some(now) = server_now(world) else {
         return;
     };
