@@ -973,8 +973,10 @@ impl KitAnim {
 
 /// The flags of an anim-kit effect on a unit's effect list (`0x6f7fd0`, `0x73b140`).
 pub(crate) mod anim_kit_flag {
+    /// The override's play bit, tested alone (`0x71e43e`).
+    pub(crate) const STATE_OVERRIDE: u32 = 0x1000;
     /// The state stage's play bits (`0x745409`): `0x1000` with the aura-stage `0x20000`.
-    pub(crate) const STATE_STAGE: u32 = 0x2_1000;
+    pub(crate) const STATE_STAGE: u32 = 0x2_0000 | STATE_OVERRIDE;
     /// A spell with a mount aura in any of its three effect slots (`0x74542a`-`0x74544c`).
     pub(crate) const MOUNT_AURA: u32 = 0x80_0000;
     /// A kit flagged `0x4` or `0x8`: its anim is used raw (`0x7453bf`).
@@ -1037,7 +1039,7 @@ impl AnimKitEffects {
             .find(|e| {
                 e.flags & anim_kit_flag::MOUNT_AURA == 0
                     && e.anim.anim_id > 0
-                    && e.flags & anim_kit_flag::STATE_STAGE != 0
+                    && e.flags & anim_kit_flag::STATE_OVERRIDE != 0
             })
             .copied()
     }

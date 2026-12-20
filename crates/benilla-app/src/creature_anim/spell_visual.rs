@@ -1186,7 +1186,9 @@ impl TorsoAnims<'_, '_> {
 /// The state-stage anim leg of `0x73b140` (`0x73b2af`-`0x73b3ff`): adds the kit's anim-kit effect
 /// unless the channel hold carries it to the hold branch (`0x73b2b9`, `0x73b39d`), and re-picks the
 /// base when the torso plays another anim (`0x73b319`-`0x73b34b`); a dead or dying id is played
-/// directly by the driver's [`BaseAnimRecompute`] handling (`0x73b32b`-`0x73b33e`).
+/// directly by the driver's [`BaseAnimRecompute`] handling (`0x73b32b`-`0x73b33e`). The arg-12
+/// model-effect gate (`0x73b2be`, `0x73b39d`) is not modelled: benilla's kit model FX are not
+/// unit effect-list entries, so this unit effect is the one that carries `0x1000` either way.
 #[allow(clippy::too_many_arguments)]
 fn play_state_kit_anim(
     entity: Entity,
@@ -1387,7 +1389,8 @@ fn play_kit(
             spell_id,
         });
     }
-    // The camera shake plays at every stage, gated on nothing.
+    // The camera shake plays at every stage: 12340's `0x73b4ce` arg-12 gate has no counterpart
+    // because benilla's kit model FX play no shake.
     if let Some(group) = kit.shake {
         out.shakes.write(SpellKitShake::Play { entity, group });
     }

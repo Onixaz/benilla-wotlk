@@ -1776,7 +1776,8 @@ fn drive_unit(
             &format!("anim mode unit={entity} {mode_before:?} -> {:?}", drv.mode),
         );
     }
-    // The previous stand state the next pick compares against (`0x73acf1`).
+    // The previous stand state the next pick compares against (`0x73acf1`); its `0x73ac9b`
+    // animation-state `0x40` gate always holds (`0x73f882` seeds the word with `0x70`).
     drv.anim_stand_state = mv.stand_state;
 
     // ── The base slot's playback rate, written over whatever the mode machine settled on: the rate

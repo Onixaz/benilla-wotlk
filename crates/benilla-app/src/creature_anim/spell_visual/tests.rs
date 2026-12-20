@@ -83,6 +83,7 @@ fn app() -> App {
             (
                 PRECAST_KIT,
                 VisualKit {
+                    id: PRECAST_KIT,
                     anim_id: Some(HOLD_ANIM),
                     rearms_base: true,
                     ..Default::default()
@@ -91,6 +92,7 @@ fn app() -> App {
             (
                 RANGED_CAST_KIT,
                 VisualKit {
+                    id: RANGED_CAST_KIT,
                     anim_id: Some(FIRE_ANIM),
                     ..Default::default()
                 },
@@ -5230,7 +5232,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
     const SPELL: u32 = 71372; // Harvest Soul
     const SPELL_MOUNT: u32 = 71373;
     const VISUAL: u32 = 15103;
-    const STATE_KIT: u32 = 13959; // anim 132, flags 0x4 | 0x8
+    const STATE_KIT: u32 = 13959; // anim 132, kit flag 0x8 alone still sets the raw bit
     const DROWNED: u16 = 132;
 
     let mut app = App::new();
@@ -5268,7 +5270,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
             VisualKit {
                 id: STATE_KIT,
                 anim_id: Some(DROWNED),
-                flags: kit_flag::RAW_ANIM | kit_flag::NO_TIER_RESOLVE,
+                flags: kit_flag::NO_TIER_RESOLVE,
                 ..Default::default()
             },
         )]),
@@ -5304,7 +5306,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         .spawn(crate::unit_auras::aura_unit_for_test(&[SPELL]))
         .id();
     app.update();
-    let raw = AnimPlayFlags::RAW | AnimPlayFlags::NO_TIER;
+    let raw = AnimPlayFlags::NO_TIER;
     assert_eq!(
         app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
         vec![AnimKitEffect {
@@ -5926,4 +5928,43 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
         .unwrap()
         .0
         .is_empty());
+}
+
+/// The kit clear (`0x744bd0`) on its production path: a cast's end clears the precast kit
+/// (`0x7fecc0`) through `KitEffectClear`, which drops that kit's anim-kit effect and leaves
+/// another kit's entry on the unit's effect list.
+#[test]
+fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
+    use crate::creature_anim::{
+        anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim,
+    };
+    let entry = |kit_id| AnimKitEffect {
+        spell_id: SPELL,
+        kit_id,
+        anim: KitAnim {
+            anim_id: 14,
+            play: AnimPlayFlags(0),
+        },
+        flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
+    };
+    let mut app = app();
+    app.add_systems(
+        Update,
+        super::apply_anim_kit_effects.after(route_cast_visuals),
+    );
+    let unit = app
+        .world_mut()
+        .spawn(AnimKitEffects(vec![entry(PRECAST_KIT), entry(999)]))
+        .id();
+    app.world_mut().write_message(cast_event(
+        unit,
+        SPELL,
+        CastEventKind::Go { ends_cast: true },
+    ));
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
+        vec![entry(999)],
+        "the cast's end clears the precast kit's effect"
+    );
 }

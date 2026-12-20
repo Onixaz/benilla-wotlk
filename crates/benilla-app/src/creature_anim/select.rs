@@ -99,6 +99,13 @@ pub(super) fn submerge_pick(
     Some((torso != Some(submerge)).then_some(submerge))
 }
 
+/// Whether a submerge-stage pick is a base one-shot: Submerge (201), Emerge (224) or the Birth
+/// (127) it falls back to. Only Submerged (202) loops; a one-shot plays to its end before the
+/// next base pick in 12340 (`0x73b510`, `0x73ac30`).
+pub(super) fn is_submerge_oneshot(id: u16) -> bool {
+    matches!(id, SUBMERGE | EMERGE | BIRTH)
+}
+
 /// MountSpecial (94), the mount rearing: a one-shot on the mount model.
 pub(crate) const MOUNT_SPECIAL: u16 = 94;
 

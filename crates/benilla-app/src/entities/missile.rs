@@ -2930,6 +2930,7 @@ mod tests {
             .add_message::<crate::creature_anim::SpellKitShake>()
             .add_message::<crate::weapon_trail::TrailArm>()
             .add_message::<crate::creature_anim::BaseAnimRecompute>()
+            .add_message::<crate::creature_anim::AnimKitEffectAdd>()
             .add_message::<crate::creature_anim::SheathRequest>()
             .add_message::<crate::aura_visual::BodyProcPlay>()
             .add_message::<crate::aura_visual::AuraProc>()

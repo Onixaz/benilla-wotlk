@@ -6000,18 +6000,17 @@ fn the_newest_state_kit_overrides_the_base() {
         .insert(AnimKitEffects(vec![newest, older]));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
-    // A leading effect without the state-stage bit is skipped.
+    // A leading effect carrying only the aura stage's 0x20000, not 0x1000, is skipped.
     let mut qualifier = state_kit(193, 0).0.remove(0);
-    let mut skipped = AnimKitEffect {
+    let skipped = AnimKitEffect {
         spell_id: 2,
         kit_id: 2,
         anim: super::super::KitAnim {
             anim_id: 14,
             play: super::super::AnimPlayFlags(0),
         },
-        flags: super::super::anim_kit_flag::ADDED | 0x8000,
+        flags: super::super::anim_kit_flag::ADDED | 0x2_0000,
     };
-    skipped.flags &= !super::super::anim_kit_flag::STATE_STAGE;
     qualifier.spell_id = 1;
     app.world_mut()
         .entity_mut(unit)
@@ -7170,12 +7169,30 @@ fn the_override_skips_a_mount_auras_effect_and_takes_the_first_qualifying() {
     );
 }
 
+/// `0x71e43e` tests `0x1000` alone: an effect carrying the aura stage's `0x20000` without it
+/// (for example a `0x22000` play word) does not override the body.
+#[test]
+fn an_effect_with_only_0x20000_does_not_override_the_body() {
+    use super::super::AnimKitEffects;
+    let mut app = app();
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimKitEffects(vec![anim_kit_effect(
+            14,
+            super::super::anim_kit_flag::ADDED | 0x22800,
+        )]));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+}
+
 /// The override's raw bit (`0x71e47f`): an effect flagged `0x1000000` (kit flags `0x4`/`0x8`)
 /// keeps the kit's own id without the tier resolve (`0x7176f0`); without it a tiered unit resolves
 /// through the tier's row.
 #[test]
 fn a_state_kit_effect_plays_raw_under_0x1000000_and_resolves_otherwise() {
-    use super::super::{anim_kit_flag, AnimKitEffects};
+    use benilla_formats::kit_flag;
+    const SPELL: u32 = 7922;
     let row = |behavior: u16, tier: u8| AnimEntry {
         weapon_flags: 0,
         fallback: 0,
@@ -7183,35 +7200,36 @@ fn a_state_kit_effect_plays_raw_under_0x1000000_and_resolves_otherwise() {
         behavior,
         tier,
     };
-    for (raw, want_gait, want_node) in [(false, 300u16, 14u16), (true, 14u16, 0u16)] {
-        let mut app = app();
+    for (kit_flags, raw, want) in [
+        (kit_flag::RAW_ANIM, true, 14u16),
+        (kit_flag::NO_TIER_RESOLVE, true, 14),
+        (0, false, 193),
+    ] {
+        let mut stun = PinSpell::state(SPELL, 586, 14);
+        stun.kit_flags = kit_flags;
+        let mut app = pin_state_kit_app(&[stun]);
         let (unit, nodes) = spawn_mortal(&mut app, false, 1);
+        // 193 is 14's row on tier 1.
         app.insert_resource(AnimData(AnimDataCatalog::from_rows([
             (0, row(0, 0)),
+            (1, row(1, 0)),
             (14, row(14, 0)),
-            (300, row(14, 1)),
+            (193, row(14, 1)),
         ])));
-        {
-            let mut e = app.world_mut().entity_mut(unit);
-            let mut anims = e.get_mut::<ModelAnimations>().unwrap();
-            for c in anims.clips.iter_mut() {
-                if c.anim_id == 14 {
-                    c.anim_id = 300;
-                }
-            }
-        }
-        let flags = anim_kit_flag::STATE_STAGE
-            | anim_kit_flag::ADDED
-            | if raw { anim_kit_flag::RAW_ANIM } else { 0 };
-        app.world_mut()
-            .entity_mut(unit)
-            .insert(AnimKitEffects(vec![anim_kit_effect(14, flags)]));
         app.update();
-        assert_eq!(gait_of(&app, unit), Some(want_gait), "raw {raw}");
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(want), "kit flags {kit_flags:#x}");
+        assert_eq!(
+            pin_effects(&app, unit)[0].flags & super::super::anim_kit_flag::RAW_ANIM != 0,
+            raw,
+            "kit flags {kit_flags:#x}"
+        );
         let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
         assert!(
-            player.is_playing_animation(nodes[&want_node]),
-            "raw {raw}: clip {want_node}"
+            player.is_playing_animation(nodes[&want]),
+            "kit flags {kit_flags:#x}"
         );
     }
 }
@@ -7356,6 +7374,7 @@ fn the_submerge_stage_enters_holds_and_leaves_stand_state_9() {
         app.update();
         assert_eq!(gait_of(&app, unit), Some(201), "entered: Submerge");
         assert!(playing(&app, 201));
+        advance(&mut app, 2500);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(202), "held: Submerged");
         assert!(playing(&app, 202));
@@ -7366,9 +7385,52 @@ fn the_submerge_stage_enters_holds_and_leaves_stand_state_9() {
         app.update();
         assert_eq!(gait_of(&app, unit), Some(leave), "leaving: Emerge or Birth");
         assert!(playing(&app, leave));
+        advance(&mut app, 2500);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(0), "back to Stand");
     }
+}
+
+/// Submerge (201) and Emerge (224) are base one-shots the submerge stage picks; 12340 runs its
+/// chooser on base re-picks, so each holds until its clip ends (`0x73b510`, `0x73ac30`) instead of
+/// being replaced by the next pick a frame later.
+#[test]
+fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, true);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    assert!(playing(&app, 201));
+    advance(&mut app, 500);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(201),
+        "Submerge plays on at 500 ms"
+    );
+    assert!(playing(&app, 201));
+    advance(&mut app, 2000);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerge ended: Submerged");
+    assert!(playing(&app, 202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving: Emerge");
+    assert!(playing(&app, 224));
+    advance(&mut app, 500);
+    assert_eq!(gait_of(&app, unit), Some(224), "Emerge plays on at 500 ms");
+    assert!(playing(&app, 224));
+    advance(&mut app, 2000);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "Emerge ended: Stand");
 }
 
 /// Registers the aura-state kit's production systems and messages on the driver's test app.

@@ -303,6 +303,13 @@ pub(super) fn run(
             }
         }
         Mode::Gait => {
+            // `0x71dff0` picks Submerge (201), Emerge (224) or Birth (127), base one-shots: 12340's
+            // chooser runs on base re-picks, so a one-shot plays to its end (`0x73b510`).
+            if let Some(id) = drv.gait.filter(|&id| select::is_submerge_oneshot(id)) {
+                if !oneshot_finished(player, anims, id, catalog) {
+                    return;
+                }
+            }
             // `0x71dff0`: the submerge stage runs after death, the special idle and the vehicle
             // and ahead of the rest of the chain. A claim with no id holds what plays.
             let torso = drv.torso_anim(tr, anims);
@@ -524,6 +531,7 @@ pub(super) fn run(
                             || target == select::LOOT
                             || Some(target) == cast_start
                             || Some(target) == seat_once
+                            || select::is_submerge_oneshot(target)
                         {
                             // No watchdog window either, so nothing re-arms them.
                             drv.loop_window = None;
