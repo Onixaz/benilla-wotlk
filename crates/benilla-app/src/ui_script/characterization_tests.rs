@@ -14895,8 +14895,11 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
     rig.run(1);
     rig.take();
     // Elwynn Forest, the zone id the verbs compose the catalog for.
-    rig.app
-        .insert_resource(crate::area::ZoneIds { zone: 12, area: 12 });
+    rig.app.insert_resource(crate::area::ZoneIds {
+        zone: 12,
+        area: 12,
+        ..Default::default()
+    });
     let number = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run("JoinChannelByName('General')")?;
         s.eval::<i64>("return (GetChannelName('General - Elwynn Forest'))")

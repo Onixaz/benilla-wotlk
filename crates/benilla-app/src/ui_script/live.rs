@@ -249,13 +249,12 @@ pub(crate) struct LiveView<'w, 's> {
     /// Live directional speeds (`GetUnitSpeed`, `0x613290`) and remote movement pitch (`GetUnitPitch`, `0x613330`).
     movement_states: Query<'w, 's, &'static crate::creature_anim::MovementState>,
     remote_motion: Query<'w, 's, &'static crate::net::RemoteMotion>,
-    /// The world map's reads at the call: our mover's position and map, the zone (`0xbd080c`),
-    /// the WMO group under the player (`0xbd0814`), the held units' positions, the corpse and
-    /// release points and the gossip directions point.
+    /// The world map's reads at the call: our mover's position and map, the zone, area and WMO
+    /// group the zone update's feedback wrote (`0xbd080c`, `0xbd0810`, `0x5204ef`), the held
+    /// units' positions, the corpse and release points and the gossip directions point.
     player: Option<Res<'w, crate::player::Player>>,
     current_map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     zone_ids: Option<Res<'w, crate::area::ZoneIds>>,
-    wmo_group: Option<Res<'w, benilla_world::wmo_portal::CurrentWmoGroup>>,
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
     unit_pose: Query<'w, 's, &'static Transform, With<crate::net::NetEntity>>,
     death_net: Option<Res<'w, crate::death::DeathNet>>,
@@ -754,7 +753,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn world_map_wmo_group(&self) -> u32 {
-        self.wmo_group.as_deref().map_or(0, |g| g.0)
+        self.zone_ids.as_deref().map_or(0, |z| z.wmo_group)
     }
 
     fn world_map_explored_words(&self) -> Option<Vec<u32>> {

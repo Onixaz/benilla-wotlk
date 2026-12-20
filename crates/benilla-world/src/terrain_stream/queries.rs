@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use super::{TerrainStreamer, TileState};
 use crate::wmo_portal::{
     column_in_collision_bounds, down_ray_claim, terrain_z_local, WmoAreas, WmoInteriorKeys,
-    WmoPortalInstance, POSITION_PROBE_LIFT,
+    WmoPortalInstance, EXTERIOR, POSITION_PROBE_LIFT,
 };
 
 /// The `AreaTable.dbc` id under the player's feet, written by [`update_current_area`]. `None` until
@@ -112,6 +112,41 @@ pub fn terrain_height_under_cached<'a>(
     benilla_formats::terrain_height_at(&adt.chunks, wow)
 }
 
+/// The WMO group the faces-only down-ray finds at a position: its exact `WMOAreaTable` keys and
+/// its exterior class (`MOGP` `0x8`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WmoGroupAt {
+    pub keys: WmoInteriorKeys,
+    /// The group's `MOGP` `0x8` EXTERIOR flag: `0x77f090` reports the group outside when set.
+    pub exterior: bool,
+}
+
+/// What the position query reads at one point: the leaf area id (`0x77fa00`) and the WMO group
+/// claim the zone naming, the inside test and the floor key read (`0x77f160`, `0x77f090`).
+pub struct AreaSample {
+    /// The leaf `AreaTable` id under the position (`0x77fa00`), `None` for no area.
+    pub area: Option<u32>,
+    /// The nearest WMO group under the probe, interior or exterior (`0x7a1640`'s group id).
+    pub nearest: Option<WmoGroupAt>,
+    /// Whether the faces-only down-ray finds an interior-class group: `0x77f090`'s inside
+    /// verdict.
+    pub inside: bool,
+    /// The interior claim's keys and the two exact `WMOAreaTable` rows the zone naming reads
+    /// (`0x7a1500`, `0x7a15b0`): absent outdoors or without the catalog.
+    pub interior_rows: Option<(
+        WmoInteriorKeys,
+        Option<benilla_formats::WmoArea>,
+        Option<benilla_formats::WmoArea>,
+    )>,
+}
+
+/// The shared placement walk at a position: the terrain height under the probe, the nearest WMO
+/// group interior or exterior, and the first interior-class claim.
+struct AreaWalk {
+    nearest: Option<WmoGroupAt>,
+    interior: Option<WmoInteriorKeys>,
+}
+
 /// The area at a position by the reference's query (`0x77fa00`), read live from the streamed
 /// terrain and WMO placements: the zone update's source at its step (`0x78f020` at `0x78f03f`).
 #[derive(SystemParam)]
@@ -126,23 +161,13 @@ pub struct AreaAtPosition<'w, 's> {
 }
 
 impl AreaAtPosition<'_, '_> {
-    /// One call is a tile lookup and chunk scan, one column test per placed WMO plus a group
-    /// down-ray for each owning the column, and no allocation; the map dungeon leg adds one row lookup.
-    pub fn area_at(&self, pos: Vec3) -> Option<u32> {
-        // `0x77fa06`-`0x77fa3c`: a single-WMO map reads its Map.dbc row's area id (`0x77fa35`); a
-        // row out of range (`0x77fa1c`, `0x77fa24` -> `0x77fa33`) or absent reads `[0x18]` from a
-        // null row there (12340 null read), while a zero id falls through (`0x77fa3a`).
-        if self.streamer.is_wmo_only_map() {
-            if let (Some(map), Some(maps)) = (self.current_map.as_ref(), self.maps.as_ref()) {
-                let id = maps.0.area_table_id(map.0);
-                if id != 0 {
-                    return Some(id);
-                }
-            }
-        }
+    /// The placement walk at `pos`: one tile lookup and chunk height read, then per placed WMO a
+    /// column bounds test and a group down-ray for each owning the column; no allocation.
+    fn walk(&self, pos: Vec3) -> AreaWalk {
         let probe = pos + Vec3::Y * POSITION_PROBE_LIFT;
         let terrain = terrain_height_under(&self.streamer, &self.adt_tiles, probe);
-        let mut nearest: Option<(f32, WmoInteriorKeys)> = None;
+        let mut nearest: Option<(f32, WmoGroupAt)> = None;
+        let mut interior: Option<WmoInteriorKeys> = None;
         for inst in &self.instances {
             let Some(model) = self.wmos.get(&inst.handle) else {
                 continue;
@@ -163,28 +188,55 @@ impl AreaAtPosition<'_, '_> {
                 &model.group_nav,
                 eye_local,
                 terrain_local,
-                0,
+                EXTERIOR,
             ) else {
                 continue;
             };
+            let group_area_id = model
+                .group_nav
+                .get(claim.group)
+                .map_or(0, |g| g.area_table_id);
+            let keys = WmoInteriorKeys {
+                wmo_id: model.wmo_id,
+                name_set: u32::from(inst.name_set),
+                group_area_id,
+            };
             if nearest.is_none_or(|(depth, _)| claim.depth < depth) {
-                let group_area_id = model
-                    .group_nav
-                    .get(claim.group)
-                    .map_or(0, |g| g.area_table_id);
                 nearest = Some((
                     claim.depth,
-                    WmoInteriorKeys {
-                        wmo_id: model.wmo_id,
-                        name_set: u32::from(inst.name_set),
-                        group_area_id,
+                    WmoGroupAt {
+                        keys,
+                        exterior: claim.outdoor,
                     },
                 ));
             }
+            if !claim.outdoor && interior.is_none() {
+                interior = Some(keys);
+            }
         }
-        // `0x77fb56`: the nearest group's exact WMOAreaTable row; a missing row or zero area
-        // falls to the terrain.
-        if let Some((_, keys)) = nearest {
+        AreaWalk {
+            nearest: nearest.map(|(_, group)| group),
+            interior,
+        }
+    }
+
+    /// The leaf area id from a placement walk: the Map.dbc row on a single-WMO map that names
+    /// one (`0x77fa06`-`0x77fa3c`), else the nearest group's exact `WMOAreaTable` row
+    /// (`0x77fb56`), else the terrain chunk (`0x77fb71`); a missing row or zero area falls to the
+    /// terrain. A single-WMO map row out of range (`0x77fa1c`, `0x77fa24` -> `0x77fa33`) or absent
+    /// reads `[0x18]` from a null row there (12340 null read); benilla's catalog returns 0 and
+    /// falls through (`0x77fa3a`).
+    fn leaf_area(&self, pos: Vec3, walk: &AreaWalk) -> Option<u32> {
+        if self.streamer.is_wmo_only_map() {
+            if let (Some(map), Some(maps)) = (self.current_map.as_ref(), self.maps.as_ref()) {
+                let id = maps.0.area_table_id(map.0);
+                if id != 0 {
+                    return Some(id);
+                }
+            }
+        }
+        if let Some(group) = walk.nearest {
+            let keys = group.keys;
             let row = self.wmo_areas.as_ref().and_then(|a| {
                 a.0.group_row(keys.wmo_id, keys.name_set, keys.group_area_id)
             });
@@ -195,6 +247,45 @@ impl AreaAtPosition<'_, '_> {
         // `0x77fb71`: the terrain fallback (`0x7a0490`); a zero chunk area is no area.
         area_id_under(&self.streamer, &self.adt_tiles, pos)
     }
+
+    /// One call is a tile lookup and chunk height read, one column test per placed WMO plus a
+    /// group down-ray for each owning the column, and no allocation; the map dungeon leg adds one
+    /// row lookup.
+    pub fn area_at(&self, pos: Vec3) -> Option<u32> {
+        let walk = self.walk(pos);
+        self.leaf_area(pos, &walk)
+    }
+
+    /// One call is the same placement walk as [`Self::area_at`], plus the interior claim's two
+    /// exact `WMOAreaTable` row clones (the only allocation, and only indoors with the catalog
+    /// loaded).
+    pub fn sample_at(&self, pos: Vec3) -> AreaSample {
+        let walk = self.walk(pos);
+        let area = self.leaf_area(pos, &walk);
+        let interior_rows = walk.interior.and_then(|keys| {
+            let areas = self.wmo_areas.as_ref()?;
+            Some((
+                keys,
+                areas
+                    .0
+                    .group_row(keys.wmo_id, keys.name_set, keys.group_area_id)
+                    .cloned(),
+                areas.0.default_row(keys.wmo_id, keys.name_set).cloned(),
+            ))
+        });
+        AreaSample {
+            area,
+            nearest: walk.nearest,
+            inside: walk.interior.is_some(),
+            interior_rows,
+        }
+    }
+}
+
+/// Mark the streamer as a single-WMO map (the WDT header's flag, `0xcf08f4`) for a headless rig:
+/// the `Map.dbc` area leg `0x77fa06` and the terrain stream's no-tile rule both read it.
+pub fn seed_test_wmo_only_map(streamer: &mut TerrainStreamer, wmo_only: bool) {
+    streamer.global_wmo = wmo_only;
 }
 
 /// Seed a resident terrain tile whose one chunk answers `area` at raw WoW `wow`: a headless rig's
@@ -265,6 +356,8 @@ pub(super) fn update_current_area(
     adt_tiles: Res<Assets<AdtTile>>,
     standing: Res<crate::wmo_portal::CurrentAreaWmo>,
     wmo_areas: Option<Res<crate::wmo_portal::WmoAreas>>,
+    current_map: Option<Res<crate::world_map::CurrentMap>>,
+    maps: Option<Res<MapCatalogRes>>,
 ) {
     let Some(wow) = focus.body_pos() else {
         // No avatar: the area dies with the character session, or the next login reads this
@@ -280,6 +373,16 @@ pub(super) fn update_current_area(
         // loading screen for this window.
         return;
     }
+    // `0x77fa06`-`0x77fa35`: a single-WMO map reads its Map.dbc row's area id first; a zero id
+    // falls through to the position query (`0x77fa3a`).
+    let map_area = streamer
+        .is_wmo_only_map()
+        .then(|| {
+            let map = current_map.as_ref()?;
+            let id = maps.as_ref()?.0.area_table_id(map.0);
+            (id != 0).then_some(id)
+        })
+        .flatten();
     // The WMO group first: the player's down-ray group's own WMOAreaTable row by exact key, as
     // `0x77fa00` asks it; a missing row or a zero area falls to the terrain, never to the
     // whole-WMO row (Stormwind's exterior groups 25473-25477 have area 0 under a Stormwind City
@@ -290,7 +393,7 @@ pub(super) fn update_current_area(
             .map(|a| a.area_table_id)
             .filter(|&id| id != 0)
     });
-    let found = interior_area.or_else(|| {
+    let found = map_area.or(interior_area).or_else(|| {
         let (tx, ty) = world_to_tile(wow[0], wow[1]);
         streamer
             .tiles
@@ -661,6 +764,94 @@ mod tests {
             Some(12),
             "a zero Map area falls through to the position query"
         );
+    }
+
+    /// `0x78f020`'s one-position sample: the nearest group's keys and MOGP id, the inside verdict
+    /// and the interior claim's keys and exact rows, all read at `pos`.
+    #[test]
+    fn the_position_sample_carries_the_wmo_claim_and_the_inside_verdict() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        flatten_seeded_ground(&mut w);
+        w.insert_resource(WmoAreas(cat));
+        place_wmo(&mut w, wmo_floor(59, 1934, [100.0, 50.0], 10.0), 1);
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos))
+            .unwrap();
+        assert_eq!(sample.area, Some(24), "the interior group's area");
+        assert!(
+            sample.inside,
+            "the interior-class group is the inside claim"
+        );
+        let keys = crate::wmo_portal::WmoInteriorKeys {
+            wmo_id: 59,
+            name_set: 1,
+            group_area_id: 1934,
+        };
+        let nearest = sample.nearest.expect("the nearest group");
+        assert_eq!(nearest.keys, keys);
+        assert!(!nearest.exterior);
+        let (claim, group, default) = sample.interior_rows.expect("the interior rows");
+        assert_eq!(claim, keys);
+        assert_eq!(group.expect("the group row").name, "Main Hall");
+        assert_eq!(default.expect("the whole-WMO row").name, "Northshire Abbey");
+        // Off the building's column: outdoors, no group claim, the terrain chunk answers.
+        let off = benilla_assets::coords::wow_to_bevy([115.0, 50.0, 10.0]);
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(off))
+            .unwrap();
+        assert_eq!(sample.area, Some(12));
+        assert!(!sample.inside);
+        assert!(sample.nearest.is_none());
+        assert!(sample.interior_rows.is_none());
+    }
+
+    /// `0x77fa06`-`0x77fa35`: on a single-WMO map the per-frame area reads its `Map.dbc` row's
+    /// area id first, and a terrain map or a zero Map area falls through to the position query.
+    #[test]
+    fn a_single_wmo_maps_current_area_comes_from_the_map_table() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = World::new();
+        w.init_resource::<CurrentArea>();
+        w.init_resource::<crate::terrain_stream::ViewFocus>();
+        w.init_resource::<TerrainStreamer>();
+        w.init_resource::<Assets<AdtTile>>();
+        w.init_resource::<crate::wmo_portal::CurrentAreaWmo>();
+        w.insert_resource(crate::terrain_stream::ViewFocus::body(wow, true));
+        w.insert_resource(MapCatalogRes(maps));
+        w.insert_resource(crate::world_map::CurrentMap(13));
+        {
+            let mut streamer = w.remove_resource::<TerrainStreamer>().expect("streamer");
+            let mut tiles = w.remove_resource::<Assets<AdtTile>>().expect("tiles");
+            seed_test_area(&mut streamer, &mut tiles, wow, 12);
+            streamer.global_wmo = true;
+            w.insert_resource(streamer);
+            w.insert_resource(tiles);
+        }
+        w.run_system_once(update_current_area).unwrap();
+        assert_eq!(
+            w.resource::<CurrentArea>().0,
+            Some(3817),
+            "Dire Maul's Map.dbc area table id"
+        );
+        // A terrain map reads the chunk.
+        w.resource_mut::<TerrainStreamer>().global_wmo = false;
+        w.insert_resource(crate::world_map::CurrentMap(489));
+        w.run_system_once(update_current_area).unwrap();
+        assert_eq!(w.resource::<CurrentArea>().0, Some(12), "the chunk");
+        // A single-WMO map whose Map.dbc row names no area falls through (`0x77fa3a`).
+        w.resource_mut::<TerrainStreamer>().global_wmo = true;
+        w.insert_resource(crate::world_map::CurrentMap(571));
+        w.run_system_once(update_current_area).unwrap();
+        assert_eq!(w.resource::<CurrentArea>().0, Some(12), "a zero Map area");
     }
 
     /// `0x77fb71` -> `0x7a0526`, then `0x78f05a`: a chunk naming area 0 resolves no area, and a

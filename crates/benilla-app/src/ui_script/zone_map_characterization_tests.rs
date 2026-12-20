@@ -156,46 +156,13 @@ fn a_zone_event_against_the_frames_on_update() {
 /// The Goldshire inn's building (WMO 53, name set 2) floored under the player: its whole-WMO
 /// `WMOAreaTable` row is "Lion's Pride Inn".
 fn spawn_inn_under_us(rig: &mut Rig) {
-    use benilla_assets::{WmoGroupNav, WmoModel};
     let pos = rig.app.world().resource::<crate::player::Player>().pos;
-    let mut model = WmoModel {
-        wmo_id: 53,
-        group_collision_tris: vec![vec![
-            [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
-            [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
-        ]],
-        group_nav: vec![WmoGroupNav {
-            flags: 0,
-            bbox_min: [-10.0, -10.0, 0.0],
-            bbox_max: [10.0, 10.0, 10.0],
-            ref_start: 0,
-            ref_count: 0,
-            area_table_id: 0,
-            fog_indices: [0; 4],
-            group_liquid: benilla_formats::NO_GROUP_LIQUID,
-        }],
-        ..Default::default()
-    };
-    let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
-    model.group_collision_bounds = bounds;
-    model.collision_bounds = all;
-    let handle = rig
-        .app
-        .world_mut()
-        .resource_mut::<bevy::prelude::Assets<WmoModel>>()
-        .add(model);
-    rig.app
-        .world_mut()
-        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
-            handle,
-            world_from_local: bevy::math::Affine3A::from_translation(pos),
-            name_set: 2,
-            visible: vec![true],
-            interior_fog: vec![false],
-            liquid_visited: vec![false],
-            views: Vec::new(),
-            flooded: vec![None],
-        });
+    spawn_inn_at(rig, pos);
+}
+
+/// The Goldshire inn's building floored at `pos` (Bevy space).
+fn spawn_inn_at(rig: &mut Rig, pos: bevy::prelude::Vec3) {
+    spawn_building(rig, pos, 53, 2, 0);
 }
 
 /// All three zone events fire ahead of the frame's `OnUpdate`: the zone update runs from the
@@ -244,21 +211,120 @@ fn the_zone_events_fire_ahead_of_the_frames_on_update() {
     due_next_zone_update(&mut rig);
     rig.run(1);
     assert_eq!(pin(&rig.take(), events, &[]), vec!["ZONE_CHANGED", "TICK"]);
-    // Entering the Goldshire inn's WMO row indoors: ZONE_CHANGED_INDOORS. The interior claim
-    // lands in the world update of the first frame; the next frame's zone update sees it.
+    // Entering the Goldshire inn's WMO row indoors: the zone update resolves the interior claim at
+    // the player's position at its step (`0x78f020` at `0x78f03f`, `0x77f090` at `0x78f1c6`), so
+    // the first frame that stands us under it fires one ZONE_CHANGED_INDOORS, ahead of `OnUpdate`.
     spawn_inn_under_us(&mut rig);
     stand_in(&mut rig, 12);
-    rig.app
-        .world_mut()
-        .resource_mut::<crate::area::ZoneUpdateCounter>()
-        .0 = 0;
-    rig.run(1);
-    rig.take();
-    due_next_zone_update(&mut rig);
     rig.run(1);
     assert_eq!(
         pin(&rig.take(), events, &[]),
         vec!["ZONE_CHANGED_INDOORS", "TICK"]
+    );
+}
+
+/// Where the movement idle leaves the player, for the zone-update tests.
+#[derive(bevy::prelude::Resource, Default)]
+struct MoveInIdle(Option<bevy::prelude::Vec3>);
+
+/// A movement-idle stand-in that moves our active mover to `MoveInIdle`'s pose, as the
+/// controller's body write leaves the driven body on the frame it moves.
+fn move_in_idle_plugin(rig: &mut Rig) {
+    use crate::game_loop::{IdleHandler, IdleWork};
+    use bevy::prelude::*;
+    rig.app.init_resource::<MoveInIdle>().add_systems(
+        IdleWork(IdleHandler::Movement),
+        |mut to: ResMut<MoveInIdle>,
+         mut player: ResMut<crate::player::Player>,
+         mut bodies: Query<&mut Transform, With<crate::net::ActiveMover>>| {
+            if let Some(pos) = to.0.take() {
+                player.pos = pos;
+                for mut t in &mut bodies {
+                    t.translation = pos;
+                }
+            }
+        },
+    );
+}
+
+/// An `OnUpdate` that stamps every frame as `TICK`.
+fn stamp_on_update(rig: &mut Rig) {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"local f = CreateFrame("Frame")
+               f:SetScript("OnUpdate", function() CHARZ_LOG[#CHARZ_LOG + 1] = "TICK\t\t" .. CHARZ_ANSWERS() end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+}
+
+/// The movement idle carries the player into the Goldshire inn's WMO row on the tenth client idle
+/// call: the zone update resolves the leaf, the interior rows and the inside verdict at that one
+/// position (`0x78f03f`, `0x78f0ec`, `0x78f1c6`), so the frame fires one `ZONE_CHANGED_INDOORS`
+/// with the indoor naming, never an outdoor `ZONE_CHANGED` first and a delayed
+/// `ZONE_CHANGED_INDOORS` ten calls later.
+#[test]
+fn a_move_into_the_inn_on_the_zone_updates_call_fires_one_indoor_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    move_in_idle_plugin(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 9);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    rig.take();
+    stamp_on_update(&mut rig);
+    rig.run(1);
+    rig.take();
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().zone, 12);
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().area, 9);
+    // Stormwind's chunk 200 yards north, with the inn's building spawned there.
+    let there = [here[0] + 200.0, here[1], here[2]];
+    ground_at(&mut rig, there, 12);
+    let there_bevy = benilla_assets::coords::wow_to_bevy(there);
+    spawn_inn_at(&mut rig, there_bevy);
+    rig.app.world_mut().resource_mut::<MoveInIdle>().0 = Some(there_bevy);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS",
+                "ZONE_CHANGED_NEW_AREA",
+                "TICK"
+            ],
+            &["zone"]
+        ),
+        vec![
+            "ZONE_CHANGED_INDOORS | zone=Lion's Pride Inn",
+            "TICK | zone=Lion's Pride Inn",
+        ],
+        "one indoor event with the indoor naming, ahead of OnUpdate"
+    );
+    rig.run(10);
+    assert!(
+        pin(
+            &rig.take(),
+            &[
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS",
+                "ZONE_CHANGED_NEW_AREA"
+            ],
+            &[]
+        )
+        .is_empty(),
+        "no delayed second event on a later zone update"
     );
 }
 
@@ -1248,29 +1314,15 @@ fn a_zone_change_waits_ten_client_idle_calls_after_the_last_update() {
     );
 }
 
-/// Where the movement idle leaves the player, for
-/// [`the_zone_update_reads_the_area_where_the_movement_idle_left_the_player`].
-#[derive(bevy::prelude::Resource, Default)]
-struct MoveInIdle(Option<bevy::prelude::Vec3>);
-
 /// The zone update reads the area at the active unit's position when it runs (`0x6d7c0d`-
 /// `0x6d7c1a` -> `0x78f020` -> `0x77fa00`): a move the movement idle (2.0) made earlier in the same
 /// frame is what it reads, not the area the last frame's world update kept.
 #[test]
 fn the_zone_update_reads_the_area_where_the_movement_idle_left_the_player() {
-    use crate::game_loop::{IdleHandler, IdleWork};
-    use bevy::prelude::*;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
-    rig.app.init_resource::<MoveInIdle>().add_systems(
-        IdleWork(IdleHandler::Movement),
-        |mut to: ResMut<MoveInIdle>, mut player: ResMut<crate::player::Player>| {
-            if let Some(pos) = to.0.take() {
-                player.pos = pos;
-            }
-        },
-    );
+    move_in_idle_plugin(&mut rig);
     let here = feet(&rig);
     ground_at(&mut rig, here, 12);
     rig.app
@@ -1300,6 +1352,314 @@ fn the_zone_update_reads_the_area_where_the_movement_idle_left_the_player() {
     assert_eq!(
         rig.app.world().resource::<crate::area::ZoneIds>().zone,
         1519
+    );
+}
+
+/// The zone update reads the position of the object it found (`0x6d7be2` the active mover,
+/// `0x6d7bee`/`0x6d7c01` the active player; `0x6d7c0d` reads its world position at `[eax+0xb8]`
+/// `+0x6c`). With a control update having removed `ActiveMover` from a still-driven possessed unit,
+/// 12340 falls back to our own player object's position, not the driven body's.
+#[test]
+fn the_zone_update_reads_the_active_movers_position_then_the_players() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    let here = feet(&rig);
+    let there = [here[0] + 600.0, here[1], here[2]];
+    ground_at(&mut rig, here, 12);
+    ground_at(&mut rig, there, 1519);
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
+    let there_bevy = benilla_assets::coords::wow_to_bevy(there);
+    let me = {
+        let world = rig.app.world_mut();
+        world
+            .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next()
+            .expect("our player entity")
+    };
+    rig.app
+        .world_mut()
+        .entity_mut(me)
+        .get_mut::<bevy::prelude::Transform>()
+        .expect("our player's pose")
+        .translation = here_bevy;
+    // A possessed creature entity at `there` takes the reins: the active mover.
+    let boar = rig
+        .app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(0xBB),
+            bevy::prelude::Transform::from_translation(there_bevy),
+            crate::net::RemoteMotion::for_test(0.0, 0.0),
+        ))
+        .id();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(0xBB, boar);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .foreign_mover = Some(0xBB);
+    rig.run(2);
+    rig.take();
+    assert!(
+        rig.app
+            .world()
+            .entity(boar)
+            .contains::<crate::net::ActiveMover>(),
+        "the possessed unit is the active mover"
+    );
+    assert!(
+        !rig.app
+            .world()
+            .entity(me)
+            .contains::<crate::net::ActiveMover>(),
+        "our own body is not"
+    );
+    // The mover's own pose is what the update reads.
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().zone,
+        1519,
+        "the active mover's position"
+    );
+    // The control update removes `ActiveMover`; the possessed unit stays embodied and driven
+    // (`Player.pos` and its pose remain `there`), and the update falls back to our own player
+    // entity's pose at `here`.
+    rig.take();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .control_lost = true;
+    rig.run(1);
+    rig.take();
+    assert!(
+        !rig.app
+            .world()
+            .entity(boar)
+            .contains::<crate::net::ActiveMover>(),
+        "the control update dropped the active mover"
+    );
+    assert!(
+        rig.app
+            .world()
+            .entity(boar)
+            .contains::<crate::net::Embodied>(),
+        "the possessed unit stays driven"
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::player::Player>().pos,
+        there_bevy,
+        "the driven body's pose is still the possessed unit's"
+    );
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().zone,
+        12,
+        "our own player object's position"
+    );
+}
+
+/// A one-group flat building at `pos` (Bevy space): `wmo_id`, `name_set` and its group's MOGP
+/// uniqueID `group_id`.
+fn spawn_building(
+    rig: &mut Rig,
+    pos: bevy::prelude::Vec3,
+    wmo_id: u32,
+    name_set: u16,
+    group_id: u32,
+) {
+    use benilla_assets::{WmoGroupNav, WmoModel};
+    let mut model = WmoModel {
+        wmo_id,
+        group_collision_tris: vec![vec![
+            [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ]],
+        group_nav: vec![WmoGroupNav {
+            flags: 0,
+            bbox_min: [-10.0, -10.0, 0.0],
+            bbox_max: [10.0, 10.0, 10.0],
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: group_id,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        }],
+        ..Default::default()
+    };
+    let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+    model.group_collision_bounds = bounds;
+    model.collision_bounds = all;
+    let handle = rig
+        .app
+        .world_mut()
+        .resource_mut::<bevy::prelude::Assets<WmoModel>>()
+        .add(model);
+    rig.app
+        .world_mut()
+        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::from_translation(pos),
+            name_set,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            views: Vec::new(),
+            flooded: vec![None],
+        });
+}
+
+/// The zone feedback writes the WMO group id beside the zone and area ids (`0x5204e4`,
+/// `0x5204ea`, `0x5204ef`), from the group the step captured (`0x78f1d2`); the world map reads it
+/// (`0x5442a6`, `0x5474b2`, `0x54754a`), a `/reload` keeps it and the game shutdown zeroes it
+/// (`0x529296`).
+#[test]
+fn the_zone_update_writes_the_steps_wmo_group_for_the_world_map() {
+    use benilla_ui::script::LiveState;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
+    spawn_building(&mut rig, here_bevy, 53, 2, 777);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    rig.take();
+    let ids = *rig.app.world().resource::<crate::area::ZoneIds>();
+    assert_eq!(
+        ids,
+        crate::area::ZoneIds {
+            zone: 12,
+            area: 12,
+            wmo_group: 777
+        },
+        "the step's zone, area and WMO group id"
+    );
+    let map_group = super::live::with_world_view(rig.app.world_mut(), |v| v.world_map_wmo_group());
+    assert_eq!(
+        map_group, 777,
+        "the world map reads the feedback's group id"
+    );
+    let map_player = super::live::with_world_view(rig.app.world_mut(), |v| v.world_map_player())
+        .expect("the active player");
+    assert_eq!(map_player.wmo_group, 777);
+    assert_eq!(map_player.zone, 12);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(1);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().wmo_group,
+        777,
+        "the /reload keeps the group id"
+    );
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(
+        *rig.app.world().resource::<crate::area::ZoneIds>(),
+        crate::area::ZoneIds::default(),
+        "the game shutdown zeroes the group id with the zone and area ids"
+    );
+}
+
+/// The zone sounds key on the area the zone update resolved at its step (`0x78f020` feeds the
+/// sound state at `0x78f15b`), not on the per-frame `CurrentArea` the world update writes.
+#[test]
+fn the_zone_sounds_read_the_area_the_zone_update_resolved_at_its_step() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().area, 12);
+    assert_eq!(
+        crate::sound::zone::zone_sound_area(rig.app.world()),
+        Some(Some(12)),
+        "the sounds key on the first step's area"
+    );
+    rig.take();
+    // The per-frame `CurrentArea` moves to another area while no zone update runs: the sounds
+    // stay on the last step's area.
+    rig.app
+        .world_mut()
+        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(999)));
+    rig.run(1);
+    assert_eq!(
+        crate::sound::zone::zone_sound_area(rig.app.world()),
+        Some(Some(12)),
+        "the sounds wait for the zone update's next call, never the per-frame area"
+    );
+    rig.take();
+    ground_at(&mut rig, here, 1519);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        crate::sound::zone::zone_sound_area(rig.app.world()),
+        Some(Some(1519)),
+        "the sounds follow the area the zone update resolved at its step"
+    );
+}
+
+/// On a single-WMO map the resolved area and so the music and ambience use the `Map.dbc` row's
+/// area id (`0x77fa06`, `0x77fa35`), the same id `ZoneIds` keys on, not the group area.
+#[test]
+fn the_zone_sounds_key_on_the_map_table_area_on_a_single_wmo_map() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    {
+        let world = rig.app.world_mut();
+        world.insert_resource(benilla_assets::MapCatalogRes(maps));
+        world.insert_resource(benilla_world::world_map::CurrentMap(13));
+    }
+    // Let the map change's world drop settle, then arm the single-WMO flag and the zone update.
+    rig.run(2);
+    rig.take();
+    {
+        let world = rig.app.world_mut();
+        let mut streamer = world
+            .remove_resource::<benilla_world::terrain_stream::TerrainStreamer>()
+            .expect("streamer");
+        benilla_world::terrain_stream::seed_test_wmo_only_map(&mut streamer, true);
+        world.insert_resource(streamer);
+        world.resource_mut::<crate::area::ZoneUpdateCounter>().0 = 0;
+    }
+    rig.run(10);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        3817,
+        "Dire Maul's Map.dbc area table id"
+    );
+    assert_eq!(
+        crate::sound::zone::zone_sound_area(rig.app.world()),
+        Some(Some(3817)),
+        "the sounds key on the Map.dbc area, not the terrain chunk's group area"
     );
 }
 
@@ -1401,7 +1761,11 @@ fn a_reload_keeps_the_zone_state_and_a_logout_clears_it_with_the_sound_idles() {
     rig.take();
     assert_eq!(
         *rig.app.world().resource::<crate::area::ZoneIds>(),
-        crate::area::ZoneIds { zone: 12, area: 12 }
+        crate::area::ZoneIds {
+            zone: 12,
+            area: 12,
+            wmo_group: 0
+        }
     );
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
         .expect("a VM")
@@ -1410,7 +1774,11 @@ fn a_reload_keeps_the_zone_state_and_a_logout_clears_it_with_the_sound_idles() {
     rig.take();
     assert_eq!(
         *rig.app.world().resource::<crate::area::ZoneIds>(),
-        crate::area::ZoneIds { zone: 12, area: 12 },
+        crate::area::ZoneIds {
+            zone: 12,
+            area: 12,
+            wmo_group: 0
+        },
         "the reload keeps the ids"
     );
     // Northshire Valley, in Elwynn: the kept cache makes it a subzone step, and the kept zone id

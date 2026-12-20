@@ -58,8 +58,9 @@ pub use facets::{
 };
 use queries::update_current_area;
 pub use queries::{
-    area_id_under, doodad_ground_shade, ground_effect_under, seed_test_area, terrain_height_under,
-    terrain_height_under_cached, AreaAtPosition, AreaAuthoritySet, CurrentArea, ShadeResolve,
+    area_id_under, doodad_ground_shade, ground_effect_under, seed_test_area,
+    seed_test_wmo_only_map, terrain_height_under, terrain_height_under_cached, AreaAtPosition,
+    AreaAuthoritySet, AreaSample, CurrentArea, ShadeResolve, WmoGroupAt,
 };
 
 /// Wall-clock per frame for spawning streamed tiles and placements before the rest waits a frame;

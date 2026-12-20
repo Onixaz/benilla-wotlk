@@ -1,7 +1,9 @@
 //! Zone music and ambience: the area-driven schedulers over the kit player.
 //!
-//! `CurrentArea` (MCNK areaId) → `AreaTable` → `ZoneMusic`/`SoundAmbience`/`ZoneIntroMusicTable`
-//! (parent-inherited, `AreaSoundCatalog::resolve`) → SoundEntries kits → streamed MP3/WAV.
+//! The zone update's resolved area (`ZoneIds.area`, fed at its step `0x78f020`, with its
+//! single-WMO `Map.dbc` leg `0x77fa06`) → `AreaTable` → `ZoneMusic`/`SoundAmbience`/
+//! `ZoneIntroMusicTable` (parent-inherited, `AreaSoundCatalog::resolve`) → SoundEntries kits →
+//! streamed MP3/WAV.
 //!
 //! Music: same-zone tracks are spaced by a random per-phase silence interval. A zone-music change
 //! or world entry arms the next start to −1, so the incoming track opens that tick at full volume:
@@ -411,6 +413,7 @@ pub(super) fn zone_audio(
     weather: Res<super::weather::WeatherAmbience>,
     screen_effect: ScreenEffectInput,
     movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    ids: Option<Res<crate::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -441,8 +444,10 @@ pub(super) fn zone_audio(
     );
 
     // ---- area, interior, or ScreenEffect music change (slot 10 > WMO > terrain chain) ----
+    // The area is the one the zone update resolved at its step (`ZoneIds.area`, `0x78f020`),
+    // never the per-frame `CurrentArea` the world update writes.
     let inside = interior.0;
-    let area = world.area();
+    let area = ids.as_deref().and_then(crate::area::ZoneIds::sound_area);
     if area != zone.area || inside != zone.interior || override_music != zone.override_music {
         zone.area = area;
         zone.interior = inside;
@@ -1363,6 +1368,14 @@ pub(super) fn plugin(app: &mut App) {
             OnExit(crate::char_select::ClientState::InWorld),
             leave_world,
         );
+}
+
+/// The area the zone audio scheduler last keyed on, for the zone-update tests.
+#[cfg(test)]
+pub(crate) fn zone_sound_area(world: &World) -> Option<Option<u32>> {
+    world
+        .get_non_send_resource::<ZoneAudio>()
+        .map(|zone| zone.area)
 }
 
 #[cfg(test)]

@@ -160,13 +160,24 @@ pub(crate) struct PlayerPlace {
     pub(crate) flyable_area: bool,
 }
 
-/// The client's zone and area ids (`0xbd080c`, `0xbd0810`), 0 for none: written as the zone update
-/// resolves (`0x5204e4`, `0x5204ea`) and zeroed at the game shutdown (`0x52928a`); a `/reload`
-/// keeps them.
+/// The client's zone, area and WMO group ids (`0xbd080c`, `0xbd0810`, `0xbd0814`), 0 for none:
+/// written as the zone update's feedback resolves (`0x5204e4`, `0x5204ea`, `0x5204ef`) and zeroed
+/// at the game shutdown (`0x52928a`, `0x529290`, `0x529296`); a `/reload` keeps them.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ZoneIds {
     pub(crate) zone: u32,
     pub(crate) area: u32,
+    /// The nearest WMO group's MOGP uniqueID at the zone update's step (`0x7a1640`), 0 over
+    /// terrain: the world map's floor key (`0x5442a6`, `0x5474b2`, `0x54754a`).
+    pub(crate) wmo_group: u32,
+}
+
+impl ZoneIds {
+    /// The area the zone update resolved at its step (`0x78f03f`), `None` before the first
+    /// resolve: the sound state `0x78f020` feeds at `0x78f15b` and `0x4c9910` reads.
+    pub(crate) fn sound_area(&self) -> Option<u32> {
+        (self.area != 0).then_some(self.area)
+    }
 }
 
 /// The client's zone-text cache: the compare targets, the minimap line's cache and the indoor dedup
@@ -251,24 +262,21 @@ fn feed_zone_events(world: &mut World) {
         }
         counter.0 -= 10;
     }
-    // `0x6d7be2` then `0x6d7c01`: the active mover, else the active player; neither returns 1.
-    let has_mover = world
-        .query_filtered::<(), With<crate::net::ActiveMover>>()
-        .iter(world)
-        .next()
-        .is_some();
-    let has_player = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
-        .iter(world)
-        .next()
-        .is_some();
-    if !has_mover && !has_player {
-        return;
-    }
-    // The unit's world position (`[worldObject+0x6c]`): the driven body's feet, moved by the
-    // movement idle ahead of this one.
-    let Some(pos) = world.get_resource::<crate::player::Player>().map(|p| p.pos) else {
-        return;
+    // `0x6d7be2` then `0x6d7bee`/`0x6d7c01`: the active mover object, else the active player
+    // object; neither returns 1 (`0x6d7c0b`). `0x6d7c0d` reads the object's world position at
+    // `[eax+0xb8]` + `+0x6c`, the entity's pose the movement idle set ahead of this one.
+    let pos = {
+        let mut movers = world.query_filtered::<&Transform, With<crate::net::ActiveMover>>();
+        let mover = movers.iter(world).next().map(|t| t.translation);
+        if let Some(pos) = mover {
+            pos
+        } else {
+            let mut players = world.query_filtered::<&Transform, With<crate::net::SelfPlayer>>();
+            let Some(pos) = players.iter(world).next().map(|t| t.translation) else {
+                return;
+            };
+            pos
+        }
     };
     let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, pos) else {
         return;
@@ -296,7 +304,6 @@ fn feed_zone_events(world: &mut World) {
 /// where the zone update does not run.
 fn resolve_zone(
     In(pos): In<Vec3>,
-    world: benilla_world::world_point::WorldPoint,
     area: benilla_world::terrain_stream::AreaAtPosition,
     areas: Option<Res<AreaTableRes>>,
     factions: Option<Res<Factions>>,
@@ -308,8 +315,10 @@ fn resolve_zone(
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) -> Option<ZoneStep> {
     let areas = areas?;
-    // The area under the player's feet at this step, from the live terrain and WMO placements.
-    let leaf = area.area_at(pos)?;
+    // One position query at this step (`0x78f03f`, `0x78f0ec`, `0x78f1c6`): the leaf area id, the
+    // nearest WMO group's MOGP id and the interior naming keys and rows, all from `pos`.
+    let sample = area.sample_at(pos);
+    let leaf = sample.area?;
     // `0x78f05a`/`0x78f066` range and `0x78f07c` null row: an unknown AreaTable id keeps the last state.
     let leaf_row = areas.0.get(leaf)?;
     let zone = if leaf_row.zone_id == 0 {
@@ -317,7 +326,11 @@ fn resolve_zone(
     } else {
         leaf_row.zone_id
     };
-    let now = ZoneIds { zone, area: leaf };
+    let now = ZoneIds {
+        zone,
+        area: leaf,
+        wmo_group: sample.nearest.map_or(0, |g| g.keys.group_area_id),
+    };
     // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
     let select_map = (ids.zone == 0).then_some(zone);
     if *ids != now {
@@ -328,10 +341,10 @@ fn resolve_zone(
         feedback: None,
     });
     let real_zone_text = areas.0.name(zone).unwrap_or_default().to_string();
-    let indoor = world.area_interior().is_some();
+    let indoor = sample.inside;
     let fresh = PlayerPlace {
-        indoors: match world.area_interior_rows() {
-            Some((_, group, _)) => group.is_none_or(|row| row.flags & 0x4 == 0),
+        indoors: match &sample.interior_rows {
+            Some((_, group, _)) => group.as_ref().is_none_or(|row| row.flags & 0x4 == 0),
             None => indoor,
         },
         flyable_area: leaf_row.flags & 0x400 != 0 && leaf_row.flags & 0x2000_0000 == 0,
@@ -349,7 +362,7 @@ fn resolve_zone(
     };
 
     let mut wmo_group = 0u32;
-    if let Some((k, group, default)) = world.area_interior_rows() {
+    if let Some((k, group, default)) = sample.interior_rows {
         // The client keys `[groupRec+0x7c]`, nonzero-gated; see the module doc's deviation.
         wmo_group = k.group_area_id;
         if cache.indoor
@@ -510,8 +523,8 @@ fn resolve_zone(
     })
 }
 
-/// The game shutdown (`0x529160` at `0x52928a`): the zone and area ids and the text cache clear; a
-/// `/reload` keeps them.
+/// The game shutdown (`0x529160` at `0x52928a`, `0x529290`, `0x529296`): the zone, area and WMO
+/// group ids and the text cache clear; a `/reload` keeps them.
 pub(crate) fn shutdown_zone_state(world: &mut World) {
     if let Some(mut ids) = world.get_resource_mut::<ZoneIds>() {
         *ids = ZoneIds::default();
@@ -751,7 +764,11 @@ mod tests {
     #[test]
     fn the_game_shutdown_zeroes_the_zone_ids_and_text_cache() {
         let mut world = World::new();
-        world.insert_resource(ZoneIds { zone: 12, area: 9 });
+        world.insert_resource(ZoneIds {
+            zone: 12,
+            area: 9,
+            wmo_group: 7,
+        });
         world.insert_resource(ZoneCache {
             zone_id: Some(12),
             zone_text: "Elwynn Forest".into(),

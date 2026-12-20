@@ -1,6 +1,7 @@
 //! Zone reverb: the area's EAX preset on the mixer's reverb send.
 //!
-//! [`CurrentArea`] → `AreaTable` cols 5/6 (dry and underwater provider) →
+//! The zone update's resolved area (`ZoneIds.area`, `0x78f020`) → `AreaTable` cols 5/6 (dry and
+//! underwater provider) →
 //! `SoundProviderPreferences.dbc`, whose EAX listener properties are used raw →
 //! `Mixer::set_reverb`, applied instantly on change. Submerged, the underwater column wins.
 //!
@@ -52,6 +53,7 @@ fn zone_reverb(
     providers: Option<Res<SoundProviders>>,
     config: Res<SoundConfig>,
     interior: Res<super::interior::CurrentInterior>,
+    ids: Option<Res<crate::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(providers)) = (areas, providers) else {
         return;
@@ -65,8 +67,8 @@ fn zone_reverb(
             .map(|i| i.sound_provider[column])
             .filter(|p| *p != 0)
             .or_else(|| {
-                world
-                    .area()
+                ids.as_deref()
+                    .and_then(crate::area::ZoneIds::sound_area)
                     .and_then(|id| areas.0.resolve(id))
                     .map(|a| a.sound_provider[column])
             })

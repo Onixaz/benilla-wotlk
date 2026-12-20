@@ -57,7 +57,7 @@ use bevy::math::{Affine3A, Vec4};
 use bevy::prelude::*;
 
 /// MOGP EXTERIOR, an outdoor group: it seeds the outside leg, and a portal onto one opens a window.
-const EXTERIOR: u32 = 0x8;
+pub(crate) const EXTERIOR: u32 = 0x8;
 
 /// MOGP EXTERIOR_LIT, an interior-graph group lit as outdoors: the unit light classify takes the
 /// exterior leg on `MOGI & 0x48`, the zone-text bit on `0x8` alone. Stormwind's streets (115 of 306
