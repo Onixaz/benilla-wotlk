@@ -7590,3 +7590,413 @@ fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
     assert_eq!(recomputes.iter().filter(|&&(e, _)| e == idle).count(), 1);
     assert_eq!(gait_of(&app, held), Some(ANIM));
 }
+
+/// An aura spell for the state-kit pins: its state kit's id, anim and kit flags, the auras of its
+/// three effect slots, and the anim of its cast kit if it has one.
+struct PinSpell {
+    spell: u32,
+    kit: u32,
+    anim: u16,
+    kit_flags: u32,
+    auras: [u32; 3],
+    cast_anim: Option<u16>,
+}
+
+impl PinSpell {
+    fn state(spell: u32, kit: u32, anim: u16) -> Self {
+        Self {
+            spell,
+            kit,
+            anim,
+            kit_flags: 0,
+            auras: [0; 3],
+            cast_anim: None,
+        }
+    }
+}
+
+/// The driver's app with the aura state-kit systems and `spells`' visual and spell rows.
+fn pin_state_kit_app(spells: &[PinSpell]) -> App {
+    use benilla_formats::{
+        SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages,
+    };
+    use std::collections::HashMap;
+    let mut app = app();
+    aura_kit_messages(&mut app);
+    let (mut stages, mut kits, mut displays) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for s in spells {
+        let visual = s.spell;
+        let cast = s.cast_anim.map_or(0, |anim| {
+            let id = s.kit + 1;
+            kits.insert(
+                id,
+                VisualKit {
+                    id,
+                    anim_id: Some(anim),
+                    ..Default::default()
+                },
+            );
+            id
+        });
+        stages.insert(
+            visual,
+            VisualStages {
+                cast,
+                state: s.kit,
+                ..Default::default()
+            },
+        );
+        kits.insert(
+            s.kit,
+            VisualKit {
+                id: s.kit,
+                anim_id: Some(s.anim),
+                flags: s.kit_flags,
+                ..Default::default()
+            },
+        );
+        displays.insert(
+            s.spell,
+            SpellDisplay {
+                visual,
+                effect_apply_aura: s.auras,
+                ..Default::default()
+            },
+        );
+    }
+    app.insert_resource(crate::creature_anim::SpellVisuals(
+        SpellVisualCatalog::from_tables(stages, kits),
+    ));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(displays),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    app
+}
+
+fn pin_effects(app: &App, unit: Entity) -> Vec<super::super::AnimKitEffect> {
+    app.world()
+        .entity(unit)
+        .get::<super::super::AnimKitEffects>()
+        .map_or_else(Vec::new, |e| e.0.clone())
+}
+
+/// A stun's state kit and Parachute's (37897, kit 8582, anim 40) on one unit: each anim holds the
+/// body for its aura's life, the newer aura's effect is linked at the head and wins (`0x6f76c0`,
+/// `0x71e400`), and its removal hands the body back to the older one (`0x743b40`).
+#[test]
+fn state_kit_anims_hold_while_their_auras_live_newest_first() {
+    const STUN: u32 = 7922;
+    const PARACHUTE: u32 = 37897;
+    let mut app = pin_state_kit_app(&[
+        PinSpell::state(STUN, 586, 14),
+        PinSpell::state(PARACHUTE, 8582, 40),
+    ]);
+    let (unit, nodes) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14), "the stun's state kit anim");
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, PARACHUTE]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(40), "the newer aura's Fall wins");
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&40]));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(gait_of(&app, unit), Some(40), "held while the aura lives");
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "Parachute's removal returns the stun"
+    );
+    assert_eq!(
+        pin_effects(&app, unit)
+            .iter()
+            .map(|e| e.spell_id)
+            .collect::<Vec<_>>(),
+        vec![STUN]
+    );
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "no aura left: Stand");
+}
+
+/// A spell with a mount aura (78) in its third effect slot gives its state kit's effect `0x800000`
+/// (`0x74544c`), which the override passes over (`0x71e423`) to the older stun beneath it.
+#[test]
+fn a_mount_auras_state_kit_anim_is_passed_over_by_the_body_override() {
+    const STUN: u32 = 7922;
+    const MOUNT: u32 = 458;
+    let mut mount = PinSpell::state(MOUNT, 1, 193);
+    mount.auras = [0, 0, benilla_formats::SPELL_AURA_MOUNTED];
+    let mut app = pin_state_kit_app(&[PinSpell::state(STUN, 586, 14), mount]);
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, MOUNT]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "the mount aura's anim is skipped"
+    );
+    assert_eq!(pin_effects(&app, unit).len(), 2, "but its effect is listed");
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(0),
+        "the mount aura alone overrides nothing"
+    );
+}
+
+/// Kit flags `0x4` or `0x8` give the effect `0x1000000` (`0x7453b5`), so the override plays the
+/// kit's own id (`0x71e47f`); any other kit's anim resolves through the unit's tier (`0x7176f0`).
+#[test]
+fn a_raw_flagged_state_kit_keeps_its_id_and_another_resolves_through_the_tier() {
+    use benilla_formats::kit_flag;
+    const SPELL: u32 = 7922;
+    let row = |behavior: u16, tier: u8| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier,
+    };
+    for (kit_flags, want) in [
+        (kit_flag::RAW_ANIM, 14u16),
+        (kit_flag::NO_TIER_RESOLVE, 14),
+        (kit_flag::NO_SPECIAL_REMAP, 193),
+        (0, 193),
+    ] {
+        let mut stun = PinSpell::state(SPELL, 586, 14);
+        stun.kit_flags = kit_flags;
+        let mut app = pin_state_kit_app(&[stun]);
+        let (unit, nodes) = spawn_mortal(&mut app, false, 1);
+        // 193 is 14's row on tier 1.
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0, 0)),
+            (1, row(1, 0)),
+            (14, row(14, 0)),
+            (193, row(14, 1)),
+        ])));
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(want), "kit flags {kit_flags:#x}");
+        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+        assert!(
+            player.is_playing_animation(nodes[&want]),
+            "kit flags {kit_flags:#x}"
+        );
+    }
+}
+
+/// The channel hold (`0x73b298`): a state play while the spell's cast kit anim plays on the torso
+/// skips the first add (`0x73b2b9`) and adds the effect in the hold branch (`0x73b3fa`), once.
+#[test]
+fn a_channel_held_state_play_adds_its_effect_once() {
+    const STUN: u32 = 7922;
+    const CHANNEL: u32 = 75497;
+    let mut channel = PinSpell::state(CHANNEL, 14667, 40);
+    channel.cast_anim = Some(14);
+    let mut app = pin_state_kit_app(&[PinSpell::state(STUN, 586, 14), channel]);
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "the cast kit's anim on the torso"
+    );
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, CHANNEL]);
+    app.update();
+    app.update();
+    let spells: Vec<u32> = pin_effects(&app, unit).iter().map(|e| e.spell_id).collect();
+    assert_eq!(
+        spells,
+        vec![CHANNEL, STUN],
+        "the held play's effect, once, at the head"
+    );
+    assert_eq!(gait_of(&app, unit), Some(40));
+}
+
+/// A state play re-picks the base only when the torso plays another anim (`0x73b326`): a kit
+/// whose anim is already on the torso adds its effect and sends no recompute.
+#[test]
+fn a_state_play_re_picks_the_base_only_when_the_torso_differs() {
+    const STUN: u32 = 7922;
+    const SAME: u32 = 7923;
+    const OTHER: u32 = 37897;
+    let mut app = pin_state_kit_app(&[
+        PinSpell::state(STUN, 586, 14),
+        PinSpell::state(SAME, 587, 14),
+        PinSpell::state(OTHER, 8582, 40),
+    ]);
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    let recomputes = |app: &mut App| -> Vec<u16> {
+        app.world_mut()
+            .resource_mut::<Messages<super::super::BaseAnimRecompute>>()
+            .drain()
+            .filter(|r| r.entity == unit)
+            .map(|r| r.anim_id)
+            .collect()
+    };
+    recomputes(&mut app);
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, SAME]);
+    app.update();
+    assert_eq!(
+        recomputes(&mut app),
+        Vec::<u16>::new(),
+        "14 already on the torso"
+    );
+    assert_eq!(
+        pin_effects(&app, unit).len(),
+        2,
+        "the effect is added all the same"
+    );
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, SAME, OTHER]);
+    app.update();
+    assert_eq!(recomputes(&mut app), vec![40], "the torso plays 14, not 40");
+}
+
+/// CryptLord's submerge rows on real clip assets: Stand and Submerged (202) loop, Submerge (201),
+/// Birth (127) and, when `has_emerge`, Emerge (224) play once; standing (stand state 0).
+fn spawn_submerger(
+    app: &mut App,
+    has_emerge: bool,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let mut rows: Vec<(u16, f32, bool)> = vec![
+        (0, 4.0, true),
+        (201, 2.367, false),
+        (202, 2.0, true),
+        (127, 1.0, false),
+    ];
+    if has_emerge {
+        rows.push((224, 2.433, false));
+    }
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d, _)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    let clips = rows
+        .iter()
+        .zip(&nodes)
+        .enumerate()
+        .map(|(i, (&(id, duration, looping), &node))| {
+            animation_lookup[id as usize] = i as u16;
+            AnimClip {
+                node,
+                duration,
+                blend_time: 0.0,
+                ..clip(id, 0, looping)
+            }
+        })
+        .collect();
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips,
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, 0),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    (unit, by_id)
+}
+
+/// `0x71dff0`'s transitions from a standing unit: entering stand state 9 picks Submerge (201),
+/// the pick after it Submerged (202) from the stored previous state (`0x73acf1`), and leaving
+/// picks Emerge (224) when the model owns it (`0x825ee0`), else Birth (127), then Stand.
+#[test]
+fn the_submerge_stage_follows_stand_state_9_in_and_out() {
+    for (has_emerge, out) in [(true, 224u16), (false, 127u16)] {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, has_emerge);
+        let playing = |app: &App, id: u16| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .is_playing_animation(nodes[&id])
+        };
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "standing");
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "entering 9");
+        assert!(playing(&app, 201));
+        advance(&mut app, 2500);
+        app.update();
+        assert!(playing(&app, 202), "holding 9");
+        advance(&mut app, 2500);
+        app.update();
+        assert!(playing(&app, 202), "still holding 9");
+        assert!(!playing(&app, 201) && !playing(&app, 0));
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(out),
+            "leaving 9, emerge {has_emerge}"
+        );
+        assert!(playing(&app, out));
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "standing again");
+    }
+}
