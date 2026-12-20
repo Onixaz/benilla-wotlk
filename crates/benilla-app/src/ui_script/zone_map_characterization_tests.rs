@@ -606,3 +606,249 @@ fn a_party_member_status_bit_20_reads_no_position() {
         "the bit cleared"
     );
 }
+
+// ── The map verbs' live reads at the call (#1748) ────────────────────────────────────────────────
+
+/// A chunk's answers with the `World` lent, between frames, as a script call reads them.
+fn eval_now<T: mlua::FromLuaMulti>(rig: &mut Rig, src: &str) -> T {
+    super::live::with_live_world(rig.app.world_mut(), |s| s.eval::<T>(src))
+        .expect("a VM")
+        .expect("the chunk runs")
+}
+
+/// `GetPlayerMapPosition(unit)` as the probe formats it.
+fn map_pos(rig: &mut Rig, unit: &str) -> String {
+    eval_now(
+        rig,
+        &format!("return string.format('%.4f,%.4f', GetPlayerMapPosition('{unit}'))"),
+    )
+}
+
+/// A party member held as a player object projects its object's position, not its stats record's
+/// (`0x544525`, the object test ahead of the record lookup at `0x544569`).
+#[test]
+fn a_held_party_member_projects_its_object_not_its_stats_record() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    rig.packets(
+        vec![
+            party_with(0x21),
+            super::characterization_tests::player_create(0x21),
+            member_stats(0x21, -9464, 62, 12),
+        ],
+        3,
+    );
+    assert_eq!(
+        map_pos(&mut rig, "party1"),
+        "0.4804,0.4361",
+        "the object at Stormwind's gate, not the record at Goldshire"
+    );
+}
+
+/// A held player outside the group projects nothing: the token passes only the active player, a
+/// party member or a raid member (`0x5458d4`, `0x5458e2`, `0x5458f2`, else `0x5458fc`).
+#[test]
+fn a_held_player_outside_the_group_projects_nothing() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    rig.packets(vec![super::characterization_tests::player_create(0x41)], 2);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::target::Selection>()
+        .guid = Some(0x41);
+    rig.run(2);
+    assert!(
+        eval_now::<Option<String>>(&mut rig, "return UnitGUID('target')").is_some(),
+        "the token resolves to the held player"
+    );
+    assert_eq!(map_pos(&mut rig, "target"), "0.0000,0.0000");
+    assert_eq!(map_pos(&mut rig, "player"), "0.4806,0.4365");
+}
+
+/// A raid member outside our subgroup passes the raid test (`0x5458f2`) and projects its record.
+#[test]
+fn a_raid_member_outside_our_subgroup_projects_its_record() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let mut raid = raid_with(0x31);
+    if let SessionEvent::GroupList { members, .. } = &mut raid {
+        // Subgroup 2, ours being 1.
+        members[0].flags = 1;
+    }
+    rig.packets(vec![raid, member_stats(0x31, -9464, 62, 12)], 2);
+    let (party1, rows): (bool, String) = eval_now(
+        &mut rig,
+        r"local t = {}
+          for i = 1, 40 do
+              local unit = 'raid' .. i
+              if UnitExists(unit) and not UnitIsUnit(unit, 'player') then
+                  t[#t + 1] = string.format('%s=%.4f,%.4f', unit, GetPlayerMapPosition(unit))
+              end
+          end
+          return UnitExists('party1') and true or false, table.concat(t, ' ')",
+    );
+    assert!(!party1, "the member is in no party slot of ours");
+    assert!(
+        rows.ends_with("=0.4245,0.6586") && rows.split(' ').count() == 1,
+        "the raid member at Goldshire: {rows}"
+    );
+}
+
+/// A party record projects on its zone's `AreaTable` map (`0x5445c9`), and a zone with no row
+/// projects nothing (`0x54459e`).
+#[test]
+fn a_party_record_projects_on_its_zones_map() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    rig.packets(vec![party_with(0x22), member_stats(0x22, -9464, 62, 12)], 2);
+    assert_eq!(map_pos(&mut rig, "party1"), "0.4245,0.6586", "Elwynn's map");
+    // Durotar is on Kalimdor: Goldshire's numbers there are off Elwynn's map.
+    rig.packets(vec![member_stats(0x22, -9464, 62, 14)], 2);
+    assert_eq!(
+        map_pos(&mut rig, "party1"),
+        "0.0000,0.0000",
+        "Kalimdor's map"
+    );
+    let no_zone = SessionEvent::PartyMemberStats {
+        guid: 0x22,
+        full: true,
+        info: Box::new(benilla_protocol::messages::PartyMemberStatsInfo {
+            status: Some(1),
+            position: Some((-9464, 62)),
+            ..Default::default()
+        }),
+    };
+    rig.packets(vec![no_zone], 2);
+    assert_eq!(map_pos(&mut rig, "party1"), "0.0000,0.0000", "no zone row");
+}
+
+/// A teleport and a later packet in one frame: the later packet's event reads the new position
+/// at its call (`0x54590e` -> `0x5444f0` over the active player as it stands).
+#[test]
+fn a_packets_event_reads_the_position_its_frame_wrote_before_it() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let seen = rig.packets(
+        vec![
+            teleport(GOLDSHIRE),
+            self_values(&[(FIELD_PLAYER_FIELD_COINAGE, 77)]),
+        ],
+        1,
+    );
+    assert_eq!(
+        pin(&seen, &["PLAYER_MONEY"], &["mappos"]),
+        ["PLAYER_MONEY | mappos=0.4245,0.6586"]
+    );
+}
+
+/// The corpse and the release point are read at the call (`0x54596e`, `0x5459da`): the corpse at
+/// its display map, the one routed toward, projected without the Outland hide (`0x545989`).
+#[test]
+fn the_corpse_and_release_points_read_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let points = |rig: &mut Rig| -> String {
+        eval_now(
+            rig,
+            "return string.format('%.4f,%.4f', GetCorpseMapPosition()) .. ' ' \
+             .. string.format('%.4f,%.4f', GetDeathReleasePosition())",
+        )
+    };
+    let before = points(&mut rig);
+    {
+        let mut death = rig.app.world_mut().resource_mut::<crate::death::DeathNet>();
+        death.release = Some(crate::death::ReleasePoint {
+            map: 0,
+            position: [-9300.0, 100.0, 58.0],
+        });
+        death.corpse = Some(crate::death::CorpsePoint {
+            display_map: 0,
+            position: [-9400.0, 0.0, 57.0],
+            local: [-9400.0, 0.0, 57.0],
+            corpse_map: 36,
+            transport: 0,
+        });
+    }
+    let after = points(&mut rig);
+    assert_eq!(
+        [before.as_str(), after.as_str()],
+        ["0.0000,0.0000 0.0000,0.0000", "0.4424,0.6310 0.4136,0.5878"]
+    );
+}
+
+/// `SetMapToCurrentZone` reads the active player's position and zone at its call (`0x547c10` ->
+/// `0x547170`, the zone id at `0x547850`).
+#[test]
+fn set_map_to_current_zone_reads_the_player_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    assert_eq!(
+        eval_now::<String>(&mut rig, "SetMapToCurrentZone() return GetMapInfo()"),
+        "Elwynn"
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos = benilla_assets::coords::wow_to_bevy([-10500.0, 1000.0, 40.0]);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneIds>()
+        .zone = 40;
+    assert_eq!(
+        eval_now::<String>(&mut rig, "SetMapToCurrentZone() return GetMapInfo()"),
+        "Westfall"
+    );
+}
+
+/// A gossip point at world `(0, 0)` is skipped before its projection (`0x5465fb`), though the
+/// continent map holds the origin; one elsewhere shows.
+#[test]
+fn a_gossip_point_at_the_world_origin_is_no_landmark() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let count = |rig: &mut Rig| -> (String, i64) {
+        eval_now(
+            rig,
+            "local name = GetMapLandmarkInfo(GetNumMapLandmarks()) return tostring(name), GetNumMapLandmarks()",
+        )
+    };
+    eval_now::<()>(&mut rig, "SetMapZoom(2)");
+    let before = count(&mut rig);
+    let poi = |pos: [f32; 2], name: &str| {
+        SessionEvent::GossipPoi(benilla_protocol::messages::GossipPoi {
+            flags: 99,
+            pos,
+            icon: 6,
+            data: 0,
+            name: name.into(),
+        })
+    };
+    rig.packets(vec![poi([0.0, 0.0], "Origin")], 1);
+    assert_eq!(count(&mut rig), before, "the origin is skipped");
+    rig.packets(vec![poi([-8949.0, -132.0], "Directions")], 1);
+    assert_eq!(count(&mut rig), ("Directions".to_string(), before.1 + 1));
+}

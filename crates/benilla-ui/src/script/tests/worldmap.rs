@@ -1278,3 +1278,67 @@ fn a_zero_world_gossip_point_is_not_a_landmark() {
     }));
     assert_eq!(s.eval::<i64>("return GetNumMapLandmarks()").unwrap(), 1);
 }
+
+/// Without the active player object the setter builds no player-gated landmark and no overlay
+/// (`0x5463f8`, `0x5464d5`, `0x546707`), a free row's included; the ungated capital stays, and the player's return
+/// rebuilds them at the next set.
+#[test]
+fn the_rows_need_the_active_player_object() {
+    let mut rows = catalog();
+    // A camp whose area has a negative exploration level: shown whenever there is a player.
+    rows.pois.insert(
+        0,
+        WorldMapPoiView {
+            name: "Camp".into(),
+            icons: [7; 9],
+            pos: WorldMapPoint::flat(0, -1400.0, -9400.0),
+            flags: 0x0d,
+            area_id: 88,
+            explore: WorldMapExploreGate::Free,
+            ..Default::default()
+        },
+    );
+    let s = MapSession::new(
+        script(),
+        MapWorld {
+            player: Some(player_at(0, -1500.0, -9500.0, 12)),
+            ..Default::default()
+        },
+    );
+    s.set_world_map_catalog(rows);
+    let mut explored = vec![0u32; 64];
+    explored[3] = (1 << 28) | (1 << 29);
+    s.update(|w| w.words = Some(explored));
+    s.run("SetMapZoom(2, 1)").unwrap();
+    let rows = |s: &MapSession| -> (Vec<String>, i64) {
+        s.eval("local t = {} for i = 1, GetNumMapLandmarks() do t[i] = GetMapLandmarkInfo(i) end return t, GetNumMapOverlays()")
+            .unwrap()
+    };
+    assert_eq!(
+        rows(&s),
+        (
+            vec![
+                "Camp".to_string(),
+                "Goldshire".to_string(),
+                "Stormwind".to_string()
+            ],
+            2
+        )
+    );
+    s.set_player_world(None);
+    s.run("SetMapZoom(2, 1)").unwrap();
+    assert_eq!(rows(&s), (vec!["Stormwind".to_string()], 0));
+    s.set_player_world(Some(player_at(0, -1500.0, -9500.0, 12)));
+    s.run("SetMapZoom(2, 1)").unwrap();
+    assert_eq!(
+        rows(&s),
+        (
+            vec![
+                "Camp".to_string(),
+                "Goldshire".to_string(),
+                "Stormwind".to_string()
+            ],
+            2
+        )
+    );
+}
