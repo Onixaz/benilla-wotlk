@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{LiquidTables, WorldAssets};
 
-use crate::net::Embodied;
+use crate::net::{Embodied, SelfPlayer};
 
 use super::kit::{
     play_kit_ext, set_source_kit_gain, source_kit_playing, stop_source_kit, KitRef, PlayExtras,
@@ -63,10 +63,10 @@ fn drive_liquid_loop(
     tables: Option<Res<LiquidTables>>,
     world: benilla_world::world_point::WorldPoint,
     area: benilla_world::terrain_stream::AreaAtPosition,
-    player: Query<&Transform, With<Embodied>>,
+    player: Query<&Transform, With<SelfPlayer>>,
     mut emitters: Query<
         (&mut Transform, &mut GlobalTransform),
-        (Without<Embodied>, Without<ChildOf>),
+        (Without<Embodied>, Without<SelfPlayer>, Without<ChildOf>),
     >,
     time: Res<Time>,
     kits: Option<ResMut<SoundKits>>,
@@ -134,8 +134,9 @@ fn drive_liquid_loop(
     state.last_query_at = Some(here);
 
     let types = &tables.0.types;
-    // `0x4d2494`-`0x4d24af`: only for a liquid type whose flag `0x80` is set does this idle test
-    // `0x77f090` at the active player's position at its own step (`0x4d24a2`), skipping it inside.
+    // `0x4d23cc` finds the active player object (`0x4d23df`): its position feeds the liquid query
+    // (`0x4d2429` -> `0x77f390` at `0x4d244f`), and `0x4d2494`-`0x4d24af` tests `0x77f090` at that
+    // same object (`0x4d24a2`), skipping a flag-`0x80` type while inside.
     let inside = std::cell::OnceCell::new();
     let want = world
         .nearest_liquid(here, QUERY_RADIUS, |id| {

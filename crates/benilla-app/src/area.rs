@@ -22,8 +22,16 @@
 //! Host globals are written before the event fires, so a handler's `GetZoneText()` sees the new
 //! state.
 //!
-//! Deviation: the indoor dedup keys `(WMOID, MOGP uniqueID)`, not the client's raw per-WMO group
-//! index, because the raw index can alias across adjacent buildings.
+//! The zone step's key check (`0x78eeb0` at `0x78eec3`-`0x78eedb`, `0x78ec70` at
+//! `0x78eca3`-`0x78ecca`) is the return value `0x78f166` saves: a zero at `0x78f16d`/`0x78f16f`
+//! skips the minimap text (`0x5134c0` at `0x78f17e`) and the zone feedback (`0x5204c0` at
+//! `0x78f1dd`). The no-WMO step also sends `CMSG_ZONEUPDATE` with the zone id (`0x78ee30` at
+//! `0x78f00f`, skipped when zero at `0x78ee3b`) when its keys changed.
+//!
+//! Deviation: the indoor dedup keys `(WMOID, MOGP uniqueID, leaf area id)`, not the client's
+//! `(WMOID, instance hash, raw per-WMO group index)`, whose area-id slot the raw group index
+//! overwrites when nonzero (`0x7a161f`-`0x7a1629`): the raw index can alias across adjacent
+//! buildings and benilla keeps no instance hash.
 //!
 use bevy::prelude::*;
 
@@ -234,8 +242,8 @@ fn zone_sound_field(
     zone.map_or(0, pick_area)
 }
 
-/// The client's zone-text cache: the compare targets, the minimap line's cache and the indoor dedup
-/// pair. It survives a `/reload` and clears at the game shutdown (`0x529160`).
+/// The zone-text cache: the compare targets, the minimap line's cache and the indoor dedup keys.
+/// It survives a `/reload` and clears at the game shutdown (`0x529160`).
 #[derive(Resource, Default)]
 pub(crate) struct ZoneCache {
     /// `None` until the first resolve.
@@ -250,6 +258,28 @@ pub(crate) struct ZoneCache {
     /// The previous hit group (keyed as the module doc's deviation says).
     wmo_id: u32,
     wmo_group: u32,
+    wmo_area: u32,
+}
+
+/// The zone step's change keys (`0xcd85ec`, `0xadf318`-`0xadf32c`): the dedup of the two sound
+/// steps, `0x78eeb0` (`0x78eec3`-`0x78eedb`) and `0x78ec70` (`0x78eca3`-`0x78ecca`), whose return
+/// `0x78f166` saves for the minimap-text and feedback gate (`0x78f16d`, `0x78f16f`). A `/reload`
+/// keeps them and the game shutdown `0x78e960` resets them. The WMO instance hash (`0xadf328`) is
+/// not kept, as the module doc's deviation says.
+#[derive(Resource, Default, PartialEq, Eq, Debug)]
+struct ZoneStepKeys {
+    /// `0xcd85ec`: whether the last step had a WMO claim (`0x77f160`).
+    in_map_obj: bool,
+    /// `0xadf318`: the no-WMO step's zone id, else the WMO step's leaf area id.
+    area_id: Option<u32>,
+    /// `0xadf31c`: the no-WMO step's leaf area id, 0 when the leaf is its own zone.
+    sub_area_id: Option<u32>,
+    /// `0xadf320`: the no-WMO step's map id.
+    map_id: Option<u32>,
+    /// `0xadf324`: the WMO step's WMO id.
+    wmo_id: Option<u32>,
+    /// `0xadf32c`: the WMO step's group, the MOGP uniqueID where the client keys the raw index.
+    wmo_group: Option<u32>,
 }
 
 /// One resolve's compare inputs.
@@ -367,6 +397,9 @@ fn resolve_zone(
     mut place: ResMut<PlayerPlace>,
     mut ids: ResMut<ZoneIds>,
     mut sound: ResMut<ZoneSoundState>,
+    mut step_keys: ResMut<ZoneStepKeys>,
+    current_map: Option<Res<benilla_world::world_map::CurrentMap>>,
+    net: Option<Res<crate::net::NetCommands>>,
     sounds: Option<Res<crate::sound::zone::AreaSounds>>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) -> Option<ZoneStep> {
@@ -382,6 +415,10 @@ fn resolve_zone(
     } else {
         leaf_row.zone_id
     };
+    // `0x78f0af`: a zero zone id returns before the WMO query and the sound step.
+    if zone == 0 {
+        return None;
+    }
     let now = ZoneIds {
         zone,
         area: leaf,
@@ -389,9 +426,59 @@ fn resolve_zone(
     };
     // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
     let select_map = (ids.zone == 0).then_some(zone);
-    if *ids != now {
-        *ids = now;
-    }
+    // `0x78f0ec`-`0x78f10d`: the WMO query's result is stored (`0xcd85ec`) and compared with the
+    // last step's; a claim now or a change since the last step runs `0x78ec70` at `0x78f15b`,
+    // only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
+    let wmo = sample.inside;
+    let changed = wmo != step_keys.in_map_obj;
+    step_keys.in_map_obj = wmo;
+    let map_id = current_map.as_deref().map_or(0, |m| m.0);
+    let mut zone_update_to_send = None;
+    let updated = if wmo || changed {
+        // `0x78eca3`-`0x78ecca`: keys are the area-id slot (`0x7a161f`-`0x7a1629` overwrites the
+        // leaf area id with the raw group index when nonzero), the WMO id, the instance hash (not
+        // kept) and the group (the MOGP uniqueID here; see the module doc's deviation).
+        let group = if wmo {
+            sample
+                .interior_rows
+                .as_ref()
+                .map(|(k, _, _)| (k.wmo_id, k.group_area_id))
+                .or_else(|| {
+                    sample
+                        .nearest
+                        .map(|g| (g.keys.wmo_id, g.keys.group_area_id))
+                })
+        } else {
+            None
+        };
+        let (key_wmo_id, key_wmo_group) = match group {
+            Some((id, group)) => (Some(id), Some(group)),
+            None => (None, None),
+        };
+        let updated = (step_keys.area_id, step_keys.wmo_id, step_keys.wmo_group)
+            != (Some(leaf), key_wmo_id, key_wmo_group);
+        step_keys.area_id = Some(leaf);
+        step_keys.wmo_id = key_wmo_id;
+        step_keys.wmo_group = key_wmo_group;
+        updated
+    } else {
+        // `0x78eec3`-`0x78eedb`: keys are the zone id, the leaf area id (0 when the leaf is its
+        // own zone, `0x78f0a1`-`0x78f0ad`) and the map id.
+        let area_id = Some(zone);
+        let sub_area_id = Some(if leaf_row.zone_id != 0 { leaf } else { 0 });
+        let map = Some(map_id);
+        let updated = (step_keys.area_id, step_keys.sub_area_id, step_keys.map_id)
+            != (area_id, sub_area_id, map);
+        step_keys.area_id = area_id;
+        step_keys.sub_area_id = sub_area_id;
+        step_keys.map_id = map;
+        if updated {
+            // `0x78f00f`: after the sound-state writes and the forced inside 0 (`0x78f002`),
+            // `0x78eeb0` calls `0x78ee30` with the zone id; zero sends nothing (`0x78ee3b`).
+            zone_update_to_send = (zone != 0).then_some(zone);
+        }
+        updated
+    };
     // `0x78f020`'s sound state: with a WMO (`0x78f0ec` nonzero or changed, `0x78f107`/`0x78f10d`)
     // `0x78ec70` at `0x78f15b` -> `0x78e9a0` reads this sample's inside verdict (`0x77f090` at
     // `0x78ed43`) and exact group and whole-WMO rows (`0x7a1640` at `0x78ed58`); without one
@@ -426,10 +513,32 @@ fn resolve_zone(
         zone_music: field(|r| r.zone_music, |r| r.zone_music),
         intro_sound: field(|r| r.intro_sound, |r| r.intro_sound),
     };
-    // The step's sound-state write; the world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`)
-    // and the chunk-location override `0x4c68e0` (`0x78f168`) are not ported (#244).
+    // The step's sound-state write: `0x78eeb0` and `0x78ec70` write it only when their keys
+    // changed and return 1 (`0x78f016`, `0x78ed77`), the value `0x78f166` saves for the gate at
+    // `0x78f16d`/`0x78f16f`. The write itself is the value compare, so changed rows under
+    // unchanged keys still land. The world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`) and
+    // the chunk-location override `0x4c68e0` (`0x78f168`, before the gate) are not ported (#244).
     if *sound != next_sound {
         *sound = next_sound;
+    }
+    if let Some(zone_id) = zone_update_to_send {
+        if let Some(net) = net.as_deref() {
+            let _ = net
+                .0
+                .send(crate::net::ClientCommand::ZoneReport { zone_id });
+        }
+    }
+    // `0x78f16d`/`0x78f16f`: a zero return from the sound step skips the minimap text (`0x5134c0`
+    // at `0x78f17e`) and the zone feedback (`0x5204c0` at `0x78f1dd`).
+    if !updated {
+        return Some(ZoneStep {
+            select_map: None,
+            feedback: None,
+        });
+    }
+    // `0x5204e4`, `0x5204ea`, `0x5204ef`: the feedback writes the zone, area and WMO group ids.
+    if *ids != now {
+        *ids = now;
     }
     let quiet = Some(ZoneStep {
         select_map,
@@ -460,9 +569,11 @@ fn resolve_zone(
     if let Some((k, group, default)) = sample.interior_rows {
         // The client keys `[groupRec+0x7c]`, nonzero-gated; see the module doc's deviation.
         wmo_group = k.group_area_id;
+        // `0x78eca3`-`0x78ecca` keys the leaf area id beside the WMO id and group (MOGP uniqueID
+        // here); the WMO step's 0 is the gate above (`0x78f16d`/`0x78f16f`).
         if cache.indoor
             && k.group_area_id != 0
-            && (cache.wmo_id, cache.wmo_group) == (k.wmo_id, wmo_group)
+            && (cache.wmo_id, cache.wmo_group, cache.wmo_area) == (k.wmo_id, wmo_group, leaf)
         {
             return quiet;
         }
@@ -511,6 +622,8 @@ fn resolve_zone(
 
     let event = elect_event(&cache, &signal);
     let minimap_changed = cache.minimap_text != minimap_text;
+    // The step's keys changed, so the gate at `0x78f16d`/`0x78f16f` passed; `0x5204c0` would
+    // run its id writes and `0x5206d9` usable update, and `0x520685`-`0x5206a6` fires nothing.
     if event.is_none() && !minimap_changed {
         return quiet;
     }
@@ -608,6 +721,7 @@ fn resolve_zone(
     cache.minimap_text = minimap_text;
     cache.indoor = signal.indoor;
     cache.wmo_group = wmo_group;
+    cache.wmo_area = leaf;
     Some(ZoneStep {
         select_map,
         feedback: Some(ZoneFeedback {
@@ -619,7 +733,8 @@ fn resolve_zone(
 }
 
 /// The game shutdown (`0x529160` at `0x52928a`, `0x529290`, `0x529296`): the zone, area and WMO
-/// group ids, the text cache and the step's sound state clear; a `/reload` keeps them.
+/// group ids, the text cache, the step's sound state and the step's change keys (`0x78e960` at
+/// `0x4065b9`) clear; a `/reload` keeps them.
 pub(crate) fn shutdown_zone_state(world: &mut World) {
     if let Some(mut ids) = world.get_resource_mut::<ZoneIds>() {
         *ids = ZoneIds::default();
@@ -629,6 +744,9 @@ pub(crate) fn shutdown_zone_state(world: &mut World) {
     }
     if let Some(mut sound) = world.get_resource_mut::<ZoneSoundState>() {
         *sound = ZoneSoundState::default();
+    }
+    if let Some(mut keys) = world.get_resource_mut::<ZoneStepKeys>() {
+        *keys = ZoneStepKeys::default();
     }
 }
 
@@ -641,6 +759,7 @@ impl Plugin for AreaPlugin {
             .init_resource::<ZoneIds>()
             .init_resource::<ZoneSoundState>()
             .init_resource::<ZoneCache>()
+            .init_resource::<ZoneStepKeys>()
             .init_resource::<ZoneUpdateCounter>()
             .add_systems(
                 Startup,

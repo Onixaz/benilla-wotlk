@@ -2043,3 +2043,264 @@ fn the_water_sounds_read_inside_at_their_own_step() {
         "the frame's paint then sees the building under the moved player"
     );
 }
+
+/// The water sounds' idle (`0x4d2390`) finds the active player object (`0x4d23cc` ->
+/// `0x4d23df`) and reads it for both the liquid query (`0x4d2429` -> `0x77f390` at `0x4d244f`)
+/// and the `0x77f090` inside test at `0x4d24a2`: under possession the driven body is the
+/// possessed unit (`Embodied`), while the active player stays our own character (`SelfPlayer`).
+#[test]
+fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
+    use benilla_assets::coords::bevy_to_wow;
+    use benilla_assets::LiquidTables;
+    use benilla_formats::{LiquidTypeRow, LiquidTypes, TerrainLiquid};
+    use std::sync::Arc;
+    use std::time::Duration;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let from = rig.app.world().resource::<crate::player::Player>().pos;
+    let a = from + bevy::prelude::Vec3::X * 30.0;
+    let a_wow = bevy_to_wow(a);
+    ground_at(&mut rig, a_wow, 12);
+    // Inside the building at `a`: a muted liquid under our own character.
+    spawn_building(&mut rig, a, 53, 2, 778);
+    let row = |flags: u32, kit: u32| LiquidTypeRow {
+        flags,
+        class: 0,
+        sound_id: kit,
+        vertex_format: None,
+        depth_ramp: None,
+        sheet: None,
+        depth_texture: None,
+        sheet_scale: 1.0,
+        sheet_rotation: 0.0,
+        depth_v_scale: 1.0,
+    };
+    benilla_world::liquid::spawn_test_liquid_sound(
+        rig.app.world_mut(),
+        [a_wow[0], a_wow[1], a_wow[2] - 2.0],
+        1,
+    );
+    // 200 yd away: an unmuted liquid next to the possessed unit, outside the building.
+    let b = a + bevy::prelude::Vec3::X * 200.0;
+    let b_wow = bevy_to_wow(b);
+    benilla_world::liquid::spawn_test_liquid_sound(
+        rig.app.world_mut(),
+        [b_wow[0], b_wow[1], b_wow[2] - 2.0],
+        2,
+    );
+    let me = {
+        let world = rig.app.world_mut();
+        let me = world
+            .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .iter(world)
+            .next()
+            .expect("our player entity");
+        world
+            .entity_mut(me)
+            .get_mut::<bevy::prelude::Transform>()
+            .expect("our player's pose")
+            .translation = a;
+        world.resource_mut::<crate::player::Player>().pos = a;
+        me
+    };
+    // A possessed unit takes the reins (`Embodied`) at `b`.
+    let boar = rig
+        .app
+        .world_mut()
+        .spawn((
+            crate::net::Guid(0xBB),
+            bevy::prelude::Transform::from_translation(b),
+            crate::net::RemoteMotion::for_test(0.0, 0.0),
+        ))
+        .id();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(0xBB, boar);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .foreign_mover = Some(0xBB);
+    rig.run(2);
+    assert!(
+        rig.app
+            .world()
+            .entity(boar)
+            .contains::<crate::net::Embodied>(),
+        "the possessed unit is the driven body"
+    );
+    assert!(
+        !rig.app
+            .world()
+            .entity(me)
+            .contains::<crate::net::Embodied>(),
+        "our own body is not"
+    );
+    rig.app
+        .world_mut()
+        .insert_resource(LiquidTables(Arc::new(TerrainLiquid::from_types(
+            LiquidTypes::from_rows([(1, row(0x80, 20)), (2, row(0, 30))]),
+        ))));
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs(1),
+        ));
+    rig.run(4);
+    assert_eq!(
+        crate::sound::liquid_loop_kit(rig.app.world()),
+        Some(None),
+        "our own character is inside over the muted liquid; the possessed unit's liquid is out of reach"
+    );
+}
+
+/// The no-WMO zone step `0x78eeb0` sends `CMSG_ZONEUPDATE` (`0x78ee30`) with the zone id when
+/// its (zone, leaf area, map) keys changed (`0x78eec3`-`0x78eedb`, sent at `0x78f00f`), skips a
+/// zero zone id (`0x78ee3b`), and the WMO step `0x78ec70` never sends it.
+#[test]
+fn the_no_wmo_zone_step_reports_the_zone_to_the_server() {
+    use crate::net::ClientCommand;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let updates = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<u32> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ZoneReport { zone_id } => Some(zone_id),
+                _ => None,
+            })
+            .collect()
+    };
+    rig.run(2);
+    rig.take();
+    let _ = updates(&rx);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(
+        updates(&rx),
+        [12],
+        "the first outdoor zone reports its zone id"
+    );
+    rig.run(10);
+    assert_eq!(
+        updates(&rx),
+        Vec::<u32>::new(),
+        "unchanged keys send nothing"
+    );
+    ground_at(&mut rig, here, 1519);
+    rig.run(10);
+    assert_eq!(
+        updates(&rx),
+        [1519],
+        "a moved outdoor area reports the new zone"
+    );
+    // Inside the inn's WMO (group 777 has no WMOAreaTable row, so the leaf falls to the terrain
+    // area) the WMO step `0x78ec70` never sends.
+    spawn_building(
+        &mut rig,
+        benilla_assets::coords::wow_to_bevy(here),
+        53,
+        2,
+        777,
+    );
+    rig.run(10);
+    assert_eq!(updates(&rx), Vec::<u32>::new(), "the WMO step never sends");
+    rig.take();
+    ground_at(&mut rig, here, 9);
+    rig.run(10);
+    assert_eq!(
+        updates(&rx),
+        Vec::<u32>::new(),
+        "an indoor area change never sends"
+    );
+}
+
+/// `0x78ec70`'s key check includes the leaf area id (`0x78eca3`, `[ebp+0x1c]` against
+/// `0xadf318`): standing in the same WMO group while the leaf area changes re-runs the step
+/// instead of skipping it as `cache.indoor`'s `(WMOID, MOGP uniqueID)` alone would.
+#[test]
+fn an_indoor_area_change_in_the_same_wmo_group_runs_the_zone_step() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+    // WMO 53 name set 2: the whole-WMO row is Lion's Pride Inn.
+    assert!(cat.default_row(53, 2).is_some());
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    rig.take();
+    // The inn's building at our spot: a group id with no WMOAreaTable row (777), so the leaf
+    // area id stays the terrain chunk's.
+    spawn_building(
+        &mut rig,
+        benilla_assets::coords::wow_to_bevy(here),
+        53,
+        2,
+        777,
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let inside = rig.take();
+    assert_eq!(
+        pin(
+            &inside,
+            &[
+                "ZONE_CHANGED_NEW_AREA",
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS"
+            ],
+            &[]
+        ),
+        ["ZONE_CHANGED_INDOORS"],
+        "the inn's row names the indoor zone"
+    );
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().area, 12);
+    // Same WMO group, same terrain height, a new leaf area: Stormwind City (1519) instead of
+    // Elwynn Forest (12).
+    ground_at(&mut rig, here, 1519);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let changed = rig.take();
+    assert_eq!(
+        pin(
+            &changed,
+            &[
+                "ZONE_CHANGED_NEW_AREA",
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS"
+            ],
+            &[]
+        ),
+        ["ZONE_CHANGED_NEW_AREA"],
+        "the leaf area id is part of the WMO step's key"
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().zone,
+        1519
+    );
+}
