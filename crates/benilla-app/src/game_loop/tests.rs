@@ -1563,7 +1563,7 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
     for suffix in ["::drive_liquid_loop", "::zone_audio", "::server_sounds"] {
         assert!(
             !post.systems.values().any(|s| s.name.ends_with(suffix)),
-            "{suffix} left the paint"
+            "{suffix} is still in the paint"
         );
     }
     let mut list = IdleList::default();

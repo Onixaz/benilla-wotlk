@@ -1016,6 +1016,35 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 });
             }
         }
+        // Bevy's PostUpdate systems that conflict with the swing impacts' exclusive step run ahead
+        // of it, so the scene's handlers see the engine's updates first.
+        let impacts = graph
+            .systems
+            .iter()
+            .find(|(_, system, _)| {
+                system
+                    .name()
+                    .to_string()
+                    .ends_with("::creature_anim::impact::route_swing_impacts")
+            })
+            .map(|(key, _, _)| key);
+        if let Some(impacts) = impacts {
+            for suffix in [
+                "bevy_text::font_atlas_set::free_unused_font_atlases_system",
+                "bevy_sprite_render::texture_slice::computed_slices::compute_slices_on_asset_event",
+                "bevy_light::directional_light::validate_shadow_map_size",
+                "bevy_light::cluster::add_clusters",
+            ] {
+                let engine_key = graph
+                    .systems
+                    .iter()
+                    .find(|(_, system, _)| system.name().to_string().ends_with(suffix))
+                    .map(|(key, _, _)| key);
+                if let Some(engine_key) = engine_key {
+                    add.push((engine_key, impacts));
+                }
+            }
+        }
         let edges = flat.graph_mut();
         for (a, b) in add {
             edges.add_edge(a, b);
