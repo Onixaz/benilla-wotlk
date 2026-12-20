@@ -220,11 +220,9 @@ fn start_loop(
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LiquidLoopState>().add_systems(
-        PostUpdate,
-        // The water sounds' idle (`0x4d2390`, registered at `0x4d2747`), ahead of the world
-        // render's channel pump, until the idle takes it (#1683).
-        drive_liquid_loop
-            .in_set(super::LiquidLoopSet)
-            .in_set(crate::game_loop::RenderStep::Ahead),
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::WaterSounds),
+        // The water sounds' idle (`0x4d2390`, registered at `0x4d2747` after the zone sounds' at
+        // `0x4c9bd7`, so it runs ahead of the zone sounds at equal priority, `0x4804f0`).
+        drive_liquid_loop,
     );
 }

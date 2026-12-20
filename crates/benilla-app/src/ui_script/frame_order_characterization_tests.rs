@@ -236,15 +236,18 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
 
 /// The idle's handler list (`0x4804f0`) as 12340 keeps it: the console's at 7.0 ahead of all
 /// (`0x76601d`); the glue idle from process start
-/// (`0x4dbb27`) runs behind every later registration; after a fresh login the client idle runs
-/// ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
-/// (`0x40566e`); a `/reload` re-registers the UI idle inside its shutdown and init (`0x52b03e`,
-/// `0x52b043`), in front of the client idle; and a character with no auto-ranged spell enters
-/// melee, which registers nothing (`0x6e4a94` -> `0x6e2610`).
+/// (`0x4dbb27`) runs behind every later registration; the world init registers the zone sounds'
+/// idle and the water sounds' at 0.0 (`0x4055e7` -> `0x4c9bd7`, `0x4c9bdf` -> `0x4d2747`), equal
+/// priorities running last-registered first (`0x4804f0`), so the water sounds run ahead of the
+/// zone sounds; after a fresh login the client idle runs ahead of the UI idle, the UI init
+/// (`0x4055f6`) registering before the world entry (`0x40566e`); a `/reload` re-registers the UI
+/// idle inside its shutdown and init (`0x52b03e`, `0x52b043`), in front of the client idle; and a
+/// character with no auto-ranged spell enters melee, which registers nothing (`0x6e4a94` ->
+/// `0x6e2610`).
 #[test]
 fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     use crate::game_loop::{IdleHandler, IdleList};
-    use IdleHandler::{Client, Console, Glue, Movement, Ui, WorldFrame};
+    use IdleHandler::{Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds};
     const MOB: u64 = 0xF130_0000_0300_0001;
     // A human (faction template 1) against a monster (14), hostile to all.
     let Some(mut rig) = Rig::login(&[
@@ -256,14 +259,32 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
     assert_eq!(
         order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "a fresh login"
     );
     lua(&mut rig, "ReloadUI()");
     rig.run(3);
     assert_eq!(
         order(&rig),
-        [Console, Movement, Ui, Client, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "after a /reload"
     );
     rig.packets(
@@ -292,7 +313,16 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     rig.run(1);
     assert_eq!(
         order(&rig),
-        [Console, Movement, Ui, Client, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "a melee attack"
     );
     rig.packets(
@@ -305,7 +335,16 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     );
     assert_eq!(
         order(&rig),
-        [Console, Movement, Ui, Client, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "the attack stopped"
     );
 }

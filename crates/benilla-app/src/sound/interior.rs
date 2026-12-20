@@ -58,7 +58,6 @@ pub(super) fn plugin(app: &mut App) {
             PostUpdate,
             // The zone sounds read the interior the last render resolved.
             resolve_interior
-                .after(super::zone::zone_audio)
                 .run_if(super::world_audio_live)
                 .in_set(WorldStage::Present),
         )

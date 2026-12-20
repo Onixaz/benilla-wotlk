@@ -24,7 +24,8 @@
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
 //! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`]: the game time's tick (`0x40334a` -> `0x7e27f0`), then the zone update (`0x6d7bb0` at `0x403352`) |
 //! | `0x52af40`, the UI idle | 0.0 | FrameXML init `0x52ae4f`, UI shutdown `0x529112`, both inside a `/reload` (`0x52b03e`, `0x52b043`) | [`IdleHandler::Ui`] |
-//! | `0x4c9910`, the zone sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd7` | the zone audio runs at the render's head, behind the water sounds' idle registered after it (`0x4d2747`) (#1683) |
+//! | `0x4c9910`, the zone sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd7` (`0x4c9bd0`'s first registration), game destroy `0x406510` -> `0x4c9bf6` | [`IdleHandler::ZoneSounds`]: the zone audio scheduler, with the Lua music loop and the server's plays ahead of it |
+//! | `0x4d2390`, the water sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd0`'s `0x4c9bdf` jump to `0x4d2740`, registered at `0x4d2747`; game destroy `0x4c9c16` -> `0x4d2750`, unregistered at `0x4d276f` | [`IdleHandler::WaterSounds`]: the nearest-liquid ambient loop (`drive_liquid_loop`); registered after the zone sounds at equal priority, so it runs first (`0x4804f0`) |
 //! | `0x4dab40`, the glue screen's idle | 0.0 | glue init `0x4dbb27` (process start, `0x4041ef`), glue shutdown `0x4dbbf9` | [`IdleHandler::Glue`]: the glue screens' polls and raises (`drive_glue_mgr`), then the world entry's owed login and its game init |
 //! | `0x4f8730`, the world frame's idle | -1000.0 | world frame create `0x4fae91`, destroy `0x4fa3b3` | [`IdleHandler::WorldFrame`]: the active mover's display, its tracking walk (`0x6deb8c` -> `0x7317a0`) |
 
@@ -203,9 +204,8 @@ pub(crate) enum StreamStep {
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
     /// before the world update's engine half and the scene, so it keeps 12340's order against the
-    /// scene's keys and every render step: the water sounds' idle (`0x4d2390`) and the zone
-    /// sounds' (`0x4c9910`, #1683), a dead socket's channel teardown (the poll at `0x47f149`,
-    /// #1796), and the font engine's build, which 12340 has up before any text draws.
+    /// scene's keys and every render step: a dead socket's channel teardown (the poll at
+    /// `0x47f149`, #1796), and the font engine's build, which 12340 has up before any text draws.
     Ahead,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
     /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`) past its scene
@@ -317,6 +317,15 @@ pub(crate) enum IdleHandler {
     /// (`0x52b22e` -> `0x566660`), the unique signals (`0x52b247` -> `0x614760`) and the idle
     /// logout, sit and AFK legs (`0x52b273`-`0x52b349`).
     Ui,
+    /// `0x4c9910`, the zone sounds' idle: registered at 0.0 at the world entry (`0x4055e7` ->
+    /// `0x4c9bd7`), unregistered at the game destroy (`0x406510` -> `0x4c9bf6`); its work is the
+    /// zone audio scheduler, with the Lua music loop and the server's plays ahead of it.
+    ZoneSounds,
+    /// `0x4d2390`, the water sounds' idle: registered at 0.0 at the world entry (`0x4055e7` ->
+    /// `0x4c9bd0`'s `0x4c9bdf` jump to `0x4d2740`, registered at `0x4d2747`), unregistered at the
+    /// water shutdown (`0x4c9c16` -> `0x4d2750`, `0x4d276f`); its work is
+    /// [`crate::sound::liquid_loop::drive_liquid_loop`].
+    WaterSounds,
     /// `0x4dab40`, the glue screen's idle: registered at the glue init (`0x4dbb27`), at process
     /// start, so it runs behind every later 0.0 registration: the glue screens' polls, each event
     /// raised at its arm, then the world-entry leg, the owed login (`0x4db95a`) and the game init
@@ -347,12 +356,14 @@ pub(crate) struct UiIdleReloaded(pub(crate) bool);
 
 impl IdleHandler {
     /// Every handler benilla has a schedule for.
-    pub(crate) const ALL: [IdleHandler; 7] = [
+    pub(crate) const ALL: [IdleHandler; 9] = [
         IdleHandler::Console,
         IdleHandler::Movement,
         IdleHandler::AutoCombat,
         IdleHandler::Client,
         IdleHandler::Ui,
+        IdleHandler::ZoneSounds,
+        IdleHandler::WaterSounds,
         IdleHandler::Glue,
         IdleHandler::WorldFrame,
     ];
@@ -360,15 +371,19 @@ impl IdleHandler {
     /// The priority each registers with: the console's 7.0 (`0x766008` loads it for `0x76601d`),
     /// the movement's 2.0 (`0x4015be` loads it for `0x4015d3`),
     /// the world frame's -1000.0 (`0x4fae86` for `0x4fae91`), and a plain registration's 0.0
-    /// (`0x47d770`, the glue's `0x47d3c0` with 0.0 at `0x4dbb17`).
+    /// (`0x47d770`, the glue's `0x47d3c0` with 0.0 at `0x4dbb17`, and the two sound idles at
+    /// `0x4c9bd7` and `0x4d2747`).
     fn priority(self) -> f32 {
         match self {
             IdleHandler::Console => 7.0,
             IdleHandler::Movement => 2.0,
             IdleHandler::WorldFrame => -1000.0,
-            IdleHandler::AutoCombat | IdleHandler::Client | IdleHandler::Ui | IdleHandler::Glue => {
-                0.0
-            }
+            IdleHandler::AutoCombat
+            | IdleHandler::Client
+            | IdleHandler::Ui
+            | IdleHandler::ZoneSounds
+            | IdleHandler::WaterSounds
+            | IdleHandler::Glue => 0.0,
         }
     }
 }
@@ -1020,10 +1035,10 @@ pub(crate) fn fixture_paint_tail(app: &mut App, scene: &[bevy::ecs::schedule::In
 }
 
 /// `PostUpdate`'s sets into their steps: the world crate's world update and scene, then the
-/// render ([`RenderStep`]): the sounds at its head until they take their idle slots (#1683);
-/// the world render's keys, sounds, foam and draws, with what reads the frame's drawn set; the
-/// plates seated ahead of the UI's batches; the append lane and the glue pane's scene where the
-/// batches render; the loading cover and the fade; the instruments last.
+/// render ([`RenderStep`]): the world render's keys, sounds, foam and draws, with what reads
+/// the frame's drawn set; the plates seated ahead of the UI's batches; the append lane and the
+/// glue pane's scene where the batches render; the loading cover and the fade; the instruments
+/// last.
 fn map_post_sets(app: &mut App) {
     use benilla_world::water_fx;
     app.configure_sets(

@@ -1339,20 +1339,17 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_area_sounds.after(AssetSet::Open))
         .add_observer(on_enable_cvar)
         // The zone sounds' idle (`0x4c9910`, registered at `0x4c9bd7` before the water sounds' at
-        // `0x4d2747`, which therefore runs first), at the render's head until the idle takes it
-        // (#1683); the Lua music's loop ahead of it, so a `PlayMusic` stream already holds the slot.
+        // `0x4d2747`, which therefore runs first): the Lua music's loop ahead of it, so a
+        // `PlayMusic` stream already holds the slot, then the server's plays and the scheduler.
         .add_systems(
-            PostUpdate,
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::ZoneSounds),
             (
                 lua_music,
                 (server_sounds, zone_audio)
                     .chain()
                     .run_if(super::world_audio_live),
             )
-                .chain()
-                .after(super::LiquidLoopSet)
-                .in_set(super::ZoneSoundsSet)
-                .in_set(crate::game_loop::RenderStep::Ahead),
+                .chain(),
         )
         // Unconditional, so the count falls to zero when the soundscape stops.
         .add_systems(

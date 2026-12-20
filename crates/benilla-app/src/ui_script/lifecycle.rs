@@ -464,6 +464,11 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     if let Some((guid, name)) = &pick {
         crate::account_data::open_character_scope(world, *guid, name);
     }
+    // The game init registers the zone sounds' idle then the water sounds' at 0.0 (`0x4055e7` ->
+    // `0x4c9bd7`, `0x4c9bdf` -> `0x4d2747`), before the UI init's UI idle; equal priorities run
+    // last-registered first (`0x4804f0`), so the water sounds run ahead of the zone sounds.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::WaterSounds);
     initialize_game(world);
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
@@ -904,6 +909,10 @@ pub(crate) fn destroy_game_head(world: &mut World) {
     crate::ui_loot_roll::shutdown(world);
     // The movement idle leaves after the rolls (`0x4065f7`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Movement);
+    // The sound idles' shutdown unregisters the zone sounds' (`0x4c9bf6`), then the water
+    // sounds' (`0x4d276f`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::WaterSounds);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_unit::destroy_active_player(world);
 }

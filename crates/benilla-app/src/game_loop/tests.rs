@@ -552,11 +552,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
     // #1796), and the font engine's build.
     ("benilla_app::ui_text::", "Render/Ahead"),
-    ("benilla_app::sound::liquid_loop::", "Render/Ahead"),
-    // The zone sounds' idle (`0x4c9910`), with the server's plays and the Lua music ahead of it.
-    ("benilla_app::sound::zone::lua_music", "Render/Ahead"),
-    ("benilla_app::sound::zone::server_sounds", "Render/Ahead"),
-    ("benilla_app::sound::zone::zone_audio", "Render/Ahead"),
     // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
     // (`0x4f8ea0`), the sounds and shakes its scene's keys play, and its target.
     ("benilla_app::camera_shake::", "Render/World"),
@@ -754,6 +749,17 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
     // `0x403352`.
     ("::minimap::tick_game_clock", IdleHandler::Client),
     ("::area::feed_zone_events", IdleHandler::Client),
+    // The zone sounds' idle (`0x4c9910`, registered at `0x4c9bd7`), with the Lua music's loop and
+    // the server's plays ahead of the scheduler.
+    ("::sound::zone::lua_music", IdleHandler::ZoneSounds),
+    ("::sound::zone::server_sounds", IdleHandler::ZoneSounds),
+    ("::sound::zone::zone_audio", IdleHandler::ZoneSounds),
+    // The water sounds' idle (`0x4d2390`, registered at `0x4d2747` after the zone sounds, so it
+    // runs ahead of them at equal priority, `0x4804f0`).
+    (
+        "::sound::liquid_loop::drive_liquid_loop",
+        IdleHandler::WaterSounds,
+    ),
     ("::console::console_idle", IdleHandler::Console),
     (
         "::ui_script::lifecycle::run_pending_reload",
@@ -1521,14 +1527,25 @@ fn runs_before(
     ia < ib || (ia == ib && declared_before(schedules[ia], a, b))
 }
 
-/// The water sounds' idle (`0x4d2390`) reads the frame's liquid verdict and hands its gains to the
-/// frame's channel pump.
+/// The water sounds' idle (`0x4d2390`) and the zone sounds' idle (`0x4c9910`) are their own idle
+/// handlers, registered zone then water at equal priority (`0x4c9bd7`, `0x4d2747`), so the water
+/// sounds run first (`0x4804f0`); the zone sounds' work holds the Lua music, the server's plays
+/// and the scheduler, and none is left in the paint.
 #[test]
-fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
+fn the_sound_idles_are_their_own_handlers_in_registration_order() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
     let mut app = headless_client();
-    let update = census(&mut app, Update, SyncPoints::Declared);
-    if !update
+    let water = census(
+        &mut app,
+        IdleWork(IdleHandler::WaterSounds),
+        SyncPoints::Declared,
+    );
+    let zone = census(
+        &mut app,
+        IdleWork(IdleHandler::ZoneSounds),
+        SyncPoints::Declared,
+    );
+    if !water
         .systems
         .values()
         .any(|s| s.name.ends_with("::drive_liquid_loop"))
@@ -1536,17 +1553,27 @@ fn the_water_sounds_read_the_frames_liquid_verdict_ahead_of_the_channel_pump() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
+    for suffix in ["::lua_music", "::server_sounds", "::zone_audio"] {
+        assert!(
+            zone.systems.values().any(|s| s.name.ends_with(suffix)),
+            "{suffix} runs in the zone sounds' idle"
+        );
+    }
     let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
-    assert!(runs_before(
-        &[&update, &post],
-        "::liquid::query::detect_submersion",
-        "::sound::liquid_loop::drive_liquid_loop"
-    ));
-    assert!(runs_before(
-        &[&update, &post],
-        "::sound::liquid_loop::drive_liquid_loop",
-        "::sound::kit::pump_channels"
-    ));
+    for suffix in ["::drive_liquid_loop", "::zone_audio", "::server_sounds"] {
+        assert!(
+            !post.systems.values().any(|s| s.name.ends_with(suffix)),
+            "{suffix} left the paint"
+        );
+    }
+    let mut list = IdleList::default();
+    list.register(IdleHandler::ZoneSounds);
+    list.register(IdleHandler::WaterSounds);
+    assert_eq!(
+        list.order(),
+        [IdleHandler::WaterSounds, IdleHandler::ZoneSounds],
+        "the later equal-priority registration runs first"
+    );
 }
 
 /// The world update's and the layer update's orders that 12340's calls set: the missed arrivals'
@@ -1909,7 +1936,6 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
             keys,
         ),
         ("::camera_shake::fire_kit_shakes", keys),
-        ("::sound::zone::zone_audio", keys),
         (keys, "::ranged_flex::flex_ranged_props"),
         (
             "::ranged_flex::flex_ranged_props",
@@ -1961,35 +1987,27 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
     assert!(missing.is_empty(), "the scene's key walk: {missing:#?}");
 }
 
-/// The paint's render runs in 12340's sub-order: the idles' leftovers ahead (the font engine and
-/// the channel teardown before the client's idle, the water sounds' idle `0x4d2390` behind it, the
-/// zone sounds' idle `0x4c9910`, registered before it at `0x4c9bd7`, after it); the kit play's
-/// shakes (`0x73b140` at `0x73b4f7`) before the scene's keys (`0x81c9c0` at `0x79ac08`),
-/// those before the sounds and shakes that read them; the zone sounds ahead of the interior and
-/// weather the world update moves (`0x78d170` at `0x7833f5`); the world text (`0x7e5140` at
-/// `0x4fb042`) under the bubbles in the append lane; the names' seat (`0x7e6480` at `0x4fb036`)
-/// ahead of the world render (`0x4f8ea0` at `0x4fb03d`); Bevy's own `Update` systems after the
-/// loop's every slot.
+/// The paint's render runs in 12340's sub-order: the font engine and the channel teardown ahead
+/// of the paint; the kit play's shakes (`0x73b140` at `0x73b4f7`) before the scene's keys
+/// (`0x81c9c0` at `0x79ac08`), those before the sounds and shakes that read them; the world text
+/// (`0x7e5140` at `0x4fb042`) under the bubbles in the append lane; the names' seat (`0x7e6480`
+/// at `0x4fb036`) ahead of the world render (`0x4f8ea0` at `0x4fb03d`); Bevy's own `Update`
+/// systems after the loop's every slot.
 #[test]
 fn the_render_runs_in_its_sub_order() {
     use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
     let mut app = headless_client();
     let update = census(&mut app, Update, SyncPoints::Declared);
-    if !update
+    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
+    if !post
         .systems
         .values()
-        .any(|s| s.name.ends_with("::feed_zone_events"))
+        .any(|s| s.name.ends_with("::fire_scene_anim_keys"))
     {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
     let update_order = [
-        ("::ui_text::engine::gpu::init", "::area::feed_zone_events"),
-        (
-            "::area::feed_zone_events",
-            "::sound::liquid_loop::drive_liquid_loop",
-        ),
         (
             "::scene_keys::fire_scene_anim_keys",
             "::sound::anim_events::route_anim_events",
@@ -2027,24 +2045,8 @@ fn the_render_runs_in_its_sub_order() {
             "::sound::emitter_pool::pump_emitters",
         ),
         (
-            "::sound::liquid_loop::drive_liquid_loop",
-            "::sound::zone::zone_audio",
-        ),
-        (
-            "::sound::zone::zone_audio",
-            "::scene_keys::fire_scene_anim_keys",
-        ),
-        (
-            "::sound::zone::zone_audio",
-            "::sound::interior::resolve_interior",
-        ),
-        (
             "::sound::reverb::zone_reverb",
             "::sound::interior::resolve_interior",
-        ),
-        (
-            "::sound::zone::zone_audio",
-            "::sound::weather::track_weather_kit",
         ),
         (
             "::combat_text::float_combat_text",
@@ -3037,22 +3039,37 @@ fn configures_a_slot(text: &str) -> bool {
 
 #[test]
 fn a_new_entry_runs_ahead_of_equal_priorities() {
-    use IdleHandler::{AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame};
+    use IdleHandler::{
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
+    };
     let mut list = IdleList::default();
     // The console at 7.0 (`0x76601d`), then the glue init at process start (`0x4dbb27`).
     list.register(Console);
     list.register(Glue);
-    // A fresh login: FrameXML makes the world frame (-1000.0, `0x4fae91`) and the UI init registers
-    // the UI idle, then the movement init (2.0, `0x4015d3`) and the world entry the client idle
-    // (`0x4055f6` before `0x40566e`); each 0.0 in front of the glue idle, the movement ahead of
-    // them all and the world frame's behind.
+    // A fresh login: the game init registers the zone sounds' idle then the water sounds' at 0.0
+    // (`0x4055e7` -> `0x4c9bd7`, `0x4c9bdf` -> `0x4d2747`), which runs first at equal priority
+    // (`0x4804f0`); then FrameXML makes the world frame (-1000.0, `0x4fae91`) and the UI init
+    // registers the UI idle, then the movement init (2.0, `0x4015d3`) and the world entry the
+    // client idle (`0x4055f6` before `0x40566e`); each 0.0 in front of the glue idle, the movement
+    // ahead of them all and the world frame's behind.
+    list.register(ZoneSounds);
+    list.register(WaterSounds);
     list.register(WorldFrame);
     list.register(Ui);
     list.register(Movement);
     list.register(Client);
     assert_eq!(
         list.order(),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ]
     );
     // A `/reload`: the UI shutdown and init inside the UI idle (`0x52b03e`, `0x52b043`), the world
     // frame going and made again with it.
@@ -3062,23 +3079,55 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
     list.register(Ui);
     assert_eq!(
         list.order(),
-        [Console, Movement, Ui, Client, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ]
     );
     // The auto-ranged combat-mode enter: auto-combat runs first among the 0.0 group while it
     // exists (`0x6e4b3a`, `0x6e16e5`), never ahead of the movement.
     list.register(AutoCombat);
     assert_eq!(
         list.order(),
-        [Console, Movement, AutoCombat, Ui, Client, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ]
     );
     list.unregister(AutoCombat);
     assert_eq!(
         list.order(),
-        [Console, Movement, Ui, Client, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ]
     );
-    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`).
+    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), and the
+    // sound idles' shutdown unregisters the zone sounds then the water sounds (`0x4c9bf6`,
+    // `0x4d276f`).
     list.unregister(Client);
     list.unregister(Movement);
+    list.unregister(ZoneSounds);
+    list.unregister(WaterSounds);
     assert_eq!(list.order(), [Console, Ui, Glue, WorldFrame]);
 }
 
@@ -3248,6 +3297,8 @@ fn frame_map() {
             list.register(IdleHandler::Console);
             list.register(IdleHandler::Glue);
             out.push_str(&format!("  - at process start: {:?}\n", list.order()));
+            list.register(IdleHandler::ZoneSounds);
+            list.register(IdleHandler::WaterSounds);
             list.register(IdleHandler::WorldFrame);
             list.register(IdleHandler::Ui);
             list.register(IdleHandler::Movement);
