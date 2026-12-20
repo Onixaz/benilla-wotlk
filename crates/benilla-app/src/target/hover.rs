@@ -1770,6 +1770,71 @@ mod tests {
         );
     }
 
+    /// A unit with skinned parts takes the posed pick; with `UNIT_FIELD_FLAGS_2` bit `0x2` set
+    /// and no attached model shown the visibility check leaves it out of the world frame's model
+    /// list (`0x4f8da9`-`0x4f8e32`), so the posed pick never sees it either.
+    #[test]
+    fn a_flags2_skinned_unit_with_no_shown_attachment_leaves_the_posed_pick() {
+        let mut app = skinned_app();
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        let unit = skinned_unit(&mut app, on_ray, on_ray);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        assert_eq!(pick(&mut app), Some(unit), "the skinned unit picks");
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0x2).0;
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        app.update();
+        app.update();
+        assert_eq!(pick(&mut app), None, "hidden, the posed pick drops it");
+        let attached = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                benilla_world::model_fade::ParentModel(unit),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "a shown attached model keeps the posed pick"
+        );
+        *app.world_mut()
+            .get_mut::<Visibility>(attached)
+            .expect("the attached root's visibility") = Visibility::Hidden;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no shown attachment takes it out again"
+        );
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0).0;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "clearing bit 0x2 restores the posed pick"
+        );
+    }
+
     /// A corpse is a candidate outside targeting (`0x5c` carries flag `0x40`); while targeting,
     /// only under a word in `0x8600` and only one the corpse filter passes, as
     /// [`crate::spell::CorpsePick`] carries the standing word to the picker.
