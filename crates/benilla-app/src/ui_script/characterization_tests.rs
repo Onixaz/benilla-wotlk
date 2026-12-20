@@ -594,6 +594,9 @@ impl Rig {
             .init_asset::<benilla_assets::WmoModel>()
             .init_asset::<benilla_assets::AdtTile>()
             .init_asset::<benilla_assets::WdtIndex>();
+        // The reference's relative moves, one per window message, on every host: the macOS poll
+        // would read this machine's mouse.
+        app.insert_resource(crate::bindings::RelativeMoves::Messages);
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
