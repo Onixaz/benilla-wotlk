@@ -388,6 +388,85 @@ pub(super) fn base_play_id(
     }
 }
 
+/// Whether the override replaces `requested` (`0x7385c0` through `0x71e400`; `0x738d6e` spares a
+/// dead or dying request).
+pub(super) fn override_applies(
+    requested: u16,
+    override_id: Option<u16>,
+    catalog: Option<&AnimDataCatalog>,
+) -> bool {
+    override_id.is_some() && !select::is_dead_or_dying(requested, catalog)
+}
+
+/// Whether the base sequence already plays `id` and is still running: `0x71e400` copies the
+/// current sequence info first (`0x71e46c`) and zeroes its time only when the id differs
+/// (`0x71e473`-`0x71e478`), so an unchanged id keeps its time.
+pub(super) fn base_keeps_time(
+    tr: &AnimationTransitions,
+    player: &AnimationPlayer,
+    anims: &ModelAnimations,
+    id: u16,
+    catalog: Option<&AnimDataCatalog>,
+) -> bool {
+    let dir = resolved(anims, id, catalog);
+    let Some(node) = tr.get_main_animation() else {
+        return false;
+    };
+    let current = anims
+        .clips
+        .iter()
+        .find(|c| c.node == node)
+        .is_some_and(|c| c.anim_id == dir.id);
+    current && player.animation(node).is_some_and(|a| !a.is_finished())
+}
+
+/// The loop flag of the sequence an override play arms: `0x71e400` writes the kit's anim onto
+/// the copied sequence info, so the sequence's own loop decides rather than the request's kind.
+pub(super) fn override_loops(
+    anims: &ModelAnimations,
+    id: u16,
+    catalog: Option<&AnimDataCatalog>,
+    default: bool,
+) -> bool {
+    anims
+        .find(resolved(anims, id, catalog).id)
+        .map_or(default, |c| c.looping)
+}
+
+/// Arms a base request through the override (`0x7385c0` -> `0x71e400`): a live override anim
+/// already on the base sequence keeps its time, and a fresh override plays with the sequence's
+/// own loop flag.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn play_requested(
+    lock: &mut BaseAnimLock,
+    tr: &mut AnimationTransitions,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    requested: u16,
+    looping: bool,
+    relaxed: bool,
+    rate: f32,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+    window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    override_id: Option<u16>,
+) {
+    let id = base_play_id(requested, override_id, catalog);
+    if override_applies(requested, override_id, catalog) {
+        if base_keeps_time(tr, player, anims, id, catalog) {
+            return;
+        }
+        let looping = override_loops(anims, id, catalog, looping);
+        play(
+            lock, tr, player, anims, id, looping, relaxed, rate, catalog, rng, window,
+        );
+    } else {
+        play(
+            lock, tr, player, anims, id, looping, relaxed, rate, catalog, rng, window,
+        );
+    }
+}
+
 /// Enters Special `sp`, returning the mode to adopt. Fall has no enter: the client loops Fall(40)
 /// from the tick FALLING_FAR latches.
 pub(super) fn enter_special(
@@ -403,33 +482,35 @@ pub(super) fn enter_special(
     override_id: Option<u16>,
 ) -> Mode {
     if sp == Special::Fall {
-        play(
+        play_requested(
             lock,
             tr,
             player,
             anims,
-            base_play_id(sp.loop_id(), override_id, catalog),
+            sp.loop_id(),
             true,
             relaxed,
             1.0,
             catalog,
             rng,
             window,
+            override_id,
         );
         Mode::Looping(sp)
     } else {
-        play(
+        play_requested(
             lock,
             tr,
             player,
             anims,
-            base_play_id(sp.enter(), override_id, catalog),
+            sp.enter(),
             false,
             false,
             1.0,
             catalog,
             rng,
             window,
+            override_id,
         );
         Mode::Entering(sp)
     }
@@ -499,18 +580,19 @@ pub(super) fn leave_special(
         // A backpedal or walk landing picks none and the gait starts at once.
         match jump_land_pick(flags) {
             Some(id) => {
-                play(
+                play_requested(
                     lock,
                     tr,
                     player,
                     anims,
-                    base_play_id(id, override_id, catalog),
+                    id,
                     false,
                     false,
                     1.0,
                     catalog,
                     rng,
                     window,
+                    override_id,
                 );
                 Mode::Land { id, flags }
             }
@@ -520,18 +602,19 @@ pub(super) fn leave_special(
         Mode::Gait
     } else {
         let exit = sp.exit();
-        play(
+        play_requested(
             lock,
             tr,
             player,
             anims,
-            base_play_id(exit, override_id, catalog),
+            exit,
             false,
             false,
             1.0,
             catalog,
             rng,
             window,
+            override_id,
         );
         Mode::Exiting(sp, exit)
     }

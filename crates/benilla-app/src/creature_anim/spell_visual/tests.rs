@@ -60,6 +60,7 @@ fn app() -> App {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -363,6 +364,7 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -657,6 +659,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>();
     app.init_resource::<crate::net::GuidIndex>();
     app.add_message::<crate::aura_visual::BodyProcPlay>();
@@ -829,6 +832,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>();
     app.init_resource::<crate::net::GuidIndex>();
     app.add_message::<crate::aura_visual::BodyProcPlay>();
@@ -844,6 +848,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
@@ -977,6 +982,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     let stages = VisualStages {
@@ -1118,6 +1124,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -1270,6 +1277,7 @@ fn ground_app(
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables_with_paths(
@@ -1918,6 +1926,7 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(visuals));
@@ -2154,6 +2163,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -2281,6 +2291,7 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
@@ -2360,6 +2371,7 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
@@ -3869,6 +3881,7 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
@@ -4659,7 +4672,7 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
     let at = Vec3::new(24.0, 0.0, 3.0);
     app.world_mut()
         .resource_mut::<super::BeamKitWaits>()
-        .hold_targeting(caster, SPELL, KIT, Some((at, None)), caster, 0.0);
+        .hold_targeting(caster, SPELL, KIT, Some((at, None)), 0.0);
     let planted = |app: &mut App| -> Vec<(String, Vec3, Option<Entity>)> {
         app.world_mut()
             .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
@@ -4694,11 +4707,13 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
 }
 
 /// A missile's unit-targeting kit replayed after its beam wait runs the whole type-2 play
-/// (`0x702906` -> `0x745230` -> `0x73b140`): its sound, the state stage's anim-kit effect
-/// (`0x73b30d`) and its base recompute (`0x73b34b`), the saved play's fade stamp zeroed
+/// (`0x702906` -> `0x745230` -> `0x73b140` -> `0x73b43b` -> `0x7265c0`): its sound, the state
+/// stage's anim-kit effect (`0x73b30d`) and its base recompute (`0x73b34b`), the dispatcher's node
+/// cases, and no beam source or fade: the saved play zeroes the caster guid and fade stamp
 /// (`0x72820b`-`0x728211`).
 #[test]
 fn a_held_targeting_kit_replays_the_whole_type_2_play_on_its_reach() {
+    use benilla_formats::{char_proc_type, CharProc};
     const SPELL: u32 = 9;
     const KIT: u32 = 8730;
     const ANIM: u16 = 14;
@@ -4712,6 +4727,18 @@ fn a_held_targeting_kit_replays_the_whole_type_2_play_on_its_reach() {
                 id: KIT,
                 anim_id: Some(ANIM),
                 sound: Some(77),
+                char_proc_slots: [
+                    Some(CharProc {
+                        ty: char_proc_type::CHAIN_CHANNEL,
+                        params: [9.0, 0.0, 1.0, 0.0],
+                    }),
+                    Some(CharProc {
+                        ty: char_proc_type::ANIM_RATE,
+                        params: [0.0; 4],
+                    }),
+                    None,
+                    None,
+                ],
                 ..Default::default()
             },
         )]),
@@ -4720,7 +4747,7 @@ fn a_held_targeting_kit_replays_the_whole_type_2_play_on_its_reach() {
     let target = app.world_mut().spawn_empty().id();
     app.world_mut()
         .resource_mut::<super::BeamKitWaits>()
-        .hold_targeting(target, SPELL, KIT, None, caster, 0.0);
+        .hold_targeting(target, SPELL, KIT, None, 0.0);
     let adds = |app: &mut App| -> Vec<(u32, u32, u16, u32)> {
         app.world_mut()
             .resource_mut::<Messages<super::super::AnimKitEffectAdd>>()
@@ -4762,6 +4789,34 @@ fn a_held_targeting_kit_replays_the_whole_type_2_play_on_its_reach() {
     );
     assert_eq!(recomputes(&mut app), vec![(target, ANIM)]);
     assert_eq!(rang(&mut app), 1, "and rings the kit sound on the target");
+    let chains: Vec<super::ChainProcPlay> = app
+        .world_mut()
+        .resource_mut::<Messages<super::ChainProcPlay>>()
+        .drain()
+        .collect();
+    assert_eq!(
+        chains
+            .iter()
+            .map(|c| (c.entity, c.from))
+            .collect::<Vec<_>>(),
+        vec![(target, None)],
+        "the zeroed guid names no beam source (not the caster {caster:?})"
+    );
+    let nodes: Vec<crate::aura_visual::AuraProc> = app
+        .world_mut()
+        .resource_mut::<Messages<crate::aura_visual::AuraProc>>()
+        .drain()
+        .collect();
+    let [crate::aura_visual::AuraProc::Begin {
+        entity,
+        kit_id,
+        nodes,
+        ..
+    }] = &nodes[..]
+    else {
+        panic!("the dispatcher's node case runs, got {nodes:?}");
+    };
+    assert_eq!((*entity, *kit_id, nodes.len()), (target, KIT, 1));
 }
 
 /// An aura's flag-0x1 state kit on a beam spell waits for the beam to reach its unit before it
@@ -5319,6 +5374,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .init_resource::<crate::net::GuidIndex>()

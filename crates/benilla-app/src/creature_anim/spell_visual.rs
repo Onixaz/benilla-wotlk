@@ -811,12 +811,7 @@ enum WaitPlay {
     Channel { kit: Box<VisualKit> },
     /// A missile's targeting kit, on its target or at a ground aim on its caster (`0x702941`); the
     /// replay carries no fade time, so the flight's end never reaps it (`0x6ff410`).
-    Targeting {
-        kit_id: u32,
-        at: Option<PointAt>,
-        /// The play's caster guid, the beam source of the replayed type-2 play (`0x702906`).
-        caster: Entity,
-    },
+    Targeting { kit_id: u32, at: Option<PointAt> },
 }
 
 /// One play held until a beam reaches its unit, the unit's delayed kit (`0x728050`).
@@ -886,17 +881,17 @@ impl BeamKitWaits {
     }
 
     /// A missile's targeting kit, held on its target or, with its ground aim, on its caster, under
-    /// the ordinary key.
+    /// the ordinary key. 12340's replay zeroes the saved play's caster guid (`0x72820b`-`0x72820e`),
+    /// so it names no beam source; the hold needs none (`0x702906` stamps one for the direct play).
     pub(crate) fn hold_targeting(
         &mut self,
         unit: Entity,
         spell_id: u32,
         kit_id: u32,
         at: Option<PointAt>,
-        caster: Entity,
         now: f32,
     ) {
-        let what = WaitPlay::Targeting { kit_id, at, caster };
+        let what = WaitPlay::Targeting { kit_id, at };
         self.hold(unit, spell_id, NO_BEAM_KEY, what, now);
     }
 
@@ -992,6 +987,9 @@ fn hold_kit(out: &mut KitOut, entity: Entity, spell_id: u32, what: WaitPlay) {
 pub(super) struct KitEffectLanes<'w, 's> {
     anim_effects: MessageWriter<'w, AnimKitEffectAdd>,
     torso: TorsoAnims<'w, 's>,
+    /// The dispatcher's node cases (tint, anim rate, alpha), run for a replayed targeting kit
+    /// (`0x72819c` -> `0x745230` -> `0x73b43b` -> `0x7265c0`).
+    procs: MessageWriter<'w, AuraProc>,
 }
 
 /// The kit lanes [`route_cast_visuals`] writes but does not own, and the beam waits with their
@@ -2533,6 +2531,7 @@ pub(super) fn route_cast_visuals(
     let effect_lanes = &mut spawns.15;
     let anim_effects = &mut effect_lanes.anim_effects;
     let torso_anims = &effect_lanes.torso;
+    let procs = &mut effect_lanes.procs;
     let torso_of = |entity: Entity| torso_anims.torso(entity);
     // Nothing watches the waits for changes.
     let reached = waits.as_mut().map_or_else(Vec::new, |w| {
@@ -2611,26 +2610,28 @@ pub(super) fn route_cast_visuals(
                 &visuals.0,
                 &mut out,
             ),
-            WaitPlay::Targeting { kit_id, at, caster } => {
+            WaitPlay::Targeting { kit_id, at } => {
                 let Some(kit) = visuals.0.kit(kit_id) else {
                     continue;
                 };
                 match at {
                     None => {
-                        // `0x702906` -> `0x745230` (type 2) -> `0x73b140`: the replayed type-2 play
-                        // is the whole kit player, models, sound, the state stage's anim-kit effect
-                        // (`0x73b30d`) and its base recompute (`0x73b34b`). The replay's saved play
-                        // zeroes the fade stamp (`0x72820b`-`0x728211`), so the effect carries fade
-                        // 0 and is not the flight's (`0x6ff410`).
+                        // `0x702906` -> `0x745230` (type 2) -> `0x73b140` -> `0x73b43b` ->
+                        // `0x7265c0`: the replayed type-2 play is the whole kit player, models,
+                        // sound, the state stage's anim-kit effect (`0x73b30d`) and recompute
+                        // (`0x73b34b`), and the dispatcher's node cases. The replay's saved play
+                        // zeroes the caster guid (`0x72820b`-`0x72820e`) and fade stamp
+                        // (`0x728211`): no beam source, and the effect carries fade 0.
                         let play = KitPlay {
                             persistent: true,
                             stage: state_stage(kit),
                             kind: KitKind::State,
-                            caster: Some(caster),
+                            caster: None,
                             class: FxClass::Hold,
                             ..KitPlay::DISCRETE
                         };
                         play_kit(w.entity, w.spell_id, kit, play, 0, &visuals.0, &mut out);
+                        play_proc_nodes(procs, w.entity, w.spell_id, kit);
                     }
                     Some(at) => play_point_targeting_kit(
                         (w.entity, w.spell_id),

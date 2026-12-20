@@ -1339,7 +1339,7 @@ fn arm_targeting_kit(
             let now = out.time.elapsed_secs();
             waits
                 .bypass_change_detection()
-                .hold_targeting(target, spell_id, kit_id, None, caster, now);
+                .hold_targeting(target, spell_id, kit_id, None, now);
             // The replay carries no fade time, so the flight's end has nothing to reap (`0x6ff410`).
             return None;
         }
@@ -1384,7 +1384,6 @@ fn arm_point_targeting_kit(
                 spell_id,
                 kit_id,
                 Some((at, deck)),
-                caster,
                 now,
             );
             return Vec::new();

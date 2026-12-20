@@ -1405,6 +1405,9 @@ pub(crate) struct AnimDriver {
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
     dead: bool,
+    /// The current `Mode::Swing` was entered with the anim-kit override's id (`0x71e400`): when the
+    /// override ends or changes, the looping sequence it pinned re-picks (`0x7385c0`).
+    swing_override: bool,
 }
 
 impl AnimDriver {
@@ -1576,6 +1579,7 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             seat_end: None,
             dead: false,
+            swing_override: false,
         }
     }
 }

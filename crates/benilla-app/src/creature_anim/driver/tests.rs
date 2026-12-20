@@ -8107,6 +8107,118 @@ fn the_submerge_stage_follows_stand_state_9_in_and_out() {
     }
 }
 
+/// Leaving stand state 9 for a state other than 0 or 7 runs the chooser while the stored state is
+/// still 9 (`0x73f1a0` before `0x73f1be`), so `0x71dff0` picks Emerge (224) when the model owns it,
+/// else Birth (127) (`0x71e036`-`0x71e058`).
+#[test]
+fn leaving_stand_state_9_for_another_pose_picks_emerge_then_birth() {
+    for (has_emerge, want) in [(true, 224u16), (false, 127)] {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerge_unit(&mut app, true, has_emerge, 9);
+        let playing = |app: &App, id: u16| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .is_playing_animation(nodes[&id])
+        };
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "submerge");
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202), "submerged");
+        set_stand_state(&mut app, unit, 2);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(want),
+            "leaving 9 into another state, emerge {has_emerge}"
+        );
+        assert!(playing(&app, want));
+        assert_eq!(
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .anim_stand_state,
+            2,
+            "the new state is stored after the pick"
+        );
+    }
+}
+
+/// `0x73f088`-`0x73f0ba`: an observed unit with a drawn weapon stows it for any stand state but 0
+/// or 2; the local player's posture path owns its own.
+#[test]
+fn an_observed_unit_stows_a_drawn_weapon_for_a_posed_stand_state() {
+    let store = |stand: u32, sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+        ]))
+    };
+    let sheath = |app: &App, unit: Entity| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .sheath_state()
+    };
+    // An observed unit sitting (1) with a drawn weapon stows it. A knockdown holds the base lock so
+    // no play follows in the same frame: the play's remote reconcile would re-apply the server's
+    // sheath byte (`0x738405`-`0x738420`).
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    let mut sitting = app();
+    let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (121, row(121))]));
+    let (unit, _) = spawn_on_clips(&mut sitting, catalog, &[(0, true), (121, false)]);
+    sitting.world_mut().entity_mut(unit).insert(store(0, 1));
+    sitting.update();
+    assert_eq!(sheath(&sitting, unit), Some(1), "drawn while standing");
+    sitting.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 121,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    sitting.update();
+    sitting.world_mut().entity_mut(unit).insert(store(1, 1));
+    sitting.update();
+    assert_eq!(sheath(&sitting, unit), Some(0), "a sit stows the weapon");
+
+    // The chair (2) is exempt.
+    let mut chair = app();
+    let (unit, _) = spawn_anim_probe(&mut chair, 0);
+    chair.world_mut().entity_mut(unit).insert(store(0, 1));
+    chair.update();
+    chair.world_mut().entity_mut(unit).insert(store(2, 1));
+    chair.update();
+    assert_eq!(sheath(&chair, unit), Some(1), "stand state 2 keeps it");
+
+    // The local player's posture path owns its own stow.
+    let mut self_app = app();
+    let (unit, _) = spawn_anim_probe(&mut self_app, 0);
+    self_app
+        .world_mut()
+        .entity_mut(unit)
+        .insert((store(0, 1), crate::net::SelfPlayer));
+    self_app.update();
+    self_app.world_mut().entity_mut(unit).insert(store(1, 1));
+    self_app.update();
+    assert_eq!(
+        sheath(&self_app, unit),
+        Some(1),
+        "the self player's posture path stows its own"
+    );
+}
+
 /// A creature for the override and stand-state edges: Stand, Stun (14, SpineLow node 20),
 /// AttackUnarmed (16), Fall (40), EmoteEat (61, SpineLow node 21), Submerge (201), Submerged
 /// (202), Birth (127) and Emerge (224), with the authored-id table `owns` reads.
@@ -8292,7 +8404,9 @@ fn stand_state_9_mid_swing_plays_submerge_201() {
 }
 
 /// `0x7385c0` runs the attachment override on every base play, not only the Gait pick: a swing
-/// under a live effect keeps the kit's anim (`0x71e400`), and so does a Special's entry.
+/// under a live effect keeps the kit's anim (`0x71e400`), and so does a Special's entry; the
+/// override copies the playing sequence and keeps its time (`0x71e46c`-`0x71e478`), looping with
+/// its own sequence flag.
 #[test]
 fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
     let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
@@ -8302,11 +8416,34 @@ fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
             .unwrap()
             .is_playing_animation(node)
     };
+    let seek = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .animation(node)
+            .unwrap()
+            .seek_time()
+    };
+    let repeating = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .animation(node)
+            .unwrap()
+            .repeat_mode()
+            == bevy::animation::RepeatAnimation::Forever
+    };
     let mut app = app();
     let (unit, nodes) = spawn_anim_probe(&mut app, 0);
     app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
+    assert!(repeating(&app, unit, nodes[&14]), "the loop stays a loop");
+    advance(&mut app, 500);
+    let before_swing = seek(&app, unit, nodes[&14]);
+    assert!(before_swing > 0.0, "the override advanced ({before_swing})");
 
     probe_swing(&mut app, unit, 1);
     app.update();
@@ -8320,7 +8457,18 @@ fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
     );
     assert!(playing(&app, unit, nodes[&14]), "the base plays Stun");
     assert!(!playing(&app, unit, nodes[&16]), "not the swing");
+    let after_swing = seek(&app, unit, nodes[&14]);
+    assert!(
+        after_swing > before_swing,
+        "the swing kept the override's time ({before_swing} -> {after_swing})"
+    );
+    assert!(
+        repeating(&app, unit, nodes[&14]),
+        "not re-armed as a one-shot"
+    );
 
+    advance(&mut app, 500);
+    let before_special = seek(&app, unit, nodes[&14]);
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING | move_flags::FALLING_FAR,
         ..Default::default()
@@ -8328,6 +8476,70 @@ fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
     app.update();
     assert!(playing(&app, unit, nodes[&14]), "the Special entry is Stun");
     assert!(!playing(&app, unit, nodes[&40]), "not Fall");
+    let after_special = seek(&app, unit, nodes[&14]);
+    assert!(
+        after_special > before_special,
+        "the Special entry kept the override's time ({before_special} -> {after_special})"
+    );
+    assert!(
+        repeating(&app, unit, nodes[&14]),
+        "the Special entry kept the loop"
+    );
+}
+
+/// An override that rescinds while it pins the base keeps the loop playing until the override
+/// ends, then the base re-picks (`0x7385c0` through `0x71e400`).
+#[test]
+fn a_swing_override_returns_to_the_base_once_the_effect_leaves() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert!(matches!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing { id: 14, .. }
+    ));
+    app.world_mut()
+        .entity_mut(unit)
+        .remove::<super::super::AnimKitEffects>();
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the override's end re-picks");
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&0]));
+}
+
+/// A base play that first arms a looping override anim loops it instead of playing one pass as a
+/// one-shot (`0x71e400` writes the anim onto the sequence, whose own loop flag decides).
+#[test]
+fn a_swing_that_first_arms_a_looping_override_loops_it() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.update();
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing {
+            id: 14,
+            under: None,
+        }
+    );
+    let active = app
+        .world()
+        .entity(unit)
+        .get::<AnimationPlayer>()
+        .unwrap()
+        .animation(nodes[&14])
+        .expect("the override plays");
+    assert_eq!(
+        active.repeat_mode(),
+        bevy::animation::RepeatAnimation::Forever,
+        "the kit anim is a loop"
+    );
 }
 
 /// A masked key-bone one-shot takes the override's anim too (`0x737bd0`): EmoteEat's request
@@ -8361,5 +8573,17 @@ fn a_live_override_takes_a_masked_torso_overlay() {
         overlay.node,
         AnimationNodeIndex::new(20),
         "Stun's SpineLow node, not EmoteEat's"
+    );
+    let active = app
+        .world()
+        .entity(unit)
+        .get::<AnimationPlayer>()
+        .unwrap()
+        .animation(AnimationNodeIndex::new(20))
+        .expect("the masked override plays");
+    assert_eq!(
+        active.repeat_mode(),
+        bevy::animation::RepeatAnimation::Forever,
+        "the looping kit anim keeps its own loop on the spine"
     );
 }

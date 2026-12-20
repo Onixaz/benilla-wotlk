@@ -989,6 +989,16 @@ fn drive_unit(
 
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
+        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2; the local
+        // player's posture path already covers its own.
+        if !is_self
+            && drv.anim_stand_state != mv.stand_state
+            && mv.stand_state != 0
+            && mv.stand_state != 2
+            && drv.sheath_cur.unwrap_or(0) != 0
+        {
+            drv.commit_sheath(0);
+        }
         let tier = anim_tier;
         let torso = drv.gait;
         let lying = torso.is_some_and(|g| g == DEATH || select::is_dead_or_dying(g, catalog));
@@ -1400,29 +1410,14 @@ fn drive_unit(
         }
         // A normal arm clears the cache.
         drv.deferred = None;
-        // Same-id dedup: an id still playing in its slot is not re-armed (`0x738000`), so an
-        // eat/drink loop free-runs across the server's ~5 s kit resends; a re-pick between re-arms.
-        let overlay_live = drv.overlay.is_some_and(|ov| {
-            ov.id == id && player.animation(ov.node).is_some_and(|a| !a.is_finished())
-        });
-        let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
-            && !oneshot_finished(&player, anims, id, catalog);
-        if !std::mem::take(&mut rearmed) && (overlay_live || base_live) {
-            if benilla_assets::trace::enabled() {
-                benilla_assets::trace::line(
-                    "fct",
-                    &format!(
-                        "anim dedup-eat unit={entity} id={id} overlay_live={overlay_live} base_live={base_live}"
-                    ),
-                );
-            }
-            continue;
-        }
         // A mounted rider plays only its upper-set ids off the full set, on the key bone, and
         // nothing else; a mount child plays the clip on its own bone 0.
         // `0x7385c0` runs the attachment override (`0x71e400`) on every base play whose request is
-        // not dead or dying (`0x738d6e`); the effective id is what plays.
-        let id = play::base_play_id(id, override_id, catalog);
+        // not dead or dying (`0x738d6e`); the effective id is what plays, so the dedup below
+        // compares it too.
+        let requested = id;
+        let id = play::base_play_id(requested, override_id, catalog);
+        let overridden = play::override_applies(requested, override_id, catalog);
         // The model's own fallback walk runs on every arm, a raw kit id's too (`0x832bb7`).
         let dir = resolved(anims, id, catalog);
         let behavior = select::behavior_of(dir.id, catalog);
@@ -1436,20 +1431,69 @@ fn drive_unit(
                 && !unsplit
                 && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked
         };
+        // Same-id dedup: an id still playing in its slot is not re-armed (`0x738000`), so an
+        // eat/drink loop free-runs across the server's ~5 s kit resends; a re-pick between re-arms.
+        let overlay_live = drv.overlay.is_some_and(|ov| {
+            ov.id == id && player.animation(ov.node).is_some_and(|a| !a.is_finished())
+        });
+        let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
+            && !oneshot_finished(&player, anims, id, catalog);
+        // `0x71e400` copies the current sequence info first (`0x71e46c`) and zeroes its time only
+        // when the id differs (`0x71e473`-`0x71e478`), so an override already on the base keeps
+        // its clock.
+        let kept_override =
+            overridden && !masked && play::base_keeps_time(&tr, &player, anims, id, catalog);
+        if !std::mem::take(&mut rearmed) && (overlay_live || base_live || kept_override) {
+            if kept_override
+                && !base_live
+                && !matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
+            {
+                // The request takes the base slot without restarting the playing override.
+                drv.mode = Mode::Swing { id, under: special };
+                drv.gait = None;
+                drv.swing_override = true;
+                base_played = true;
+                played_oneshot = Some(id);
+                oneshot_keeps = keeps;
+            }
+            if benilla_assets::trace::enabled() {
+                benilla_assets::trace::line(
+                    "fct",
+                    &format!(
+                        "anim dedup-eat unit={entity} id={id} overlay_live={overlay_live} base_live={base_live} kept_override={kept_override}"
+                    ),
+                );
+            }
+            continue;
+        }
         // Resolve to a clip this model has, roll its variation and its replay budget (a clamp
-        // one-shot authored `(min,max)` plays R times).
-        let picked = anims.find(dir.id).map(|h| roll_oneshot(anims, h, rng));
+        // one-shot authored `(min,max)` plays R times). An override plays with the sequence's own
+        // loop flag: a looping kit anim loops rather than running one pass as a one-shot.
+        let looping_override = overridden && anims.find(dir.id).is_some_and(|h| h.looping);
+        let picked = anims.find(dir.id).map(|h| {
+            if looping_override {
+                let (c, budget) = roll_loop(anims, h, relaxed, catalog, rng);
+                (
+                    c,
+                    bevy::animation::RepeatAnimation::Forever,
+                    Some((c.node, budget)),
+                )
+            } else {
+                let (c, repeat) = roll_oneshot(anims, h, rng);
+                (c, repeat, None)
+            }
+        });
         // No split bone (`[+0xd5c] == -1`): a key-bone play arms nothing.
         if masked
             && match picked {
-                Some((c, _)) => c.upper_node.is_none(),
+                Some((c, _, _)) => c.upper_node.is_none(),
                 None => mounted,
             }
         {
             continue;
         }
         let upper = masked
-            .then(|| picked.and_then(|(c, r)| c.upper_node.map(|n| (n, r))))
+            .then(|| picked.and_then(|(c, r, _)| c.upper_node.map(|n| (n, r))))
             .flatten();
         if let Some((node, repeat)) = upper {
             // Masked: a blended key-bone re-arm (op4 `blendFlag = 1`) over the incoming clip's own
@@ -1458,14 +1502,14 @@ fn drive_unit(
             retire_overlay(
                 &mut drv,
                 &mut player,
-                picked.map_or(0.0, |(c, _)| c.blend_time.max(0.0)),
+                picked.map_or(0.0, |(c, _, _)| c.blend_time.max(0.0)),
             );
             let active = player.play(node);
             active.replay();
             active.set_repeat(repeat); // a reused node keeps no stale count
             active.set_speed(1.0); // nor a stale whiff slow-down
             active.set_weight(0.0); // the fade upkeep raises it this same frame
-            if let Some((c, _)) = picked.filter(|_| dir.dir_flags != 0) {
+            if let Some((c, _, _)) = picked.filter(|_| dir.dir_flags != 0) {
                 dir.apply(active, 1.0, c.duration);
             }
             drv.overlay = Some(Overlay {
@@ -1490,7 +1534,10 @@ fn drive_unit(
                     active.set_speed(0.0);
                 }
             }
-            if let Some((c, repeat)) = picked {
+            if let Some((c, repeat, window)) = picked {
+                if window.is_some() {
+                    drv.loop_window = window;
+                }
                 if play_clip(
                     &mut drv.base_lock,
                     &mut tr,
@@ -1505,6 +1552,7 @@ fn drive_unit(
             }
             drv.mode = Mode::Swing { id, under: special };
             drv.gait = None;
+            drv.swing_override = overridden;
             base_played = true;
             played_oneshot = Some(id);
             oneshot_keeps = keeps;
@@ -1712,6 +1760,7 @@ fn drive_unit(
             drv.mode = Mode::Swing { id, under: None };
             drv.gait = None;
             drv.gait_flags = mv.flags;
+            drv.swing_override = false;
             trace_spawn_seed(entity, "birth");
         } else if let Some(sp @ select::Special::Pose(_)) = special {
             play::play(
@@ -1768,6 +1817,7 @@ fn drive_unit(
             interacting: interacting || drv.interact_hold,
             walk,
             model_scale,
+            is_self,
             traced,
             subject: &subject,
         },
