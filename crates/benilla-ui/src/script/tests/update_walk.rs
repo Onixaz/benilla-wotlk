@@ -411,6 +411,7 @@ fn get_parent_children_and_regions_leave_visual_epoch_unchanged() {
     s.resolve();
 
     let epoch = s.visual_epoch();
+    let held = s.extract();
     s.run(
         r#"
         assert(C:GetParent() == P)
@@ -429,6 +430,10 @@ fn get_parent_children_and_regions_leave_visual_epoch_unchanged() {
         s.visual_epoch(),
         epoch,
         "hierarchy getters must not bump visual_epoch"
+    );
+    assert!(
+        s.extract() == held,
+        "a frame the gate skips must extract the held list"
     );
 }
 

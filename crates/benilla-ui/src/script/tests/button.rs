@@ -1599,6 +1599,7 @@ fn a_settled_button_keeps_visual_epoch_on_no_change_writes_and_reads() {
     s.resolve();
 
     let epoch = s.visual_epoch();
+    let held = s.extract();
     s.run(
         r#"
         b:Enable()
@@ -1613,6 +1614,10 @@ fn a_settled_button_keeps_visual_epoch_on_no_change_writes_and_reads() {
         s.visual_epoch(),
         epoch,
         "no-change button writes and read-only getters must keep visual_epoch put"
+    );
+    assert!(
+        s.extract() == held,
+        "a frame the gate skips must extract the held list"
     );
 
     // A real disable bumps visual_epoch, and a repeat disable does not.

@@ -2136,7 +2136,13 @@ impl ModelCell {
     }
 
     /// Put the count back to `epoch`, by a caller that took a mutable borrow since and changed
-    /// nothing the extract reads.
+    /// nothing the extract reads. The count then runs backwards, so equal counts mean an equal
+    /// model only if nothing read the count in between: take `epoch` under the same borrow, run no
+    /// Lua before this (no `raise`, `call` or other release of the borrow), and key no cache on the
+    /// count under it (the protection cache, the extract index). Minting an id under it is safe for
+    /// the protection cache: only engine-made frames (the plates, the minimap's model) mint late,
+    /// a protected frame takes one as parent or anchor only once Lua holds its wrapper, and that
+    /// write moves the count.
     pub(crate) fn set_epoch(&mut self, epoch: u64) {
         self.epoch = epoch;
     }
