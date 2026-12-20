@@ -10,7 +10,7 @@ use benilla_assets::LockRecover;
 use benilla_ui::script::UiScript;
 
 use super::manifest::silenced_ui_load;
-use super::{load_ingame_ui, CursorPayloadHeld, PlayerUiHover, UiClock, UiKeyboardCapture};
+use super::{load_ingame_ui, PlayerUiHover, UiClock, UiKeyboardCapture};
 use crate::ui_script::addons;
 
 pub(crate) fn setup_script(world: &mut World) {
@@ -492,12 +492,14 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
 }
 
 /// The game init's UI half ahead of the UI init (`0x4055f6` -> `0x52b550`), at each world entry
-/// and never on a `/reload`: the party's (`0x52b7d8`) and the dungeon finder's (`0x52b85a`) inits,
+/// and never on a `/reload`: the party's (`0x52b7d8`), the battlefield's (`0x54e720`) and the
+/// dungeon finder's (`0x52b85a`) inits,
 /// and the UI's control given back (`0x52b8a0`), so a session that ended without it carries no
 /// loss into the next.
 pub(crate) fn initialize_game(world: &mut World) {
     crate::ui_party::net::initialize_game(world);
     crate::ui_lfg::initialize_game(world);
+    crate::ui_battlefield_score::initialize_game(world);
     if let Some(mut control) = world.get_resource_mut::<crate::net::ControlFlag>() {
         control.0 = true;
     }
@@ -975,7 +977,7 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     world.insert_resource(AddOnIdentity(None));
 
     // Host values taken from the dying frame tree go with it (a `VmMemo` resets on its own): the
-    // hovered frame, the keyboard capture (`feed_ui_input` stops outside `InWorld`), the cursor
+    // hovered frame, the keyboard capture, the cursor
     // payload and the minimap's hole. Not [`UiClock`]: `GetTime` is the reference's OS clock, and
     // [`seed_vm_clock`] re-anchors it for the next VM.
     if let Some(mut hover) = world.get_resource_mut::<PlayerUiHover>() {
@@ -984,10 +986,6 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     if let Some(mut keys) = world.get_resource_mut::<UiKeyboardCapture>() {
         keys.typing = false;
         keys.arrows_fall_through = false;
-        keys.consumed.clear();
-    }
-    if let Some(mut held) = world.get_resource_mut::<CursorPayloadHeld>() {
-        *held = CursorPayloadHeld::default();
     }
     if let Some(mut minimap) = world.get_resource_mut::<crate::minimap::MinimapWidget>() {
         minimap.0 = None;
@@ -1414,7 +1412,7 @@ mod tests {
             world.insert_resource(crate::net::SelfGuid(Some(7)));
             world.insert_resource(crate::vehicle::MoverGlobal(7));
             let mut follow = crate::player::FollowState::default();
-            follow.start(42);
+            follow.start(42, 0);
             world.insert_resource(follow);
             world.spawn((
                 crate::net::SelfPlayer,
@@ -1633,7 +1631,7 @@ mod tests {
             world.init_resource::<super::super::live::UiEvents>();
             world.insert_resource(crate::net::SelfGuid(guid));
             let mut follow = crate::player::FollowState::default();
-            follow.start(42);
+            follow.start(42, 0);
             world.insert_resource(follow);
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();

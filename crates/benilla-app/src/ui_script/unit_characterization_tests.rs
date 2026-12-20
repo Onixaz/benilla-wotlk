@@ -1888,18 +1888,18 @@ fn our_level_move_refreshes_every_held_plate_at_the_next_walk() {
     let due = |world: &mut bevy::prelude::World| {
         super::live::with_live_world(world, |s| s.nameplate_levels()).expect("a VM")
     };
-    assert_eq!(read(world).len(), 1, "the driver bound a plate");
+    assert_eq!(read(world).len(), 2, "the driver bound both plates");
     mark(world);
     // Within ten levels of both units, so neither plate skulls.
     crate::net::handlers::dispatch(world, vec![self_values(&[(FIELD_UNIT_LEVEL, 75)])]);
     assert!(due(world), "our level move sets the flag");
-    assert_eq!(read(world), ["x"], "no write before the walk");
+    assert_eq!(read(world), ["x", "x"], "no write before the walk");
     drive_plates(world);
-    assert_eq!(read(world), ["80"], "the walk under the flag");
+    assert_eq!(read(world), ["80", "80"], "the walk under the flag");
     assert!(!due(world), "the driver cleared the flag after its walk");
     mark(world);
     drive_plates(world);
-    assert_eq!(read(world), ["x"], "the walk after writes none");
+    assert_eq!(read(world), ["x", "x"], "the walk after writes none");
 }
 
 /// The level type handler (`0x730050` -> `0x72e3a0`) runs ahead of the object's own watches

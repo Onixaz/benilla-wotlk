@@ -470,6 +470,42 @@ mod tests {
         }
     }
 
+    /// With `gxResolution` unpicked (`""`), `MovieFrame_OnShow` reads the active display width via
+    /// `GetMovieResolution()` and picks the 1024px cinematic first on >= 1024px displays.
+    #[test]
+    fn the_cinematics_menu_tries_high_resolution_when_gx_resolution_is_unpicked() {
+        let _ = benilla_formats::wow_data_or_skip!();
+        let mut s = UiScript::new_glue().unwrap();
+        s.set_screen_size(1920.0, 1080.0);
+        let hd = benilla_ui::script::ScreenResolution {
+            width: 1920,
+            height: 1080,
+        };
+        s.set_screen_resolutions(vec![hd], Some(hd));
+        s.seed_cvars(crate::cvars::Cvars::default().vm_seed());
+        let _ = load_glue(&mut s);
+        set_glue_screen(&mut s, GlueScreen::Login);
+        s.tick(0.1);
+        let _ = s.take_errors();
+        s.run(
+            "Tried = {}; local start = MovieFrame.StartMovie; \
+             MovieFrame.StartMovie = function(self, name, ...) table.insert(Tried, name); return start(self, name, ...) end",
+        )
+        .unwrap();
+        s.run("CinematicsFrame:Show(); CinematicsButton3:Click()")
+            .unwrap();
+        s.tick(0.1);
+        s.resolve();
+        assert_eq!(
+            s.eval::<(String, String)>("return Tried[1], Tried[2]")
+                .unwrap(),
+            (
+                "Interface\\Cinematics\\WOW_Intro_LK_1024".into(),
+                "Interface\\Cinematics\\WOW_Intro_LK_800".into(),
+            )
+        );
+    }
+
     /// `GlueParent` fills the screen root, 768 tall and `768·a` wide, up to 16:9; past that
     /// `GlueParent_OnLoad` centres it 16:9 wide on the root's height.
     #[test]

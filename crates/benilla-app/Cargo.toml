@@ -58,6 +58,9 @@ benilla-world = { path = "../benilla-world", default-features = false }
 mlua = { version = "0.11", features = ["lua51", "vendored"] }
 # `cache.md5`, the account data's per-slot checksums (`0x6b8ca0`).
 md-5 = "0.10"
+# The machine lines of `CMSG_BUG`'s environment text: host name, processors, vendor, clock, memory.
+# Already in the tree through bevy_diagnostic, at the features it takes.
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 # Collision for our kinematic character controller; 0.6 targets Bevy 0.18, 0.7 moves to 0.19.
 avian3d = "0.6"
 # The set type a schedule build pass is handed (`game_loop`), bevy_ecs's own 2.x.

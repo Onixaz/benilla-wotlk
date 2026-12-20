@@ -62,6 +62,7 @@ pub(crate) fn from_env() -> Option<ProbePitch> {
 pub(crate) fn drive_probe_pitch(
     probe: Res<ProbePitch>,
     time: ProbeClock,
+    clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     self_player: Query<(), With<crate::net::SelfPlayer>>,
     mut announced: Local<Option<f32>>,
@@ -80,7 +81,7 @@ pub(crate) fn drive_probe_pitch(
         return;
     };
     // Log the stored value: `aim_pitch` clamps at 89 degrees either way.
-    let held = player.aim_pitch(aim.pitch + aim.sweep * (now - aim.at));
+    let held = player.aim_pitch(aim.pitch + aim.sweep * (now - aim.at), clock.now());
     // One line per whole degree crossed.
     let whole = held.to_degrees().round();
     if announced.replace(whole) != Some(whole) {

@@ -834,8 +834,8 @@ fn a_cast_behind_a_move_key_survives_the_moves_abort() {
 /// A move key pressed during a cast, ahead of a packet whose handler sends: the key's call ends
 /// the cast there (`0x5fc22a`) and only queues its move start on the mover (`0x5faf70` ->
 /// `0x72e5d0` -> `0x6ecb50` -> `0x6ec090`), so nothing else of the key leaves in the call; the
-/// poll's handler sends next, and the movement idle's update sends the start after the poll
-/// (`0x6ef860` at `0x6f0b58`).
+/// poll's handler sends next, and the movement idle's update sends the start after the poll in
+/// the same frame (`0x6ef860` at `0x6f0b58`).
 #[test]
 fn a_move_key_during_a_cast_sends_its_cancel_in_the_call_and_queues_its_start() {
     let Some((mut rig, rx)) = hearth_caster() else {
@@ -869,7 +869,7 @@ fn a_move_key_during_a_cast_sends_its_cancel_in_the_call_and_queues_its_start() 
     .expect("the body runs");
     let in_call = sent(&rx);
     rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)])], 1);
-    assert_eq!((in_call, sent(&rx)), (vec!["cancel"], vec!["say"]));
+    assert_eq!((in_call, sent(&rx)), (vec!["cancel"], vec!["say", "move"]));
 }
 
 /// The AFK mirror each frame's movement idle read, captured just ahead of our control.
@@ -1002,7 +1002,9 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
 
 /// A hunter in melee whom the server attacks back, then one frame with `SMSG_CANCEL_COMBAT` between
 /// two time syncs, read off the tap: the teardown's stop (`0x6e1690`) goes out in the cancel's turn,
-/// between the two answers.
+/// in the poll, while each time sync is queued on our player's movement in its handler
+/// (`0x6ef370` at `0x6dc059`) and answered at the movement idle in queue order (`0x6e9bb0` at
+/// `0x6f0638`): the stop, then both answers.
 #[test]
 fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
     let Some((mut rig, rx)) = hunter() else {
@@ -1035,7 +1037,7 @@ fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
             _ => None,
         })
         .collect();
-    assert_eq!(sent, ["time sync 7", "stop", "time sync 8"]);
+    assert_eq!(sent, ["stop", "time sync 7", "time sync 8"]);
 }
 
 /// A sit in melee tears the combat mode down inside the setter's call: the setter sends
@@ -1209,18 +1211,19 @@ fn right_click_on_a_gossiper() -> Option<(String, Vec<&'static str>)> {
     );
     rig.run(1);
     click_sends(&rx);
-    let world = rig.app.world_mut();
-    let npc = world.resource::<crate::net::GuidIndex>().0[&BANKER];
-    world.insert_resource(crate::target::PressPick {
-        hovered: crate::target::Hovered {
-            target: Some(npc),
-            guid: Some(BANKER),
-            distance: 4.0,
+    let npc = rig.app.world().resource::<crate::net::GuidIndex>().0[&BANKER];
+    super::input_characterization_tests::right_click(
+        &mut rig,
+        crate::target::PressPick {
+            hovered: crate::target::Hovered {
+                target: Some(npc),
+                guid: Some(BANKER),
+                distance: 4.0,
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..Default::default()
-    });
-    world.write_message(benilla_world::interact::WorldRightClick);
+    );
     lua(&mut rig, "CHARZ_CLICK = true");
     rig.run(1);
     let saw = super::live::with_live_world(rig.app.world_mut(), |s| {

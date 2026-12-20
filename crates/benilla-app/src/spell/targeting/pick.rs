@@ -42,6 +42,11 @@ const LIVENESS: u32 = ALIVE | DEAD;
 /// `UNIT_FLAG_IMMUNE_TO_PLAYER` (vmangos `UnitDefines.h:553`): the `[desc+0xa0]` bit 8 that the
 /// reference refuses while targeting.
 const UNIT_FLAG_IMMUNE_TO_PLAYER: u32 = 0x100;
+/// `AttributesEx6` bit 24 (`0x801b10`): a targeting spell carrying it bypasses object highlight
+/// tests at `0x4f96dd`.
+const ATTR_EX6_ALLOWS_TERRAIN: u32 = 0x0100_0000;
+/// `SPELL_EFFECT_OPEN_LOCK` (`0x70f0a0`).
+const SPELL_EFFECT_OPEN_LOCK: u32 = 33;
 
 /// The unit-shaped bits of the pick flags the reference builds from the standing word, and the
 /// GameObject bit. The terrain (`0x3`), self (`0x20`) and corpse (`0x40`) bits belong to their own
@@ -138,17 +143,70 @@ impl PickFlags {
 #[derive(Resource, Default)]
 pub(crate) struct UnitPick {
     pub(crate) flags: Option<PickFlags>,
+    /// The standing targeting spell id (`[0xd3f4e4]+0x20`), for `0x7fff20` / `0x70f010`.
+    pub(crate) spell_id: Option<u32>,
+    /// The cast item's guid (`[0xd3f4e4]+0x08`) for an item-raised targeting cursor.
+    pub(crate) cast_item: Option<u64>,
+    /// Whether the standing targeting spell carries `AttributesEx6 & 0x1000000` (`0x801b10`),
+    /// bypassing the object highlight test at `0x4f96dd`.
+    pub(crate) allows_terrain: bool,
 }
 
 /// Publish [`UnitPick`] before the input pass, beside [`super::PicksSelf`].
-pub(crate) fn publish_unit_pick(targeting: Res<SpellTargeting>, mut pick: ResMut<UnitPick>) {
+pub(crate) fn publish_unit_pick(
+    targeting: Res<SpellTargeting>,
+    spells: Option<Res<crate::ui_action::Spells>>,
+    mut pick: ResMut<UnitPick>,
+) {
     let flags = targeting
         .0
         .as_ref()
         .map(|targeting| PickFlags::of(targeting.word));
-    if pick.flags != flags {
+    let (spell_id, cast_item) = targeting
+        .active_spell()
+        .map_or((None, None), |(id, item)| (Some(id), item));
+    let allows_terrain = spell_id
+        .and_then(|id| spells.as_deref()?.catalog.get(id))
+        .is_some_and(|def| def.attributes_ex6 & ATTR_EX6_ALLOWS_TERRAIN != 0);
+    if pick.flags != flags
+        || pick.spell_id != spell_id
+        || pick.cast_item != cast_item
+        || pick.allows_terrain != allows_terrain
+    {
         pick.flags = flags;
+        pick.spell_id = spell_id;
+        pick.cast_item = cast_item;
+        pick.allows_terrain = allows_terrain;
     }
+}
+
+/// The per-object lock check (`0x70f010` -> `0x70ef90`): whether `spell` (with optional key item
+/// `cast_item_entry`) has an `OPEN_LOCK` effect matching one of `slots` whose action applies to
+/// the object's current `(go_state, flag_locked)`.
+pub(crate) fn object_matches_open_lock(
+    spell: &benilla_formats::SpellDisplay,
+    cast_item_entry: Option<u32>,
+    slots: &[benilla_formats::LockSlot; benilla_formats::MAX_LOCK_SLOTS],
+    go_state: u32,
+    flag_locked: bool,
+) -> bool {
+    for i in 0..3 {
+        if spell.effects[i] != SPELL_EFFECT_OPEN_LOCK {
+            continue;
+        }
+        for slot in slots {
+            let matched = match slot.key_type {
+                benilla_formats::LOCK_KEY_ITEM => cast_item_entry == Some(slot.index),
+                benilla_formats::LOCK_KEY_SKILL => spell.effect_misc_value[i] as u32 == slot.index,
+                benilla_formats::LOCK_KEY_SPELL => spell.id == slot.index,
+                _ => false,
+            };
+            if matched && slot.available(go_state, flag_locked) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What the hover asks while a word stands: of a unit or player candidate the bind's relation
@@ -174,12 +232,54 @@ impl PickChecks<'_, '_> {
         self.pick.flags.is_some()
     }
 
+    /// Whether the standing targeting spell bypasses the object highlight test (`0x801b10`).
+    pub(crate) fn allows_terrain(&self) -> bool {
+        self.pick.allows_terrain
+    }
+
     /// Whether GameObjects are candidates of the pick: always outside targeting, whose flags carry
-    /// `0x4`, otherwise under a word in `0x4800` only, so a unit word reaches the unit behind a
-    /// chest. The reference then asks each object whether the spell takes it (`0x7fff20`), which
-    /// this does not.
+    /// `0x4`, otherwise under a word in `0x4800` only (`0x7fd730`), so a unit word reaches the
+    /// unit behind a chest.
     pub(crate) fn admits_objects(&self) -> bool {
         self.pick.flags.is_none_or(PickFlags::takes_objects)
+    }
+
+    /// The per-object test under a targeting word (`0x7fff20` -> `0x70f010` -> `0x70ef90`):
+    /// outside targeting always passes; while targeting, checks that the standing spell's
+    /// `OPEN_LOCK` effect matches a valid slot of the GameObject's lock. When either catalog is
+    /// absent (minimal test harness), falls back to [`Self::admits_objects`].
+    pub(crate) fn admits_object(
+        &self,
+        lock_id: Option<u32>,
+        go_state: u32,
+        flag_locked: bool,
+        locks: Option<&crate::go_templates::Locks>,
+        spells: Option<&crate::ui_action::Spells>,
+    ) -> bool {
+        let Some(flags) = self.pick.flags else {
+            return true;
+        };
+        if !flags.takes_objects() {
+            return false;
+        }
+        let (Some(locks), Some(spells)) = (locks, spells) else {
+            return true;
+        };
+        let Some(slots) = lock_id
+            .filter(|&id| id != 0)
+            .and_then(|id| locks.0.slots(id))
+        else {
+            return false;
+        };
+        let Some(def) = self.pick.spell_id.and_then(|id| spells.catalog.get(id)) else {
+            return false;
+        };
+        let cast_item_entry = self
+            .pick
+            .cast_item
+            .and_then(|guid| self.index.as_deref()?.0.get(&guid).copied())
+            .and_then(|entity| self.stores.get(entity).ok()?.0.object_entry());
+        object_matches_open_lock(def, cast_item_entry, slots, go_state, flag_locked)
     }
 
     /// Whether this unit or player is a candidate of the pick: always outside targeting,
@@ -597,6 +697,107 @@ mod tests {
         assert!(
             asked(&mut world, PARTY_WORD, me),
             "but we are still ourselves"
+        );
+    }
+
+    /// `0x70f010` + `0x70ef90`: key item, skill `LockType` and spell-id slots each match an
+    /// `OPEN_LOCK` effect and gate on the object's state and `GO_FLAG_LOCKED`.
+    #[test]
+    fn open_lock_target_matches_key_skill_spell_and_state() {
+        use benilla_formats::{
+            LockSlot, SpellDisplay, GO_STATE_ACTIVE, GO_STATE_ACTIVE_ALTERNATIVE, GO_STATE_READY,
+            LOCK_KEY_ITEM, LOCK_KEY_SKILL, LOCK_KEY_SPELL, MAX_LOCK_SLOTS,
+        };
+        let empty = [LockSlot::default(); MAX_LOCK_SLOTS];
+        let spell = SpellDisplay {
+            id: 1804, // Pick Lock
+            effects: [SPELL_EFFECT_OPEN_LOCK, 0, 0],
+            effect_misc_value: [1, 0, 0], // LockType 1 = Pick Lock
+            ..Default::default()
+        };
+
+        // Skill slot with action 1 (unlock): requires READY + flag_locked.
+        let mut skill_slots = empty;
+        skill_slots[0] = LockSlot {
+            key_type: LOCK_KEY_SKILL,
+            index: 1,
+            skill: 0,
+            action: 1,
+        };
+        assert!(object_matches_open_lock(
+            &spell,
+            None,
+            &skill_slots,
+            GO_STATE_READY,
+            true
+        ));
+        assert!(
+            !object_matches_open_lock(&spell, None, &skill_slots, GO_STATE_READY, false),
+            "action 1 needs GO_FLAG_LOCKED"
+        );
+        assert!(
+            !object_matches_open_lock(&spell, None, &skill_slots, GO_STATE_ACTIVE, true),
+            "action 1 needs READY"
+        );
+
+        // Wrong LockType skill (Mining = 3) refuses Pick Lock.
+        skill_slots[0].index = 3;
+        assert!(!object_matches_open_lock(
+            &spell,
+            None,
+            &skill_slots,
+            GO_STATE_READY,
+            true
+        ));
+
+        // Key-item slot (action 0: READY + !locked) requires the matching cast item entry.
+        let mut item_slots = empty;
+        item_slots[0] = LockSlot {
+            key_type: LOCK_KEY_ITEM,
+            index: 15869,
+            skill: 0,
+            action: 0,
+        };
+        assert!(object_matches_open_lock(
+            &spell,
+            Some(15869),
+            &item_slots,
+            GO_STATE_READY,
+            false
+        ));
+        assert!(!object_matches_open_lock(
+            &spell,
+            Some(99999),
+            &item_slots,
+            GO_STATE_READY,
+            false
+        ));
+        assert!(!object_matches_open_lock(
+            &spell,
+            None,
+            &item_slots,
+            GO_STATE_READY,
+            false
+        ));
+
+        // Spell-id slot with action 4 (`0x70efd3`): requires GO_STATE_ACTIVE_ALTERNATIVE (2).
+        let mut spell_slots = empty;
+        spell_slots[0] = LockSlot {
+            key_type: LOCK_KEY_SPELL,
+            index: 1804,
+            skill: 0,
+            action: 4,
+        };
+        assert!(object_matches_open_lock(
+            &spell,
+            None,
+            &spell_slots,
+            GO_STATE_ACTIVE_ALTERNATIVE,
+            false
+        ));
+        assert!(
+            !object_matches_open_lock(&spell, None, &spell_slots, GO_STATE_READY, false),
+            "action 4 matches state 2 alone"
         );
     }
 }

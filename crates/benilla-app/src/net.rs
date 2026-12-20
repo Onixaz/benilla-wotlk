@@ -943,8 +943,8 @@ impl GameTime {
 
 // ── Outbound commands + one-shot inbound events ──────────────────────────────────────────────────
 
-/// One self-movement event, each a `MSG_MOVE_*` opcode: the reference sends each axis transition,
-/// a jump, a standing facing change and a heartbeat while moving.
+/// One self-movement message, each a `MSG_MOVE_*` opcode: a move event's (`0x6ef860`), a step's
+/// edge or a heartbeat while moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoveKind {
     StartForward,
@@ -1200,6 +1200,9 @@ pub(crate) enum ClientCommand {
         jump: Option<JumpInfo>,
         /// The rider's pose in the transport's local frame.
         transport: Option<TransportPose>,
+        /// The time the message carries (`0x71f0c0`): its event's, on the packet clock; `None`
+        /// stamps it as it is written.
+        time: Option<u32>,
     },
     /// `CMSG_MOVE_SPLINE_DONE`: a server spline that drove our player ended. The server holds the
     /// mover spline-pending until it arrives.
@@ -2248,6 +2251,8 @@ pub(crate) enum ClientCommand {
     SetChannelWatch {
         name: String,
     },
+    /// `ClearChannelWatch()` (`0x4ffc50`): empty `CMSG_CLEAR_CHANNEL_WATCH`.
+    ClearChannelWatch,
     /// The channel pane's roster ask: `CMSG_CHANNEL_DISPLAY_LIST`.
     ChannelDisplayList {
         name: String,
@@ -2537,6 +2542,16 @@ pub(crate) enum ClientCommand {
     SetRaidDifficulty {
         difficulty: u32,
     },
+    /// `ChangePlayerDifficulty(difficulty)` (`0x52d8d0`): `CMSG_CHANGEPLAYER_DIFFICULTY` (`0` or `1`).
+    ChangePlayerDifficulty {
+        difficulty: u32,
+    },
+    /// `ReportBug` / `ReportSuggestion` (`0x6b22a0`): `CMSG_BUG`.
+    ReportBug {
+        suggestion: u32,
+        content: String,
+        description: String,
+    },
     // ── Duel ── (a challenge is a `CastSpell` of the duel spell)
     /// `CMSG_DUEL_ACCEPTED`, also the challenger's own auto-accept.
     DuelAccepted {
@@ -2611,6 +2626,10 @@ pub(crate) enum ClientCommand {
     /// `CMSG_SHOWING_CLOAK`, as [`Self::ShowingHelm`].
     ShowingCloak {
         show: bool,
+    },
+    /// `SetAllowLowLevelRaid(allow)` (`0x51d600`): `CMSG_SET_ALLOW_LOW_LEVEL_RAID1` and `2`.
+    SetAllowLowLevelRaid {
+        allow: bool,
     },
     // ── Guild ──
     // Members by name; rank 0 is the guild master. A change is answered by a fresh
@@ -2916,7 +2935,7 @@ pub(crate) struct LoginFailedMessage {
     pub(crate) terminal: bool,
 }
 
-/// A same-map teleport of our player: snapped at its receipt, acked as the drain runs its event.
+/// A same-map teleport of our player: snapped at its receipt, acked as the executor runs its event.
 #[derive(Message, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct TeleportMessage {
     pub(crate) guid: u64,

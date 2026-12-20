@@ -5,21 +5,20 @@ use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
 
-/// A clean right click, whole in the input pass (`0x5fa68d` -> `0x4f7880`, from `0x480410`), so its
+/// A clean right click, whole inside the Stop that settles it (`0x5fa68d` -> `0x4f7880`), so its
 /// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
 /// pick kind picks the leg (the table at `0x4f7a3c`): an object clears only a virtual item
 /// (`0x527870`, `0x527873` -> `0x527880`), then selects and interacts (`0x4f79a7` -> `0x5277b0`);
 /// terrain clears any payload (`0x527830`, `0x52784a`), then walks there; the sky walks along the
 /// ray with an empty cursor (`0x5278c0`, the walk at `0x527951`), else clears (`0x527990`). A
 /// charmed player's click takes the sky's leg with no ray (`0x4f78ac`-`0x4f78b8`).
-pub(crate) fn act_on_right_click(
-    world: &mut World,
-    mut clicks: Local<bevy::ecs::message::MessageCursor<WorldRightClick>>,
-) {
-    let Some(messages) = world.get_resource::<Messages<WorldRightClick>>() else {
-        return;
-    };
-    if clicks.read(messages).last().is_none() {
+pub(crate) fn act_on_right_click(world: &mut World) {
+    let clicked = world
+        .run_system_cached(|mut clicks: MessageReader<WorldRightClick>| {
+            clicks.read().last().is_some()
+        })
+        .unwrap_or(false);
+    if !clicked {
         return;
     }
     // The press pick: every leg classifies the same pick.
@@ -44,7 +43,16 @@ pub(crate) fn act_on_right_click(
         let held =
             crate::ui_script::safe_world::lend(world, |script| script.cursor_payload().is_some())
                 .unwrap_or(false);
-        if held || !super::setter_system(world, walk_toward_sky_step) {
+        // The sky arm (`0x72f040`): past its gates, the pitch set along the ray, then the arm.
+        let gate = if held {
+            None
+        } else {
+            crate::script_calls::step_ran(world.run_system_cached(sky_arm_gate_step)).flatten()
+        };
+        if let Some(Some(pitch)) = gate {
+            crate::script_calls::in_call_step(world, |w| crate::player::sky_arm_pitch(w, pitch));
+        }
+        if gate.is_none() || !super::setter_system(world, walk_toward_sky_step) {
             crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
         }
     }
@@ -248,16 +256,23 @@ pub(crate) fn select_on_click(world: &mut World) {
         plate_click(world, entity, false);
         return;
     }
-    super::setter_system(world, world_click_step);
+    // The cursor as the sky leg finds it on entry (`0x5278d5`), read live at the click.
+    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+        .unwrap_or(false);
+    super::setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached_with(world_click_step, held))
+            .unwrap_or(false)
+    });
 }
 
-/// [`select_on_click`]'s write for a click with no plate focused.
+/// [`select_on_click`]'s write for a click with no plate focused, `held` whether the cursor
+/// carried a payload as the click began.
 fn world_click_step(
+    In(held): In<bool>,
     press: Res<PressPick>,
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
     self_q: Query<(&Guid, Has<Engaged>), With<SelfPlayer>>,
-    payload_held: Res<crate::ui_script::CursorPayloadHeld>,
     mut greeting: MessageWriter<crate::sound::NpcGreetingRequest>,
     click_cfg: Res<ClickConfig>,
     // Read at the commit, where the reference resolves it for its selectable gate.
@@ -292,12 +307,11 @@ fn world_click_step(
         // Deselect, except on the sky with a payload held (reachable only over a GameObject, as a
         // payload's empty-world press is the drop's); `deselectOnClick` 0 keeps the target.
         _ => {
-            // A corpse or a refused unit is an object hit, which never deselects: the down-edge
-            // pick still finds a `NOT_SELECTABLE` unit, and the reference refuses it.
-            if hovered.corpse.is_some() || hovered.refused {
+            // A corpse is an object hit, which never deselects.
+            if hovered.corpse.is_some() {
                 return false;
             }
-            if click_cfg.deselect_on_click && (!payload_held.0 || occlusion.distance.is_finite()) {
+            if click_cfg.deselect_on_click && (!held || occlusion.distance.is_finite()) {
                 deselect(&mut selection, &mut seam, engaged, &mut signals);
                 signals.flush(&mut seam.ecs);
             }
@@ -422,6 +436,7 @@ pub(crate) struct Dispatch<'w, 's> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SkinInputs<'w, 's> {
     learned: Res<'w, crate::ui_action::LearnedAbilities>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
     factions: Option<Res<'w, super::ring::Factions>>,
@@ -536,11 +551,28 @@ impl Dispatch<'_, '_> {
         .is_some()
     }
 
-    /// The combat enter's mounted leg (`0x6e4950`), whether the enter goes on: past melee reach
-    /// it stops, saying so unless `silent`; inside it the dismount leads the swing. The range of an
-    /// auto-ranged spell waits on its combat mode (#671).
+    /// The max range of `spell` toward `target` (`0x802c30`), if the spell tables are loaded.
+    fn spell_max_range(&self, spell: u32, target: Entity) -> Option<f32> {
+        cursor_mode::spell_range(
+            self.skin.spells.as_deref(),
+            self.skin.spell_mods.as_deref(),
+            &self.skin.range_units,
+            spell,
+            self.skin.range_units.unit(target),
+        )
+        .map(|(_, max)| max)
+    }
+
+    /// The combat enter's mounted leg (`0x6e4950`), whether the enter goes on: past the modal
+    /// auto-ranged spell's max range (`0x6e49e3`) when active, else melee reach, it stops (saying
+    /// so unless `silent`); inside it the dismount leads the swing.
     fn enter_mounted(&mut self, target: Entity, silent: bool) -> bool {
-        let reach = self.melee_reach(target);
+        let reach = self
+            .seam
+            .modal
+            .get()
+            .and_then(|spell| self.spell_max_range(spell, target))
+            .unwrap_or_else(|| self.melee_reach(target));
         let Some(d2) = self.dist_sq(target) else {
             return true;
         };
@@ -766,14 +798,32 @@ impl Dispatch<'_, '_> {
         self.feedback.walked(started)
     }
 
-    /// The reference's two arms for an attack: inside the melee reach `max(rA + rB + 1.3333, 5)` a
-    /// turn to face the enemy, beyond it a walk to that reach less its offset (`0x72f02b`).
+    /// The reference's two arms for an attack (`0x72ee20`): inside the melee reach
+    /// `max(rA + rB + 1.3333, 5)` a turn to face the enemy; beyond it a walk (`0x72f02b`), in
+    /// click-to-move mode 11 with the modal auto-ranged spell active (`0x72eff8`), which stops at
+    /// `0.9 * maxRange` (`0x71b4ac`-`0x71b527`, `learned.auto_ranged` `[0xbe5d84]`), else mode 10
+    /// to that reach less its offset.
     fn melee_approach(&self, target: Entity) -> Option<MeleeApproach> {
         let d2 = self.dist_sq(target)?;
         let at = self.places.get(target).ok()?.translation;
         let reach = self.melee_reach(target);
         if d2 < reach * reach {
             return Some(MeleeApproach::Face(at));
+        }
+        if self.seam.modal.get().is_some() {
+            if let Some(max_range) = self
+                .skin
+                .learned
+                .auto_ranged
+                .and_then(|spell| self.spell_max_range(spell, target))
+            {
+                let stop = crate::player::RANGE_STOP_FRACTION * max_range;
+                // Mode 11 already inside its stop arrives at once: a turn to face.
+                if d2 < stop * stop {
+                    return Some(MeleeApproach::Face(at));
+                }
+                return Some(MeleeApproach::Walk { at, stop });
+            }
         }
         Some(MeleeApproach::Walk {
             at,
@@ -1299,6 +1349,14 @@ fn walk_to_ground_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
         .occlusion
         .point
         .is_some_and(|at| dispatch.auto.walk_to_ground(at))
+}
+
+/// The sky arm's gates and its pitch along the press's ray ([`crate::player::AutoMove::sky_arm_gate`]).
+fn sky_arm_gate_step(press: Res<PressPick>, dispatch: Dispatch) -> Option<Option<f32>> {
+    press
+        .occlusion
+        .ray
+        .and_then(|ray| dispatch.auto.sky_arm_gate(*ray))
 }
 
 /// [`act_on_right_click`]'s sky leg: the walk along a non-zero ray when the player can
@@ -2804,9 +2862,9 @@ mod tests {
         ));
     }
 
-    /// A corpse and a refused `NOT_SELECTABLE` unit reach `select_on_click`'s `_` arm with no
-    /// `target`, but are object hits, and only the terrain and nothing legs deselect, and those
-    /// only with `deselectOnClick` on (`0x5278c0`).
+    /// A corpse reaches `select_on_click`'s `_` arm with no `target`, but is an object hit, and
+    /// only the terrain and nothing legs deselect, and those only with `deselectOnClick` on
+    /// (`0x5278c0`).
     #[test]
     fn an_object_hit_never_deselects_but_empty_world_does() {
         use crate::net::NetCommands;
@@ -2824,7 +2882,6 @@ mod tests {
             world.init_resource::<crate::spell::AutoRepeatActive>();
             world.init_resource::<crate::ui_loot::LootState>();
             world.init_resource::<crate::ui_loot::LootLatch>();
-            world.init_resource::<crate::ui_script::CursorPayloadHeld>();
             world.init_resource::<crate::spell::SpellTargeting>();
             world.insert_resource(ClickConfig { deselect_on_click });
             world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
@@ -2870,15 +2927,6 @@ mod tests {
             }),
             Some(HELD),
             "a body is an object hit — the target must survive it"
-        );
-        assert_eq!(
-            click(Hovered {
-                refused: true,
-                distance: 5.0,
-                ..Hovered::default()
-            }),
-            Some(HELD),
-            "so is a NOT_SELECTABLE unit the grader threw away"
         );
     }
 
@@ -2929,8 +2977,8 @@ mod tests {
         world.init_resource::<Messages<crate::target::stone::MeetingStoneUse>>();
         world.init_resource::<crate::player::Approach>();
         world.init_resource::<crate::player::FollowState>();
+        world.init_resource::<Time>();
         world.init_resource::<crate::player::Player>();
-        world.init_resource::<crate::ui_script::CursorPayloadHeld>();
         world.init_resource::<Messages<Interact>>();
         world.init_resource::<crate::net::Reputations>();
         world.init_resource::<crate::ui_loot::LootConfig>();
@@ -4338,7 +4386,6 @@ mod tests {
             corpse: object,
             corpse_guid: object.map(|_| CORPSE),
             distance: at,
-            ..Hovered::default()
         }
     }
 

@@ -222,7 +222,8 @@ fn block_json(b: &benilla_movement::block::MoveBlock) -> String {
     )
 }
 
-/// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position.
+/// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position,
+/// and the packet clock's time it carries where it carries one.
 pub(super) fn sent(
     kind: crate::net::MoveKind,
     flags: MoveFlags,
@@ -230,6 +231,7 @@ pub(super) fn sent(
     pitch: f32,
     facing: f32,
     pos: [f32; 3],
+    time: Option<u32>,
 ) {
     if !trace::enabled() {
         return;
@@ -238,7 +240,7 @@ pub(super) fn sent(
         "snd",
         &format!(
             "{kind:?} flags={flags:#x} o={facing:.4} pos=[{:.2},{:.2},{:.2}] flags2={flags2:#06x} \
-             pitch={pitch:.4}",
+             pitch={pitch:.4} time={time:?}",
             pos[0], pos[1], pos[2]
         ),
     );

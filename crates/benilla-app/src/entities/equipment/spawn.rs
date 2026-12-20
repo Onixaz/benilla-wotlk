@@ -519,6 +519,13 @@ fn spawn_slot(
             }
         }
     }
+    if prop_pose.is_none() {
+        if let Some((center, radius)) = dm.idle_seq_bounds {
+            commands
+                .entity(root)
+                .insert(super::super::IdleSeqBounds { center, radius });
+        }
+    }
     // The slot each part's `MeshTag` carries: the item's own when it has one, as the vertex stage
     // indexes the palette by it and the tint arrives up the `ParentModel` chain, else the wearer's,
     // which carries the body's tint.

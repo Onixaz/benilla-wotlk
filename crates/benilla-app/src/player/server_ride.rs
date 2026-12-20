@@ -16,7 +16,7 @@ use crate::net::{
     SplineStopped,
 };
 
-use super::driven::{self, Asked, Deck, VerbInput};
+use super::driven::{self, Asked, Deck};
 use super::{movement_net, Player};
 
 /// The yaw of a pure-Y facing rotation, as the net bridge and `sample_splines` write it; Bevy yaw
@@ -48,32 +48,53 @@ impl RideWorld<'_, '_> {
     }
 }
 
-/// Builds each monster move on the unit we drive onto its block, then runs the block's path for
-/// the frame and mirrors it into [`Player`] and the body; a path that ends or never starts is
+/// Builds each path held until a body was driven and our create's onto the block (a monster move
+/// is built at its receipt, [`build_ride_at_receipt`]), then runs the block's path for the frame and mirrors it into [`Player`] and the body; a path that ends or never starts is
 /// acked. Runs at the head of `control`, which yields to the ride (`Player::server_riding`). Each
 /// step that sends or builds runs whole with the `World` lent, its mover syncs (`0x73d18b`,
 /// `0x71f28a`) run, their raises fired, before the next.
-pub(super) fn drive_self_ride(world: &mut World) {
-    let Ok(Some(held)) = world.run_system_cached(ride_head) else {
+pub(super) fn drive_self_ride(world: &mut World, idle_ms: u32) {
+    if !build_held(world, idle_ms) {
+        return;
+    }
+    let Ok(step) = world.run_system_cached_with(ride_step, idle_ms) else {
         return;
     };
-    // Held paths first, each built as of its arrival, then this frame's.
+    // A done syncs at its own time, the update's (`0x5fbbc0` at `0x71f28a`, its time `0x71f21b`).
+    for _ in 0..step.syncs {
+        super::mover_sync::sync_at(world, true, idle_ms);
+    }
+    if step.rode {
+        let _ = world.run_system_cached(mirror_body);
+    }
+}
+
+/// A monster move on the unit we drive built at its receipt, ahead of the next packet's handler
+/// (`0x73c8e0` from `0x73f64e`): its path is on the block from then on (`0x6eb680`), which the
+/// mover setter's gate reads (`0x7290c1`-`0x7290d8`), and its sync runs (`0x73d18b`).
+pub(crate) fn build_ride_at_receipt(world: &mut World) {
+    let now_ms = crate::async_clock::now(world);
+    build_held(world, now_ms);
+}
+
+/// The paths named on the unit we drive and not yet built, each built as of its arrival in the
+/// order read, creates ahead of moves, at the clock its step read (`now_ms`); false while no body
+/// is driven, the paths then held.
+fn build_held(world: &mut World, now_ms: u32) -> bool {
+    let Ok(Some(held)) = world.run_system_cached_with(ride_head, now_ms) else {
+        return false;
+    };
     for (at, ride) in held {
         let syncs = world
             .run_system_cached_with(take_one, (at, ride))
             .unwrap_or(0);
         sync_each(world, syncs);
     }
-    let Ok(step) = world.run_system_cached(ride_step) else {
-        return;
-    };
-    sync_each(world, step.syncs);
-    if step.rode {
-        let _ = world.run_system_cached(mirror_body);
-    }
+    true
 }
 
-/// The syncs a step's sends owe, each with the `World` lent.
+/// The syncs a path's build owes, each with the `World` lent at the clock now (`0x86ae20` at
+/// `0x73d17e`, `0x5fbbc0` at `0x73d18b`).
 fn sync_each(world: &mut World, syncs: u8) {
     for _ in 0..syncs {
         super::mover_sync::sync_at_site(world, true);
@@ -99,14 +120,13 @@ type RideBody<'w, 's> = Query<
 /// The ride's head: a detach or a body not yet driven holds or drops the paths, a teleport since
 /// last frame voids the one under way; `Some` with the held paths to build.
 fn ride_head(
-    time: Res<Time>,
+    In(now_ms): In<u32>,
     mut commands: Commands,
     mut player: ResMut<Player>,
     mut moves: MessageReader<DrivenMove>,
     mut created: MessageReader<DrivenCreate>,
     q: RideBody,
 ) -> Option<Vec<(u32, HeldRide)>> {
-    let now_ms = time.elapsed().as_millis() as u32;
     // A free-fly detach abandons the ride (the server still ends it).
     if player.detached {
         moves.clear();
@@ -172,16 +192,16 @@ struct RideStep {
     syncs: u8,
 }
 
-/// The path's frame: the block's own path, or a vehicle seat's on the rider's legacy walk.
+/// The path's frame at the idle's clock (`0x6f1492`), the one the body's update runs at: the block's
+/// own path, or a vehicle seat's on the rider's legacy walk.
 fn ride_step(
-    time: Res<Time>,
+    In(now_ms): In<u32>,
     net: Res<NetCommands>,
     mut commands: Commands,
     mut player: ResMut<Player>,
     world: RideWorld,
     q: RideBody,
 ) -> RideStep {
-    let now_ms = time.elapsed().as_millis() as u32;
     let Ok((entity, transform, spline, stopped, _, _, store)) = q.single() else {
         return RideStep::default();
     };
@@ -289,10 +309,6 @@ fn take_held(
             let p = crate::net::created_path(&mut d.block, &c, at);
             p.sync(&mut d.block);
             d.path = Some(p);
-            d.input = VerbInput {
-                walking: d.input.walking,
-                ..VerbInput::default()
-            };
             0
         }
         HeldRide::Move(m) => take_move(player, &m, at, decks, world, target, net),
@@ -343,12 +359,7 @@ fn take_move(
     super::move_trace::ride_built(m, d.path.as_ref(), &d.block);
     let d = &mut player.driven;
     if d.path.as_ref().is_some_and(Path::live) {
-        // The sync's mover refuses the input's moves under the path (`0x5fa060`); the keys it held
-        // are let go and taken up again when the path ends.
-        d.input = VerbInput {
-            walking: d.input.walking,
-            ..VerbInput::default()
-        };
+        // The sync's mover refuses the input's moves under the path (`0x5fa060`).
         player.server_riding = true;
         // The built path syncs the mover (`0x73d18b`).
         return 1;
@@ -379,23 +390,39 @@ fn ride_frame(
         active_mover: true,
         ghost,
     };
-    let mut asked = Asked::default();
     super::move_trace::block("in", now_ms, &player.driven.block);
-    player
-        .driven
-        .update(now_ms, world, mover, decks, &mut asked, target);
+    let mut run = driven::Run {
+        now_ms,
+        held: false,
+        mover,
+        asked: Asked::default(),
+        events: false,
+        waiting: false,
+        packet_offset: 0,
+        flags2: player.modes.flags2,
+        seat_tail: player.seat_tail,
+        stage: driven::Stage::Start,
+    };
+    let p = &mut *player;
+    let send = super::movement_net::SendMemory {
+        angles: &mut p.reported_angles,
+        turn: &mut p.deferred_turn,
+        pitch: &mut p.deferred_pitch,
+    };
+    // A path frame runs no events, so its update never stops for a sync, asks for liquid or waits
+    // on a transport.
+    p.driven
+        .step(&mut run, decks, world, target, &|_| false, &|_| true, send);
+    let asked = run.asked;
     super::move_trace::block("out", now_ms, &player.driven.block);
     super::move_trace::ride(now_ms, player.driven.path.as_ref(), &player.driven.block);
     mirror(player, decks);
     if let Some((id, b)) = asked.spline_done {
         player.server_riding = false;
         let syncs = send_done(net, player, id, &b, decks);
-        // `0x71f280`: the input takes up the keys still held from the next frame.
-        let walking = player.driven.input.walking;
-        player.driven.input = VerbInput {
-            walking,
-            ..VerbInput::default()
-        };
+        // The input's halted bits clear (`0x5f95e0` at `0x71f280`), so the done's sync takes up
+        // the keys still held.
+        player.synced.halt();
         syncs
     } else {
         player.server_riding = player.driven.path.is_some();
@@ -445,7 +472,7 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
 
 /// `CMSG_MOVE_SPLINE_DONE` for path `id` with the status the dropped path left (`0x71f210`);
 /// returns the sync it owes.
-fn send_done(
+pub(super) fn send_done(
     net: &NetCommands,
     p: &mut Player,
     id: u32,
@@ -505,13 +532,7 @@ fn legacy_seat_ride(
 ) -> u8 {
     match spline {
         Some(spline) => {
-            let yaw = yaw_of(transform.rotation);
-            player.pos = transform.translation;
-            player.face_yaw = yaw;
-            player.model_yaw = yaw;
-            player.server_riding = true;
-            player.ride_spline_id = spline.id;
-            player.move_flags = move_flags::FORWARD;
+            seat_ride_live(player, transform, spline);
             0
         }
         None if player.server_riding => {
@@ -547,6 +568,137 @@ fn legacy_seat_ride(
             )
         }
         None => 0,
+    }
+}
+
+/// A seat's path under way on the unit we drive: its pose into [`Player`], which yields to it.
+fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
+    let yaw = yaw_of(transform.rotation);
+    player.pos = transform.translation;
+    player.face_yaw = yaw;
+    player.model_yaw = yaw;
+    player.server_riding = true;
+    player.ride_spline_id = spline.id;
+    player.move_flags = move_flags::FORWARD;
+}
+
+/// A monster move on our own body while another unit is the mover, on its own path and queue at
+/// its receipt as on any unit (`0x73c8e0` from `0x73f64e`); `seat` names a vehicle seat's path.
+/// A move that leaves no path puts our body at its end, faced as it says, with nothing walking it
+/// and no done owed (`0x73d199`, `0x6f11b0` at `0x73d233`, `0x6eaecb`).
+pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: bool) {
+    // A known gap: after the setter stored our guid (`0x72910a`) and before the re-seat, 12340
+    // builds the move on our body as the mover and syncs it (`0x73d161`, `0x5fbbc0` at
+    // `0x73d18b`); here it reaches only the legacy walk's spline of our body.
+    if world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.foreign_mover.is_none())
+    {
+        return;
+    }
+    let now_ms = crate::async_clock::now(world);
+    let Ok(Some((local, pos, yaw))) =
+        world.run_system_cached_with(our_body_move, (now_ms, m, seat))
+    else {
+        return;
+    };
+    let mut q = world.query_filtered::<(
+        Entity,
+        &mut Transform,
+        Option<&mut crate::transport::TransportRider>,
+    ), With<crate::net::SelfPlayer>>();
+    let Ok((e, mut t, rider)) = q.single_mut(world) else {
+        return;
+    };
+    // On a streamed deck the block holds the deck's frame, which the rider's pose is in.
+    match (local.transport != 0, rider) {
+        (true, Some(mut r)) => {
+            r.local_pos = [local.position.x, local.position.y, local.position.z];
+            r.local_orientation = local.facing;
+        }
+        _ => {
+            t.translation = pos;
+            t.rotation = Quat::from_rotation_y(yaw);
+        }
+    }
+    world
+        .entity_mut(e)
+        .remove::<(Spline, SplineStopped, crate::net::DisplayFacing)>();
+}
+
+/// Our body's block is its last path's, else seeded where its body stands with its own speeds;
+/// a move that leaves no path returns the block at its end and its world pose.
+fn our_body_move(
+    In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
+    mut player: ResMut<Player>,
+    world: RideWorld,
+    me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
+) -> Option<(benilla_movement::block::MoveBlock, Vec3, f32)> {
+    let seed = me.single().map_or_else(
+        |_| Default::default(),
+        |(t, speeds)| {
+            let mut b = crate::net::UnitBody::created(
+                bevy_to_wow(t.translation),
+                yaw_of(t.rotation),
+                0,
+                0,
+                0.0,
+                &speeds.map(|s| s.0).unwrap_or_default(),
+                None,
+                now_ms,
+            )
+            .block;
+            b.flags &= !benilla_movement::flags::FALLING;
+            b
+        },
+    );
+    let decks = driven::decks(&world.transports);
+    let target = |g: u64| world.target(g);
+    let mut source = world.facets.source();
+    let build = (!seat).then_some(|body: &mut crate::net::UnitBody| {
+        let mut d = driven::Driven {
+            block: body.block,
+            ..Default::default()
+        };
+        d.take_transport(m.transport.unwrap_or(0), &decks);
+        body.block = d.block;
+        let fallback = m.target.map(|[x, y, z]| MVec3::new(x, y, z));
+        crate::net::body_monster_move(
+            body,
+            m.start,
+            m.spline_id,
+            m.stop,
+            m.flags,
+            m.duration_ms,
+            &m.waypoints,
+            m.facing,
+            m.arc,
+            None,
+            now_ms,
+            |g| target(g).or(fallback),
+            &mut source,
+        );
+    });
+    let end = super::wire_in::our_body_moved(&mut player, seed, now_ms, build)?;
+    let d = driven::Driven {
+        block: end,
+        ..Default::default()
+    };
+    Some((end, d.world_pos(&decks), d.world_facing(&decks)))
+}
+
+/// A vehicle seat's monster move on the unit we drive, on its body from its receipt (`0x73c8e0`),
+/// so the mover setter's gate later in the poll reads it (`0x7290c1`-`0x7290d8`).
+pub(crate) fn seat_ride_at_receipt(world: &mut World) {
+    let _ = world.run_system_cached(seat_ride_taken);
+}
+
+fn seat_ride_taken(mut player: ResMut<Player>, q: RideBody) {
+    let Ok((_, transform, Some(spline), ..)) = q.single() else {
+        return;
+    };
+    if player.driven.path.is_none() {
+        seat_ride_live(&mut player, transform, spline);
     }
 }
 
@@ -651,10 +803,8 @@ mod tests {
     fn a_path_walks_the_block_and_its_end_is_acked_once() {
         let (net, rx) = net();
         let mut p = standing(MVec3::new(0.0, 0.0, 0.0));
-        p.driven.input.fwd = 1;
         take(&mut p, &path(7, [0.0; 3], [10.0, 0.0, 0.0], 2000), &net);
         assert!(p.server_riding && p.driven.path.as_ref().is_some_and(Path::live));
-        assert_eq!(p.driven.input.fwd, 0, "the held key is let go to the path");
         assert_eq!(p.driven.block.flags & benilla_movement::flags::FORWARD, 1);
         let mut world = floor;
         let mut t = 1000;

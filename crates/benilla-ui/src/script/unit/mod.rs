@@ -193,10 +193,12 @@ pub struct UnitState {
     /// `UnitCreatureType` answers it, and a creature's level line takes it as its class slot; a
     /// player's reads race and class instead. `None` for type 0 or no descriptor.
     pub creature_type_name: Option<String>,
-    /// Creature rank 0..=4 as the reference's getter answers it, so already gated: 0 without a
-    /// cached creature template or with a pet number. The tooltip's rank word, `UnitLevel`'s boss
-    /// -1 and `UnitClassification` all read it.
+    /// Creature rank 0..=4 as the reference's getter answers it (`0x718a00`), so already gated:
+    /// 0 without a cached creature template or with a pet number.
     pub rank: u32,
+    /// Creature record `type_flags & 0x4` (`0x715d70`, no pet-number gate): drives `UnitLevel`'s
+    /// `-1` (`0x60fabf`) and the tooltip's `??` / `BOSS` word (`0x621776`, `0x62193b`).
+    pub is_boss: bool,
     /// The creature civilian flag, one term of [`is_civilian_kill`].
     pub civilian: bool,
     /// The creature racial-leader flag, the tooltip's LEADER line when PvP-flagged.
@@ -267,6 +269,10 @@ pub struct UnitState {
     /// `UNIT_FIELD_FLAGS` bit `0x00080000`, for every token including `"player"`; the reference
     /// has no separate player combat flag. `UnitAffectingCombat` reads the live word instead.
     pub in_combat: bool,
+    /// Current movement speed in yd/s (`GetUnitSpeed`, `0x613290`), read with no live view lent.
+    pub speed: f32,
+    /// Current movement pitch in radians (`GetUnitPitch`, `0x613330`), read with no live view lent.
+    pub pitch: f32,
 }
 
 /// The name of a unit whose name is not yet known, as the reference's `UnitName` and unit tooltip
@@ -309,13 +315,13 @@ pub fn is_civilian_kill(u: &UnitState, player_level: u32) -> bool {
     u.civilian && u.pvp && u.reaction != 0 && u.reaction <= 2 && unit_is_grey(player_level, u.level)
 }
 
-/// The tooltip's "??" level gate: never a player; level 0, world-boss rank 3, or a hostile
-/// (reaction <= 2) at least 10 levels above the player. `UnitLevel` answers the boss and hostile
-/// legs with -1, but returns a level of 0 as is.
+/// The tooltip's `"??"` and `UnitLevel`'s `-1` gate (`0x60fa83`-`0x60facd`, `0x62173a`-`0x621778`):
+/// level 0 (tooltip only; `UnitLevel` returns 0 unless a boss), boss type flag (`0x715d70`), or a hostile
+/// unit (`UnitReaction <= 2`, players included) at least 10 levels above the player.
 pub fn level_reads_unknown(u: &UnitState, player_level: u32) -> bool {
     let much_higher_hostile =
         u.reaction != 0 && u.reaction <= 2 && u.level >= player_level.saturating_add(10);
-    !u.is_player && (u.level == 0 || u.rank == 3 || much_higher_hostile)
+    u.level == 0 || u.is_boss || much_higher_hostile
 }
 
 /// `UnitClassification`: the word table indexed by the gated [`UnitState::rank`]; an unresolved

@@ -26,7 +26,11 @@ pub(crate) mod live;
 pub(crate) mod live_tests;
 pub(crate) mod safe_world;
 // The press pass orders against it, and the press-frame tests run it as a system of their own.
-pub(crate) use input::feed_ui_input;
+#[cfg(test)]
+pub(crate) use input::init_ui_half;
+pub(crate) use input::{
+    mouse_mode_normal, mouse_mode_relative, Filtered, UiInputParams, UiLocals, UiWalk,
+};
 #[cfg(test)]
 mod characterization_tests;
 #[cfg(test)]
@@ -60,12 +64,12 @@ pub(crate) use manifest::load_ingame_ui;
 pub(crate) use manifest::{load_stock_bindings, stock_bindings_file};
 
 /// Whether the pointer is over any UI (the egui dev overlay or a player-UI frame), combined by
-/// [`arbitrate_pointer_over_ui`]; gameplay reads it, so it is not the dev plugin's.
+/// the input pass's head ([`UiWalk::begin`]); gameplay reads it, so it is not the dev plugin's.
 #[derive(Resource, Default)]
 pub(crate) struct PointerOverUi(pub(crate) bool);
 
 /// A synthetic pointer owns the mouse this frame (the drag probe's gesture), so
-/// [`input::feed_ui_input`] skips its mouse half and never feeds the real cursor.
+/// the input pass's UI half ([`UiWalk`]) skips its mouse half and never feeds the real cursor.
 #[derive(Resource, Default)]
 pub(crate) struct SyntheticPointer(pub(crate) bool);
 
@@ -118,17 +122,14 @@ pub(crate) struct UiCostWanted(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct PlayerUiHover(pub(crate) Option<u32>);
 
-/// Who owns this frame's keys (the client's key-owner gate), written in [`UiPress`] and
-/// read after it: a focused EditBox takes every key, a shown keyboard-enabled frame only the key it
-/// ate. Neither releases a held key: only the window deactivate and the world-enter cascade clear
-/// the direction bits, so W keeps running while you type.
+/// Whether a focused EditBox owns the keys (the client's key-owner gate), written in [`UiPress`]
+/// as each key message is taken and read by its binding. It releases no held key: only the window
+/// deactivate and the world-enter cascade clear the direction bits, so W keeps running while you
+/// type. A keyboard frame eating one key is that message's own answer ([`UiWalk::take`]).
 #[derive(Resource, Default)]
 pub(crate) struct UiKeyboardCapture {
     /// A focused EditBox eats every key.
     pub(crate) typing: bool,
-    /// Keys a shown keyboard-enabled frame consumed this frame (the existence gate), per key so the
-    /// map eating `M` suppresses no other binding; raw codes, as read.
-    pub(crate) consumed: Vec<bevy::input::keyboard::KeyCode>,
     /// The arrows fall through: the focused box is in alt-arrow mode and ALT is up, so the
     /// reference declines them and the world frame runs their bindings.
     pub(crate) arrows_fall_through: bool,
@@ -137,11 +138,6 @@ pub(crate) struct UiKeyboardCapture {
 /// A left press claimed for a payload drop: it settles as a [`crate::target::WorldDropClick`].
 #[derive(Resource, Default)]
 pub(crate) struct PlayerUiClickConsumed(pub(crate) bool);
-
-/// Whether the cursor carries a payload, a `Send` mirror. A click on sky with one held never
-/// deselects: the reference gates its nothing-leg `SetSelection(0,0)` on no payload.
-#[derive(Resource, Default)]
-pub(crate) struct CursorPayloadHeld(pub(crate) bool);
 
 /// The host log's script-error tally: a distinct error is logged once, traceback and all, and its
 /// repeats are counted, a line at each power of ten. 3.3.5a's ScriptErrorsFrame keys on message
@@ -286,7 +282,7 @@ pub(crate) struct PointerOverUiPanel(pub(crate) bool);
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UiPress;
 
-/// [`PointerOverUi`]'s arbiter, in [`UiPress`] after the pointer feed.
+/// [`PointerOverUi`]'s arbiter, the input pass's head ([`UiWalk::begin`]), in [`UiPress`].
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PointerArbiter;
 
@@ -473,7 +469,6 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<PlayerUiHover>()
             .init_resource::<UiKeyboardCapture>()
             .init_resource::<PlayerUiClickConsumed>()
-            .init_resource::<CursorPayloadHeld>()
             .init_resource::<UiClock>()
             .init_resource::<AddOnIdentity>()
             // After `AssetSet::Open`: the VM's first load is the chain's `GlobalStrings.lua`.
@@ -561,13 +556,6 @@ impl Plugin for UiScriptPlugin {
             // or on the stock glue screens.
             .init_resource::<UiPassState>()
             .init_resource::<PointerOverUiPanel>()
-            .add_systems(
-                Update,
-                input::feed_ui_input
-                    .in_set(UiPress)
-                    // So a key a focused box consumed never also fires a binding.
-                    .before(crate::bindings::BindingSet),
-            )
             .add_systems(Update, extract::tick_script.in_set(UiInput))
             // After the plate driver seats this frame's nameplates, and before the append lane
             // fills the widget slot this pass parks.
@@ -577,31 +565,8 @@ impl Plugin for UiScriptPlugin {
                     .in_set(UiPaint)
                     .in_set(crate::game_loop::RenderStep::UiBatches)
                     .after(crate::vplates::VPlateSet),
-            )
-            // After the hover is known and before the world mouse latch reads `PointerOverUi`, and
-            // before the bindings' wheel reads the panel bit: the layers hand the world frame only
-            // a press no frame above took, so its binding (`0x563150` at `0x4f6c76`) comes after.
-            .add_systems(
-                Update,
-                arbitrate_pointer_over_ui
-                    .in_set(PointerArbiter)
-                    .in_set(UiPress)
-                    .after(input::feed_ui_input)
-                    .before(crate::bindings::BindingSet),
             );
     }
-}
-
-/// `PointerOverUi = egui dev overlay ∨ player-UI hover`; the dev half is optional.
-fn arbitrate_pointer_over_ui(
-    egui: Option<Res<EguiPointerOver>>,
-    hover: Res<PlayerUiHover>,
-    mut over: ResMut<PointerOverUi>,
-    mut panel: ResMut<PointerOverUiPanel>,
-) {
-    // No cinematic term: the hit test finds the full-screen, mouse-enabled `CinematicFrame`.
-    over.0 = egui.is_some_and(|e| e.0) || hover.0.is_some();
-    panel.0 = over.0;
 }
 
 /// The session lifecycle: the VM's birth, identity, death and reload.
@@ -1119,32 +1084,16 @@ mod seam_scale_tests {
 
 #[cfg(test)]
 mod pointer_arbiter_tests {
-    use super::*;
+    use super::input::over_ui;
 
-    /// A world to run the arbiter in: its inputs and its two outputs, nothing else.
-    fn app() -> App {
-        let mut app = App::new();
-        app.init_resource::<PlayerUiHover>()
-            .init_resource::<PointerOverUi>()
-            .init_resource::<PointerOverUiPanel>()
-            .add_systems(Update, arbitrate_pointer_over_ui);
-        app
+    #[test]
+    fn a_hovered_panel_is_over_the_ui() {
+        assert!(over_ui(false, Some(7)));
     }
 
     #[test]
-    fn a_hovered_panel_is_both() {
-        let mut app = app();
-        app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
-        app.update();
-        assert!(app.world().resource::<PointerOverUi>().0);
-        assert!(app.world().resource::<PointerOverUiPanel>().0);
-    }
-
-    #[test]
-    fn no_hover_is_neither() {
-        let mut app = app();
-        app.update();
-        assert!(!app.world().resource::<PointerOverUi>().0);
-        assert!(!app.world().resource::<PointerOverUiPanel>().0);
+    fn no_hover_and_no_overlay_is_not() {
+        assert!(!over_ui(false, None));
+        assert!(over_ui(true, None));
     }
 }

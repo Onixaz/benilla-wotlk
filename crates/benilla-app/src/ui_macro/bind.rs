@@ -33,6 +33,8 @@ const ITEM_FIELD_FLAG_WRAPPED: u32 = 0x8;
 pub(crate) struct MacroParses {
     /// Each macro's parsed commands, by 1-based index.
     programs: HashMap<u32, Program>,
+    /// Target guid set by `SetMacroItem`/`SetMacroSpell` (`[rec+0x578..+0x57c]`), by 1-based index.
+    targets: HashMap<u32, u64>,
     /// The item-by-name table (`0x709de0`), which the macro resolve and the item verbs share.
     item_names: ItemByName,
 }
@@ -239,13 +241,77 @@ impl MacroBoundSpells {
         self.1.programs.get(&index).is_some_and(|p| p.dynamic)
     }
 
+    /// `SetMacroItem(macro, item[, target])` (`0x5670d0`): resolves `item` via `0x709de0`, sets
+    /// the macro's bound item (`BoundSpell::Item(id)` if `id > 0` else `BoundSpell::Unresolved`)
+    /// and target guid, clears dynamic (`[rec+0x574] = 0`), and returns `(changed, resolved)`.
+    pub(crate) fn set_item(
+        &mut self,
+        index: u32,
+        item: &str,
+        target: u64,
+        held: Option<&Held>,
+    ) -> (bool, bool) {
+        let item_id = self.1.item_names.find(item, held);
+        let next = if item_id > 0 {
+            BoundSpell::Item(item_id)
+        } else {
+            BoundSpell::Unresolved
+        };
+        let prev = self.0.get(&index).copied().unwrap_or_default();
+        let prev_target = self.1.targets.get(&index).copied().unwrap_or(0);
+        let changed = prev != next || prev_target != target;
+        if changed {
+            self.0.insert(index, next);
+            self.1.targets.insert(index, target);
+        }
+        if let Some(program) = self.1.programs.get_mut(&index) {
+            program.dynamic = false;
+        }
+        (changed, item_id > 0)
+    }
+
+    /// `SetMacroSpell(macro, spell[, target])` (`0x567320`): resolves `spell` via `0x540200`, sets
+    /// the macro's bound spell (`BoundSpell::Spell(id)` if `id > 0` else `BoundSpell::Unresolved`)
+    /// and target guid, clears dynamic (`[rec+0x574] = 0`), and returns `(changed, resolved)`.
+    pub(crate) fn set_spell(
+        &mut self,
+        index: u32,
+        spell: &str,
+        target: u64,
+        book: &SpellBookState,
+    ) -> (bool, bool) {
+        let spell_id = resolve_spell_by_name(book, spell)
+            .map(|s| s.spell_id)
+            .unwrap_or(0);
+        let next = if spell_id > 0 {
+            BoundSpell::Spell(spell_id)
+        } else {
+            BoundSpell::Unresolved
+        };
+        let prev = self.0.get(&index).copied().unwrap_or_default();
+        let prev_target = self.1.targets.get(&index).copied().unwrap_or(0);
+        let changed = prev != next || prev_target != target;
+        if changed {
+            self.0.insert(index, next);
+            self.1.targets.insert(index, target);
+        }
+        if let Some(program) = self.1.programs.get_mut(&index) {
+            program.dynamic = false;
+        }
+        (changed, spell_id > 0)
+    }
+
     /// Parse macro `index`'s body into its record (`0x565c40`), unresolved.
     fn parse(&mut self, table: &SlashCommands, index: u32, body: &str) {
         self.1.programs.insert(index, run::parse(table, body));
     }
 
-    fn remove(&mut self, index: u32) -> (Option<BoundSpell>, Option<Program>) {
-        (self.0.remove(&index), self.1.programs.remove(&index))
+    fn remove(&mut self, index: u32) -> (Option<BoundSpell>, Option<Program>, Option<u64>) {
+        (
+            self.0.remove(&index),
+            self.1.programs.remove(&index),
+            self.1.targets.remove(&index),
+        )
     }
 }
 
@@ -280,12 +346,15 @@ pub(crate) fn apply_change(
             } as u32;
             bound.remove(index);
             for later in index + 1..=last {
-                let (binding, program) = bound.remove(later);
+                let (binding, program, target) = bound.remove(later);
                 if let Some(b) = binding {
                     bound.0.insert(later - 1, b);
                 }
                 if let Some(p) = program {
                     bound.1.programs.insert(later - 1, p);
+                }
+                if let Some(t) = target {
+                    bound.1.targets.insert(later - 1, t);
                 }
             }
         }
@@ -348,6 +417,7 @@ pub(crate) fn parse_all(world: &mut World, script: &mut UiScript, macros: &Macro
     if let Some(table) = world.get_resource::<SlashCommands>() {
         bound.0.clear();
         bound.1.programs.clear();
+        bound.1.targets.clear();
         for index in 1..=MAX_MACRO_INDEX as u32 {
             if let Some(m) = macros.get(index as usize) {
                 bound.parse(table, index, &m.body);

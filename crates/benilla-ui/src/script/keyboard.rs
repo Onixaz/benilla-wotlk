@@ -9,9 +9,8 @@
 //! keyboard frame in a higher stratum pre-empts it and one in a lower stratum does not. A key no
 //! frame consumes falls through to the editbox routing, focus acquisition included.
 //!
-//! `OnKeyUp` is stored and gates key-downs but never fires: the host feeds no key-up, so the
-//! reference's key-up gate (`OnKeyUp` alone) and its sticky per-code target (`[root+code*4+0x84]`,
-//! the last frame to consume that code's down) are not built.
+//! A key-up goes only to the frame that took that key's press (`0x494490`), which runs `OnKeyUp`
+//! ([`key_up`]).
 
 use mlua::Lua;
 
@@ -28,13 +27,14 @@ enum Channel {
 }
 
 /// The walk order: keyboard-enabled, effectively-visible frames, strata TOOLTIP down to WORLD, then
-/// level descending, ties oldest registration first as the inserter keeps them.
+/// level descending, ties in the key list's registration order (`0x495670` puts each new frame
+/// after its level's others), which a turn-on while shown moves to the tail.
 fn walk_order(model: &Model) -> Vec<FrameHandle> {
-    let mut candidates: Vec<(FrameHandle, u8, u16, u32)> = model
+    let mut candidates: Vec<(FrameHandle, u8, u16, u64)> = model
         .arena
         .iter_frames()
         .filter(|(_, f)| f.effective_visible && f.keyboard_enabled)
-        .map(|(h, f)| (h, f.strata as u8, f.level, f.insertion_seq))
+        .map(|(h, f)| (h, f.strata as u8, f.level, f.key_seq))
         .collect();
     candidates.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)));
     candidates.into_iter().map(|(h, ..)| h).collect()
@@ -125,7 +125,7 @@ fn walk(lua: &Lua, channel: Channel, arg: &str) -> bool {
     false
 }
 
-/// Record the frame a key's press went to, or forget it (`m_keydownCapture[key]`).
+/// Record the frame a key's press went to, or forget it (`0x4943c0`).
 fn capture(lua: &Lua, key: &str, frame: Option<FrameHandle>) {
     let mut model = crate::script::model_mut_of(lua);
     match frame {

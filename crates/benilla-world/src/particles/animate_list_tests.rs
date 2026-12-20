@@ -1332,6 +1332,7 @@ fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
         inverse_bindposes: Handle::default(),
         animations: None,
         first_seq_span: None,
+        idle_seq_bounds: None,
         sequences: Vec::new(),
         attachments: Vec::new(),
         attachment_visibility: Default::default(),

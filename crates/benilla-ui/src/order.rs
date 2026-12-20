@@ -363,10 +363,11 @@ pub fn traversal(arena: &WidgetArena) -> DrawList {
 // ── Hit-testing: the mouse-focus capture walk ────────────────────────────────────────────────
 
 /// The frame the cursor captures, by the client's sweep: strata high to low, and in one
-/// `(strata, level)` plane the earlier-linked frame first. The first frame that takes the mouse
+/// `(strata, level)` plane the frame registered earlier in the mouse list first ([`walk_order`]). The first frame that takes the mouse
 /// ends the sweep whatever its handler does, so a disabled button still eats the click.
 ///
-/// Equal levels go to the earlier link. A parent is linked before its children (`SetFrameLevel`
+/// Equal levels go to the earlier registration, which is the earlier link unless the mouse turned
+/// on for a shown frame since. A parent is linked before its children (`SetFrameLevel`
 /// likewise), so it wins a tie with its child, which `TargetFrame.lua:33` relies on; and the
 /// first-declared sibling wins, so a full-area `<Button>` declared first, mouse-enabled by its
 /// constructor, swallows its window. Drawing still puts the later link on top.
@@ -375,24 +376,108 @@ pub fn traversal(arena: &WidgetArena) -> DrawList {
 /// cursor; regions never capture.
 pub fn hit_test<F: Fn(FrameHandle) -> bool>(
     sorted: &[(ZTarget, ZKey)],
+    arena: &WidgetArena,
+    list: EventList,
     hits: F,
 ) -> Option<FrameHandle> {
-    walk_order(sorted).find(|fh| hits(*fh))
+    walk_list(sorted, arena, list).find(|fh| hits(*fh))
+}
+
+/// A strata's event list a walk runs over: the mouse's (event 2) or the wheel's (event 3), each
+/// registered on its own (`0x495880`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventList {
+    Mouse,
+    Wheel,
+}
+
+impl EventList {
+    fn seq(self, f: &crate::widget::Frame) -> u64 {
+        match self {
+            EventList::Mouse => f.mouse_seq,
+            EventList::Wheel => f.wheel_seq,
+        }
+    }
 }
 
 /// The frames in the order the hover walk calls their track updates (`0x4946a0`-`0x4946d5`):
-/// planes high to low, the earlier-linked first within one, as [`hit_test`] probes them.
-pub fn walk_order(sorted: &[(ZTarget, ZKey)]) -> impl Iterator<Item = FrameHandle> + '_ {
+/// planes high to low, and within one the order of the strata's mouse list, where a frame joins
+/// at the tail of its level (`0x495670`) on each link and each turn of its mouse on while shown
+/// ([`crate::widget::Frame::mouse_seq`]), as [`hit_test`] probes them.
+pub fn walk_order<'a>(
+    sorted: &'a [(ZTarget, ZKey)],
+    arena: &'a WidgetArena,
+) -> impl Iterator<Item = FrameHandle> + 'a {
+    walk_list(sorted, arena, EventList::Mouse)
+}
+
+/// [`walk_order`] over either event list.
+fn walk_list<'a>(
+    sorted: &'a [(ZTarget, ZKey)],
+    arena: &'a WidgetArena,
+    list: EventList,
+) -> impl Iterator<Item = FrameHandle> + 'a {
     // The key's strata and level: one plane of the client's index.
     let plane = |k: ZKey| k.0 >> LEVEL_SHIFT;
+    let mouse = move |fh: FrameHandle| arena.frame(fh).map_or(0, |f| list.seq(f));
     sorted
         .chunk_by(move |a, b| plane(a.1) == plane(b.1))
         .rev()
-        .flatten()
-        .filter_map(|(target, _)| match *target {
-            ZTarget::Frame(fh) => Some(fh),
-            _ => None,
+        .flat_map(move |chunk| {
+            let frames = chunk.iter().filter_map(|(target, _)| match *target {
+                ZTarget::Frame(fh) => Some(fh),
+                _ => None,
+            });
+            // A plane is in link order; only a mouse turned on since reorders it.
+            if frames.clone().is_sorted_by_key(mouse) {
+                PlaneWalk::Linked(frames)
+            } else {
+                let mut moved: Vec<FrameHandle> = frames.collect();
+                moved.sort_by_key(|&fh| mouse(fh));
+                PlaneWalk::Moved(moved.into_iter())
+            }
         })
+}
+
+/// One plane of [`walk_order`]: the draw list's own order, or the frames re-sorted.
+enum PlaneWalk<L> {
+    Linked(L),
+    Moved(std::vec::IntoIter<FrameHandle>),
+}
+
+impl<L: Iterator<Item = FrameHandle>> Iterator for PlaneWalk<L> {
+    type Item = FrameHandle;
+
+    fn next(&mut self) -> Option<FrameHandle> {
+        match self {
+            PlaneWalk::Linked(it) => it.next(),
+            PlaneWalk::Moved(it) => it.next(),
+        }
+    }
+}
+
+/// A frame's place in [`walk_order`]: its `(strata, level)` plane, then its place in the plane's
+/// mouse list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkPlace {
+    plane: (Strata, u16),
+    mouse: u64,
+}
+
+impl WalkPlace {
+    /// Where `fh` stands now, whether shown or not.
+    pub fn of(arena: &WidgetArena, fh: FrameHandle) -> Option<WalkPlace> {
+        arena.frame(fh).map(|f| WalkPlace {
+            plane: (f.strata, f.level),
+            mouse: f.mouse_seq,
+        })
+    }
+
+    /// Whether a frame at `self` comes later in the walk than one at `other`: a lower plane, or a
+    /// later mouse-list registration in the same plane.
+    pub fn after(self, other: WalkPlace) -> bool {
+        self.plane < other.plane || (self.plane == other.plane && self.mouse > other.mouse)
+    }
 }
 
 #[cfg(test)]
@@ -612,9 +697,44 @@ mod tests {
             .unwrap();
 
         let sorted = traversal(&a);
-        assert_eq!(hit_test(&sorted, |_| true), Some(top));
+        assert_eq!(hit_test(&sorted, &a, EventList::Mouse, |_| true), Some(top));
         // A `top` that does not take the mouse lets `bottom` win.
-        assert_eq!(hit_test(&sorted, |fh| fh == bottom), Some(bottom));
-        assert_eq!(hit_test(&sorted, |_| false), None);
+        assert_eq!(
+            hit_test(&sorted, &a, EventList::Mouse, |fh| fh == bottom),
+            Some(bottom)
+        );
+        assert_eq!(hit_test(&sorted, &a, EventList::Mouse, |_| false), None);
+    }
+
+    #[test]
+    fn a_mouse_turned_on_while_shown_joins_its_levels_tail_in_the_walk_alone() {
+        // `0x48f6d0` -> `0x495670`: the mouse list takes the frame after every frame of its level;
+        // its draw link stays.
+        let mut a = WidgetArena::new();
+        let first = a.create(FrameKind::Frame, None, None);
+        let second = a.create(FrameKind::Frame, None, None);
+        a.set_mouse_enabled(second, true);
+        let sorted = traversal(&a);
+        assert_eq!(walk_order(&sorted, &a).collect::<Vec<_>>(), [first, second]);
+        a.set_mouse_enabled(first, true);
+        let sorted = traversal(&a);
+        assert_eq!(walk_order(&sorted, &a).collect::<Vec<_>>(), [second, first]);
+        assert_eq!(
+            traversal(&a).iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            vec![ZTarget::Frame(first), ZTarget::Frame(second)],
+            "the draw link is unchanged"
+        );
+        // On again while on, or on while hidden, registers nothing; the show relinks at the tail.
+        a.set_mouse_enabled(second, true);
+        a.set_shown(first, false);
+        a.set_mouse_enabled(first, false);
+        a.set_mouse_enabled(first, true);
+        a.set_shown(first, true);
+        let sorted = traversal(&a);
+        assert_eq!(walk_order(&sorted, &a).collect::<Vec<_>>(), [second, first]);
+        a.set_shown(second, false);
+        a.set_shown(second, true);
+        let sorted = traversal(&a);
+        assert_eq!(walk_order(&sorted, &a).collect::<Vec<_>>(), [first, second]);
     }
 }

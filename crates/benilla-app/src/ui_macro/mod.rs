@@ -291,6 +291,6 @@ pub(crate) fn run_macro(script: &mut UiScript, index: u32) -> bool {
         return false;
     }
     debug!("ui_macro: running macro {index}");
-    script.run_macro_body(&body);
+    script.run_macro_index(index as usize, &body);
     true
 }

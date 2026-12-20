@@ -146,18 +146,18 @@ fn re_arming_the_same_spell_replaces_its_node() {
     assert!((n.target() - 0.3).abs() < 1e-6);
 }
 
-/// A 1000 ms alpha fade eased `clamp01(t)³` both ways, retargeted from the live value.
+/// A 1000 ms linear alpha fade both ways (`0x743e10`), retargeted from the live value.
 #[test]
 fn the_ramp_eases_over_one_second_both_ways() {
     let mut n = AuraNodes::new(1.0);
     install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 0.0);
 
     assert!((n.tick(0.0) - 1.0).abs() < 1e-6, "t=0 is still opaque");
-    // t³ at the halfway mark is 0.125 of the way down.
+    // Linear ramp: halfway is 0.5 of the way from 1.0 to 0.3 (= 0.65).
     let half = n.tick(0.5);
     assert!(
-        (half - (1.0 + (0.3 - 1.0) * 0.125)).abs() < 1e-6,
-        "cubic ease, not linear (got {half})"
+        (half - 0.65).abs() < 1e-6,
+        "linear ramp, 0.65 at 500 ms (got {half})"
     );
     assert!(
         (n.tick(AURA_ALPHA_FADE_SECS) - 0.3).abs() < 1e-6,
@@ -181,15 +181,30 @@ fn the_ramp_eases_over_one_second_both_ways() {
     assert!((m.from - mid).abs() < 1e-6);
 }
 
+/// `0x744030`: a target equal to the live alpha settles there with no ramp.
 #[test]
-fn a_retarget_to_the_same_value_does_not_restart_the_ease() {
+fn a_retarget_to_the_live_value_settles_with_no_ramp() {
     let mut n = AuraNodes::new(1.0);
     install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 0.0);
     n.tick(AURA_ALPHA_FADE_SECS);
-    let started = n.started;
     install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 10.0);
-    assert_eq!(n.started, started, "same product → the ramp is untouched");
+    assert!(!n.fading(10.0), "same as the live alpha → no ramp");
     assert!((n.tick(10.0) - 0.3).abs() < 1e-6, "and stays arrived");
+}
+
+/// `0x744030` compares with the live alpha, not the ramp's end: the same target mid-ramp restarts
+/// the ramp from where it is, over the full duration.
+#[test]
+fn a_retarget_mid_ramp_restarts_from_the_live_value() {
+    let mut n = AuraNodes::new(1.0);
+    install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 0.0);
+    let half = AURA_ALPHA_FADE_SECS / 2.0;
+    let mid = n.tick(half);
+    install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], half);
+    assert_eq!(n.started, half);
+    assert!((n.from - mid).abs() < 1e-6);
+    assert!(n.fading(half + AURA_ALPHA_FADE_SECS * 0.9));
+    assert!((n.tick(half + AURA_ALPHA_FADE_SECS) - 0.3).abs() < 1e-6);
 }
 
 /// Proc 1's nodes link at the head of `unit+0xce0`, so the newest aura's tint applies.
@@ -1815,4 +1830,151 @@ fn the_mounts_particles_take_the_units_alpha_unless_body_only() {
         (mount_alpha(true, None) - 1.0).abs() < 1e-6,
         "body-only: a mount never faded stays opaque"
     );
+}
+
+/// Appear fade (`0x744a6b`, `0x743e10`): 1000 ms linear ramp, reaching 0.5 at 500 ms and 1.0 at
+/// 1000 ms.
+#[test]
+fn an_appear_fade_reaches_half_at_500ms_and_full_at_1000ms() {
+    use benilla_world::model_fade::{RenderFade, APPEAR_FADE_SECS};
+    assert!((APPEAR_FADE_SECS - 1.0).abs() < 1e-6);
+    let fade = RenderFade::appear(0.0);
+    assert!((fade.alpha_at(0.0) - 0.0).abs() < 1e-6);
+    assert!((fade.alpha_at(0.5) - 0.5).abs() < 1e-6);
+    assert!((fade.alpha_at(1.0) - 1.0).abs() < 1e-6);
+}
+
+/// A unit created stealthed carries `UNIT_FIELD_BYTES_1` byte 2 `0x2`, so `0x716650` refuses its
+/// appear fade and it lands steady (`0x744a50` with 0 ms); the stealth aura then retargets the one
+/// ramp from 1.0 to 0.3 over 1000 ms (`0x71abe0`): 0.65 at 500 ms, never a product of two fades.
+#[test]
+fn a_unit_created_stealthed_lands_steady_then_ramps_to_stealth_alpha() {
+    let mut n = AuraNodes::new(1.0);
+    assert!((n.tick(0.0) - 1.0).abs() < 1e-6, "steady at create");
+    install(&mut n, STEALTH, 0, &[AuraNode::Alpha(0.3, 0.0)], 0.0);
+    assert!((n.tick(0.0) - 1.0).abs() < 1e-6);
+    assert!(
+        (n.tick(0.5) - 0.65).abs() < 1e-6,
+        "500 ms linear 1.0 -> 0.3 is 0.65 (got {})",
+        n.tick(0.5)
+    );
+    assert!((n.tick(1.0) - 0.3).abs() < 1e-6);
+}
+
+/// A unit held behind the loading cover (`UnitAppearFade::Pending`) stays at 0.0, then ramps
+/// linearly from 0.0 to its target over 1000 ms once live.
+#[test]
+fn pending_appear_fade_holds_unit_at_zero_until_live() {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    app.init_resource::<benilla_world::interior::InteriorReauthor>();
+    app.init_resource::<benilla_world::model_render::FarSideTwins>();
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
+
+    let root = app
+        .world_mut()
+        .spawn((
+            AuraNodes::new(0.8),
+            benilla_world::model_fade::UnitAppearFade::Pending {
+                since: 0.0,
+                arrived: 0.0,
+            },
+        ))
+        .id();
+    app.update();
+    let n = app.world().get::<AuraNodes>(root).unwrap();
+    assert!(n.waiting_appear);
+    assert!((n.current - 0.0).abs() < 1e-6);
+    assert!(app
+        .world()
+        .get::<benilla_world::model_fade::UnitAppearFade>(root)
+        .is_some());
+
+    let now = app.world().resource::<Time>().elapsed_secs();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(benilla_world::model_fade::UnitAppearFade::Live { started: now });
+    app.update();
+    assert!(app
+        .world()
+        .get::<benilla_world::model_fade::UnitAppearFade>(root)
+        .is_none());
+    let mut n = app.world_mut().get_mut::<AuraNodes>(root).unwrap();
+    assert!(!n.waiting_appear);
+    assert!((n.from - 0.0).abs() < 1e-6);
+    assert!((n.to - 0.8).abs() < 1e-6);
+    let started = n.started;
+    assert!((n.tick(started + 0.5) - 0.4).abs() < 1e-6);
+    assert!((n.tick(started + 1.0) - 0.8).abs() < 1e-6);
+}
+
+/// A held appear whose fade is taken away before it goes live (a `Reattached` rebuild spawns its
+/// parts steady) lifts to the settled alpha instead of staying hidden.
+#[test]
+fn a_pending_appear_dropped_by_a_rebuild_does_not_stay_hidden() {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    app.init_resource::<benilla_world::interior::InteriorReauthor>();
+    app.init_resource::<benilla_world::model_render::FarSideTwins>();
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
+
+    let root = app
+        .world_mut()
+        .spawn((
+            AuraNodes::new(0.8),
+            benilla_world::model_fade::UnitAppearFade::Pending {
+                since: 0.0,
+                arrived: 0.0,
+            },
+        ))
+        .id();
+    app.update();
+    assert!(app.world().get::<AuraNodes>(root).unwrap().waiting_appear);
+    app.world_mut()
+        .entity_mut(root)
+        .remove::<benilla_world::model_fade::UnitAppearFade>();
+    app.update();
+    let n = app.world().get::<AuraNodes>(root).unwrap();
+    assert!(!n.waiting_appear);
+    assert!((n.current - 0.8).abs() < 1e-6, "got {}", n.current);
+    let declared = app
+        .world()
+        .get::<benilla_world::model_fade::ModelFade>(root)
+        .map(|d| d.0);
+    assert_eq!(declared, Some(0.8));
+}
+
+/// `0x716650`: units with `UNIT_FIELD_FLAGS & 0x2`, `UNIT_FIELD_FLAGS_2 & 0x20`, or
+/// `UNIT_FIELD_BYTES_1` byte 2 `& 0x2` skip the appear fade and land at full alpha.
+#[test]
+fn appear_gate_rejects_12340_instant_flags() {
+    use crate::entities::appear_ramps;
+    use crate::net::ObjectStore;
+    use benilla_protocol::{field, ObjectFields};
+
+    let plain = ObjectStore(ObjectFields::from_pairs(&[]));
+    assert!(appear_ramps(Some(&plain), None, |_, _| true));
+
+    let flag2 = ObjectStore(ObjectFields::from_pairs(&[(field::FIELD_UNIT_FLAGS, 0x2)]));
+    assert!(!appear_ramps(Some(&flag2), None, |_, _| true));
+
+    let flags2_20 = ObjectStore(ObjectFields::from_pairs(&[(
+        field::FIELD_UNIT_FLAGS_2,
+        0x20,
+    )]));
+    assert!(!appear_ramps(Some(&flags2_20), None, |_, _| true));
+
+    let bytes1_vis2 = ObjectStore(ObjectFields::from_pairs(&[(
+        field::FIELD_UNIT_BYTES_1,
+        0x0002_0000,
+    )]));
+    assert!(!appear_ramps(Some(&bytes1_vis2), None, |_, _| true));
+
+    // Attached vehicle passenger while the vehicle is fading skips its own fade.
+    let passenger = crate::vehicle::Passenger {
+        vehicle: 42,
+        seat: 0,
+        state: 0,
+    };
+    assert!(!appear_ramps(Some(&plain), Some(&passenger), |_, _| false,));
 }

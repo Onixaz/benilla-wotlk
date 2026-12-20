@@ -4,8 +4,13 @@
 //! Bindings window write. This module derives an exact-match dispatch map from the keys whenever
 //! the table's generation moves, and runs a pressed chord's command.
 //!
-//! Dispatch ([`latch_and_dispatch`], in [`crate::ui_script::UiPress`] after the UI key feed), as
-//! the reference's binding dispatch and command runner do:
+//! Dispatch ([`run_input_pass`], in [`crate::ui_script::UiPress`]: each message's UI handlers,
+//! then its binding, before the next message), as the reference's binding dispatch and command
+//! runner do:
+//! - each message carries the modifier word the messages before it left ([`ModWord`]), and a
+//!   pointer move is a message of its own, moving the UI's hover before the next one;
+//! - a mouse button over the world runs the world frame's handler first
+//!   ([`crate::player::camera::world_button`]), then its binding;
 //! - a press probes its exact chord, then each subset of its modifiers ([`Chord::reductions`]);
 //! - the resolved command's body runs with `keystate = "down"`, and the base key's release runs a
 //!   `runOnUp` body again with `"up"`. UI focus suppresses presses and releases nothing already
@@ -23,13 +28,12 @@
 //! that holds anything is the character-set state, as in the reference.
 
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
 
 use benilla_ui::script::UiScript;
 
-use crate::char_select::InWorldGated;
 use crate::ui_script::{PlayerUiHover, PointerOverUiPanel, UiKeyboardCapture};
 
 pub(crate) mod chord;
@@ -145,11 +149,6 @@ impl BindingsState {
         self.held.contains(&i)
     }
 
-    /// A held bit set, as its key's Start leaves it.
-    #[cfg(test)]
-    pub(crate) fn hold_for_test(&mut self, i: Input) {
-        self.held.push(i);
-    }
     /// Both mouse bits held by their Lua Starts, the both-button run: MOVEANDSTEER's body
     /// (`Bindings.xml:3-11`) runs `CameraOrSelectOrMoveStart` and `TurnOrActionStart`.
     pub(crate) fn steering(&self) -> bool {
@@ -157,8 +156,9 @@ impl BindingsState {
     }
 }
 
-/// This module's systems inside [`crate::ui_script::UiPress`]. The UI key feed runs before it, so
-/// a key a focused box consumed is already in the capture gate when dispatch runs.
+/// The input pass ([`run_input_pass`]) inside [`crate::ui_script::UiPress`]: each message's UI
+/// handlers and then its binding, so a key a focused box took is in the capture gate when its
+/// binding would run.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BindingSet;
 
@@ -169,17 +169,17 @@ impl Plugin for BindingsPlugin {
         app.add_plugins(layout::plugin)
             .init_resource::<BindingDispatch>()
             .init_resource::<BindingsState>()
+            .init_resource::<crate::async_clock::InputEventTime>()
             .add_systems(
                 Update,
-                (
-                    // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm`
-                    // runs in `load_ingame_ui_on_world_entry`, before FrameXML and every addon;
-                    // the commands come with the load.
-                    latch_and_dispatch
-                        .in_set(crate::ui_script::UiPress)
-                        .in_set(BindingSet)
-                        .in_set(InWorldGated),
-                ),
+                // The key sets are seeded at the VM's birth, not here: `seed_bindings_for_vm` runs
+                // in `load_ingame_ui_on_world_entry`, before FrameXML and every addon; the commands
+                // come with the load. The pass runs at the glue screens too, its world half only
+                // in the world.
+                run_input_pass
+                    .in_set(crate::ui_script::UiPress)
+                    .in_set(crate::ui_script::PointerArbiter)
+                    .in_set(BindingSet),
             );
     }
 }
@@ -248,7 +248,7 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
 /// One slot's keys into its stored set (`0x564310`); true once no slot is owed.
 fn seat_slot(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]) -> bool {
     use crate::account_data::store::BINDINGS_ACCOUNT;
-    let defaults = script.default_bindings();
+    let defaults = script.default_binding_modes();
     let text = String::from_utf8_lossy(bytes);
     let (set, bit) = if slot == BINDINGS_ACCOUNT {
         (1, 1)
@@ -256,11 +256,11 @@ fn seat_slot(world: &mut World, script: &mut UiScript, slot: usize, bytes: &[u8]
         (2, 2)
     };
     if set == 2 && text.is_empty() {
-        script.seed_binding_set(2, None);
+        script.seed_binding_set_modes(2, None);
         script.seed_modified_click_set(2, None);
     } else {
         let (keys, clicks) = wtf::decode(&text, &defaults);
-        script.seed_binding_set(set, Some(keys));
+        script.seed_binding_set_modes(set, Some(keys));
         script.seed_modified_click_set(set, Some(clicks));
     }
     let mut owed = world.get_resource_or_init::<BindingSlotsOwed>();
@@ -299,9 +299,9 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     if dirty & 0b110 == 0 {
         return;
     }
-    let defaults = script.default_bindings();
+    let defaults = script.default_binding_modes();
     let file = |set: u32| -> Vec<u8> {
-        match script.stored_binding_set(set) {
+        match script.stored_binding_set_modes(set) {
             Some(keys) => wtf::encode(
                 &keys,
                 &defaults,
@@ -317,6 +317,28 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     }
     slots.push((BINDINGS_CHARACTER, file(2)));
     crate::account_data::save_slots(world, &slots);
+}
+
+/// `0x5206e0`: enable combat binding mode 1 (`0x55e550`) when our active player is in combat
+/// (`UNIT_FIELD_FLAGS & 0x80000`), in auto-ranged combat mode (`[+0x1858] & 0x2`), or attacking
+/// in melee (`0x71af90`). No-op without an active player object.
+pub(crate) fn refresh_combat_binding_layer(world: &mut World) {
+    let mut me = world.query_filtered::<(
+        &crate::net::ObjectStore,
+        Has<crate::creature_anim::Engaged>,
+        Has<crate::creature_anim::AttackSent>,
+    ), With<crate::net::SelfPlayer>>();
+    let Some((store, engaged, sent)) = me.iter(world).next() else {
+        return;
+    };
+    let in_combat = store.0.unit_flags() & 0x0008_0000 != 0;
+    let auto_mode = world
+        .get_resource::<crate::auto_combat::CombatModeFlags>()
+        .is_some_and(|m| m.auto());
+    let enable = in_combat || auto_mode || engaged || sent;
+    crate::ui_script::safe_world::lend(world, |script| {
+        script.set_binding_mode(1, enable);
+    });
 }
 
 /// A wheel delta in lines (notches), whatever unit the OS reported: a trackpad's `Pixel` deltas
@@ -354,7 +376,7 @@ impl WheelNotches {
     }
 }
 
-/// What [`latch_and_dispatch`] reads and writes between its calls into Lua.
+/// What [`run_input_pass`]'s world half reads and writes between its calls into Lua.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct DispatchInputs<'w, 's> {
     keyboard: MessageReader<'w, 's, KeyboardInput>,
@@ -362,7 +384,9 @@ pub(crate) struct DispatchInputs<'w, 's> {
     layout: Res<'w, LayoutNames>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
-    scroll: Res<'w, AccumulatedMouseScroll>,
+    // Each button edge and wheel message, taken in the window's order with the keys.
+    button_edges: MessageReader<'w, 's, MouseButtonInput>,
+    wheels: MessageReader<'w, 's, MouseWheel>,
     capture: Res<'w, UiKeyboardCapture>,
     hover: Res<'w, PlayerUiHover>,
     // The chrome flag; only the wheel branch reads it.
@@ -371,25 +395,255 @@ pub(crate) struct DispatchInputs<'w, 's> {
     state: ResMut<'w, BindingsState>,
     focus_lost: MessageReader<'w, 's, bevy::input::keyboard::KeyboardFocusLost>,
     cover: Option<Res<'w, crate::loading_screen::LoadingScreen>>,
+    // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
+    clock: crate::async_clock::AsyncClock<'w>,
+    event_time: ResMut<'w, crate::async_clock::InputEventTime>,
+    // The relative moves this pass, each handled at its own clock read for the look's sets; on
+    // macOS the accumulated delta, which the poll writes.
+    motion: Res<'w, bevy::input::mouse::AccumulatedMouseMotion>,
+    motions: MessageReader<'w, 's, bevy::input::mouse::MouseMotion>,
+    // The window's messages in arrival order, which orders the keys against the relative moves.
+    window_events: Option<Res<'w, Messages<bevy::window::WindowEvent>>>,
+    window_cursor: Local<'s, bevy::ecs::message::MessageCursor<bevy::window::WindowEvent>>,
 }
 
-/// [`latch_and_dispatch`]'s memory across frames.
+/// The mouse buttons a binding names (`BUTTON1`-`BUTTON5`).
+const BINDABLE_BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::Forward,
+    MouseButton::Back,
+];
+
+/// An input message the pass takes, in arrival order (`0x869e00`).
+pub(crate) enum Taken {
+    Key(KeyboardInput),
+    /// One relative move: the motion since the last one the pass took.
+    Look(Vec2),
+    /// One move of the pointer (`0x47fea0` posts it): where it is now in window pixels, `None` when
+    /// it left the window.
+    Pointer(Option<Vec2>),
+    Button(MouseButton, ButtonState),
+    /// The wheel's vertical travel in lines.
+    Wheel(f32),
+    /// The window lost the pointer's capture with its focus (`WM_CAPTURECHANGED` posts it,
+    /// `0x869e00`): its dispatch releases each button the event layer's word holds, lowest first,
+    /// each a mouse-up of its own at the clock as it goes (`0x4800f0` at `0x480170`, `0x47ff10` at
+    /// `0x480117`).
+    CaptureLost,
+}
+
+/// The modifier keys by side as the pass dispatches each message, the reference's word
+/// (`0xb41830`): bit `n` for its key `n` (left and right shift, control, alt), a key down setting
+/// its bit (`0x47f9da`) and a key up clearing it (`0x47fa2c`), each message carrying the word as it
+/// then stands (`0x47f9eb`, `0x47fe4c`). Super rides above them for the Super deviation (module
+/// doc); the reference has no such key.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct ModWord(u8);
+
+/// [`ModWord`]'s keys, bit by bit.
+const MOD_KEYS: [KeyCode; 8] = [
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::AltLeft,
+    KeyCode::AltRight,
+    KeyCode::SuperLeft,
+    KeyCode::SuperRight,
+];
+
+impl ModWord {
+    fn bit(code: KeyCode) -> Option<u8> {
+        MOD_KEYS.iter().position(|k| *k == code).map(|i| 1 << i)
+    }
+
+    /// The word ahead of this pass's first message: the key planes as the pass's own key messages
+    /// found them, each modifier with a message read before its first one (a press that is no
+    /// repeat found it up, any other found it down), every other one as the planes hold it.
+    pub(crate) fn before(keys: &ButtonInput<KeyCode>, messages: &[Taken]) -> Self {
+        let mut word = 0;
+        for (i, code) in MOD_KEYS.iter().enumerate() {
+            let first = messages.iter().find_map(|m| match m {
+                Taken::Key(ev) if ev.key_code == *code => Some(ev),
+                _ => None,
+            });
+            let down = match first {
+                Some(ev) => ev.state == ButtonState::Released || ev.repeat,
+                None => keys.pressed(*code),
+            };
+            word |= u8::from(down) << i;
+        }
+        Self(word)
+    }
+
+    /// A key message's change to the word; `false` when the reference posts nothing for it, a
+    /// modifier's down while its bit is set (`0x47f9d8`) or its up while clear (`0x47fa28`).
+    pub(crate) fn take(&mut self, ev: &KeyboardInput) -> bool {
+        let Some(bit) = Self::bit(ev.key_code) else {
+            return true;
+        };
+        let down = ev.state == ButtonState::Pressed;
+        if (self.0 & bit != 0) == down {
+            return false;
+        }
+        self.0 ^= bit;
+        true
+    }
+
+    /// The six reference keys by side, as `UiScript::set_modifier_keys` takes them.
+    pub(crate) fn sides(self) -> u8 {
+        self.0 & 0x3f
+    }
+    pub(crate) fn shift(self) -> bool {
+        self.0 & 0x3 != 0
+    }
+    pub(crate) fn ctrl(self) -> bool {
+        self.0 & 0xc != 0
+    }
+    pub(crate) fn alt(self) -> bool {
+        self.0 & 0x30 != 0
+    }
+    pub(crate) fn sup(self) -> bool {
+        self.0 & 0xc0 != 0
+    }
+}
+
+/// This pass's keys, button edges, wheel messages and relative moves in the order the window
+/// posted them, each message matched to the window's post of it, then any the window did not post
+/// (a test's or a probe's own message) in their own order. A relative move is the cursor's offset
+/// from the centre read as its message is handled (`0x86a627`-`0x86a661`), so the motion between
+/// two other events is one move: a run of device motions with no other event between them is
+/// taken as their sum. The pointer's moves are the window's, and a run of them with no other event
+/// between is one move to where the run ends, as the OS posts one mouse move for the pointer's
+/// travel while no other message is waiting. On macOS the frame's polled delta
+/// (`camera::poll_macos_mouse_delta`) is the one relative move, taken after the rest.
+fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken> {
+    use bevy::window::WindowEvent;
+    use std::collections::VecDeque;
+    // The first of `queue` the window's post `posted` names, taken out.
+    fn matched<T>(queue: &mut VecDeque<T>, posted: impl Fn(&T) -> bool) -> Option<T> {
+        let at = queue.iter().position(posted)?;
+        queue.remove(at)
+    }
+    // The run of moves the pass's messages end in, relative and pointer alike.
+    fn trailing_moves(out: &mut [Taken]) -> impl Iterator<Item = &mut Taken> {
+        let run = out
+            .iter()
+            .rev()
+            .take_while(|t| matches!(t, Taken::Look(_) | Taken::Pointer(_)))
+            .count();
+        let len = out.len();
+        out[len - run..].iter_mut()
+    }
+    // A relative move joins the one in the run just taken: nothing came between them.
+    fn push_move(out: &mut Vec<Taken>, d: Vec2) {
+        for t in trailing_moves(out) {
+            if let Taken::Look(sum) = t {
+                *sum += d;
+                return;
+            }
+        }
+        out.push(Taken::Look(d));
+    }
+    // A pointer move replaces the one in the run just taken.
+    fn push_pointer(out: &mut Vec<Taken>, at: Option<Vec2>) {
+        for t in trailing_moves(out) {
+            if let Taken::Pointer(last) = t {
+                *last = at;
+                return;
+            }
+        }
+        out.push(Taken::Pointer(at));
+    }
+    let mut keys = VecDeque::from(keys);
+    let mut edges: VecDeque<MouseButtonInput> = p.button_edges.read().copied().collect();
+    let mut wheels: VecDeque<MouseWheel> = p.wheels.read().copied().collect();
+    let read: Vec<Vec2> = p.motions.read().map(|m| m.delta).collect();
+    let polled = cfg!(target_os = "macos");
+    let moves: Vec<Vec2> = if polled {
+        (p.motion.delta != Vec2::ZERO)
+            .then_some(p.motion.delta)
+            .into_iter()
+            .collect()
+    } else {
+        read
+    };
+    let mut moves = VecDeque::from(moves);
+    let button = |e: &MouseButtonInput| Taken::Button(e.button, e.state);
+    let wheel = |w: &MouseWheel| Taken::Wheel(wheel_lines(w.unit, w.y));
+    let mut out = Vec::new();
+    if let Some(window) = p.window_events.as_ref() {
+        for e in p.window_cursor.read(window) {
+            match e {
+                WindowEvent::KeyboardInput(k) => {
+                    if let Some(ev) = matched(&mut keys, |ev| ev == k) {
+                        out.push(Taken::Key(ev));
+                    }
+                }
+                WindowEvent::MouseButtonInput(b) => {
+                    out.extend(matched(&mut edges, |e| e == b).as_ref().map(button));
+                }
+                WindowEvent::MouseWheel(w) => {
+                    out.extend(matched(&mut wheels, |e| e == w).as_ref().map(wheel));
+                }
+                WindowEvent::MouseMotion(m) if !polled => {
+                    if let Some(d) = matched(&mut moves, |d| *d == m.delta) {
+                        push_move(&mut out, d);
+                    }
+                }
+                WindowEvent::CursorMoved(m) => push_pointer(&mut out, Some(m.position)),
+                WindowEvent::CursorLeft(_) => push_pointer(&mut out, None),
+                WindowEvent::WindowFocused(f) if !f.focused => out.push(Taken::CaptureLost),
+                _ => {}
+            }
+        }
+    }
+    out.extend(keys.into_iter().map(Taken::Key));
+    out.extend(edges.iter().map(button));
+    out.extend(wheels.iter().map(wheel));
+    for d in moves {
+        push_move(&mut out, d);
+    }
+    out
+}
+
+/// [`run_input_pass`]'s memory across frames.
 #[derive(Default)]
 pub(crate) struct DispatchLocals {
     same_vm: crate::ui_script::VmMemo<bool>,
     notches: WheelNotches,
 }
 
-/// The dispatch pass (see the module doc). Runs after the UI key feed and before the script calls
-/// apply, so a bound key acts this frame, once, ahead of the frame's feed and tick.
+/// The input pass (`0x480410` at `0x47f12d`): it takes the frame's input messages one at a time in
+/// the window's order (`0x869e00` at `0x480455`, `0x480491`), each stamped with the clock read as
+/// it is taken (`0x868d77`), and dispatches each whole (`0x480130` at `0x480478`) before taking the
+/// next: the UI's handlers ([`UiWalk`]), then, for what reaches the world frame, its binding
+/// (`0x563150`) or the world's look (see the module doc). The world half runs in the world alone.
 ///
-/// Exclusive: a binding's body runs with the `World` lent, so the script calls it makes apply
-/// inside it, and no parameter is held across it.
-pub(crate) fn latch_and_dispatch(
+/// Exclusive: every handler and binding body runs with the `World` lent, so the script calls it
+/// makes apply inside it, and no parameter is held across it.
+pub(crate) fn run_input_pass(
     world: &mut World,
     inputs: &mut bevy::ecs::system::SystemState<DispatchInputs>,
+    ui_inputs: &mut bevy::ecs::system::SystemState<crate::ui_script::UiInputParams>,
     mut locals: Local<DispatchLocals>,
+    mut ui_locals: Local<crate::ui_script::UiLocals>,
 ) {
+    use crate::ui_script::UiWalk;
+    // The pass's messages in the window's order, and the modifier word ahead of the first.
+    let (events, mut mods) = {
+        let mut p = inputs.get_mut(world);
+        let keyboard: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
+        let events = taken_in_order(keyboard, &mut p);
+        let mods = ModWord::before(&p.keys, &events);
+        (events, mods)
+    };
+    let mut ui = UiWalk::begin(world, ui_inputs, &mut ui_locals, mods, &events);
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
     let mut script = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
@@ -397,6 +651,9 @@ pub(crate) fn latch_and_dispatch(
     let autorun = world
         .get_resource::<crate::player::Player>()
         .is_some_and(|p| p.autorun);
+    // The word's mouse bits ahead of the head's clears, whose last clear ends the free look and
+    // returns the mouse to normal mode (`0x5fa450` at `0x5fac72`, `0x5fa538`, `0x5fa569`).
+    let was_mouse = in_world && crate::player::mover_sync::mouse_bits(world);
     let mut p = inputs.get_mut(world);
     // A chord against the live table as it stands now.
     macro_rules! resolve {
@@ -443,65 +700,75 @@ pub(crate) fn latch_and_dispatch(
             }
         }};
     }
-    // Deviation: latches die with the VM that made them, because a latch names a command of that
-    // VM's table and releasing it against a new one would run another load's up-half. The
-    // reference keeps a held key running through `ReloadUI`; here it re-latches on its next press.
-    // The held bits die with it, as the key's Stop would have cleared them.
-    let mut resync = false;
-    if let Some(script) = script.as_ref() {
-        if locals.same_vm.claim(script) {
-            p.state.latched.clear();
-            resync = !p.state.held.is_empty();
-            p.state.held.clear();
-        }
-    }
-    // The reference's two bulk clears: the window deactivate (`and [esi+4],0xfffff00f` at
-    // `0x5fc970`, bits `0x10`-`0x800` only, so the mouse pair, autorun, ascend and descend
-    // survive), which syncs the mover (`0x5fbbc0` at `0x5fc981`), and the world enter behind the
-    // loading cover, which clears every bit, the started ones too, and sends nothing (`0x5fac60`).
-    // A key's latch meets them in the stuck-latch sweep too, whose up-half runs the Stop.
-    let covered = p.cover.as_ref().is_some_and(|c| c.covering());
-    if covered {
-        p.state.held.clear();
-    } else if p.focus_lost.read().count() > 0 {
-        p.state.held.retain(|&i| {
-            matches!(
-                i,
-                Input::TurnOrAction | Input::CameraOrSelectOrMove | Input::Ascend | Input::Descend
-            )
-        });
-        resync = true;
-    }
-    if covered || resync {
-        crate::ui_script::safe_world::release(p);
-        if covered {
-            if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
-                player.synced.reset();
+    if in_world {
+        // Deviation: latches die with the VM that made them, because a latch names a command of
+        // that VM's table and releasing it against a new one would run another load's up-half. The
+        // reference keeps a held key running through `ReloadUI`; here it re-latches on its next
+        // press. The held bits die with it, as the key's Stop would have cleared them.
+        let mut resync = false;
+        if let Some(script) = script.as_ref() {
+            if locals.same_vm.claim(script) {
+                p.state.latched.clear();
+                resync = !p.state.held.is_empty();
+                p.state.held.clear();
             }
-        } else {
-            crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
+        }
+        // The reference's two bulk clears: the window deactivate (`and [esi+4],0xfffff00f` at
+        // `0x5fc970`, bits `0x10`-`0x800` only, so the mouse pair, autorun, ascend and descend
+        // survive), which syncs the mover (`0x5fbbc0` at `0x5fc981`), and the world enter behind
+        // the loading cover, which clears every bit, the started ones too, and sends nothing
+        // (`0x5fac60`). A key's latch meets them in the stuck-latch sweep too, whose up-half runs
+        // the Stop.
+        let covered = p.cover.as_ref().is_some_and(|c| c.covering());
+        let mut deactivated = false;
+        if covered {
+            p.state.held.clear();
+        } else if p.focus_lost.read().count() > 0 {
+            p.state.held.retain(|&i| {
+                matches!(
+                    i,
+                    Input::TurnOrAction
+                        | Input::CameraOrSelectOrMove
+                        | Input::Ascend
+                        | Input::Descend
+                )
+            });
+            deactivated = true;
+        }
+        if covered || resync || deactivated {
+            crate::ui_script::safe_world::release(p);
+            if covered {
+                if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
+                    player.synced.reset();
+                }
+            } else if deactivated {
+                crate::player::mover_sync::deactivate_sync(world);
+            } else {
+                // The reload's clear syncs at the last input event's time, as the key's Stop would,
+                // and lets go of the armed press as the clear of the last mouse bit does
+                // (`0x5fa695`).
+                crate::player::camera::forget_armed_presses(world);
+                crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
+            }
+            p = inputs.get_mut(world);
+        }
+        if let Some(s) = script.as_mut() {
+            // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
+            s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
+        }
+        crate::ui_script::safe_world::release(p);
+        crate::player::camera::world_mouse_head(world, covered);
+        if was_mouse && !crate::player::mover_sync::mouse_bits(world) {
+            crate::player::mover_sync::last_mouse_bit_cleared(world, false);
         }
         p = inputs.get_mut(world);
     }
-    if let Some(s) = script.as_mut() {
-        // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
-        s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
-    }
-
     let keys = p.keys.clone();
     let buttons = p.buttons.clone();
-    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
-    let sup = keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight);
-    // The dev overlays' plane, Ctrl+Shift without Alt (`modkeys::dev_chord`, which Super blocks
-    // too, as the `sup` gate below keeps any Super-held press from dispatching), which costs the
-    // keyboard its fallback probe (`BindingDispatch::resolve`). Only in a build with dev
-    // affordances: a player build keeps the reference's `CTRL-SHIFT-P` fallback to `SHIFT-P`.
-    let dev_plane = ctrl && shift && !alt && crate::run_mode::dev_affordances();
+    let dev_affordances = crate::run_mode::dev_affordances();
 
-    // ── Who owns this frame's keys ── a focused EditBox eats every key while it holds focus; a
-    // shown keyboard frame ate the keys in `capture.consumed`. Both suppress a press and nothing
+    // ── Who owns a key ── a focused EditBox eats every key while it holds focus; a shown keyboard
+    // frame eats the key whose message it took. Both suppress a press and nothing
     // else: in the reference a focused box makes the movement handlers no-ops, so the direction
     // bits are frozen, not cleared. What does clear them is the OS window-deactivate handler (off
     // the root's WM_ACTIVATE slot `[root+0x1134]`); here bevy's `KeyboardFocusLost` and
@@ -510,15 +777,165 @@ pub(crate) fn latch_and_dispatch(
     // ── The pressed-key reconcile ── against bevy's button planes, before this frame's messages: a
     // release the window never saw drops off the list, and a window deactivate empties it, the
     // reference's wipe, so a key held across an alt-tab re-latches on its next repeat.
-    p.state
-        .down
-        .retain(|&kc| physically_down(Held::Key(kc), &keys, &buttons));
+    if in_world {
+        p.state
+            .down
+            .retain(|&kc| physically_down(Held::Key(kc), &keys, &buttons));
+    }
 
     // ── Keyboard ── press edges run their command, gated on ownership and the capture arm;
     // release edges unlatch and run the `runOnUp` up-half.
-    let typing = p.capture.typing;
-    let events: Vec<KeyboardInput> = p.keyboard.read().cloned().collect();
-    for ev in &events {
+    let mut events = std::collections::VecDeque::from(events);
+    while let Some(taken) = events.pop_front() {
+        let taken = &taken;
+        // A capture loss releases the word's lowest held button as a message of its own, then
+        // reads the word again (`0x48011c`).
+        if let Taken::CaptureLost = taken {
+            if let Some(b) = ui.as_ref().and_then(UiWalk::lowest_held_button) {
+                events.push_front(Taken::CaptureLost);
+                events.push_front(Taken::Button(b, ButtonState::Released));
+            }
+            continue;
+        }
+        // A modifier's key message moves the word as it is dispatched, or is no message at all.
+        if let Taken::Key(ev) = taken {
+            if !mods.take(ev) {
+                continue;
+            }
+        }
+        let (shift, ctrl, alt, sup) = (mods.shift(), mods.ctrl(), mods.alt(), mods.sup());
+        // The dev overlays' plane, Ctrl+Shift without Alt (`modkeys::dev_chord`, which Super blocks
+        // too, as the `sup` gate below keeps any Super-held press from dispatching), which costs the
+        // keyboard its fallback probe (`BindingDispatch::resolve`). Only in a build with dev
+        // affordances: a player build keeps the reference's `CTRL-SHIFT-P` fallback to `SHIFT-P`.
+        let dev_plane = ctrl && shift && !alt && dev_affordances;
+        // The message's time, the clock read as the pass takes it (`0x868d77`), which each of its
+        // handlers stores (`0xb499a4`).
+        let at = p.clock.now();
+        p.event_time.0 = at;
+        // Whether a frame took this key message (`0x4943c0`), so it never reaches the world
+        // frame's binding (`0x4f6aeb` -> `0x4f6b56`), or a frame other than the world frame took
+        // this press (`0x495597`), whose binding only the world frame's handler runs (`0x4f6c76`).
+        let mut eaten = false;
+        // The message went straight to the world frame, past every UI frame (`0x51fac0`).
+        let mut straight = false;
+        // The mouse mode this message is dispatched in (`[event+0x10]`, from `0xb41828` at
+        // `0x47fe3c`): relative while the word holds a mouse bit, as the set and the clear switch
+        // it inside their calls (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
+        crate::ui_script::safe_world::release(p);
+        let relative = crate::player::mover_sync::mouse_bits(world);
+        p = inputs.get_mut(world);
+        if let Some(ui) = ui.as_mut() {
+            crate::ui_script::safe_world::release(p);
+            ui.hold_button(taken);
+            // The game UI's filter, installed in the world only (`0x52aa83`).
+            let filtered = if in_world {
+                ui.filter_mouse(world, taken, relative)
+            } else {
+                crate::ui_script::Filtered::Passed
+            };
+            if filtered == crate::ui_script::Filtered::Passed {
+                eaten = ui.take(world, ui_inputs, taken, mods);
+            }
+            p = inputs.get_mut(world);
+            match filtered {
+                crate::ui_script::Filtered::Taken => continue,
+                crate::ui_script::Filtered::World => straight = true,
+                crate::ui_script::Filtered::Passed => {}
+            }
+        }
+        if !in_world {
+            continue;
+        }
+        let ev = match taken {
+            Taken::Key(ev) => ev,
+            // A pointer move's only handler is the UI's (`0x4945a0`).
+            Taken::Pointer(_) | Taken::CaptureLost => continue,
+            Taken::Look(delta) => {
+                // The relative move's handler (`0x5fba60` at `0x512ce7`) stores its time
+                // (`0x494775`), turns the look and syncs the body to it (`0x6023d0` at
+                // `0x5fbbb4`) at its own clock read (`0x6025aa`), as the pass takes it.
+                let m = crate::async_clock::LookMove { delta: *delta, at };
+                crate::ui_script::safe_world::release(p);
+                crate::player::take_relative_move(world, m);
+                p = inputs.get_mut(world);
+                continue;
+            }
+            // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its
+            // clicks), releases always; each at its own message's time (button down `0x4954ad`,
+            // button up `0x4947e0`).
+            &Taken::Button(b, state) => {
+                let down = state == ButtonState::Pressed;
+                // The world frame's own handler, ahead of the button's binding (`0x4f6c10`:
+                // `0x51fb00` at `0x4f6c34`, then `0x563150` at `0x4f6c76`).
+                let pointer = ui.as_ref().and_then(UiWalk::pointer);
+                crate::ui_script::safe_world::release(p);
+                // A press reaches the world frame's handler only when it went to the world frame:
+                // in relative mode, or past no other frame (`0x495527`).
+                let route = crate::player::camera::PressRoute {
+                    other_frame: eaten,
+                    relative,
+                };
+                crate::player::camera::world_button(world, b, down, pointer, route);
+                p = inputs.get_mut(world);
+                if !BINDABLE_BUTTONS.contains(&b) {
+                    continue;
+                }
+                if !down {
+                    release!(Held::Mouse(b));
+                } else if !sup
+                    && (straight || (p.hover.0.is_none() && !eaten))
+                    && !p.state.latched.iter().any(|(k, _)| *k == Held::Mouse(b))
+                {
+                    let chord = Chord {
+                        alt,
+                        ctrl,
+                        shift,
+                        key: BindKey::Mouse(b),
+                    };
+                    if let Some(command) = resolve!(chord, false).map(str::to_owned) {
+                        press!(command, Held::Mouse(b));
+                    }
+                }
+                continue;
+            }
+            // ── Wheel ── each notch is a press and its release, back to back: the reference
+            // hands one chord to its binding dispatch with `isDown=1` then `isDown=0` per wheel
+            // message. A `runOnUp` command runs both halves; a plain one's up leg is a no-op in
+            // the command runner. A trackpad's fractional lines carry to whole notches.
+            &Taken::Wheel(wheel) => {
+                if wheel == 0.0 {
+                    continue;
+                }
+                // The wheel message's one time, for each of its notches (`0x4948d0`).
+                let wheel_at = at;
+                // Over chrome only (`PointerOverUiPanel`).
+                if sup || p.over_ui.0 {
+                    continue;
+                }
+                let steps = locals.notches.feed(wheel);
+                let key = if steps > 0 {
+                    BindKey::WheelUp
+                } else {
+                    BindKey::WheelDown
+                };
+                let chord = Chord {
+                    alt,
+                    ctrl,
+                    shift,
+                    key,
+                };
+                if let Some(command) = resolve!(chord, false).map(str::to_owned) {
+                    for _ in 0..steps.unsigned_abs() {
+                        p.event_time.0 = wheel_at;
+                        press!(command.clone(), Held::Wheel);
+                        release!(Held::Wheel);
+                    }
+                }
+                continue;
+            }
+        };
+        let typing = p.capture.typing;
         let key = chord::normalize_key(ev.key_code);
         match ev.state {
             ButtonState::Pressed => {
@@ -532,9 +949,6 @@ pub(crate) fn latch_and_dispatch(
                             | KeyCode::ArrowUp
                             | KeyCode::ArrowDown
                     );
-                // A keyboard frame ate this one key (the world map's `OnKeyDown`, a cinematic);
-                // per key, so every other binding is untouched.
-                let eaten = p.capture.consumed.contains(&ev.key_code);
                 // A repeat is a key we already believe is down, the reference's test. Recorded
                 // before the gates below, so a key held through a focused box stays down.
                 let repeat = p.state.down.contains(&key);
@@ -570,74 +984,24 @@ pub(crate) fn latch_and_dispatch(
         }
     }
 
-    // ── Mouse buttons ── presses only with the cursor over the world (a frame owns its clicks),
-    // releases always.
-    for b in [
-        MouseButton::Left,
-        MouseButton::Right,
-        MouseButton::Middle,
-        MouseButton::Forward,
-        MouseButton::Back,
-    ] {
-        if buttons.just_pressed(b)
-            && !sup
-            && p.hover.0.is_none()
-            && !p.state.latched.iter().any(|(k, _)| *k == Held::Mouse(b))
-        {
-            let chord = Chord {
-                alt,
-                ctrl,
-                shift,
-                key: BindKey::Mouse(b),
-            };
-            if let Some(command) = resolve!(chord, false).map(str::to_owned) {
-                press!(command, Held::Mouse(b));
-            }
-        }
-        if buttons.just_released(b) {
-            release!(Held::Mouse(b));
-        }
-    }
-
-    // ── Wheel ── each notch is a press and its release, back to back: the reference hands one
-    // chord to its binding dispatch with `isDown=1` then `isDown=0` per wheel message. A `runOnUp`
-    // command runs both halves; a plain one's up leg is a no-op in the command runner. A
-    // trackpad's fractional lines carry to whole notches.
-    let wheel = wheel_lines(p.scroll.unit, p.scroll.delta.y);
-    // Over chrome only (`PointerOverUiPanel`).
-    if wheel != 0.0 && !sup && !p.over_ui.0 {
-        let steps = locals.notches.feed(wheel);
-        let key = if steps > 0 {
-            BindKey::WheelUp
-        } else {
-            BindKey::WheelDown
-        };
-        let chord = Chord {
-            alt,
-            ctrl,
-            shift,
-            key,
-        };
-        if let Some(command) = resolve!(chord, false).map(str::to_owned) {
-            for _ in 0..steps.unsigned_abs() {
-                press!(command.clone(), Held::Wheel);
-                release!(Held::Wheel);
-            }
-        }
-    }
-
     // ── The stuck-latch sweep ── a release the window never saw: a latch whose base key reads up
     // unlatches now and runs its up-half. The reference's two bulk clears land here too, since
     // bevy zeroes `ButtonInput` for both (see the clears above). UI keyboard focus never reaches
     // here.
     let mut stuck: Vec<Held> = Vec::new();
     for (k, _) in &p.state.latched {
-        if !physically_down(*k, &keys, &buttons) && !stuck.contains(k) {
+        if in_world && !physically_down(*k, &keys, &buttons) && !stuck.contains(k) {
             stuck.push(*k);
         }
     }
+    // No input event: the release reads the last event's time, which only an event's handler
+    // writes (`0xb499a4`).
     for k in stuck {
         release!(k);
+    }
+    if let Some(ui) = ui {
+        crate::ui_script::safe_world::release(p);
+        ui.finish(world, ui_inputs, &mut ui_locals);
     }
 }
 
@@ -767,10 +1131,25 @@ mod tests {
         });
     }
 
-    /// What a keyboard frame ate this frame. Set, not pushed: `feed_ui_input` rewrites the list
-    /// every pass.
-    fn frame_ate(app: &mut App, keys: &[KeyCode]) {
-        app.world_mut().resource_mut::<UiKeyboardCapture>().consumed = keys.to_vec();
+    /// A primary window, so the input pass's UI half runs and its key handlers answer.
+    fn with_window(app: &mut App) {
+        app.world_mut()
+            .spawn((Window::default(), bevy::window::PrimaryWindow));
+    }
+
+    /// Show or hide `EATER`, a keyboard frame whose `OnKeyDown` takes every key (the existence
+    /// gate), made on first use.
+    fn eater(app: &mut App, shown: bool) {
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(&format!(
+                "if not EATER then \
+                   EATER = CreateFrame('Frame', 'EATER') EATER:EnableKeyboard(true) \
+                   EATER:SetScript('OnKeyDown', function() end) \
+                 end \
+                 if {shown} then EATER:Show() else EATER:Hide() end"
+            ))
+            .expect("the eater loads");
     }
 
     /// One addon's `Bindings.xml` in the reference's shape: a `runOnUp` binding forking on
@@ -789,23 +1168,23 @@ mod tests {
         </Binding>
     </Bindings>"#;
 
-    /// The with-VM harness: a real engine table under the real [`latch_and_dispatch`], whose
-    /// probes derive the map, so the derivation is under test too.
+    /// The with-VM harness: a real engine table under the real [`run_input_pass`], in the world
+    /// and with no window, so its world half runs alone; its probes derive the map, so the
+    /// derivation is under test too.
     fn vm_harness(script: UiScript) -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
-            .init_resource::<UiKeyboardCapture>()
-            .init_resource::<PlayerUiHover>()
-            .init_resource::<PointerOverUiPanel>()
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
+        crate::ui_script::init_ui_half(&mut app);
+        app.insert_resource(State::new(crate::char_select::ClientState::InWorld))
             .init_resource::<BindingsState>()
             .init_resource::<BindingDispatch>()
-            .init_resource::<LayoutNames>()
+            .init_resource::<crate::async_clock::InputEventTime>()
             .init_resource::<FrameEdges>()
             // The frame's edges, read off the word and the one-shot verbs' calls by the tests.
             .add_systems(
                 Update,
                 (
-                    latch_and_dispatch,
+                    run_input_pass,
                     apply_waiting_binding_calls,
                     observe_frame_edges,
                 )
@@ -1526,6 +1905,27 @@ mod tests {
         assert_eq!(lua_str(&app, "PET1"), "");
     }
 
+    /// Each key message carries the modifier word as the messages before it in the pass left it
+    /// (key down sets its bit at `0x47f9da`, key up clears it at `0x47fa2c`, the event takes it at
+    /// `0x47f9eb`): Ctrl down, 1 down, Ctrl up in one pass is `CTRL-1`, and Ctrl up after a 1 down
+    /// that came first leaves it the bare `1`.
+    #[test]
+    fn a_key_binds_with_the_modifiers_its_own_message_carries() {
+        let mut app = harness();
+        press_key(&mut app, KeyCode::ControlLeft);
+        press_key(&mut app, KeyCode::Digit1);
+        release_key(&mut app, KeyCode::ControlLeft);
+        app.update();
+        assert_eq!(lua_str(&app, "PET1"), "down", "Ctrl was down at the 1");
+        assert_eq!(lua_str(&app, "AB1"), "");
+        let mut app = harness();
+        press_key(&mut app, KeyCode::Digit1);
+        press_key(&mut app, KeyCode::ControlLeft);
+        app.update();
+        assert_eq!(lua_str(&app, "AB1"), "down", "Ctrl came after the 1");
+        assert_eq!(lua_str(&app, "PET1"), "");
+    }
+
     /// The typing gate blocks new presses and releases nothing already held: holding W and
     /// pressing ENTER keeps you running.
     #[test]
@@ -1569,11 +1969,12 @@ mod tests {
     #[test]
     fn a_keyboard_frame_eating_its_own_toggle_key_does_not_stop_a_held_run() {
         let mut app = harness();
+        with_window(&mut app);
         press_key(&mut app, KeyCode::KeyW);
         app.update();
         assert!(state(&app).pressed(Input::MoveForward));
 
-        frame_ate(&mut app, &[KeyCode::KeyM]);
+        eater(&mut app, true);
         press_key(&mut app, KeyCode::KeyM);
         app.update();
         assert!(
@@ -1584,7 +1985,6 @@ mod tests {
         // The eaten key loses its binding...
         release_key(&mut app, KeyCode::KeyM);
         app.update();
-        frame_ate(&mut app, &[KeyCode::KeyX]);
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
@@ -1592,19 +1992,44 @@ mod tests {
             "the frame ate this key: its binding must not also fire"
         );
 
-        // ...and only that key.
+        // ...and a key no frame takes keeps its own.
         release_key(&mut app, KeyCode::KeyX);
         app.update();
-        frame_ate(&mut app, &[KeyCode::KeyM]);
+        eater(&mut app, false);
         press_key(&mut app, KeyCode::KeyX);
         app.update();
         assert!(
             state(&app).pressed(Input::Descend),
-            "consumption is per key, not per frame"
+            "consumption is the key message's own answer"
         );
         assert!(
             state(&app).pressed(Input::MoveForward),
             "and W has been held throughout"
+        );
+    }
+
+    /// Whether a frame took a key is each key message's own answer (`0x4943c0`), so only a press
+    /// no frame took reaches its binding (`0x4f6aeb` -> `0x4f6b56`): a frame that eats X and hides
+    /// itself in its `OnKeyDown` leaves the next X of the same pass to its binding.
+    #[test]
+    fn a_key_a_frame_ate_earlier_in_the_pass_still_binds_when_no_frame_takes_it() {
+        let mut app = harness();
+        with_window(&mut app);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "local f = CreateFrame('Frame', 'HIDER') f:EnableKeyboard(true) \
+                 f:SetScript('OnKeyDown', function(self) self:Hide() end) f:Show()",
+            )
+            .expect("the frame loads");
+        app.update();
+        press_key(&mut app, KeyCode::KeyX);
+        release_key(&mut app, KeyCode::KeyX);
+        press_key(&mut app, KeyCode::KeyX);
+        app.update();
+        assert!(
+            state(&app).pressed(Input::Descend),
+            "the second X reached its binding"
         );
     }
 
@@ -2003,5 +2428,776 @@ mod tests {
             "Q",
             "the live set is active when UPDATE_BINDINGS runs"
         );
+    }
+
+    /// Three bindings that log their runs in the order they ran.
+    const ORDER_BINDINGS: &str = r#"<Bindings>
+        <Binding name="LOGKEY" header="PROBE">ORDER = (ORDER or "") .. "k"</Binding>
+        <Binding name="LOGBUTTON">ORDER = (ORDER or "") .. "b"</Binding>
+        <Binding name="LOGWHEEL">ORDER = (ORDER or "") .. "w"</Binding>
+    </Bindings>"#;
+
+    /// The input pass takes one message per call, the next only once the last one's dispatch has
+    /// returned (`0x869e00`, pumping at `0x869f3f`-`0x869fb6`), so a button edge and a wheel message
+    /// run their bindings in the window's order with the keys: a wheel, a button, then a key, posted
+    /// in that order, run in that order.
+    #[test]
+    fn button_and_wheel_bindings_run_in_the_windows_order_with_the_keys() {
+        use bevy::window::WindowEvent;
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(
+            1,
+            Some(vec![
+                ("J".to_string(), "LOGKEY".to_string()),
+                ("BUTTON2".to_string(), "LOGBUTTON".to_string()),
+                ("MOUSEWHEELUP".to_string(), "LOGWHEEL".to_string()),
+            ]),
+        );
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let notch = MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: Entity::PLACEHOLDER,
+        };
+        let right = MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        };
+        let j = KeyboardInput {
+            key_code: KeyCode::KeyJ,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        world.write_message(notch);
+        world.write_message(WindowEvent::MouseWheel(notch));
+        world.write_message(right);
+        world.write_message(WindowEvent::MouseButtonInput(right));
+        world.write_message(j.clone());
+        world.write_message(WindowEvent::KeyboardInput(j));
+        app.update();
+        assert_eq!(lua_str(&app, "ORDER"), "wbk");
+    }
+
+    /// The pass resolves each key through the live table's active binding modes as its message is
+    /// dispatched (`0x5622e0`), the higher mode first (`0x55e470`): with combat mode 1 on
+    /// (`0x5206e0` -> `0x55e550`), a key bound in modes 0 and 1 runs its mode-1 command, and with
+    /// it off its mode-0 one.
+    #[test]
+    fn a_key_takes_its_mode_one_binding_in_the_pass_while_mode_one_is_on() {
+        const BINDINGS: &str = r#"<Bindings>
+            <Binding name="LOGKEY" header="PROBE">ORDER = (ORDER or "") .. "k"</Binding>
+            <Binding name="LOGCOMBAT">ORDER = (ORDER or "") .. "c"</Binding>
+        </Bindings>"#;
+        let run = |combat: bool| {
+            let mut script = with_addon(BINDINGS);
+            script.seed_binding_set_modes(
+                1,
+                Some([
+                    vec![("K".to_string(), "LOGKEY".to_string())],
+                    vec![("K".to_string(), "LOGCOMBAT".to_string())],
+                    Vec::new(),
+                    Vec::new(),
+                ]),
+            );
+            script.load_binding_set(1);
+            script.set_binding_mode(1, combat);
+            let mut app = vm_harness(script);
+            press_key(&mut app, KeyCode::KeyK);
+            app.update();
+            lua_str(&app, "ORDER")
+        };
+        assert_eq!(run(true), "c", "mode 1 on: its binding");
+        assert_eq!(run(false), "k", "mode 1 off: the mode-0 binding");
+    }
+
+    /// A pointer move is a message of the pass like any other (`0x47fea0`), its UI handler moving
+    /// the hover (`0x4945a0`) before the next message: a press after a move onto a frame goes to
+    /// the frame, not to the button's binding, though the frame began with the pointer elsewhere.
+    #[test]
+    fn a_press_after_a_pointer_move_in_one_pass_goes_where_the_move_left_the_pointer() {
+        use bevy::window::{CursorMoved, WindowEvent, WindowResolution};
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(1, Some(vec![("BUTTON2".into(), "LOGBUTTON".into())]));
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+        let id = app
+            .world_mut()
+            .spawn((window, bevy::window::PrimaryWindow))
+            .id();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
+                 b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                 b:SetScript('OnMouseDown', function() DOWN = 'down' end) b:Show()",
+            )
+            .expect("the frame loads");
+        app.update();
+        let at = Vec2::new(520.0, 768.0 - 320.0);
+        let right = MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window: id,
+        };
+        let world = app.world_mut();
+        world.write_message(WindowEvent::CursorMoved(CursorMoved {
+            window: id,
+            position: at,
+            delta: None,
+        }));
+        world.write_message(right);
+        world.write_message(WindowEvent::MouseButtonInput(right));
+        app.update();
+        assert_eq!(lua_str(&app, "DOWN"), "down", "the frame took the press");
+        assert_eq!(lua_str(&app, "ORDER"), "", "and the binding never ran");
+    }
+
+    /// Losing the capture with a drag going (`WM_CAPTURECHANGED`, posted at `0x869e00`) releases
+    /// each held button as a mouse-up of its own (`0x4800f0` at `0x480170`, `0x47ff10` at
+    /// `0x480117`): the dragged frame runs `OnDragStop` (`0x48fd14`) and no `OnMouseUp`
+    /// (`0x48fd3a`), and `IsMouseButtonDown` reads the button up.
+    #[test]
+    fn a_focus_loss_mid_drag_stops_the_drag() {
+        use bevy::window::{CursorMoved, WindowEvent, WindowFocused, WindowResolution};
+        let mut app = vm_harness(with_addon(ORDER_BINDINGS));
+        app.add_message::<WindowEvent>();
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+        let id = app
+            .world_mut()
+            .spawn((window, bevy::window::PrimaryWindow))
+            .id();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "LOG = '' local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) \
+                 b:SetHeight(40) b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                 b:RegisterForDrag('LeftButton') \
+                 b:SetScript('OnDragStart', function() LOG = LOG .. 'start ' end) \
+                 b:SetScript('OnDragStop', function() LOG = LOG .. 'stop ' end) \
+                 b:SetScript('OnMouseUp', function() LOG = LOG .. 'up ' end) b:Show()",
+            )
+            .expect("the frame loads");
+        app.update();
+        let moved = |app: &mut App, x: f32| {
+            app.world_mut()
+                .write_message(WindowEvent::CursorMoved(CursorMoved {
+                    window: id,
+                    position: Vec2::new(x, 768.0 - 320.0),
+                    delta: None,
+                }));
+        };
+        moved(&mut app, 510.0);
+        let left = MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: id,
+        };
+        app.world_mut().write_message(left);
+        app.world_mut()
+            .write_message(WindowEvent::MouseButtonInput(left));
+        app.update();
+        moved(&mut app, 530.0);
+        app.update();
+        assert_eq!(lua_str(&app, "LOG"), "start ", "the move started the drag");
+        app.world_mut()
+            .write_message(WindowEvent::WindowFocused(WindowFocused {
+                window: id,
+                focused: false,
+            }));
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("LEFT = IsMouseButtonDown('LeftButton') and 'held' or 'up'")
+            .expect("the read runs");
+        assert_eq!(
+            lua_str(&app, "LOG"),
+            "start stop ",
+            "the loss ended the drag"
+        );
+        assert_eq!(lua_str(&app, "LEFT"), "up", "and the button reads up");
+    }
+
+    /// The game UI's mouse-down filter (`0x51fa50` at `0x49551e`) runs ahead of every frame while
+    /// no frame holds the capture (`0x495514`): a right press with a payload in a global it tests
+    /// (`0x51fa66`-`0x51faa1`) or a gift wrap armed clears the cursor (`0x519280` at `0x51fab0`)
+    /// and is taken whole (`0x51fab8`), so neither the frame under the pointer nor the button's
+    /// binding sees it. A set on the cursor is in none of them (`0x520e00`): its press goes on. A
+    /// frame holding the capture takes the press past the filter. A press the filter takes still
+    /// sets the event layer's button bit (`0x47fe54`), which `IsMouseButtonDown` reads
+    /// (`0x47d1d0` at `0x5148d9`).
+    #[test]
+    fn a_right_press_with_the_cursor_held_only_clears_it() {
+        use bevy::window::{WindowEvent, WindowResolution};
+        // `held` arms the cursor; `on_frame` puts the pointer on the frame; `capture` holds the
+        // left button on the frame first. Returns (OnMouseDown ran, binding ran, cursor left held,
+        // `IsMouseButtonDown("RightButton")` after the press).
+        let press = |held: &str, on_frame: bool, capture: bool| {
+            let mut script = with_addon(ORDER_BINDINGS);
+            script.seed_binding_set(
+                1,
+                Some(vec![
+                    ("BUTTON2".into(), "LOGBUTTON".into()),
+                    ("BUTTON1".into(), "LOGKEY".into()),
+                ]),
+            );
+            script.load_binding_set(1);
+            match held {
+                "money" => script.set_cursor_for_test(benilla_ui::script::CursorPayload::Money(
+                    benilla_ui::script::CursorMoney { copper: 5 },
+                )),
+                "wrap" => script.arm_gift_wrap(0, 1),
+                "set" => {
+                    script.set_cursor_for_test(benilla_ui::script::CursorPayload::EquipmentSet(
+                        benilla_ui::script::CursorEquipmentSet {
+                            id: 1,
+                            texture: None,
+                        },
+                    ))
+                }
+                _ => {}
+            }
+            let mut app = vm_harness(script);
+            app.add_message::<WindowEvent>();
+            let mut window = Window {
+                resolution: WindowResolution::new(1024, 768),
+                ..default()
+            };
+            let at = if on_frame {
+                Vec2::new(520.0, 768.0 - 320.0)
+            } else {
+                Vec2::new(10.0, 10.0)
+            };
+            window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+            let id = app
+                .world_mut()
+                .spawn((window, bevy::window::PrimaryWindow))
+                .id();
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .run(
+                    "local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
+                     b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                     b:SetScript('OnMouseDown', function(_, which) DOWN = (DOWN or '') .. which end) \
+                     b:Show()",
+                )
+                .expect("the frame loads");
+            app.update();
+            app.world_mut()
+                .write_message(WindowEvent::CursorMoved(bevy::window::CursorMoved {
+                    window: id,
+                    position: at,
+                    delta: None,
+                }));
+            let post = |app: &mut App, button| {
+                let edge = MouseButtonInput {
+                    button,
+                    state: ButtonState::Pressed,
+                    window: id,
+                };
+                let world = app.world_mut();
+                world.write_message(edge);
+                world.write_message(WindowEvent::MouseButtonInput(edge));
+            };
+            if capture {
+                post(&mut app, MouseButton::Left);
+            }
+            post(&mut app, MouseButton::Right);
+            app.update();
+            let held = app
+                .world()
+                .non_send_resource::<UiScript>()
+                .cursor_payload()
+                .is_some()
+                || app
+                    .world()
+                    .non_send_resource::<UiScript>()
+                    .gift_wrap_armed()
+                    .is_some();
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .run("RIGHT = IsMouseButtonDown('RightButton') and 'held' or 'up'")
+                .expect("the read runs");
+            (
+                lua_str(&app, "DOWN").contains("RightButton"),
+                lua_str(&app, "ORDER").contains('b'),
+                held,
+                lua_str(&app, "RIGHT") == "held",
+            )
+        };
+        assert_eq!(
+            press("", true, false),
+            (true, false, false, true),
+            "an empty cursor: the frame takes the press"
+        );
+        assert_eq!(
+            press("", false, false),
+            (false, true, false, true),
+            "an empty cursor off the frames: the binding runs"
+        );
+        for held in ["money", "wrap"] {
+            assert_eq!(
+                press(held, true, false),
+                (false, false, false, true),
+                "{held} on the frame: the filter only clears the cursor, the button still down"
+            );
+            assert_eq!(
+                press(held, false, false),
+                (false, false, false, true),
+                "{held} off the frames: no binding either"
+            );
+        }
+        assert_eq!(
+            press("set", true, false),
+            (true, false, true, true),
+            "a set on the frame: the frame takes the press, the set stays"
+        );
+        assert_eq!(
+            press("set", false, false),
+            (false, true, true, true),
+            "a set off the frames: the binding runs, the set stays"
+        );
+        assert_eq!(
+            press("money", true, true),
+            (true, false, true, true),
+            "a frame holding the capture takes the press past the filter"
+        );
+    }
+
+    /// While the mouse is in relative mode (`[event+0x10]`, `0x51fac0`), the game UI's filter
+    /// sends every press and release straight to the world frame (`0x51fada`, `0x51faea`) and
+    /// takes it: the frame under the pinned pointer sees neither edge and takes no capture, the
+    /// world frame runs its `OnMouseDown` and `OnMouseUp` (`0x48fc30`, `0x48fd84`), and the
+    /// button's binding runs (`0x563150` at `0x4f6c76`). The mode turns relative inside the call
+    /// that sets the word's first mouse bit (`0x512d60` at `0x5fa275`), which moves the mouse focus
+    /// to the world frame (`0x493fb0` at `0x512d7d`): the hovered frame's `OnLeave` and the world
+    /// frame's `OnEnter` run with no motion, and a frame holding the capture gets the kept press
+    /// back as its mouse-up and loses the capture (`0x49402c`, `0x494043`), so the next press is
+    /// the world frame's too. That mouse-up is at the screen origin (`0x494021`), where a Button
+    /// tests its rect for the click (`0x96fb9f`), and the pointer does not move.
+    #[test]
+    fn a_press_in_relative_mode_goes_straight_to_the_world_frame() {
+        use bevy::window::{WindowEvent, WindowResolution};
+        // `relative` arms the look before the right press; `capture` holds the left button on the
+        // frame in an earlier pass; `origin` stretches the frame over the screen origin. Returns
+        // (frame's scripts, world frame's scripts, binding ran, a frame holds the capture after
+        // the right press, the stored pointer kept across the mode's entry: the forged mouse-up
+        // carries the origin, and the frame half that runs it writes no pointer).
+        let press = |relative: bool, capture: bool, origin: bool| {
+            let mut script = with_addon(ORDER_BINDINGS);
+            script.seed_binding_set(1, Some(vec![("BUTTON2".into(), "LOGBUTTON".into())]));
+            script.load_binding_set(1);
+            let mut app = vm_harness(script);
+            app.add_message::<WindowEvent>();
+            let mut window = Window {
+                resolution: WindowResolution::new(1024, 768),
+                ..default()
+            };
+            window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+            let id = app
+                .world_mut()
+                .spawn((window, bevy::window::PrimaryWindow))
+                .id();
+            let place = if origin {
+                "b:SetWidth(560) b:SetHeight(360) b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 0, 0)"
+            } else {
+                "b:SetWidth(40) b:SetHeight(40) b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300)"
+            };
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .run(&format!(
+                    "FRAME, WORLD = '', '' \
+                     local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
+                     w:EnableMouse(true) \
+                     w:SetScript('OnMouseDown', function(_, b) WORLD = WORLD .. 'd' .. b end) \
+                     w:SetScript('OnMouseUp', function(_, b) WORLD = WORLD .. 'u' .. b end) \
+                     w:SetScript('OnEnter', function(_, m) if not m then WORLD = WORLD .. 'e' end end) \
+                     w:Show() \
+                     local b = CreateFrame('Button', 'PROBEBOX') {place} \
+                     b:SetScript('OnMouseDown', function(_, x) FRAME = FRAME .. 'd' .. x end) \
+                     b:SetScript('OnMouseUp', function(_, x) FRAME = FRAME .. 'u' .. x end) \
+                     b:SetScript('OnLeave', function(_, m) if not m then FRAME = FRAME .. 'l' end end) \
+                     b:SetScript('OnClick', function(_, x) FRAME = FRAME .. 'c' .. x end) \
+                     b:Show()",
+                ))
+                .expect("the frames load");
+            app.update();
+            // The window's pointer moves onto the frame, as the window reports it.
+            app.world_mut()
+                .get_mut::<Window>(id)
+                .expect("the window")
+                .set_cursor_position(Some(Vec2::new(520.0, 768.0 - 320.0)));
+            app.world_mut()
+                .write_message(WindowEvent::CursorMoved(bevy::window::CursorMoved {
+                    window: id,
+                    position: Vec2::new(520.0, 768.0 - 320.0),
+                    delta: None,
+                }));
+            // The pointer settles over the frame, its hover, ahead of the mode's entry.
+            app.update();
+            let post = |app: &mut App, button, state| {
+                let edge = MouseButtonInput {
+                    button,
+                    state,
+                    window: id,
+                };
+                let world = app.world_mut();
+                world.write_message(edge);
+                world.write_message(WindowEvent::MouseButtonInput(edge));
+            };
+            if capture {
+                post(&mut app, MouseButton::Left, ButtonState::Pressed);
+                app.update();
+            }
+            let pointer = |app: &App| {
+                app.world()
+                    .non_send_resource::<UiScript>()
+                    .cursor_position()
+            };
+            let before = pointer(&app);
+            if relative {
+                // A key's `TurnOrActionStart`, inside its call.
+                crate::player::mover_sync::start(
+                    app.world_mut(),
+                    benilla_ui::script::HeldInput::TurnOrAction,
+                );
+            }
+            // Over the frame, never the origin, so a frame half that wrote the forged up's
+            // coordinates into the pointer would fail it.
+            let stayed = pointer(&app) == before && before != (0.0, 0.0);
+            post(&mut app, MouseButton::Right, ButtonState::Pressed);
+            app.update();
+            let held = app
+                .world()
+                .non_send_resource::<UiScript>()
+                .mouse_capture_held();
+            post(&mut app, MouseButton::Right, ButtonState::Released);
+            app.update();
+            (
+                lua_str(&app, "FRAME"),
+                lua_str(&app, "WORLD"),
+                lua_str(&app, "ORDER").contains('b'),
+                held,
+                stayed,
+            )
+        };
+        assert_eq!(
+            press(false, false, false),
+            (
+                "dRightButtonuRightButton".to_string(),
+                String::new(),
+                false,
+                true,
+                true
+            ),
+            "the normal mode: the frame takes both edges and the capture"
+        );
+        assert_eq!(
+            press(true, false, false),
+            (
+                "l".to_string(),
+                "edRightButtonuRightButton".to_string(),
+                true,
+                false,
+                true
+            ),
+            "relative mode: the focus is the world frame's, which takes both, the binding runs, \
+             no capture"
+        );
+        assert_eq!(
+            press(true, true, false),
+            (
+                "dLeftButtonluLeftButton".to_string(),
+                "edRightButtonuRightButton".to_string(),
+                true,
+                false,
+                true
+            ),
+            "the capture gets its press back as a mouse-up at the mode's entry, at the screen \
+             origin outside its rect so no click, the pointer kept, and the next press goes \
+             straight to the world frame"
+        );
+        assert_eq!(
+            press(true, true, true),
+            (
+                "dLeftButtonluLeftButtoncLeftButton".to_string(),
+                "edRightButtonuRightButton".to_string(),
+                true,
+                false,
+                true
+            ),
+            "a Button whose rect covers the screen origin clicks on the forged mouse-up"
+        );
+    }
+
+    /// The world enter behind the loading cover clears the whole word (`0x5fa450` at `0x5fac72`),
+    /// and the clear of its last mouse bit returns the mouse to normal mode (`0x512dc0` at
+    /// `0x5fa569`), which arms the hover repick (`0x512dd8`): the frame under the still pointer
+    /// gets its `OnEnter` at the next layer update, with no move.
+    #[test]
+    fn the_world_enter_clear_returns_the_mouse_to_normal_mode() {
+        use bevy::window::{WindowEvent, WindowResolution};
+        let mut app = vm_harness(with_addon(ORDER_BINDINGS));
+        app.add_message::<WindowEvent>();
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        let at = Vec2::new(520.0, 768.0 - 320.0);
+        window.set_cursor_position(Some(at));
+        let id = app
+            .world_mut()
+            .spawn((window, bevy::window::PrimaryWindow))
+            .id();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "FRAME = '' \
+                 local w = CreateFrame('WorldFrame', 'PROBEWORLD') w:SetAllPoints() \
+                 w:EnableMouse(true) w:Show() \
+                 local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) b:SetHeight(40) \
+                 b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                 b:SetScript('OnEnter', function(_, m) FRAME = FRAME .. 'e' end) \
+                 b:SetScript('OnLeave', function(_, m) FRAME = FRAME .. 'l' end) \
+                 b:Show()",
+            )
+            .expect("the frames load");
+        app.update();
+        app.world_mut()
+            .write_message(WindowEvent::CursorMoved(bevy::window::CursorMoved {
+                window: id,
+                position: at,
+                delta: None,
+            }));
+        app.update();
+        let tick = |app: &mut App| {
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .tick(0.0);
+        };
+        tick(&mut app);
+        assert_eq!(
+            lua_str(&app, "FRAME"),
+            "e",
+            "the pointer settles on the frame"
+        );
+        crate::player::mover_sync::start(
+            app.world_mut(),
+            benilla_ui::script::HeldInput::TurnOrAction,
+        );
+        app.update();
+        tick(&mut app);
+        assert_eq!(
+            lua_str(&app, "FRAME"),
+            "el",
+            "relative mode moves the focus to the world frame"
+        );
+        app.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
+        app.update();
+        assert!(!crate::player::mover_sync::mouse_bits(app.world()));
+        tick(&mut app);
+        assert_eq!(
+            lua_str(&app, "FRAME"),
+            "ele",
+            "the clear's normal mode repicks the frame under the still pointer"
+        );
+    }
+
+    /// Each message is matched to the window's post of it: a key no window posted (a probe's) does
+    /// not take the slot of the key the window did post, and runs after the window's messages.
+    #[test]
+    fn a_message_the_window_did_not_post_takes_no_posted_slot() {
+        use bevy::window::WindowEvent;
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(
+            1,
+            Some(vec![
+                ("J".to_string(), "LOGKEY".to_string()),
+                ("K".to_string(), "LOGBUTTON".to_string()),
+                ("MOUSEWHEELUP".to_string(), "LOGWHEEL".to_string()),
+            ]),
+        );
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let key = |k| KeyboardInput {
+            key_code: k,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let notch = MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        world.write_message(key(KeyCode::KeyJ));
+        world.write_message(notch);
+        world.write_message(WindowEvent::MouseWheel(notch));
+        world.write_message(key(KeyCode::KeyK));
+        world.write_message(WindowEvent::KeyboardInput(key(KeyCode::KeyK)));
+        app.update();
+        assert_eq!(lua_str(&app, "ORDER"), "wbk");
+    }
+
+    /// A relative move is the cursor's offset read as its message is handled
+    /// (`0x86a627`-`0x86a661`), so the device motions between two other events are one move: two
+    /// motions, a key, then a motion, make two moves, the first their sum.
+    #[test]
+    fn device_motions_between_two_events_are_one_relative_move() {
+        use bevy::ecs::system::SystemState;
+        use bevy::input::mouse::MouseMotion;
+        use bevy::window::WindowEvent;
+        let mut script = with_addon(ORDER_BINDINGS);
+        script.seed_binding_set(1, Some(vec![("J".to_string(), "LOGKEY".to_string())]));
+        script.load_binding_set(1);
+        let mut app = vm_harness(script);
+        app.add_message::<WindowEvent>();
+        let mut inputs = SystemState::<DispatchInputs>::new(app.world_mut());
+        let j = KeyboardInput {
+            key_code: KeyCode::KeyJ,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        for delta in [Vec2::new(3.0, 1.0), Vec2::new(4.0, -2.0)] {
+            world.write_message(MouseMotion { delta });
+            world.write_message(WindowEvent::MouseMotion(MouseMotion { delta }));
+        }
+        world.write_message(j.clone());
+        world.write_message(WindowEvent::KeyboardInput(j));
+        let last = MouseMotion {
+            delta: Vec2::new(-5.0, 0.0),
+        };
+        world.write_message(last);
+        world.write_message(WindowEvent::MouseMotion(last));
+        let mut p = inputs.get_mut(world);
+        let keys = p.keyboard.read().cloned().collect();
+        let taken: Vec<Option<Vec2>> = taken_in_order(keys, &mut p)
+            .iter()
+            .map(|t| match t {
+                Taken::Look(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            [Some(Vec2::new(7.0, -1.0)), None, Some(Vec2::new(-5.0, 0.0))]
+        );
+    }
+
+    /// `#1695` (`0x5206e0` -> `0x55e550`): combat binding mode 1 activates when our player has
+    /// `UNIT_FLAG_IN_COMBAT`, `MODE_AUTO`, or melee `Engaged`/`AttackSent`, firing
+    /// `UPDATE_BINDINGS` on transitions only.
+    #[test]
+    fn refresh_combat_binding_layer_tracks_combat_auto_ranged_and_melee() {
+        use crate::auto_combat::{CombatModeFlags, MODE_AUTO};
+        use crate::creature_anim::{AttackSent, Engaged};
+        use crate::net::{ObjectStore, SelfPlayer};
+        use benilla_protocol::{field, ObjectFields};
+
+        let mut world = World::new();
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+                UPDATES = 0
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("UPDATE_BINDINGS")
+                f:SetScript("OnEvent", function() UPDATES = UPDATES + 1 end)
+                "#,
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+        world.init_resource::<CombatModeFlags>();
+
+        let me = world
+            .spawn((SelfPlayer, ObjectStore(ObjectFields::from_pairs(&[]))))
+            .id();
+
+        let mode1 = |w: &World| {
+            w.get_non_send_resource::<UiScript>()
+                .unwrap()
+                .binding_mode_enabled(1)
+        };
+        let updates = |w: &World| {
+            w.get_non_send_resource::<UiScript>()
+                .unwrap()
+                .eval::<i64>("return UPDATES")
+                .unwrap()
+        };
+
+        // Idle: mode 1 stays off, no event.
+        refresh_combat_binding_layer(&mut world);
+        assert!(!mode1(&world));
+        assert_eq!(updates(&world), 0);
+
+        // 1. UNIT_FLAG_IN_COMBAT (0x80000) turns mode 1 on.
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[(
+                field::FIELD_UNIT_FLAGS,
+                0x0008_0000,
+            )])));
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // 2. Adding MODE_AUTO while already active does not re-fire.
+        world.resource_mut::<CombatModeFlags>().0 = MODE_AUTO;
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // Dropping combat flag while MODE_AUTO is still set keeps mode 1 active.
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[])));
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // 3. Dropping MODE_AUTO while Engaged/AttackSent is set keeps mode 1 active.
+        world.entity_mut(me).insert(Engaged(0x42));
+        world.resource_mut::<CombatModeFlags>().0 = 0;
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        world.entity_mut(me).remove::<Engaged>();
+        world.entity_mut(me).insert(AttackSent);
+        refresh_combat_binding_layer(&mut world);
+        assert!(mode1(&world));
+        assert_eq!(updates(&world), 1);
+
+        // 4. All three off: mode 1 disables and fires UPDATE_BINDINGS once.
+        world.entity_mut(me).remove::<AttackSent>();
+        refresh_combat_binding_layer(&mut world);
+        assert!(!mode1(&world));
+        assert_eq!(updates(&world), 2);
     }
 }

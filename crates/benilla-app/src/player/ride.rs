@@ -35,22 +35,13 @@ fn carry_by(player: &mut Player, cam: &mut FlyCam, boat: Option<&Transform>) {
     let dyaw = (yaw_now - ride.boat_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI;
     ride.boat_yaw = yaw_now;
-    // This frame's mouse turn: what the facing has over the one the block last wrote.
-    let looked = player
-        .driven
-        .wrote
-        .map_or(0.0, |(_, f)| player.face_yaw - f);
     player.pos = world;
     player.face_yaw = wrap_pi(player.face_yaw + dyaw);
     player.model_yaw = wrap_pi(player.model_yaw + dyaw);
     cam.yaw = wrap_pi(cam.yaw + dyaw);
-    // The carry is the block's own frame moving, not a write from elsewhere; the mouse's turn on
-    // top of it still is one, and goes into the block as its facing set. 12340 keeps the freelook
-    // yaw in the rider's transport-relative frame (`0x601a70` re-bases it on vtable +0x38,
-    // `0x6e6f60`, the block's own facing) and hands it on each frame as that facing
-    // (`0x6023d0` -> `0x5fb260` -> `0x72ea50` -> `0x6ee3a0`, move event 0x13): a deck turn alone
-    // sets nothing, a mouse turn sets the block's facing by the turn.
-    let carried = (player.pos, player.face_yaw - looked);
+    // The carry is the block's own frame moving, not a write from elsewhere: a facing set is on
+    // that frame already (`0x6ee3a0`), and a deck turn alone sets nothing.
+    let carried = (player.pos, player.face_yaw);
     if let Some(w) = player.driven.wrote.as_mut() {
         *w = carried;
     }
@@ -81,27 +72,62 @@ mod tests {
         (player, cam)
     }
 
-    /// A mouse turn made on a deck stays a facing change for the block: the carry moves the
-    /// written facing by the deck's turn alone.
+    /// A mouse turn's facing set on a deck is queued on the deck's frame (`0x6ee3a0`), so the deck
+    /// turning before the set runs carries it: the carry moves the facing and the written facing by
+    /// the deck's turn alone, and queues nothing.
     #[test]
-    fn a_mouse_turn_on_a_turning_deck_still_reaches_the_block() {
-        let (mut player, mut cam) = rider(0.5 + 0.3, 0.5);
-        let boat = Transform::from_xyz(10.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.1));
+    fn a_set_on_a_turning_deck_is_on_the_decks_frame() {
+        let (mut player, mut cam) = rider(0.5, 0.5);
+        player.ride.as_mut().unwrap().boat_yaw = 0.2;
+        player.queue_facing(0.8, 7);
+        let boat = Transform::from_xyz(10.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.3));
         carry_by(&mut player, &mut cam, Some(&boat));
         let (pos, wrote) = player.driven.wrote.unwrap();
         assert!((player.face_yaw - 0.9).abs() < 1e-5, "{}", player.face_yaw);
-        assert!((wrote - 0.6).abs() < 1e-5, "written {wrote}");
+        assert_eq!(wrote, player.face_yaw);
         assert_eq!(pos, player.pos);
         assert!(player.pos.distance(boat * Vec3::new(1.0, 2.0, 3.0)) < 1e-5);
+        let queued = player.driven.queue.timed();
+        assert!(
+            matches!(queued[..], [(7, super::super::move_queue::MoveEvent::Facing(f))] if (f - 0.6).abs() < 1e-5),
+            "{queued:?}"
+        );
     }
 
-    /// With no mouse turn the carried facing is the written one: nothing reaches the block.
+    /// With no set the carried facing is the written one: nothing reaches the block.
     #[test]
     fn a_still_rider_owes_no_facing_set() {
         let (mut player, mut cam) = rider(0.5, 0.5);
         let boat = Transform::from_rotation(Quat::from_rotation_y(-0.2));
         carry_by(&mut player, &mut cam, Some(&boat));
         assert_eq!(player.driven.wrote.unwrap().1, player.face_yaw);
+        assert!(player.driven.queue.is_empty());
+    }
+
+    /// A rider on a flagged transport with no arm or clock keeps its ride: the carry follows the
+    /// object it boarded, whatever its template (`0x74b3f0` at `0x6ec43d`, `0x712f20`).
+    #[test]
+    fn an_unarmed_transport_keeps_its_rider() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let boat = world
+            .spawn((
+                crate::net::Guid(0x1fc0_0000_0000_0012),
+                Transform::from_xyz(10.0, 0.0, 0.0),
+                super::super::go_store(0x8),
+            ))
+            .id();
+        let (mut player, mut cam) = rider(0.5, 0.5);
+        player.ride.as_mut().unwrap().entity = boat;
+        world.insert_resource(player);
+        world
+            .run_system_once(move |mut p: ResMut<Player>, t: TransportQuery| {
+                carry(&mut p, &mut cam, &t);
+            })
+            .unwrap();
+        let player = world.resource::<Player>();
+        assert!(player.ride.is_some(), "kept aboard");
+        assert_eq!(player.pos, Vec3::new(11.0, 2.0, 3.0));
     }
 
     /// A deck streamed out drops the ride.

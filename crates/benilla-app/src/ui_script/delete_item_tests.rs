@@ -484,7 +484,7 @@ fn prompts(world: &mut World) -> i64 {
     s.eval::<i64>("return heard").unwrap()
 }
 
-/// How a press's click settles at the release, by `feed_ui_input`'s claim and the click test.
+/// How a press's click settles at the release, by the input pass's UI claim and the click test.
 #[derive(Clone, Copy)]
 enum Settled {
     /// The press was not claimed: the select's click.
@@ -546,11 +546,6 @@ fn the_press_pick_decides_the_prompt_on_every_leg() {
         distance: 10.0,
         ..Hovered::default()
     };
-    let refused = Hovered {
-        refused: true,
-        distance: 10.0,
-        ..Hovered::default()
-    };
     let at = |hovered: Hovered, object: HoveredObject, occlusion: PickOcclusion| PressPick {
         hovered,
         object,
@@ -561,7 +556,6 @@ fn the_press_pick_decides_the_prompt_on_every_leg() {
     for (name, press, settled, expected) in [
         ("a unit", at(hover, none.1, terrain()), Click, 0),
         ("a corpse", at(corpse, none.1, terrain()), Click, 0),
-        ("a refused unit", at(refused, none.1, terrain()), Click, 0),
         (
             "a unit before a GameObject",
             at(hover, far_object, terrain()),

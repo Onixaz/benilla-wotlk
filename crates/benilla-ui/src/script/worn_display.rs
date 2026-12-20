@@ -12,6 +12,8 @@ use super::VerbSend;
 const HIDE_HELM: u32 = 0x400;
 /// `PLAYER_FLAGS_HIDE_CLOAK`.
 const HIDE_CLOAK: u32 = 0x800;
+/// `PLAYER_FLAGS_ALLOW_LOW_LEVEL_RAID` (`0x51d5c8`: byte `+0xa` bit 0 of player fields at `+0x8`).
+const ALLOW_LOW_LEVEL_RAID: u32 = 0x10000;
 
 impl super::UiScript {
     /// A test's `PLAYER_FLAGS` for our player, read where no view is lent.
@@ -94,6 +96,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+
+    // `GetAllowLowLevelRaid()` (`0x51d5a0`): `PLAYER_FLAGS & 0x10000` on our active player, 1 or nil.
+    g.set(
+        "GetAllowLowLevelRaid",
+        lua.create_function(|lua, ()| {
+            Ok(super::binding_abi::flag(
+                our_flags(lua).is_some_and(|f| f & ALLOW_LOW_LEVEL_RAID != 0),
+            ))
+        })?,
+    )?;
+
+    // `SetAllowLowLevelRaid(allow)` (`0x51d600`): while our active player is held, reads arg 1 as
+    // a boolean defaulting to true (`0x815500(L, 1, 1)`) and sends `0x508` and `0x509`.
+    g.set(
+        "SetAllowLowLevelRaid",
+        lua.create_function(|lua, args: MultiValue| {
+            if our_flags(lua).is_some() {
+                let allow = super::binding_abi::bool_or_default(args.front(), true);
+                send(lua, VerbSend::AllowLowLevelRaid(allow));
+            }
+            Ok(())
+        })?,
+    )?;
     Ok(())
 }
 

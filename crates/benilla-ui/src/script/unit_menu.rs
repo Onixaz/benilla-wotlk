@@ -267,10 +267,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok((d.raid + 1, d.player_raid + 1))
         })?,
     )?;
-    // CanChangePlayerDifficulty() (`0x52d000`): only on a dynamic raid map, which benilla has none of.
+    // CanChangePlayerDifficulty() (`0x52d000`): whether the player can switch dynamic raid
+    // difficulty (`0x52cbc0`) and whether the switch cooldown (`[0xbd1984]`) is clear.
     g.set(
         "CanChangePlayerDifficulty",
-        lua.create_function(|_, ()| Ok((false, true)))?,
+        lua.create_function(|lua, ()| {
+            let can = super::instance::can_change_player_difficulty(lua);
+            let on_cooldown = super::live::read_live(|l| l.difficulty_change_cooldown_secs())
+                .flatten()
+                .is_some_and(|secs| secs > 0);
+            Ok((can, !on_cooldown))
+        })?,
     )?;
     // HasLFGRestrictions() (`0x52c350`): the group list's LFG-restricted bit, a boolean.
     g.set(

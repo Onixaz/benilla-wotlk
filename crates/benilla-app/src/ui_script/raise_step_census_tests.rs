@@ -47,11 +47,6 @@ const READ_AT_THEIR_STEP: &[(&str, &str, &str)] = &[
         "the cast state's insert applies before the start edge fires, as 0x8053ea precedes the signal 0x8054b8",
     ),
     (
-        "ui_battlefield_score.rs",
-        "on_pvp_log_data",
-        "every state write precedes the log's VM write and the rebuild's (0x54d469 before 0x54d495)",
-    ),
-    (
         "ui_quest_watch.rs",
         "on_quest_poi",
         "the store's VM write is the raise; QUEST_POI_UPDATE waits for the frame's flush (0x5e7628 -> 0x614760)",

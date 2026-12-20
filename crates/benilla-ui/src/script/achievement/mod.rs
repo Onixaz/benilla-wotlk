@@ -773,7 +773,8 @@ pub(crate) fn add_tracked(tracked: &mut Vec<u32>, id: u32) -> bool {
 pub(crate) struct AchievementModel {
     /// Each tooltip's shown link, the fields the achievement fill keeps (`0x627220`), cleared with
     /// its lines.
-    pub(crate) tooltips: HashMap<crate::widget::FrameHandle, tooltip::AchievementLink>,
+    pub(crate) tooltips:
+        crate::widget::HandleMap<crate::widget::FrameHandle, tooltip::AchievementLink>,
     /// The tooltips whose name read left its callback on a guid's record (`0x627220` ->
     /// `0x61de50`), one per uncached read.
     pub(crate) name_waits: Vec<(crate::widget::FrameHandle, u64)>,

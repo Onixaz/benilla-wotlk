@@ -251,6 +251,7 @@ pub(super) fn sync_dressup_booth(
                 .map(|fx| BoothEffects {
                     bone: fx.bone,
                     offset: fx.offset,
+                    scale: fx.scale,
                     emitters: fx.emitters.clone(),
                 })
                 .collect::<Vec<_>>(),

@@ -51,8 +51,8 @@ const PITCH_FACTOR: f32 = 4.0;
 /// update to run (`0x6ef860` at `0x6f0b58`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WobbleSets {
-    /// The facing set and the turn it makes, which the camera turns by with the body.
-    pub(super) facing: Option<(f32, f32)>,
+    /// The facing set.
+    pub(super) facing: Option<f32>,
     /// The pitch set.
     pub(super) pitch: Option<f32>,
 }
@@ -105,7 +105,7 @@ pub(super) fn wobble_sets(i: WobbleInput) -> WobbleSets {
         {
             facing -= crate::creature_anim::wrap_pi(facing - limit);
         }
-        sets.facing = Some((facing, facing - i.facing));
+        sets.facing = Some(facing);
     }
     let pitches =
         i.flags & (mf::SWIMMING | mf::FLYING) != 0 || i.flags2 & ALWAYS_ALLOW_PITCHING != 0;
@@ -121,8 +121,11 @@ const ALWAYS_ALLOW_PITCHING: u16 = 0x20;
 
 /// [`wobble_sets`] on our own mover in the world frame's idle, queued for the next movement idle;
 /// a pitch set closes the loot window there and then (`0x72ead0` -> `0x523640` at `0x72eb53`).
-pub(super) fn wobble_mover(world: &mut World) {
-    let Ok(pitched) = world.run_system_cached(queue_wobble) else {
+pub(crate) fn wobble_mover(world: &mut World) {
+    // The world frame's update reads the clock and hands it to the display update (`0x86ae20` at
+    // `0x4f8752`, `0x6deb30` at `0x4f875a`).
+    let now_ms = crate::async_clock::now(world);
+    let Ok(pitched) = world.run_system_cached_with(queue_wobble, now_ms) else {
         return;
     };
     if pitched {
@@ -132,12 +135,13 @@ pub(super) fn wobble_mover(world: &mut World) {
 
 /// [`wobble_mover`]'s read and queue; whether it queued a pitch set.
 fn queue_wobble(
-    time: Res<Time>,
+    In(now_ms): In<u32>,
     mut player: ResMut<super::Player>,
     follow: Res<super::FollowState>,
     approach: Res<super::Approach>,
     rig: Res<super::CameraControl>,
-    view_subject: Res<super::view_subject::ViewSubject>,
+    binds: Option<Res<crate::bindings::BindingsState>>,
+    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<crate::net::Embodied>>,
 ) -> bool {
     // The display update takes the active player (`0x4f8731`-`0x4f874e`): our own body.
@@ -150,20 +154,26 @@ fn queue_wobble(
     let s = &store.0;
     let mover = super::state::MoverInput {
         dead: s.unit_is_dead(),
-        view_is_out: super::state::view_is_out(true, view_subject.remote.is_some()),
+        // The active player's far-sight bit (`0x5fa0ad`).
+        view_is_out: super::state::view_is_out(
+            true,
+            mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
+        ),
     };
     let stunned = s.unit_flags() & super::UNIT_FLAG_STUNNED != 0;
-    // `0x5fa0d0`: the input control's precondition, a live server spline or a lost control
-    // refusing it (`0x5fa060`).
+    // `0x5fa0d0`: the input control's precondition, a path without `0x400` (`0x5fa08e`) or a lost
+    // control refusing it (`0x5fa060`).
     let may_turn =
-        mover.may_turn(stunned) && !player.server_riding && !player.control_lost && !player.reseat;
+        mover.may_turn(stunned) && !player.path_holds() && !player.control_lost && !player.reseat;
     let stand = player.committed_stand_state(s.unit_stand_state());
-    // `0x5fa6b0`: the camera in its free look with the turn bit held, on a mover that may turn
-    // and stands.
-    let camera_turns = may_turn && stand == 0 && rig.look.is_some() && rig.world_mouse.turn();
+    // `0x5fa6b0`: the camera in its free look with the turn bit held (`0x5fa76b`), on a mover
+    // that may turn and stands.
+    let word = binds.map_or(0, |b| b.control_word());
+    let turn_bit = rig.world_mouse.holds(super::LookButton::Right, word);
+    let camera_turns = may_turn && stand == 0 && rig.look.is_some() && turn_bit;
     let block = &player.driven.block;
     let sets = wobble_sets(WobbleInput {
-        now_ms: time.elapsed().as_millis() as u32,
+        now_ms,
         fraction: s.player_drunk_byte().map_or(0.0, fraction),
         tracking: follow.guid.is_some() || approach.active(),
         flags: block.flags,
@@ -174,11 +184,16 @@ fn queue_wobble(
         pitch: player.mover_pitch,
         facing_range: rig.vehicle_facing,
     });
-    let pitched = sets.pitch.is_some();
-    if sets != WobbleSets::default() {
-        player.wobble_owed = sets;
+    // Each set is an event on the mover's queue at the clock the world frame's update read
+    // (`0x6ec090`): the facing's first (`0x72ea50`), then the pitch's (`0x72ead0`). The camera
+    // turns with the facing as the executor applies it.
+    if let Some(facing) = sets.facing {
+        player.queue_facing_turn(facing, now_ms);
     }
-    pitched
+    if let Some(pitch) = sets.pitch {
+        player.queue_pitch(pitch, now_ms);
+    }
+    sets.pitch.is_some()
 }
 
 // Deviation: no drunk field-of-view lane, because the reference's is invisible in play: its target
@@ -249,7 +264,7 @@ mod tests {
     fn a_moving_drunk_mover_gains_the_wobble_on_its_facing() {
         let w = wobble(0, 1.0);
         let sets = wobble_sets(running());
-        assert_eq!(sets.facing, Some((1.0 + w, (1.0 + w) - 1.0)));
+        assert_eq!(sets.facing, Some(1.0 + w));
         assert_eq!(sets.pitch, None, "on the ground no pitch set");
     }
 

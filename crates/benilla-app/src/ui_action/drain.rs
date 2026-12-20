@@ -52,6 +52,22 @@ pub(super) fn item_action_route(
     }
 }
 
+/// Run `0x72c2b0(target, 0)` in a world step (`0x805580`, `0x80d935`, `0x80d97e`).
+pub(crate) fn attack_icon_in_world(world: &mut World, target: Option<u64>) {
+    crate::target::setter_step(world, |world| {
+        crate::script_calls::step_ran(world.run_system_cached_with(
+            |In(target): In<Option<u64>>,
+             mut press: AttackPress,
+             mut signals: crate::ui_action::signals::QueuedSignals| {
+                press.attack_at(target, &mut signals);
+                signals.flush(&mut press.seam.ecs);
+                true
+            },
+            target,
+        ))
+    });
+}
+
 /// The melee probe's press with nothing selected, the player's Attack
 /// ([`AttackPress::attack_target`]), as the ATTACKTARGET binding's `AttackTarget()` is.
 pub(crate) fn attack_nearest_probe(world: &mut World) {
@@ -88,9 +104,18 @@ impl AttackPress<'_, '_> {
     /// validator's target. Only the start cancels auto-repeat, so stopping melee leaves Auto Shot
     /// running.
     pub(crate) fn attack_target(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) {
+        self.attack_at(None, sink);
+    }
+
+    /// `0x72c2b0(target, 0)`: the attack icon at `target` (or the selection when `None`).
+    pub(crate) fn attack_at(
+        &mut self,
+        target: Option<u64>,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
         // The locked target ahead of the pick (`0x72c2bb`), which the enter's flag compares.
         let before = self.selection.guid;
-        let Some(guid) = self.validate(None, true, sink) else {
+        let Some(guid) = self.validate(target, true, sink) else {
             return;
         };
         let Self { pick, seam, .. } = self;

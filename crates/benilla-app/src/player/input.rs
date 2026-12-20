@@ -1,10 +1,9 @@
-//! This frame's decoded input: [`look_input`], the both-button state and the camera command word,
-//! and [`move_axes`], the netted axes with the autorun latch. Netting once keeps the direction,
-//! the speed, the swim amounts and the streamed flags in agreement.
+//! This frame's decoded input: [`look_input`], the both-button state and the camera command word.
+//! The movement keys reach the mover through its sync ([`super::mover_sync`]).
 
 use bevy::prelude::*;
 
-use super::{camera, state, CameraControl, LookButton, Player};
+use super::{camera, CameraControl, LookButton, Player};
 
 /// What [`look_input`] read off the mouse and the bindings, before the look session runs.
 pub(super) struct LookInput {
@@ -14,9 +13,9 @@ pub(super) struct LookInput {
     pub follow_command: u32,
 }
 
-/// Built before the look session, so the not-driving path, which never reaches [`move_axes`],
-/// seats its camera from the same word. The mouse terms come from [`camera::WorldMouse`], never
-/// the device: the reference's mouse bits are bindings, so a press the UI took sets neither.
+/// Built before the look session, so the not-driving path seats its camera from the same word.
+/// The mouse terms come from [`camera::WorldMouse`], never the device: the reference's mouse bits
+/// are bindings, so a press the UI took sets neither.
 pub(super) fn look_input(
     binds: &crate::bindings::BindingsState,
     player: &Player,
@@ -82,22 +81,6 @@ pub(super) fn look_input(
     }
 }
 
-/// This frame's netted movement axes and modes; every consumer downstream reads these, not keys.
-#[derive(Clone, Copy)]
-pub(super) struct MoveAxes {
-    /// Net forward/back ([`state::forward_axis`]): its sign is the direction, 0 a cancelled pair.
-    pub fwd: i32,
-    /// Net strafe, positive right: Q/E always, A/D only while mouse-looking.
-    pub side: i32,
-    /// Right-mouse (or both-button) held: A/D strafe and the facing tracks the camera.
-    pub mouselook: bool,
-    /// A keyboard turn is held and allowed (a stun refuses it).
-    pub turning: bool,
-    /// The raw strafe and turn keys, for the swim amounts and the wire's turn bits.
-    pub turn_left: bool,
-    pub turn_right: bool,
-}
-
 /// The second word's `NO_STRAFE`, which the input path reads off the mover (`0x74b9a0`).
 pub(super) const NO_STRAFE: u16 = 0x1;
 
@@ -109,89 +92,12 @@ pub(super) fn forced_forward(unit_flags2: u32, vehicle_flags: Option<u32>, afloa
     unit_flags2 & 0x40 != 0 || runs_on
 }
 
-/// Decodes the movement keys into [`MoveAxes`], running the autorun latch and its cancel set.
-pub(super) fn move_axes(
-    binds: &crate::bindings::BindingsState,
-    buttons: &ButtonInput<MouseButton>,
-    player: &mut Player,
-    rig: &CameraControl,
-    both_buttons: bool,
-    // The reference's input predicates (`state::may_translate`, `state::may_turn`); death takes
-    // both down.
-    may_translate: bool,
-    may_turn: bool,
-    // The mover's second word has `NO_STRAFE` (`0x74b9a0`).
-    no_strafe: bool,
-    // Forward whatever keys are held ([`forced_forward`]).
-    forced_forward: bool,
-) -> MoveAxes {
-    // ── Autorun ── TOGGLEAUTORUN, a latch its call flips ([`super::mover_sync::toggle_autorun`]).
-    // The reference's window-deactivate handler (called only from the WM_ACTIVATE slot) releases
-    // every direction bit and keeps `0x1000`.
-    // Name an extra mouse button the bindings do not know, rather than fail silently.
+/// Names an extra mouse button the bindings do not know, rather than fail silently.
+pub(super) fn log_unmapped_buttons(buttons: &ButtonInput<MouseButton>) {
     for b in buttons.get_just_pressed() {
         if let MouseButton::Other(n) = b {
             info!("mouse: unmapped button Other({n}) — bindings know BUTTON4/BUTTON5 as winit Forward/Back");
         }
-    }
-    // ── The cancel set ── What clears autorun is what makes it a mode, not a held forward. Of
-    // the reference's six writers, these have an analog here:
-    // - A W or S key-down, and the transition into both buttons held: the set helper clears
-    //   `0x1000` inside the key's call ([`super::mover_sync::start`]). The release path restores
-    //   nothing, so letting go of S after reversing leaves you standing.
-    // - Losing the mover, a level: the emitter gate down (health `<= 0`, `MOVEMENTFLAGS & 0x1200`,
-    //   stand state 7) makes writer clear the bit at the next emit; ours is `state::may_translate`.
-    //   The server-ride term is benilla's own.
-    // A jump, a chat EditBox taking focus and a zone change leave it set; mounting is untraced and
-    // leaves it set here. A focused chat box releases nothing, so W held through ENTER still runs.
-    if state::autorun_cancelled(false, false, false, !may_translate || player.server_riding) {
-        player.autorun = false;
-    }
-    let autorun = player.autorun;
-    // ── The forward/back axis ── The order of S and autorun decides: S held, then autorun
-    // toggled, keeps both (the toggle pushes `0x1000`, so `test cl,0x30` misses) and the
-    // reference sends MSG_MOVE_STOP with S held; autorun, then S, clears the bit at key-down and
-    // walks you backward. The auto-move's bit `0x200000` nets against S like W; no key trips it.
-    let fwd_axis = if forced_forward {
-        // The move channel takes forward without reading a key (`0x5faeec`).
-        1
-    } else {
-        state::forward_axis(
-            binds.pressed(crate::bindings::Input::MoveForward) || player.auto_forward,
-            binds.pressed(crate::bindings::Input::MoveBackward),
-            both_buttons,
-            autorun,
-        )
-    };
-    // The 1.12 control model: A/D turn the character unless right-mouse is held, when they strafe
-    // and the facing tracks the camera; Q/E always strafe. W walks along the character's facing, so
-    // a left-drag orbit does not change it.
-    let mouselook = both_buttons || rig.look == Some(LookButton::Right);
-    // The strafe axis nets like `fwd_axis`: vmangos relays no packet carrying both strafe bits,
-    // and the reference's 1.12.1 capture sends none.
-    let strafe_left = binds.pressed(crate::bindings::Input::StrafeLeft);
-    let strafe_right = binds.pressed(crate::bindings::Input::StrafeRight);
-    let turn_left = binds.pressed(crate::bindings::Input::TurnLeft);
-    let turn_right = binds.pressed(crate::bindings::Input::TurnRight);
-    let side_axis = i32::from(strafe_right) - i32::from(strafe_left)
-        + if mouselook {
-            i32::from(turn_right) - i32::from(turn_left)
-        } else {
-            0
-        };
-    // A keyboard turn yaws left-positive, like the mouse, and never while `may_turn` is down: the
-    // reference skips its turn emitter, and stops one in flight, behind. A corpse fails the
-    // precondition both predicates share, so it cannot turn either.
-    // Under `NO_STRAFE` the turn keys turn even while mouse-looking (`0x5fb0df`).
-    let turning = (!mouselook || no_strafe) && may_turn && (turn_left || turn_right);
-
-    MoveAxes {
-        fwd: fwd_axis,
-        side: side_axis,
-        mouselook,
-        turning,
-        turn_left,
-        turn_right,
     }
 }
 
@@ -243,60 +149,6 @@ mod tests {
             }),
             bit::TRACK | bit::TRACK_AS_MOVE
         );
-    }
-
-    fn axes(
-        held: &[crate::bindings::Input],
-        look: bool,
-        no_strafe: bool,
-        forced: bool,
-    ) -> MoveAxes {
-        let mut binds = crate::bindings::BindingsState::default();
-        for &i in held {
-            binds.hold_for_test(i);
-        }
-        let rig = CameraControl {
-            look: look.then_some(LookButton::Right),
-            ..CameraControl::default()
-        };
-        let buttons = ButtonInput::<MouseButton>::default();
-        move_axes(
-            &binds,
-            &buttons,
-            &mut Player::default(),
-            &rig,
-            false,
-            true,
-            true,
-            no_strafe,
-            forced,
-        )
-    }
-
-    /// Under mouselook a turn key strafes, unless the mover's second word has `NO_STRAFE`: then
-    /// it turns (`0x5fb0df`), its strafe still asked for the block to refuse (`0x988b00`).
-    #[test]
-    fn no_strafe_turns_the_turn_keys_under_mouselook() {
-        use crate::bindings::Input::TurnLeft;
-        let free = axes(&[TurnLeft], true, false, false);
-        assert!(!free.turning);
-        let barred = axes(&[TurnLeft], true, true, false);
-        assert!(barred.turning);
-        assert_eq!(
-            barred.side, free.side,
-            "the strafe is still asked, for the block to refuse"
-        );
-        // Without mouselook the turn keys turn either way.
-        assert!(axes(&[TurnLeft], false, false, false).turning);
-    }
-
-    /// A forced forward walks forward with no key, and through a held S (`0x5faeec`).
-    #[test]
-    fn a_forced_forward_walks_whatever_keys_are_held() {
-        use crate::bindings::Input::MoveBackward;
-        assert_eq!(axes(&[], false, false, true).fwd, 1);
-        assert_eq!(axes(&[MoveBackward], false, false, true).fwd, 1);
-        assert_eq!(axes(&[MoveBackward], false, false, false).fwd, -1);
     }
 
     /// `UNIT_FIELD_FLAGS_2` `0x40` forces forward; a vehicle's `0x80` on the ground and `0x100`

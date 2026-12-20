@@ -16,9 +16,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::creature_anim::{move_flags, wrap_pi, BodyTwist, MovementState};
-use crate::net::{ClientCommand, Embodied, NetCommands, TeleportMessage, WorldportMessage};
-use crate::ui_script::InspectMode;
-use benilla_assets::coords::wow_to_bevy;
+use crate::net::{ClientCommand, Embodied, NetCommands, WorldportMessage};
 use benilla_assets::AssetSet;
 use benilla_world::schedule::WorldStage;
 
@@ -39,6 +37,8 @@ mod camera_water;
 pub(crate) mod camera_view;
 mod driven;
 mod drunk;
+#[cfg(test)]
+pub(crate) use drunk::wobble_mover;
 mod embody;
 mod facet_probe;
 mod flight;
@@ -50,6 +50,7 @@ mod input;
 pub(crate) mod land;
 mod move_trace;
 pub(crate) use move_trace::{path_json, status_json, unit_applies_on, unit_apply};
+pub(crate) mod move_queue;
 mod movement_net;
 pub(crate) mod mover_sync;
 mod posture;
@@ -75,10 +76,8 @@ pub(crate) use camera_saved::{
     restore_from_cvars as restore_camera_from_cvars, save_to_cvars as save_camera_to_cvars,
 };
 use controller::control;
+pub(crate) use controller::take_relative_move;
 
-/// The world mouse latch and the click tests' settle and arm, in the press pass.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct WorldClickSet;
 // The private camera and `state` items are re-imported for the modules beside this one, which
 // name them `super::X`.
 pub(crate) use camera::{
@@ -90,18 +89,22 @@ use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
-pub(crate) use posture::{change_stand_state, sit_or_stand, toggle_sheath};
+pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
+pub(crate) use server_ride::{
+    build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
+};
+pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
-    mover_outgoing, mover_stored, replay_deferred_control,
+    mover_activated, mover_outgoing, mover_stored, replay_deferred_control,
 };
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
 pub(crate) use follow::{FollowState, LEASH_SQ as FOLLOW_LEASH_SQ};
 // Click to Move: `crate::target`'s dispatchers start it and run the verb it owes on arrival.
 pub(crate) use approach::{
-    can_auto_interact, talk_stop, Approach, ApproachVerb, AutoMove, Refused, Subject,
-    RANGE_STOP_FRACTION,
+    can_auto_interact, sky_arm_pitch, talk_stop, Approach, ApproachVerb, AutoMove, Refused,
+    Subject, RANGE_STOP_FRACTION,
 };
 use state::{
     MoveSpeed, PlayerRide, MOUSELOOK_PITCH_CLAMP, RUN_BACK_RATIO, STATIONARY_CHASE_GAP_SECS,
@@ -202,10 +205,10 @@ pub(super) type BodyQuery<'w, 's> = Query<
     (With<Embodied>, Without<FlyCam>),
 >;
 
-/// The armed transports, for the deck carry ([`ride`]) and its hull test. `ColliderAabb` is for
-/// the ride trace:
-/// avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the deck in `Update`, so
-/// the broad-phase box lags its deck by a frame.
+/// The streamed objects a ride, the board and the deck carry ([`ride`]) resolve by guid or
+/// entity; [`is_transport`] picks the ones the board and the deck list take. `ColliderAabb` is for
+/// the ride trace: avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the
+/// deck in `Update`, so the broad-phase box lags its deck by a frame.
 pub(super) type TransportQuery<'w, 's> = Query<
     'w,
     's,
@@ -215,13 +218,28 @@ pub(super) type TransportQuery<'w, 's> = Query<
         Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
         Entity,
+        &'static crate::net::ObjectStore,
     ),
-    (
-        With<crate::transport::Transport>,
-        Without<Embodied>,
-        Without<FlyCam>,
-    ),
+    (Without<Embodied>, Without<FlyCam>),
 >;
+
+/// An object the board takes (`0x74b3f0` at `0x6ec43d`): a game object whose `GAMEOBJECT_FLAGS`
+/// carries `0x8` (`0x712f20`), from its create, whatever its template or arm.
+pub(super) fn is_transport(store: &crate::net::ObjectStore) -> bool {
+    use benilla_protocol::messages::ObjectType;
+    store.0.object_type() == Some(ObjectType::GameObject) && store.0.gameobject_flags() & 0x8 != 0
+}
+
+/// A game object's descriptor with `GAMEOBJECT_FLAGS` set to `flags`, for the board's tests.
+#[cfg(test)]
+pub(crate) fn go_store(flags: u32) -> crate::net::ObjectStore {
+    use benilla_protocol::field::{FIELD_GAMEOBJECT_FLAGS, FIELD_OBJECT_TYPE};
+    use benilla_protocol::messages::{ObjectFields, ObjectType};
+    crate::net::ObjectStore(
+        ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x21), (FIELD_GAMEOBJECT_FLAGS, flags)])
+            .into_created(ObjectType::GameObject),
+    )
+}
 
 /// The controller's ordering handle, for anything that writes the aim or the camera rig before
 /// `control` reads them (`capture::probe_look`, `capture::probe_cam`).
@@ -383,33 +401,6 @@ impl Plugin for PlayerPlugin {
                 .after(controller::seat)
                 // Off in capture mode, where the camera is pinned.
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
-        )
-        // Which mouse buttons the world owns, decoded in the press pass ahead of its readers: the
-        // click tests' settle, `/follow`'s both-button cancel, the look session and the camera's
-        // command word. The settle and a press's arm run there too, before the frame's `OnUpdate`
-        // scripts, as 12340's input pass settles a world click (`0x480410`) before the paint's walk
-        // (`0x495320`).
-        .add_systems(
-            Update,
-            camera::latch_world_mouse
-                .in_set(WorldClickSet)
-                .in_set(crate::ui_script::UiPress)
-                .after(crate::ui_script::PointerArbiter)
-                .after(crate::bindings::BindingSet)
-                .in_set(crate::char_select::InWorldGated),
-        )
-        // The world's right mouse-down, off that latch in the input pass, as the world frame's
-        // mouse-down runs its hooks (`0x4f6c10`: `0x4f6c1f`, `0x4f6c34`) before the button's
-        // binding (`0x4f6c76`), and after the release before it acted whole (`0x5fa68d` ->
-        // `0x4f7880`); off in capture mode, like `control`.
-        .add_systems(
-            Update,
-            camera::send_world_right_press
-                .in_set(crate::ui_script::UiPress)
-                .after(WorldClickSet)
-                .after(crate::spell::targeting::commit_object_cast_on_click)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
         )
         // The world frame's idle's display update (`0x6deb30`): with no walk on, the drunk
         // wobble's sets; with one, `/follow` and Click to Move walk instead (`0x7317a0` at

@@ -325,6 +325,17 @@ fn walk(
         .cloned()
 }
 
+/// Every aura `guid` holds in the walk's order, as `(name, spell id)`: the bug report's list
+/// (`0x6b22a0`).
+pub(in crate::script) fn held_auras(model: &Model, guid: u64) -> Vec<(Option<String>, u32)> {
+    let mut auras = Vec::new();
+    walk(model, guid, false, &mut |a| {
+        auras.push((a.name.map(str::to_string), a.spell_id));
+        false
+    });
+    auras
+}
+
 /// A fixture's list for `guid`: the player's for the player, else that guid's.
 #[cfg(any(test, feature = "fixtures"))]
 fn fixture_list(model: &Model, guid: u64) -> Option<&[AuraState]> {

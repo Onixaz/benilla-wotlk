@@ -83,12 +83,15 @@ pub fn summon_title_line(
     Some(fill(&template, &[Arg::S(owner)])).filter(|line| !line.is_empty())
 }
 
-/// The rank word's GlobalString key, from the builder's table: ranks 1 and 2 (elite, rare elite)
-/// are `ELITE`, 3 is `BOSS`, and 0 and 4 (rare) are the empty string.
-fn rank_key(rank: u32) -> Option<&'static str> {
+/// The type word's GlobalString key (`0x621932`-`0x6219aa`): the boss type flag (`0x715d70`)
+/// yields `BOSS` (`0xa2541c`); otherwise the builder's rank table (`0xad2e6c`) maps ranks 1 and 2
+/// (elite, rare elite) to `ELITE` and 0, 3 and 4 to nothing.
+fn rank_key(is_boss: bool, rank: u32) -> Option<&'static str> {
+    if is_boss {
+        return Some("BOSS");
+    }
     match rank {
         1 | 2 => Some("ELITE"),
-        3 => Some("BOSS"),
         _ => None,
     }
 }
@@ -123,7 +126,7 @@ fn level_line(lua: &Lua, u: &UnitState, player_level: u32) -> Option<String> {
     let type_slot = if u.is_player {
         get("PLAYER")
     } else {
-        rank_key(u.rank).and_then(&get)
+        rank_key(u.is_boss, u.rank).and_then(&get)
     };
     let (key, args): (&str, Vec<Arg<'_>>) = match (&class_slot, &type_slot) {
         (Some(c), Some(t)) => (

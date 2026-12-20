@@ -25,8 +25,13 @@ impl WorldWriter {
         fall_time: u32,
         jump: Option<JumpInfo>,
         transport: Option<TransportPose>,
+        time: Option<u32>,
     ) -> Result<()> {
         let mut info = movement_info(pos, orientation, flags);
+        // The event's own time when it has one; else the time of the write.
+        if let Some(time) = time {
+            info.timestamp = time;
+        }
         info.flags2 = flags2;
         // The serializer writes each tail only when its flag is set, so flag and value must agree.
         info.pitch = pitch;

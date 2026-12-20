@@ -198,6 +198,8 @@ local VERBS = {
     { "bfpos1", function() return (select(3, GetBattlefieldPosition(1))) end },
     { "bfstats", function() return GetNumBattlefieldStats() end },
     { "ap1", function() return UnitExists("arenapet1") end },
+    { "a1hp", function() return UnitHealth("arena1") end },
+    { "a1x", function() return UnitExists("arena1") end },
     { "wsui", function() return GetNumWorldStateUI() end },
     { "lb", function() return (GetQuestLogLeaderBoard(1, 2)) end },
     { "lbdone", function() return (select(3, GetQuestLogLeaderBoard(1, 2))) end },
@@ -3387,8 +3389,8 @@ fn an_arena_event_reads_its_token_at_the_event() {
         ),
         vec![
             "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=Other a2name=nil",
-            "ARENA_OPPONENT_UPDATE arena2 seen | opps=2 a1name=Other a2name=nil",
-            "ARENA_OPPONENT_UPDATE arena2 unseen | opps=2 a1name=Other a2name=nil",
+            "ARENA_OPPONENT_UPDATE arena2 seen | opps=2 a1name=Other a2name=Rival",
+            "ARENA_OPPONENT_UPDATE arena2 unseen | opps=2 a1name=Other a2name=Rival",
         ]
     );
 }
@@ -3403,8 +3405,8 @@ fn an_arena_opponent_seen_before_it_streams_in_reads_its_unit_at_the_create() {
     assert_eq!(
         pin(&seen, &["ARENA_OPPONENT_UPDATE"], &["opps", "a1name"]),
         vec![
-            "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=nil",
-            "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 a1name=nil",
+            "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=Other",
+            "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 a1name=Other",
             "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1name=Other",
         ]
     );
@@ -3462,6 +3464,58 @@ fn an_arena_opponents_pet_lands_after_the_opponents_signals() {
             "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 ap1=nil",
             "ARENA_OPPONENT_UPDATE arenapet1 seen | opps=1 ap1=1",
         ]
+    );
+}
+
+/// The full stats that add an unheld opponent fill its own record (`0x6cf9fa` adds it, then
+/// `0x6cfdfe` stores the packet through `0x5497c0`); the add's signals read the record as it
+/// stood, cleared by the add (`0x54b840`).
+#[test]
+fn an_unheld_arena_opponents_full_stats_land_in_its_record() {
+    let Some(mut rig) = arena_rig() else {
+        return;
+    };
+    let stats = SessionEvent::PartyMemberStats {
+        guid: 0x56,
+        full: true,
+        info: Box::new(benilla_protocol::messages::PartyMemberStatsInfo {
+            arena_opponent: true,
+            cur_hp: Some(4000),
+            max_hp: Some(5000),
+            level: Some(80),
+            ..Default::default()
+        }),
+    };
+    let seen = rig.packets(vec![stats], 2);
+    assert_eq!(
+        pin(&seen, &["ARENA_OPPONENT_UPDATE"], &["opps", "a1hp"]),
+        vec![
+            "ARENA_OPPONENT_UPDATE arena1 seen | opps=1 a1hp=0",
+            "ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 a1hp=0",
+        ]
+    );
+    assert_eq!(
+        rig.live_now().line(&["opps", "a1hp"]),
+        "NOW | opps=1 a1hp=4000"
+    );
+}
+
+/// A held opponent going out of range signals `"unseen"` while the object is still held
+/// (`0x4d72ce` -> `0x54abf0`, before the disable at `0x4d72d6`), and is gone after the handler.
+#[test]
+fn an_arena_opponent_leaving_range_reads_held_at_unseen() {
+    let Some(mut rig) = arena_rig() else {
+        return;
+    };
+    rig.packets(vec![opponent_create(0x56)], 2);
+    let seen = rig.packets(vec![SessionEvent::ObjectsRemoved(vec![0x56])], 2);
+    assert_eq!(
+        pin(&seen, &["ARENA_OPPONENT_UPDATE"], &["opps", "a1x"]),
+        vec!["ARENA_OPPONENT_UPDATE arena1 unseen | opps=1 a1x=1"]
+    );
+    assert_eq!(
+        rig.live_now().line(&["opps", "a1x"]),
+        "NOW | opps=1 a1x=nil"
     );
 }
 
@@ -6196,6 +6250,7 @@ fn cast_bar_events_fire_from_the_spell_handlers_in_wire_order() {
         cast_flags: 0,
         cast_time_ms: 1500,
         target: None,
+        target_mask: 0,
         ammo_display_id: None,
         immunities: None,
     };
@@ -6259,6 +6314,7 @@ fn a_casts_log_entries_fire_behind_its_unit_events() {
         cast_flags: 0,
         cast_time_ms: 1500,
         target: None,
+        target_mask: 0,
         ammo_display_id: None,
         immunities: None,
     };
@@ -8627,6 +8683,7 @@ fn own_start(spell_id: u32, cast_count: u8, ms: u32) -> SessionEvent {
         cast_flags: 0,
         cast_time_ms: ms,
         target: None,
+        target_mask: 0,
         ammo_display_id: None,
         immunities: None,
     }
@@ -13703,10 +13760,11 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     .expect("a VM")
     .unwrap();
     // An armed follow, which the player's destroy idles silently (`0x734c06`).
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(42);
+        .start(42, now);
     rig.packets(vec![SessionEvent::LoggedOut], 3);
     let order = rig
         .app
@@ -15420,10 +15478,11 @@ fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
     lua(&mut rig, "CombatTextSetActiveUnit('target')");
     let events = &["UNIT_COMBAT", "COMBAT_TEXT_UPDATE", "AUTOFOLLOW_END"];
     rig.packets(vec![swing_by(ME, MOB, 5)], 2);
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(MOB);
+        .start(MOB, now);
     let seen = rig.packets(vec![swing_by(ME, MOB, 6)], 2);
     assert_eq!(
         pin(&seen, events, &[]),
@@ -15454,10 +15513,11 @@ fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_en
         &mut rig,
         "CombatTextSetActiveUnit('player')          local f = CreateFrame('Frame')          for _, e in ipairs({ 'PLAYER_TARGET_CHANGED', 'COMBAT_TEXT_UPDATE', 'AUTOFOLLOW_END' }) do            f:RegisterEvent(e) end          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(UnitExists('target')) end)",
     );
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(MOB);
+        .start(MOB, now);
     // The handlers alone, no frame run.
     crate::net::handlers::dispatch(
         rig.app.world_mut(),

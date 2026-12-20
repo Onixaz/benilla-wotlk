@@ -239,7 +239,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // its tail run (`0x717c50` -> `0x747f40`), ahead of the UI's world entry.
         if sc.self_guid.0 == Some(guid) {
             sc.ui
-                .world(move |world| crate::vehicle::init_active_mover(world, guid));
+                .world(move |world| crate::vehicle::take_own_mover(world, guid));
         }
         // The far-sight toggle on a possessed charm, ahead of the world entry (`0x6e8181`).
         if sc.self_guid.0 == Some(guid) {
@@ -440,7 +440,31 @@ fn revive_with_merged(
     if store.object_type() == Some(benilla_protocol::messages::ObjectType::Container) {
         fill_container_recreate_slots(&mut merged, &store);
     }
+    // Re-enabled player of the other arena side (`0x6e1dbd`, `0x6e1de7`): re-arms slot & forced refresh.
+    let revive_arena = benilla_protocol::guid::is_player(guid)
+        .then(|| {
+            let side = store.player_arena_faction()?;
+            let charm = store.unit_charm().unwrap_or(0);
+            let own_pet = if charm != 0 {
+                charm
+            } else {
+                store.unit_summon().unwrap_or(0)
+            };
+            Some((side, own_pet))
+        })
+        .flatten();
     sc.commands.entity(e).insert(ObjectStore(store));
+    if let Some((side, own_pet)) = revive_arena {
+        let (index, stores) = (&sc.index, &sc.stores);
+        let pet_of = |g: u64| {
+            if g == guid {
+                return Some(own_pet);
+            }
+            crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
+        };
+        sc.arena_slots
+            .streamed_player(side, &sc.arena, guid, &pet_of, &mut sc.ui);
+    }
     Some((e, merged))
 }
 
@@ -1103,7 +1127,19 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
         sc.parked
             .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
         guids.retain(|&g| sc.self_guid.0 != Some(g));
+        let mut held_for_unseen = Vec::new();
         for &guid in &guids {
+            // `0x4d72ce` -> `0x54abf0`: arena out-of-range `"unseen"` before object deactivation,
+            // for an object the manager holds (`0x4d72b1`). The object leaves the manager only
+            // after it (`0x4d72d6`-`0x4d7305`), so its removal is a later step of this handler.
+            if sc.arena.active() && sc.index.0.contains_key(&guid) {
+                let (index, stores) = (&sc.index, &sc.stores);
+                let pet_of =
+                    |g: u64| crate::ui_arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?);
+                sc.arena_slots
+                    .mark_left_view(guid, &sc.arena, &pet_of, &mut sc.ui);
+                held_for_unseen.push(guid);
+            }
             item_disable_watch(&mut sc, guid);
             sc.ui
                 .world(move |world| crate::ui_item_text::item_disabled(world, guid));
@@ -1116,8 +1152,28 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             if crate::ui_party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
                 sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
             }
+            if held_for_unseen.contains(&guid) {
+                sc.ui.world(move |world| object_left_range(world, guid));
+            }
         }
+        guids.retain(|g| !held_for_unseen.contains(g));
         objects_removed(guids, &mut sc.commands, &mut sc.index);
+    }
+}
+
+/// [`objects_removed`] for one guid as a step of its own, inside the handler's run.
+fn object_left_range(world: &mut bevy::ecs::world::World, guid: u64) {
+    let Some(e) = world
+        .get_resource_mut::<GuidIndex>()
+        .and_then(|mut index| index.0.remove(&guid))
+    else {
+        return;
+    };
+    if world.get::<crate::transport::Transport>(e).is_none() {
+        parked::park_entity(world, guid, e, std::time::Instant::now());
+    }
+    if let Ok(ent) = world.get_entity_mut(e) {
+        tear_down(ent);
     }
 }
 
@@ -1146,7 +1202,11 @@ fn on_object_update_end(In(ev): In<SessionEvent>, mut sc: Scene) {
     }
 }
 
-fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
+fn on_monster_move(
+    In(ev): In<SessionEvent>,
+    mut sc: Scene,
+    player: Option<Res<crate::player::Player>>,
+) {
     if let SessionEvent::MonsterMove {
         guid,
         transport,
@@ -1186,9 +1246,16 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         let bodied = entity.filter(|&e| {
             transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
         });
+        // Our own body away from the mover we drive keeps its root in its own modes; a seat's
+        // path stays the rider's.
+        let aside = entity.is_some_and(|e| !sc.embodied.contains(e)) && !sc.embodied.is_empty();
+        let own_root = player
+            .as_ref()
+            .filter(|_| aside && sc.self_guid.0 == Some(guid) && transport.is_none_or(deck))
+            .map(|p| p.body_rooted());
         // A rooted unit takes no path and keeps its relay state.
         let rooted = root_refuses_path(
-            modes_of(guid, &sc.index, &sc.modes).rooted(),
+            own_root.unwrap_or_else(|| modes_of(guid, &sc.index, &sc.modes).rooted()),
             falling,
             arc.is_some(),
         );
@@ -1230,6 +1297,26 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 waypoints,
             );
             return;
+        }
+        // Our own body off the mover flushes its own queue and takes the move on its own path
+        // (`0x73c8e0`, `0x73c90b`); a seat's stays on the legacy walk too.
+        if aside && sc.self_guid.0 == Some(guid) {
+            let seat = transport.is_some_and(|t| !deck(t));
+            let target = facing_target(&sc, facing);
+            let m = super::DrivenMove {
+                transport,
+                start,
+                spline_id,
+                stop,
+                flags: spline_flags,
+                duration_ms,
+                waypoints: waypoints.clone(),
+                facing,
+                target,
+                arc: arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
+            };
+            sc.ui
+                .world(move |world| crate::player::our_body_move_at_receipt(world, m, seat));
         }
         // Where the unit was drawn before the move, for the trace and a falling path's start.
         let drawn_at = entity
@@ -1307,6 +1394,10 @@ fn on_monster_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.transforms,
             &mut sc.riders,
         );
+        // A seat's path on the unit we drive is on it from its receipt (`0x73c8e0`).
+        if entity.is_some_and(|e| sc.embodied.contains(e)) {
+            sc.ui.world(crate::player::seat_ride_at_receipt);
+        }
     }
 }
 
@@ -1317,8 +1408,9 @@ fn drives(embodied: bool, ours: bool, none_embodied: bool) -> bool {
     embodied || (ours && none_embodied)
 }
 
-/// A monster move on the unit we drive: the mover builds it on its own block ([`DrivenMove`]);
-/// the walk beside it only tells the animation, and the un-nock tail runs as on every path.
+/// A monster move on the unit we drive: the mover builds it on its own block at receipt
+/// ([`DrivenMove`]); the walk beside it only tells the animation, and the un-nock tail runs as on
+/// every path.
 #[allow(clippy::too_many_arguments)]
 fn driven_move(
     sc: &mut Scene,
@@ -1338,15 +1430,7 @@ fn driven_move(
     spline_flags: u32,
     waypoints: Vec<[f32; 3]>,
 ) {
-    let target = match facing {
-        MonsterMoveFacing::Target(g) => sc
-            .index
-            .0
-            .get(&g)
-            .and_then(|&te| sc.transforms.get(te).ok())
-            .map(|t| bevy_to_wow(t.translation)),
-        _ => None,
-    };
+    let target = facing_target(sc, facing);
     let walk = monster_move_spline(
         path,
         spline_id,
@@ -1386,6 +1470,20 @@ fn driven_move(
         target,
         arc: arc.map(|a| (a.vertical_acceleration, a.effect_start_ms)),
     });
+    // Built on the block at receipt, before the next packet is handled (`0x73c8e0`).
+    sc.ui.world(crate::player::build_ride_at_receipt);
+}
+
+/// Where the unit a move's facing names stands, WoW axes.
+fn facing_target(sc: &Scene, facing: MonsterMoveFacing) -> Option<[f32; 3]> {
+    let MonsterMoveFacing::Target(g) = facing else {
+        return None;
+    };
+    sc.index
+        .0
+        .get(&g)
+        .and_then(|&te| sc.transforms.get(te).ok())
+        .map(|t| bevy_to_wow(t.translation))
 }
 
 /// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and
@@ -1530,6 +1628,7 @@ fn on_speed(
             &sc.self_guid,
             &mut sc.speed_changes,
             arrivals.next(),
+            &mut sc.commands,
         ),
         SessionEvent::SpeedChanged { guid, kind, speed } => {
             speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds)
@@ -2089,9 +2188,9 @@ fn monster_move(
             return;
         }
         // A rooted unit takes no path but a fall or an arc: the only route into the spline
-        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`).
-        // Only the path is refused: the un-nock tail runs on every path, and the rest for a rooted
-        // unit is untraced.
+        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`). The move then puts the
+        // unit at the path's end (`0x73d199`, `0x6f11b0` at `0x73d233`): our body's own move does
+        // that at its receipt; a known gap leaves another unit's deck path where it stands.
         if rooted {
             return;
         }
@@ -2919,6 +3018,8 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     if let Some(in_combat) = merged.combat_moved {
         sc.ui
             .write(move |script| script.set_regen_enabled(!in_combat));
+        // `0x524600` updates combat binding mode 1 (`0x5206e0`) on combat state edges.
+        sc.ui.world(crate::bindings::refresh_combat_binding_layer);
     }
     if merged.taxi_landed {
         sc.ui.world(crate::ui_chat::zone_update_on_landing);
@@ -4449,6 +4550,7 @@ fn force_speed_change(
     self_guid: &SelfGuid,
     speed_changes: &mut MessageWriter<SpeedChangeMessage>,
     arrival: u64,
+    commands: &mut Commands,
 ) {
     let applied = set_speed(guid, kind, speed, index, speeds);
     if self_guid.0 == Some(guid) {
@@ -4470,6 +4572,8 @@ fn force_speed_change(
         speed,
         arrival,
     });
+    // Queued on its unit in this step (`0x6edb30`).
+    commands.queue(crate::player::receive_server_moves);
 }
 
 /// The SPLINE_SET and MOVE_SET families: an observed unit's speed, no ack. MOVE_SET's pose

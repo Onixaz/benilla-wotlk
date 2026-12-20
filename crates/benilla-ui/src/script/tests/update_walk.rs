@@ -391,3 +391,87 @@ fn a_hidden_layer_runs_no_on_update_but_keeps_its_clock_and_events() {
     s.tick_layer(0.1, anchor, true);
     assert_eq!(take_log(&s), "0.10");
 }
+
+/// Read-only hierarchy getters (`GetParent`, `GetChildren`, `GetNumChildren`, `GetRegions`,
+/// `GetNumRegions`, and animation `GetParent`) leave `visual_epoch` unchanged.
+#[test]
+fn get_parent_children_and_regions_leave_visual_epoch_unchanged() {
+    let mut s = script();
+    s.run(
+        r#"
+        P = CreateFrame("Frame", "ParentF")
+        C = CreateFrame("Frame", "ChildF", P)
+        T = C:CreateTexture()
+        AG = C:CreateAnimationGroup()
+        A = AG:CreateAnimation("Path")
+        CP = A:CreateControlPoint()
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let epoch = s.visual_epoch();
+    let held = s.extract();
+    s.run(
+        r#"
+        assert(C:GetParent() == P)
+        assert(P:GetNumChildren() == 1)
+        assert(P:GetChildren() == C)
+        assert(C:GetNumRegions() == 1)
+        assert(C:GetRegions() == T)
+        assert(T:GetParent() == C)
+        assert(AG:GetParent() == C)
+        assert(A:GetParent() == AG)
+        assert(CP:GetParent() == A)
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.visual_epoch(),
+        epoch,
+        "hierarchy getters must not bump visual_epoch"
+    );
+    assert!(
+        s.extract() == held,
+        "a frame the gate skips must extract the held list"
+    );
+}
+
+/// A ticking `Cooldown` marks `paint_epoch` alone while keeping `visual_epoch` put, so
+/// `extract_patched` re-extracts just the cooldown entry and matches a full `extract`.
+#[test]
+fn a_ticking_cooldown_marks_paint_epoch_without_bumping_visual_epoch() {
+    let mut s = script();
+    // Advance GetTime() past 0 so SetCooldown arms a running sweep.
+    s.tick(1.0);
+    s.run(
+        r#"
+        CD = CreateFrame("Cooldown", "EpochCD")
+        CD:SetPoint("BOTTOMLEFT", 0, 0)
+        CD:SetWidth(36)
+        CD:SetHeight(36)
+        CD:SetCooldown(GetTime(), 10)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let held = s.extract();
+    let (epoch, paint) = (s.visual_epoch(), s.paint_epoch());
+
+    s.tick(0.5);
+    assert_eq!(
+        s.visual_epoch(),
+        epoch,
+        "a cooldown sweep tick must not bump visual_epoch"
+    );
+    assert_ne!(
+        s.paint_epoch(),
+        paint,
+        "a cooldown sweep tick must advance paint_epoch"
+    );
+    let patched = s
+        .extract_patched(&held)
+        .expect("a paint-only patch must succeed for a ticking cooldown");
+    let full = s.extract();
+    assert_eq!(patched, full);
+}

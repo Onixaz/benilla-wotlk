@@ -254,6 +254,15 @@ pub struct Frame {
     /// The link position in the `(strata, level)` bucket, re-stamped at the tail on each relink.
     /// Drawing puts the later-linked frame on top; the hit test probes the earlier-linked first.
     pub insertion_seq: u32,
+    /// The place in its strata's mouse list, never renumbered: set at each link, where the client
+    /// registers a shown frame's events (`0x4960f0`), and when the mouse turns on for a shown frame,
+    /// which joins the tail of its level there (`0x48f6d0` -> `0x495670`) but keeps its draw link.
+    pub mouse_seq: u64,
+    /// The place in its strata's wheel list, kept as [`Self::mouse_seq`] for `EnableMouseWheel`.
+    pub wheel_seq: u64,
+    /// The place in its strata's char and key lists, kept as [`Self::mouse_seq`] for
+    /// `EnableKeyboard`, which registers both (`0x4a0f2b`, `0x4a0f36`).
+    pub key_seq: u64,
     /// The creation stamp: the order of the client's frame registry, which each frame joins at its
     /// tail when constructed (`0x494f90`) and level compaction walks.
     pub created_seq: u32,
@@ -290,6 +299,7 @@ pub struct WidgetArena {
     /// [`Self::names`] holds only the first.
     shared_names: std::collections::HashSet<String>,
     next_insertion: u32,
+    next_mouse: u64,
     next_created: u32,
     /// Each stratum's level bound, indexed by [`Strata::index`]: one past the highest level a frame
     /// linked into since the last compaction, which alone lowers it.
@@ -356,6 +366,7 @@ impl WidgetArena {
             names: HashMap::new(),
             shared_names: Default::default(),
             next_insertion: 0,
+            next_mouse: 0,
             next_created: 0,
             top_level: [0; Strata::ALL.len()],
             minimap_created: 0,
@@ -500,10 +511,14 @@ impl WidgetArena {
             }
             self.next_insertion = order.len() as u32;
         }
-        let seq = self.next_insertion;
+        let (seq, mouse) = (self.next_insertion, self.next_mouse);
         if let Some(f) = self.frame_mut(h) {
             f.insertion_seq = seq;
+            f.mouse_seq = mouse;
+            f.wheel_seq = mouse;
+            f.key_seq = mouse;
             self.next_insertion += 1;
+            self.next_mouse += 1;
         }
         self.sync_glance(h);
         self.link_epoch = self.link_epoch.wrapping_add(1);
@@ -561,6 +576,8 @@ impl WidgetArena {
 
         let insertion_seq = self.next_insertion;
         self.next_insertion += 1;
+        let mouse_seq = self.next_mouse;
+        self.next_mouse += 1;
         let created_seq = self.next_created;
         self.next_created += 1;
 
@@ -616,6 +633,9 @@ impl WidgetArena {
             ignore_parent_scale: false,
             wow_id: 0,
             insertion_seq,
+            mouse_seq,
+            wheel_seq: mouse_seq,
+            key_seq: mouse_seq,
             created_seq,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),

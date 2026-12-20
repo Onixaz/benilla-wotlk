@@ -131,6 +131,18 @@ impl super::UiScript {
     pub fn threat_warning_enabled(&self) -> bool {
         super::instance::threat_warning_enabled(&self.model_ref())
     }
+
+    /// The overhead threat text's gates (`0x719226`-`0x719291`): the warning flag (`0xbd08c0`),
+    /// then `threatWorldText`'s integer value (`[cvar+0x30]`, an `atoi`; default 1).
+    pub fn threat_world_text_on(&self) -> bool {
+        let model = self.model_ref();
+        super::instance::threat_warning_enabled(&model)
+            && model
+                .cvars
+                .get("threatworldtext")
+                .map_or(1, |c| super::instance::atoi(&c.value))
+                != 0
+    }
 }
 
 /// The unit tooltip's threat line for `mob`: with the warning on and the player on its list with a

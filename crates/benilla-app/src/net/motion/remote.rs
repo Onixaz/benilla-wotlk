@@ -11,7 +11,7 @@ use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::query::Mover;
-use benilla_movement::resolve::{Resolve, StepEvents, Unit};
+use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::world::FacetSource;
 use benilla_protocol::{JumpInfo, RelayVerb};
 use bevy::prelude::*;
@@ -67,6 +67,24 @@ impl RemoteMotion {
             relay: RelayChain::default(),
             last_apply_ms: now_ms,
             last_apply_pos: mv.position,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(speed: f32, pitch: f32) -> Self {
+        Self {
+            wow_pos: [0.0; 3],
+            orientation: 0.0,
+            flags: MoveFlags::empty(),
+            pitch,
+            speed,
+            vertical_velocity: 0.0,
+            jump_xy_vel: [0.0; 2],
+            fall_start_z: None,
+            pending: VecDeque::new(),
+            relay: RelayChain::default(),
+            last_apply_ms: 0.0,
+            last_apply_pos: [0.0; 3],
         }
     }
 }
@@ -237,7 +255,7 @@ impl Unit for RelayUnit<'_> {
 
     /// `0x6ef860` over the relayed nodes due by `time`: each writes its status (`0x6ea9b0`) and
     /// the blend turns toward the next (`0x6f0812`).
-    fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> bool {
+    fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> Executed {
         while self.pending.front().is_some_and(|p| fire_of(p) <= time) {
             let p = self.pending.pop_front().expect("front checked");
             // `0x6ef92d`: each node run clears the wait since the last status (`+0x134`).
@@ -258,7 +276,7 @@ impl Unit for RelayUnit<'_> {
             b.set_blend(next.as_ref(), time);
             self.taken.push(p.mv);
         }
-        true
+        Executed::Listed
     }
 
     fn traces_applies(&self) -> bool {

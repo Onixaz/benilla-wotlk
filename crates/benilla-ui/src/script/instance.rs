@@ -92,6 +92,21 @@ fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
         .expect("model app_data")
 }
 
+/// Whether the active player may switch dynamic raid difficulty (`0x52cbc0`): on a raid map
+/// (`InstanceType == 2`) with `Map.dbc` `Flags & 0x100` (`dynamic_difficulty`), in a raid
+/// (`raid_count > 0`) and the raid leader.
+pub(super) fn can_change_player_difficulty(lua: &Lua) -> bool {
+    let Some(map) = read_live(|l| l.current_map_record()).flatten() else {
+        return false;
+    };
+    if map.instance_type != 2 || !map.dynamic_difficulty {
+        return false;
+    }
+    let model = model_of(lua);
+    let party = model.group_cells();
+    party.raid_count != 0 && party.leader_guid != 0 && party.leader_guid == party.own_guid
+}
+
 /// Register the instance globals and `IsThreatWarningEnabled`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -319,6 +334,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+
+    // `ChangePlayerDifficulty(difficulty)` (`0x52e420`): requires numeric arg 1 (note the
+    // reference's own usage string at `0xa08074`), checks `0x52cbc0`, and for `0` or `1` runs
+    // `0x52d8d0` (`CMSG_CHANGEPLAYER_DIFFICULTY`, or cooldown error).
+    g.set(
+        "ChangePlayerDifficulty",
+        lua.create_function(|lua, arg: Value| {
+            let n = number_arg(lua, arg, r#"Usage: SetPlayerDifficulty("difficulty")"#)?;
+            if can_change_player_difficulty(lua) {
+                let diff = n as u32;
+                if diff <= 1 {
+                    super::calls::make(lua, super::ScriptCall::ChangePlayerDifficulty(diff));
+                }
+            }
+            Ok(())
+        })?,
+    )?;
 
     Ok(())
 }

@@ -269,9 +269,7 @@ fn hide_step(lua: &Lua, h: FrameHandle, kind_override: bool) {
         if hovered.is_some() {
             model.mouseover = None;
             super::button::update_text_state(&mut model, h);
-            if model.drag.as_ref().is_some_and(|d| d.source == h) {
-                model.drag = None;
-            }
+            model.drag.remove(&h);
             model.hover_repick = true;
         }
         let left = hovered.filter(|_| notified).map(|m| model.frame_id(m));
@@ -320,9 +318,7 @@ pub(crate) fn set_mouse_enabled(lua: &Lua, h: FrameHandle, enable: bool) {
         let notified = super::button::hover_notify_runs(&model, Some(h));
         model.mouseover = None;
         super::button::update_text_state(&mut model, h);
-        if model.drag.as_ref().is_some_and(|d| d.source == h) {
-            model.drag = None;
-        }
+        model.drag.remove(&h);
         model.hover_repick = true;
         let world_exit = super::pointer::is_world_handle(&model, h);
         (notified.then(|| model.frame_id(h)), world_exit)
@@ -429,9 +425,7 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
         if let Some(m) = hidden_hover {
             model.mouseover = None;
             super::button::update_text_state(&mut model, m);
-            if model.drag.as_ref().is_some_and(|d| d.source == m) {
-                model.drag = None;
-            }
+            model.drag.remove(&m);
         }
         let mouse_shown = items
             .iter()

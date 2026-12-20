@@ -761,6 +761,7 @@ pub(crate) fn arm_follow(
     mut follow: ResMut<crate::player::FollowState>,
     mut approach: ResMut<crate::player::Approach>,
     mut stand: MessageWriter<crate::player::StandStateRequest>,
+    clock: crate::async_clock::AsyncClock,
 ) -> FollowArm {
     let guid = match follow_subject(&scan_params, &tokens, &selection, vm.view(), &name, exact) {
         Ok(guid) => guid,
@@ -799,7 +800,7 @@ pub(crate) fn arm_follow(
     // The arm cancels what runs first, one auto-move cell, and stands us up.
     approach.stop();
     let ended = follow.stop();
-    follow.start(guid);
+    follow.start(guid, clock.now());
     let seated = scan_params
         .self_q
         .single()

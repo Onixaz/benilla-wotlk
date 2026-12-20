@@ -47,8 +47,6 @@ use bevy::prelude::*;
 
 use crate::ui_action::CastRefusals;
 
-use benilla_world::interact::WorldRightPress;
-
 /// The inputs of the target bind's unit and corpse arms and of their read-only mirror
 /// ([`SpellTargeting::can_target_unit`], [`bind_target_unit`],
 /// [`SpellTargeting::can_target_corpse`], [`corpse::bind_target_corpse`]): the gates and relation
@@ -429,6 +427,18 @@ impl SpellTargeting {
         self.0.as_ref().map(|t| &t.prelude)
     }
 
+    /// The standing targeting spell and, for an item cast, the cast item's guid (`[0xd3f4e4]`).
+    pub(crate) fn active_spell(&self) -> Option<(u32, Option<u64>)> {
+        let t = self.0.as_ref()?;
+        let item = match t.commit {
+            super::cast_send::CastCommit::Item { item_guid, .. } if item_guid != 0 => {
+                Some(item_guid)
+            }
+            _ => None,
+        };
+        Some((t.spell_id, item))
+    }
+
     /// The pending cast when the standing word answers `wants`, so no commit fires on a word its
     /// seam cannot bind.
     fn pending_for(&self, wants: TargetingWants) -> Option<(u32, super::cast_send::CastCommit)> {
@@ -494,29 +504,22 @@ impl SpellTargeting {
     }
 }
 
-/// Right-click cancels on the down edge (WorldFrame `OnMouseDown` → the targeting stop), sends
-/// nothing and consumes nothing: the press still turns the camera. A held cursor payload pre-empts
-/// it, and a press over a UI frame never reaches it. Whether a UI-frame right-click also cancels in
-/// the reference is untraced. The rotate-placement skip on flag (effect `0x51`) is not built.
+/// The world frame's right mouse-down stops targeting (`0x809a60` at `0x51fb25`), sending
+/// nothing, its edges fired as the step returns ([`crate::player::camera::world_right_press`]).
+/// The rotate-placement arm, for a targeting spell with effect 81 (`0x80d865`, read by `0x7fd7f0`
+/// at `0x51fb15`), is not built.
 pub(crate) fn cancel_targeting_on_right_press(world: &mut World) {
     crate::script_calls::raising_step(world, cancel_targeting_on_right_press_body);
 }
 
 /// [`cancel_targeting_on_right_press`]'s body: what it raises fires as the step returns.
 fn cancel_targeting_on_right_press_body(
-    mut presses: MessageReader<WorldRightPress>,
-    payload_held: Res<crate::ui_script::CursorPayloadHeld>,
-    mut targeting: ResMut<SpellTargeting>,
+    targeting: Option<ResMut<SpellTargeting>>,
     ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
 ) {
-    if !targeting.active() {
-        // A press buffered while idle must not replay as a cancel once the mode turns on.
-        presses.clear();
+    let Some(mut targeting) = targeting.filter(|t| t.active()) else {
         return;
-    }
-    if presses.read().last().is_none() || payload_held.0 {
-        return;
-    }
+    };
     debug!("ui_action: targeting cancelled (right-click)");
     let edges = targeting.stop();
     if let Some(mut ui) = ui {

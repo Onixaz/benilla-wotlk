@@ -331,13 +331,15 @@ pub use battlefield_queue::{
     BattlemasterRow, WorldPvpQueueView, INSTANCE_TYPE_ARENA, RANDOM_BATTLEGROUND,
 };
 pub use battlefield_score::{
-    BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn, BattlefieldTeamView, ScoreName,
+    BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn, BattlefieldTeamView, ScoreBoard,
+    ScoreName,
 };
 pub use bind_confirm::PendingEquipAnswer;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
-    set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, CastAt, GuildBankVerdict, HostAnswer,
-    HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode, ScriptCall, VerbPress,
+    set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, BugReportUi, CastAt,
+    GuildBankVerdict, HostAnswer, HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode,
+    ScriptCall, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,
@@ -1842,21 +1844,21 @@ impl UiScript {
 
     // ── Input: the pointer leaving the window ────────────────────────────────────────────────────
 
-    /// The OS pointer left the window, so no release will be fed: clears [`Model::drag`], which
-    /// would start a drag on re-entry, and [`Model::mouse_down_on`], which would click the frame
-    /// it left. The app calls it where it fires the synthetic `OnLeave`.
+    /// The OS pointer left the window, so no release will be fed: clears every [`Model::drag`]
+    /// record, which would start a drag on re-entry, and [`Model::mouse_down_on`], which would
+    /// click the frame it left. The app calls it where it fires the synthetic `OnLeave`.
     pub fn pointer_left_window(&mut self) {
         // A started drag ends with `OnDragStop`, as the reference's release always ends it; dropped
         // silently, its `StopMovingOrSizing` never runs and the frame stays glued to the cursor.
         let abandoned = {
             let quiet = self.visual_epoch();
-            let abandoned = cursor::abandon_drag(&mut self.model_mut());
-            if abandoned.is_none() {
+            let abandoned = cursor::abandon_drags(&mut self.model_mut());
+            if abandoned.is_empty() {
                 self.restore_epoch(quiet);
             }
             abandoned
         };
-        if let Some(source) = abandoned {
+        for source in abandoned {
             self.fire_drag_stop(source);
         }
         // No release will be fed, so no button reads as held: a chat tab's drag poll then ends.
@@ -2146,8 +2148,8 @@ impl UiScript {
         }
     }
 
-    /// Put the mutation count back to `epoch` ([`ModelCell::set_epoch`]): the caller took a
-    /// mutable borrow since and changed nothing the extract reads.
+    /// Put the mutation count back to `epoch` under [`ModelCell::set_epoch`]'s rules: the caller
+    /// took a mutable borrow since and changed nothing the extract reads.
     fn restore_epoch(&self, epoch: u64) {
         self.model_mut().set_epoch(epoch);
     }

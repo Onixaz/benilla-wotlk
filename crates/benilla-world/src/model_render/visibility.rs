@@ -1097,7 +1097,7 @@ mod tests {
                 duration: 2.0,
                 from: 0.0,
                 to: 1.0,
-                curve: crate::model_fade::FadeCurve::Cubic,
+                curve: crate::model_fade::FadeCurve::Linear,
             }),
             false,
         );
@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(
             vis(&app, ramping),
             Visibility::Inherited,
-            "the half-way ramp (0.125) draws"
+            "the half-way linear ramp (0.5) draws"
         );
     }
 

@@ -1579,3 +1579,55 @@ fn a_pushed_label_shifts_by_the_offset() {
     s.run(r#"b:SetButtonState("NORMAL")"#).unwrap();
     assert_eq!(label(&mut s), rest);
 }
+
+/// Repeating `Enable`/`Disable` or `Set*Texture` with the same value, or calling read-only Button
+/// getters, leaves `visual_epoch` unchanged so a settled frame stays skipped.
+#[test]
+fn a_settled_button_keeps_visual_epoch_on_no_change_writes_and_reads() {
+    let mut s = script();
+    s.run(
+        r#"
+        b = CreateFrame("CheckButton", "EpochBtn")
+        b:SetNormalTexture("Interface\\Buttons\\UI-Panel-Button-Up")
+        b:SetPushedTexture("Interface\\Buttons\\UI-Panel-Button-Down")
+        b:SetHighlightTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
+        b:SetText("OK")
+        b:Enable()
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let epoch = s.visual_epoch();
+    let held = s.extract();
+    s.run(
+        r#"
+        b:Enable()
+        b:SetNormalTexture("Interface\\Buttons\\UI-Panel-Button-Up")
+        b:SetPushedTexture("Interface\\Buttons\\UI-Panel-Button-Down")
+        b:SetHighlightTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
+        local _ = b:IsEnabled(), b:GetText(), b:GetNormalTexture(), b:GetPushedTextOffset(), b:GetChecked()
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.visual_epoch(),
+        epoch,
+        "no-change button writes and read-only getters must keep visual_epoch put"
+    );
+    assert!(
+        s.extract() == held,
+        "a frame the gate skips must extract the held list"
+    );
+
+    // A real disable bumps visual_epoch, and a repeat disable does not.
+    s.run("b:Disable()").unwrap();
+    assert_ne!(s.visual_epoch(), epoch);
+    let epoch_disabled = s.visual_epoch();
+    s.run("b:Disable()").unwrap();
+    assert_eq!(
+        s.visual_epoch(),
+        epoch_disabled,
+        "repeat Disable on a disabled button must keep visual_epoch put"
+    );
+}

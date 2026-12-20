@@ -1421,6 +1421,7 @@ pub(super) fn writer_loop(
                         fall_time,
                         jump,
                         transport,
+                        time,
                     } => w.send_movement(
                         kind.opcode(),
                         flags,
@@ -1431,6 +1432,7 @@ pub(super) fn writer_loop(
                         fall_time,
                         jump,
                         transport,
+                        time,
                     ),
                     ClientCommand::MoveSplineDone {
                         flags,
@@ -1591,6 +1593,7 @@ pub(super) fn writer_loop(
                     }
                     ClientCommand::ChannelList { name } => w.channel_list(&name),
                     ClientCommand::SetChannelWatch { name } => w.set_channel_watch(&name),
+                    ClientCommand::ClearChannelWatch => w.clear_channel_watch(),
                     ClientCommand::ChannelDisplayList { name } => w.channel_display_list(&name),
                     ClientCommand::RandomRoll { min, max } => w.random_roll(min, max),
                     ClientCommand::ChannelOwner { name } => w.channel_owner(&name),
@@ -2324,12 +2327,23 @@ pub(super) fn writer_loop(
                     ClientCommand::SetRaidDifficulty { difficulty } => {
                         w.set_raid_difficulty(difficulty)
                     }
+                    ClientCommand::ChangePlayerDifficulty { difficulty } => {
+                        w.change_player_difficulty(difficulty)
+                    }
+                    ClientCommand::ReportBug {
+                        suggestion,
+                        content,
+                        description,
+                    } => w.report_bug(suggestion, &content, &description),
                     ClientCommand::DuelAccepted { arbiter } => w.duel_accepted(arbiter),
                     ClientCommand::DuelCancelled { arbiter } => w.duel_cancelled(arbiter),
                     ClientCommand::TogglePvp => w.toggle_pvp(),
                     ClientCommand::SetPvp { state } => w.set_pvp(state),
                     ClientCommand::ShowingHelm { show } => w.showing_helm(show),
                     ClientCommand::ShowingCloak { show } => w.showing_cloak(show),
+                    ClientCommand::SetAllowLowLevelRaid { allow } => {
+                        w.set_allow_low_level_raid(allow)
+                    }
                     ClientCommand::ContactList { mask } => w.contact_list(mask),
                     ClientCommand::AddFriend { name, note } => w.add_friend(&name, &note),
                     ClientCommand::DelFriend { guid } => w.del_friend(guid),

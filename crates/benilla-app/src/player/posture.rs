@@ -54,9 +54,14 @@ pub(super) fn update(
     // [`super::mover_sync`]); a left-drag orbit does not, nor a
     // right-drag turn (the reference skips its stand arm while the button is held), though a
     // release within 200 ms is a right-click, whose action stands you. A knockback's move event
-    // stands us too (through the stand wrapper's state read), read off the latch
-    // [`super::wire_in::apply_server_moves`] armed this frame, as the mover runs later.
-    let knocked_out_of_it = !player.knockback.is_empty();
+    // stands us too (through the stand wrapper's state read), read off its queued event, as the
+    // mover runs later.
+    let knocked_out_of_it = !player.knockback.is_empty()
+        || player
+            .driven
+            .queue
+            .server()
+            .any(|a| matches!(a, super::movement_net::OwedAck::Knock(_)));
     if (moving || turned || knocked_out_of_it) && stand_state != 0 && request_stand.is_none() {
         request_stand = Some(0);
     }
@@ -171,8 +176,8 @@ fn send_and_apply(
 /// The stand-state setter (`0x6dcb40`) inside its caller's call, with the `World` lent: its gate,
 /// the send and the local apply, then the apply's tail ([`changed_tail`]). The UI idle's sit leg
 /// calls it (`0x52b31b`), so the change leaves in that idle's turn.
-pub(crate) fn change_stand_state(world: &mut World, s: u8) {
-    if let Ok(Some(s)) = world.run_system_cached_with(change_stand_state_now, Some(s)) {
+pub(crate) fn set_stand(world: &mut World, s: u8) {
+    if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, Some(s)) {
         changed_tail(world, s);
     }
 }
@@ -181,7 +186,7 @@ pub(crate) fn change_stand_state(world: &mut World, s: u8) {
 /// (`0x51b207`), else the setter to sitting from an echoed stand byte of 0 (`0x51b216`,
 /// `0x51b223`), else to standing (`0x51b22f`).
 pub(crate) fn sit_or_stand(world: &mut World) {
-    if let Ok(Some(s)) = world.run_system_cached_with(change_stand_state_now, None) {
+    if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, None) {
         changed_tail(world, s);
     }
 }
@@ -190,7 +195,7 @@ pub(crate) fn sit_or_stand(world: &mut World) {
 /// `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local prediction; the setter sends with no
 /// compare to the current state, so two sits before the echo send twice. The state set when the
 /// client copy changed, whose tail is the caller's.
-fn change_stand_state_now(
+fn set_stand_now(
     In(s): In<Option<u8>>,
     player: Option<ResMut<Player>>,
     body: BodyQuery,
@@ -300,7 +305,7 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
             .unwrap_or(false)
     });
     if closed {
-        change_stand_state(world, 0);
+        set_stand(world, 0);
     }
 }
 

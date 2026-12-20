@@ -16,9 +16,7 @@ pub(crate) mod money;
 mod pet;
 
 pub(crate) use bar::use_action_places;
-pub(crate) use drag::{
-    abandon_drag, arm_drag, maybe_start_drag, take_drag, DragGesture, DragRelease,
-};
+pub(crate) use drag::{abandon_drags, arm_drag, end_drag, start_next_drag, DragRecord};
 pub(crate) use pet::toggle_cursor_fork;
 
 /// Sentinel bag id for the player's equipped slots, whose `slot` is a 1-based inventory slot id
@@ -725,6 +723,16 @@ impl super::UiScript {
         self.model_ref().cursor.clone()
     }
 
+    /// Whether the game UI's mouse-down filter sees a payload (`0x51fa66`-`0x51faa1`): it tests the
+    /// item guid, the virtual item, money, spell, pet action, macro and stable pet globals; a set
+    /// (mode 13) lives only in its own global and the mode word (`0x520e00`, `0x520e06`).
+    pub fn cursor_payload_filtered(&self) -> bool {
+        self.model_ref()
+            .cursor
+            .as_ref()
+            .is_some_and(|c| mode_of(c) != 13)
+    }
+
     /// Copper held on the cursor (`[0xbd079c]`), 0 when none.
     pub fn cursor_money(&self) -> u32 {
         money::cursor_money(&self.model_ref())
@@ -946,6 +954,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // The mode alone (`0x515143`): a spell off the book or off a bar slot, and the mode standing through the clear's grid hide.
             let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
             Ok(super::binding_abi::flag(mode == 3))
+        })?,
+    )?;
+    g.set(
+        "CursorHasMacro",
+        lua.create_function(|lua, ()| {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            // Mode 8 (`0x515180`).
+            let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
+            Ok(super::binding_abi::flag(mode == 8))
         })?,
     )?;
     g.set(

@@ -26,7 +26,19 @@ use display::{
 
 /// Attaching a visual to each net entity: skeleton, animation, character geosets and skin, fade.
 mod attach;
+#[cfg(test)]
+pub(crate) use attach::appear_ramps;
 use attach::{attach_entity_visuals, build_dressup_preview, build_glue_pet, build_glue_preview};
+
+/// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
+/// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
+/// still checks their sequence 0 radius.
+#[derive(Component, Clone, Copy, Debug)]
+#[component(storage = "SparseSet")]
+pub(crate) struct IdleSeqBounds {
+    pub(crate) center: Vec3,
+    pub(crate) radius: f32,
+}
 
 /// Composited body skins by look, built off the main thread.
 mod skin_composite;
@@ -1049,6 +1061,9 @@ impl Plugin for EntitiesPlugin {
             )
                 .chain()
                 .in_set(crate::game_loop::WorldStep::World)
+                // The objects' display arms an appear (`0x4d4b30` at `0x4faa74`) before the
+                // pre-animate absorbs it into the one ramp (`0x744030` at `0x73dc4e`).
+                .after(benilla_world::model_fade::arm_appear_fade)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
                 .after(EntityVisualsSet),
         )

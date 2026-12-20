@@ -245,6 +245,9 @@ pub(crate) struct LiveView<'w, 's> {
     threat: crate::ui_threat::ThreatLive<'w, 's>,
     /// The player-side reads: the combo banks, the languages, the player tests and the asks.
     player_state: crate::ui_unit::player::PlayerStateLive<'w, 's>,
+    /// Live directional speeds (`GetUnitSpeed`, `0x613290`) and remote movement pitch (`GetUnitPitch`, `0x613330`).
+    movement_states: Query<'w, 's, &'static crate::creature_anim::MovementState>,
+    remote_motion: Query<'w, 's, &'static crate::net::RemoteMotion>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -500,6 +503,36 @@ impl LiveState for LiveView<'_, '_> {
         self.unit(guid)
             .filter(|f| f.object_type() == Some(benilla_protocol::messages::ObjectType::Player))
             .map(|f| f.player_flags())
+    }
+
+    fn unit_speed(&self, guid: u64) -> Option<f32> {
+        let &entity = self.index.as_ref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if store.0.type_mask() & 0x8 == 0 {
+            return None;
+        }
+        if let Ok(m) = self.movement_states.get(entity) {
+            return Some(m.speed);
+        }
+        if let Ok(r) = self.remote_motion.get(entity) {
+            return Some(r.speed);
+        }
+        Some(0.0)
+    }
+
+    fn unit_pitch(&self, guid: u64) -> Option<f32> {
+        let &entity = self.index.as_ref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if store.0.type_mask() & 0x8 == 0 {
+            return None;
+        }
+        if self.self_guid.as_deref().and_then(|g| g.0) == Some(guid) {
+            return Some(self.player_state.mover_pitch());
+        }
+        if let Ok(r) = self.remote_motion.get(entity) {
+            return Some(r.pitch);
+        }
+        Some(0.0)
     }
 
     fn active_player(&self) -> Option<u64> {
@@ -829,6 +862,7 @@ impl LiveState for LiveView<'_, '_> {
                 // `MSG_RANDOM_ROLL` (`0x5166bb`) and the empty `CMSG_OPENING_CINEMATIC` (`0x516727`).
                 V::RandomRoll { min, max } => C::RandomRoll { min, max },
                 V::OpeningCinematic => C::OpeningCinematic,
+                V::AllowLowLevelRaid(allow) => C::SetAllowLowLevelRaid { allow },
             });
         }
         true
@@ -1256,6 +1290,34 @@ impl LiveState for LiveView<'_, '_> {
 
     fn battlefield_score_names_pending(&self) -> bool {
         self.score.names_pending()
+    }
+
+    fn battlefield_board(&self) -> Option<&benilla_ui::script::ScoreBoard> {
+        self.score.board()
+    }
+
+    fn set_battlefield_score_faction(&mut self, filter: i32) -> Option<bool> {
+        let arena =
+            self.battlefield.instance().instance_type == benilla_ui::script::INSTANCE_TYPE_ARENA;
+        let index = self.index.as_deref();
+        let stores = &self.stores;
+        self.score.set_filter_and_rebuild(filter, arena, |g| {
+            let &e = index?.0.get(&g)?;
+            let store = stores.get(e).ok()?;
+            Some((store.0.unit_race()?, store.0.unit_class()?))
+        })
+    }
+
+    fn sort_battlefield_score_data(&mut self, column: u32) -> Option<bool> {
+        let arena =
+            self.battlefield.instance().instance_type == benilla_ui::script::INSTANCE_TYPE_ARENA;
+        let index = self.index.as_deref();
+        let stores = &self.stores;
+        self.score.sort_by_column(column, arena, |g| {
+            let &e = index?.0.get(&g)?;
+            let store = stores.get(e).ok()?;
+            Some((store.0.unit_race()?, store.0.unit_class()?))
+        })
     }
 
     fn arena_opponent_count(&self) -> usize {
@@ -2379,6 +2441,40 @@ impl LiveState for LiveView<'_, '_> {
         self.bound_icon(index)
     }
 
+    fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
+        self.bound_spell_info(index)
+    }
+
+    fn macro_item(&self, index: u32) -> Option<Option<(String, String)>> {
+        self.bound_item_info(index)
+    }
+
+    fn set_macro_item(
+        &mut self,
+        index: u32,
+        item: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
+    )> {
+        self.set_macro_item_live(index, item, target)
+    }
+
+    fn set_macro_spell(
+        &mut self,
+        index: u32,
+        spell: &str,
+        target: u64,
+    ) -> Option<(
+        bool,
+        bool,
+        std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
+    )> {
+        self.set_macro_spell_live(index, spell, target)
+    }
+
     fn bar_usable_update(&mut self, sets_usable: bool) -> Option<bool> {
         self.bar_update(sets_usable)
     }
@@ -3179,11 +3275,14 @@ impl LiveState for LiveView<'_, '_> {
             self.items.as_deref()?,
             self.commands.as_deref()?,
         );
+        let dual_wields =
+            crate::ui_items::can_dual_wield(self.actions.as_deref(), self.spells.as_deref());
         Some(sheet.combat_stats(
             store,
             items,
             commands,
             self.classes.as_deref().map(|t| &t.0),
+            dual_wields,
         ))
     }
 
@@ -3845,6 +3944,16 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(t) = self.trainer.as_mut() {
             t.zero();
         }
+    }
+
+    fn trainer_open_self(&mut self) {
+        if let Some(t) = self.trainer.as_mut() {
+            t.open_self();
+        }
+    }
+
+    fn difficulty_change_cooldown_secs(&self) -> Option<u32> {
+        self.party.difficulty_cooldown_remaining()
     }
 
     fn trade_skill(&self) -> Option<&benilla_ui::script::TradeSkillList> {

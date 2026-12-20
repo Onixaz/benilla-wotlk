@@ -435,6 +435,8 @@ pub(crate) struct TrainerLive<'w, 's> {
     /// `$z`: the bind point's area (`SMSG_BINDPOINTUPDATE`), named through `AreaTable`.
     home_bind: Option<Res<'w, crate::net::HomeBind>>,
     area_names: Option<Res<'w, crate::ui_quest_log::QuestHeaderNamesRes>>,
+    asked: Option<ResMut<'w, TrainerAsked>>,
+    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
 }
 
 impl TrainerLive<'_, '_> {
@@ -571,6 +573,26 @@ impl TrainerLive<'_, '_> {
     /// The setter's zero (`0x59411b`).
     pub(crate) fn zero(&mut self) {
         self.open.clear();
+    }
+
+    /// `OpenTrainer()` (`0x595040` -> `0x6d1f20`): while our active player is held, sets the
+    /// asked trainer guid to our own, zeroes the current trainer window, and sends
+    /// `CMSG_TRAINER_LIST` (`0x1b0`).
+    pub(crate) fn open_self(&mut self) {
+        let Some(guid) = self.self_guid.as_deref().and_then(|g| g.0) else {
+            return;
+        };
+        if self.me.iter().next().is_none() {
+            return;
+        }
+        if let Some(asked) = self.asked.as_deref_mut() {
+            asked.0 = Some(guid);
+        }
+        self.open.clear();
+        let _ = self
+            .commands
+            .0
+            .send(ClientCommand::TrainerList { trainer: guid });
     }
 }
 

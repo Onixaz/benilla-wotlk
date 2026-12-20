@@ -464,7 +464,7 @@ fn a_twin_bound_in_the_scene_animate_is_realized_before_the_asset_publish() {
                 duration: 10.0,
                 from: 1.0,
                 to: 0.0,
-                curve: FadeCurve::Cubic,
+                curve: FadeCurve::Smoothstep,
             },
         ))
         .id();

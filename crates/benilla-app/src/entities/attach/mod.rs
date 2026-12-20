@@ -229,6 +229,79 @@ struct RigBuild {
     slot: u16,
 }
 
+/// The unit fade-in test (`0x716650`) behind `0x744a50` / `0x744db0`: false for
+/// `UNIT_FIELD_FLAGS_2 & 0x20`, `UNIT_FIELD_FLAGS & 0x2`, `UNIT_FIELD_BYTES_1` byte 2 `& 0x2`, or
+/// a vehicle passenger whose seat has an attachment (`attachment_id >= 0`) while the vehicle is
+/// still fading (`vehicle+0xc4 != 0`).
+pub(crate) fn appear_ramps(
+    store: Option<&ObjectStore>,
+    passenger: Option<&crate::vehicle::Passenger>,
+    vehicle_allows_fade: impl Fn(u64, u8) -> bool,
+) -> bool {
+    if let Some(store) = store {
+        let f = &store.0;
+        if f.unit_flags2() & 0x20 != 0 || f.unit_flags() & 0x2 != 0 || f.unit_is_stealthed() {
+            return false;
+        }
+    }
+    if let Some(p) = passenger.filter(|p| p.vehicle != 0) {
+        return vehicle_allows_fade(p.vehicle, p.seat);
+    }
+    true
+}
+
+/// Vehicle fade-in reads for [`appear_ramps`] (`0x71668b`-`0x7166fc`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct FadeGate<'w, 's> {
+    passengers: Query<'w, 's, &'static crate::vehicle::Passenger>,
+    guids: Option<Res<'w, crate::net::GuidIndex>>,
+    vehicles: Query<
+        'w,
+        's,
+        (
+            Option<&'static crate::vehicle::Vehicle>,
+            Has<benilla_world::model_fade::UnitAppearFade>,
+            Option<&'static crate::aura_visual::AuraNodes>,
+        ),
+    >,
+    tables: Option<Res<'w, crate::vehicle::VehicleTables>>,
+    time: Res<'w, Time>,
+}
+
+impl FadeGate<'_, '_> {
+    fn allows(&self, entity: Entity, kind: EntityKind, store: Option<&ObjectStore>) -> bool {
+        if !matches!(kind, EntityKind::Unit | EntityKind::Player) {
+            return true;
+        }
+        appear_ramps(
+            store,
+            self.passengers.get(entity).ok(),
+            |vehicle_guid, seat| {
+                let Some(&ve) = self.guids.as_deref().and_then(|g| g.0.get(&vehicle_guid)) else {
+                    return false;
+                };
+                let Ok((veh, appear, nodes)) = self.vehicles.get(ve) else {
+                    return false;
+                };
+                // The vehicle's fade duration (`+0xc4`): its single ramp once a node set has
+                // absorbed the appear, else the appear itself.
+                let vehicle_fading = match nodes {
+                    Some(n) => n.fading(self.time.elapsed_secs()),
+                    None => appear,
+                };
+                if let Some(rec) =
+                    veh.and_then(|v| self.tables.as_deref()?.seat(v.id, usize::from(seat)))
+                {
+                    if rec.attachment_id < 0 {
+                        return true;
+                    }
+                }
+                !vehicle_fading
+            },
+        )
+    }
+}
+
 /// Attach a visual to each net entity without one, our own avatar included. The net bridge or the
 /// player controller owns the entity's transform; only its scale is set here.
 #[allow(clippy::type_complexity)]
@@ -282,6 +355,7 @@ pub(super) fn attach_entity_visuals(
         ResMut<benilla_world::mat_anim_table::MatAnimTable>,
         // A forced composite's upload.
         ResMut<Assets<Image>>,
+        FadeGate,
     ),
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut collider_epoch: ResMut<benilla_world::collision::ColliderEpoch>,
@@ -298,6 +372,7 @@ pub(super) fn attach_entity_visuals(
         mut tint_reg,
         mut anim_table,
         mut images,
+        fade_gate,
     ) = skin_build;
     let now = time.elapsed_secs();
     // Mount children this pass despawned: a child is itself pending, and its build queued after the
@@ -612,13 +687,23 @@ pub(super) fn attach_entity_visuals(
                 }
                 _ => None,
             };
-            // The sequence clock, rigged or not.
+            // The sequence clock, rigged or not. Static models with no `ModelAnimations` (or no
+            // clips) keep their loader-idle sequence bounds for the mouse trace's sphere test
+            // (`0x81cff0`).
             if matches!(
                 net.kind,
                 EntityKind::Unit | EntityKind::Player | EntityKind::GameObject | EntityKind::Corpse
             ) {
-                if let Some(anims) = dm.and_then(|d| d.animations.as_ref()) {
+                let anims = dm.and_then(|d| d.animations.as_ref());
+                if let Some(anims) = anims {
                     arm_sequence_clock(&mut commands, entity, anims, net.kind, go_state_machine);
+                }
+                if anims.and_then(ModelAnimations::idle_clip).is_none() {
+                    if let Some((center, radius)) = dm.and_then(|d| d.idle_seq_bounds) {
+                        commands
+                            .entity(entity)
+                            .insert(super::IdleSeqBounds { center, radius });
+                    }
                 }
             }
             // The parent model's attachment visibility tracks, sampled by the child walk's gate.
@@ -756,6 +841,7 @@ pub(super) fn attach_entity_visuals(
                     .collect(),
                 None => std::collections::HashMap::new(),
             };
+            let ramps = fade_gate.allows(entity, net.kind, stores.get(entity).ok());
             let dress = PartDress {
                 unit: entity,
                 kind,
@@ -767,9 +853,9 @@ pub(super) fn attach_entity_visuals(
                 bake_center,
                 idle_aabb,
                 now,
-                // A fresh visual fades in; a rebuild (`Reattached`: a mount transition, a display
-                // swap) spawns steady.
-                fade: if reattached {
+                // A fresh visual fades in when `0x716650` holds; a rebuild (`Reattached`: a mount
+                // transition, a display swap) or a unit failing `0x716650` spawns steady.
+                fade: if reattached || !ramps {
                     JoinedFade::Steady
                 } else {
                     JoinedFade::Pending {

@@ -194,16 +194,17 @@ fn mark_mat_anim(
     }
 }
 
-/// Stamp a part or card with its kind's pick-population marker, which the mouseover pickers
-/// filter by. A GameObject batch the trace skips in every mode (`hit_skip`, `0x81daf0`) gets
-/// none: Utgarde Pinnacle's mirror is two such batches, so native hovers nothing on it.
+/// Stamp a part or card with its kind's pick-population marker, which the mouseover picker
+/// filters by. Any batch the trace skips in every mode (`hit_skip`, `0x81daf0`) gets none,
+/// GameObjects and units alike: Utgarde Pinnacle's mirror is two such batches, and creature
+/// effect/flag-`0x08` layers skip the same way.
 fn insert_pick_marker(
     child: &mut bevy::ecs::system::EntityCommands<'_>,
     kind: ModelKind,
     hit_skip: bool,
 ) {
     match kind {
-        ModelKind::GameObject if hit_skip => {}
+        ModelKind::GameObject | ModelKind::Creature if hit_skip => {}
         ModelKind::GameObject => {
             child.insert(GoPickPart);
         }
@@ -290,7 +291,7 @@ pub(super) fn spawn_part(
     };
     let set = mats.fade_set(part.geometry.always_transparent);
     // A fresh part spawns on its blend twin at alpha ≈0 and a joiner at the ramp's current alpha,
-    // so neither flashes for a frame before `apply_render_fade` ramps `α = t³`.
+    // so neither flashes for a frame before `apply_render_fade` ramps linearly (`0x743e10`).
     let effective = PartFade::resolve(dress.fade, &set);
     let (init_mat, tag_alpha) = effective.seed(&set, dress.now);
     // A part with a palette slot and a skinned twin draws the twin (`WOW_RIG_SKIN`); any other
@@ -829,11 +830,11 @@ mod tests {
         }
     }
 
-    /// A batch the mouse trace skips in every mode (`0x81daf0`, batch flag `0x08`) joins no
-    /// GameObject pick: Utgarde Pinnacle's mirror is two such batches. A unit's keeps its marker.
+    /// A batch the mouse trace skips in every mode (`0x81daf0`, layer above 0 or batch flag
+    /// `0x08`) joins no pick, GameObjects and units alike.
     #[test]
-    fn a_gameobject_batch_the_trace_skips_joins_no_pick() {
-        for (kind, picked) in [(ModelKind::GameObject, false), (ModelKind::Creature, true)] {
+    fn a_batch_the_trace_skips_joins_no_pick() {
+        for kind in [ModelKind::GameObject, ModelKind::Creature] {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, AssetPlugin::default()))
                 .init_asset::<Mesh>();
@@ -873,7 +874,7 @@ mod tests {
                 .query_filtered::<(), Or<(With<GoPickPart>, With<CreaturePickPart>)>>()
                 .iter(world)
                 .count();
-            assert_eq!(marked == 1, picked, "{kind:?}");
+            assert_eq!(marked, 0, "{kind:?}");
         }
     }
 

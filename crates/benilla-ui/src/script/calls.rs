@@ -62,6 +62,24 @@ pub(crate) fn lost(model: &super::Model, what: &str) {
     }
 }
 
+/// The part of `CMSG_BUG`'s environment text (`0x6b22a0`) the UI holds, read at the call; the host
+/// adds the account, the map and the position.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BugReportUi {
+    /// `Realm:`, the realm the session connected to.
+    pub realm: String,
+    /// `Character:`'s `name (level N race sex class)`, `None` without an active
+    /// player object.
+    pub character: Option<String>,
+    /// `Zone:` and its ` - subzone`, the `GetZoneText` and `GetSubZoneText` caches.
+    pub zone: String,
+    pub subzone: String,
+    /// `Target:`, the target's name while its object is held.
+    pub target: Option<String>,
+    /// `Auras:`, each held aura's spell name, `None` off the catalog, and id.
+    pub auras: Vec<(Option<String>, u32)>,
+}
+
 /// A verb's step the host decides over its lent state, inside the call that reached it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostAsk {
@@ -75,6 +93,9 @@ pub enum HostAsk {
     ChatLine { chat_type: u8, text: String },
     /// Whether the active player's object is held (`0x4d3790` -> `0x4d4db0`): `Done` when it is, `Declined` when not.
     ActivePlayer,
+    /// The input control word's autorun bit as `ToggleAutoRun` reads it (`0x5fc198`): `Done` when
+    /// set, `Declined` when clear.
+    Autorun,
     /// `SendChatMessage`'s body past its argument reads: the language skill, the group gates, the AFK clear and the send (`0x50d2a5`-`0x50d695`).
     ChatSend(super::ChatSend),
     /// `SendAddonMessage`'s send (`0x500560`).
@@ -422,6 +443,20 @@ pub enum ScriptCall {
     ItemRefund(u64),
     /// `ConfirmSummon` (`true`, `0x51b0f1`) or `CancelSummon` (`0x51b17a`): `CMSG_SUMMON_RESPONSE` inside the call.
     SummonAnswer(bool),
+    /// `UploadSettings()` (`0x511f90` -> `0x6b9c60`): flush and upload changed/mismatched slots.
+    UploadSettings,
+    /// `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`): flush and download changed/mismatched slots.
+    DownloadSettings,
+    /// `ReportBug(desc)` (`0x510930`, `suggestion = 0`) and `ReportSuggestion(desc)` (`0x510980`,
+    /// `suggestion = 1`): `CMSG_BUG` (`0x6b22a0`), its environment text's UI part read at the call.
+    ReportBug {
+        suggestion: u32,
+        description: String,
+        report: BugReportUi,
+    },
+    /// `ChangePlayerDifficulty(difficulty)` (`0x52e420` -> `0x52d8d0`): dynamic raid difficulty
+    /// (`0` or `1`), checked against cooldown before sending `CMSG_CHANGEPLAYER_DIFFICULTY`.
+    ChangePlayerDifficulty(u32),
 }
 
 /// A bag verb's step the host runs inside its call: each builds and sends its packet there, so the

@@ -107,6 +107,7 @@ pub(crate) use ring::{
 
 pub use click::Interact;
 pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
+pub(crate) use script::clear_target_in_world;
 
 /// Our target, set the instant we click, as the 1.12 client does without waiting for the server,
 /// and cleared on deselect or when it streams out. `CMSG_SET_SELECTION` carries the guid, which the
@@ -137,10 +138,6 @@ pub(crate) struct Hovered {
     pub(crate) corpse: Option<Entity>,
     /// The hovered corpse's guid, which `CMSG_LOOT` and `CMSG_RECLAIM_CORPSE` carry.
     pub(crate) corpse_guid: Option<u64>,
-    /// The selectable grader refused the winning pick: both slots are empty but [`Self::distance`]
-    /// holds the hit, so a chest behind the unit does not inherit the mouseover. To
-    /// [`click::select_on_click`] it is an object hit, which clears no selection.
-    pub(crate) refused: bool,
 }
 
 impl Hovered {
@@ -165,6 +162,18 @@ impl Hovered {
 /// where the token names nobody.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FocusFrameUnit(pub(crate) Option<Option<u64>>);
+
+/// The world frame's relative-mode bit (`[frame+0x31c] & 2`): set as the mouse enters relative
+/// mode (`0x4f5d30` at `0x512d6d`) and cleared as it returns to normal (`0x4f5d20` at `0x512dca`),
+/// both inside the bit's call. While it stands the object track picks nothing (`0x4f8196`).
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WorldFrameRelative(pub(crate) bool);
+
+/// The world frame dies with the world (`0x4fa3b3`), and the next one's create starts its relative
+/// bit clear (`0x4facd1`).
+fn clear_world_frame_relative(mut relative: ResMut<WorldFrameRelative>) {
+    relative.0 = false;
+}
 
 /// Whether the world frame holds the mouse focus this layer update (`0x4fa091`, `0x4fa094`), read
 /// from the focus cell at the pass; a nameplate under the pointer is the world's (`0x98ffb9`).
@@ -297,10 +306,10 @@ impl PressPick {
         self.occlusion = PickOcclusion::default();
     }
 
-    /// Whether the press named an object (a unit, a corpse, a refused unit or a GameObject), the
-    /// default action's object leg (`0x4f79a7`), not terrain or nothing.
+    /// Whether the press named an object (a unit, a corpse or a GameObject), the default action's
+    /// object leg (`0x4f79a7`), not terrain or nothing.
     pub(crate) fn over_object(&self) -> bool {
-        self.hovered.any().is_some() || self.hovered.refused || self.object.target.is_some()
+        self.hovered.any().is_some() || self.object.target.is_some()
     }
 }
 
@@ -313,7 +322,7 @@ pub(crate) fn world_pick(
     use benilla_ui::script::WorldPick;
     if go_is_nearest(hovered, object) {
         WorldPick::GameObject
-    } else if hovered.any().is_some() || hovered.refused {
+    } else if hovered.any().is_some() {
         WorldPick::Object
     } else if occlusion.distance.is_finite() {
         WorldPick::Terrain
@@ -322,11 +331,10 @@ pub(crate) fn world_pick(
     }
 }
 
-/// Latch the frame's pick as a press begins, in the press pass after the legs of the click the
-/// frame settled and before [`hover::update_hover`] re-picks, so what stands here is last frame's
-/// pick at the same cursor, the press's.
+/// The world's pick under the cursor, taken for the press a Start arms (`0x4fa570` at `0x5fc63f`,
+/// `0x5fc6ef`), before [`hover::update_hover`] re-picks, so what stands here is last frame's pick
+/// at the same cursor, the press's.
 pub(crate) fn latch_press_pick(
-    buttons: Res<ButtonInput<MouseButton>>,
     hovered: Res<Hovered>,
     object: Res<HoveredObject>,
     occlusion: Res<PickOcclusion>,
@@ -334,13 +342,6 @@ pub(crate) fn latch_press_pick(
     attack_fork: Res<cursor_mode::AttackFork>,
     mut press: ResMut<PressPick>,
 ) {
-    // Either button's down edge arms a pick (clickModes 1 and 2); a chord does not re-latch, as the
-    // reference refuses to arm while the other button is held.
-    let left = buttons.just_pressed(MouseButton::Left) && !buttons.pressed(MouseButton::Right);
-    let right = buttons.just_pressed(MouseButton::Right) && !buttons.pressed(MouseButton::Left);
-    if !(left || right) {
-        return;
-    }
     *press = PressPick {
         hovered: *hovered,
         object: *object,
@@ -352,10 +353,10 @@ pub(crate) fn latch_press_pick(
 
 /// Whether the pick is a GameObject, so a click acts on it. The reference makes one pick over all
 /// objects and so does [`hover::update_hover`], which fills one of the two readings; given both, as
-/// a caller's own pair can be, the GameObject acts only when strictly nearer, and a corpse or a
-/// refused pick holds the ground as a unit does.
+/// a caller's own pair can be, the GameObject acts only when strictly nearer, and a corpse holds
+/// the ground as a unit does.
 pub(crate) fn go_is_nearest(character: &Hovered, go: &HoveredObject) -> bool {
-    match (character.any().is_some() || character.refused, go.target) {
+    match (character.any().is_some(), go.target) {
         (true, Some(_)) => go.distance < character.distance,
         (false, Some(_)) => true,
         _ => false,
@@ -435,6 +436,11 @@ impl Plugin for TargetPlugin {
             .init_resource::<Hovered>()
             .init_resource::<FocusFrameUnit>()
             .init_resource::<WorldFrameFocus>()
+            .init_resource::<WorldFrameRelative>()
+            .add_systems(
+                OnExit(crate::char_select::ClientState::InWorld),
+                clear_world_frame_relative,
+            )
             .init_resource::<ReticleCell>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
@@ -492,24 +498,6 @@ impl Plugin for TargetPlugin {
                     .chain()
                     .in_set(WorldPick),
             )
-            // The world frame's right mouse-down, in the input pass (`0x4f6c10` -> `0x51fb00` at
-            // `0x4f6c34`): the targeting cancel (`0x809a60` at `0x51fb25`), then the repair-mode
-            // reset (`0x616270` at `0x51fb4b`), so the press frame's pick and `OnUpdate`s already
-            // read both modes cleared. A down is taken after the release before it acted whole
-            // (`0x5fa68d` -> `0x4f7880`), and ahead of its own binding's pick (`0x563150` at
-            // `0x4f6c76`, `0x4fa570` at `0x5fc63f`).
-            .add_systems(
-                Update,
-                (
-                    crate::spell::targeting::cancel_targeting_on_right_press,
-                    crate::ui_merchant::end_repair_mode_on_right_press,
-                )
-                    .chain()
-                    .in_set(crate::ui_script::UiPress)
-                    .after(crate::player::camera::send_world_right_press)
-                    .after(crate::spell::targeting::commit_object_cast_on_click)
-                    .before(latch_press_pick),
-            )
             // After the frame's calls: the clicks, the non-mouse selection writers, then the flash
             // and the ring off the frame's final selection, all reading this frame's pick.
             .add_systems(
@@ -538,45 +526,6 @@ impl Plugin for TargetPlugin {
                 )
                     .chain()
                     .in_set(TargetUpdate),
-            )
-            // The world click's select, in the press pass after the click tests settle and after
-            // the frame's keys cast, and before the frame's `OnUpdate` scripts, as 12340's input
-            // pass selects (`0x480410`) before the paint's walk runs them (`0x495320`). A plate's
-            // click acts inside its button-up ([`click::plate_click`]), ahead of these.
-            .add_systems(
-                Update,
-                (
-                    // The right click's default action, whole in the input pass (`0x5fa68d` ->
-                    // `0x4f7880`): its payload clear, then the object click or the walk.
-                    click::act_on_right_click,
-                    click::select_on_click,
-                    // After the gated select, which reads the mode a commit clears; each commit its own press, so its GCD reaches the frame's tick (`0x480410` before `0x495320`).
-                    crate::spell::targeting::commit_ground_cast_on_click,
-                    crate::spell::targeting::commit_object_cast_on_click,
-                    // This frame's press latches after every leg of the click it settled, as a
-                    // button-up's default action runs whole (`0x5fa68d` -> `0x4f7880`) before the
-                    // next button-down is taken; a press never settles in its own frame.
-                    latch_press_pick,
-                )
-                    .chain()
-                    .in_set(crate::ui_script::UiPress)
-                    .after(crate::player::WorldClickSet)
-                    .after(crate::ui_action::drop_item::DropSet),
-            )
-            // The two item legs, in the press pass after the clicks and keys, so the frame's feed
-            // publishes what they arm.
-            .add_systems(
-                Update,
-                (
-                    crate::ui_action::drop_item::drop_item_on_unit,
-                    crate::ui_action::drop_item::drop_on_world_click,
-                )
-                    .chain()
-                    .in_set(crate::ui_action::drop_item::DropSet)
-                    // On the pick the click's settle leaves (`0x4f7880`).
-                    .after(crate::player::WorldClickSet)
-                    .in_set(crate::ui_script::UiPress)
-                    .after(crate::bindings::BindingSet),
             )
             // PostUpdate: the brighten sets MeshTag bit 31 after every writer that overwrites the
             // whole tag, the scene's animate's included (`0x79ac13`): the models' draw reads it
@@ -630,88 +579,5 @@ mod tests {
         assert!(!go_is_nearest(&corpse(true, 4.0), &obj(true, 10.0)));
         assert!(!go_is_nearest(&corpse(true, 5.0), &obj(true, 5.0)));
         assert!(go_is_nearest(&corpse(true, 10.0), &obj(true, 4.0)));
-        // So does a pick the selectable grader refused, and then nothing is hovered at all.
-        let refused = |d: f32| Hovered {
-            refused: true,
-            distance: d,
-            ..Hovered::default()
-        };
-        assert!(!go_is_nearest(&refused(4.0), &obj(true, 10.0)));
-        assert!(!go_is_nearest(&refused(5.0), &obj(true, 5.0)));
-        assert!(go_is_nearest(&refused(10.0), &obj(true, 4.0)));
-    }
-
-    /// A drag blanks the live hover for its whole length, and a click at its end must still act on
-    /// what the press was over.
-    #[test]
-    fn the_press_latch_outlives_the_hover_a_drag_clears() {
-        let mut world = World::new();
-        world.init_resource::<Hovered>();
-        world.init_resource::<HoveredObject>();
-        world.init_resource::<PickOcclusion>();
-        world.init_resource::<cursor_mode::WorldCursor>();
-        world.init_resource::<cursor_mode::AttackFork>();
-        world.init_resource::<PressPick>();
-        world.init_resource::<ButtonInput<MouseButton>>();
-        let id = world.register_system(latch_press_pick);
-
-        // A boar under the cursor, and the cursor classified as Attack over it.
-        const BOAR: u64 = 0xB0A2;
-        world.resource_mut::<Hovered>().guid = Some(BOAR);
-        world.resource_mut::<cursor_mode::WorldCursor>().kind = cursor_mode::CursorKind::Attack;
-
-        // Press left: the latch takes the pick.
-        world
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        world.run_system(id).unwrap();
-        assert_eq!(world.resource::<PressPick>().hovered.guid, Some(BOAR));
-        assert!(world.resource::<PressPick>().attack(), "Attack rode along");
-
-        // The drag begins: the look session blanks the live hover.
-        *world.resource_mut::<Hovered>() = Hovered::default();
-        world.resource_mut::<ButtonInput<MouseButton>>().clear();
-        world.run_system(id).unwrap();
-        assert_eq!(
-            world.resource::<PressPick>().hovered.guid,
-            Some(BOAR),
-            "the release must still know what the press was over"
-        );
-    }
-
-    /// The reference refuses to arm while another button is down and kills the pending click, so
-    /// neither release of a both-button run selects.
-    #[test]
-    fn a_chord_does_not_relatch_the_pick() {
-        let mut world = World::new();
-        world.init_resource::<Hovered>();
-        world.init_resource::<HoveredObject>();
-        world.init_resource::<PickOcclusion>();
-        world.init_resource::<cursor_mode::WorldCursor>();
-        world.init_resource::<cursor_mode::AttackFork>();
-        world.init_resource::<PressPick>();
-        world.init_resource::<ButtonInput<MouseButton>>();
-        let id = world.register_system(latch_press_pick);
-
-        const FIRST: u64 = 0x1111;
-        const SECOND: u64 = 0x2222;
-        world.resource_mut::<Hovered>().guid = Some(FIRST);
-        world
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        world.run_system(id).unwrap();
-        assert_eq!(world.resource::<PressPick>().hovered.guid, Some(FIRST));
-
-        // Right joins while left is still held, over something else entirely.
-        world.resource_mut::<Hovered>().guid = Some(SECOND);
-        let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
-        buttons.clear(); // drop last frame's just_pressed, keep `pressed`
-        buttons.press(MouseButton::Right);
-        world.run_system(id).unwrap();
-        assert_eq!(
-            world.resource::<PressPick>().hovered.guid,
-            Some(FIRST),
-            "the chord's second press must not steal the latch"
-        );
     }
 }

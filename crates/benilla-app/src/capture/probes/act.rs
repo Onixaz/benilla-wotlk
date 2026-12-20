@@ -164,7 +164,8 @@ struct ProbeKeyTap {
 }
 
 /// Presses and releases due taps through both `ButtonInput` (held-state readers) and a raw
-/// [`KeyboardInput`] message (the binding dispatch's press/release edges); both are needed.
+/// [`KeyboardInput`] or `MouseButtonInput` message (the binding dispatch's press/release edges);
+/// both are needed.
 fn fire_probe_key(
     mut probe: ResMut<ProbeKeys>,
     time: ProbeClock,
@@ -172,6 +173,7 @@ fn fire_probe_key(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut buttons: ResMut<ButtonInput<MouseButton>>,
     mut events: MessageWriter<bevy::input::keyboard::KeyboardInput>,
+    mut edges: MessageWriter<bevy::input::mouse::MouseButtonInput>,
     mut hold: ResMut<benilla_world::modkeys::SyntheticHold>,
     frames: Res<bevy::diagnostic::FrameCount>,
 ) {
@@ -204,7 +206,14 @@ fn fire_probe_key(
                     keys.press(key);
                     synth(key, bevy::input::ButtonState::Pressed);
                 }
-                ProbeInput::Button(button) => buttons.press(button),
+                ProbeInput::Button(button) => {
+                    buttons.press(button);
+                    edges.write(bevy::input::mouse::MouseButtonInput {
+                        button,
+                        state: bevy::input::ButtonState::Pressed,
+                        window: Entity::PLACEHOLDER,
+                    });
+                }
             }
             tap.pressed = true;
         } else if tap.pressed && !tap.released && now >= tap.at + tap.hold {
@@ -213,7 +222,14 @@ fn fire_probe_key(
                     keys.release(key);
                     synth(key, bevy::input::ButtonState::Released);
                 }
-                ProbeInput::Button(button) => buttons.release(button),
+                ProbeInput::Button(button) => {
+                    buttons.release(button);
+                    edges.write(bevy::input::mouse::MouseButtonInput {
+                        button,
+                        state: bevy::input::ButtonState::Released,
+                        window: Entity::PLACEHOLDER,
+                    });
+                }
             }
             tap.released = true;
         }

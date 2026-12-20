@@ -450,10 +450,13 @@ fn chat_arm(
                 target_store.and_then(|s| s.0.object_type()),
                 mask(own_store),
                 mask(target_store),
-                crate::target::ring::can_cooperate_with_player(
+                crate::target::ring::cooperates_with_player(
                     factions.as_deref(),
+                    reputations,
+                    &*group,
                     target_store,
-                    own_store
+                    own_store,
+                    is_player,
                 ),
                 crate::target::ring::can_attack_from_player(
                     factions.as_deref(),
@@ -1006,6 +1009,7 @@ pub(crate) fn channel_arm(
         C::ToggleAnnouncements { name } => ClientCommand::ChannelAnnouncements { name },
         C::DeclineInvite { name } => ClientCommand::DeclineChannelInvite { name },
         C::Watch { name } => ClientCommand::SetChannelWatch { name },
+        C::ClearWatch => ClientCommand::ClearChannelWatch,
         C::DisplayList { name } => ClientCommand::ChannelDisplayList { name },
     };
     let _ = commands.0.send(cmd);
