@@ -485,8 +485,6 @@ impl OcclusionVolumes {
     /// it keeps.
     pub fn build(&mut self, frame: &OcclusionFrame) {
         self.clear();
-        let _ = frame;
-        return;
         for def in &data::VOLUMES {
             if def.map_id != frame.map_id {
                 continue;
@@ -516,8 +514,6 @@ impl OcclusionVolumes {
         cam_vec: Vec3,
         portal_view_depth: f32,
     ) {
-        let _ = (eye, verts, clip_to_view, cam_vec, portal_view_depth);
-        return;
         let count = verts.len();
         if count > 16 {
             return;
@@ -590,8 +586,6 @@ impl OcclusionVolumes {
     /// The volume query on a sphere (`0x007cce00`): true when a volume's every plane keeps the
     /// sphere on its inner side (`n · c + d + r <= 0`); an empty list occludes nothing.
     pub fn query(&self, center: Vec3, radius: f32) -> bool {
-        let _ = (center, radius);
-        return false;
         if self.volumes.is_empty() {
             return false;
         }
@@ -615,6 +609,7 @@ impl OcclusionVolumes {
     }
 }
 
+/// Vertex bounds alone; `0x7ccd20` min/maxes from zero-initialized boxes (`0x00af0048`), keeping the origin (a 12340 bug, not copied).
 fn bounds_of(verts: &[[f32; 3]]) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(-f32::MAX);
@@ -652,8 +647,6 @@ fn clip_to_plane(
     keep_coplanar: bool,
     out: &mut [Vec3; 32],
 ) -> usize {
-    let _ = (verts, plane_n, plane_d, eps, keep_coplanar, out);
-    return 0;
     let count = verts.len();
     let mut dist = [0f32; 17];
     let mut side = [0u8; 17];
@@ -886,8 +879,6 @@ impl OcclusionBuffer {
         culling: bool,
     ) {
         self.reset();
-        let _ = (frame, volumes, facets, areas, culling);
-        return;
         self.clip_matrix = frame.clip_matrix;
         self.proj_matrix = frame.proj;
         self.cam_vec = frame.cam_vec;
@@ -1198,8 +1189,6 @@ impl OcclusionBuffer {
     /// The sphere buffer query (`0x0078fc40`): true when the sphere's projected column span lies
     /// at or below every buffer height.
     pub fn query(&self, center: Vec3, radius: f32, flags: u8) -> bool {
-        let _ = (center, radius, flags);
-        return false;
         if !self.culling
             || radius.abs() < MIN_RADIUS
             || self.cam_vec.z < -CAM_VEC_LIMIT
@@ -1238,8 +1227,6 @@ impl OcclusionBuffer {
     /// The box buffer query (`0x0078fdc0`): true when the box's projected column span lies at or
     /// below every buffer height.
     pub fn query_box(&self, lo: Vec3, hi: Vec3, flags: u8) -> bool {
-        let _ = (lo, hi, flags);
-        return false;
         if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
             return false;
         }
@@ -1297,8 +1284,6 @@ fn add_occluder_segment(
     a: Vec3,
     b: Vec3,
 ) {
-    let _ = (buckets, bucket_w, frame, a, b);
-    return;
     if frame.cam_vec.z < -CAM_VEC_LIMIT || frame.cam_vec.z > CAM_VEC_LIMIT {
         return;
     }
