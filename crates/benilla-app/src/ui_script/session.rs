@@ -36,6 +36,7 @@ impl<T: Default> VmMemo<T> {
 
     /// [`VmMemo::get`], plus whether this read reset it: a gated feed must re-push into a fresh VM
     /// even when every input is unchanged.
+    #[cfg(test)]
     pub(crate) fn get_reset(&mut self, script: &UiScript) -> (&mut T, bool) {
         self.get_reset_for(Some(script))
     }

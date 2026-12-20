@@ -1108,10 +1108,12 @@ fn the_battle_map_reads_the_live_positions_with_the_world_map_hidden() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    super::characterization_tests::place_in_area(&mut rig, 12);
     rig.app
         .world_mut()
-        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(12)));
-    rig.run(3);
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
     rig.packets(
         vec![
             SessionEvent::GroupList {

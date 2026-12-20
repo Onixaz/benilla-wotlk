@@ -1374,7 +1374,7 @@ fn mount_and_dismount() {
 }
 
 /// Seed the terrain tile under the player's feet with `area`, the zone update's live source.
-fn place_in_area(rig: &mut Rig, area: u32) {
+pub(super) fn place_in_area(rig: &mut Rig, area: u32) {
     let world = rig.app.world_mut();
     let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
     let mut streamer = world
