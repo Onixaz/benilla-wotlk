@@ -1006,7 +1006,7 @@ pub(super) fn attach_entity_visuals(
                 .insert(super::mount::AppliedMount(applied))
                 // The unit visibility check's verdict (`0x730fa4`-`0x730fd9`), kept by the
                 // pre-animate's base-model pass.
-                .insert(benilla_world::model_render::UnitModelHidden(false));
+                .insert(benilla_world::model_render::UnitModelHidden::default());
         }
         commands
             .entity(entity)

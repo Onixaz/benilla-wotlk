@@ -1576,10 +1576,12 @@ fn update_display_models(
 /// (`0x821c7f`-`0x821c86`); attached models draw on their own. The unit visibility check reads
 /// that flag: with no attached model shown it sets hidden (`0x730fa4`-`0x730fd9`), keeping the
 /// unit out of the model list (`0x4f8d57`-`0x4f8e32`) and its base model out of the particle list
-/// (`0x4f8e35`-`0x4f8e8c`, `0x828f05`).
+/// (`0x4f8e35`-`0x4f8e8c`, `0x828f05`). With a mount model the handoff writes the world model's
+/// bits from that verdict (`0x731027`-`0x731082`) and clears the unit's hidden verdict
+/// (`0x73106a`, `0x731085`), so the unit stays in the model list while its own emitters stay out.
 fn apply_unit_base_model_hide(
     mut commands: Commands,
-    units: Query<(&crate::net::ObjectStore, &NetEntity)>,
+    units: Query<(&crate::net::ObjectStore, &NetEntity, Has<mount::MountChild>)>,
     mut parts: Query<&mut benilla_world::model_render::BaseModelPart>,
     attached: Query<
         (&benilla_world::model_fade::ParentModel, &Visibility),
@@ -1588,36 +1590,42 @@ fn apply_unit_base_model_hide(
     mut verdicts: Query<&mut benilla_world::model_render::UnitModelHidden>,
 ) {
     for mut verdict in &mut verdicts {
-        if verdict.0 {
-            verdict.0 = false;
+        if verdict.hidden || verdict.particles_off {
+            verdict.hidden = false;
+            verdict.particles_off = false;
         }
     }
     for mut part in &mut parts {
-        let hidden = units.get(part.unit).is_ok_and(|(store, net)| {
+        let hidden = units.get(part.unit).is_ok_and(|(store, net, _)| {
             matches!(net.kind, EntityKind::Unit | EntityKind::Player)
                 && store.0.unit_flags2() & 0x2 != 0
         });
         if part.hidden != hidden {
             part.hidden = hidden;
         }
-        if hidden && !verdicts.get(part.unit).is_ok_and(|v| v.0) {
-            // `0x730fad`-`0x730fd1` walks the attached models; none shown sets hidden (`0x730fd3`).
-            let shown = attached
-                .iter()
-                .any(|(parent, vis)| parent.0 == part.unit && *vis != Visibility::Hidden);
-            if !shown {
-                match verdicts.get_mut(part.unit) {
-                    Ok(mut verdict) => {
-                        if !verdict.0 {
-                            verdict.0 = true;
-                        }
-                    }
-                    Err(_) => {
-                        commands
-                            .entity(part.unit)
-                            .try_insert(benilla_world::model_render::UnitModelHidden(true));
-                    }
+        if !hidden || verdicts.get(part.unit).is_ok_and(|v| v.particles_off) {
+            continue;
+        }
+        // `0x730fad`-`0x730fd1` walks the attached models; none shown sets hidden (`0x730fd3`).
+        let shown = attached
+            .iter()
+            .any(|(parent, vis)| parent.0 == part.unit && *vis != Visibility::Hidden);
+        if shown {
+            continue;
+        }
+        let mounted = units.get(part.unit).is_ok_and(|(_, _, mounted)| mounted);
+        let value = benilla_world::model_render::UnitModelHidden {
+            hidden: !mounted,
+            particles_off: true,
+        };
+        match verdicts.get_mut(part.unit) {
+            Ok(mut verdict) => {
+                if *verdict != value {
+                    *verdict = value;
                 }
+            }
+            Err(_) => {
+                commands.entity(part.unit).try_insert(value);
             }
         }
     }

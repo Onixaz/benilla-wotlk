@@ -478,7 +478,7 @@ impl HitUnits<'_, '_> {
                 continue;
             }
             // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): the hit test never sees it.
-            if hidden.is_some_and(|h| h.0) {
+            if hidden.is_some_and(|h| h.hidden) {
                 continue;
             }
             let Some(children) = children else { continue };
@@ -565,7 +565,7 @@ impl HitUnits<'_, '_> {
             // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): no box pick either.
             if root
                 .as_ref()
-                .is_some_and(|root| root.11.is_some_and(|h| h.0))
+                .is_some_and(|root| root.11.is_some_and(|h| h.hidden))
             {
                 continue;
             }

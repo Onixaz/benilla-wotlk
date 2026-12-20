@@ -1176,13 +1176,19 @@ pub struct BaseModelPart {
     pub hidden: bool,
 }
 
-/// The unit visibility check's hidden result (`0x730f30`): the base model's flag `0x4000` is set
-/// and no attached model shows (`0x730fa4`-`0x730fd9`), keeping the unit out of the model list
+/// The unit visibility check's result (`0x730f30`): the base model's flag `0x4000` is set and no
+/// attached model shows (`0x730fa4`-`0x730fd9`), keeping the unit out of the model list
 /// (`0x4f8d57`-`0x4f8e32`, the hit test) and its base model out of the particle list
-/// (`0x4f8e35`-`0x4f8e8c`, `0x828f05`).
+/// (`0x4f8e7e`-`0x4f8e8c`, `0x828f05`). With a mount model the handoff writes the world model's
+/// bits from that result (`0x731027`-`0x731082`) and clears hidden (`0x73106a`, `0x731085`).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[component(storage = "SparseSet")]
-pub struct UnitModelHidden(pub bool);
+pub struct UnitModelHidden {
+    /// Out of the model list (`0x4f8d57`-`0x4f8e32`).
+    pub hidden: bool,
+    /// The world model's particle-list bit is clear (`0x828f05`).
+    pub particles_off: bool,
+}
 
 /// Why the streamer left this submesh on the entity path, one static label per batch for the
 /// census (`VIS_CENSUS … why …`); absent on units, GameObjects and everything the app spawns.
