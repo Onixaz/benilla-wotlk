@@ -950,6 +950,13 @@ impl Lent {
         self.world_map_explored_moved();
     }
 
+    pub(super) fn set_world_map_world_states(
+        &mut self,
+        states: std::collections::HashMap<u32, i32>,
+    ) {
+        self.with_view(|s| s.set_world_map_world_states(states));
+    }
+
     pub(super) fn run(&mut self, src: &str) -> mlua::Result<()> {
         self.with_view(|s| s.run(src))
     }

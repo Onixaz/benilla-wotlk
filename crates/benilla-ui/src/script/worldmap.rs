@@ -456,8 +456,8 @@ impl WorldMapState {
         floor
     }
 
-    /// The floor under the player on `map` (`0x5439e0` over `[0x5478ce]`'s WMO group and the
-    /// player's height), -1 for none.
+    /// The floor under the player on `map` (`0x5439e0` over `[0xbd0814]`, called at `0x5478ce`),
+    /// -1 for none.
     fn player_floor(&self, map: u32, player: &WorldMapPlayer) -> i32 {
         self.floor_at(map, player.wmo_group, player.pos.z)
     }
